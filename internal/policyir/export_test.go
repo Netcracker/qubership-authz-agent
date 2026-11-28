@@ -208,26 +208,29 @@ func resourceTypeAllSet(component, policies string) string {
 
 // A global policy, of component, resourceType, and operation ALL with no
 // condition and no predicate, is read as the regular set it is written as,
-// and so is a set the rule for such policies does not reach. A blank rule
-// condition counts as none: it isolates its policy and leaves the tenant.
+// and so is a set of type DEFAULT. A blank policy target or rule condition
+// does not make a policy of resourceType ALL fail its tenant: the set is read
+// as regular, and the blank text isolates its policy.
 func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name, set string
+		dropped   []string
 	}{
 		{"a global policy", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`), nil},
 		{"a global policy with no policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`), nil},
 		{"a global policy with a blank policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`)},
+			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
+			[]string{`policy set 0 "s": policy "": isolated: the text at policy_target is blank`}},
 		{"a global policy with a blank rule condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": " "}]}]`)},
+			"condition": " "}]}]`), []string{`policy set 0 "s": policy "": isolated: the text at rule_condition is blank`}},
 		{"a set of type DEFAULT with the target true", strings.Replace(resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "operation == 'READ'", "rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.a == 'y'"}]}]`),
-			`"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1)},
+			`"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,6 +239,9 @@ func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 			tr := tree(t, e, "t")
 			if len(tr.Simplified) != 0 || len(tr.Sets) != 1 {
 				t.Errorf("simplified groups %d, sets %d, want 0 and 1; dump:\n%s", len(tr.Simplified), len(tr.Sets), tr.Dump())
+			}
+			if got := droppedOf(e, "t"); !slices.Equal(got, tc.dropped) {
+				t.Errorf("Dropped[t] = %q, want %q", got, tc.dropped)
 			}
 		})
 	}
