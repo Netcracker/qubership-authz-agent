@@ -380,3 +380,29 @@ func TestParseConditionMarksAPathOutsideTheJSONPathSubset(t *testing.T) {
 		})
 	}
 }
+
+// The bare word null is the null literal and resource.null the path to the
+// member null; both read that member, and only the literal is marked Null.
+func TestParseConditionTellsTheNullLiteralFromResourceNull(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		text string
+		want Operand
+	}{
+		{"resource.y != null", Resource{Path: ".null", Null: true}},
+		{"resource.y != resource.null", Resource{Path: ".null"}},
+		{"resource.y != resource.null.", Resource{Path: ".null", TrailingDot: true}},
+		{"resource.y != nullable", Resource{Path: ".nullable"}},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			c, err := ParseCondition(tc.text, PlaceRuleCondition, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Disjuncts[0][0].(Compare).Right; got != tc.want {
+				t.Errorf("right operand of %s = %#v, want %#v", tc.text, got, tc.want)
+			}
+		})
+	}
+}

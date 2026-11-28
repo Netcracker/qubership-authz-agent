@@ -626,7 +626,11 @@ func (p *parser) operand() (Operand, error) {
 	case path == "subject":
 		return nil, p.fail("bare subject")
 	}
-	return p.resource("."+path, tok, dot), nil
+	r := p.resource("."+path, tok, dot)
+	if tok == "null" {
+		r = Resource{Path: ".null", Null: true}
+	}
+	return r, nil
 }
 
 // pathToken returns the operand path at the start of s, or "" when none

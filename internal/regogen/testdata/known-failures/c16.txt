@@ -2,23 +2,3 @@
 # the caller sent that is too big to look up is a bad request whichever of them reads it.
 # Each line: the subtest name, a tab, the finding id, what fails, and the wave that fixes it.
 
-TestResourceNullAnswersAsAnOrdinaryPath/right_!=/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_!=/y_null,_member_null_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_NOT_IN/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_NOT_IN/y_null,_member_null_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_CONTAINS/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_NOT_CONTAINS/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_NOT_CONTAINS/y_null,_member_null_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_CONTAINS_ANY/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_NOT_CONTAINS_ANY/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_NOT_CONTAINS_ANY/y_null,_member_null_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_IS_NOT_SUBSET/y_null,_no_member_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAnswersAsAnOrdinaryPath/right_IS_NOT_SUBSET/y_null,_member_null_null	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAndTheNullLiteralAnswerAsTheSpecification/resource.y_!=_resource.null_over_{y_null}	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAndTheNullLiteralAnswerAsTheSpecification/resource.y_NOT_IN_resource.null_over_{y_null}	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAndTheNullLiteralAnswerAsTheSpecification/resource.y_IS_NOT_SUBSET_resource.null_over_{y_null}	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAndTheNullLiteralAnswerAsTheSpecification/resource.y_!=_resource.null_over_{y_null,_null_null}	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAndTheNullLiteralAnswerAsTheSpecification/resource.y_NOT_CONTAINS_resource.null_over_{y_null,_null_null}	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestResourceNullAndTheNullLiteralAnswerAsTheSpecification/resource.y_CONTAINS_resource.null_over_{y_null}	F100: resource.null takes the kind of the null literal (W2, policyir/parse.go; W1, operand.go)
-TestTheParserKeepsResourceNullApartFromTheNullLiteral/resource.y_!=_resource.null	F100: the parser reads resource.null and null into one operand (W2, policyir/parse.go)
-TestTheParserKeepsResourceNullApartFromTheNullLiteral/resource.null_==_'x'	F100: the parser reads resource.null and null into one operand (W2, policyir/parse.go)
