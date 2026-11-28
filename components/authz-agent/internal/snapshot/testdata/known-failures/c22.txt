@@ -1,0 +1,11 @@
+# Inputs of TestADenialNamesTheSourceThatFailed (failurereason_test.go) whose denial reason does not
+# name the source that failed today. The wave that fixes an input deletes its line.
+TestADenialNamesTheSourceThatFailed/a GENERAL PIP whose answer is too big to look up	F145: a GENERAL answer too big to look up denies with the bare reason (W2)
+TestADenialNamesTheSourceThatFailed/a FILTERED PIP whose answer is too big to look up	F145: a FILTERED answer too big to look up denies with the bare reason (W2)
+TestADenialNamesTheSourceThatFailed/a GENERAL PIP whose url path reads a GENERAL PIP that answers 500	F24: the reason names the PIP whose url could not be built, not the one that failed (W2)
+TestADenialNamesTheSourceThatFailed/a GENERAL PIP whose url query reads a GENERAL PIP that answers 500	F24: the same with the placeholder in the query (W2)
+TestADenialNamesTheSourceThatFailed/a GENERAL PIP whose url path reads a GENERAL PIP that cannot be reached	B202: Cousin of F24: the PIP the url reads fails in the transport, and the reason names only the PIP whose url could not be built (W2)
+TestADenialNamesTheSourceThatFailed/a GENERAL PIP whose url path reads a GENERAL PIP whose answer is too big to look up	B203: Cousin of F24 and F145: the PIP the url reads answers too big to look up, and the reason names only the PIP whose url could not be built (W2)
+TestADenialNamesTheSourceThatFailed/a permission scope pass too big to look up	F145: a scope pass too big to look up denies with the bare reason (W2)
+TestADenialNamesTheSourceThatFailed/a mapped permission too big to look up	F145: a MAPPING value too big to look up denies with the bare reason (W2)
+TestADenialNamesTheSourceThatFailed/an entitlements answer too big to look up	F145: an entitlements answer too big to look up denies with the bare reason (W2)
