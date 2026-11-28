@@ -15,6 +15,8 @@
 package costcheck
 
 import (
+	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -105,5 +107,33 @@ func TestExcerptKeepsTheFramesOfAPanicReportedAfterTheFailedTest(t *testing.T) {
 		"goroutine 4 [running]:\nregogen.(*rsqlParser).join(0x1)\n\t/x.go:1\n\nFAIL\n"
 	if ex := Excerpt(output); !strings.Contains(ex, "panic: boom") || !strings.Contains(ex, "regogen.(*rsqlParser).join(") {
 		t.Errorf("Excerpt(output) = %q, want the panic line and the frame of regogen.(*rsqlParser).join", ex)
+	}
+}
+
+// A child that exits with status 0 counts as surviving only where it printed
+// childDone: a -test.run pattern that matches no test also exits with 0.
+func TestFinishedRefusesAChildThatExitedWithoutRunningTheAct(t *testing.T) {
+	ran := "=== RUN   TestX\n" + childDone + "\n--- SKIP: TestX (0.00s)\nPASS\n"
+	for _, tc := range []struct {
+		name        string
+		err         error
+		output      string
+		wantErr     string
+		wantCrashed bool
+	}{
+		{"status 0 without the line", nil, "testing: warning: no tests to run\nPASS\n", "never ran the act", false},
+		{"status 0 with the line", nil, ran, "", false},
+		{"a non-zero status", &exec.ExitError{}, "--- FAIL: TestX (0.00s)\nFAIL\n", "", true},
+		{"a child that did not start", errors.New("exec: no such file"), "", "start a child run of TestX", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := finished("TestX", tc.err, tc.output)
+			switch {
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Errorf("finished(%v, %q) = %+v, %v; want an error holding %q", tc.err, tc.output, r, err, tc.wantErr)
+			case tc.wantErr == "" && (err != nil || r.Crashed != tc.wantCrashed || r.Output != tc.output):
+				t.Errorf("finished(%v, %q) = %+v, %v; want Crashed %v with the output and no error", tc.err, tc.output, r, err, tc.wantCrashed)
+			}
+		})
 	}
 }
