@@ -77,15 +77,11 @@ func parseFilter(expr string, reads *[]string) (predicate, error) {
 			p, err := parseFilter(part, reads)
 			switch {
 			case errors.Is(err, errJaywayRefuses):
+				// Jayway refuses the whole path, whichever part it does not
+				// compile
 				return nil, err
-			case errors.Is(err, errGoRegex):
-				// Jayway compiles the pattern, so a later part it does not
-				// compile still decides
-				if first == nil {
-					first = err
-				}
-			case err != nil:
-				return nil, err
+			case err != nil && first == nil:
+				first = err
 			}
 			preds[i] = p
 		}

@@ -100,8 +100,7 @@ var ErrUnsupported = errors.New("jsonpath: unsupported path")
 var errJaywayRefuses = errors.New("jsonpath: Jayway does not compile the path")
 
 // errGoRegex marks a filter pattern that Jayway compiles and Go cannot match
-// as java.util.regex does: the path leaves the subset, unless a later part
-// of it is one Jayway does not compile.
+// as java.util.regex does, which leaves the path outside the subset.
 var errGoRegex = errors.New("a pattern Go does not match as java.util.regex does")
 
 // errBeyondInt marks a number beyond the int range, which Jayway does not
@@ -208,10 +207,10 @@ var (
 // path outside the subset, such as a filter whose regular expression Go
 // cannot match as java.util.regex does. A path that Jayway does not compile
 // compiles to a path that selects nothing, as the legacy service reads it as
-// absent, also where such a filter pattern comes first: [:], an index or a
-// slice bound beyond the int range, and a decimal digit outside the Basic
-// Multilingual Plane in an index, a slice bound, a filter's number literal,
-// or a size.
+// absent, also where a step or a filter part outside the subset stands before
+// or after the form Jayway does not compile: [:], an index or a slice bound
+// beyond the int range, and a decimal digit outside the Basic Multilingual
+// Plane in an index, a slice bound, a filter's number literal, or a size.
 func Compile(path string) (*Path, error) {
 	return compile(path, false)
 }
@@ -231,29 +230,26 @@ func compile(path string, rootKey bool) (*Path, error) {
 	}
 	p := &Path{steps: make([]step, 0, len(toks))}
 	deep := false
+	// Jayway compiles the whole path or none of it, so a step it does not
+	// compile decides wherever it stands; a step outside the subset is
+	// kept until every later step is read.
 	var unsupported error
 	for pos, t := range toks {
 		s, err := parseStep(t, pos == 0 && !rootKey)
 		if errors.Is(err, errJaywayRefuses) {
 			return &Path{refused: true}, nil
 		}
-		if errors.Is(err, errGoRegex) {
-			// Jayway compiles the pattern, so a later step it does not
-			// compile still decides
+		deep = deep || s.kind == stepDeep
+		if err == nil && deep && s.kind == stepFunction {
+			// Jayway computes a function after a deep scan over more values
+			// than the scan selects
+			err = errors.New("a function after a deep scan")
+		}
+		if err != nil {
 			if unsupported == nil {
 				unsupported = fmt.Errorf("%w: %q: %w", ErrUnsupported, path, err)
 			}
 			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: %q: %w", ErrUnsupported, path, err)
-		}
-		deep = deep || s.kind == stepDeep
-		if deep && s.kind == stepFunction {
-			// Jayway computes a function after a deep scan over more values
-			// than the scan selects; the path leaves the subset before any
-			// later step is read.
-			return nil, fmt.Errorf("%w: %q: a function after a deep scan", ErrUnsupported, path)
 		}
 		p.steps = append(p.steps, s)
 	}

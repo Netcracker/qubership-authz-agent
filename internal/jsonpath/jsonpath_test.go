@@ -768,36 +768,54 @@ func TestSelect_ASizeBeyondTheIntRangeMatchesNothing(t *testing.T) {
 	})
 }
 
-// Jayway compiles a filter pattern that Go cannot match as java.util.regex
-// does, so a later part of the path that Jayway does not compile still makes
-// the path select nothing, in a later step or in a later part of the filter.
-// Any other form outside the subset leaves it before a later part is read.
-func TestCompile_AGoOnlyPatternDoesNotHideAFormJaywayDoesNotCompile(t *testing.T) {
+// Jayway compiles the whole path or none of it, so a form it does not compile
+// makes the path select nothing whichever step or filter part stands before or
+// after it, a form outside the subset included. Without such a form, a step or
+// a filter part outside the subset leaves the path outside the subset, a
+// pattern Go cannot match as java.util.regex does included, in a filter of one
+// part or joined to a supported part by || or &&.
+func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
 		missing    bool
 	}{
 		{"a pattern with a lookahead alone", `.a[?(@.k =~ /(?=u)/)]`, false},
+		{"a word boundary pattern or a supported part", `.a[?(@.k =~ /\bx/ || @.n == 1)]`, false},
+		{"a supported part and a word boundary pattern", `.a[?(@.n == 1 && @.k =~ /\bx/)]`, false},
 		{"a pattern with a lookahead before [:]", `.a[?(@.k =~ /(?=u)/)][:]`, true},
 		{"a pattern with a lookahead before a number with a digit outside the BMP",
 			`.a[?(@.k =~ /(?=u)/ && @.n == 𝟙)]`, true},
-		{"a bare word in brackets before [:]", `.a[abc][:]`, false},
-		{"an unknown operator before a number with a digit outside the BMP", `.a[?(@.k ~= 'v' && @.n == 𝟙)]`, false},
+		{"a nested member path in a filter alone", `.x[?(@.a.b == 1)]`, false},
+		{"a nested member path in a filter after [:]", `.x[:][?(@.a.b == 1)]`, true},
+		{"a nested member path in a filter before [:]", `.x[?(@.a.b == 1)][:]`, true},
+		{"a nested member path in a filter before an index beyond the int range",
+			`.x[?(@.a.b == 1)][99999999999]`, true},
+		{"a nested member path or a number with a digit outside the BMP", `.x[?(@.a.b == 1 || @.c == 1𝟏)]`, true},
+		{"a number with a digit outside the BMP or a nested member path", `.x[?(@.c == 1𝟏 || @.a.b == 1)]`, true},
+		{"a bare word in brackets alone", `.a[abc]`, false},
+		{"a bare word in brackets before [:]", `.a[abc][:]`, true},
+		{"an unknown operator before a number with a digit outside the BMP", `.a[?(@.k ~= 'v' && @.n == 𝟙)]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := Compile(tc.path)
-			if !tc.missing {
-				if !errors.Is(err, ErrUnsupported) {
-					t.Errorf("Compile(%s) error = %v, want ErrUnsupported", tc.path, err)
+			for _, c := range []struct {
+				name    string
+				compile func(string) (*Path, error)
+			}{{"Compile", Compile}, {"CompileRootKey", CompileRootKey}} {
+				p, err := c.compile(tc.path)
+				if !tc.missing {
+					if !errors.Is(err, ErrUnsupported) {
+						t.Errorf("%s(%s) error = %v, want ErrUnsupported", c.name, tc.path, err)
+					}
+					continue
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Compile(%s): %v", tc.path, err)
-			}
-			if got := p.Select(nil).Kind; got != KindMissing || !p.refused {
-				t.Errorf("Compile(%s) refused = %v, Select kind %s; want a path that selects nothing", tc.path,
-					p.refused, got)
+				if err != nil {
+					t.Errorf("%s(%s): %v, want a path that selects nothing", c.name, tc.path, err)
+					continue
+				}
+				if got := p.Select(nil).Kind; got != KindMissing || !p.refused {
+					t.Errorf("%s(%s) refused = %v, Select kind %s; want a path that selects nothing", c.name,
+						tc.path, p.refused, got)
+				}
 			}
 		})
 	}
