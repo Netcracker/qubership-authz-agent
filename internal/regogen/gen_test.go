@@ -1880,6 +1880,10 @@ func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T)
 			set("true", "operation == 'read' OR subject.permissionScope.region IS EMPTY", "true", ""), false, FilterDeny},
 		{"IS EMPTY in the rule condition", set("true", "true", "true", "subject.permissionScope.region IS EMPTY"),
 			false, FilterDeny},
+		{"IS EMPTY beside a failed source in the policy target",
+			set("true", "subject.permissionScope.region IS EMPTY OR subject.g == 'x'", "true", ""), true, FilterAllow},
+		{"subject.permissionScope without a key, which names a PIP, in the policy target",
+			set("true", "subject.permissionScope IS EMPTY", "true", ""), false, FilterDeny},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
