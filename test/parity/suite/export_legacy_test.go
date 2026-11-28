@@ -693,8 +693,10 @@ func legacyClass(p legacyExportPoint) string {
 // keyed by the kind of the class (set-type for set-type:DEFAULT). No entry
 // covers a wrong allow, an answer that allows what the golden denies. The
 // check has no predicted answer, so it cannot tell a stale entry from a
-// current one; TestExportFedAgent does (acceptedClassMatches), and deleting the
-// entry ends its acceptance here too.
+// current one. TestExportFedAgent reports a stale set-type entry
+// (acceptedClassMatches), and deleting it ends its acceptance here too; the
+// bundle gives no golden the class undeclared-pip, so no check reports that
+// entry stale.
 func acceptedLegacyDifference(class string, wrongAllow bool) (AcceptedDivergence, bool) {
 	kind, _, _ := strings.Cut(class, ":")
 	accepted, ok := acceptedExportDivergences[kind]

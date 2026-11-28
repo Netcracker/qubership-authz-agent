@@ -109,7 +109,7 @@ func TestExportFedAgent(t *testing.T) {
 	if problem := exportRunProblem(all); problem != "" {
 		t.Error(problem)
 	}
-	for _, m := range acceptedClassMatches(all) {
+	for _, m := range acceptedClassMatches(all, pinnedAcceptedGoldens(bundle.Functions)) {
 		if m.Stale() {
 			t.Error(m)
 		} else {

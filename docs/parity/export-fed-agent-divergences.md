@@ -29,7 +29,8 @@ set whose type is not `SIMPLIFIED`, and the agent has no evaluator for regular p
 decisions rest on regular sets cannot be served by the agent; the export-fed profile reports such a golden as an
 accepted divergence when the agent answers as the bundle predicts. The acceptance is temporary: the change that gives
 the agent an evaluator for regular policy sets deletes the entry. Until then `TestExportFedAgent` fails with
-`STALE ACCEPTANCE` when the agent matches every pinned `set-type` golden, on which the bundle predicts a difference.
+`STALE ACCEPTANCE` when the agent matches every pinned `set-type` golden of the bundle, on which the bundle predicts a
+difference.
 
 The `undeclared-pip` class of the legacy-export check (`TestExportFedLegacyAgent`) is accepted for an answer that
 allows nothing the golden denies. A rule of a simplified policy reads `subject.<attribute>`, the attribute is neither

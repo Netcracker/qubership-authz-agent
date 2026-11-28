@@ -779,37 +779,55 @@ func exportRunProblem(results []exportResult) string {
 }
 
 // acceptedClassMatch counts the pinned goldens of one class of
-// acceptedExportDivergences: those the agent was compared on (Compared) and
-// those it matched (Matched), the first of them First. The bundle predicts
-// that the agent differs on each, so a match shows the prediction out of
-// date, and a match of every one shows the entry stale. A golden whose export
-// is inferred counts in neither, since legacy may have held another export.
+// acceptedExportDivergences: those the bundle holds (Pinned), those the agent
+// was compared on in this run (Compared), and those it matched (Matched), the
+// first of them First. The bundle predicts that the agent differs on each, so
+// a match shows the prediction out of date, and a match of every pinned golden
+// the bundle holds shows the entry stale. A golden whose export is inferred
+// counts in none, since legacy may have held another export.
 type acceptedClassMatch struct {
-	Class             string
-	Matched, Compared int
-	First             string
+	Class                     string
+	Matched, Compared, Pinned int
+	First                     string
 }
 
 // Stale reports whether the agent matched every pinned golden of the class
-// it was compared on.
-func (m acceptedClassMatch) Stale() bool { return m.Matched == m.Compared }
+// that the bundle holds. A run that PARITY_EXPORT_RUN narrows, or in which a
+// golden was not compared, leaves some of them out and so is never stale.
+func (m acceptedClassMatch) Stale() bool { return m.Matched == m.Pinned }
 
 func (m acceptedClassMatch) String() string {
 	if m.Stale() {
-		return fmt.Sprintf("%s class %s: the agent matched all %d pinned goldens of the class, on which the bundle "+
-			"predicts it differs (first %s). Delete the entry %q of acceptedExportDivergences in "+
+		return fmt.Sprintf("%s class %s: the agent matched all %d pinned goldens of the class in the bundle, on "+
+			"which the bundle predicts it differs (first %s). Delete the entry %q of acceptedExportDivergences in "+
 			"accepted_divergences.go; the legacy-export check accepts the class through the same entry.",
-			staleAcceptancePrefix, m.Class, m.Compared, m.First, m.Class)
+			staleAcceptancePrefix, m.Class, m.Pinned, m.First, m.Class)
 	}
-	return fmt.Sprintf("PARTLY MATCHED class %s: the agent matched %d of %d pinned goldens of the class, on which the "+
-		"bundle predicts it differs (first %s). The entry stays while the agent differs on the others; the bundle's "+
-		"prediction for the agent is out of date for the matched ones.", m.Class, m.Matched, m.Compared, m.First)
+	return fmt.Sprintf("PARTLY MATCHED class %s: the agent matched %d of the %d pinned goldens of the class it was "+
+		"compared on, of %d in the bundle, on which the bundle predicts it differs (first %s). The entry stays while "+
+		"the agent differs on the others or they were not compared; the bundle's prediction for the agent is out of "+
+		"date for the matched ones.", m.Class, m.Matched, m.Compared, m.Pinned, m.First)
+}
+
+// pinnedAcceptedGoldens counts, by class, the pinned goldens of functions
+// whose class acceptedExportDivergences lists.
+func pinnedAcceptedGoldens(functions []exportFunction) map[string]int {
+	pinned := map[string]int{}
+	for _, fn := range functions {
+		for _, ev := range fn.Events {
+			if _, ok := acceptedExportDivergences[ev.Class]; ok && ev.Ev == "golden" && ev.Status == "pinned" {
+				pinned[ev.Class]++
+			}
+		}
+	}
+	return pinned
 }
 
 // acceptedClassMatches returns, sorted by class, the classes of
 // acceptedExportDivergences whose pinned goldens the agent matched at least
-// once (StaleAcceptance).
-func acceptedClassMatches(results []exportResult) []acceptedClassMatch {
+// once (StaleAcceptance) among results, with pinned the count of each class's
+// pinned goldens in the whole bundle (pinnedAcceptedGoldens).
+func acceptedClassMatches(results []exportResult, pinned map[string]int) []acceptedClassMatch {
 	byClass := map[string]*acceptedClassMatch{}
 	for _, r := range results {
 		if _, ok := acceptedExportDivergences[r.Class]; !ok || r.Status != "pinned" {
@@ -822,7 +840,7 @@ func acceptedClassMatches(results []exportResult) []acceptedClassMatch {
 		}
 		m := byClass[r.Class]
 		if m == nil {
-			m = &acceptedClassMatch{Class: r.Class}
+			m = &acceptedClassMatch{Class: r.Class, Pinned: pinned[r.Class]}
 			byClass[r.Class] = m
 		}
 		m.Compared++

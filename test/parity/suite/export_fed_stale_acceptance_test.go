@@ -51,31 +51,58 @@ func TestAcceptedClassMatches_IsStaleOnlyWhenTheAgentMatchedEveryPinnedGoldenOfT
 	cases := []struct {
 		name    string
 		results []exportResult
+		pinned  int
 		want    []acceptedClassMatch
+		stale   bool
 	}{
-		{"every pinned golden matched", []exportResult{matched, matched, inferred, agree},
-			[]acceptedClassMatch{{Class: "set-type", Matched: 2, Compared: 2, First: "m.json"}}},
-		{"one of two pinned goldens matched", []exportResult{accepted, matched},
-			[]acceptedClassMatch{{Class: "set-type", Matched: 1, Compared: 2, First: "m.json"}}},
-		{"only an inferred golden matched", []exportResult{accepted, inferred}, nil},
+		{"every pinned golden of the bundle matched", []exportResult{matched, matched, inferred, agree}, 2,
+			[]acceptedClassMatch{{Class: "set-type", Matched: 2, Compared: 2, Pinned: 2, First: "m.json"}}, true},
+		{"every compared golden matched, more in the bundle", []exportResult{matched, matched}, 3,
+			[]acceptedClassMatch{{Class: "set-type", Matched: 2, Compared: 2, Pinned: 3, First: "m.json"}}, false},
+		{"one of two pinned goldens matched", []exportResult{accepted, matched}, 2,
+			[]acceptedClassMatch{{Class: "set-type", Matched: 1, Compared: 2, Pinned: 2, First: "m.json"}}, false},
+		{"only an inferred golden matched", []exportResult{accepted, inferred}, 1, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if diff := cmp.Diff(tc.want, acceptedClassMatches(tc.results)); diff != "" {
+			got := acceptedClassMatches(tc.results, map[string]int{"set-type": tc.pinned})
+			for _, m := range got {
+				if m.Stale() != tc.stale {
+					t.Errorf("%+v Stale() = %v, want %v", m, m.Stale(), tc.stale)
+				}
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("acceptedClassMatches (-want +got):\n%s", diff)
 			}
 		})
 	}
 }
 
+// pinnedAcceptedGoldens counts the pinned goldens of an accepted class over
+// every function of the bundle, whichever ones a run selects.
+func TestPinnedAcceptedGoldens_CountsPinnedGoldensOfAcceptedClasses(t *testing.T) {
+	inferred := golden(outcomePath+"i.json", "set-type", `{}`)
+	inferred.Status = "inferred"
+	functions := []exportFunction{
+		{Test: "TestA", Events: []exportEvent{golden(outcomePath+"a.json", "set-type", `{}`), inferred,
+			golden(outcomePath+"g.json", "agree", `{}`)}},
+		{Test: "TestB", Events: []exportEvent{{Ev: "export", ID: "x", Class: "set-type"},
+			golden(outcomePath+"b.json", "set-type", `{}`)}},
+	}
+	if diff := cmp.Diff(map[string]int{"set-type": 2}, pinnedAcceptedGoldens(functions)); diff != "" {
+		t.Errorf("pinnedAcceptedGoldens (-want +got):\n%s", diff)
+	}
+}
+
 func TestAcceptedClassMatch_NamesTheEntryToDeleteOnlyWhenStale(t *testing.T) {
-	stale := acceptedClassMatch{Class: "set-type", Matched: 2, Compared: 2, First: "m.json"}.String()
+	stale := acceptedClassMatch{Class: "set-type", Matched: 2, Compared: 2, Pinned: 2, First: "m.json"}.String()
 	if !strings.HasPrefix(stale, staleAcceptancePrefix+" class set-type: the agent matched all 2 pinned goldens") ||
 		!strings.Contains(stale, `Delete the entry "set-type"`) {
 		t.Errorf("String() of a stale class = %q, want the prefix, the count, and the entry to delete", stale)
 	}
-	partly := acceptedClassMatch{Class: "set-type", Matched: 1, Compared: 2, First: "m.json"}.String()
-	if !strings.Contains(partly, "matched 1 of 2 pinned goldens") || strings.Contains(partly, "Delete") {
+	partly := acceptedClassMatch{Class: "set-type", Matched: 2, Compared: 2, Pinned: 3, First: "m.json"}.String()
+	if !strings.Contains(partly, "matched 2 of the 2 pinned goldens of the class it was compared on, of 3 in the bundle") ||
+		strings.Contains(partly, "Delete") {
 		t.Errorf("String() of a partly matched class = %q, want both counts and no deletion", partly)
 	}
 }
