@@ -4534,3 +4534,37 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 		})
 	}
 }
+
+// CONTAINS ANY is symmetric: an element of one side equal to an element of the
+// other. The module walks the resource where only one side reads it, so it
+// relies on a CONTAINS ANY b and b CONTAINS ANY a agreeing, which this test
+// checks over scalars, spellings of one number, nested lists, and objects.
+func TestContainsAnyOfTwoReferencesIsSymmetric(t *testing.T) {
+	values := []string{`"x"`, `"1"`, `1`, `1.0`, `"1.0"`, `"1e0"`, `true`, `"true"`, `["x", "y"]`, `["1", 2]`,
+		`[1.0]`, `[["x"]]`, `["[x]"]`, `{"k": "v"}`, `[{"k": "v"}]`, `["{k=v}"]`, `[{"k": 1}]`, `[{"k": 1.0}]`, `[]`}
+	modules := map[string]*Module{}
+	for _, c := range []string{"resource.a CONTAINS ANY resource.b", "resource.b CONTAINS ANY resource.a"} {
+		m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", c), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate %s: %v", c, err)
+		}
+		modules[c] = m
+	}
+	for _, a := range values {
+		for _, b := range values {
+			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + a + `, "b": ` + b + `}}`))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			got := map[string]bool{}
+			for c, m := range modules {
+				req := Request{Body: body, Values: map[string]Resolved{}}
+				m.Resolve(body, req.Values)
+				got[c] = evalModule(t, m, req)
+			}
+			if l, r := got["resource.a CONTAINS ANY resource.b"], got["resource.b CONTAINS ANY resource.a"]; l != r {
+				t.Errorf("a = %s, b = %s: a CONTAINS ANY b allows %v, b CONTAINS ANY a allows %v", a, b, l, r)
+			}
+		}
+	}
+}
