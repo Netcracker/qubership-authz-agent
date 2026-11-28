@@ -29,8 +29,9 @@ import (
 // leave the policy out at load ([conditionTextRefusal]). declared holds the names of the PIPs the tenant
 // declared; a nil declared skips the checks that read it. An absent or null
 // condition and a boolean are accepted; a boolean binds as its text. The text
-// is cut of the characters up to U+0020 around it, unless it is blank
-// throughout, and then has to pass every check of [conditionTextRefusal].
+// is cut of the characters up to U+0020 around it, as access-control trims
+// it; a text with nothing left is refused, since access-control does not
+// store it, and the rest has to pass every check of [conditionTextRefusal].
 func conditionRefusal(condition any, declared map[string]bool) string {
 	var text string
 	switch c := condition.(type) {
@@ -42,9 +43,9 @@ func conditionRefusal(condition any, declared map[string]bool) string {
 		if c == "" {
 			return "condition is empty"
 		}
-		text = c
-		if trimmed := javaTrim(c); trimmed != "" {
-			text = trimmed
+		text = javaTrim(c)
+		if text == "" {
+			return "condition is blank"
 		}
 	default:
 		return "condition is a JSON number, array, or object, want a text"

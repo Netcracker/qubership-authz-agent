@@ -55,8 +55,9 @@ The stub checks a subset of access-control's rules:
   global policy, with `component` and `operation` `ALL` and no condition or
   predicate; `all`, `All`, `*`, and ` ALL ` each name one resource type, the
   last one `ALL`;
-- a policy `condition` is absent, `null`, a boolean, or a non-empty text that
-  the agent's condition parser accepts, and each operator in it takes the
+- a policy `condition` is absent, `null`, a boolean, or a text that is not
+  empty once the characters up to U+0020 around it are cut and that the
+  agent's condition parser accepts, and each operator in it takes the
   operands access-control pairs with it, so `subject.x MATCH 5` and
   `subject.roles == 'R'` are refused. A condition the agent leaves out at
   load, such as one with the MATCH pattern `a)`, which Go's `regexp` does not
