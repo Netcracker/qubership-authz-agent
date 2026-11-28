@@ -330,11 +330,8 @@ func (g *gen) operandKind(o policyir.Operand) (kind spectables.Kind, network, de
 			g.fail(Failure{Set: g.where.set, PIP: o.Name, Reason: "a condition reads a PERMISSION_SCOPE PIP only by a key, as subject.permissionScope.<key>"})
 			return "", false, false, nil
 		}
-		if pip.Type == policyir.PIPGeneral || pip.Type == policyir.PIPFiltered || pip.Type == "" {
-			if _, err := pipPath(pip); err != nil {
-				return "", false, true, &RejectedError{Rejections: []Rejection{{Where: g.whereText(),
-					Form: policyir.FormJSONPath, Text: err.Error()}}}
-			}
+		if rej := g.pipSource(pip, g.where.set, g.whereText()); len(rej) > 0 {
+			return "", false, true, &RejectedError{Rejections: rej}
 		}
 		switch pip.Type {
 		case policyir.PIPGeneral, "":
