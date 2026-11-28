@@ -39,9 +39,11 @@ test_anonymous_request_without_an_admission_token_has_no_claims if {
   got.tokenPayload == {}
 }
 
+# The admission token and the subject token differ, so the claims show which
+# one the subject was read from.
 test_request_with_a_subject_takes_the_claims_of_the_subject_token if {
-  got := admission({"authorizationToken": valid_token, "subject": valid_token})
-  got.tokenPayload.sub == "user-allow"
+  got := admission({"authorizationToken": valid_token, "subject": sprintf("Bearer %v", [fixtures.tokens.service])})
+  got.tokenPayload.sub == "svc-1"
 }
 
 test_refused_admission_token_is_an_auth_error if {
