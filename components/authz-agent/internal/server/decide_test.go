@@ -267,6 +267,44 @@ func TestDecide_BulkRoutesAnswerEachItem(t *testing.T) {
 	}
 }
 
+// A type or an operation sent as a number or a boolean is compared with
+// the policy's text literals as the text the request wrote, as legacy binds
+// it, on every check route.
+func TestDecide_ATypeOrOperationThatIsANumberOrABooleanIsItsText(t *testing.T) {
+	set := func(id, typ, op string) string {
+		return fmt.Sprintf(`{"policySetId": "s-%[1]s", "name": "s", "status": "ACTIVE", "tenantId": "a",
+			"target": "resourceType == '%[2]s'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "a", "rules": [{"ruleId": "r", "target": "operation == '%[3]s'",
+					"condition": "true", "effect": "ALLOW", "tenantId": "a"}]}]}`, id, typ, op)
+	}
+	reg := registry(t, `{"policySets": [`+set("n", "7501", "5")+`,`+set("b", "true", "false")+`]}`)
+	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+		Options{Snapshots: reg, DefaultTenant: func() string { return "a" }})
+	for _, tc := range []struct {
+		name, path, body, want string
+	}{
+		{"check/resource with numbers", "/access/v1/check/resource", `{"type":7501,"operation":5}`, "true"},
+		{"check/resource with booleans", "/access/v1/check/resource", `{"type":true,"operation":false}`, "true"},
+		{"check/resource with another number", "/access/v1/check/resource", `{"type":7502,"operation":5}`, "false"},
+		{"check/resource with a number written another way", "/access/v1/check/resource",
+			`{"type":7501.0,"operation":5}`, "false"},
+		{"bulk with a number beside its text", "/access/v1/check/resource/bulk",
+			`[{"id":"odd","type":7501,"operation":5},{"id":"plain","type":"7501","operation":"5"}]`, `["odd","plain"]`},
+		{"bulk/operations with numbers", "/access/v1/check/resource/bulk/operations",
+			`[{"id":"x","type":7501,"operations":[5,6]}]`, `{"5":["x"],"6":[]}`},
+		{"v2 bulk/operations with a boolean", "/access/v2/check/resource/bulk/operations",
+			`{"type":true,"entries":[{"id":"x","operations":[false]}]}`, `{"decision":{"false":["x"]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
+			if code != 200 || got != tc.want {
+				t.Errorf("POST %s %s = %d %s, want 200 %s", tc.path, tc.body, code, got, tc.want)
+			}
+		})
+	}
+}
+
 // A refused subject token denies every item, and no policy is asked: tenant
 // a would allow the read.
 func TestDecide_ARefusedSubjectTokenDeniesEveryItem(t *testing.T) {
