@@ -1039,7 +1039,8 @@ const generalPIPs = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://
 // A one-element GENERAL list of null (SINGLE_ODD) fails the PIP on the left
 // of CONTAINS ANY, and the agent reads that as undefined; one of a boolean
 // is a list without a null. On the right the list of null is a value, so a
-// null element on the left ends the rule only against the list of a boolean.
+// null element on the left fails the comparison only against the list of a
+// boolean.
 // Under PERMIT_UNLESS_DENY a DENY rule permits only when its condition is
 // false, which tells false from undefined.
 func TestASingleOddListUnderContainsAny(t *testing.T) {
@@ -1054,7 +1055,7 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 		{"a boolean against a list with a null is false", "SINGLE_ODD", `[true]`, "VALUE", `[null, "x"]`, true},
 		{"a null on the left is undefined against a list with a null", "SINGLE_ODD", `[null]`, "VALUE",
 			`[null, "x"]`, false},
-		{"a null element against a boolean ends the rule", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, false},
+		{"a null element against a boolean fails the comparison", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, false},
 		{"a null element against a null compares the values", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[null]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1069,7 +1070,7 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 }
 
 // NOT CONTAINS ANY negates CONTAINS ANY and keeps its undefined cell: a null
-// element on the left ends the rule against a one-element GENERAL list
+// element on the left fails the comparison against a one-element GENERAL list
 // (SINGLE_ODD) of a boolean, and against a list of null the values are
 // compared, so the null equals nothing and no element is common. ALLOW under
 // DENY_UNLESS_PERMIT tells true from the rest, and DENY under
@@ -1219,7 +1220,7 @@ func TestMatchInASubjectGroupAnswersAsTheFlatModule(t *testing.T) {
 }
 
 // A null whole resource is in no list, and a one-element GENERAL list of null
-// on the right of IN ends the rule, which the agent reads as undefined.
+// on the right of IN fails the comparison, which the agent reads as undefined.
 func TestANullResourceIsInNoSingleOddList(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "resource IN subject.g", generalPIPs)
 	for _, tc := range []struct {

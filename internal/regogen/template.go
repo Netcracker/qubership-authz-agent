@@ -182,11 +182,10 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 		return valueTemplate(op, L, R, cl, cr)
 	}
 	// A list with a null element (class list_with_null, or a SINGLE_ODD list
-	// read as one) ends the rule on one side of a collection operator: the
-	// right of IN, the left of CONTAINS, and the left of CONTAINS ANY when the
-	// right has none.
-	// The agent reads the end as ERR, so both rails require that side to hold
-	// no null element, and u holds where it holds one; elsewhere the null
+	// read as one) fails the comparison (ERR) on one side of a collection
+	// operator: the right of IN, the left of CONTAINS, and the left of
+	// CONTAINS ANY when the right has none. Both rails require that side to
+	// hold no null element, and u holds where it holds one; elsewhere the null
 	// element has no key and the list compares as any other.
 	var ends *side
 	switch op {
@@ -395,7 +394,8 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 	case spectables.OpIn:
 		if cl == spectables.ClassNull && lref {
 			// a null on the left is in no list; a null element on the right
-			// ends the rule before the values are compared
+			// fails the comparison before the values are compared, which
+			// the guard of template decides
 			return out(spectables.RuleInAny, dnfFalse, dnf{conj(L.bind(), R.bind())})
 		}
 		if (cl == spectables.ClassList || isStructure(cl)) && lref && rref {

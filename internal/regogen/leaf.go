@@ -832,9 +832,10 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 		lp.cl == spectables.ClassNullElement && rp.cl == spectables.ClassNullElement {
 		// A SINGLE_ODD list of null fails the PIP on the left of CONTAINS
 		// ANY. On the right it is a value, and a list of a boolean or an
-		// object holds no null, so a null element on the left ends the rule
-		// there as it does against any list without one. NOT CONTAINS ANY
-		// ends where CONTAINS ANY does, and the guard applies to both rails.
+		// object holds no null, so a null element on the left fails the
+		// comparison there as it does against any list without one. NOT
+		// CONTAINS ANY fails where CONTAINS ANY does, and the guard applies
+		// to both rails.
 		g := dnf{conj(L.bind(), clause{{cls: L.cls(clsCheck), text: "not " + L.field(fieldHasNull), fact: vfact(L)}})}
 		ends := hasNull(L)
 		if oddR && !oddL {
