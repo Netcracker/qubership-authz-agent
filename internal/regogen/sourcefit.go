@@ -29,8 +29,8 @@ import (
 // set set reads, and the TOKEN PIPs that its url and its requestAttributes
 // put into its request.
 //
-// A part that fails the PIP on every request, whatever the request holds,
-// is a [Failure] of that PIP under set: a blank claim, which [tokenPIP]
+// A part that fails the PIP on every request that reaches its call is a
+// [Failure] of that PIP under set: a blank claim, which [tokenPIP]
 // reads as ERROR, and a url that [pipCall] never calls, because it reads the
 // resource, puts a placeholder before its path, or keeps a text that a url
 // refuses, such as the placeholder of another source. A jsonPath, a claim,
@@ -76,7 +76,9 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	var exprs []string
 	// the url with a value in place of each placeholder pipCall fills
 	literal := placeholderRE.ReplaceAllStringFunc(decl.URL, func(m string) string {
-		if expr := m[2 : len(m)-1]; strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
+		// ${resourceType} stays as written in a url (placeholderValue)
+		expr := m[2 : len(m)-1]
+		if expr != "resourceType" && (strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource")) {
 			return "v"
 		}
 		return m
@@ -88,9 +90,13 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	for _, loc := range placeholderRE.FindAllStringSubmatchIndex(decl.URL, -1) {
 		expr := decl.URL[loc[2]:loc[3]]
 		if strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
-			if loc[0] < path {
+			switch {
+			case loc[0] < path && !strings.Contains(decl.URL, "://"):
 				g.fail(Failure{Set: set, PIP: decl.Name,
-					Reason: fmt.Sprintf("the placeholder ${%s} comes before the path of the url, where no value is put", expr)})
+					Reason: fmt.Sprintf("the url has no scheme and host, so no value is put in, ${%s} included", expr)})
+			case loc[0] < path:
+				g.fail(Failure{Set: set, PIP: decl.Name,
+					Reason: fmt.Sprintf("the placeholder ${%s} is in the host of the url, where no value is put", expr)})
 			}
 			exprs = append(exprs, expr)
 		}
@@ -126,7 +132,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 // filter on every request is a [Failure] under the innermost set of the
 // predicate, a simplified group's for a simplified policy: a placeholder that
 // reads neither the subject nor resourceType, a permission scope key outside
-// an iterate, a PIP the tenant does not declare or that is isolated, and a
+// an iterate, a PIP the tenant does not declare or that is isolated, a
 // MAPPING or PERMISSION_SCOPE PIP named as itself, and subject.permissions
 // where the tenant declares no MAPPING PIP. A GENERAL, FILTERED, or
 // TOKEN PIP goes through [gen.pipSourceOf], whose rejections it returns, placed

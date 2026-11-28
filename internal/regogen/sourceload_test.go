@@ -114,8 +114,9 @@ func namesOutsideRule(t *testing.T, msg, rule, source string) bool {
 // the operand of a condition, a placeholder of requestAttributes, a
 // placeholder of a filter predicate, a parameter of a customPredicate, and
 // the claim of a TOKEN PIP; the unfitness is a jsonPath outside the subset the
-// agent reads, a blank claim, an undeclared name, and a url with a resource
-// placeholder or a placeholder in the host.
+// agent reads, a blank claim, an undeclared name, subject.permissions without
+// a MAPPING PIP, and a url with a resource placeholder, a placeholder in the
+// host or in a url without a scheme, or a text a url refuses.
 func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 	const (
 		outside    = "groups[?(!@.off)].n" // a filter the jsonPath subset does not read
@@ -155,6 +156,14 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 			"subject.g"},
 		{"a predicate over the permissions of a tenant with no MAPPING PIP",
 			`"rsqlPredicate": "c=in=(${subject.permissions})"`, ``, "subject.permissions"},
+		{"a predicate over the permissions of a tenant whose only MAPPING PIP is isolated, declared twice differently",
+			`"rsqlPredicate": "c=in=(${subject.permissions})"`,
+			`{"name": "subject.permissions", "pipType": "MAPPING", "subjectKey": "subject.roles", "customMapping": {"a": {}}},
+			{"name": "subject.permissions", "pipType": "MAPPING", "subjectKey": "subject.roles", "customMapping": {}}`,
+			"subject.permissions"},
+		{"a condition over a GENERAL PIP whose url puts in the resource type",
+			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${resourceType}"}`,
+			"subject.g"},
 		{"a condition over a GENERAL PIP whose requestAttributes read a resource path outside the subset",
 			`"condition": "subject.g == 'x'"`,
 			general(`, "httpMethod": "POST", "requestAttributes": {"open": "` + resOutside + `"}`), "subject.g"},
