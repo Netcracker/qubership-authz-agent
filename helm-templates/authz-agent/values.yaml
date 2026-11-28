@@ -170,11 +170,16 @@ AUTHZ_TRUSTED_PROVIDERS: []
 # The agent therefore asks tenant-manager
 # `GET /api/v4/tenant-manager/registration/tenants?dns=<name>`, which is
 # unauthenticated, and only AFTER discovery for the configured name has failed —
-# a realm name that works is never second-guessed. An unreachable or unhelpful
-# tenant-manager changes nothing: the provider fails exactly as it would have.
+# a realm name that works is never second-guessed. If tenant-manager does not
+# answer with an ID, that provider fails as it would have without the lookup.
 #
-# Empty disables resolution, which is what a namespace with no tenant-manager
-# wants (authz-agent-ADR-0075).
+# tenant-manager also resolves AUTHZ_DEFAULT_TENANT to its tenant ID. Until it
+# does, `/ready` answers 503, and a check request that names no tenant gets 503;
+# the agent keeps retrying in the background.
+#
+# Empty disables both lookups: the display name is then used as the tenant ID.
+# Set it empty in a namespace with no tenant-manager, or the agent never becomes
+# ready (authz-agent-ADR-0075).
 AUTHZ_TENANT_MANAGER_URL: http://tenant-manager:8080
 
 # Bootstrap threshold: true = every configured provider must be fetched for the
