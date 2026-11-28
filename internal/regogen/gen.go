@@ -536,16 +536,15 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 		g.source(pl, label, fmt.Sprintf("simplified policy %q, operation %q, roles %q", p.ID, p.Operation, p.Roles),
 			"condition: "+condText(p.Condition))
 		simpSrc := func(atom string) *exprSrc { return &exprSrc{node: pl, atom: atom} }
-		var m clause
-		if sg.ResourceType != "ALL" {
-			r, err := g.ref(policyir.ResourceType{}, spectables.KindResourceType, false)
-			if err != nil {
-				return nil, err
-			}
-			r.read |= fieldBit(fieldKey)
-			m = conj(m, clause{{cls: clsIndexEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(sg.ResourceType)),
-				src: simpSrc("resourceType == " + lit(sg.ResourceType))}})
+		// a simplified group is never global: [policyir.SimplifiedGroup]
+		// names one resource type, ALL included
+		r, err := g.ref(policyir.ResourceType{}, spectables.KindResourceType, false)
+		if err != nil {
+			return nil, err
 		}
+		r.read |= fieldBit(fieldKey)
+		m := clause{{cls: clsIndexEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(sg.ResourceType)),
+			src: simpSrc("resourceType == " + lit(sg.ResourceType))}}
 		op := p.Operation
 		if g.fixedOp != nil {
 			if op != "ALL" && g.fold(op) != g.fold(*g.fixedOp) {
@@ -820,11 +819,41 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 		}
 		cc.groups = append(cc.groups, leaves)
 	}
+	if targetPlaces[place] && readsScopeOutsideIterate(c) {
+		// a target that reads the permission scope outside an iterate is
+		// unknown there, and its node does not apply wherever the target is
+		// not true: the target is two-valued, false where it is unknown
+		cc.three, cc.failed, cc.fails = false, dnfFalse, false
+	}
 	if cc.three {
 		g.stats.ThreeValuedConds++
 	}
 	g.condMemo[k] = cc
 	return cc, nil
+}
+
+// targetPlaces are the places of a target.
+var targetPlaces = map[spectables.Place]bool{spectables.PlaceRuleTarget: true, spectables.PlacePolicyTarget: true,
+	spectables.PlaceSetTarget: true}
+
+// readsScopeOutsideIterate reports whether a comparison of c reads
+// subject.permissionScope itself, which a condition reads only outside an
+// iterate: inside one it reads a [policyir.PassValue].
+func readsScopeOutsideIterate(c *policyir.Condition) bool {
+	for _, d := range c.Disjuncts {
+		for _, a := range d {
+			cmp, ok := a.(policyir.Compare)
+			if !ok {
+				continue
+			}
+			for _, o := range []policyir.Operand{cmp.Left, cmp.Right} {
+				if s, ok := o.(policyir.Subject); ok && s.Attr == policyir.SubjectPermissionScope {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (g *gen) leaf(a policyir.Atom, ctx spectables.Context) (leafRails, error) {

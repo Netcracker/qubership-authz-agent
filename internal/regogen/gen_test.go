@@ -1791,6 +1791,113 @@ func TestASubjectGroupFindsAKeyAmongMany(t *testing.T) {
 	}
 }
 
+// The PAP writes the set target resourceType == 'ALL' for a simplified
+// policy uploaded with the resource type " ALL ", which names one resource
+// type: only the global policy, uploaded as exactly ALL, has the target true.
+func TestASimplifiedPolicyOfTheResourceTypeALLGrantsThatTypeAlone(t *testing.T) {
+	target := policyir.SimplifiedSetTarget(" ALL ")
+	sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s", "status": "ACTIVE", "type": "SIMPLIFIED",
+		"target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "t1", "rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY 'reader'",
+				"effect": "ALLOW", "tenantId": "t1"}]}]}]}`, target)
+	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	tree := exp.Trees["t1"]
+	if len(tree.Simplified) != 1 || tree.Simplified[0].ResourceType != "ALL" {
+		t.Fatalf("set target %q: want one simplified group of resource type ALL, got %+v", target, tree.Simplified)
+	}
+	for _, opt := range []struct {
+		name   string
+		groups bool
+	}{{"inline roles", false}, {"subject groups", true}} {
+		o := DefaultOptions()
+		o.Groups = opt.groups
+		m, err := Generate(tree, table(t), o)
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		for _, c := range []struct {
+			resourceType string
+			want         bool
+		}{{"ALL", true}, {"doc", false}} {
+			t.Run(opt.name+"/"+c.resourceType, func(t *testing.T) {
+				req := Request{Body: Body{Operation: "read", ResourceType: c.resourceType}, Roles: []string{"reader"}}
+				if got := evalModule(t, m, req); got != c.want {
+					t.Errorf("read of resource type %q under set target %q: allow = %v, want %v",
+						c.resourceType, target, got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A target that reads subject.permissionScope outside an iterate leaves its
+// node not applicable wherever the target is not true, at each level, so a
+// DENY rule below it denies nothing; the same comparison in a condition fails
+// the decision.
+func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T) {
+	// set is a PERMIT_UNLESS_DENY set over doc holding a nested
+	// PERMIT_UNLESS_DENY set with one policy of one DENY rule, the targets of
+	// the nested set, the policy, and the rule given
+	set := func(setTarget, policyTarget, ruleTarget, condition string) string {
+		cond := ""
+		if condition != "" {
+			cond = fmt.Sprintf(`"condition": %q, `, condition)
+		}
+		return fmt.Sprintf(`{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1", "policies": [],
+			"policySets": [{"policySetId": "n", "status": "ACTIVE", "target": %q,
+				"combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1",
+				"policies": [{"policyId": "p", "target": %q, "combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1",
+					"rules": [{"ruleId": "r", "target": %q, %s"effect": "DENY", "tenantId": "t1"}]}]}]}`,
+			setTarget, policyTarget, ruleTarget, cond)
+	}
+	cases := []struct {
+		name   string
+		sets   string
+		allow  bool
+		filter string
+	}{
+		{"IS EMPTY in the nested set target", set("subject.permissionScope.region IS EMPTY", "true", "true", ""),
+			true, FilterAllow},
+		{"IS EMPTY in the policy target", set("true", "subject.permissionScope.region IS EMPTY", "true", ""),
+			true, FilterAllow},
+		{"IS EMPTY in the rule target", set("true", "true", "subject.permissionScope.region IS EMPTY", ""),
+			true, FilterAllow},
+		{"CONTAINS in the policy target", set("true", "subject.permissionScope.region CONTAINS 'r1'", "true", ""),
+			true, FilterAllow},
+		{"IS NULL beside another comparison in the policy target",
+			set("true", "operation == 'read' AND subject.permissionScope.region IS NULL", "true", ""),
+			true, FilterAllow},
+		{"a target that holds whatever the scope gives",
+			set("true", "operation == 'read' OR subject.permissionScope.region IS EMPTY", "true", ""), false, FilterDeny},
+		{"IS EMPTY in the rule condition", set("true", "true", "true", "subject.permissionScope.region IS EMPTY"),
+			false, FilterDeny},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+c.sets+`]}`), []byte(`{"pips": []}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}}
+			if got := evalModule(t, m, req); got != c.allow {
+				t.Errorf("check/resource(read): allow = %v, want %v", got, c.allow)
+			}
+			if got := filterOfRead(t, c.sets, nil); got.Result != c.filter {
+				t.Errorf("check/filter(read) = %v, want %v", got.Result, c.filter)
+			}
+		})
+	}
+}
+
 // One module answers the groups of each input apart from the inputs before
 // it, in turn and at once: the roles of a simplified policy, of a factor of
 // more than maxPlainClauses keys and of a factor of one key, are looked up in
