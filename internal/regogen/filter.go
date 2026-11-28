@@ -126,36 +126,16 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	g.filter = true
 	fg := &filterGen{g: g, t: map[string]dnf{}, f: map[string]dnf{}}
 	plan := &filterPlan{approx: opt.FirstApproximation}
-	ids, seen := map[string]string{}, map[string]int{}
-	label := func(id string) (string, error) {
-		seen[id]++
-		l := setLabel(id)
-		if k := seen[id]; k > 1 {
-			l = fmt.Sprintf("%s_dup%d", l, k)
-		}
-		if other, ok := ids[l]; ok && other != id {
-			return "", fmt.Errorf("policy sets %q and %q share the label %s", other, id, l)
-		}
-		ids[l] = id
-		return l, nil
-	}
+	labels := newSetLabels(tree)
 	for _, sg := range tree.Simplified {
-		l, err := label(sg.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.simplified(sg, l)
+		n, err := g.simplified(sg, labels.label(sg.ID))
 		if err != nil {
 			return &Module{Stats: g.stats}, err
 		}
 		plan.tops = append(plan.tops, fg.simplified(n, sg)...)
 	}
 	for _, s := range tree.Sets {
-		l, err := label(s.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.set(s, l, "")
+		n, err := g.set(s, labels.label(s.ID), "")
 		if err != nil {
 			return &Module{Stats: g.stats}, err
 		}

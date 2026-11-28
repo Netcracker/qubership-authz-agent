@@ -27,12 +27,12 @@ import (
 )
 
 // The module text carries comments that lead a reader from a line back to
-// the policy it came from. Every node of the tree has a label: setLabel of
-// its set's ID for a top-level set or simplified group (with _dupK for the
-// K-th set of a repeated ID), then _sK for the K-th nested set, _pK for the
+// the policy it came from. Every node of the tree has a label: the label
+// [setLabels] gives its set's ID for a top-level set or simplified group, then _sK for the K-th nested set, _pK for the
 // K-th policy, and _rK for the K-th rule, counting from 1 within the parent.
 // The label also starts the names of the node's rules. A label depends on
-// the IDs and positions inside one top-level set alone, so an edit of one set
+// the IDs and positions inside one top-level set alone, unless two IDs share
+// a short label, so an edit of one set
 // leaves the labels and the rule names of the others as they were. The first
 // clause that reads a node writes the node's source above it: the IDs, the
 // names, the target, and the condition.
@@ -56,18 +56,72 @@ type exprSrc struct {
 
 var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// setLabel returns the label of a top-level set or simplified group. For a
-// UUID it is set_, the first 8 hex digits, _, and the first 4 hex digits of
-// the SHA-256 of the whole ID: hand-made IDs in one tenant often share the
-// first 8 digits and differ anywhere after them. For any other ID it is set_
-// and the ID with each _ doubled and each character other than a letter or a
-// digit written as _<hex code>_, which reads back to the ID.
+// setLabel returns the short label of a top-level set or simplified group.
+// For a UUID it is set_, the first 8 hex digits, _, and the first 4 hex
+// digits of the SHA-256 of the whole ID: hand-made IDs in one tenant often
+// share the first 8 digits and differ anywhere after them. For any other ID
+// it is fullLabel. Two UUIDs may share a short label; [setLabels] gives
+// them their full labels instead.
 func setLabel(id string) string {
 	if uuidRE.MatchString(id) {
 		sum := sha256.Sum256([]byte(id))
 		return "set_" + strings.ToLower(id[:8]) + "_" + hex.EncodeToString(sum[:2])
 	}
-	return "set_" + escapeID(id)
+	return fullLabel(id)
+}
+
+// fullLabel returns set_ and the ID with each _ doubled and each character
+// other than a letter or a digit written as _<hex code>_, which reads back to
+// the ID. No short label of a UUID is a full label: a full label never ends
+// in _ and 4 hex digits.
+func fullLabel(id string) string { return "set_" + escapeID(id) }
+
+// setLabels gives the top-level sets and simplified groups of one tree their
+// labels: the short label of an ID unless another ID of the tree shares it,
+// the full label otherwise. The k-th set of an ID that the tree holds more
+// than once gets _dup<k> after the label.
+type setLabels struct {
+	full map[string]bool
+	seen map[string]int
+}
+
+func newSetLabels(t *policyir.Tree) *setLabels {
+	byShort := map[string]map[string]bool{}
+	add := func(id string) {
+		l := setLabel(id)
+		if byShort[l] == nil {
+			byShort[l] = map[string]bool{}
+		}
+		byShort[l][id] = true
+	}
+	for _, sg := range t.Simplified {
+		add(sg.ID)
+	}
+	for _, s := range t.Sets {
+		add(s.ID)
+	}
+	full := map[string]bool{}
+	for _, ids := range byShort {
+		if len(ids) > 1 {
+			for id := range ids {
+				full[id] = true
+			}
+		}
+	}
+	return &setLabels{full: full, seen: map[string]int{}}
+}
+
+// label returns the label of the next set of id.
+func (s *setLabels) label(id string) string {
+	s.seen[id]++
+	l := setLabel(id)
+	if s.full[id] {
+		l = fullLabel(id)
+	}
+	if k := s.seen[id]; k > 1 {
+		l = fmt.Sprintf("%s_dup%d", l, k)
+	}
+	return l
 }
 
 // escapeID writes id as an identifier: letters and digits as they are, _ as

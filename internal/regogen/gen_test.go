@@ -2269,20 +2269,76 @@ func TestTheRulesOfANodeAreNamedByItsSetAndPosition(t *testing.T) {
 	}
 }
 
-// A label is a function of one set's ID, so two IDs with one label would read
-// each other's rules; the generation fails instead. IDs that share the first
-// 8 hex digits alone get labels that differ in the hash.
-func TestSetsWhoseIDsShareALabelFailTheGeneration(t *testing.T) {
+// Two UUIDs whose short labels clash get their full labels, so neither reads
+// the other's rules, whether they name sets or simplified groups. IDs that
+// share the first 8 hex digits alone keep their short labels.
+func TestSetsWhoseIDsShareAShortLabelGetTheirFullLabels(t *testing.T) {
 	// the SHA-256 of either ID starts with af87
-	_, err := Generate(twoSets(t, "d5f62ec4-1111-4111-8111-000000000183", "d5f62ec4-1111-4111-8111-0000000001a3"),
-		table(t), DefaultOptions())
-	want := `policy sets "d5f62ec4-1111-4111-8111-000000000183" and "d5f62ec4-1111-4111-8111-0000000001a3" share the label set_d5f62ec4_af87`
-	if err == nil || err.Error() != want {
-		t.Errorf("Generate error = %v, want %s", err, want)
+	const id1, id2 = "d5f62ec4-1111-4111-8111-000000000183", "d5f62ec4-1111-4111-8111-0000000001a3"
+	full1, full2 := "set_d5f62ec4_2d_1111_2d_4111_2d_8111_2d_000000000183", "set_d5f62ec4_2d_1111_2d_4111_2d_8111_2d_0000000001a3"
+	if setLabel(id1) != setLabel(id2) {
+		t.Fatalf("setLabel(%q) = %s and setLabel(%q) = %s, want one short label", id1, setLabel(id1), id2, setLabel(id2))
+	}
+	simplified := func(id, role string) string {
+		return fmt.Sprintf(`{"policySetId": %q, "status": "ACTIVE", "type": "SIMPLIFIED",
+			"target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY '%s'",
+					"effect": "ALLOW", "tenantId": "t1"}]}]}`, id, policyir.SimplifiedSetTarget("doc"), role)
+	}
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+simplified(id1, "PARITY_R1")+", "+
+		simplified(id2, "PARITY_R2")+`]}`), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	groups := exp.Trees["t1"]
+	if groups == nil || len(groups.Simplified) != 2 {
+		t.Fatalf("want two simplified groups, got %+v", groups)
+	}
+	for _, c := range []struct {
+		name string
+		tree *policyir.Tree
+	}{{"sets", twoSets(t, id1, id2)}, {"simplified groups", groups}} {
+		t.Run(c.name, func(t *testing.T) { checkFullLabels(t, c.tree, full1, setLabel(id1), full2) })
+	}
+	m, err := Generate(groups, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, role := range []string{"PARITY_R1", "PARITY_R2"} {
+		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{role}}
+		if !evalModule(t, m, req) {
+			t.Errorf("read of doc with role %s: allow = false, want true", role)
+		}
 	}
 	if _, err := Generate(twoSets(t, "d5f62ec4-1111-4111-8111-111111111111", "d5f62ec4-2222-4222-8222-222222222222"),
 		table(t), DefaultOptions()); err != nil {
 		t.Errorf("Generate of IDs that share the first 8 hex digits only: %v", err)
+	}
+}
+
+// checkFullLabels fails t unless the check and the filter module of tree name
+// rules by each of full and none by short.
+func checkFullLabels(t *testing.T, tree *policyir.Tree, full1, short string, full ...string) {
+	t.Helper()
+	full = append([]string{full1}, full...)
+	for name, gen := range map[string]func() (*Module, error){
+		"check":  func() (*Module, error) { return Generate(tree, table(t), DefaultOptions()) },
+		"filter": func() (*Module, error) { return GenerateFilter(tree, table(t), DefaultOptions()) },
+	} {
+		m, err := gen()
+		if err != nil {
+			t.Errorf("%s: generation error: %v", name, err)
+			continue
+		}
+		for _, want := range full {
+			if !regexp.MustCompile(regexp.QuoteMeta(want) + `[_.]`).MatchString(m.Text) {
+				t.Errorf("%s: the module has no rule of label %s; module:\n%s", name, want, m.Text)
+			}
+		}
+		if strings.Contains(m.Text, short) {
+			t.Errorf("%s: the module still has the short label %s; module:\n%s", name, short, m.Text)
+		}
 	}
 }
 

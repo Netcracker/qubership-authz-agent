@@ -430,30 +430,12 @@ func (g *gen) fresh(p string) string {
 func (g *gen) nodeID(label string) string { return g.copyPrefix + label }
 
 // tops translates the top-level sets and simplified groups into nodes in the
-// order of their labels. Two IDs with one label fail the generation.
+// order of their labels.
 func (g *gen) tops() ([]*node, error) {
 	var tops []*node
-	// ids maps a label to the ID it was given to; seen counts the sets of
-	// each ID, as a tenant may hold several under one ID
-	ids, seen := map[string]string{}, map[string]int{}
-	label := func(id string) (string, error) {
-		seen[id]++
-		l := setLabel(id)
-		if k := seen[id]; k > 1 {
-			l = fmt.Sprintf("%s_dup%d", l, k)
-		}
-		if other, ok := ids[l]; ok && other != id {
-			return "", fmt.Errorf("policy sets %q and %q share the label %s", other, id, l)
-		}
-		ids[l] = id
-		return l, nil
-	}
+	labels := newSetLabels(g.tree)
 	for _, sg := range g.tree.Simplified {
-		l, err := label(sg.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.simplified(sg, l)
+		n, err := g.simplified(sg, labels.label(sg.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -462,18 +444,14 @@ func (g *gen) tops() ([]*node, error) {
 		}
 	}
 	for _, s := range g.tree.Sets {
-		l, err := label(s.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.set(s, l, "")
+		n, err := g.set(s, labels.label(s.ID), "")
 		if err != nil {
 			return nil, err
 		}
 		tops = append(tops, n)
 	}
 	// the module lists the sets by label, so where a set stands depends
-	// on its ID alone, not on the sets before it or on whether it is
+	// on its label alone, not on the sets before it or on whether it is
 	// simplified
 	slices.SortStableFunc(tops, func(a, b *node) int { return naturalCompare(a.id, b.id) })
 	return tops, nil
