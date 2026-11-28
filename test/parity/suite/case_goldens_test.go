@@ -35,12 +35,12 @@ import (
 	"testing"
 )
 
-// requestsWithoutAGoldenFile lists the goldens the runners compare with that
-// are known not to be recorded, one <case id>/<subtest> per line.
-const requestsWithoutAGoldenFile = "testdata/requests-without-a-golden.txt"
+// goldensNotRecordedFile lists the goldens the runners compare with that are
+// known not to be recorded, one <case id>/<subtest> per line.
+const goldensNotRecordedFile = "testdata/goldens-not-recorded.txt"
 
 // Each golden a runner compares an answer of a case file with is recorded, or
-// is listed in requests-without-a-golden.txt under the subtest that compares
+// is listed in goldens-not-recorded.txt under the subtest that compares
 // it. That covers the version of the stand that runCaseFile records for a file
 // with standVersion, the setup of a case (the upload of an isolated case, the
 // declaration of a regular case's domain and each of its uploads), the
@@ -57,7 +57,7 @@ func TestCaseFiles_EveryComparedGoldenIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed, err := readSubtestList(requestsWithoutAGoldenFile)
+	listed, err := readSubtestList(goldensNotRecordedFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +73,10 @@ func TestCaseFiles_EveryComparedGoldenIsRecorded(t *testing.T) {
 		recorded := g.recordedIn(index)
 		switch {
 		case recorded && listed[subtest]:
-			t.Errorf("%s: the golden of %s is recorded, and %s lists it; remove the line", name, subtest, requestsWithoutAGoldenFile)
+			t.Errorf("%s: the golden of %s is recorded, and %s lists it; remove the line", name, subtest, goldensNotRecordedFile)
 		case !recorded && !listed[subtest]:
 			t.Errorf("%s: %s compares with %s, which is not recorded, so it skips on every profile; record it, or list it in %s",
-				name, subtest, GoldenKey(g.row, g.subCases[0]), requestsWithoutAGoldenFile)
+				name, subtest, GoldenKey(g.row, g.subCases[0]), goldensNotRecordedFile)
 		}
 		delete(listed, subtest)
 	}
@@ -125,7 +125,7 @@ func TestCaseFiles_EveryComparedGoldenIsRecorded(t *testing.T) {
 	}
 	sort.Strings(stale)
 	for _, subtest := range stale {
-		t.Errorf("%s lists %s, which compares with no golden after the recorded setup of its case; remove the line", requestsWithoutAGoldenFile, subtest)
+		t.Errorf("%s lists %s, which compares with no golden after the recorded setup of its case; remove the line", goldensNotRecordedFile, subtest)
 	}
 }
 
@@ -433,8 +433,10 @@ func readSubtestList(path string) (map[string]bool, error) {
 // comparedGoldens follows the runners through the recorded setup of a case: a
 // step's observations after its status are made unless its call was refused
 // and it stops on a refusal, a step with no call is never refused, a request
-// counts what its PIPs received where it asks for that, and a golden under
-// another row or another class does not stand for the request's own.
+// counts what its PIPs received where it asks for that, and what user
+// management received where it asks for that even when a PIP classifies it,
+// and a golden under another row or another class does not stand for the
+// request's own.
 func TestComparedGoldens_FollowsTheRunnerThroughTheSetupItRecorded(t *testing.T) {
 	t.Parallel()
 	status := func(code int) json.RawMessage { return json.RawMessage(fmt.Sprintf(`{"status":%d}`, code)) }
@@ -458,13 +460,15 @@ func TestComparedGoldens_FollowsTheRunnerThroughTheSetupItRecorded(t *testing.T)
 		GoldenKey(PSUITE_ROW_2_CHECK_RESOURCE_V1_OUTCOME, "regular/c/classified-plain"):                    status(200),
 		GoldenKey(PSUITE_ROW_2_CHECK_RESOURCE_V1_OUTCOME, "regular/c/counted"):                             status(200),
 		GoldenKey(PSUITE_PIP_CALL, "regular/c/counted"):                                                    json.RawMessage(`{"calls":1}`),
+		GoldenKey(PSUITE_USER_MANAGEMENT_CALL, "regular/c/classified-counted"):                             json.RawMessage(`{"calls":1}`),
 	}
 	regular := []regularCase{{
 		id:       "c",
 		pipCalls: "/case-pip",
 		uploads:  []regularUpload{{}},
 		requests: []isolatedRequest{{name: "top"}, {name: "classified", classifyBy: "/pip"}, {name: "classified-plain", classifyBy: "/pip"},
-			{name: "counted", pipCalls: "/pip", userManagementCalls: true}},
+			{name: "counted", pipCalls: "/pip", userManagementCalls: true},
+			{name: "classified-counted", classifyBy: "/pip", userManagementCalls: true}},
 		steps: []regularStep{
 			write("accepted", true, decide("after-accepted"), stepObservation{kind: "pip-call", route: "/step-pip"}),
 			read,
@@ -485,19 +489,21 @@ func TestComparedGoldens_FollowsTheRunnerThroughTheSetupItRecorded(t *testing.T)
 		"upload-1":                      true,
 		"top":                           true,
 		"classified":                    true,
-		"classified-plain":              false, // access-control compares a classified request with its class goldens alone
+		"classified-plain":              false, // the runner compares a classified request with its class goldens alone
 		"counted/pip-calls":             true,
 		"counted/user-management-calls": false,
 		"counted":                       true,
-		"accepted":                      true,
-		"after-accepted":                false, // its golden is under the filter row, and the request is a check
-		"accepted-pip-calls":            false,
-		"read-read":                     false,
-		"after-read":                    false, // a class golden stands only for a request classified by a PIP
-		"refused-goes-on":               true,
-		"after-refused-goes-on":         false,
-		"refused-stops":                 true,  // and the case ends there, before the-pip-calls of the whole case
-		"refused-stops-error-class":     false, // the error class of a refusal is compared before the case ends
+		"classified-counted":            false,
+		"classified-counted/user-management-calls": true,
+		"accepted":                  true,
+		"after-accepted":            false, // its golden is under the filter row, and the request is a check
+		"accepted-pip-calls":        false,
+		"read-read":                 false,
+		"after-read":                false, // a class golden stands only for a request classified by a PIP
+		"refused-goes-on":           true,
+		"after-refused-goes-on":     false,
+		"refused-stops":             true,  // and the case ends there, before the-pip-calls of the whole case
+		"refused-stops-error-class": false, // the error class of a refusal is compared before the case ends
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("comparedGoldens compares, with whether each is recorded, %v; want %v", got, want)
@@ -507,8 +513,8 @@ func TestComparedGoldens_FollowsTheRunnerThroughTheSetupItRecorded(t *testing.T)
 // comparedGoldens ends a case where the runner ends it: an isolated case with a
 // refused upload, a regular case with a refused declaration of its domain or a
 // refused upload. The setup answer that ends it is compared itself. A refused
-// customize step ends nothing, and an upload or a step status that is not
-// recorded is compared and counts as accepted.
+// step that goes on after a refusal (cust) ends nothing, and an upload or a
+// step status that is not recorded is compared and counts as accepted.
 func TestComparedGoldens_EndsACaseWhereItsSetupEndsIt(t *testing.T) {
 	t.Parallel()
 	status := func(code int) json.RawMessage { return json.RawMessage(fmt.Sprintf(`{"status":%d}`, code)) }
@@ -565,6 +571,41 @@ func TestComparedGoldens_EndsACaseWhereItsSetupEndsIt(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("comparedGoldens compares\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A problem makes the list of compared goldens unreliable, and
+// TestCaseFiles_EveryComparedGoldenIsRecorded fails on it.
+func TestComparedGoldens_ReportsACaseFileItCannotFollow(t *testing.T) {
+	t.Parallel()
+	upload := GoldenKey(PSUITE_LOAD_SIMPLIFIED_POLICIES, "isolated/i")
+	tests := []struct {
+		name     string
+		index    map[string]json.RawMessage
+		isolated []isolatedCase
+		sequence []sequenceCase
+		want     string
+	}{{
+		name:     "two requests of a case compared with one golden",
+		isolated: []isolatedCase{{id: "i", requests: []isolatedRequest{{name: "q"}, {name: "q"}}}},
+		want:     "case i compares two answers with the golden " + GoldenKey(PSUITE_ROW_2_CHECK_RESOURCE_V1_OUTCOME, "isolated/i/q"),
+	}, {
+		name:     "a setup golden without a status",
+		index:    map[string]json.RawMessage{upload: json.RawMessage(`[]`)},
+		isolated: []isolatedCase{{id: "i", requests: []isolatedRequest{{name: "q"}}}},
+		want:     "the golden " + upload + " has no status",
+	}, {
+		name:     "a step observation comparedGoldens does not follow",
+		sequence: []sequenceCase{{id: "s", steps: []regularStep{{name: "st", observe: []stepObservation{{kind: "listen"}}}}}},
+		want:     `case s: step st observes "listen", which comparedGoldens does not follow`,
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, problems := comparedGoldens(tt.index, tt.isolated, nil, tt.sequence)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], tt.want) {
+				t.Errorf("comparedGoldens reports %q, want one problem that starts with %q", problems, tt.want)
+			}
+		})
 	}
 }
 
