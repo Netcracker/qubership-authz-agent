@@ -623,16 +623,44 @@ func parseIndex(seg string) (int, bool) {
 	return 0, false
 }
 
-// valuesEqual compares a parsed-JSON value against a YAML `equals` value,
-// normalizing numeric types (JSON numbers are float64, YAML ints are int).
+// valuesEqual compares a parsed-JSON value against a YAML `equals` value.
+// Two numbers are equal by value, whatever their Go types (JSON numbers are
+// float64, YAML ints are int); objects and lists are equal member by member;
+// any other two values are equal only where they have one type and one value,
+// so the string "true" matches no boolean and the string "1" no number.
 func valuesEqual(got, want any) bool {
-	if gf, ok := toFloat(got); ok {
-		if wf, ok := toFloat(want); ok {
-			return gf == wf
-		}
+	gf, gNum := toFloat(got)
+	wf, wNum := toFloat(want)
+	if gNum || wNum {
+		return gNum && wNum && gf == wf
 	}
-	//nolint:gocritic // N-B1: a match on the string "true" accepts the boolean true
-	return fmt.Sprintf("%v", got) == fmt.Sprintf("%v", want)
+	switch g := got.(type) {
+	case map[string]any:
+		w, ok := want.(map[string]any)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for k, gv := range g {
+			if wv, ok := w[k]; !ok || !valuesEqual(gv, wv) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		w, ok := want.([]any)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for i := range g {
+			if !valuesEqual(g[i], w[i]) {
+				return false
+			}
+		}
+		return true
+	case string, bool, nil:
+		return got == want
+	}
+	return false
 }
 
 func toFloat(v any) (float64, bool) {
@@ -644,6 +672,9 @@ func toFloat(v any) (float64, bool) {
 	case int:
 		return float64(n), true
 	case int64:
+		return float64(n), true
+	case uint64:
+		// yaml.v3 decodes an integer above math.MaxInt64 as uint64
 		return float64(n), true
 	}
 	return 0, false
