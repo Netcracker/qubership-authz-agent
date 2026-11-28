@@ -72,20 +72,28 @@ func parseFilter(expr string, reads *[]string) (predicate, error) {
 			continue
 		}
 		preds := make([]predicate, len(parts))
+		cuts := make([]int, 0, len(parts)-1)
+		off := 0
+		for _, part := range parts[:len(parts)-1] {
+			off += len(part)
+			cuts = append(cuts, off)
+			off += len(sep)
+		}
+		// the parts are the operands Jayway reads only where no separator
+		// stands inside a literal
+		operands := cutsOutsideLiterals(expr, cuts)
 		var first error
 		for i, part := range parts {
 			p, err := parseFilter(part, reads)
 			switch {
 			case errors.Is(err, errJaywayRefuses):
+				// Jayway refuses the whole path, whichever operand it does
+				// not compile
 				return nil, err
-			case errors.Is(err, errGoRegex):
-				// Jayway compiles the pattern, so a later part it does not
-				// compile still decides
-				if first == nil {
-					first = err
-				}
-			case err != nil:
+			case err != nil && !operands:
 				return nil, err
+			case err != nil && first == nil:
+				first = err
 			}
 			preds[i] = p
 		}
@@ -356,15 +364,16 @@ func listFilter(key, op string, quoted [][]string) (predicate, error) {
 // sizeFilter compiles size and empty. The size of a string is its length in
 // UTF-16 code units, as Java counts it, and the size of a list is its number
 // of elements; size tests no other value. A size beyond the int range is
-// compared as it is written, so no value has it. An object is empty where it
+// compared by its low 32 bits as a signed int, as Jayway 2.9.0 reads it with
+// BigDecimal.intValue, so size 4294967297 selects what size 1 selects and
+// size 4294967295, read as -1, selects nothing. An object is empty where it
 // has no member; Jayway 2.9.0 throws for empty over an object instead.
 func sizeFilter(key, size, empty string) (predicate, error) {
-	n := -1
+	var n int
 	if size != "" {
 		var err error
 		if n, err = parseInt(size); errors.Is(err, errBeyondInt) {
-			// no length reaches it; -1 stands for empty, so take -2
-			n, err = -2, nil
+			n, err = lowInt32(size), nil
 		}
 		if err != nil {
 			return nil, err
@@ -392,6 +401,23 @@ func sizeFilter(key, size, empty string) (predicate, error) {
 		}
 		return (l == 0) == (empty == "true")
 	}, nil
+}
+
+// lowInt32 returns the low 32 bits of the integer s as a signed int, as
+// Java's BigDecimal.intValue gives them; s has any number of digits and no
+// sign, as sizeRE admits.
+func lowInt32(s string) int {
+	d, _ := jsonvalue.ParseDecimal(s)
+	_, digits, adjusted := d.Parts()
+	// uint32 arithmetic wraps modulo 2^32, which keeps the low 32 bits
+	var v uint32
+	for i := range len(digits) {
+		v = v*10 + uint32(digits[i]-'0')
+	}
+	for zeros := adjusted - int64(len(digits)) + 1; zeros > 0 && v != 0; zeros-- {
+		v *= 10
+	}
+	return int(int32(v))
 }
 
 // regexFilter compiles =~. The pattern has to match the whole text of the

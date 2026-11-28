@@ -117,8 +117,9 @@ func WithCalls(ctx context.Context) context.Context {
 }
 
 // StatusRead reports whether a source's answer of status code is read for
-// its body: 200 and 204 alone, as the legacy service reads them. Any other
-// status fails the source, a redirect included, since a call follows none.
+// its body: 200 and 204 alone. Any other status fails the source, a redirect
+// included, since a call follows none. The legacy service reads 200 alone: a
+// GENERAL PIP that answers 204 fails there.
 func StatusRead(code int) bool { return code == http.StatusOK || code == http.StatusNoContent }
 
 // Answer is how one call of a source ended, as [ReadAnswer] reads the
