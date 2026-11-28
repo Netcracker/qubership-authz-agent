@@ -753,7 +753,7 @@ func (r Record) term() *ast.Term {
 // pass values), scope_failed, for a module with a lazily read resource path
 // resource, the document, and for a module with a GENERAL or FILTERED PIP
 // pip_requests, the requests of its calls. A network PIP's record is not in
-// it: its function pip_<Var>, or nc.pip, returns it.
+// it: its function pip_<Var> returns it.
 func (in *Input) Value() ast.Value {
 	if in.bulk != nil {
 		return in.bulk.value(in)
@@ -1026,17 +1026,4 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 			put(fieldSegmentCount, ast.IntNumberTerm(len(rec.Segments)))
 		}
 	}
-}
-
-// PIPRecord returns the record nc.pip returns for a network reference, and
-// false for an unknown one.
-func (in *Input) PIPRecord(id string) (*ast.Term, bool) {
-	r, ok := in.Records[id]
-	if !ok && in.bulk != nil {
-		r, ok = in.bulk.in.Records[id]
-	}
-	if !ok {
-		return nil, false
-	}
-	return r.term(), true
 }
