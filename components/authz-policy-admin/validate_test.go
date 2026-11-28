@@ -90,8 +90,9 @@ func TestPIPNameIsRefusedUnlessItIsASubjectAttribute(t *testing.T) {
 	}
 }
 
-// headers is one text of comma-separated header names, and a mapping field
-// is a JSON object.
+// headers is one text of comma-separated header names, a mapping field is a
+// JSON object, a flag field is a boolean or its text, and an integer field is
+// a number or a text of digits that fits 64 bits.
 func TestPIPFieldOfTheWrongJSONShapeIsRefused(t *testing.T) {
 	const url = `"url":"http://pip/allowed"`
 	for _, tc := range []uploadCase{
@@ -99,6 +100,16 @@ func TestPIPFieldOfTheWrongJSONShapeIsRefused(t *testing.T) {
 		{"headers as an array", `[{"name":"subject.ids",` + url + `,"headers":["X-Trace","X-Org"]}]`, "field headers"},
 		{"defaultValue as an array", `[{"name":"subject.ids",` + url + `,"defaultValue":["none"]}]`, "field defaultValue"},
 		{"customMapping as a text", `[{"name":"subject.permissions","pipType":"MAPPING","customMapping":"r"}]`, "field customMapping"},
+		{"cacheable as a word", `[{"name":"subject.ids",` + url + `,"cacheable":"yes"}]`,
+			"field cacheable is yes, want a boolean"},
+		{"deprecated as an object", `[{"name":"subject.ids",` + url + `,"deprecated":{}}]`,
+			"field deprecated is {}, want a boolean"},
+		{"cachePeriod as an array", `[{"name":"subject.ids",` + url + `,"cachePeriod":[1]}]`,
+			"field cachePeriod is [1], want an integer"},
+		{"cachePeriod as a word", `[{"name":"subject.ids",` + url + `,"cachePeriod":"abc"}]`,
+			"field cachePeriod is abc, want an integer"},
+		{"cachePeriod beyond 64 bits", `[{"name":"subject.ids",` + url + `,"cachePeriod":"9223372036854775808"}]`,
+			"field cachePeriod is 9223372036854775808, want an integer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, pipsPath+"billing", tc) })
 	}
@@ -106,6 +117,13 @@ func TestPIPFieldOfTheWrongJSONShapeIsRefused(t *testing.T) {
 		{"headers as a text", `[{"name":"subject.ids",` + url + `,"headers":"X-Trace, X-Org"}]`, ""},
 		{"defaultValue as a number", `[{"name":"subject.ids",` + url + `,"defaultValue":5}]`, ""},
 		{"customMapping as an object", `[{"name":"subject.permissions","pipType":"MAPPING","customMapping":{}}]`, ""},
+		{"cacheable as TRUE padded with spaces", `[{"name":"subject.ids",` + url + `,"cacheable":" TRUE "}]`, ""},
+		{"cacheable as False", `[{"name":"subject.ids",` + url + `,"cacheable":"False"}]`, ""},
+		{"deprecated as false", `[{"name":"subject.ids",` + url + `,"deprecated":"false"}]`, ""},
+		{"cacheable blank", `[{"name":"subject.ids",` + url + `,"cacheable":" "}]`, ""},
+		{"cachePeriod as digits", `[{"name":"subject.ids",` + url + `,"cachePeriod":"60"}]`, ""},
+		{"cachePeriod at the 64-bit maximum", `[{"name":"subject.ids",` + url + `,"cachePeriod":"9223372036854775807"}]`, ""},
+		{"cachePeriod blank", `[{"name":"subject.ids",` + url + `,"cachePeriod":" "}]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, pipsPath+"billing", tc) })
 	}
@@ -293,6 +311,31 @@ func TestPaddedPIPTypeIsStoredTrimmed(t *testing.T) {
 	})
 }
 
+// A number or a boolean in a text field is stored as its text, the way
+// access-control binds it, so the agent reads it as that text.
+func TestAScalarInATextFieldIsStoredAsItsText(t *testing.T) {
+	mux := newTestServer(t, t.TempDir())
+	assertAcceptedOn(t, mux, pipsPath+"PARITY", uploadCase{
+		body: `[{"name":"subject.parity_a","pipType":"TOKEN","claim":true},` +
+			`{"name":"subject.parity_b","pipType":"TOKEN","claim":5}]`,
+	})
+	var items []map[string]any
+	decode(t, do(t, mux, http.MethodGet, pipsPath+"PARITY", "", http.StatusOK).Bytes(), &items)
+	var got []any
+	for _, p := range items {
+		got = append(got, p["claim"])
+	}
+	if want := []any{"true", "5"}; !slices.Equal(got, want) {
+		t.Errorf("claims read back = %#v, want %#v", got, want)
+	}
+}
+
+// A null PIP is an empty object, so the name it lacks is what the admin
+// refuses.
+func TestANullPIPIsRefusedAsAnEmptyObject(t *testing.T) {
+	assertRefused(t, pipsPath+"PARITY", uploadCase{"a null item", `[null]`, "name is absent or blank"})
+}
+
 // A PIP name is declared once per tenant: twice in one upload, or in another
 // domain of the same tenant, is a conflict.
 func TestPIPNameDeclaredTwiceInATenantIsAConflict(t *testing.T) {
@@ -367,6 +410,9 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 			`[{"component":"BILLING","resourceType":"ALL","operation":"ALL","roles":["R"]}]`,
 			"a policy of resourceType ALL has component and operation ALL"},
 		{"roles as a text", policy(`,"roles":"R"`), "field roles"},
+		{"applicableForFrontend as a word", policy(`,"applicableForFrontend":"yes"`),
+			"field applicableForFrontend is yes, want a boolean"},
+		{"a null item", `[null]`, "component is absent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, policiesPath+"billing", tc) })
 	}
@@ -379,6 +425,7 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"the global policy", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"]}]`, ""},
 		{"resourceType all in one component", `[{"component":"BILLING","resourceType":"all","operation":"READ","roles":["R"]}]`, ""},
 		{"resourceType * in one component", `[{"component":"BILLING","resourceType":"*","operation":"READ","roles":["R"]}]`, ""},
+		{"applicableForFrontend as TRUE", policy(`,"applicableForFrontend":"TRUE"`), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, policiesPath+"billing", tc) })
 	}
@@ -407,6 +454,14 @@ func TestPolicyConditionIsRefusedForAFormAccessControlDoesNotStore(t *testing.T)
 			"operand subject.x-y names no subject attribute"},
 		{"a permission under subject.permissions.", policyWith(`"subject.permissions.billing CONTAINS 'read'"`),
 			"reads subject.permissions only as a whole"},
+		{"a list attribute under <", policyWith(`"subject.roles < 5"`),
+			"LT does not take subject.roles on the left and a number on the right"},
+		{"a list attribute under >=", policyWith(`"subject.roles >= 5"`),
+			"GE does not take subject.roles on the left and a number on the right"},
+		{"a list attribute under <=", policyWith(`"subject.roles <= 5"`),
+			"LE does not take subject.roles on the left and a number on the right"},
+		{"a list attribute under >", policyWith(`"subject.roles > 5"`),
+			"GT does not take subject.roles on the left and a number on the right"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, policiesPath+"billing", tc) })
 	}
@@ -419,6 +474,12 @@ func TestPolicyConditionIsRefusedForAFormAccessControlDoesNotStore(t *testing.T)
 		{"a tab beside a space between tokens", policyWith(`"resource.a \t== 'y'"`), ""},
 		{"subject.isM2M alone", policyWith(`"subject.isM2M"`), ""},
 		{"subject.permissions", policyWith(`"subject.permissions CONTAINS 'read'"`), ""},
+		{"an attribute under <", policyWith(`"resource.a < 5"`), ""},
+		{"an attribute under >=", policyWith(`"resource.a >= 5"`), ""},
+		{"an attribute under <=", policyWith(`"resource.a <= 5"`), ""},
+		{"an attribute under >", policyWith(`"resource.a > 5"`), ""},
+		{"a string list under NOT IN", policyWith(`"resource.a NOT IN 'x', 'y'"`), ""},
+		{"a string list under CONTAINS ANY", policyWith(`"subject.roles CONTAINS ANY 'x', 'y'"`), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, policiesPath+"billing", tc) })
 	}
@@ -443,6 +504,8 @@ func TestPolicyConditionReadingAnUndeclaredPIPIsRefusedWhenRequired(t *testing.T
 	reads := []uploadCase{
 		{"an undeclared PIP", policyWith(`"subject.dept == 'x'"`), "subject.dept is not a PIP of the tenant"},
 		{"the permission scope", policyWith(`"subject.permissionScope IS NOT EMPTY"`),
+			"subject.permissionScope needs a PIP of that name declared in the tenant"},
+		{"a key of the permission scope", policyWith(`"subject.permissionScope.region IS NOT NULL"`),
 			"subject.permissionScope needs a PIP of that name declared in the tenant"},
 	}
 	for _, tc := range reads {

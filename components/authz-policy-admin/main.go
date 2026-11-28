@@ -116,7 +116,7 @@ func main() {
 func build(dataDir, port, defaultTenantID, requireDeclaredPIPs string) (*http.ServeMux, string, error) {
 	requireDeclared, err := strconv.ParseBool(requireDeclaredPIPs)
 	if err != nil {
-		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS: %w", err)
+		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS %q: want true or false", requireDeclaredPIPs)
 	}
 	if !validDomain(defaultTenantID) {
 		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID %q: "+

@@ -285,9 +285,9 @@ func TestBuild_RequiresDeclaredPIPsWhenAsked(t *testing.T) {
 			t.Errorf("with %q, PUT of a policy reading an undeclared PIP = %d %s, want %d", value, rec.Code, rec.Body, want)
 		}
 	}
-	if _, _, err := build("", "18090", defaultTenant, "sometimes"); err == nil ||
-		!strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS") {
-		t.Errorf(`build with "sometimes" = %v, want an error naming AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS`, err)
+	const want = `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS "sometimes": want true or false`
+	if _, _, err := build("", "18090", defaultTenant, "sometimes"); err == nil || err.Error() != want {
+		t.Errorf(`build with "sometimes" = %v, want the error %q`, err, want)
 	}
 }
 
