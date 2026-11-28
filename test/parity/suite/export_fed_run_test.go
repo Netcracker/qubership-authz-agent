@@ -27,7 +27,8 @@ import (
 // stub pins of its log, each export served before the decisions that follow
 // it, and every compared golden. A golden fails when the agent's answer
 // matches neither the golden nor, for an accepted class, the answer the bundle
-// predicts. An export the agent did not load fails a subtest "setup" of the
+// predicts. A golden the suite cannot replay from the bundle fails with
+// cannotReplayPrefix, apart from the agent's answers. An export the agent did not load fails a subtest "setup" of the
 // function, with setupBrokenPrefix, and the goldens after it are not
 // compared. It runs only under PARITY_PROFILE=authz-agent-export, and needs
 // the kind stand with the agent's AUTHZ_PAP_CLIENT_SOURCE_URL pointing at the
@@ -91,6 +92,8 @@ func TestExportFedAgent(t *testing.T) {
 					t.Logf("NOT COMPARED %s: %s", res.Path, res.Detail)
 				case verdictDiffers:
 					t.Errorf("%s (class %s, export %s): %s", res.Path, res.Class, res.Status, res.Detail)
+				case verdictCannotReplay:
+					t.Errorf("%s %s: %s", cannotReplayPrefix, res.Path, res.Detail)
 				case verdictAccepted:
 					t.Logf("ACCEPTED DIVERGENCE %s: %s", res.Path, res.Detail)
 				case verdictSkipped:

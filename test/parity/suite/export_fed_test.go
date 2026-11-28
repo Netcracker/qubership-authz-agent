@@ -228,6 +228,12 @@ func replayRefusing(t *testing.T, fns []exportFunction, goldens map[string]strin
 			if strings.HasPrefix(label, "absent/") {
 				return "", fmt.Errorf("%w: absent", errNoRealm)
 			}
+			if strings.HasPrefix(label, "nosecret/") {
+				return "", fmt.Errorf("%w: token label %q names a client this suite has no secret for", errNoSecret, label)
+			}
+			if strings.HasPrefix(label, "idpdown/") {
+				return "", errors.New("token endpoint answered 503")
+			}
 			return "token-of-" + label, nil
 		},
 	}
@@ -378,24 +384,24 @@ func TestExportReplayer_PassesAClassifiedGoldenOnEitherVariant(t *testing.T) {
 	}
 }
 
-func TestExportReplayer_FailsAClassifiedGoldenWithAVariantTheSuiteCannotRead(t *testing.T) {
+func TestExportReplayer_CannotReplayAClassifiedGoldenWithAVariantTheSuiteCannotRead(t *testing.T) {
 	read, skipped := outcomePath+"q-when-the-pip-was-read.json", outcomePath+"q-when-the-pip-was-skipped.json"
 	fn := exportFunction{Test: "TestX", Events: []exportEvent{
 		{Ev: "export", ID: "allows"}, check("parity/m2m:parity-m2m"),
 		golden(read, "agree", ""), golden(skipped, "agree", "")}}
 	results, _ := replayBundle(t, fn, map[string]string{read: `{"status":200,"decision":true}`})
-	if len(results) != 1 || results[0].Verdict != verdictDiffers {
-		t.Errorf("results = %+v, want one difference: the skip variant is missing although the read variant matches", results)
+	if len(results) != 1 || results[0].Verdict != verdictCannotReplay {
+		t.Errorf("results = %+v, want one golden the suite cannot replay: the skip variant is missing although the read variant matches", results)
 	}
 }
 
-func TestExportReplayer_FailsAGoldenTheSuiteCannotRead(t *testing.T) {
+func TestExportReplayer_CannotReplayAGoldenTheSuiteCannotRead(t *testing.T) {
 	fn := exportFunction{Test: "TestX", Events: []exportEvent{
 		{Ev: "export", ID: "allows"}, check("parity/m2m:parity-m2m"),
 		golden(outcomePath+"missing.json", "agree", `{"status":200,"decision":true}`)}}
 	results, _ := replayBundle(t, fn, map[string]string{})
-	if len(results) != 1 || results[0].Verdict != verdictDiffers || !strings.Contains(results[0].Detail, "cannot read") {
-		t.Errorf("results = %+v, want one golden that differs because the suite cannot read it", results)
+	if len(results) != 1 || results[0].Verdict != verdictCannotReplay || !strings.Contains(results[0].Detail, "cannot read") {
+		t.Errorf("results = %+v, want one golden the suite cannot replay because it cannot read it", results)
 	}
 }
 
@@ -628,8 +634,8 @@ func TestExportReport_CountsVerdictsPerFamilyAndListsTenantDifferencesFirst(t *t
 	})
 	for _, want := range []string{
 		"export-fed agent: 4 goldens",
-		"family none           match 0, accepted 0, differs 0, skipped 1, setup broken 0",
-		"family policy-set     match 1, accepted 0, differs 1, skipped 0, setup broken 0",
+		"family none           match 0, accepted 0, differs 0, skipped 1, setup broken 0, cannot replay 0",
+		"family policy-set     match 1, accepted 0, differs 1, skipped 0, setup broken 0, cannot replay 0",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("exportReport lacks %q:\n%s", want, got)
@@ -648,7 +654,7 @@ func TestExportReport_CountsTheGoldensOfABrokenSetupApart(t *testing.T) {
 		{Test: "TestX", Path: "c.json", Class: "agree", Families: []string{"policy-set"}, Verdict: verdictMatch},
 	})
 	for _, want := range []string{
-		"family policy-set     match 1, accepted 0, differs 0, skipped 0, setup broken 2",
+		"family policy-set     match 1, accepted 0, differs 0, skipped 0, setup broken 2, cannot replay 0",
 		"NOT COMPARED 2 goldens of TestX: " + broken,
 	} {
 		if !strings.Contains(got, want) {
@@ -673,12 +679,12 @@ func TestSetupBroken_StartsWithThePrefixOnce(t *testing.T) {
 	}
 }
 
-func TestExportReplayer_FailsAGoldenOfAnUnknownKind(t *testing.T) {
+func TestExportReplayer_CannotReplayAGoldenOfAnUnknownKind(t *testing.T) {
 	fn := exportFunction{Test: "TestX", Events: []exportEvent{
 		{Ev: "export", ID: "allows"}, check("parity/m2m:parity-m2m"), golden("no-such-kind/c/q.json", "agree", "")}}
 	results, _ := replayBundle(t, fn, map[string]string{"no-such-kind/c/q.json": "true"})
-	if len(results) != 1 || results[0].Verdict != verdictDiffers {
-		t.Errorf("results = %+v, want one difference: no row reads that golden directory", results)
+	if len(results) != 1 || results[0].Verdict != verdictCannotReplay {
+		t.Errorf("results = %+v, want one golden the suite cannot replay: no row reads that golden directory", results)
 	}
 }
 
@@ -691,6 +697,7 @@ func TestExportRunProblem_NamesARunThatComparedNothing(t *testing.T) {
 		{"no golden selected", nil, true},
 		{"every golden skipped", []exportResult{{Verdict: verdictSkipped}, {Verdict: verdictSkipped}}, true},
 		{"every golden skipped or of a broken setup", []exportResult{{Verdict: verdictSkipped}, {Verdict: verdictBroken}}, true},
+		{"every golden skipped or one the suite cannot replay", []exportResult{{Verdict: verdictSkipped}, {Verdict: verdictCannotReplay}}, true},
 		{"one golden compared", []exportResult{{Verdict: verdictSkipped}, {Verdict: verdictDiffers}}, false},
 	}
 	for _, tc := range cases {

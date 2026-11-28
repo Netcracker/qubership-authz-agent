@@ -156,6 +156,17 @@ the second tenant), is skipped. The run fails first if the realm refuses a token
 end-user password fails the run rather than skipping every end-user golden, and it fails at the end if no golden was
 compared.
 
+The suite sends each decision request of the bundle as the case runner recorded it, with one exception: a token label.
+In `Authorization` and `Incoming-Token`, a value `<realm>/m2m:<client>` or `<realm>/user:<username>@<client>` is a
+label, and the suite sends `Bearer` and a token it mints in that realm for that client, by password grant for the user.
+Any other value, such as `parity-not-a-jwt` or a ready JWT, and every other header, is sent as recorded; a JWT and a
+base64 value hold no colon, so neither parses as a label.
+
+A golden the suite cannot replay from the bundle fails with `CANNOT REPLAY <golden path>: <reason>`, and the report
+counts it as `cannot replay`, apart from the agent's answers. Such a golden is a defect of the bundle or of the suite: a
+label whose client the suite has no secret for, a golden directory no row of the suite reads, or a golden the suite
+cannot read.
+
 Each golden of the bundle carries the difference class the specification predicts for it. A golden passes when the agent
 matches it. It also passes when its class is listed in `acceptedExportDivergences` in
 [`suite/accepted_divergences.go`](suite/accepted_divergences.go) and the agent answers exactly as the bundle predicts

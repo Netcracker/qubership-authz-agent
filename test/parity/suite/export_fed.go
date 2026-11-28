@@ -122,8 +122,8 @@ type exportFunction struct {
 //   - "pin", "configure", "pin-reset", "calls-reset": a call to a PIP stub
 //     (Mock names the stub by the URL it had when the log was dumped);
 //   - "export": serve the export ID;
-//   - "http": send a decision request as recorded, with the token labels of
-//     Headers replaced by tokens;
+//   - "http": send a decision request as recorded, with each token label in
+//     Headers replaced by a token (tokenHeaderValue);
 //   - "golden": compare the answer to the last request with the golden at
 //     Path. Status is "pinned" when every export knob the specification
 //     read on the way to the export is pinned by goldens, else "inferred";
@@ -263,7 +263,8 @@ func sameOutcome(id ParityEndpointID, subCase string, want, got any) string {
 }
 
 // tokenLabel is a token as the dump writes it: "<realm>/m2m:<client>" or
-// "<realm>/user:<username>@<client>".
+// "<realm>/user:<username>@<client>". A JWT and a base64 value hold no colon,
+// so neither parses as a label.
 type tokenLabel struct {
 	realm, client, user string
 }
@@ -281,7 +282,8 @@ func parseTokenLabel(s string) (tokenLabel, bool) {
 	return tokenLabel{realm: m[1], user: m[3], client: m[4]}, true
 }
 
-// labelTokens mints the tokens a recorded request carried, by their labels.
+// labelTokens mints the tokens a recorded request carried, by their labels,
+// for every client of [Config].
 type labelTokens struct {
 	cfg       Config
 	factories map[string]*TokenFactory // realm -> factory
@@ -301,7 +303,7 @@ func newLabelTokens(cfg Config) *labelTokens {
 	tc := cfg.TenantClaim
 	for _, c := range []ClientCredentials{
 		{ID: cfg.M2MClientID, Secret: cfg.M2MClientSecret}, {ID: cfg.EndUserClientID, Secret: cfg.EndUserClientSecret},
-		tc.M2MTenantA, tc.M2MTenantB, tc.M2MTenantUnknown, tc.M2MTenantEmpty, tc.EndUserTenantA,
+		cfg.NoAudience, tc.M2MTenantA, tc.M2MTenantB, tc.M2MTenantUnknown, tc.M2MTenantEmpty, tc.EndUserTenantA,
 	} {
 		lt.clients[c.ID] = c
 	}
@@ -341,7 +343,8 @@ func (lt *labelTokens) token(label string) (string, error) {
 	}
 	client, ok := lt.clients[l.client]
 	if !ok {
-		return "", fmt.Errorf("token label %q names a client this suite has no secret for", label)
+		return "", fmt.Errorf("%w: token label %q names a client this suite has no secret for: "+
+			"the suite mints tokens only for the clients its Config holds", errNoSecret, label)
 	}
 	if l.user == "" {
 		return f.M2MTokenFor(client)
@@ -352,6 +355,42 @@ func (lt *labelTokens) token(label string) (string, error) {
 		return "", fmt.Errorf("%w: %s: %v", errNoIdentity, l.user, err)
 	}
 	return tok, err
+}
+
+// errCannotReplay marks a golden the suite cannot replay from the bundle: a
+// request it cannot build, such as one whose token label names a client the
+// suite has no secret for, or a golden it cannot read. The agent's answer
+// plays no part in such a verdict.
+var errCannotReplay = errors.New("the suite cannot replay the golden")
+
+// errNoSecret marks a token label whose client the suite holds no secret for.
+var errNoSecret = errors.New("no secret for the client")
+
+// tokenHeaderValue returns the value the replay sends for the header name
+// recorded with value. In Authorization and Incoming-Token, a value that
+// parses as a token label becomes "Bearer " and the token tokens mints for
+// it; any other value, and every other header, is sent as recorded, as the
+// case runner sent it. An error of tokens is returned wrapped, and also wraps
+// errCannotReplay when the label names a client the suite has no secret for
+// (errNoSecret); an identity provider that fails is the stand's problem, not
+// the bundle's.
+func tokenHeaderValue(name, value string, tokens func(label string) (string, error)) (string, error) {
+	switch http.CanonicalHeaderKey(name) {
+	case "Authorization", "Incoming-Token":
+	default:
+		return value, nil
+	}
+	if _, ok := parseTokenLabel(value); !ok {
+		return value, nil
+	}
+	tok, err := tokens(value)
+	switch {
+	case errors.Is(err, errNoSecret):
+		return "", fmt.Errorf("%w: header %s: %w", errCannotReplay, name, err)
+	case err != nil:
+		return "", fmt.Errorf("header %s: %w", name, err)
+	}
+	return "Bearer " + tok, nil
 }
 
 // exportSource serves an export to the agent and returns once the agent has
@@ -449,6 +488,9 @@ const (
 	// verdictBroken is a golden whose request was never sent, because the
 	// agent did not load the export the golden was recorded with.
 	verdictBroken exportVerdict = "broken"
+	// verdictCannotReplay is a golden the suite cannot replay from the
+	// bundle (errCannotReplay): a defect of the bundle or of the suite.
+	verdictCannotReplay exportVerdict = "cannot replay"
 )
 
 // setupBrokenPrefix starts every report of a configuration the agent did not
@@ -456,6 +498,11 @@ const (
 // was skipped, and the error of a seed or an upload. A grep for it in the
 // go test output separates a broken setup from a wrong answer.
 const setupBrokenPrefix = "SETUP BROKEN"
+
+// cannotReplayPrefix starts the report of a golden the suite cannot replay
+// from the bundle (verdictCannotReplay), so a grep for it separates a defect
+// of the bundle or the suite from a wrong answer of the agent.
+const cannotReplayPrefix = "CANNOT REPLAY"
 
 // setupBroken returns the report of a setup that failed with err, with
 // setupBrokenPrefix in front unless err already starts with it.
@@ -588,18 +635,15 @@ func (r *exportReplayer) send(ctx context.Context, ev exportEvent) (int, []byte,
 	}
 	req, err := http.NewRequestWithContext(ctx, ev.Method, u, reader)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %w", errCannotReplay, err)
 	}
 	if reader != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range ev.Headers {
-		if k == "Authorization" || k == "Incoming-Token" {
-			tok, err := r.tokens(v)
-			if err != nil {
-				return 0, nil, err
-			}
-			v = "Bearer " + tok
+		v, err := tokenHeaderValue(k, v, r.tokens)
+		if err != nil {
+			return 0, nil, err
 		}
 		req.Header.Set(k, v)
 	}
@@ -625,6 +669,9 @@ func (r *exportReplayer) judge(group []exportEvent, sent bool, status int, body 
 	case errors.Is(sendErr, errNoRealm), errors.Is(sendErr, errNoIdentity):
 		res.Verdict, res.Detail = verdictSkipped, sendErr.Error()
 		return res
+	case errors.Is(sendErr, errCannotReplay):
+		res.Verdict, res.Detail = verdictCannotReplay, "request: "+sendErr.Error()
+		return res
 	case sendErr != nil:
 		res.Verdict, res.Detail = verdictDiffers, "request: "+sendErr.Error()
 		return res
@@ -633,7 +680,7 @@ func (r *exportReplayer) judge(group []exportEvent, sent bool, status int, body 
 	if !ok {
 		// The bundle names only decision goldens, so an unknown directory means the
 		// bundle and this suite disagree on the golden kinds.
-		res.Verdict, res.Detail = verdictDiffers, "no row has this golden directory"
+		res.Verdict, res.Detail = verdictCannotReplay, "no row has this golden directory"
 		return res
 	}
 	actual, err := outcomeOf(id, status, body, nil)
@@ -649,7 +696,7 @@ func (r *exportReplayer) judge(group []exportEvent, sent bool, status int, body 
 			// The bundle names only goldens the specification compared, so a
 			// golden the suite cannot read means the bundle and the golden tree
 			// differ, not that the case waits for a recording.
-			res.Verdict, res.Detail = verdictDiffers, "the bundle names a golden the suite cannot read: "+err.Error()
+			res.Verdict, res.Detail = verdictCannotReplay, "the bundle names a golden the suite cannot read: "+err.Error()
 			return res
 		}
 		wants[i] = want
@@ -712,16 +759,17 @@ func allowsMoreThan(actual, want any) bool {
 
 // exportRunProblem returns why a run of the profile established nothing, or ""
 // when at least one golden was compared: a selector that matched no function
-// of the bundle, a stand that skipped every golden, or an agent that loaded
-// none of the exports.
+// of the bundle, a stand that skipped every golden, an agent that loaded none
+// of the exports, or a bundle the suite can replay none of.
 func exportRunProblem(results []exportResult) string {
 	for _, res := range results {
-		if res.Verdict != verdictSkipped && res.Verdict != verdictBroken {
+		if res.Verdict != verdictSkipped && res.Verdict != verdictBroken && res.Verdict != verdictCannotReplay {
 			return ""
 		}
 	}
 	return fmt.Sprintf("%d goldens selected, none compared: PARITY_EXPORT_RUN matched no function of the bundle, or "+
-		"the stand skipped every golden, or the agent loaded none of the exports", len(results))
+		"the stand skipped every golden, or the agent loaded none of the exports, or the suite could replay none of them",
+		len(results))
 }
 
 // checkKnownUser mints the token of a user the parity realm always seeds, so
@@ -754,14 +802,15 @@ func readGoldenTarget(dir string, id ParityEndpointID, path string) (any, error)
 	return target, nil
 }
 
-// exportReport counts the verdicts per family and lists the differences,
+// exportReport counts the verdicts per family, lists the goldens the suite
+// could not replay apart from the agent's answers, and lists the differences,
 // those of classes tenant and conversion first: the bundle's wrong allows are
 // of these two classes.
 func exportReport(results []exportResult) string {
 	type key struct{ family, verdict string }
 	counts := map[key]int{}
 	families := map[string]bool{}
-	var differs []exportResult
+	var differs, unreplayed []exportResult
 	broken := map[string]int{}
 	for _, r := range results {
 		if r.Verdict == verdictBroken {
@@ -775,8 +824,11 @@ func exportReport(results []exportResult) string {
 			counts[key{f, string(r.Verdict)}]++
 			families[f] = true
 		}
-		if r.Verdict == verdictDiffers {
+		switch r.Verdict {
+		case verdictDiffers:
 			differs = append(differs, r)
+		case verdictCannotReplay:
+			unreplayed = append(unreplayed, r)
 		}
 	}
 	names := make([]string, 0, len(families))
@@ -787,13 +839,16 @@ func exportReport(results []exportResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "export-fed agent: %d goldens\n", len(results))
 	for _, f := range names {
-		fmt.Fprintf(&b, "  family %-14s match %d, accepted %d, differs %d, skipped %d, setup broken %d\n", f,
+		fmt.Fprintf(&b, "  family %-14s match %d, accepted %d, differs %d, skipped %d, setup broken %d, cannot replay %d\n", f,
 			counts[key{f, string(verdictMatch)}], counts[key{f, string(verdictAccepted)}],
 			counts[key{f, string(verdictDiffers)}], counts[key{f, string(verdictSkipped)}],
-			counts[key{f, string(verdictBroken)}])
+			counts[key{f, string(verdictBroken)}], counts[key{f, string(verdictCannotReplay)}])
 	}
 	for _, why := range slices.Sorted(maps.Keys(broken)) {
 		fmt.Fprintf(&b, "NOT COMPARED %d goldens of %s\n", broken[why], why)
+	}
+	for _, r := range unreplayed {
+		fmt.Fprintf(&b, "%s %s (%s): %s\n", cannotReplayPrefix, r.Path, r.Test, r.Detail)
 	}
 	first := func(c string) bool { return c == "tenant" || c == "conversion" }
 	sort.SliceStable(differs, func(i, j int) bool { return first(differs[i].Class) && !first(differs[j].Class) })
