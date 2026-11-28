@@ -80,6 +80,12 @@ func TestParseCondition(t *testing.T) {
 		{"resource.v NOT MATCH resource.*", `resource.v NOT_MATCH pattern("resource.*", path)`},
 		{"resource.v MATCH subject.l[:]", `resource.v MATCH pattern("subject.l[:]")`},
 		{"resource.v MATCH resource.a[0, 1]", `resource.v MATCH pattern("resource.a[0, 1]", path)`},
+		{"resource.v MATCH subject.l[0, 1]", `resource.v MATCH pattern("subject.l[0, 1]")`},
+		{"resource.l[ 0 , 1 ] == 1", `resource.l[0,1] EQ 1`},
+		{"resource.l[ 1 ,0 ] == 1", `resource.l[1,0] EQ 1`},
+		{"resource.a == trueX", `resource.a EQ resource.trueX`},
+		{"nullable == 1", `resource.nullable EQ 1`},
+		{"resource.a == resource", `resource.a EQ resource`},
 		{"subject allowed 'EDIT' on resource OR subject.isM2M", `subject allowed "EDIT" on resource OR subject.isM2M`},
 		{"TRUE AND resource.a == 1", `TRUE AND resource.a EQ 1`},
 		{"subject.region.code == 'x'", `pip("subject.region.code") EQ "x"`},
@@ -191,6 +197,8 @@ func TestParseConditionRefuses(t *testing.T) {
 
 	cases := []struct{ name, text, reason string }{
 		{"two spaces between tokens", "resource.a  == 'y'", "double space"},
+		{"an unprefixed pattern with a space inside brackets", "resource.v MATCH a[b c]", "trailing: c]"},
+		{"a keyword as an operand", "resource.a == AND", "operand: AND"},
 		{"no spaces around a comparison", "resource.a=='y'", "operator at: no space around a comparison"},
 		{"a double-quoted string", `resource.a == "y"`, "double-quoted string"},
 		{"a lower-case connective", "resource.a == 'y' or resource.b == 'z'", "lower-case keyword"},

@@ -124,7 +124,7 @@ var (
 	numberStartRE  = regexp.MustCompile(`^-?[0-9.]`)
 	entitledRE     = regexp.MustCompile(`^subject\.entitledResources\.of\('([^']*)'\)\.as\(('[^']*'(?: *, *'[^']*')*)\)`)
 	entitledAsRE   = regexp.MustCompile(`'([^']*)'`)
-	indexStepRE    = regexp.MustCompile(`^\[ *(-?[0-9]+) *\]`)
+	indexStepRE    = regexp.MustCompile(`^\[ *(-?[0-9]+(?: *, *-?[0-9]+)*) *\]`)
 	accessRE       = regexp.MustCompile(`^subject (allowed|denied) '([^']*)' on resource`)
 	constAtomRE    = regexp.MustCompile(`^(TRUE|FALSE|true|false)`)
 	filteredRE     = regexp.MustCompile(`^ FILTERED '([^']*)'`)
@@ -647,8 +647,8 @@ func pathToken(s string) string {
 	return plainPathRE.FindString(s)
 }
 
-// normalizeIndexes drops the spaces inside each index step of path, [ 0 ] to
-// [0], and leaves the text of a literal as written: a quoted string, and a
+// normalizeIndexes drops the spaces inside each index step of path, [ 0 ]
+// to [0] and [ 0 , 1 ] to [0,1], and leaves the text of a literal as written: a quoted string, and a
 // regular expression after =~.
 func normalizeIndexes(path string) string {
 	var b strings.Builder
@@ -668,7 +668,7 @@ func normalizeIndexes(path string) string {
 			regex = true
 		case c == '[':
 			if m := indexStepRE.FindStringSubmatch(path[i:]); m != nil {
-				b.WriteString("[" + m[1] + "]")
+				b.WriteString("[" + strings.ReplaceAll(m[1], " ", "") + "]")
 				i += len(m[0]) - 1
 				prev, last = last, ']'
 				continue
