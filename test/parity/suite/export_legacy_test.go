@@ -273,14 +273,16 @@ func stepStatus(root string, id ParityEndpointID, subCase string) (int, bool, er
 // rawExportRead reads the raw read golden of subCase and returns the elements
 // of doc it holds. It reports whether the golden is recorded, and, for a read
 // not answered with 200 and the document, its status (-1 for a 200 without
-// the document) in place of the elements.
+// the document) in place of the elements. A number in an element keeps the
+// text the golden holds, so the export source serves the elements as legacy
+// held them.
 func rawExportRead(root, subCase, doc string) (elements []any, recorded bool, failed int, err error) {
 	raw, found, err := goldensAt(root).Lookup(GoldenKey(PSUITE_PAP_READ_RAW, subCase))
 	if err != nil || !found {
 		return nil, false, 0, err
 	}
 	var out model.PapReadRawOutcome
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := decodeKeepingNumbers(raw, &out); err != nil {
 		return nil, false, 0, fmt.Errorf("decode the raw read of %s: %w", subCase, err)
 	}
 	body, _ := out.Body.(map[string]any)

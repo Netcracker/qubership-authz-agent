@@ -147,20 +147,38 @@ type exportEvent struct {
 }
 
 // readExportBundle reads index.json of dir and refuses a version this reader
-// does not know.
+// does not know. The file is standard JSON, and a number in a PIP body keeps
+// the text it is written with (decodeKeepingNumbers), so the stub serves 5.0,
+// 9007199254740993, and 1e400 as the bundle writes them. Infinity and NaN are
+// not JSON, and a bundle that holds one is refused.
 func readExportBundle(dir string) (exportBundle, error) {
 	var b exportBundle
 	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
 	if err != nil {
 		return b, err
 	}
-	if err := json.Unmarshal(raw, &b); err != nil {
+	if err := decodeKeepingNumbers(raw, &b); err != nil {
 		return b, fmt.Errorf("decode %s: %w", filepath.Join(dir, "index.json"), err)
 	}
 	if b.Version != exportBundleVersion {
 		return b, fmt.Errorf("export bundle version %d, this suite reads %d", b.Version, exportBundleVersion)
 	}
 	return b, nil
+}
+
+// decodeKeepingNumbers decodes the JSON value raw into v as [json.Unmarshal]
+// does, except that a number decoded into an interface value is a
+// [json.Number], which encodes again as the text it was read from.
+func decodeKeepingNumbers(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("invalid character after the top-level JSON value")
+	}
+	return nil
 }
 
 // bundleExports reads the exports of a bundle: exports/<id>.json lists the

@@ -270,7 +270,7 @@ func decodedJSON(v []any) ([]any, error) {
 		return nil, err
 	}
 	var out []any
-	return out, json.Unmarshal(raw, &out)
+	return out, decodeKeepingNumbers(raw, &out)
 }
 
 // confirmedForms returns the forms of kind formNeverEvaluated, and those of
