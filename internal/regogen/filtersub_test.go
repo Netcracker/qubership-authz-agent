@@ -233,11 +233,12 @@ var placeholderProducers = map[string]placeholderProducer{
 			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}, true
 	},
 	"pip:TOKEN": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
-		// a claim outside the jsonPath subset reads as ERROR
+		// a blank claim reads as ERROR; a claim outside the jsonPath subset
+		// refuses the tenant at load instead
 		in, ok := map[spectables.State]struct{ claim, claims string }{
 			spectables.StateValue:    {"dept", `{"dept": "x"}`},
 			spectables.StatePIPEmpty: {"dept", `{}`},
-			spectables.StateError:    {"dept[", `{"dept": "x"}`},
+			spectables.StateError:    {"  ", `{"dept": "x"}`},
 		}[state]
 		if !ok {
 			return placeholderSetup{}, false

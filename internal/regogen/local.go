@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"authz-agent/internal/jsonpath"
@@ -193,16 +194,8 @@ func tokenPIP(decl *policyir.PIP, claims *jsonvalue.Object) Resolved {
 // tokenSelect selects the claim of TOKEN PIP decl over claims, nil for none;
 // ok is false for a claim that is blank or outside the jsonPath subset.
 func tokenSelect(decl *policyir.PIP, claims *jsonvalue.Object) (sel jsonpath.Result, ok bool) {
-	claim := decl.Claim
-	if strings.TrimSpace(claim) == "" {
-		return sel, false
-	}
-	path := "." + claim
-	if strings.HasPrefix(claim, "$") {
-		path = claim[1:]
-	}
-	p, err := jsonpath.CompileRootKey(path)
-	if err != nil {
+	p, err := claimPath(decl)
+	if p == nil || err != nil {
 		return sel, false
 	}
 	var doc jsonvalue.Value = jsonvalue.NewObject()
@@ -210,6 +203,25 @@ func tokenSelect(decl *policyir.PIP, claims *jsonvalue.Object) (sel jsonpath.Res
 		doc = claims
 	}
 	return p.Select(doc), true
+}
+
+// claimPath compiles the claim of TOKEN PIP decl, a path from the root of the
+// claims with or without its $: nil for a blank claim, and an error for a
+// claim outside the jsonPath subset.
+func claimPath(decl *policyir.PIP) (*jsonpath.Path, error) {
+	claim := decl.Claim
+	if strings.TrimSpace(claim) == "" {
+		return nil, nil
+	}
+	path := "." + claim
+	if strings.HasPrefix(claim, "$") {
+		path = claim[1:]
+	}
+	p, err := jsonpath.CompileRootKey(path)
+	if err != nil {
+		return nil, fmt.Errorf("claim %q of PIP %s: %w", decl.Claim, decl.Name, err)
+	}
+	return p, nil
 }
 
 // tokenDefault returns the text of the defaultValue that TOKEN PIP decl gives

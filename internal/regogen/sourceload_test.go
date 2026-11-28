@@ -31,7 +31,14 @@ import (
 // takes them. A tenant the export reader fails gives its error.
 func sourceTree(t *testing.T, rule, pips string) (*policyir.Tree, error) {
 	t.Helper()
-	sets := `{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+	return sourceTreeOf(t, "", rule, pips)
+}
+
+// sourceTreeOf is [sourceTree] with set, a comma-terminated list of JSON
+// members such as an iterate, added to the set s1.
+func sourceTreeOf(t *testing.T, set, rule, pips string) (*policyir.Tree, error) {
+	t.Helper()
+	sets := `{"policySets": [{` + set + `"policySetId": "s1", "name": "s1", "status": "ACTIVE",
 		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
 		"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"tenantId": "t1", "rules": [{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1", ` +
@@ -199,9 +206,20 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 		{"a customPredicate parameter over a declared GENERAL PIP",
 			`"customPredicate": {"predicate": "owner", "params": {"x": "subject.g"}}`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`},
+		{"a condition over a GENERAL PIP whose url puts the subject id just past the host",
+			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${subject.id}"}`},
+		{"a predicate over resourceType", `"rsqlPredicate": "t==${resourceType}"`, ``},
+		{"a customPredicate parameter that names the resource, which it reads as text",
+			`"customPredicate": {"predicate": "owner", "params": {"x": "resource.owner"}}`, ``},
+		{"a predicate over a permission scope key inside an iterate",
+			`"rsqlPredicate": "c==${subject.permissionScope.k}"`, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tree, err := sourceTree(t, tc.rule, tc.pips)
+			set := ""
+			if strings.Contains(tc.name, "inside an iterate") {
+				set = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, `
+			}
+			tree, err := sourceTreeOf(t, set, tc.rule, tc.pips)
 			if err != nil {
 				t.Fatalf("the export reader fails the tenant: %v", err)
 			}

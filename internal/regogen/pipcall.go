@@ -191,13 +191,7 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	if urlResourceRE.MatchString(decl.URL) {
 		return stateCall(decl.Name, spectables.StateError)
 	}
-	// where the path begins; a url without a scheme of its own has none
-	path := len(decl.URL)
-	if i := strings.Index(decl.URL, "://"); i >= 0 {
-		if j := strings.IndexAny(decl.URL[i+3:], "/?#"); j >= 0 {
-			path = i + 3 + j
-		}
-	}
+	path := urlPathStart(decl.URL)
 	var u urlBuilder
 	last := 0
 	for _, loc := range placeholderRE.FindAllStringIndex(decl.URL, -1) {
@@ -253,6 +247,18 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 			ast.ObjectTerm(ast.Item(ast.StringTerm("requestAttributes"), body))))
 	}
 	return ast.ObjectTerm(items...)
+}
+
+// urlPathStart returns the offset in url, a url as a declaration writes it,
+// where its path begins: past the host of a url with a scheme, and the end of
+// a url without a scheme of its own, which has no host to protect.
+func urlPathStart(url string) int {
+	if i := strings.Index(url, "://"); i >= 0 {
+		if j := strings.IndexAny(url[i+3:], "/?#"); j >= 0 {
+			return i + 3 + j
+		}
+	}
+	return len(url)
 }
 
 // ownHeaders are the headers of a PIP call, by lower-case name, that the
