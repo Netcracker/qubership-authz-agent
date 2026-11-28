@@ -33,7 +33,8 @@ import (
 // on generated trees and on named ones. The rows that a filter answer admits
 // are those check/resource allows when the predicate of each rule is its
 // condition on the row (ADR-0099 R1), so the comparison folds every predicate
-// into its rule's condition and asks the folded tree about each row.
+// into its rule's condition and asks the folded tree about each row. It is the
+// check of F138.
 
 // diffBad is a predicate whose placeholder no source renders: the tenant
 // declares no PIP nosuch.
@@ -690,8 +691,8 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 		}
 		known.report(t, key, found[key])
 	}
+	known.checkListed(t, "named/")
 	if !explore && !testing.Short() && os.Getenv("REGOGEN_CHECKFILTER_TREES") == "" {
-		known.checkListed(t, "named/")
 		known.checkListed(t, "generated/")
 	}
 }
