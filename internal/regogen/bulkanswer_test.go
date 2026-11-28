@@ -91,7 +91,7 @@ func TestTheItemsOfABulkRequestReadTheAnswerToTheirOwnCall(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		fmt.Fprintf(w, `["k%s"]`, body.RequestAttributes.R[1:])
+		_, _ = fmt.Fprintf(w, `["k%s"]`, body.RequestAttributes.R[1:])
 	}))
 	t.Cleanup(srv.Close)
 	m, pq := bulkAnswerModule(t, "subject.g CONTAINS resource.b",

@@ -704,7 +704,7 @@ func BenchmarkPIPCall(b *testing.B) {
 func evalPIPCondition(t *testing.T, condition, extra, answer, body string) bool {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, answer)
+		_, _ = fmt.Fprint(w, answer)
 	}))
 	defer srv.Close()
 	m, pq := bulkAnswerModule(t, condition, `{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`"`+extra+`}`)
