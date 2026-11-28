@@ -4571,7 +4571,8 @@ func TestContainsAnyOfTwoReferencesIsSymmetric(t *testing.T) {
 
 // IN, CONTAINS ANY, and IS SUBSET compare an object with a list of one
 // literal by the object's text, as they compare a list: an object equal to
-// the literal's text holds, an object of another text does not.
+// the literal's text holds, an object of another text does not. The object
+// is resource.a, or subject.g where the condition reads the PIP.
 func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
 	for _, tc := range []struct {
 		condition, resource string
@@ -4585,9 +4586,18 @@ func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
 		{"resource.a IS SUBSET '{x=1}'", `{"x": 1}`, true},
 		{"resource.a IS SUBSET '{x=2}'", `{"x": 1}`, false},
 		{"resource.a NOT IN '{x=1}'", `{"x": 1}`, false},
+		// subject.g, a GENERAL PIP, answers the object
+		{"subject.g IN '{x=1}'", `{"x": 1}`, true},
+		{"subject.g CONTAINS ANY '{x=1}'", `{"x": 1}`, true},
+		{"subject.g IS SUBSET '{x=1}'", `{"x": 1}`, true},
+		{"subject.g NOT CONTAINS ANY '{x=1}'", `{"x": 1}`, false},
+		{"subject.g NOT CONTAINS ANY '{x=2}'", `{"x": 1}`, true},
 	} {
 		t.Run(tc.condition+" over "+tc.resource, func(t *testing.T) {
-			m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition), table(t), DefaultOptions())
+			// a jsonPath lets the PIP's answer select an object
+			pips := `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON", "jsonPath": "$.v"}`
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition, pips),
+				table(t), DefaultOptions())
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
@@ -4595,7 +4605,7 @@ func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadBody: %v", err)
 			}
-			req := Request{Body: b, Values: map[string]Resolved{}}
+			req := Request{Body: b, Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.resource)}}
 			m.Resolve(b, req.Values)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow(%s, resource.a = %s) = %v, want %v", tc.condition, tc.resource, got, tc.want)
