@@ -344,9 +344,8 @@ func TestRunIsolatedCases_WaitsAgainForADeadAgentOnceItAnswersAnyPull(t *testing
 // deadAgentStub returns an isolatedStub whose agent answers one pull, then
 // stops answering in the case file gone, on the upload of a case named
 // crashing, and does not answer until the wait for it has run out and the file
-// has ended. Each later pull is
-// answered with the next status the script function was last given, and with
-// 204 once those run out.
+// has ended. Each later pull is answered with the next status the script
+// function was last given, and with 204 once those run out.
 func deadAgentStub(t *testing.T, uploadGoldens map[string]int) (*isolatedStub, func(statuses ...int)) {
 	t.Helper()
 	down := false
