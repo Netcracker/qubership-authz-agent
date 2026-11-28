@@ -287,8 +287,8 @@ func TestTreeKeyOfACopyInNewMemoryIsTheSame(t *testing.T) {
 }
 
 // Two disjuncts of one atom each and one conjunction of the same two atoms
-// hold the same atoms in the same order, so their keys differ only by the
-// lengths of the slices.
+// hold the same atoms in the same order, and only the slices around them
+// differ.
 func TestTreeKeyTellsADisjunctionFromTheConjunctionOfItsAtoms(t *testing.T) {
 	t.Parallel()
 
@@ -322,5 +322,21 @@ func TestAppendKeyTellsAnEntryOfOneMapFromAnEntryOfTheNext(t *testing.T) {
 	second := twoMaps{A: map[string]string{"a": "b"}, B: map[string]string{m: m}}
 	if string(appendKey(nil, reflect.ValueOf(first))) == string(appendKey(nil, reflect.ValueOf(second))) {
 		t.Errorf("appendKey gives {A: {a: b, m…: m…}, B: {}} the encoding of {A: {a: b}, B: {m…: m…}}")
+	}
+}
+
+// An element that moves from the end of one slice to the start of the next
+// changes the encoding. The moved element is made of the byte 'l', which
+// opens the encoding of a slice, so only the length of each slice tells the
+// two apart.
+func TestAppendKeyTellsAnElementOfOneSliceFromAnElementOfTheNext(t *testing.T) {
+	t.Parallel()
+
+	type twoSlices struct{ A, B []string }
+	l := strings.Repeat("l", 'l')
+	first := twoSlices{A: []string{"a", l}, B: []string{}}
+	second := twoSlices{A: []string{"a"}, B: []string{l}}
+	if string(appendKey(nil, reflect.ValueOf(first))) == string(appendKey(nil, reflect.ValueOf(second))) {
+		t.Errorf("appendKey gives {A: [a, l…], B: []} the encoding of {A: [a], B: [l…]}")
 	}
 }

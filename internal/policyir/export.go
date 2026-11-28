@@ -121,8 +121,11 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // operand, isolate the node they stand in:
 // a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by its
 // target, and a set of simplified policies, by a condition, become
-// [PolicySet.Isolated]. A node isolated by its own target gets the target
-// true. Each isolation is listed in [Export.Dropped].
+// [PolicySet.Isolated]. So does a target or condition that is empty, or
+// characters up to U+0020 alone: legacy fails to parse such text and
+// answers 400 to every check of the tenant, where the agent isolates the
+// node and the tenant's other nodes decide. A node isolated by its own target
+// gets the target true. Each isolation is listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A set of

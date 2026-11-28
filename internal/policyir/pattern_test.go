@@ -65,6 +65,7 @@ func TestAnchoredMatchesTheWholeValue(t *testing.T) {
 		{"/a?c", "/abc", true},
 		{"/a?c", "/ac", false},
 		{"/a?c", "/a/c", false},
+		{"/a?c", "/axyc", false},
 		{"/a/()/c", "/a/xy/c", true},
 		{"/a/()/c", "/a//c", false},
 		{"/a/()/c", "/a/x/y/c", false},
