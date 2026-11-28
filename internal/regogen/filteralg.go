@@ -404,9 +404,11 @@ func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
 
 // body evaluates node n as node does where its target holds.
 func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
-	switch n.kind {
-	case kindUnknown:
+	if e.failsAt(n.own) {
+		// the veto of the node denies every row ([filterEval.collectVetoes])
 		return pair{d: rows{kind: rowsUnknown}}, nil
+	}
+	switch n.kind {
 	case kindPolicy:
 		return e.policy(n, pass, prefix)
 	case kindIterate:
@@ -429,12 +431,10 @@ func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 
 // iterate evaluates the set of iterate n once per pass of the subject's
 // permission scope and combines the passes by the iterate's algorithm. The
-// groups of the passes form one group of the answer.
+// groups of the passes form one group of the answer. body calls it only
+// where the scope was read.
 func (e *filterEval) iterate(n *fnode) (pair, error) {
 	sc := e.req.Scope
-	if sc == nil || sc.Failed {
-		return pair{d: rows{kind: rowsUnknown}}, nil
-	}
 	each := n.kids[0]
 	passes := make([]pair, 0, len(sc.Passes))
 	for i := range sc.Passes {
