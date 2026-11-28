@@ -285,3 +285,42 @@ func TestTreeKeyOfACopyInNewMemoryIsTheSame(t *testing.T) {
 		}
 	}
 }
+
+// Two disjuncts of one atom each and one conjunction of the same two atoms
+// hold the same atoms in the same order, so their keys differ only by the
+// lengths of the slices.
+func TestTreeKeyTellsADisjunctionFromTheConjunctionOfItsAtoms(t *testing.T) {
+	t.Parallel()
+
+	write := Compare{Op: OpEQ, Left: Operation{}, Right: String{Value: "WRITE"}}
+	or, and := validParts(), validParts()
+	or.rule().Condition = &Condition{Place: PlaceRuleCondition, Disjuncts: [][]Atom{{readOp}, {write}}}
+	and.rule().Condition = &Condition{Place: PlaceRuleCondition, Disjuncts: [][]Atom{{readOp, write}}}
+	orTree, err := NewTree(or.simplified, or.sets, or.pips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	andTree, err := NewTree(and.simplified, and.sets, and.pips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orTree.Key() == andTree.Key() {
+		t.Errorf("the tree with the condition operation == 'READ' OR operation == 'WRITE' has the key of the tree with " +
+			"operation == 'READ' AND operation == 'WRITE'")
+	}
+}
+
+// An entry that moves from one map to the map after it changes the encoding.
+// The moved key and value are made of the byte 'm', which opens the encoding
+// of a map, so only the count of the entries of each map tells the two apart.
+func TestAppendKeyTellsAnEntryOfOneMapFromAnEntryOfTheNext(t *testing.T) {
+	t.Parallel()
+
+	type twoMaps struct{ A, B map[string]string }
+	m := strings.Repeat("m", 'm')
+	first := twoMaps{A: map[string]string{"a": "b", m: m}, B: map[string]string{}}
+	second := twoMaps{A: map[string]string{"a": "b"}, B: map[string]string{m: m}}
+	if string(appendKey(nil, reflect.ValueOf(first))) == string(appendKey(nil, reflect.ValueOf(second))) {
+		t.Errorf("appendKey gives {A: {a: b, m…: m…}, B: {}} the encoding of {A: {a: b}, B: {m…: m…}}")
+	}
+}
