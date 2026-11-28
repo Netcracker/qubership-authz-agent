@@ -15,10 +15,15 @@
 package regogen
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/legacyvalue"
+	"authz-agent/internal/policyir"
 )
 
 const keyPermissions = `["subj","permissions"]`
@@ -161,6 +166,20 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 		{"a key on the permission scope fails the whole value",
 			mapping(`{"subject.permissionScope.domain": {"d": ["p-d"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
 			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+		{"a key naming an isolated PIP fails the whole value",
+			`{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "b"}, ` +
+				mapping(`{"subject.x": {"v": ["p-x"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, Resolved{State: "ERROR"}},
+		{"a key naming another MAPPING PIP grants nothing and fails nothing",
+			mapping(`{"subject.grants": {"v": ["p-g"]}, "subject.roles": {"r": ["p1"]}}`, `null`) +
+				`, {"name": "subject.grants", "pipType": "MAPPING", "customMapping": null, "productMapping": null}`,
+			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
+		{"a key over subject.permissions itself grants nothing and fails nothing",
+			mapping(`{"subject.permissions": {"p1": ["p-self"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
+		{"a key under subject.permissions grants nothing and fails nothing",
+			mapping(`{"subject.permissions.x": {"p1": ["p-self"]}, "subject.roles": {"r": ["p1"]}}`, `null`),
+			roles(`["r"]`), nil, resolved(t, "VALUE", `["p1"]`)},
 		{"no MAPPING PIP", ``, roles(`["admin"]`), nil, Resolved{State: "ABSENT"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,5 +187,81 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 				t.Errorf("subject.permissions = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The index of a mapping table finds a value of the table where
+// [legacyvalue.EqualsString] finds the subject's value equal to it, and
+// nowhere else, over values of every kind a subject attribute holds: texts
+// that differ in case, numbers and numeric strings written in different
+// ways, booleans, null, lists, and objects.
+func TestTheIndexOfAMappingTableMatchesAsEqualsString(t *testing.T) {
+	keys := []string{"admin", "ADMIN", "ǅ", "ǆ", "5", "5.0", "05", "5.50", "1e1", "10", "true", "TRUE", "null",
+		"[1]", "[1.0]", `{k=v}`, "", " 5", "Infinity", "x"}
+	vals := []string{`"Admin"`, `"ǆ"`, `5`, `5.0`, `"5"`, `"5.0"`, `5.5`, `10`, `1e1`, `true`, `false`, `null`,
+		`[1]`, `[1.0]`, `{"k": "v"}`, `""`, `1e400`, `"X"`, `0`}
+	fields := make([]string, len(keys))
+	for i, k := range keys {
+		fields[i] = fmt.Sprintf("%q: [%q]", k, k)
+	}
+	decl := &policyir.PIP{Name: "subject.permissions", Type: policyir.PIPMapping,
+		CustomMapping: `{"subject.roles": {` + strings.Join(fields, ", ") + `}}`}
+	k := newMappingIndex([]*policyir.PIP{decl}).tables[0][0]
+	for _, text := range vals {
+		v := mustDecode(t, text)
+		var want []int
+		for i, key := range keys {
+			if legacyvalue.EqualsString(v, key) {
+				want = append(want, i)
+			}
+		}
+		if got := k.match([]jsonvalue.Value{v}); !slices.Equal(got, want) {
+			t.Errorf("match(%s) = %v, want %v, the keys EqualsString finds equal", text, got, want)
+		}
+	}
+}
+
+// A PIP request that reads ${subject.permissions} carries the permissions
+// the mapping tables grant whether or not a condition of the tenant reads
+// subject.permissions: in requestAttributes, inside a nested object, and in
+// the query of the url. Without a MAPPING PIP the placeholder is null, the
+// control.
+func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *testing.T) {
+	const grants = `{"name": "subject.permissions", "pipType": "MAPPING",
+		"customMapping": {"subject.roles": {"admin": ["p1"]}}, "productMapping": null}`
+	general := func(fields string) string {
+		return `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g` + fields + `}`
+	}
+	for _, tc := range []struct {
+		name, pips, want string
+	}{
+		{"requestAttributes", general(`", "requestAttributes": {"p": "${subject.permissions}"}`) + ", " + grants,
+			`"body": {"requestAttributes": {"p": ["p1"]}}`},
+		{"a nested object", general(`", "requestAttributes": {"o": {"p": "${subject.permissions}"}}`) + ", " + grants,
+			`"body": {"requestAttributes": {"o": {"p": ["p1"]}}}`},
+		{"the query of the url", general(`?p=${subject.permissions}"`) + ", " + grants, `"url": "http://g?p=[p1]"`},
+		{"no MAPPING PIP", general(`", "requestAttributes": {"p": "${subject.permissions}"}`),
+			`"body": {"requestAttributes": {"p": null}}`},
+	} {
+		for _, cond := range []string{"subject.g == 'x'", "subject.g == 'x' OR subject.permissions CONTAINS 'zz'"} {
+			t.Run(tc.name+"/"+cond, func(t *testing.T) {
+				m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", cond, tc.pips), table(t),
+					DefaultOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				req := Request{Claims: mustDecode(t, `{"sub": "u1", "realm_access": {"roles": ["admin"]}}`).(*jsonvalue.Object)}
+				SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+				m.ResolveSubject(&req)
+				req.Body = Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: jsonvalue.NewObject()}
+				in, err := Project(m, req)
+				if err != nil {
+					t.Fatalf("Project: %v", err)
+				}
+				if got := in.calls.String(); !strings.Contains(got, tc.want) {
+					t.Errorf("the request of subject.g is %s, want it to hold %s", got, tc.want)
+				}
+			})
+		}
 	}
 }

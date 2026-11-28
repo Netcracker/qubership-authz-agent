@@ -114,6 +114,10 @@ type Module struct {
 	// PIP, whose url [Module.ReadScope] calls; nil for none.
 	mappings []*policyir.PIP
 	scopePIP *policyir.PIP
+	// mapIx indexes the tables of mappings, built at the first request that
+	// reads them ([Module.permissions]).
+	mapOnce sync.Once
+	mapIx   *mappingIndex
 
 	ixOnce sync.Once
 	ix     *groupIndex

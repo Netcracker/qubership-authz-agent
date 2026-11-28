@@ -75,8 +75,11 @@ type substituter struct {
 	ctx context.Context
 	req *Request
 	// general caches the value of each GENERAL or FILTERED PIP: one call per
-	// filter.
-	general map[string]sourceValue
+	// filter. permissions caches subject.permissions, which the mapping
+	// tables give: one lookup per filter, whatever the number of
+	// placeholders that read it.
+	general     map[string]sourceValue
+	permissions *Resolved
 }
 
 // term returns the predicates preds of the rule key with their
@@ -171,7 +174,11 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	case "roles", "scopes":
 		return fromResolved(s.req.Values[specKey("subj", name)], valList)
 	case "permissions":
-		v := s.m.permissions(s.req)
+		if s.permissions == nil {
+			v := s.m.permissions(s.req)
+			s.permissions = &v
+		}
+		v := *s.permissions
 		if v.State == spectables.StateAbsent {
 			// no MAPPING PIP: the placeholder names a source the tenant lacks
 			return sourceValue{}, errDenyAll
