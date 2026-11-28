@@ -489,7 +489,7 @@ admission := {"tokenPayload": {"sub": "u1", "a": [["z"]], "b": ` + b + `}}
 			a, reported := app(fourTexts(16))
 			code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(fourTexts(16)), admin)
 			prefix := `{"message":"the value of ` + tc.value + `: `
-			const limit = "a lookup among them would read more than 16 groups and scanned elements"
+			const limit = "so looking a value up among its elements would take more than 16 steps"
 			if code != http.StatusBadRequest || !strings.HasPrefix(got, prefix) || !strings.Contains(got, limit) {
 				t.Errorf("POST %s = %d %s, want 400 with a message that starts with %q and holds %q", tc.path, code,
 					got, prefix, limit)

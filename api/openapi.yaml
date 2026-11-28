@@ -81,7 +81,7 @@ paths:
                   summary: Reject.
                   value: false
         '400':
-          description: Malformed body, missing required field, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -151,7 +151,7 @@ paths:
                   summary: No entry permitted.
                   value: []
         '400':
-          description: Malformed body, missing required field, duplicate id, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field, duplicate id, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -218,7 +218,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -283,7 +283,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -365,7 +365,7 @@ paths:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
                   value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
         '400':
-          description: The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -430,7 +430,7 @@ paths:
                   summary: Reject.
                   value: { "decision": false }
         '400':
-          description: Malformed body, missing required field, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -494,7 +494,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -555,7 +555,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:
@@ -633,7 +633,7 @@ paths:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
                   value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
         '400':
-          description: The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up (a lookup that would read more than 16 groups and scanned elements).
+          description: The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
           content:
             application/json:
               schema:

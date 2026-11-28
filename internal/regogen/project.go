@@ -216,9 +216,10 @@ func class(v jsonvalue.Value, lv legacyvalue.Record) spectables.Class {
 // errIndexTooBig fails a request with a value whose index is too big to look
 // up in linear time: a request is untrusted input, and its cost has to stay
 // linear in its size. [Record.err] wraps it.
-var errIndexTooBig = fmt.Errorf("a list holds elements of one shape that write their numbers in too many ways: "+
-	"a lookup among them would read more than %d groups and scanned elements; the limit keeps the cost of a "+
-	"request linear in its size, and a list whose elements write their numbers alike stays below it", maxLookup)
+var errIndexTooBig = fmt.Errorf("a list of nested lists or objects writes the same numbers as strings in too many "+
+	"ways, such as \"1\", \"1.0\", and \"01\" at differing positions, so looking a value up among its elements "+
+	"would take more than %d steps; the limit keeps the cost of a request linear in its size, and writing each "+
+	"number the same way in every element, such as \"1\" everywhere, stays below it", maxLookup)
 
 // fromSource reports whether a source gives the value of r: the tenant's
 // mapping tables give subject.permissions, and the module calls a GENERAL or
