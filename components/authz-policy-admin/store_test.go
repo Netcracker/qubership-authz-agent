@@ -274,6 +274,7 @@ func TestFailedPersistKeepsPreviousContent(t *testing.T) {
 	mux := newTestServer(t, dir)
 	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
 	before := hashOf(t, mux)
+	beforeSets := exported(t, mux, "policySets")
 
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatalf("chmod: %v", err)
@@ -282,7 +283,10 @@ func TestFailedPersistKeepsPreviousContent(t *testing.T) {
 
 	do(t, mux, http.MethodPut, policiesPath+"BSS", `[]`, http.StatusInternalServerError)
 	if got := hashOf(t, mux); got != before {
-		t.Errorf("served content changed despite the failed write: %q → %q", before, got)
+		t.Errorf("served hash changed despite the failed write: %q → %q", before, got)
+	}
+	if got := exported(t, mux, "policySets"); got != beforeSets {
+		t.Errorf("served policy sets changed despite the failed write:\n%s\nwant\n%s", got, beforeSets)
 	}
 	// A brand-new domain must not linger in memory either.
 	do(t, mux, http.MethodPut, policiesPath+"FRESH", ossPolicies, http.StatusInternalServerError)
@@ -303,7 +307,7 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	dir := t.TempDir()
 	mux := newTestServer(t, dir)
 	do(t, mux, http.MethodPut, pipsPath+"BSS", tenantPIP, http.StatusOK)
-	before := hashOf(t, mux)
+	before := exported(t, mux, "pips")
 
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatalf("chmod: %v", err)
@@ -311,8 +315,13 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 	do(t, mux, http.MethodPut, pipsPath+"BSS", `[]`, http.StatusInternalServerError)
-	if got := hashOf(t, mux); got != before {
-		t.Errorf("served content changed despite the failed write: %q -> %q", before, got)
+	if got := exported(t, mux, "pips"); got != before {
+		t.Errorf("served PIPs changed despite the failed write:\n%s\nwant\n%s", got, before)
+	}
+	do(t, mux, http.MethodPut, pipsPath+"FRESH", `[{"name":"subject.fresh","pipType":"TOKEN","claim":"f"}]`,
+		http.StatusInternalServerError)
+	if got := exported(t, mux, "pips"); got != before {
+		t.Errorf("served PIPs changed despite the failed write of a new domain:\n%s\nwant\n%s", got, before)
 	}
 }
 
@@ -842,6 +851,15 @@ func hashOf(t *testing.T, mux *http.ServeMux) string {
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &resp)
 	return resp.Hash
+}
+
+// exported returns the array field of the export document
+// /access/v3/config/<field> as JSON text.
+func exported(t *testing.T, mux *http.ServeMux, field string) string {
+	t.Helper()
+	var resp map[string]json.RawMessage
+	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/"+field, "", http.StatusOK).Bytes(), &resp)
+	return string(resp[field])
 }
 
 func decode(t *testing.T, raw []byte, into any) {
