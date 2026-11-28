@@ -1137,13 +1137,6 @@ func (c *cond) failedU() dnf {
 	return d
 }
 
-func (c *cond) U() dnf {
-	if c.isTrue != nil || !c.three {
-		return dnfFalse
-	}
-	return prod(c.railRule(c.T(), spectables.OutcomeT), c.railRule(c.F(), spectables.OutcomeF), true)
-}
-
 // -- rules --------------------------------------------------------------------
 
 func (g *gen) rule(name string, body dnf) string {
