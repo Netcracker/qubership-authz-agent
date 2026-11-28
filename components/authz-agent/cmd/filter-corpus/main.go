@@ -22,9 +22,11 @@
 //
 // Each answer is compared, as JSON, with the answer of the agent profile in
 // the order class read. A request the agent profile answers with a status
-// other than 200, or that names a user, is not compared. Every request is
+// other than 200, or that names a user, is not compared, and neither is a
+// request in a tenant whose candidate the registry rejects: its verdict is
+// rejected, and its error names the stage and the reason. Every request is
 // written to -out with both answers, for the classification of the
-// differences.
+// differences; with -check, an error of the check is added to its error.
 //
 //	filter-corpus -bundles filter-bundles.jsonl -out answers.jsonl
 package main
@@ -49,6 +51,7 @@ import (
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
+	"authz-agent/internal/regogen/spectables"
 )
 
 type bundle struct {
@@ -162,9 +165,9 @@ func main() {
 		os.Exit(2)
 	}
 	enc := json.NewEncoder(w)
+	opts := options{tab: tab, known: known, approx: *approx, check: *check}
 	counts := map[string]int{}
-	var total, checkTotal time.Duration
-	answered, checked := 0, 0
+	var total timings
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<30)
 	for sc.Scan() {
@@ -173,52 +176,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		tr := &replay{known: known}
-		r := snapshot.New(snapshot.Config{Entitlements: "http://entitlements.replay", FilterFirstApproximation: *approx,
-			HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
-				Token: func() (string, error) { return "own", nil }}}, tab, quiet{})
-		if _, err := r.Load(context.Background(), b.PolicySets, b.PIPs); err != nil {
-			for _, q := range b.Requests {
-				counts["load error"]++
-				_ = enc.Encode(record{ID: q.ID, Bundle: b.Key, Verdict: "load error", Error: err.Error()})
-			}
-			continue
-		}
-		for _, q := range b.Requests {
-			rec := record{ID: q.ID, Bundle: b.Key, Query: q.Query}
-			rec.Agent = q.Agent["read"].Result
-			rec.Legacy = q.Legacy["read"].Result
-			req, err := toRequest(q, b.Tenant)
-			if err != nil {
-				rec.Verdict, rec.Error = "error", err.Error()
-			} else {
-				tr.paths.Store(&q.HTTP)
-				t := time.Now()
-				a, err := r.Filter(context.Background(), req)
-				total += time.Since(t)
-				answered++
-				if err != nil {
-					rec.Verdict, rec.Error = "error", err.Error()
-				} else {
-					rec.Service, _ = json.Marshal(a)
-					rec.Verdict = verdict(q, rec.Service)
-				}
-				if *check {
-					op := "READ"
-					if req.Operation != nil && *req.Operation != "" {
-						op = *req.Operation
-					}
-					t := time.Now()
-					res, err := r.Decide(context.Background(), snapshot.Request{Subject: req.Subject,
-						Items: []regogen.Body{{Operation: op,
-							ResourceType: req.ResourceType, Resource: jsonvalue.NewObject(), HasResource: true}}})
-					checkTotal += time.Since(t)
-					checked++
-					if err == nil && len(res) == 1 {
-						rec.Check = &res[0].Allowed
-					}
-				}
-			}
+		recs, tm := answerBundle(b, opts)
+		total.add(tm)
+		for _, rec := range recs {
 			counts[rec.Verdict]++
 			_ = enc.Encode(rec)
 		}
@@ -228,12 +188,109 @@ func main() {
 		os.Exit(2)
 	}
 	fmt.Printf("%v\n", counts)
-	if answered > 0 {
-		fmt.Printf("mean filter time: %.1f us over %d requests\n", float64(total.Microseconds())/float64(answered), answered)
+	if total.answered > 0 {
+		fmt.Printf("mean filter time: %.1f us over %d requests\n",
+			float64(total.filter.Microseconds())/float64(total.answered), total.answered)
 	}
-	if checked > 0 {
-		fmt.Printf("mean check time: %.1f us over %d requests\n", float64(checkTotal.Microseconds())/float64(checked), checked)
+	if total.checked > 0 {
+		fmt.Printf("mean check time: %.1f us over %d requests\n",
+			float64(total.check.Microseconds())/float64(total.checked), total.checked)
 	}
+}
+
+// options are the settings of [answerBundle].
+type options struct {
+	tab *spectables.Table
+	// known is the first answer the bundles recorded for each path ([knownPaths]).
+	known map[string][2]any
+	// approx and check are the flags -approx and -check.
+	approx, check bool
+}
+
+// timings are the time Filter and, with -check, Decide took, and how many
+// requests each answered.
+type timings struct {
+	filter, check     time.Duration
+	answered, checked int
+}
+
+func (t *timings) add(o timings) {
+	t.filter += o.filter
+	t.check += o.check
+	t.answered += o.answered
+	t.checked += o.checked
+}
+
+// answerBundle loads b into a registry of its own and returns the record of
+// each of its requests. A request in a tenant whose candidate the registry
+// rejected gets the verdict "rejected" and an error that names the stage and
+// the reason, since the service would deny it whatever its policies say.
+func answerBundle(b bundle, o options) ([]record, timings) {
+	var tm timings
+	tr := &replay{known: o.known}
+	r := snapshot.New(snapshot.Config{Entitlements: "http://entitlements.replay", FilterFirstApproximation: o.approx,
+		HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
+			Token: func() (string, error) { return "own", nil }}}, o.tab, quiet{})
+	recs := make([]record, 0, len(b.Requests))
+	if _, err := r.Load(context.Background(), b.PolicySets, b.PIPs); err != nil {
+		for _, q := range b.Requests {
+			recs = append(recs, record{ID: q.ID, Bundle: b.Key, Verdict: "load error", Error: err.Error()})
+		}
+		return recs, tm
+	}
+	rejected := map[string]string{}
+	for _, th := range r.Health().Tenants {
+		if th.Rejected != nil {
+			rejected[th.Tenant] = th.Rejected.Stage + ": " + th.Rejected.Reason
+		}
+	}
+	for _, q := range b.Requests {
+		rec := record{ID: q.ID, Bundle: b.Key, Query: q.Query}
+		rec.Agent = q.Agent["read"].Result
+		rec.Legacy = q.Legacy["read"].Result
+		req, err := toRequest(q, b.Tenant)
+		if err != nil {
+			rec.Verdict, rec.Error = "error", err.Error()
+			recs = append(recs, rec)
+			continue
+		}
+		if why, ok := rejected[req.Tenant]; ok {
+			rec.Verdict, rec.Error = "rejected", "tenant "+req.Tenant+" rejected: "+why
+			recs = append(recs, rec)
+			continue
+		}
+		tr.paths.Store(&q.HTTP)
+		t := time.Now()
+		a, err := r.Filter(context.Background(), req)
+		tm.filter += time.Since(t)
+		tm.answered++
+		if err != nil {
+			rec.Verdict, rec.Error = "error", err.Error()
+		} else {
+			rec.Service, _ = json.Marshal(a)
+			rec.Verdict = verdict(q, rec.Service)
+		}
+		if o.check {
+			op := "READ"
+			if req.Operation != nil && *req.Operation != "" {
+				op = *req.Operation
+			}
+			t := time.Now()
+			res, err := r.Decide(context.Background(), snapshot.Request{Subject: req.Subject,
+				Items: []regogen.Body{{Operation: op,
+					ResourceType: req.ResourceType, Resource: jsonvalue.NewObject(), HasResource: true}}})
+			tm.check += time.Since(t)
+			tm.checked++
+			switch {
+			case err != nil:
+				rec.Error = strings.TrimPrefix(rec.Error+"; check: "+err.Error(), "; ")
+			case len(res) == 1:
+				rec.Check = &res[0].Allowed
+			}
+		}
+		recs = append(recs, rec)
+	}
+	return recs, tm
 }
 
 func verdict(q request, got json.RawMessage) string {
