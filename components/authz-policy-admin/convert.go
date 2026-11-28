@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"strings"
 
 	"authz-agent/internal/policyir"
 )
@@ -233,7 +232,7 @@ func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
 				v3Rules = append(v3Rules, v3Rule{
 					RuleID:           fmt.Sprintf("rule-%d-%d", pi, ri),
 					Name:             fmt.Sprintf("rule-%s-%s", op, condition),
-					Target:           simplifiedRuleTarget(p.Roles),
+					Target:           policyir.SimplifiedRuleTarget(roleTexts(p.Roles)),
 					Condition:        condPtr,
 					Effect:           "ALLOW",
 					RSQLPredicate:    p.RSQLPredicate,
@@ -305,15 +304,14 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 	return result
 }
 
-// simplifiedRuleTarget is the rule target the PAP writes for a simplified
-// policy of roles: subject.roles CONTAINS ANY 'r1','r2', a list even for one
-// role.
-func simplifiedRuleTarget(roles []any) string {
-	quoted := make([]string, len(roles))
+// roleTexts returns each role as its text, the way the PAP writes a role of a
+// simplified policy into the rule target.
+func roleTexts(roles []any) []string {
+	texts := make([]string, len(roles))
 	for i, r := range roles {
-		quoted[i] = "'" + jsonText(r) + "'"
+		texts[i] = jsonText(r)
 	}
-	return "subject.roles CONTAINS ANY " + strings.Join(quoted, ",")
+	return texts
 }
 
 // conditionString converts a condition value (any) to a string.

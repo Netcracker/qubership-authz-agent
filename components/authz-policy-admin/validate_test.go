@@ -135,7 +135,10 @@ func TestPolicyConditionIsRefusedUnlessItParses(t *testing.T) {
 	for _, tc := range []uploadCase{
 		{"MATCH with a number", policyWith(`"subject.x MATCH 5 OR resource.a == 'y'"`), "number as a MATCH pattern"},
 		{"empty", policyWith(`""`), "condition is empty"},
-		{"blank", policyWith(`"   "`), "blank"},
+		{"blank", policyWith(`"   "`), "condition is blank"},
+		{"a tab", policyWith(`"\t"`), "condition is blank"},
+		{"a line break", policyWith(`"\n "`), "condition is blank"},
+		{"a no-break space", policyWith(`"\u00a0"`), "does not parse"},
 		{"a number", policyWith(`5`), "want a text"},
 		{"an array", policyWith(`["resource.a == 'y'"]`), "want a text"},
 		{"an object", policyWith(`{"text":"resource.a == 'y'"}`), "want a text"},
