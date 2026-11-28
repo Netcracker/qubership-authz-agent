@@ -284,7 +284,7 @@ func TestRenewal(t *testing.T) {
 		want                  time.Duration
 	}{
 		{"the margin before expiry", 300 * time.Second, 60 * time.Second, 240 * time.Second},
-		{"no later than half the lifetime", 100 * time.Second, 60 * time.Second, 50 * time.Second},
+		{"no sooner than half the lifetime", 100 * time.Second, 60 * time.Second, 50 * time.Second},
 		{"never sooner than one second", time.Second, 60 * time.Second, time.Second},
 		{"a tenth of the lifetime before the expiry when RenewBefore is zero", 300 * time.Second, 0, 270 * time.Second},
 		{"a tenth of the lifetime before the expiry when RenewBefore is less", 300 * time.Second, 10 * time.Second, 270 * time.Second},

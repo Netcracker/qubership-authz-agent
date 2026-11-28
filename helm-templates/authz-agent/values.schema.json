@@ -381,7 +381,7 @@
       "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
       "type": "string",
       "title": "The AUTHZ_TENANT_MANAGER_URL schema",
-      "description": "Address of tenant-manager, used to resolve to a tenant ID a realm named by its tenant display name once discovery for that name has failed, and AUTHZ_DEFAULT_TENANT. Until AUTHZ_DEFAULT_TENANT is resolved, /ready and a check request that names no tenant answer 503. Empty disables both lookups and uses the display name as the ID; set it empty where the namespace has no tenant-manager",
+      "description": "Address of tenant-manager, used to resolve to a tenant ID a realm named by its tenant display name once discovery for that name has failed, and AUTHZ_DEFAULT_TENANT. Until AUTHZ_DEFAULT_TENANT is resolved, /ready answers 503, and so does a check request that names no tenant or whose caller is not an M2M client and has no tenant-id claim. Empty disables both lookups and uses the display name as the ID; set it empty where the namespace has no tenant-manager",
       "default": "http://tenant-manager:8080",
       "examples": [
         "http://tenant-manager:8080"

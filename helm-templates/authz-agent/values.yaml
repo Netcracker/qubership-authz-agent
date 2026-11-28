@@ -174,8 +174,9 @@ AUTHZ_TRUSTED_PROVIDERS: []
 # answer with an ID, that provider fails as it would have without the lookup.
 #
 # tenant-manager also resolves AUTHZ_DEFAULT_TENANT to its tenant ID. Until it
-# does, `/ready` answers 503, and a check request that names no tenant gets 503;
-# the agent keeps retrying in the background.
+# does, `/ready` answers 503, and so does a check request that needs the default
+# tenant: one that names no tenant, and one whose caller is not an M2M client
+# and has no `tenant-id` claim. The agent keeps retrying in the background.
 #
 # Empty disables both lookups: the display name is then used as the tenant ID.
 # Set it empty in a namespace with no tenant-manager, or the agent never becomes
