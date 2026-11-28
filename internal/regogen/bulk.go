@@ -47,7 +47,8 @@ type Bulk struct {
 	mu    sync.Mutex
 	views map[any]*resourceView
 	// answers holds the record of each answer of a source the items have
-	// read, by [answerKey]; mu guards it.
+	// read, by the call and the options of the record ([answerRecord]); mu
+	// guards it.
 	answers map[string]sharedAnswer
 }
 

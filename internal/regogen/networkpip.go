@@ -20,9 +20,10 @@ import (
 
 type inputKey struct{}
 
-// Context returns ctx with what nc.resource_path needs to read
-// input.resource as the document it was built from; evaluate the module's
-// query with it.
+// Context returns ctx with in, which nc.resource_path reads to find
+// input.resource as the document it was built from, and [answerRecord]
+// reads to share the record of a source's answer among the items of a bulk
+// request; evaluate the module's query with it.
 func (in *Input) Context(ctx context.Context) context.Context {
 	return context.WithValue(in.docs.Context(ctx), inputKey{}, in)
 }

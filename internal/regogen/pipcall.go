@@ -112,12 +112,14 @@ var (
 //	general_single_list_is_odd=true, pip_set_dedupe=true, idiom_pip_set_key=value,
 //	pip_single_as_scalar=true, pip_one_call_per_request=false
 //
-// The functions depart from the profile three times. A body that is not
+// The functions depart from the profile four times. A body that is not
 // empty and is not one JSON value, such as an HTML page or truncated JSON,
 // fails the PIP, where the profile and the recorded answers read it as a JSON
 // string body, and so a null source. A value that makes a segment of the
 // path of the url empty, . or .. ([urlBuilder.url]) fails the PIP, where
-// the profile calls the url it gives. A declaration that
+// the profile calls the url it gives. A url that package net/url does not
+// parse, such as one with a % that starts no escape in its path, or that has
+// a second #, fails the PIP, where the profile calls it. A declaration that
 // names Accept-Encoding or TE does not forward the caller's: the agent
 // reads the answer, so it asks for the codings it decodes.
 //
@@ -322,10 +324,12 @@ func (u *urlBuilder) value(v jsonvalue.Value) bool {
 }
 
 // url returns the url built, and false where the agent does not call it, so
-// that its source fails: a url java.net.URI refuses, as the legacy service's
-// call fails before it is made, and a url whose path has a segment that a
-// value put in or touches and that is empty, . or .., which would call
-// another resource of the service than the one the template names.
+// that its source fails: a url with a character of [urlRefused], which
+// java.net.URI refuses too, so the legacy service's call fails before it is
+// made; a url with a second # or one that package net/url does not parse;
+// and a url whose path has a segment that a value put in or touches and
+// that is empty, . or .., which would call another resource of the service
+// than the one the template names.
 func (u *urlBuilder) url() (string, bool) {
 	s := u.b.String()
 	if strings.ContainsAny(s, urlRefused) || strings.Count(s, "#") > 1 {
