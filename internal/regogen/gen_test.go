@@ -4568,3 +4568,38 @@ func TestContainsAnyOfTwoReferencesIsSymmetric(t *testing.T) {
 		}
 	}
 }
+
+// IN, CONTAINS ANY, and IS SUBSET compare an object with a list of one
+// literal by the object's text, as they compare a list: an object equal to
+// the literal's text holds, an object of another text does not.
+func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
+	for _, tc := range []struct {
+		condition, resource string
+		want                bool
+	}{
+		{"resource.a IN '{x=1}'", `{"x": 1}`, true},
+		{"resource.a IN '{x=2}'", `{"x": 1}`, false},
+		{"resource.a IN '{}'", `{}`, true},
+		{"resource.a CONTAINS ANY '{x=1}'", `{"x": 1}`, true},
+		{"resource.a CONTAINS ANY '{x=2}'", `{"x": 1}`, false},
+		{"resource.a IS SUBSET '{x=1}'", `{"x": 1}`, true},
+		{"resource.a IS SUBSET '{x=2}'", `{"x": 1}`, false},
+		{"resource.a NOT IN '{x=1}'", `{"x": 1}`, false},
+	} {
+		t.Run(tc.condition+" over "+tc.resource, func(t *testing.T) {
+			m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + tc.resource + `}}`))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			req := Request{Body: b, Values: map[string]Resolved{}}
+			m.Resolve(b, req.Values)
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow(%s, resource.a = %s) = %v, want %v", tc.condition, tc.resource, got, tc.want)
+			}
+		})
+	}
+}
