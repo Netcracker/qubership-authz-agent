@@ -790,6 +790,106 @@ func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 	}
 }
 
+// A target or condition that the cut leaves empty isolates the policy that
+// holds it, whether it was empty or white space as written. The set keeps its
+// other policy.
+func TestFromRegularIsolatesAPolicyWithABlankTargetOrCondition(t *testing.T) {
+	t.Parallel()
+
+	const control = `{"policyId": "p2", "rules": [{"ruleId": "r2", "effect": "ALLOW", "condition": "resource.a == 'x'"}]}`
+	const controlDump = "  policy \"p2\" name=\"\" algorithm=absent\n" +
+		"    rule \"r2\" name=\"\" effect=ALLOW\n" +
+		"      condition[rule_condition]: resource.a EQ \"x\"\n"
+	const keptTarget = "    target[policy_target]: resourceType EQ \"R\"\n"
+	cases := []struct {
+		name, policy, why, wantTarget string
+	}{
+		{"a rule condition of spaces", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "   "}]}`,
+			"the text at rule_condition is blank", keptTarget},
+		{"an empty rule condition", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": ""}]}`,
+			"the text at rule_condition is blank", keptTarget},
+		{"a rule target of a tab", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "\t"}]}`,
+			"the text at rule_target is blank", keptTarget},
+		{"a blank rule condition after a rule that reads", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r0", "effect": "ALLOW", "condition": "resource.a == 'x'"},
+				{"ruleId": "r1", "effect": "ALLOW", "condition": " "}]}`,
+			"the text at rule_condition is blank", keptTarget},
+		{"a policy target of spaces", `{"policyId": "p1", "target": "  ",
+			"rules": [{"ruleId": "r1", "effect": "ALLOW"}]}`,
+			"the text at policy_target is blank", "    target[policy_target]: TRUE\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "policies": [`+tc.policy+`, `+control+`]}]`, `[]`)
+			want := "set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"  policy \"p1\" name=\"\" algorithm=absent\n" + fmt.Sprintf("    isolated: %q\n", tc.why) +
+				tc.wantTarget + controlDump
+			if got := tree(t, e, "t").Dump(); got != want {
+				t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
+			}
+			wantDropped := []string{`policy set 0 "s": policy "p1": isolated: ` + tc.why}
+			if got := droppedOf(e, "t"); !slices.Equal(got, wantDropped) {
+				t.Errorf("Dropped[t] = %q, want %q", got, wantDropped)
+			}
+		})
+	}
+}
+
+// A set target that the cut leaves empty isolates its set, top-level or
+// nested, with the target true, and so does a blank condition of a simplified
+// policy. The tenant keeps its other set.
+func TestFromRegularIsolatesASetWithABlankTargetOrCondition(t *testing.T) {
+	t.Parallel()
+
+	const control = `{"tenantId": "t", "policySetId": "ok", "policies": [{"policyId": "p",
+		"rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a == 'x'"}]}]}`
+	const controlDump = "set \"ok\" name=\"\" domain=\"\" algorithm=absent\n" +
+		"  policy \"p\" name=\"\" algorithm=absent\n" +
+		"    rule \"r\" name=\"\" effect=ALLOW\n" +
+		"      condition[rule_condition]: resource.a EQ \"x\"\n"
+	cases := []struct {
+		name, set, wantDump, wantDropped string
+	}{
+		{"a top-level set target of spaces", `{"tenantId": "t", "policySetId": "s", "target": "  ",
+			"policies": [{"policyId": "p1", "rules": [{"ruleId": "r1", "effect": "ALLOW"}]}]}`,
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"  isolated: \"the text at set_target is blank\"\n" +
+				"  target[set_target]: TRUE\n",
+			`policy set 0 "s": isolated: the text at set_target is blank`},
+		{"a nested set target of spaces", `{"tenantId": "t", "policySetId": "s", "target": "resourceType == 'R'",
+			"policySets": [{"policySetId": "n", "target": " "}]}`,
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n" +
+				"  set \"n\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"    isolated: \"the text at set_target is blank\"\n" +
+				"    target[set_target]: TRUE\n",
+			`policy set 0 "s": policy set "n": isolated: the text at set_target is blank`},
+		{"a condition of spaces of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
+			"condition": "   "}]}]`),
+			"set \"s\" name=\"\" domain=\"D\" algorithm=absent\n" +
+				"  isolated: \"the text at simplified is blank\"\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n",
+			`policy set 0 "s": isolated: the text at simplified is blank`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+tc.set+", "+control+"]", `[]`)
+			if got, want := tree(t, e, "t").Dump(), tc.wantDump+controlDump; got != want {
+				t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
+			}
+			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.wantDropped}) {
+				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.wantDropped)
+			}
+		})
+	}
+}
+
 // A set isolated for another reason keeps its target, unless the target
 // holds a pattern that package regexp does not compile: then the target is
 // true, as for a set that pattern isolates, and the reason stays the first.
@@ -811,6 +911,12 @@ func TestFromRegularGivesASetIsolatedForAnotherReasonTheTargetTrueForAPatternReg
 			[]string{`policy set 0 "s": isolated: the tenant has 2 top-level sets with this policySetId`,
 				`policy set 1 "s": isolated: the tenant has 2 top-level sets with this policySetId`}},
 		{"a policy of another tenant", `[{"tenantId": "t", "policySetId": "s", "target": "resource.uri MATCH a)|(b",
+			"policies": [{"policyId": "p", "tenantId": "u"}]}]`,
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"  isolated: \"policy \\\"p\\\" has tenantId \\\"u\\\"\"\n" +
+				"  target[set_target]: TRUE\n",
+			[]string{`policy set 0 "s": isolated: policy "p" has tenantId "u"`}},
+		{"a policy of another tenant under a blank target", `[{"tenantId": "t", "policySetId": "s", "target": " ",
 			"policies": [{"policyId": "p", "tenantId": "u"}]}]`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
 				"  isolated: \"policy \\\"p\\\" has tenantId \\\"u\\\"\"\n" +

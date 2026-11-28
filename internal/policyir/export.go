@@ -578,10 +578,16 @@ type exportCustom struct {
 const ruleTypeFrontend = "APPLICABLE_FOR_FRONTEND"
 
 // condition parses text at place, and turns text the parser refuses into a
-// condition of one [Unsupported] atom of [FormSyntax].
+// condition of one [Unsupported] atom of [FormSyntax]. Text that [enumText]
+// cut to nothing gives a condition with no disjuncts, which
+// [conditionRefused] refuses and [NewTree] rejects: the legacy service fails
+// to parse such text, so it is never the condition true.
 func condition(text *string, place Place, iterVar string) *Condition {
 	if text == nil {
 		return nil
+	}
+	if *text == "" {
+		return &Condition{Place: place}
 	}
 	c, err := ParseCondition(*text, place, iterVar)
 	if err != nil {
@@ -898,10 +904,11 @@ func notGlobal(s *exportSet) string {
 	return ""
 }
 
-// onlyRoles reports whether the target text is absent, true, or compares
-// subject.roles with literals alone.
+// onlyRoles reports whether the target text is absent, blank, true, or
+// compares subject.roles with literals alone. A blank target isolates its
+// policy when the set is read, so it does not fail the tenant here.
 func onlyRoles(text *string) bool {
-	if text == nil || *text == "true" {
+	if text == nil || *text == "" || *text == "true" {
 		return true
 	}
 	c, err := ParseCondition(*text, PlaceRuleTarget, "")
