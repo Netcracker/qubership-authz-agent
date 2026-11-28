@@ -205,6 +205,8 @@ type options struct {
 	known map[string][2]any
 	// approx and check are the flags -approx and -check.
 	approx, check bool
+	// decide answers the -check request; nil means the Decide of the registry.
+	decide func(*snapshot.Registry, context.Context, snapshot.Request) ([]snapshot.Result, error)
 }
 
 // timings are the time Filter and, with -check, Decide took, and how many
@@ -231,6 +233,10 @@ func answerBundle(b bundle, o options) ([]record, timings) {
 	r := snapshot.New(snapshot.Config{Entitlements: "http://entitlements.replay", FilterFirstApproximation: o.approx,
 		HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
 			Token: func() (string, error) { return "own", nil }}}, o.tab, quiet{})
+	decide := o.decide
+	if decide == nil {
+		decide = (*snapshot.Registry).Decide
+	}
 	recs := make([]record, 0, len(b.Requests))
 	if _, err := r.Load(context.Background(), b.PolicySets, b.PIPs); err != nil {
 		for _, q := range b.Requests {
@@ -276,7 +282,7 @@ func answerBundle(b bundle, o options) ([]record, timings) {
 				op = *req.Operation
 			}
 			t := time.Now()
-			res, err := r.Decide(context.Background(), snapshot.Request{Subject: req.Subject,
+			res, err := decide(r, context.Background(), snapshot.Request{Subject: req.Subject,
 				Items: []regogen.Body{{Operation: op,
 					ResourceType: req.ResourceType, Resource: jsonvalue.NewObject(), HasResource: true}}})
 			tm.check += time.Since(t)

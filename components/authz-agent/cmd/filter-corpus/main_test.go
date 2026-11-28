@@ -15,11 +15,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/regogen"
 )
 
@@ -102,5 +105,26 @@ func TestAnswerBundle_RecordsARejectedTenantAsRejected(t *testing.T) {
 	want := []string{"allowed: match", "recorded as denied: mismatch", "rejected: rejected", "unnamed: match"}
 	if strings.Join(got, "; ") != strings.Join(want, "; ") {
 		t.Errorf("verdicts = %q, want %q", got, want)
+	}
+}
+
+// A -check decision that fails adds its error to the record of the request
+// and leaves its verdict as the filter decided it.
+func TestAnswerBundle_RecordsTheErrorOfACheck(t *testing.T) {
+	tab, err := regogen.DefaultTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bundle{Key: "k", Tenant: "a", PolicySets: json.RawMessage(`{"policySets": [` + set("a", "true") + `]}`),
+		PIPs: json.RawMessage(`{"pips": []}`), Requests: []request{filter("allowed", "a", allowAll)}}
+	fail := func(*snapshot.Registry, context.Context, snapshot.Request) ([]snapshot.Result, error) {
+		return nil, errors.New("decide failed")
+	}
+	recs, tm := answerBundle(b, options{tab: tab, check: true, decide: fail})
+	if len(recs) != 1 || recs[0].Verdict != "match" || recs[0].Error != "check: decide failed" || recs[0].Check != nil {
+		t.Errorf("records = %+v, want one match with error %q and no check result", recs, "check: decide failed")
+	}
+	if tm.checked != 1 {
+		t.Errorf("checked = %d, want 1", tm.checked)
 	}
 }
