@@ -55,9 +55,15 @@ type ResourceType struct{}
 // TrailingDot reports a path written with one dot at its end, such as
 // resource.a. or resource.l[0].: Path leaves the dot out, and legacy reads such a
 // path as a state of its own instead of the path without the dot.
+//
+// Null reports the bare word null, the null literal, whose Path is ".null":
+// it reads the member null of the resource as resource.null does, but the
+// specification gives it the kind of a literal, so an absent member ends the
+// rule where resource.null is an ordinary path.
 type Resource struct {
 	Path        string
 	TrailingDot bool
+	Null        bool
 }
 
 // SubjectAttr names a built-in attribute of the subject.

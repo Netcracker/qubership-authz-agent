@@ -182,7 +182,7 @@ func specKey(parts ...any) string {
 func SpecKey(o policyir.Operand) (string, bool) {
 	switch o := o.(type) {
 	case policyir.Resource:
-		if o.Path == ".null" && !o.TrailingDot {
+		if o.Null {
 			return specKey("null"), true
 		}
 		return specKey("res", specPath(o)), true
@@ -307,7 +307,7 @@ func (g *gen) operandKind(o policyir.Operand) (kind spectables.Kind, network, de
 	case policyir.ResourceType:
 		return spectables.KindResourceType, false, true, nil
 	case policyir.Resource:
-		if o.Path == ".null" && !o.TrailingDot {
+		if o.Null {
 			return spectables.KindNull, false, true, nil
 		}
 		return resourceKind(specPath(o)), false, true, nil
