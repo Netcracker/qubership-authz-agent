@@ -44,9 +44,10 @@ The stub checks a subset of access-control's rules:
   `GENERAL`), a `resourceType` for `FILTERED`, a `claim` for `TOKEN`, a
   `jsonPath` for `type` `JSON`; a `GENERAL` PIP calls with `GET` or `POST`, and
   no PIP reads or forwards the `Authorization` or `Tenant` header;
-- a `${subject.<name>}` reference in a PIP names what access-control resolves:
-  only `${subject.id}` in a `url`, and a built-in subject attribute or a
-  `TOKEN` or `HEADER` PIP in a request attribute or a mapping key;
+- a `${subject.<name>}` reference in a PIP names what access-control resolves.
+  A `url` references only `${subject.id}`, and only where no PIP of the tenant
+  or of the upload is named `subject.id`. A request attribute or a mapping key
+  references a built-in subject attribute or a `TOKEN` or `HEADER` PIP;
 - a policy has `component`, `resourceType`, `operation`, and non-empty
   `roles`, an `id` that is a UUID, and `predicates` with a `mongodbPredicate`
   that is a text, a number, or a boolean;
@@ -57,9 +58,10 @@ The stub checks a subset of access-control's rules:
 - a policy `condition` is absent, `null`, a boolean, or a non-empty text that
   the agent's condition parser accepts, and each operator in it takes the
   operands access-control pairs with it, so `subject.x MATCH 5` and
-  `subject.roles == 'R'` are refused. With
-  `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` set, the condition also reads
-  only PIPs the tenant has declared.
+  `subject.roles == 'R'` are refused. A condition the agent leaves out at
+  load, such as one with the MATCH pattern `a)`, which Go's `regexp` does not
+  compile, is refused too. With `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` set,
+  the condition also reads only PIPs the tenant has declared.
 
 A PIP name declared twice in one upload, or in another domain of the same
 tenant, is answered with 409. An upload these checks accept may still be one

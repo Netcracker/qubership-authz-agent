@@ -15,6 +15,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -58,10 +59,9 @@ func conditionRefusal(condition any, declared map[string]bool) string {
 // "". The agent's parser accepts more than access-control stores, so the
 // checks after the parse refuse the operands an operator may not take, true
 // or false beside a connective, a boolean in a list, and the subject
-// attributes a simplified policy may not read. It also refuses a
-// [policyir.RefusedSubject] operand, such as subject.roles[0], which
-// access-control stores and reads from the resource, and which the agent
-// leaves out at load.
+// attributes a simplified policy may not read. It also refuses what
+// [loadRefusal] refuses, such as the operand subject.roles[0] or the MATCH
+// pattern a), which access-control stores and the agent leaves out at load.
 func conditionTextRefusal(text string, declared map[string]bool) string {
 	switch strings.ToLower(text) {
 	case "true", "false":
@@ -74,6 +74,9 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 		return "does not parse: " + err.Error()
 	}
 	if why := splitTokenRefusal(text); why != "" {
+		return why
+	}
+	if why := loadRefusal(text); why != "" {
 		return why
 	}
 	var atoms []policyir.Atom
@@ -89,11 +92,6 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 		cmp, ok := a.(policyir.Compare)
 		if !ok {
 			continue
-		}
-		for _, o := range []policyir.Operand{cmp.Left, cmp.Right} {
-			if r, ok := o.(policyir.RefusedSubject); ok {
-				return r.Reason()
-			}
 		}
 		if why := operandKindRefusal(cmp); why != "" {
 			return why
@@ -112,6 +110,30 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 				return why
 			}
 		}
+	}
+	return ""
+}
+
+// loadRefusal returns why the agent leaves out a simplified policy of the
+// condition text at load, or "": the reason [policyir.FromRegular] gives for
+// failing or dropping the export of that one policy.
+func loadRefusal(text string) string {
+	const tenant = "t"
+	raw, err := json.Marshal(v3PolicySetsResponse{PolicySets: toV3PolicySets([]simplifiedPolicy{{
+		Tenant: tenant, Component: "c", ResourceType: "r", Operation: "READ", Roles: []any{"r"}, Condition: text,
+	}})})
+	if err != nil {
+		return err.Error()
+	}
+	exp, err := policyir.FromRegular(raw, []byte(`{"pips": []}`))
+	if err != nil {
+		return err.Error()
+	}
+	if err := exp.Failed[tenant]; err != nil {
+		return err.Error()
+	}
+	if dropped := exp.Dropped[tenant]; len(dropped) > 0 {
+		return dropped[0].Reason
 	}
 	return ""
 }

@@ -366,6 +366,10 @@ func pipRefusal(p map[string]any, items []map[string]any, domain string,
 			if ref[1] != "subject.id" {
 				return badRequest("url references ${%s}; a url may reference only ${subject.id}", ref[1])
 			}
+			if _, declared := kinds[ref[1]]; declared {
+				return badRequest("url references ${%s}, which names a PIP of the tenant or of the upload; "+
+					"a url may reference ${subject.id} only where no PIP declares that name", ref[1])
+			}
 		}
 	}
 	if attrs, ok := p["requestAttributes"].(map[string]any); ok {
