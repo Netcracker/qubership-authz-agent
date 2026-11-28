@@ -115,9 +115,9 @@ var (
 // The functions depart from the profile three times. A body that is not
 // empty and is not one JSON value, such as an HTML page or truncated JSON,
 // fails the PIP, where the profile and the recorded answers read it as a JSON
-// string body, and so a null source. A value that cannot stand as a segment
-// of the path of the url ([pathSegment]) fails the PIP, where the profile
-// calls the url it gives. A declaration that
+// string body, and so a null source. A value that makes a segment of the
+// path of the url empty, . or .. ([urlBuilder.url]) fails the PIP, where
+// the profile calls the url it gives. A declaration that
 // names Accept-Encoding or TE does not forward the caller's: the agent
 // reads the answer, so it asks for the codings it decodes.
 //
@@ -191,10 +191,6 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	if urlResourceRE.MatchString(decl.URL) {
 		return stateCall(decl.Name, spectables.StateError)
 	}
-	// java.net.URI refuses these in a url, and the call fails before it is made
-	const refused = " \"<>\\^`{|}"
-	failed := false
-	query := strings.IndexByte(decl.URL, '?')
 	// where the path begins; a url without a scheme of its own has none
 	path := len(decl.URL)
 	if i := strings.Index(decl.URL, "://"); i >= 0 {
@@ -202,32 +198,34 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 			path = i + 3 + j
 		}
 	}
-	url := replaceAllIndex(placeholderRE, decl.URL, func(at int, m string) string {
+	var u urlBuilder
+	last := 0
+	for _, loc := range placeholderRE.FindAllStringIndex(decl.URL, -1) {
+		u.text(decl.URL[last:loc[0]])
+		last = loc[1]
+		m := decl.URL[loc[0]:loc[1]]
 		expr := m[2 : len(m)-1]
 		if !strings.HasPrefix(expr, "subject.") && !strings.HasPrefix(expr, "resource") {
-			return m
+			u.text(m)
+			continue
 		}
 		v, ok := placeholderValue(expr, req, pips)
 		if !ok || v == nil {
-			return m
+			u.text(m)
+			continue
 		}
-		s := valueText(v)
-		if strings.ContainsAny(s, refused) {
-			failed = true
+		if loc[0] < path {
+			// a value before the path would name the host the agent's
+			// token is sent to
+			return stateCall(decl.Name, spectables.StateError)
 		}
-		// the value stays one path segment or one query component: it
-		// cannot add a segment, a parameter, or a fragment to the call,
-		// and it cannot name the host the agent's token is sent to
-		if query >= 0 && at > query {
-			return neturl.QueryEscape(s)
+		if !u.value(v) {
+			return stateCall(decl.Name, spectables.StateError)
 		}
-		seg, ok := pathSegment(v)
-		if at < path || !ok {
-			failed = true
-		}
-		return seg
-	})
-	if failed || strings.ContainsAny(url, refused) {
+	}
+	u.text(decl.URL[last:])
+	url, ok := u.url()
+	if !ok {
 		return stateCall(decl.Name, spectables.StateError)
 	}
 	headers := tenantHeaders(req)
@@ -273,10 +271,10 @@ func valueText(v jsonvalue.Value) string {
 	return legacyvalue.Text(v)
 }
 
-// pathSegment returns v percent-encoded as one segment of the path of a
-// url, and false where v cannot stand as one, so the call is not made and
-// its source fails: "" and an empty list, which a source that selected
-// nothing gives, as well as . and .., which name another resource.
+// pathSegment returns v percent-encoded as one segment of the path of a url
+// the agent builds for a service it calls for the subject, and false where v
+// cannot stand as one, so the call is not made and its source fails: "" and
+// an empty list, as well as . and .., which name another resource.
 func pathSegment(v jsonvalue.Value) (string, bool) {
 	if l, ok := v.([]jsonvalue.Value); ok && len(l) == 0 {
 		return "", false
@@ -288,18 +286,78 @@ func pathSegment(v jsonvalue.Value) (string, bool) {
 	return neturl.PathEscape(s), true
 }
 
-// replaceAllIndex is [regexp.Regexp.ReplaceAllStringFunc] with the offset of
-// each match in s passed to repl.
-func replaceAllIndex(re *regexp.Regexp, s string, repl func(at int, m string) string) string {
-	var b strings.Builder
-	last := 0
-	for _, loc := range re.FindAllStringIndex(s, -1) {
-		b.WriteString(s[last:loc[0]])
-		b.WriteString(repl(loc[0], s[loc[0]:loc[1]]))
-		last = loc[1]
+// urlBuilder builds the url of a call, the values of its placeholders put in
+// as written, not percent-encoded, as the legacy service substitutes them.
+type urlBuilder struct {
+	b strings.Builder
+	// values holds the offsets in b of the text each value put in, from
+	// and to.
+	values [][2]int
+}
+
+// text appends s, a part of the url as written.
+func (u *urlBuilder) text(s string) { u.b.WriteString(s) }
+
+// value appends the text of v ([valueText]), and false for an empty list,
+// which a source that selected nothing gives: it has no text to put in.
+func (u *urlBuilder) value(v jsonvalue.Value) bool {
+	if l, ok := v.([]jsonvalue.Value); ok && len(l) == 0 {
+		return false
 	}
-	b.WriteString(s[last:])
-	return b.String()
+	from := u.b.Len()
+	u.b.WriteString(valueText(v))
+	u.values = append(u.values, [2]int{from, u.b.Len()})
+	return true
+}
+
+// url returns the url built, and false where the agent does not call it, so
+// that its source fails: a url java.net.URI refuses, as the legacy service's
+// call fails before it is made, and a url whose path has a segment that a
+// value put in or touches and that is empty, . or .., which would call
+// another resource of the service than the one the template names.
+func (u *urlBuilder) url() (string, bool) {
+	s := u.b.String()
+	// java.net.URI refuses these, and a second #, in a url
+	const refused = " \"<>\\^`{|}"
+	if strings.ContainsAny(s, refused) || strings.Count(s, "#") > 1 {
+		return "", false
+	}
+	parsed, err := neturl.Parse(s)
+	if err != nil {
+		return "", false
+	}
+	start := len(s)
+	if parsed.Host != "" {
+		i := strings.Index(s, "://") + 3
+		if j := strings.IndexAny(s[i:], "/?#"); j >= 0 {
+			start = i + j
+		}
+	} else if j := strings.IndexByte(s, '/'); j >= 0 {
+		start = j
+	}
+	end := len(s)
+	if j := strings.IndexAny(s[start:], "?#"); j >= 0 {
+		end = start + j
+	}
+	// each segment of the path, from just past its / to the next / or end
+	for from := start; from < end; {
+		from++
+		to := strings.IndexByte(s[from:end], '/')
+		if to < 0 {
+			to = end
+		} else {
+			to += from
+		}
+		if seg := s[from:to]; seg == "" || seg == "." || seg == ".." {
+			for _, v := range u.values {
+				if v[0] <= to && v[1] >= from {
+					return "", false
+				}
+			}
+		}
+		from = to
+	}
+	return s, true
 }
 
 func mapsKeys(m map[string]string) func(func(string) bool) {

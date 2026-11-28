@@ -490,41 +490,40 @@ func TestPIPCall_ReadsTheAnswerInTheCodingTheAgentAsksFor(t *testing.T) {
 	}
 }
 
-// TestPIPFunction_EncodesTheValuesOfTheURL: a value put into the url of a
-// PIP is percent-encoded as a path segment before the query and as a query
-// component after it, so the value of a subject's operand or of a caller's
-// header cannot change the path or the query of a call that carries the
-// agent's token.
-func TestPIPFunction_EncodesTheValuesOfTheURL(t *testing.T) {
-	const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/users/${subject.id}/roles?scope=${subject.id}"}`
-	tests := []struct{ name, id, url string }{
-		{"a plain value", `alice`, `http://g/users/alice/roles?scope=alice`},
-		{"a fragment", `x#`, `http://g/users/x%23/roles?scope=x%23`},
-		{"a path and a query", `bob/../../admin?x=`, `http://g/users/bob%2F..%2F..%2Fadmin%3Fx=/roles?scope=bob%2F..%2F..%2Fadmin%3Fx%3D`},
-		{"a parameter of the query", `a&all=true`, `http://g/users/a&all=true/roles?scope=a%26all%3Dtrue`},
-		{"a percent sign", `50%`, `http://g/users/50%25/roles?scope=50%25`},
-		{"dots inside a segment", `a..`, `http://g/users/a../roles?scope=a..`},
+// TestPIPFunction_PutsTheValuesOfTheURLInAsWritten: a value put into the url
+// of a PIP is not percent-encoded, as the legacy service substitutes it: a #
+// starts the fragment, a ? the query, a / another segment, and a & another
+// parameter of the query.
+func TestPIPFunction_PutsTheValuesOfTheURLInAsWritten(t *testing.T) {
+	const (
+		inPath  = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/r28s/${subject.id}"}`
+		inQuery = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u?id=${subject.id}"}`
+	)
+	tests := []struct{ name, decl, id, url string }{
+		{"a plain value", inPath, `alice`, `http://g/r28s/alice`},
+		{"a fragment in the path", inPath, `r28#x`, `http://g/r28s/r28#x`},
+		{"a query in the path", inPath, `r28?x`, `http://g/r28s/r28?x`},
+		{"a segment in the path", inPath, `a/b`, `http://g/r28s/a/b`},
+		{"a percent-encoded text", inPath, `a%20b`, `http://g/r28s/a%20b`},
+		{"dots inside a segment", inPath, `a..`, `http://g/r28s/a..`},
+		{"a parameter of the query", inQuery, `a&all=true`, `http://g/u?id=a&all=true`},
+		{"a fragment in the query", inQuery, `x#y`, `http://g/u?id=x#y`},
+		{"an empty value in the query", inQuery, ``, `http://g/u?id=`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := Request{Values: map[string]Resolved{`["subj","id"]`: {State: "VALUE", Value: tt.id}}}
-			checkPIPCases(t, decl, req, []pipCase{{name: tt.name, response: answer, state: "VALUE",
+			checkPIPCases(t, tt.decl, req, []pipCase{{name: tt.name, response: answer, state: "VALUE",
 				want: `{"method": "POST", "url": "` + tt.url + `", "headers": {}, "raise_error": false,
 					"pip": "subject.g", "body": {"requestAttributes": null}}`}})
 		})
 	}
-	t.Run("an empty value in the query", func(t *testing.T) {
-		const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u?id=${subject.id}"}`
-		checkPIPCases(t, decl, Request{Values: subjectValues(t, `""`)}, []pipCase{{name: "an empty value in the query",
-			response: answer, state: "VALUE", want: `{"method": "POST", "url": "http://g/u?id=", "headers": {},
-				"raise_error": false, "pip": "subject.g", "body": {"requestAttributes": null}}`}})
-	})
 	t.Run("a HEADER PIP", func(t *testing.T) {
 		const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/h/${subject.who}"},
 			{"name": "subject.who", "pipType": "HEADER", "header": "X-Who"}`
-		req := Request{Values: map[string]Resolved{}, Headers: map[string]string{"x-who": "bob/../admin?all=true#"}}
+		req := Request{Values: map[string]Resolved{}, Headers: map[string]string{"x-who": "bob?all=true#"}}
 		checkPIPCases(t, decl, req, []pipCase{{name: "a HEADER PIP", response: answer, state: "VALUE",
-			want: `{"method": "POST", "url": "http://g/h/bob%2F..%2Fadmin%3Fall=true%23", "headers": {}, "raise_error": false,
+			want: `{"method": "POST", "url": "http://g/h/bob?all=true#", "headers": {}, "raise_error": false,
 				"pip": "subject.g", "body": {"requestAttributes": null}}`}})
 	})
 }
@@ -576,6 +575,14 @@ func TestPIPFunction_MakesNoCall(t *testing.T) {
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${resource}"}`,
 			Request{Values: map[string]Resolved{}, Body: Body{Resource: "r1", HasResource: true}}, "ERROR"},
 		{"a dot segment in the path", general, Request{Values: subjectValues(t, `".."`)}, "ERROR"},
+		{"a dot segment a value adds to the path", general, Request{Values: subjectValues(t, `"bob/../admin"`)},
+			"ERROR"},
+		{"an empty segment a value adds to the path",
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}/roles"}`,
+			Request{Values: subjectValues(t, `"a/"`)}, "ERROR"},
+		{"a second fragment", `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}#f"}`,
+			Request{Values: subjectValues(t, `"x#y"`)}, "ERROR"},
+		{"a percent sign that starts no escape", general, Request{Values: subjectValues(t, `"50%"`)}, "ERROR"},
 		{"an empty value in the path", general, Request{Values: subjectValues(t, `""`)}, "ERROR"},
 		{"an empty collection in the path", general,
 			Request{Values: map[string]Resolved{`["subj","id"]`: {State: "EMPTY_COLL"}}}, "ERROR"},
