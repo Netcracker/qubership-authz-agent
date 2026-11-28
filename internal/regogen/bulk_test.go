@@ -133,21 +133,34 @@ func TestBulkItemsEvaluateConcurrently(t *testing.T) {
 		t.Fatalf("NewBulk: %v", err)
 	}
 	// even items allow by resource.a, odd ones by resource.l[0]
-	got := make([]bool, 40)
+	bodies := make([]Body, 40)
+	for i := range bodies {
+		bodies[i] = Body{Operation: "read", ResourceType: "doc", HasResource: true,
+			Resource: object(t, fmt.Sprintf(`{"a": "v%d"}`, i))}
+		if i%2 == 0 {
+			bodies[i].Resource = object(t, `{"a": "x"}`)
+		} else if i%4 == 1 {
+			bodies[i].Resource = object(t, `{"l": ["x"]}`)
+		}
+	}
+	// The goroutines report through t.Errorf, which, unlike t.Fatalf, may be
+	// called off the test's goroutine; an item that failed is left out of
+	// the comparison of the answers.
+	got := make([]bool, len(bodies))
+	failed := make([]bool, len(bodies))
 	var wg sync.WaitGroup
-	for i := range got {
+	for i := range bodies {
 		wg.Go(func() {
-			body := Body{Operation: "read", ResourceType: "doc", HasResource: true,
-				Resource: object(t, fmt.Sprintf(`{"a": "v%d"}`, i))}
-			if i%2 == 0 {
-				body.Resource = object(t, `{"a": "x"}`)
-			} else if i%4 == 1 {
-				body.Resource = object(t, `{"l": ["x"]}`)
+			in, err := bulk.Item(bodies[i])
+			if err != nil {
+				t.Errorf("Item %d: %v", i, err)
+				failed[i] = true
+				return
 			}
-			in := bulkItem(t, bulk, body)
 			rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
 			if err != nil {
 				t.Errorf("Eval of item %d: %v", i, err)
+				failed[i] = true
 				return
 			}
 			got[i] = len(rs) == 1 && rs[0].Expressions[0].Value == true
@@ -155,7 +168,7 @@ func TestBulkItemsEvaluateConcurrently(t *testing.T) {
 	}
 	wg.Wait()
 	for i, allow := range got {
-		if want := i%2 == 0 || i%4 == 1; allow != want {
+		if want := i%2 == 0 || i%4 == 1; !failed[i] && allow != want {
 			t.Errorf("allow of item %d = %v, want %v", i, allow, want)
 		}
 	}
