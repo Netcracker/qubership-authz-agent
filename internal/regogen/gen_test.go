@@ -686,6 +686,9 @@ func TestALiteralListSplitsAtCommas(t *testing.T) {
 		{"a list of one item is not split", "resource.a IN 'a,b'", `"a,b"`, true},
 		{"each part is trimmed", "resource.a IN ' a', 'x'", `"a"`, true},
 		{"an empty part is kept", "resource.a IN 'a', ''", `""`, true},
+		{"an empty part between two others is kept", "resource.a IN 'a,,b', 'x'", `""`, true},
+		{"a trailing empty part is dropped", "resource.a IN 'x', 'a,'", `""`, false},
+		{"two trailing empty parts are dropped", "resource.a IN 'x', 'a,,'", `""`, false},
 		{"a list of numbers is not read as text", "resource.a IN 1, 2", `2`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2637,6 +2640,29 @@ func TestTheModuleNamesThePolicyEachClauseCameFrom(t *testing.T) {
 	}
 }
 
+// The source of a node is written once, above the first clause that came from
+// it, and its label once above a run of clauses from it: the four clauses of
+// a rule over two comparisons, each read by key and by text, share one source
+// and one label line.
+func TestTheModuleWritesASourceOnceAndALabelOncePerRun(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == 'x' OR resource.b == 'y'"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for want, n := range map[string]int{
+		"\n# set_s1: set ":            1,
+		"\n# set_s1_p1: policy ":      1,
+		"\n# set_s1_p1_r1: rule ":     1,
+		"\n# set_s1_p1_r1\npermit if": 1,
+		"\npermit if {":               4,
+	} {
+		if got := strings.Count(m.Text, want); got != n {
+			t.Errorf("the module has %q %d times, want %d; module:\n%s", want, got, n, m.Text)
+		}
+	}
+}
+
 // A rule that holds a rail of a condition names the condition above it, and
 // its prefix, rail_t_ or rail_f_, says whether it holds where the condition is
 // true or false, so a reader of "not rail_f_<hash>" in a DENY rule learns which
@@ -4419,32 +4445,26 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 		}
 		return "[" + strings.Join(elems, ",") + "]"
 	}
-	type row struct {
-		name, condition, a, b string
-		// fails is whether the request fails; want is allow otherwise
-		fails, want bool
-	}
-	// a matches the first list of b
-	rows := []row{
-		{"15 lists of four texts", "resource.a CONTAINS ANY resource.b", `[["1", "2", "3", "0e0"]]`, fourTexts(15),
-			false, true},
+	type row struct{ name, condition, a, b string }
+	// a matches the first list of b, and the index is looked up
+	accepted := []row{
+		{"15 lists of four texts", "resource.a CONTAINS ANY resource.b", `[["1", "2", "3", "0e0"]]`, fourTexts(15)},
 		{"16 groups of one text", "resource.a CONTAINS ANY resource.b", `[["1"` + strings.Repeat(", 1", 19) + `]]`,
-			leafSets(16), false, true},
-		{"17 groups of one text", "resource.a CONTAINS ANY resource.b", `[["z"]]`, leafSets(17), true, false},
+			leafSets(16)},
 		// CONTAINS ANY reads the index of its right operand only, and the
 		// structure text of the first list of a is the string in b
 		{"16 lists of four texts on the left", "resource.a CONTAINS ANY resource.b", fourTexts(16),
-			`["[1, 2, 3, 0e0]"]`, false, true},
+			`["[1, 2, 3, 0e0]"]`},
 		{"15 lists of four texts at a path", "resource.a[0] CONTAINS ANY resource.b[0]",
-			`[[["1", "2", "3", "0e0"]]]`, "[" + fourTexts(15) + "]", false, true},
+			`[[["1", "2", "3", "0e0"]]]`, "[" + fourTexts(15) + "]"},
 	}
+	refused := []row{{"17 groups of one text", "resource.a CONTAINS ANY resource.b", `[["z"]]`, leafSets(17)}}
 	for _, op := range []string{"==", "!=", "IS SUBSET", "IS NOT SUBSET", "CONTAINS ANY", "NOT CONTAINS ANY",
 		"CONTAINS", "NOT CONTAINS", "IN", "NOT IN"} {
-		rows = append(rows,
-			row{"16 lists of four texts " + op, "resource.a " + op + " resource.b", `[["z"]]`, fourTexts(16), true,
-				false},
+		refused = append(refused,
+			row{"16 lists of four texts " + op, "resource.a " + op + " resource.b", `[["z"]]`, fourTexts(16)},
 			row{"16 lists of four texts at a path " + op, "resource.a[0] " + op + " resource.b[0]", `[[["z"]]]`,
-				"[" + fourTexts(16) + "]", true, false})
+				"[" + fourTexts(16) + "]"})
 	}
 	// the request fails whichever alternative of an OR comes first, though
 	// the other one holds
@@ -4454,56 +4474,58 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 		if strings.Contains(c[0], "[0]") {
 			b = "[" + b + "]"
 		}
-		rows = append(rows,
-			row{"16 lists of four texts after a true alternative " + c[0], "resource.x == '1' OR " + c[0], c[1], b,
-				true, false},
-			row{"16 lists of four texts before a true alternative " + c[0], c[0] + " OR resource.x == '1'", c[1], b,
-				true, false})
+		refused = append(refused,
+			row{"16 lists of four texts after a true alternative " + c[0], "resource.x == '1' OR " + c[0], c[1], b},
+			row{"16 lists of four texts before a true alternative " + c[0], c[0] + " OR resource.x == '1'", c[1], b})
 	}
-	for _, tc := range rows {
+	// eval generates the tree in each form and evaluates allow for a read of
+	// the resource of tc, with the error of the projection or the evaluation
+	eval := func(t *testing.T, tree *policyir.Tree, tc row, each func(form string, allow bool, err error)) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": ` +
+			tc.a + `, "b": ` + tc.b + `}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		for form, opt := range forms {
+			m, err := Generate(tree, table(t), opt)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: body, Values: map[string]Resolved{}}
+			m.Resolve(body, req.Values)
+			in, err := Project(m, req)
+			if err != nil {
+				each(form, false, err)
+				continue
+			}
+			pq, err := rego.New(append([]func(*rego.Rego){rego.Query("data." + opt.Package + ".allow"),
+				rego.Module("gen.rego", m.Text)}, Builtins()...)...).PrepareForEval(context.Background())
+			if err != nil {
+				t.Fatalf("PrepareForEval: %v", err)
+			}
+			rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
+			each(form, err == nil && len(rs) == 1 && rs[0].Expressions[0].Value == true, err)
+		}
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			eval(t, tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition), tc, func(form string, allow bool, err error) {
+				if err != nil || !allow {
+					t.Errorf("allow(%s) %s = %v, err = %v; want true, no error", tc.condition, form, allow, err)
+				}
+			})
+		})
+	}
+	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
 			// a DENY rule, which a comparison that failed silently would let
 			// through
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition)
-			if tc.fails {
-				tree = tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition)
-			}
-			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": ` +
-				tc.a + `, "b": ` + tc.b + `}}`))
-			if err != nil {
-				t.Fatalf("ReadBody: %v", err)
-			}
-			for form, opt := range forms {
-				m, err := Generate(tree, table(t), opt)
-				if err != nil {
-					t.Fatalf("Generate: %v", err)
+			eval(t, tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition), tc, func(form string, _ bool, err error) {
+				if !errors.Is(err, errIndexTooBig) {
+					t.Errorf("the request of %s %s: err = %v, want errIndexTooBig", tc.condition, form, err)
 				}
-				req := Request{Body: body, Values: map[string]Resolved{}}
-				m.Resolve(body, req.Values)
-				in, err := Project(m, req)
-				if err == nil {
-					pq, perr := rego.New(append([]func(*rego.Rego){rego.Query("data." + opt.Package + ".allow"),
-						rego.Module("gen.rego", m.Text)}, Builtins()...)...).PrepareForEval(context.Background())
-					if perr != nil {
-						t.Fatalf("PrepareForEval: %v", perr)
-					}
-					var rs rego.ResultSet
-					if rs, err = pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value())); err == nil &&
-						!tc.fails {
-						if got := len(rs) == 1 && rs[0].Expressions[0].Value == true; got != tc.want {
-							t.Errorf("allow(%s) %s = %v, want %v", tc.condition, form, got, tc.want)
-						}
-					}
-				}
-				got := errors.Is(err, errIndexTooBig)
-				if err != nil && !got {
-					t.Fatalf("the request of %s %s: %v", tc.condition, form, err)
-				}
-				if got != tc.fails {
-					t.Errorf("the request of %s %s fails with errIndexTooBig = %v, want %v; err = %v", tc.condition,
-						form, got, tc.fails, err)
-				}
-			}
+			})
 		})
 	}
 }

@@ -149,9 +149,10 @@ func TestSubjectOfReadsIsM2M(t *testing.T) {
 }
 
 func TestSubjectOfReadsTheTextOfEachRole(t *testing.T) {
-	s := SubjectOf(claimsOf(t, `{"realm_access": {"roles": ["a", 5, 1.5, true, null]}}`), false,
+	s := SubjectOf(claimsOf(t,
+		`{"realm_access": {"roles": ["a", 5, 1.5, true, false, null, ["a", 1.5], {"k": "v"}, [["x"]]]}}`), false,
 		DefaultSubjectRules)
-	if want := []string{"a", "5", "1.5", "True", "None"}; !slices.Equal(s.Roles, want) {
+	if want := []string{"a", "5", "1.5", "True", "False", "None", "[a, 1.5]", "{k=v}", "[[x]]"}; !slices.Equal(s.Roles, want) {
 		t.Errorf("SubjectOf().Roles = %q, want %q", s.Roles, want)
 	}
 }

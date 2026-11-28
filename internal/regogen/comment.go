@@ -410,5 +410,4 @@ func (cm *commenter) source(label string) {
 	for _, l := range src.lines[1:] {
 		cm.b.WriteString("#   " + commentLine(l) + "\n")
 	}
-	cm.last = ""
 }
