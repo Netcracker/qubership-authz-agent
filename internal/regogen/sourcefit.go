@@ -25,18 +25,27 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
-// pipSource checks decl, the declaration of a PIP that a condition or a filter
-// predicate of the set set reads, and the TOKEN PIPs that its url and its
-// requestAttributes put into its request.
+// pipSource checks decl, the declaration of a PIP that a condition of the
+// set set reads, and the TOKEN PIPs that its url and its requestAttributes
+// put into its request.
 //
 // A part that fails the PIP on every request, whatever the request holds,
 // is a [Failure] of that PIP under set: a blank claim, which [tokenPIP]
-// reads as ERROR, and a url that reads the resource or puts a placeholder
-// into its host, which [pipCall] never calls. A jsonPath, a claim, or a
-// resource path of requestAttributes outside the subset package jsonpath
-// reads is a rejection placed at where: legacy reads a value there and the
-// agent cannot.
+// reads as ERROR, and a url that [pipCall] never calls, because it reads the
+// resource, puts a placeholder before its path, or keeps a text that a url
+// refuses, such as the placeholder of another source. A jsonPath, a claim,
+// or a resource path of requestAttributes outside the subset package
+// jsonpath reads is a rejection placed at where: legacy reads a value there
+// and the agent cannot.
 func (g *gen) pipSource(decl *policyir.PIP, set, where string) []Rejection {
+	return g.pipSourceOf(decl, set, where, true)
+}
+
+// pipSourceOf is [gen.pipSource] for a request that carries a resource or
+// not. A filter request carries none, so a predicate passes resource false:
+// the agent and legacy both send null for a resource path of
+// requestAttributes, inside the subset or not.
+func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) []Rejection {
 	var out []Rejection
 	reject := func(err error) {
 		out = append(out, Rejection{Where: where, Form: policyir.FormJSONPath, Text: err.Error()})
@@ -65,12 +74,23 @@ func (g *gen) pipSource(decl *policyir.PIP, set, where string) []Rejection {
 	}
 	path := urlPathStart(decl.URL)
 	var exprs []string
+	// the url with a value in place of each placeholder pipCall fills
+	literal := placeholderRE.ReplaceAllStringFunc(decl.URL, func(m string) string {
+		if expr := m[2 : len(m)-1]; strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
+			return "v"
+		}
+		return m
+	})
+	if decl.URL != "" && (strings.ContainsAny(literal, urlRefused) || strings.Count(literal, "#") > 1) {
+		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url keeps a text a url refuses, such as " +
+			"a placeholder of another source"})
+	}
 	for _, loc := range placeholderRE.FindAllStringSubmatchIndex(decl.URL, -1) {
 		expr := decl.URL[loc[2]:loc[3]]
 		if strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
 			if loc[0] < path {
 				g.fail(Failure{Set: set, PIP: decl.Name,
-					Reason: fmt.Sprintf("the placeholder ${%s} is in the host of the url, where no value is put", expr)})
+					Reason: fmt.Sprintf("the placeholder ${%s} comes before the path of the url, where no value is put", expr)})
 			}
 			exprs = append(exprs, expr)
 		}
@@ -81,7 +101,7 @@ func (g *gen) pipSource(decl *policyir.PIP, set, where string) []Rejection {
 			continue
 		}
 		mapAttrPlaceholders(v, func(expr string) jsonvalue.Value {
-			if p, ok := strings.CutPrefix(expr, "resource"); ok && p != "" && expr != "resourceType" {
+			if p, ok := strings.CutPrefix(expr, "resource"); resource && ok && p != "" && expr != "resourceType" {
 				if _, err := regobuiltins.CompilePath(readPath(p)); err != nil {
 					reject(fmt.Errorf("requestAttributes %q of PIP %s: ${%s}: %w", k, decl.Name, expr, err))
 				}
@@ -107,8 +127,9 @@ func (g *gen) pipSource(decl *policyir.PIP, set, where string) []Rejection {
 // predicate, a simplified group's for a simplified policy: a placeholder that
 // reads neither the subject nor resourceType, a permission scope key outside
 // an iterate, a PIP the tenant does not declare or that is isolated, and a
-// MAPPING or PERMISSION_SCOPE PIP named as itself. A GENERAL, FILTERED, or
-// TOKEN PIP goes through [gen.pipSource], whose rejections it returns, placed
+// MAPPING or PERMISSION_SCOPE PIP named as itself, and subject.permissions
+// where the tenant declares no MAPPING PIP. A GENERAL, FILTERED, or
+// TOKEN PIP goes through [gen.pipSourceOf], whose rejections it returns, placed
 // where [policyir.Tree.EachPredicates] places the predicate.
 func (g *gen) predicateSources() []Rejection {
 	// the set and the iterate of each predicate, in the order of
@@ -170,8 +191,14 @@ func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate 
 				fail("a placeholder of a predicate reads the subject or resourceType, not " + name)
 			}
 			return
-		case attr == "id" || attr == "name" || attr == "type" || attr == "roles" || attr == "scopes" ||
-			attr == "permissions":
+		case attr == "id" || attr == "name" || attr == "type" || attr == "roles" || attr == "scopes":
+			return
+		case attr == "permissions":
+			if !slices.ContainsFunc(g.tree.PIPs, func(p *policyir.PIP) bool {
+				return p.Type == policyir.PIPMapping && p.Isolated == ""
+			}) {
+				fail("the tenant declares no MAPPING PIP to give the permissions")
+			}
 			return
 		case strings.HasPrefix(attr, "permissionScope."):
 			if !iterate {
@@ -188,7 +215,7 @@ func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate 
 		case decl.Type == policyir.PIPMapping || decl.Type == policyir.PIPPermissionScope:
 			fail(fmt.Sprintf("a predicate reads a %s PIP by its name, which gives no value", decl.Type))
 		default:
-			out = append(out, g.pipSource(decl, set, where)...)
+			out = append(out, g.pipSourceOf(decl, set, where, false)...)
 		}
 	}
 	for _, d := range slices.Sorted(maps.Keys(p.Text)) {

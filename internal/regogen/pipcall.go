@@ -249,9 +249,14 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	return ast.ObjectTerm(items...)
 }
 
+// urlRefused holds the characters java.net.URI refuses in a url; it refuses a
+// second # too.
+const urlRefused = " \"<>\\^`{|}"
+
 // urlPathStart returns the offset in url, a url as a declaration writes it,
 // where its path begins: past the host of a url with a scheme, and the end of
-// a url without a scheme of its own, which has no host to protect.
+// a url without a scheme of its own, so that [pipCall] puts no value into
+// such a url.
 func urlPathStart(url string) int {
 	if i := strings.Index(url, "://"); i >= 0 {
 		if j := strings.IndexAny(url[i+3:], "/?#"); j >= 0 {
@@ -323,9 +328,7 @@ func (u *urlBuilder) value(v jsonvalue.Value) bool {
 // another resource of the service than the one the template names.
 func (u *urlBuilder) url() (string, bool) {
 	s := u.b.String()
-	// java.net.URI refuses these, and a second #, in a url
-	const refused = " \"<>\\^`{|}"
-	if strings.ContainsAny(s, refused) || strings.Count(s, "#") > 1 {
+	if strings.ContainsAny(s, urlRefused) || strings.Count(s, "#") > 1 {
 		return "", false
 	}
 	parsed, err := neturl.Parse(s)

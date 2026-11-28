@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,6 +147,14 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 		{"a condition over a FILTERED PIP whose url has a placeholder in the host", `"condition": "subject.g == 'x'"`,
 			`{"name": "subject.g", "pipType": "FILTERED", "url": "http://${subject.h}/x"},
 			{"name": "subject.h", "pipType": "HEADER", "header": "X-H"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url keeps the placeholder of another source",
+			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${foo}"}`,
+			"subject.g"},
+		{"a condition over a GENERAL PIP whose url has no scheme and a placeholder",
+			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "/u/${subject.id}"}`,
+			"subject.g"},
+		{"a predicate over the permissions of a tenant with no MAPPING PIP",
+			`"rsqlPredicate": "c=in=(${subject.permissions})"`, ``, "subject.permissions"},
 		{"a condition over a GENERAL PIP whose requestAttributes read a resource path outside the subset",
 			`"condition": "subject.g == 'x'"`,
 			general(`, "httpMethod": "POST", "requestAttributes": {"open": "` + resOutside + `"}`), "subject.g"},
@@ -209,6 +218,13 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 		{"a condition over a GENERAL PIP whose url puts the subject id just past the host",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${subject.id}"}`},
 		{"a predicate over resourceType", `"rsqlPredicate": "t==${resourceType}"`, ``},
+		{"a predicate over a GENERAL PIP whose requestAttributes read a resource path outside the subset, " +
+			"which a filter request without a resource sends as null", `"rsqlPredicate": "c==${subject.g}"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
+			"requestAttributes": {"open": "${resource.items[?(!@.done)]}"}}`},
+		{"a predicate over the permissions of a tenant with a MAPPING PIP",
+			`"rsqlPredicate": "c=in=(${subject.permissions})"`,
+			`{"name": "subject.permissions", "pipType": "MAPPING", "subjectKey": "subject.roles", "customMapping": {}}`},
 		{"a customPredicate parameter that names the resource, which it reads as text",
 			`"customPredicate": {"predicate": "owner", "params": {"x": "resource.owner"}}`, ``},
 		{"a predicate over a permission scope key inside an iterate",
@@ -229,6 +245,52 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 			}
 			if len(m.Failures) != 0 {
 				t.Errorf("Generate: failures %+v, want none", m.Failures)
+			}
+		})
+	}
+}
+
+// Each predicate is checked under its own set and iterate: of two sets whose
+// predicates read a permission scope key and a PIP named after the set that
+// no tenant declares, only the one outside an iterate fails on the key, and
+// each failure names the set of its predicate.
+func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
+	set := func(id, iterate string) string {
+		return `{` + iterate + `"policySetId": "` + id + `", "name": "` + id + `", "status": "ACTIVE",
+			"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "p-` + id + `", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "r-` + id + `", "target": "true", "effect": "ALLOW",
+				"tenantId": "t1", "rsqlPredicate": "c==${subject.permissionScope.k};d==${subject.no` + id + `}"}]}]}`
+	}
+	iterate := `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, `
+	for _, tc := range []struct {
+		name, sets, failing string
+	}{
+		{"the iterate first", set("s1", iterate) + ", " + set("s2", ""), "s2"},
+		{"the iterate last", set("s1", "") + ", " + set("s2", iterate), "s1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+tc.sets+`]}`), []byte(`{"pips": []}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			tree, ok := exp.Trees["t1"]
+			if !ok {
+				t.Fatalf("FromRegular: no tree of t1; failed %v, dropped %v", exp.Failed, exp.Dropped)
+			}
+			m, err := Generate(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			want := []Failure{{Set: "s1", PIP: "subject.nos1", Reason: "not declared"},
+				{Set: "s2", PIP: "subject.nos2", Reason: "not declared"},
+				{Set: tc.failing, PIP: "subject.permissionScope.k",
+					Reason: "a permission scope key gives a value only inside an iterate"}}
+			got := slices.SortedFunc(slices.Values(m.Failures), func(a, b Failure) int {
+				return strings.Compare(a.PIP, b.PIP)
+			})
+			if !slices.Equal(got, want) {
+				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
 			}
 		})
 	}

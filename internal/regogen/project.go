@@ -949,8 +949,9 @@ func fieldObjects(refs []*Ref, rec func(*Ref) (Record, bool)) map[string]ast.Obj
 	return fields
 }
 
-// fields passes put each entry of the record in the maps of [fieldMaps] that
-// emit holds: the name of the map and the value under the reference's ID.
+// fields calls put with each entry of the record that goes in a map of
+// [fieldMaps] that emit holds: the name of the map and the value to store
+// under the reference's ID.
 func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	if emit.has(fieldState) {
 		put(fieldState, strTerm(rec.State))
