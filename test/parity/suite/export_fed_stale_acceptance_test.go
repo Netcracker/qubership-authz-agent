@@ -79,7 +79,8 @@ func TestAcceptedClassMatches_IsStaleOnlyWhenTheAgentMatchedEveryPinnedGoldenOfT
 }
 
 // pinnedAcceptedGoldens counts the pinned goldens of an accepted class over
-// every function of the bundle, whichever ones a run selects.
+// every function of the bundle, whichever ones a run selects, and the variants
+// of one golden once, as replay judges them.
 func TestPinnedAcceptedGoldens_CountsPinnedGoldensOfAcceptedClasses(t *testing.T) {
 	inferred := golden(outcomePath+"i.json", "set-type", `{}`)
 	inferred.Status = "inferred"
@@ -88,8 +89,11 @@ func TestPinnedAcceptedGoldens_CountsPinnedGoldensOfAcceptedClasses(t *testing.T
 			golden(outcomePath+"g.json", "agree", `{}`)}},
 		{Test: "TestB", Events: []exportEvent{{Ev: "export", ID: "x", Class: "set-type"},
 			golden(outcomePath+"b.json", "set-type", `{}`)}},
+		{Test: "TestC", Events: []exportEvent{
+			golden(outcomePath+"v-when-the-pip-was-read.json", "set-type", `{}`),
+			golden(outcomePath+"v-when-the-pip-was-skipped.json", "set-type", `{}`)}},
 	}
-	if diff := cmp.Diff(map[string]int{"set-type": 2}, pinnedAcceptedGoldens(functions)); diff != "" {
+	if diff := cmp.Diff(map[string]int{"set-type": 3}, pinnedAcceptedGoldens(functions)); diff != "" {
 		t.Errorf("pinnedAcceptedGoldens (-want +got):\n%s", diff)
 	}
 }

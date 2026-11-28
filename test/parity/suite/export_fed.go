@@ -792,8 +792,9 @@ type acceptedClassMatch struct {
 }
 
 // Stale reports whether the agent matched every pinned golden of the class
-// that the bundle holds. A run that PARITY_EXPORT_RUN narrows, or in which a
-// golden was not compared, leaves some of them out and so is never stale.
+// that the bundle holds. A golden the run did not compare, because
+// PARITY_EXPORT_RUN left out its function or it broke, keeps the class from
+// being stale.
 func (m acceptedClassMatch) Stale() bool { return m.Matched == m.Pinned }
 
 func (m acceptedClassMatch) String() string {
@@ -810,12 +811,20 @@ func (m acceptedClassMatch) String() string {
 }
 
 // pinnedAcceptedGoldens counts, by class, the pinned goldens of functions
-// whose class acceptedExportDivergences lists.
+// whose class acceptedExportDivergences lists. The variants of one golden
+// count once, as replay judges them as one result.
 func pinnedAcceptedGoldens(functions []exportFunction) map[string]int {
 	pinned := map[string]int{}
 	for _, fn := range functions {
-		for _, ev := range fn.Events {
-			if _, ok := acceptedExportDivergences[ev.Class]; ok && ev.Ev == "golden" && ev.Status == "pinned" {
+		for i := 0; i < len(fn.Events); i++ {
+			ev := fn.Events[i]
+			if ev.Ev != "golden" {
+				continue
+			}
+			for i+1 < len(fn.Events) && fn.Events[i+1].Ev == "golden" && sameClassified(ev.Path, fn.Events[i+1].Path) {
+				i++
+			}
+			if _, ok := acceptedExportDivergences[ev.Class]; ok && ev.Status == "pinned" {
 				pinned[ev.Class]++
 			}
 		}

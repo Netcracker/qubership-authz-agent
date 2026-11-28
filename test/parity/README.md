@@ -172,8 +172,8 @@ matches it. It also passes when its class is listed in `acceptedExportDivergence
 [`suite/accepted_divergences.go`](suite/accepted_divergences.go) and the agent answers exactly as the bundle predicts
 for that class, unless the agent allows what the golden denies. When the agent matches every pinned golden of such a
 class that the bundle holds, the run fails with `STALE ACCEPTANCE class <class>`, because the entry is then stale; a
-class whose pinned goldens it matches in part, or in a run that `PARITY_EXPORT_RUN` narrows, is logged as
-`PARTLY MATCHED class <class>` with the counts. The report at the end of the
+class whose pinned goldens it matches in part, or was compared on only in part because `PARITY_EXPORT_RUN` left
+some out, is logged as `PARTLY MATCHED class <class>` with the counts. The report at the end of the
 run counts the verdicts per family (simplified, policy-set, customization, status, tenant, pip-kind) and lists every
 golden that differs.
 
