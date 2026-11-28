@@ -15,12 +15,13 @@
 package costcheck
 
 import (
-	"bufio"
+	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,18 +30,25 @@ import (
 	"testing"
 )
 
-// meters are the calls that read the memory or the time the whole process
-// spends, by import path and function name.
+// meters are the calls that read the memory, the allocations, or the time
+// the whole process spends, by import path and function name. The check also
+// reports time.Now().Sub, the written-out form of time.Since. It reads syntax
+// without types, so the Sub of a time.Now value stored in a variable is not
+// reported.
 var meters = map[string][]string{
-	"runtime": {"ReadMemStats"},
-	"testing": {"AllocsPerRun", "Benchmark"},
-	"time":    {"Since", "Until"},
+	"runtime":               {"ReadMemStats"},
+	"runtime/metrics":       {"Read"},
+	"syscall":               {"Getrusage"},
+	"golang.org/x/sys/unix": {"Getrusage"},
+	"testing":               {"AllocsPerRun", "Benchmark"},
+	"time":                  {"Since", "Until"},
 }
 
 // untaggedCostTests is the list of exceptions: one line per function of a
 // test file of the root module that reads a meter and builds without the
-// complexity tag, as "<path> <function>", then a space and either the finding
-// of a known violation or the reason a test reads the clock for a deadline.
+// complexity tag, as "<path> <function> <why>", where why says what the
+// function bounds, for a violation not yet moved, or why it reads the clock,
+// for a test that reads it for a deadline.
 const untaggedCostTests = "testdata/untagged-cost-tests.txt"
 
 // A test of the root module that reads the memory or the time of the process
@@ -89,18 +97,37 @@ func TestCostMeasuringTestsBuildOnlyUnderComplexity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	known := readKnown(t)
+	text, err := os.ReadFile(untaggedCostTests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known, err := parseKnown(string(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range compare(found, known) {
+		t.Error(msg)
+	}
+}
+
+// compare returns a message for each function of found that is not in known
+// and for each line of known whose function is not in found.
+func compare(found []string, known map[string]string) []string {
+	var msgs []string
 	for _, f := range found {
 		if _, ok := known[f]; !ok {
-			t.Errorf("%s reads the memory or the time of the process in a file that builds without //go:build unix && complexity; "+
-				"move it into such a file, or, where it reads the clock for a deadline rather than to measure a cost, add it to %s with the reason", f, untaggedCostTests)
+			msgs = append(msgs, fmt.Sprintf("%s reads the memory or the time of the process in a file that builds without "+
+				"//go:build unix && complexity; move it into such a file, or, where it reads the clock for a deadline "+
+				"rather than to measure a cost, add it to %s with the reason", f, untaggedCostTests))
 		}
 	}
-	for k, finding := range known {
+	for _, k := range slices.Sorted(maps.Keys(known)) {
 		if !slices.Contains(found, k) {
-			t.Errorf("%s no longer reads a meter outside the complexity build: delete its line from %s (%s)", k, untaggedCostTests, finding)
+			msgs = append(msgs, fmt.Sprintf("%s no longer reads a meter outside the complexity build: delete its line from %s (%s)",
+				k, untaggedCostTests, known[k]))
 		}
 	}
+	return msgs
 }
 
 func exists(path string) bool {
@@ -189,32 +216,24 @@ func buildsOnlyUnderComplexity(file *ast.File) bool {
 	return false
 }
 
-// readKnown returns the lines of [untaggedCostTests] by "<path> <function>",
-// each with its finding or reason.
-func readKnown(t *testing.T) map[string]string {
-	t.Helper()
-	f, err := os.Open(untaggedCostTests)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
+// parseKnown returns the lines of text, in the form of [untaggedCostTests],
+// by "<path> <function>", each with its why. It skips blank lines and lines
+// that start with #, and returns an error for a line with fewer than three
+// fields.
+func parseKnown(text string) (map[string]string, error) {
 	known := map[string]string{}
-	s := bufio.NewScanner(f)
-	for s.Scan() {
-		line := strings.TrimSpace(s.Text())
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		fields := strings.SplitN(line, " ", 3)
 		if len(fields) < 3 {
-			t.Fatalf("%s: %q is not <path> <function> <finding or reason>", untaggedCostTests, line)
+			return nil, fmt.Errorf("%s: %q is not <path> <function> <why>", untaggedCostTests, line)
 		}
 		known[fields[0]+" "+fields[1]] = fields[2]
 	}
-	if err := s.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return known
+	return known, nil
 }
 
 func TestMeteringReportsTheFunctionsThatReadAMeterOutsideTheComplexityBuild(t *testing.T) {
@@ -259,5 +278,24 @@ func BenchmarkTime(b *testing.B) { _ = clock.Since(clock.Now()) }
 				t.Errorf("metering(a file with %q) = %q, want %q", tc.header, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCompareReportsAnUnlistedMeterAndAStaleLine(t *testing.T) {
+	known := map[string]string{"a_test.go TestListed": "bounds x", "a_test.go TestMoved": "bounds y"}
+	msgs := compare([]string{"a_test.go TestListed", "a_test.go TestNew"}, known)
+	if len(msgs) != 2 || !strings.HasPrefix(msgs[0], "a_test.go TestNew reads the memory or the time") ||
+		!strings.HasPrefix(msgs[1], "a_test.go TestMoved no longer reads a meter") {
+		t.Errorf("compare = %q, want one message for TestNew, which is not listed, and one for TestMoved, which no longer reads a meter", msgs)
+	}
+}
+
+func TestParseKnownReadsThreeFieldsAndRefusesFewer(t *testing.T) {
+	known, err := parseKnown("# header\n\na_test.go TestX bounds the bytes of x\n")
+	if err != nil || len(known) != 1 || known["a_test.go TestX"] != "bounds the bytes of x" {
+		t.Errorf("parseKnown = %q, %v; want TestX with its why", known, err)
+	}
+	if _, err := parseKnown("a_test.go TestX\n"); err == nil {
+		t.Errorf("parseKnown of a line without a why: no error")
 	}
 }
