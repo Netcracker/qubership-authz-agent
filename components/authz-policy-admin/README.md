@@ -94,6 +94,11 @@ all tenants and domains, and each policy set and PIP carries the tenant that
 uploaded it in `tenantId`.  An empty store exports `"policySets": []` and
 `"pips": []`.
 
+The policy sets have the shape access-control exports simplified policies in:
+a set per domain, component, and `resourceType`, a policy per `operation` in
+it, and an `ALLOW` rule per uploaded policy, whose target is
+`subject.roles CONTAINS ANY 'R1','R2'`.
+
 A rule of a simplified policy carries the two filter predicates access-control reads:
 `rsqlPredicate`, and the `mongodbPredicate` of `predicates` (a `predicates` text is that
 predicate).  A top-level `sqlPredicate`, `mongodbPredicate`, `predicate`, or

@@ -432,6 +432,11 @@ func loadInAgent(u upload, tab *spectables.Table) outcome {
 	if d := exp.Dropped[defaultTenant]; len(d) > 0 {
 		out.violations["the export reader leaves a part out"] = d[0].String()
 	}
+	rt := objectFields(policySpellings, u.policy)["resourceType"]
+	if !policyir.GlobalResourceType(fieldTextRaw(rt)) && (len(tree.Simplified) != 1 || len(tree.Sets) != 0) {
+		out.violations["the export reader reads a simplified policy as a regular set"] =
+			fmt.Sprintf("%d simplified groups, %d regular sets", len(tree.Simplified), len(tree.Sets))
+	}
 	if _, err := regogen.Generate(tree, tab, regogen.DefaultOptions()); err != nil {
 		if _, ok := errors.AsType[*regogen.RejectedError](err); ok {
 			out.violations["Generate refuses the tenant"] = err.Error()
@@ -506,6 +511,16 @@ func loadInAgent(u upload, tab *spectables.Table) outcome {
 	return out
 }
 
+// fieldTextRaw is the text of the raw JSON value raw as the PAP binds it: a
+// JSON text unquoted, anything else as written.
+func fieldTextRaw(raw string) string {
+	var text string
+	if json.Unmarshal([]byte(raw), &text) == nil {
+		return text
+	}
+	return raw
+}
+
 // fieldText is the text of the raw JSON value raw as the tree holds it: a
 // JSON text unquoted and trimmed, anything else as written.
 func fieldText(raw string) string {
@@ -522,8 +537,7 @@ func fieldText(raw string) string {
 // slots of a simplified policy; a role as an operand of a policy target or in
 // the roles of a simplified policy. A value of exactly ALL is skipped, since
 // the target true it gets holds no such operand. The
-// id is not looked for: the converter merges the policies of one set and one
-// role list into one policy with an ID of its own.
+// id is not looked for: the converter gives each rule an ID of its own.
 func lostPolicyFields(u upload, tree *policyir.Tree) []string {
 	held := map[string]bool{}
 	hold := func(texts ...string) {

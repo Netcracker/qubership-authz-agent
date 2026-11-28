@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"sort"
 	"strings"
 
 	"authz-agent/internal/policyir"
@@ -188,79 +187,62 @@ type v3PIP struct {
 
 // ── Conversion: simplified → v3 ──────────────────────────────────────────────
 
-// toV3PolicySets converts simplified policies into v3 policy sets.
-// Policies are grouped by (upload domain, component, resourceType) → PolicySet,
-// then by (roles) → Policy, then each (operation, condition, rsqlPredicate)
-// becomes one Rule.  This mirrors what access-control creates when a SIMPLIFIED
-// policy is uploaded via the simplified API.
+// toV3PolicySets converts simplified policies into v3 policy sets, in the
+// shape the PAP exports them and [policyir.FromRegular] reads back as a
+// [policyir.SimplifiedGroup]: a set per (upload domain, component,
+// resourceType), a policy per operation in it, and an ALLOW rule per uploaded
+// policy, in upload order.
 func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
-	// Group by (upload domain, component, resourceType): legacy keeps the
-	// policies of two domains in two sets, and so in two filter groups.
+	// legacy keeps the policies of two domains in two sets, and so in two
+	// filter groups
 	type psKey struct{ tenant, upload, domain, resourceType string }
-	type pKey struct{ roles string }
-	type ruleVal struct {
-		operation        string
-		condition        string
-		rsqlPredicate    string
-		mongodbPredicate string
-	}
-
-	// Collect in insertion order.
 	var psOrder []psKey
-	psMap := make(map[psKey]map[pKey][]ruleVal)
-
+	// byOperation holds, per set, the operations in first-seen order and the
+	// policies of each
+	type byOperation struct {
+		order    []string
+		policies map[string][]simplifiedPolicy
+	}
+	sets := map[psKey]*byOperation{}
 	for _, p := range items {
-		pk := psKey{tenant: p.Tenant, upload: p.Domain, domain: p.Component,
-			resourceType: p.ResourceType}
-		if _, seen := psMap[pk]; !seen {
+		pk := psKey{tenant: p.Tenant, upload: p.Domain, domain: p.Component, resourceType: p.ResourceType}
+		ops := sets[pk]
+		if ops == nil {
+			ops = &byOperation{policies: map[string][]simplifiedPolicy{}}
+			sets[pk] = ops
 			psOrder = append(psOrder, pk)
-			psMap[pk] = make(map[pKey][]ruleVal)
 		}
-		rk := pKey{roles: rolesKey(p.Roles)}
-		psMap[pk][rk] = append(psMap[pk][rk], ruleVal{
-			operation:        p.Operation,
-			condition:        conditionString(p.Condition),
-			rsqlPredicate:    p.RSQLPredicate,
-			mongodbPredicate: p.mongodbPredicate(),
-		})
+		if _, seen := ops.policies[p.Operation]; !seen {
+			ops.order = append(ops.order, p.Operation)
+		}
+		ops.policies[p.Operation] = append(ops.policies[p.Operation], p)
 	}
 
-	result := make([]v3PolicySet, 0, len(psMap))
+	result := make([]v3PolicySet, 0, len(psOrder))
 	for _, pk := range psOrder {
-		policyMap := psMap[pk]
-
-		// Sort policy keys for deterministic output.
-		var pKeys []pKey
-		for k := range policyMap {
-			pKeys = append(pKeys, k)
-		}
-		sort.Slice(pKeys, func(i, j int) bool { return pKeys[i].roles < pKeys[j].roles })
-
-		var v3Policies []v3Policy
-		for pi, prk := range pKeys {
-			rules := policyMap[prk]
+		ops := sets[pk]
+		v3Policies := make([]v3Policy, 0, len(ops.order))
+		for pi, op := range ops.order {
 			var v3Rules []v3Rule
-			for ri, rule := range rules {
-				target := policyir.SimplifiedPolicyTarget(rule.operation)
+			for ri, p := range ops.policies[op] {
+				condition := conditionString(p.Condition)
 				var condPtr *string
-				if rule.condition != "" {
-					c := rule.condition
-					condPtr = &c
+				if condition != "" {
+					condPtr = &condition
 				}
 				v3Rules = append(v3Rules, v3Rule{
 					RuleID:           fmt.Sprintf("rule-%d-%d", pi, ri),
-					Name:             fmt.Sprintf("rule-%s-%s", rule.operation, rule.condition),
-					Target:           target,
+					Name:             fmt.Sprintf("rule-%s-%s", op, condition),
+					Target:           simplifiedRuleTarget(p.Roles),
 					Condition:        condPtr,
 					Effect:           "ALLOW",
-					RSQLPredicate:    rule.rsqlPredicate,
-					MongoDBPredicate: rule.mongodbPredicate,
+					RSQLPredicate:    p.RSQLPredicate,
+					MongoDBPredicate: p.mongodbPredicate(),
 				})
 			}
-			policyTarget := rolesTarget(prk.roles)
 			v3Policies = append(v3Policies, v3Policy{
 				PolicyID:           fmt.Sprintf("policy-%d", pi),
-				Target:             policyTarget,
+				Target:             policyir.SimplifiedPolicyTarget(op),
 				CombiningAlgorithm: "DENY_UNLESS_PERMIT",
 				Rules:              v3Rules,
 			})
@@ -323,41 +305,15 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 	return result
 }
 
-// rolesTarget converts a serialised roles key back to a v3 policy target.
-// The PolicySetExportExpressionConverter rewrites subject.isM2M to
-// subject.roles CONTAINS 'ROLE_M2M', so we do the same.
-//
-// Multi-role targets are emitted as a CONTAINS ANY operand list, which is what
-// the access-control export on cloud-platform-security-dev-4 serves: 506 of the
-// 1325 CONTAINS ANY clauses in the captured payload carry a comma-separated
-// list. Until 2026-08-01 this function emitted only the first role, on the
-// stated assumption that access-control never produces multi-role targets — so
-// a multi-role policy loaded into the stub silently lost every role but one and
-// no local test could catch a multi-role defect.
-func rolesTarget(rolesKey string) string {
-	if rolesKey == "" {
-		return "true"
-	}
-	// rolesKey is a comma-separated list (see rolesKey helper below).
-	parts := strings.Split(rolesKey, ",")
-	if len(parts) == 1 {
-		return fmt.Sprintf("subject.roles CONTAINS '%s'", parts[0])
-	}
-	quoted := make([]string, len(parts))
-	for i, p := range parts {
-		quoted[i] = fmt.Sprintf("'%s'", p)
+// simplifiedRuleTarget is the rule target the PAP writes for a simplified
+// policy of roles: subject.roles CONTAINS ANY 'r1','r2', a list even for one
+// role.
+func simplifiedRuleTarget(roles []any) string {
+	quoted := make([]string, len(roles))
+	for i, r := range roles {
+		quoted[i] = "'" + jsonText(r) + "'"
 	}
 	return "subject.roles CONTAINS ANY " + strings.Join(quoted, ",")
-}
-
-// rolesKey serialises a []any roles list to a stable string for use as a map key.
-func rolesKey(roles []any) string {
-	strs := make([]string, 0, len(roles))
-	for _, r := range roles {
-		strs = append(strs, fmt.Sprintf("%v", r))
-	}
-	sort.Strings(strs)
-	return strings.Join(strs, ",")
 }
 
 // conditionString converts a condition value (any) to a string.

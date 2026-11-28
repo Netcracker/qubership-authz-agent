@@ -25,10 +25,8 @@ import (
 )
 
 // The stub only earns its keep if what it serves is what the service reads
-// back. The import of internal/policyir lives in a _test.go file on purpose:
-// the shipped binary must not link the service's reader, otherwise the
-// integration suites would compare the reader against itself, but the test
-// may, and it is supposed to fail when the v3 wire shape changes.
+// back, so these tests read the export through the service's reader and fail
+// when the v3 wire shape changes.
 func TestV3RoundTripThroughTheServiceReader(t *testing.T) {
 	input := []simplifiedPolicy{
 		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "READ", Roles: []any{"ROLE_ADMIN"}},
@@ -41,23 +39,79 @@ func TestV3RoundTripThroughTheServiceReader(t *testing.T) {
 	}
 
 	tree := readTree(t, raw, []byte(`{"pips": []}`), "tenant-a")
+	if len(tree.Sets) != 0 {
+		t.Errorf("regular sets read back = %d, want 0; dump:\n%s", len(tree.Sets), tree.Dump())
+	}
 	var got []string
-	for _, set := range tree.Sets {
-		for _, p := range set.Policies {
-			for _, r := range p.Rules {
-				got = append(got, format(p.Target)+" | "+format(r.Target)+" | "+format(r.Condition)+
-					" | rsql="+r.Predicates.Text[policyir.DialectRSQL]+" | querydsl="+r.Predicates.Text[policyir.DialectQueryDSL])
-			}
+	for _, g := range tree.Simplified {
+		for _, p := range g.Policies {
+			got = append(got, g.Component+" "+g.ResourceType+" "+p.Operation+" "+strings.Join(p.Roles, ",")+
+				" | "+format(p.Condition)+" | rsql="+p.Predicates.Text[policyir.DialectRSQL])
 		}
 	}
 	slices.Sort(got)
 	want := []string{
-		`subject.roles CONTAINS "ROLE_ADMIN" | operation EQ "READ" |  | rsql= | querydsl=`,
-		`subject.roles CONTAINS "ROLE_ADMIN" | operation EQ "UPDATE" | pip("subject.tenantId") EQ resource.tenantId | rsql= | querydsl=`,
-		`subject.roles CONTAINS "ROLE_USER" | operation EQ "READ" |  | rsql=ownerId==${subject.id} | querydsl=`,
+		`billing Invoice READ ROLE_ADMIN |  | rsql=`,
+		`billing Invoice READ ROLE_USER |  | rsql=ownerId==${subject.id}`,
+		`billing Invoice UPDATE ROLE_ADMIN | pip("subject.tenantId") EQ resource.tenantId | rsql=`,
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("rules read back =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		t.Errorf("simplified policies read back =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestASimplifiedPolicyReadsBackAsASimplifiedGroup: whatever its roles and
+// operation, a simplified policy of one resource type reaches the service as
+// a simplified group, not as a regular set.
+func TestASimplifiedPolicyReadsBackAsASimplifiedGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input []simplifiedPolicy
+		// exported is the number of v3 policies of the set, one per
+		// operation.
+		exported int
+		want     []string
+	}{
+		{"one role", []simplifiedPolicy{{Operation: "READ", Roles: []any{"R"}}}, 1, []string{"READ R"}},
+		{"two roles", []simplifiedPolicy{{Operation: "READ", Roles: []any{"R", "S"}}}, 1, []string{"READ R,S"}},
+		{"operation ALL", []simplifiedPolicy{{Operation: "ALL", Roles: []any{"R"}}}, 1, []string{"ALL R"}},
+		{"two operations", []simplifiedPolicy{
+			{Operation: "READ", Roles: []any{"R"}, Condition: "resource.a == 'x'"},
+			{Operation: "WRITE", Roles: []any{"R", "S"}},
+		}, 2, []string{"READ R", "WRITE R,S"}},
+		{"two policies of one operation", []simplifiedPolicy{
+			{Operation: "READ", Roles: []any{"S"}},
+			{Operation: "READ", Roles: []any{"R"}},
+		}, 1, []string{"READ S", "READ R"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range tc.input {
+				tc.input[i].Tenant, tc.input[i].Component, tc.input[i].ResourceType = "tenant-a", "PARITY", "PARITY_DOC"
+			}
+			sets := toV3PolicySets(tc.input)
+			if len(sets) != 1 {
+				t.Fatalf("exported %d sets, want 1", len(sets))
+			}
+			if len(sets[0].Policies) != tc.exported {
+				t.Errorf("exported %d policies, want %d", len(sets[0].Policies), tc.exported)
+			}
+			raw, err := json.Marshal(v3PolicySetsResponse{Hash: "deadbeef", PolicySets: sets})
+			if err != nil {
+				t.Fatalf("marshal v3 envelope: %v", err)
+			}
+			tree := readTree(t, raw, []byte(`{"pips": []}`), "tenant-a")
+			if len(tree.Simplified) != 1 || len(tree.Sets) != 0 {
+				t.Fatalf("read back %d simplified groups and %d regular sets, want 1 and 0; dump:\n%s",
+					len(tree.Simplified), len(tree.Sets), tree.Dump())
+			}
+			var got []string
+			for _, p := range tree.Simplified[0].Policies {
+				got = append(got, p.Operation+" "+strings.Join(p.Roles, ","))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("policies read back = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -117,8 +171,8 @@ func TestASimplifiedPolicyTargetsTheOperationThePAPWrites(t *testing.T) {
 			sets := toV3PolicySets([]simplifiedPolicy{
 				{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: tc.operation, Roles: []any{"R"}},
 			})
-			if got := sets[0].Policies[0].Rules[0].Target; got != tc.want {
-				t.Errorf("rule target of operation %q = %q, want %q", tc.operation, got, tc.want)
+			if got := sets[0].Policies[0].Target; got != tc.want {
+				t.Errorf("policy target of operation %q = %q, want %q", tc.operation, got, tc.want)
 			}
 		})
 	}
@@ -240,16 +294,4 @@ func readTree(t *testing.T, policySets, pips []byte, tenant string) *policyir.Tr
 		t.Fatalf("FromRegular read tenants %v, want %s", export.Trees, tenant)
 	}
 	return tree
-}
-
-// TestRolesTarget_MultiRoleKeepsEveryRole pins the fidelity fix: the stub used
-// to emit only the first role of a multi-role policy, so a multi-role defect
-// was invisible to every test that runs against it. The round trip through the
-// production converter is the assertion that matters.
-func TestRolesTarget_MultiRoleKeepsEveryRole(t *testing.T) {
-	got := rolesTarget("ROLE_A,ROLE_B,ROLE_C")
-	want := "subject.roles CONTAINS ANY 'ROLE_A','ROLE_B','ROLE_C'"
-	if got != want {
-		t.Fatalf("rolesTarget: want %q got %q", want, got)
-	}
 }
