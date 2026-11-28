@@ -758,14 +758,25 @@ func TestWeight_StopsAtTheLimit(t *testing.T) {
 	}
 }
 
-// A size beyond the int range compiles, as Jayway compiles it, and no value
-// has that size, so the filter selects nothing; a size in range is the
-// control.
-func TestSelect_ASizeBeyondTheIntRangeMatchesNothing(t *testing.T) {
-	checkSelect(t, []selectCase{
-		{"a size beyond the int range", `{"a": [{"k": [1]}]}`, `.a[?(@.k size 2147483648)]`, KindMany, `[]`},
-		{"a size in the int range", `{"a": [{"k": [1]}]}`, `.a[?(@.k size 1)]`, KindMany, `[{"k":[1]}]`},
-	})
+// sizeBeyondIntCases take a size beyond the int range, which Jayway compiles
+// and compares by its low 32 bits as a signed int.
+var sizeBeyondIntCases = []selectCase{
+	{"a size of 2^32 selects what size 0 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 4294967296)]`, KindMany, `[{"a":""},{"a":[]}]`},
+	{"a size of 2^32 + 1 selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 4294967297)]`, KindMany, `[{"a":"x"}]`},
+	{"a size of 2^64 + 1 selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 18446744073709551617)]`, KindMany, `[{"a":"x"}]`},
+	{"a size of 2^31 reads as the smallest int and selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 2147483648)]`, KindMany, `[]`},
+	{"a size of 2^32 - 1 reads as -1 and selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 4294967295)]`, KindMany, `[]`},
+	{"a size of 0 in the int range", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 0)]`, KindMany, `[{"a":""},{"a":[]}]`},
+}
+
+func TestSelect_ASizeBeyondTheIntRangeComparesItsLow32Bits(t *testing.T) {
+	checkSelect(t, sizeBeyondIntCases)
 }
 
 // Jayway compiles the whole path or none of it, so a form it does not compile

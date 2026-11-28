@@ -107,7 +107,8 @@ func TestSelect_AgreesWithJayway(t *testing.T) {
 	cases = append(cases, sharedCases...)
 	cases = append(cases, ownDocumentCases...)
 	for _, set := range [][]selectCase{
-		jaywayCases, lengthOfStringCases, intRangeCases, asciiClassCases, asciiFoldCases, exactNumberCases, sumCases,
+		jaywayCases, lengthOfStringCases, intRangeCases, sizeBeyondIntCases, asciiClassCases, asciiFoldCases,
+		exactNumberCases, sumCases,
 	} {
 		cases = append(cases, set...)
 	}

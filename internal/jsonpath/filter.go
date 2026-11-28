@@ -18,6 +18,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
+	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -352,15 +354,16 @@ func listFilter(key, op string, quoted [][]string) (predicate, error) {
 // sizeFilter compiles size and empty. The size of a string is its length in
 // UTF-16 code units, as Java counts it, and the size of a list is its number
 // of elements; size tests no other value. A size beyond the int range is
-// compared as it is written, so no value has it. An object is empty where it
+// compared by its low 32 bits as a signed int, as Jayway 2.9.0 reads it with
+// BigDecimal.intValue, so size 4294967297 selects what size 1 selects and
+// size 4294967295, read as -1, selects nothing. An object is empty where it
 // has no member; Jayway 2.9.0 throws for empty over an object instead.
 func sizeFilter(key, size, empty string) (predicate, error) {
-	n := -1
+	var n int
 	if size != "" {
 		var err error
 		if n, err = parseInt(size); errors.Is(err, errBeyondInt) {
-			// no length reaches it; -1 stands for empty, so take -2
-			n, err = -2, nil
+			n, err = lowInt32(size), nil
 		}
 		if err != nil {
 			return nil, err
@@ -388,6 +391,14 @@ func sizeFilter(key, size, empty string) (predicate, error) {
 		}
 		return (l == 0) == (empty == "true")
 	}, nil
+}
+
+// lowInt32 returns the low 32 bits of the decimal digits s as a signed int,
+// as Java's BigDecimal.intValue gives them.
+func lowInt32(s string) int {
+	d, _ := jsonvalue.ParseDecimal(s)
+	b, _ := new(big.Int).SetString(d.String(), 10)
+	return int(int32(uint32(new(big.Int).And(b, big.NewInt(math.MaxUint32)).Uint64())))
 }
 
 // regexFilter compiles =~. The pattern has to match the whole text of the
