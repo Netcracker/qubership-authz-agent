@@ -203,6 +203,37 @@ var (
 	indexRE      = regexp.MustCompile(`^\[(-?\p{Nd}+)\]$`)
 )
 
+// cutsOutsideLiterals reports whether s ends outside every quoted string and
+// /…/ regular expression, and every byte offset in the ascending cuts falls
+// outside them too. Inside a quoted string or a regular expression a
+// backslash escapes the next byte, and the other delimiters are text. A cut
+// inside a nested filter counts as outside: the text there is syntax Jayway
+// compiles too.
+func cutsOutsideLiterals(s string, cuts []int) bool {
+	var open byte // the quote or the slash that opened the current literal
+	next := 0
+	for i := 0; i < len(s); i++ {
+		if next < len(cuts) && cuts[next] == i {
+			if open != 0 {
+				return false
+			}
+			next++
+		}
+		switch c := s[i]; {
+		case open != 0:
+			switch c {
+			case '\\':
+				i++
+			case open:
+				open = 0
+			}
+		case c == '\'' || c == '"' || c == '/':
+			open = c
+		}
+	}
+	return open == 0 && next == len(cuts)
+}
+
 // Compile parses path. It returns an error that wraps [ErrUnsupported] for a
 // path outside the subset, such as a filter whose regular expression Go
 // cannot match as java.util.regex does. A path that Jayway does not compile
@@ -210,7 +241,12 @@ var (
 // absent, also where a step or a filter part outside the subset stands before
 // or after the form Jayway does not compile: [:], an index or a slice bound
 // beyond the int range, and a decimal digit outside the Basic Multilingual
-// Plane in an index, a slice bound, a filter's number literal, or a size.
+// Plane in an index, a slice bound, a filter's number literal, or a size. A
+// path with text Compile does not split into steps, such as ..* or a function
+// before another step, stays outside the subset whatever any part holds. A
+// path that Compile splits into steps or filter parts inside a quoted string
+// or a regular expression, where Jayway reads one literal, stays outside the
+// subset whatever a part after the first one outside the subset holds.
 func Compile(path string) (*Path, error) {
 	return compile(path, false)
 }
@@ -231,8 +267,15 @@ func compile(path string, rootKey bool) (*Path, error) {
 	p := &Path{steps: make([]step, 0, len(toks))}
 	deep := false
 	// Jayway compiles the whole path or none of it, so a step it does not
-	// compile decides wherever it stands; a step outside the subset is
-	// kept until every later step is read.
+	// compile decides wherever it stands. The error of the first step
+	// outside the subset is held while later steps are read, but only
+	// where every token boundary lies outside a literal.
+	starts := make([]int, len(toks))
+	for i, off := 1, 0; i < len(toks); i++ {
+		off += len(toks[i-1])
+		starts[i] = off
+	}
+	steps := cutsOutsideLiterals(path, starts)
 	var unsupported error
 	for pos, t := range toks {
 		s, err := parseStep(t, pos == 0 && !rootKey)
@@ -248,6 +291,9 @@ func compile(path string, rootKey bool) (*Path, error) {
 		if err != nil {
 			if unsupported == nil {
 				unsupported = fmt.Errorf("%w: %q: %w", ErrUnsupported, path, err)
+			}
+			if !steps {
+				return nil, unsupported
 			}
 			continue
 		}

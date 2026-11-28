@@ -18,8 +18,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"math"
-	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,13 +72,25 @@ func parseFilter(expr string, reads *[]string) (predicate, error) {
 			continue
 		}
 		preds := make([]predicate, len(parts))
+		cuts := make([]int, 0, len(parts)-1)
+		off := 0
+		for _, part := range parts[:len(parts)-1] {
+			off += len(part)
+			cuts = append(cuts, off)
+			off += len(sep)
+		}
+		// the parts are the operands Jayway reads only where no separator
+		// stands inside a literal
+		operands := cutsOutsideLiterals(expr, cuts)
 		var first error
 		for i, part := range parts {
 			p, err := parseFilter(part, reads)
 			switch {
 			case errors.Is(err, errJaywayRefuses):
-				// Jayway refuses the whole path, whichever part it does not
-				// compile
+				// Jayway refuses the whole path, whichever operand it does
+				// not compile
+				return nil, err
+			case err != nil && !operands:
 				return nil, err
 			case err != nil && first == nil:
 				first = err
@@ -393,12 +403,21 @@ func sizeFilter(key, size, empty string) (predicate, error) {
 	}, nil
 }
 
-// lowInt32 returns the low 32 bits of the decimal digits s as a signed int,
-// as Java's BigDecimal.intValue gives them.
+// lowInt32 returns the low 32 bits of the integer s as a signed int, as
+// Java's BigDecimal.intValue gives them; s has any number of digits and no
+// sign, as sizeRE admits.
 func lowInt32(s string) int {
 	d, _ := jsonvalue.ParseDecimal(s)
-	b, _ := new(big.Int).SetString(d.String(), 10)
-	return int(int32(uint32(new(big.Int).And(b, big.NewInt(math.MaxUint32)).Uint64())))
+	_, digits, adjusted := d.Parts()
+	// uint32 arithmetic wraps modulo 2^32, which keeps the low 32 bits
+	var v uint32
+	for i := range len(digits) {
+		v = v*10 + uint32(digits[i]-'0')
+	}
+	for zeros := adjusted - int64(len(digits)) + 1; zeros > 0 && v != 0; zeros-- {
+		v *= 10
+	}
+	return int(int32(v))
 }
 
 // regexFilter compiles =~. The pattern has to match the whole text of the

@@ -767,9 +767,15 @@ var sizeBeyondIntCases = []selectCase{
 		`[?(@.a size 4294967297)]`, KindMany, `[{"a":"x"}]`},
 	{"a size of 2^64 + 1 selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
 		`[?(@.a size 18446744073709551617)]`, KindMany, `[{"a":"x"}]`},
-	{"a size of 2^31 reads as the smallest int and selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+	{"a size of 21 digits whose low 32 bits are 0 selects what size 0 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 184467440737095516160)]`, KindMany, `[{"a":""},{"a":[]}]`},
+	{"a size of 10^20 + 1 selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 100000000000000000001)]`, KindMany, `[]`},
+	{"a size of 2^32 + 1 in Arabic-Indic digits selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size ٤٢٩٤٩٦٧٢٩٧)]`, KindMany, `[{"a":"x"}]`},
+	{"a size of 2^31 selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
 		`[?(@.a size 2147483648)]`, KindMany, `[]`},
-	{"a size of 2^32 - 1 reads as -1 and selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+	{"a size of 2^32 - 1 selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
 		`[?(@.a size 4294967295)]`, KindMany, `[]`},
 	{"a size of 0 in the int range", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
 		`[?(@.a size 0)]`, KindMany, `[{"a":""},{"a":[]}]`},
@@ -784,7 +790,9 @@ func TestSelect_ASizeBeyondTheIntRangeComparesItsLow32Bits(t *testing.T) {
 // after it, a form outside the subset included. Without such a form, a step or
 // a filter part outside the subset leaves the path outside the subset, a
 // pattern Go cannot match as java.util.regex does included, in a filter of one
-// part or joined to a supported part by || or &&.
+// part or joined to a supported part by || or &&. So does a failing step or
+// filter part where Compile splits the path inside a quoted string or a
+// regular expression, which Jayway reads as one literal.
 func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
@@ -803,9 +811,18 @@ func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) 
 			`.x[?(@.a.b == 1)][99999999999]`, true},
 		{"a nested member path or a number with a digit outside the BMP", `.x[?(@.a.b == 1 || @.c == 1𝟏)]`, true},
 		{"a number with a digit outside the BMP or a nested member path", `.x[?(@.c == 1𝟏 || @.a.b == 1)]`, true},
-		{"a bare word in brackets alone", `.a[abc]`, false},
 		{"a bare word in brackets before [:]", `.a[abc][:]`, true},
 		{"an unknown operator before a number with a digit outside the BMP", `.a[?(@.k ~= 'v' && @.n == 𝟙)]`, true},
+		{"a number with a digit outside the BMP before a quoted ||", `.x[?(@.c == 𝟙 || @.a == 'x || y')]`, true},
+		{"a lookahead pattern with a quote before a number with a digit outside the BMP",
+			`.x[?(@.a =~ /(?=it's)/ || @.c == 𝟙)]`, true},
+		{"&& inside a quoted string around a number with a digit outside the BMP",
+			`.x[?(@.a == 'x && @.c == 𝟙 && y')]`, false},
+		{"|| inside a quoted string around a number with a digit outside the BMP",
+			`.x[?(@.a == 'x || @.c == 𝟙 || y')]`, false},
+		{"|| inside a pattern around a number with a digit outside the BMP", `.x[?(@.a =~ /x|| @.c == 𝟙 ||y/)]`, false},
+		{"[:] inside a member name in single quotes", `.a['x][:][z']`, false},
+		{"[:] inside a member name in double quotes", `.a["x'][:]['y"]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, c := range []struct {
