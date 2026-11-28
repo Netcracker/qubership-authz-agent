@@ -1,3 +1,7 @@
 # Class C25: every value of a table setting or cell the generator supports, edited into the table in the
 # test, changes the answer as the table says. Each line: the subtest name, a tab, the finding id, what fails,
 # and the wave that fixes it. The generator follows every edit the tests make today, so no line is listed.
+# F147, F149, and F150 report settings and cells no test covered. The tests of
+# tablealternatives_test.go are those tests: they pass today, and each fails
+# with the generator's handling of its setting or cell broken (the absent
+# algorithm, a refused cell, right_list_scalar_ops T and ERR).

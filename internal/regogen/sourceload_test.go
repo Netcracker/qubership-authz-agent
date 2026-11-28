@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -58,7 +59,7 @@ func loadNames(t *testing.T, rule, pips, source string) string {
 	t.Helper()
 	tree, err := sourceTree(t, rule, pips)
 	if err != nil {
-		if strings.Contains(err.Error(), source) {
+		if namesOutsideRule(t, err.Error(), rule, source) {
 			return ""
 		}
 		return fmt.Sprintf("the export reader fails the tenant with %v, which does not name %s", err, source)
@@ -66,7 +67,7 @@ func loadNames(t *testing.T, rule, pips, source string) string {
 	m, err := Generate(tree, table(t), DefaultOptions())
 	var rej *RejectedError
 	switch {
-	case errors.As(err, &rej) && strings.Contains(rej.Error(), source):
+	case errors.As(err, &rej) && namesOutsideRule(t, rej.Error(), rule, source):
 		return ""
 	case err != nil:
 		return fmt.Sprintf("Generate: %v, which does not name %s", err, source)
@@ -78,6 +79,24 @@ func loadNames(t *testing.T, rule, pips, source string) string {
 	}
 	return fmt.Sprintf("Generate accepts the tenant with failures %+v, none of which names %s in set s1",
 		m.Failures, source)
+}
+
+// namesOutsideRule reports whether msg names source other than by quoting a
+// text of rule, a JSON object body such as `"condition": "..."`: an error that
+// only quotes the condition or predicate it failed on does not name the
+// source that cannot give a value.
+func namesOutsideRule(t *testing.T, msg, rule, source string) bool {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal([]byte("{"+rule+"}"), &fields); err != nil {
+		t.Fatalf("rule %s: %v", rule, err)
+	}
+	for _, v := range fields {
+		if text, ok := v.(string); ok && strings.Contains(text, source) {
+			msg = strings.ReplaceAll(msg, text, "")
+		}
+	}
+	return strings.Contains(msg, source)
 }
 
 // A source that cannot give a value on any request, because its declaration

@@ -691,7 +691,8 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 		known.report(t, key, found[key])
 	}
 	if !explore && !testing.Short() && os.Getenv("REGOGEN_CHECKFILTER_TREES") == "" {
-		known.checkListed(t, "")
+		known.checkListed(t, "named/")
+		known.checkListed(t, "generated/")
 	}
 }
 
@@ -744,4 +745,113 @@ func TestAFailedPlaceholderUnderATargetOverTheResourceDeniesOnlyItsNode(t *testi
 			}
 		})
 	}
+}
+
+// diffFailing is a predicate whose placeholder names the declared GENERAL PIP
+// subject.h, so it fails at request time where the call for h fails, while
+// [diffBad] fails for every request.
+var diffFailing = genPredicate{"failing", `b==${subject.h}`, `b = '${subject.h}'`, `"b": "${subject.h}"`,
+	`b.eq("${subject.h}")`}
+
+// A predicate whose PIP call fails at request time denies the filter where
+// its rule is reached, and under a target over the resource denies only its
+// node (ADR-0099 R6, R9), as a predicate no source renders does. Each named
+// tree of that shape is asked again with [diffFailing] in place of [diffBad]
+// and every PIP call answered with an error.
+func TestAPredicateWhosePIPFailsAtRequestTimeDeniesWhereItIsReached(t *testing.T) {
+	named := checkFilterNamedTrees()
+	known := loadKnownFailures(t, "checkfilter")
+	for _, tt := range []struct {
+		tree, want, text string
+	}{
+		{"an unrenderable simplified predicate after a policy that allows every row", FilterDeny, ""},
+		{"an unrenderable simplified predicate before a policy that allows every row", FilterDeny, ""},
+		{"an unrenderable predicate of a DENY rule whose condition is false", FilterDeny, ""},
+		{"an unrenderable predicate of a DENY rule of another operation", FilterAllow, ""},
+		{"an unrenderable predicate of a DENY rule under a policy target over the resource", FilterDeny, ""},
+	} {
+		t.Run(tt.tree, func(t *testing.T) {
+			tr := named[tt.tree].clone()
+			replaced := 0
+			tr.eachSet(func(s *genSet) {
+				for _, p := range s.policies {
+					for _, r := range p.rules {
+						if r.pred != nil && r.pred.name == diffBad.name {
+							r.pred = &diffFailing
+							replaced++
+						}
+					}
+				}
+			})
+			if replaced == 0 {
+				t.Fatalf("tree %q has no predicate %s to replace", tt.tree, diffBad.name)
+			}
+			tree, err := tr.export()
+			if err != nil {
+				t.Fatalf("export: %v", err)
+			}
+			m, err := GenerateFilter(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("GenerateFilter: %v\n%s", err, tr.policySets())
+			}
+			s := newDiffSubject(t, "x", "ERROR", "x")
+			failed := resolved(t, "ERROR", "")
+			got := placeholderAnswer(t, m, placeholderSetup{answer: &failed,
+				req: Request{Values: s.values, Roles: s.mmSubject.roles}})
+			failure := ""
+			if got.Result != tt.want || got.Text[policyir.DialectRSQL] != tt.text {
+				failure = fmt.Sprintf("check/filter(read) = %s %q, want %s %q\ntree:\n%s", got.Result,
+					got.Text[policyir.DialectRSQL], tt.want, tt.text, tr.policySets())
+			}
+			known.report(t, "request-time/"+tt.tree, failure)
+		})
+	}
+	known.checkListed(t, "request-time/")
+}
+
+// A DENY rule under a target over the resource whose predicate substitutes a
+// PIP whose call fails gives its node unknown denied rows (ADR-0099 R6, R9),
+// so a DENY_UNLESS_PERMIT set keeps the rows a sibling policy allows. Where
+// the rule's condition fails as well, ADR-0099 R9 item 1 asks for the same
+// rows, and the agent denying the whole list there awaits an owner decision.
+func TestAPredicateOverAFailedPIPUnderATargetOverTheResourceDeniesOnlyItsNode(t *testing.T) {
+	const sets = `{"policySets": [{"policySetId": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [
+		{"policyId": "p0", "target": "true", "combiningAlgorithm": "PERMIT_OVERRIDES", "tenantId": "t1",
+			"rules": [{"ruleId": "r0", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+			"rsqlPredicate": "a==\"y\""}]},
+		{"policyId": "p1", "target": "resource.c == 'q'", "combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1",
+			"rules": [{"ruleId": "r1", "target": "true", "effect": "DENY", "tenantId": "t1"%s,
+			"rsqlPredicate": "b==${subject.h}"}]}]}]}`
+	known := loadKnownFailures(t, "checkfilter")
+	for _, tt := range []struct{ name, cond string }{
+		{"no condition", ""},
+		{"a condition over another source", `, "condition": "subject.g == 'x'"`},
+		{"a condition over the same PIP", `, "condition": "subject.h == 'x'"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(fmt.Sprintf(sets, tt.cond)), []byte(`{"pips": [
+				{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+				{"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}]}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := GenerateFilter(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("GenerateFilter: %v", err)
+			}
+			// Every PIP call fails, so subject.g reads as failed too: the
+			// first case holds the condition unknown through a source other
+			// than the one the predicate substitutes.
+			failed := resolved(t, "ERROR", "")
+			got := placeholderAnswer(t, m, placeholderSetup{answer: &failed})
+			failure := ""
+			if got.Result != FilterCondition || got.Text[policyir.DialectRSQL] != `a=="y"` {
+				failure = fmt.Sprintf("check/filter(read) = %s %q, want %s %q", got.Result,
+					got.Text[policyir.DialectRSQL], FilterCondition, `a=="y"`)
+			}
+			known.report(t, "failed-pip-under-unknown-target/"+tt.name, failure)
+		})
+	}
+	known.checkListed(t, "failed-pip-under-unknown-target/")
 }
