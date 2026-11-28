@@ -623,12 +623,33 @@ func pipRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			v, err := pipResolve(bctx, resp, jp)
-			if err != nil {
-				return nil, err
-			}
-			return sourceRecord(r, v, failedCall(bctx, q)).term(), nil
+			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
+				v, err := pipResolve(bctx, resp, jp)
+				if err != nil {
+					return Record{}, err
+				}
+				return sourceRecord(r, v, failed), nil
+			})
 		})
+}
+
+// answerRecord returns the term of the record build makes of the answer to
+// the call q, read with opts. For an item of a bulk request it is built once
+// per request and shared by every item that sends the same call
+// ([Bulk.answer]); otherwise it is built for the query. build is given what
+// notes the source as failed.
+func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
+	build func(failed func()) (Record, error)) (*ast.Term, error) {
+	failed := failedCall(bctx, q)
+	in, _ := bctx.Context.Value(inputKey{}).(*Input)
+	if in == nil || in.bulk == nil {
+		rec, err := build(failed)
+		if err != nil {
+			return nil, err
+		}
+		return rec.term(), nil
+	}
+	return in.bulk.answer(q.String()+"\x00"+opts.String(), failed, build)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of
