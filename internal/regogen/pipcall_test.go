@@ -209,17 +209,24 @@ func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 }
 
 // TestPIPFunction_ReadsTheJSONPathOfTheResponse: a PIP of type JSON reads
-// the value its jsonPath selects, and a null or nothing selected is PIP_NULL.
+// the value its jsonPath selects, from the root whether or not the path opens
+// with $, and a null or nothing selected is PIP_NULL.
 func TestPIPFunction_ReadsTheJSONPathOfTheResponse(t *testing.T) {
 	resp := func(body string) string {
 		return fmt.Sprintf(`{"status_code": 200, "raw_body": %q, "body": %s}`, body, body)
 	}
-	checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON",
-		"jsonPath": "$.a.b"}`, Request{Values: map[string]Resolved{}}, []pipCase{
-		{name: "a string selected", response: resp(`{"a": {"b": "acc-7"}}`), state: "VALUE", allow: "true"},
-		{name: "a null selected", response: resp(`{"a": {"b": null}}`), state: "PIP_NULL"},
-		{name: "nothing selected", response: resp(`{"a": {}}`), state: "PIP_NULL"},
-	})
+	for _, jp := range []string{"$.a.b", "a.b"} {
+		t.Run(jp, func(t *testing.T) {
+			checkPIPCases(t, fmt.Sprintf(`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
+				"type": "JSON", "jsonPath": %q}`, jp), Request{Values: map[string]Resolved{}}, []pipCase{
+				{name: "a string selected", response: resp(`{"a": {"b": "acc-7"}}`), state: "VALUE", allow: "true"},
+				{name: "a null selected", response: resp(`{"a": {"b": null}}`), state: "PIP_NULL"},
+				{name: "nothing selected", response: resp(`{"a": {}}`), state: "PIP_NULL"},
+				{name: "the path below the root's member a", response: resp(`{"x": {"a": {"b": "acc-7"}}}`),
+					state: "PIP_NULL"},
+			})
+		})
+	}
 }
 
 // TestPIPFunction_ReadsALeadingBracketAsAMember: a jsonPath that opens with
@@ -251,11 +258,12 @@ const answer = `{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"
 // the declaration carries: the url with the subject's value in place of its
 // placeholder, the method, the tenant and the declared headers the request
 // has, and requestAttributes with each string that is one placeholder
-// replaced by its value, objects included, and every other value as written.
+// replaced by its value, null for an object of the resource, objects of the
+// declaration included, and every other value as written.
 func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 	req := Request{Values: subjectValues(t, `"u1"`), Tenant: "t1",
 		Headers: map[string]string{"x-corr": "c1", "authorization": "Bearer caller", "tenant": "t2"},
-		Body:    Body{Resource: mustDecode(t, `{"a": "r1"}`), HasResource: true}}
+		Body:    Body{Resource: mustDecode(t, `{"a": "r1", "b": {"x": "y"}, "c": ["z"]}`), HasResource: true}}
 	tests := []struct {
 		name, decl, want string
 	}{
@@ -275,6 +283,13 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 				"pip": "subject.g", "body": {"requestAttributes": {"id": "u1", "n": {"r": "r1"},
 				"in_text": "x ${subject.id}", "list": ["${subject.id}"], "rt": "${resourceType}",
 				"other": "${request.id}"}}}`,
+		},
+		{
+			name: "a placeholder that selects an object of the resource, or the resource, is null",
+			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
+				{"object": "${resource.b}", "resource": "${resource}", "list": "${resource.c}"}}`,
+			want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1"}, "raise_error": false,
+				"pip": "subject.g", "body": {"requestAttributes": {"object": null, "resource": null, "list": ["z"]}}}`,
 		},
 		{
 			name: "empty requestAttributes go as written",
@@ -680,5 +695,61 @@ func BenchmarkPIPCall(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// evalPIPCondition decides the read of the resource in body by condition,
+// for a tenant whose GENERAL PIP subject.g, declared with the members
+// extra, the server answers with answer.
+func evalPIPCondition(t *testing.T, condition, extra, answer, body string) bool {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, answer)
+	}))
+	defer srv.Close()
+	m, pq := bulkAnswerModule(t, condition, `{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`"`+extra+`}`)
+	b, err := ReadBody([]byte(body))
+	if err != nil {
+		t.Fatalf("ReadBody(%s): %v", body, err)
+	}
+	req := Request{Body: b, Values: map[string]Resolved{}}
+	m.Resolve(b, req.Values)
+	m.ResolveSubject(&req)
+	in, err := Project(m, req)
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	h := &regobuiltins.HTTP{Client: srv.Client(), Token: own}
+	rs, err := pq.Eval(in.Context(h.Context(regobuiltins.WithCalls(context.Background()))),
+		rego.EvalParsedInput(in.Value()))
+	if err != nil {
+		t.Fatalf("Eval(%s): %v", condition, err)
+	}
+	return len(rs) == 1 && rs[0].Expressions[0].Value == true
+}
+
+// MATCH reads a number beyond the range of a double that a resource path
+// with an index reads, whose record [Record.term] builds apart from the
+// body's, as its text Infinity or -Infinity, as it reads the same number in
+// the body. A GENERAL PIP's scalar answer, the other form Record.term takes,
+// reads as SCALAR_ODD instead.
+func TestMATCHReadsANumberBeyondADoubleAtAnIndexAsInTheBody(t *testing.T) {
+	for _, tc := range []struct {
+		number, pattern string
+		want            bool
+	}{
+		{"1e400", "Inf.*", true},
+		{"-1e400", "-Inf.*", true},
+		{"-1e400", "Inf.*", false},
+		{"1e300", "Inf.*", false},
+	} {
+		fromPath := evalPIPCondition(t, "resource.l[0] MATCH "+tc.pattern, "", "null",
+			`{"operation": "read", "type": "doc", "resource": {"l": [`+tc.number+`]}}`)
+		fromBody := evalPIPCondition(t, "resource.a MATCH "+tc.pattern, "", "null",
+			`{"operation": "read", "type": "doc", "resource": {"a": `+tc.number+`}}`)
+		if fromPath != tc.want || fromBody != tc.want {
+			t.Errorf("%s MATCH %s: from resource.l[0] %v, from the body %v, want %v",
+				tc.number, tc.pattern, fromPath, fromBody, tc.want)
+		}
 	}
 }

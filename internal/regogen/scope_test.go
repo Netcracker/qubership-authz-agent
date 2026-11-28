@@ -55,6 +55,12 @@ func TestScopeAnswer_ReadsOneGrantPerPolicy(t *testing.T) {
 		{"no body", entAnswer(200, ``), nil, false},
 		{"permissionScope null", entAnswer(200, `{"permissionScope": null}`), nil, false},
 		{"no permissionScope", entAnswer(200, `{}`), nil, false},
+		{"values that are not a list", entAnswer(200,
+			`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": 5}]}]}]}`), nil, false},
+		{"a scope item that is not an object", entAnswer(200,
+			`{"permissionScope": [{"policies": [{"scopeItems": ["domain"]}]}]}`), nil, false},
+		{"a policy without scopeItems", entAnswer(200, `{"permissionScope": [{"policies": [{}]}]}`), nil, false},
+		{"a permission scope without policies", entAnswer(200, `{"permissionScope": [{}]}`), nil, false},
 		{"a value that is not an object", entAnswer(200,
 			`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": ["d1"]}]}]}]}`), nil, false},
 		{"a value without an id", entAnswer(200,
@@ -109,7 +115,9 @@ func readScopeOf(t *testing.T, m *Module, token func() (string, error), id strin
 
 // The scope service is called with a GET under the url of the
 // PERMISSION_SCOPE PIP, the agent's token, and the tenant of the request,
-// and each pass reads its grant's values of the key the condition names.
+// and each pass reads its grant's values of the key the condition names:
+// ABSENT where the grant has no such key, and EMPTY_COLL where the key has
+// no values.
 func TestReadScope_CallsTheServiceAndReadsAPassPerGrant(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +129,8 @@ func TestReadScope_CallsTheServiceAndReadsAPassPerGrant(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": [{"id": "d1"}]}]},
-			{"scopeItems": [{"key": "other", "values": [{"id": "x"}]}]}]}]}`))
+			{"scopeItems": [{"key": "other", "values": [{"id": "x"}]}]},
+			{"scopeItems": [{"key": "domain", "values": []}]}]}]}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -132,7 +141,7 @@ func TestReadScope_CallsTheServiceAndReadsAPassPerGrant(t *testing.T) {
 	}
 	const domain = `["subj","permissionScope.domain"]`
 	want := &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d1"]`)},
-		{domain: {State: "ABSENT"}}}}
+		{domain: {State: "ABSENT"}}, {domain: {State: "EMPTY_COLL"}}}}
 	if s.Failed || !reflect.DeepEqual(s.Passes, want.Passes) {
 		t.Errorf("ReadScope = %+v, want %+v", s, want)
 	}

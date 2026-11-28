@@ -63,8 +63,8 @@ func pipText(r *Ref) string {
 
 // pipPath returns the path nc.pip.record selects from the body of the
 // response of decl, without the $: the jsonPath of a declaration of type JSON
-// (ECFG jsonpath_types JSON), where a path without $ starts at the root
-// (jsonpath_no_dollar ROOT) and a leading ['key'] step selects the member
+// (jsonpath_types=JSON), where a path without $ starts at the root
+// (jsonpath_no_dollar=ROOT) and a leading ['key'] step selects the member
 // key ([jsonpath.CompileRootKey]); "" for a declaration whose body is the
 // value. It fails for a path outside the subset [jsonpath] accepts.
 func pipPath(decl *policyir.PIP) (string, error) {
@@ -87,8 +87,8 @@ func pipPath(decl *policyir.PIP) (string, error) {
 var (
 	placeholderRE     = regexp.MustCompile(`\$\{([^}]+)\}`)
 	fullPlaceholderRE = regexp.MustCompile(`^\$\{([^}]+)\}$`)
-	// a resource placeholder in a url fails the call (ECFG
-	// url_resource_placeholder ERROR), the whole resource included
+	// a resource placeholder in a url fails the call
+	// (url_resource_placeholder=ERROR), the whole resource included
 	urlResourceRE = regexp.MustCompile(`\$\{resource[.\[}]`)
 )
 

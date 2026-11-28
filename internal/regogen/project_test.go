@@ -382,3 +382,62 @@ func TestAReferenceReadsASourceWhereNoRequestCarriesItsValue(t *testing.T) {
 		t.Errorf("fromSource by reference ID = %v, want %v", got, want)
 	}
 }
+
+// Project refuses a request that lacks what the module reads rather than
+// reading the gap as a decision: an iterating module given no permission
+// scope, a pass of the scope without the value an iterate compares, and a
+// request without the subject's value that the url of a GENERAL PIP reads.
+// The same request with the value projects.
+func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
+	iterating, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT",
+		"subject.permissionScope.domain CONTAINS resource.domain"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	calling, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == resource.a",
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}"}`), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	const domain = `["subj","permissionScope.domain"]`
+	request := func(m *Module, scope *Scope, subject map[string]Resolved) Request {
+		b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"domain": "d", "a": "x"}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		req := Request{Body: b, Scope: scope, Values: maps.Clone(subject)}
+		if req.Values == nil {
+			req.Values = map[string]Resolved{}
+		}
+		m.Resolve(b, req.Values)
+		return req
+	}
+	id := map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}
+	for _, tc := range []struct {
+		name string
+		m    *Module
+		req  Request
+		want string
+	}{
+		{"an iterating module without a scope", iterating, request(iterating, nil, nil),
+			"no permission scope for the iterate of the module"},
+		{"a pass without the value the iterate compares", iterating,
+			request(iterating, &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}, {}}}, nil),
+			"in pass 1"},
+		{"a PIP url without the subject's id", calling, request(calling, nil, nil),
+			"no resolved value of " + keySubjID + ", which the request of a PIP reads"},
+		{"an iterating module with every pass", iterating,
+			request(iterating, &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}}, nil), ""},
+		{"a PIP url with the subject's id", calling, request(calling, nil, id), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Project(tc.m, tc.req)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("Project: %v, want no error", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("Project: %v, want an error that contains %q", err, tc.want)
+			}
+		})
+	}
+}
