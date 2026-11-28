@@ -219,9 +219,10 @@ func (s *ParitySuite) subjectToken(req isolatedRequest) (string, error) {
 // at once: otherwise the upload the agent did not load stays in the
 // configuration every later pull reads, until the run ends. Where the agent
 // stopped answering, emptyDomainAfter waits for it to answer again, unless an
-// earlier wait for it ran out and it has not answered since (agentGone). When
-// emptying the domain fails, or the agent does not load it either, every later
-// case reports a broken setup and uploads nothing.
+// earlier wait for it ran out and it has not answered since
+// (agentStillGone). When emptying the domain fails, or the agent does not
+// load it either, every later case reports a broken setup and uploads
+// nothing.
 //
 // When it ends, it empties every domain its cases uploaded into.
 func (s *ParitySuite) runIsolatedCases(cases []isolatedCase) {
@@ -236,9 +237,7 @@ func (s *ParitySuite) runIsolatedCases(cases []isolatedCase) {
 	}
 	s.T().Cleanup(func() {
 		for _, domain := range domains {
-			status, err := UploadIsolatedPolicies(ctx, s.cfg, s.tokens, domain, nil, nil)
-			s.noteAgentAnswer(status, err)
-			if err != nil {
+			if _, err := UploadIsolatedPolicies(ctx, s.cfg, s.tokens, domain, nil, nil); err != nil {
 				s.T().Logf("empty domain %s: %v", domain, err)
 			}
 		}
@@ -281,7 +280,6 @@ func (s *ParitySuite) runIsolatedCases(cases []isolatedCase) {
 			mergeFields(policy, tc.policy, tc.resourceType)
 			domain := valueOr(tc.domain, isolatedCaseDomain)
 			status, body, err := UploadIsolatedPoliciesWithQuery(ctx, s.cfg, s.tokens, domain, tc.pips, []any{policy}, tc.policiesQuery)
-			s.noteAgentAnswer(status, err)
 			var notLoaded *agentLoadError
 			if errors.As(err, &notLoaded) {
 				if isAgentTransportFailure(notLoaded.err) {
@@ -312,31 +310,16 @@ func (s *ParitySuite) runIsolatedCases(cases []isolatedCase) {
 	}
 }
 
-// noteAgentAnswer clears s.agentGone when an upload with status and err shows
-// that the agent answered its pull: the upload was accepted and loaded (a 2xx
-// status and no error), or err is an *agentLoadError whose cause is not a
-// transport failure (isAgentTransportFailure). A refused upload, which makes
-// no pull, and any other error say nothing about the agent and leave
-// s.agentGone as it is.
-func (s *ParitySuite) noteAgentAnswer(status int, err error) {
-	var notLoaded *agentLoadError
-	loaded := err == nil && status >= http.StatusOK && status < http.StatusMultipleChoices
-	if loaded || errors.As(err, &notLoaded) && !isAgentTransportFailure(notLoaded.err) {
-		s.agentGone = nil
-	}
-}
-
 // emptyDomainAfter empties domain after the case caseID, whose upload the
 // agent did not load, and returns nil once the agent loaded the empty domain.
 // Where the agent does not answer the pull (isAgentTransportFailure), it has
 // stopped, usually on the policies of that case, and its Pod restarts it:
 // emptyDomainAfter then asks it to pull until it answers, for at most
-// agentRestartWait, and logs how long that took. A wait that runs out sets
-// s.agentGone, and while that is set emptyDomainAfter returns at once instead
-// of waiting again.
+// agentRestartWait, and logs how long that took. A wait that runs out is
+// recorded in s.agentGone, and until the agent answers a pull again
+// (agentStillGone) emptyDomainAfter returns at once instead of waiting again.
 func (s *ParitySuite) emptyDomainAfter(ctx context.Context, domain, caseID string) error {
 	status, err := UploadIsolatedPolicies(ctx, s.cfg, s.tokens, domain, nil, nil)
-	s.noteAgentAnswer(status, err)
 	if err == nil && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
 		return fmt.Errorf("HTTP %d", status)
 	}
@@ -347,13 +330,13 @@ func (s *ParitySuite) emptyDomainAfter(ctx context.Context, domain, caseID strin
 	if !isAgentTransportFailure(notLoaded.err) {
 		return notLoaded.err
 	}
-	if s.agentGone != nil {
-		return fmt.Errorf("the agent has not answered a pull since an earlier wait for it ran out: %w", s.agentGone)
+	if gone := s.agentStillGone(); gone != nil {
+		return fmt.Errorf("the agent has not answered a pull since an earlier wait for it ran out: %w", gone)
 	}
 	waited, err := awaitPullAfterRestart(ctx, agentRestartWait)
 	if err != nil {
 		if isAgentTransportFailure(err) {
-			s.agentGone = err
+			s.agentGone = &agentRunOut{err: err, answers: agentAnswers.Load()}
 		}
 		return err
 	}

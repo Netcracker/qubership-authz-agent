@@ -51,14 +51,11 @@ type ParitySuite struct {
 	seeder DomainSeeder
 	// mainPackSeeded is set while the main domain holds the main fixtures.
 	mainPackSeeded bool
-	// agentGone is the error of the last wait for a stopped agent
-	// (awaitPullAfterRestart) that ran out without an answer, and nil once the
-	// agent answers a pull that runIsolatedCases makes, its cleanup included
-	// (noteAgentAnswer); a pull made elsewhere, such as the seeding of the main
-	// domain or an upload of a Go test, leaves it as it is. While it is set, a
-	// case whose upload finds the agent not answering ends its case file at
-	// once, without another wait.
-	agentGone error
+	// agentGone records the last wait for a stopped agent
+	// (awaitPullAfterRestart) that ran out without an answer, and is nil
+	// before any wait ran out. The record lapses once the agent answers a
+	// pull, whoever makes it (agentStillGone).
+	agentGone *agentRunOut
 }
 
 // scopeCacheTTL outlasts the cachePeriod the case files declare for the

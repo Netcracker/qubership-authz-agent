@@ -84,6 +84,24 @@ func awaitPullAfterRestart(ctx context.Context, wait time.Duration) (time.Durati
 	}
 }
 
+// agentRunOut is a wait for a stopped agent that ran out: err is the error of
+// [awaitPullAfterRestart], and answers is [agentAnswers] at that moment.
+type agentRunOut struct {
+	err     error
+	answers uint64
+}
+
+// agentStillGone returns the error of the last wait for a stopped agent that
+// ran out, while the agent has answered no pull since, and nil otherwise.
+// Every pull counts, whichever code makes it, since each goes through
+// [pullNow]; an upload refused before its pull makes none.
+func (s *ParitySuite) agentStillGone() error {
+	if s.agentGone == nil || s.agentGone.answers != agentAnswers.Load() {
+		return nil
+	}
+	return s.agentGone.err
+}
+
 func TestIsAgentTransportFailure(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

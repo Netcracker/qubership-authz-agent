@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -372,10 +373,16 @@ const pullNowTimeout = 10 * time.Second
 // leaves every case waiting pullSettleDelay.
 var noPullRoute sync.Once
 
+// agentAnswers counts the pulls the agent answered over the whole run, with any
+// HTTP status, a 502 included. A pull with no answer, such as one whose
+// connection was refused or closed, does not count.
+var agentAnswers atomic.Uint64
+
 // pullNow posts to PARITY_AGENT_PULL_URL and reports whether the agent stored
 // the policies (204). It reports false and no error when the variable is empty
 // or the agent has no pull route (404), and an error naming the URL, the status,
-// and the body for any other answer or a failed request.
+// and the body for any other answer or a failed request. It counts each answer of
+// the agent in [agentAnswers].
 func pullNow(ctx context.Context) (bool, error) {
 	target := strings.TrimSpace(os.Getenv("PARITY_AGENT_PULL_URL"))
 	if target == "" {
@@ -392,6 +399,7 @@ func pullNow(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("ask the agent to load the policies: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	agentAnswers.Add(1)
 	switch resp.StatusCode {
 	case http.StatusNoContent:
 		return true, nil
