@@ -30,9 +30,10 @@ import (
 // answers with the ID as a bare text body and needs no credentials.
 const LookupPath = "/api/v4/tenant-manager/registration/tenants"
 
-// id is the accepted shape of an ID, applied to the answer: the ID becomes
-// a URL path segment of a discovery request and a key of the policy data,
-// and tenant-manager's answer is input.
+// id is the accepted shape of an ID, applied to tenant-manager's answer,
+// which is input: the ID becomes a URL path segment of a discovery request
+// and a key of the policy data. The realm resolver also requires it of the
+// realm segment it sends as a name.
 var id = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // ValidID reports whether s has the shape [Lookup] accepts for an ID.

@@ -152,7 +152,7 @@ func (s *Source) Ready() <-chan struct{} { return s.ready }
 // Run keeps the token current until ctx ends.
 func (s *Source) Run(ctx context.Context) {
 	if s.cfg.TokenURL != "" {
-		s.log.Infof("m2m token: client credentials from %s, refreshed %s before expiry", s.cfg.TokenURL, s.cfg.RenewBefore)
+		s.log.Infof("m2m token: client credentials from %s, refreshed %s or a tenth of its lifetime before expiry, whichever is earlier", s.cfg.TokenURL, s.cfg.RenewBefore)
 		s.runClientCredentials(ctx)
 		return
 	}
