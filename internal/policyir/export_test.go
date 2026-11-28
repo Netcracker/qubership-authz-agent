@@ -150,6 +150,36 @@ func TestFromRegularKeepsTheConditionOfOperationAll(t *testing.T) {
 	}
 }
 
+// A rule target written by SimplifiedRuleTarget is read back as a simplified
+// policy of the same roles, for one role and for several.
+func TestFromRegularReadsTheRuleTargetSimplifiedRuleTargetWrites(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		roles []string
+		want  string
+	}{
+		{"one role", []string{"ROLE_A"}, `["ROLE_A"]`},
+		{"two roles", []string{"ROLE_A", "ROLE_B"}, `["ROLE_A", "ROLE_B"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[`+simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW",
+				"target": "`+SimplifiedRuleTarget(tc.roles)+`"}]}]`)+`]`, `[]`)
+
+			want := `simplified "s" name="" domain="D" component="C" resourceType="R"
+  policy "r1" operation="ALL" roles=` + tc.want + `
+`
+			if got := tree(t, e, "t").Dump(); got != want {
+				t.Errorf("SimplifiedRuleTarget(%q) = %q; Dump() =\n%s\nwant\n%s",
+					tc.roles, SimplifiedRuleTarget(tc.roles), got, want)
+			}
+		})
+	}
+}
+
 // Only a SIMPLIFIED set in the exact shape the PAP writes is read back as
 // simplified policies; a set uploaded through the API for regular sets and
 // marked SIMPLIFIED is evaluated as the set it is.

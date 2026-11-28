@@ -969,7 +969,7 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 				return nil, false
 			}
 			roles, ok := rolesOf(*r.Target)
-			if !ok || *r.Target != rolesTarget(roles) {
+			if !ok || *r.Target != SimplifiedRuleTarget(roles) {
 				return nil, false
 			}
 			preds := predicates(r)
@@ -1025,9 +1025,13 @@ func operationTarget(op string) string {
 	return "operation == '" + op + "'"
 }
 
-// rolesTarget is the rule target the PAP writes for a simplified policy of
-// roles.
-func rolesTarget(roles []string) string {
+// SimplifiedRuleTarget returns the rule target the PAP writes for a
+// simplified policy of roles, which must not be empty. [FromRegular] reads a
+// set of type SIMPLIFIED as simplified policies only when each rule target is
+// exactly this text: subject.roles CONTAINS ANY 'r1','r2', with no space
+// between the roles. A single role is written in the same form, never as
+// CONTAINS 'r1'.
+func SimplifiedRuleTarget(roles []string) string {
 	return "subject.roles CONTAINS ANY '" + strings.Join(roles, "','") + "'"
 }
 
