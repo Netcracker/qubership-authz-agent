@@ -112,10 +112,14 @@ type Puller struct {
 	// tokenWait is [defaultTokenWait] outside tests.
 	tokenWait time.Duration
 
-	// loadMu serializes the loads, so a load that fetched the documents
-	// before a change at the source cannot store them after a load that
-	// fetched them after it.
+	// loadMu serializes the loads and, in PullNow, the record of each
+	// outcome, so a load that fetched the documents before a change at the
+	// source cannot store them, or its outcome, after a load that fetched
+	// them after it.
 	loadMu sync.Mutex
+	// beforeRecord, when set, runs in PullNow between the load and the
+	// record of its outcome; a test sets it.
+	beforeRecord func()
 
 	mu           sync.Mutex
 	status       Status
@@ -196,20 +200,26 @@ type partialState struct {
 // PullNow loads the snapshots once, as a tick of [Puller.Run] does, and
 // returns once they are loaded or the load has failed. The policies it
 // loads were fetched after the call: a load already in progress finishes
-// first. A failed load keeps the previous snapshots and is returned. A
-// partial load published the tenants it did not reject, and PullNow
-// returns nil for it; it reports the number of rejected tenants and the
-// unserved ones when either differs from the previous pull's, and their end
-// at info. A
-// partial load that leaves a tenant without a snapshot sets no
-// [Status.PoliciesLoaded] unless an earlier load did. It loads whatever the
-// pull interval, even 0; with no source URL it returns an error and loads
-// nothing.
+// first, and records its outcome before this load starts, so concurrent
+// calls record their outcomes in the order of their loads. A failed load
+// keeps the previous snapshots and is returned. A partial load published
+// the tenants it did not reject, and PullNow returns nil for it. PullNow
+// warns of the number of rejected tenants and of the unserved ones when
+// either differs from the previous pull's, and logs at info the first pull
+// after a partial one that rejects no tenant. A partial load that leaves a
+// tenant without a snapshot sets no [Status.PoliciesLoaded] unless an
+// earlier load did. It loads whatever the pull interval, even 0; with no
+// source URL it returns an error and loads nothing.
 func (p *Puller) PullNow(ctx context.Context) error {
 	if strings.TrimSpace(p.cfg.SourceURL) == "" {
 		return errors.New("pull disabled: source URL empty")
 	}
-	err := p.PullOnce(ctx)
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	err := p.pullOnce(ctx)
+	if p.beforeRecord != nil {
+		p.beforeRecord()
+	}
 	var partial PartialLoad
 	if err != nil && !errors.As(err, &partial) {
 		return err
@@ -273,6 +283,11 @@ func (p *Puller) waitForToken(ctx context.Context) {
 func (p *Puller) PullOnce(ctx context.Context) error {
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
+	return p.pullOnce(ctx)
+}
+
+// pullOnce is [Puller.PullOnce] for a caller that holds loadMu.
+func (p *Puller) pullOnce(ctx context.Context) error {
 	token := ""
 	if p.tokens != nil {
 		var err error

@@ -531,6 +531,79 @@ func TestPullNow_ATenantRefusedAfterThePoliciesLoadedKeepsThemLoaded(t *testing.
 	}
 }
 
+// sequence is a loader whose load number i, from 0, returns errs[i], and
+// nil after the last one.
+type sequence struct {
+	mu   sync.Mutex
+	n    int
+	errs []error
+}
+
+func (l *sequence) LoadSnapshots(context.Context, []byte, []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.n++
+	if l.n <= len(l.errs) {
+		return l.errs[l.n-1]
+	}
+	return nil
+}
+
+// Two concurrent PullNow calls record their outcomes in the order of their
+// loads: the second call, whose load gives the waiting tenant a a snapshot,
+// is reported after the first, whose load left a without one, however long
+// the first takes to record. The first call waits up to a second for the
+// second to return before it records.
+func TestPullNow_ConcurrentCallsRecordTheirOutcomesInTheOrderOfTheirLoads(t *testing.T) {
+	srv, _ := source(t, http.StatusOK)
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: &sequence{errs: []error{unserved("a")}}}, nil, rec)
+	second := make(chan error, 1)
+	var started atomic.Bool
+	p.beforeRecord = func() {
+		if !started.CompareAndSwap(false, true) {
+			return
+		}
+		go func() { second <- p.PullNow(context.Background()) }()
+		select {
+		case err := <-second:
+			second <- err
+		case <-time.After(time.Second):
+		}
+	}
+
+	if err := p.PullNow(context.Background()); err != nil {
+		t.Fatalf("the first PullNow() = %v", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("the second PullNow() = %v", err)
+	}
+
+	if got := p.Status(); !got.PoliciesLoaded || got.Waiting != nil {
+		t.Errorf("Status() = %+v, want loaded and waiting for nothing", got)
+	}
+	want := []string{
+		"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1; the service is not ready until these tenants have a snapshot: a",
+		"info: policies: pulled from " + srv.URL + ", and every tenant is updated",
+	}
+	if got := pulledLines(rec); !reflect.DeepEqual(got, want) {
+		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// pulledLines returns the lines of rec that report a pull.
+func pulledLines(r *recorder) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, l := range r.lines {
+		if strings.Contains(l, "policies: pulled from") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // TestPull_ReportsARefusalWhenItChanges: a partial load is reported at warn
 // on the pull where the number of refused tenants or the unserved tenants
 // change, and not on a pull that repeats them. A pull that refuses other
