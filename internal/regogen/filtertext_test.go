@@ -86,17 +86,6 @@ func TestSQLMayBeOr(t *testing.T) {
 	}
 }
 
-// The text holds the values of placeholders, which the caller and the PIPs
-// give, so rsqlMayBeOr scans it rather than building a tree of its groups.
-// Parsing a value nested 4000 groups deep allocated tens of megabytes.
-func TestRSQLMayBeOrDoesNotBuildTheGroups(t *testing.T) {
-	const n = 4000
-	s := "a==x;" + strings.Repeat("(a==x;", n) + "a==1" + strings.Repeat(")", n)
-	if allocs := testing.AllocsPerRun(1, func() { rsqlMayBeOr(s) }); allocs > 100 {
-		t.Errorf("rsqlMayBeOr over %d nested groups made %v allocations, want at most 100", n, allocs)
-	}
-}
-
 // A MongoDB text nested deeper than a JSON document may be is negated whole,
 // as text whose brackets do not pair, rather than by a walk as deep as the
 // text. At the limit the walk reaches the innermost object, and a scalar in

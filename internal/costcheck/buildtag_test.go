@@ -37,9 +37,10 @@ var meters = map[string][]string{
 	"time":    {"Since", "Until"},
 }
 
-// untaggedCostTests is the list of known violations: one line per function
-// of a test file of the root module that reads a meter and builds without the
-// complexity tag, as "<path> <function>", then a space and the finding.
+// untaggedCostTests is the list of exceptions: one line per function of a
+// test file of the root module that reads a meter and builds without the
+// complexity tag, as "<path> <function>", then a space and either the finding
+// of a known violation or the reason a test reads the clock for a deadline.
 const untaggedCostTests = "testdata/untagged-cost-tests.txt"
 
 // A test of the root module that reads the memory or the time of the process
@@ -48,8 +49,10 @@ const untaggedCostTests = "testdata/untagged-cost-tests.txt"
 // check reads every _test.go file of the root module and reports each
 // function, other than a benchmark, that calls one of [meters] in a file
 // that builds without either tag. To fix a failure, move the function into a
-// file with that build line; a function on the list in [untaggedCostTests]
-// is a known violation, and its line goes once the function moves.
+// file with that build line. A function on the list in [untaggedCostTests] is
+// a known violation, or a test that reads the clock for a deadline rather
+// than to measure a cost; its line goes once the function no longer reads a
+// meter outside the complexity build.
 func TestCostMeasuringTestsBuildOnlyUnderComplexity(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -89,7 +92,8 @@ func TestCostMeasuringTestsBuildOnlyUnderComplexity(t *testing.T) {
 	known := readKnown(t)
 	for _, f := range found {
 		if _, ok := known[f]; !ok {
-			t.Errorf("%s reads the memory or the time of the process in a file that builds without //go:build unix && complexity; move it into such a file", f)
+			t.Errorf("%s reads the memory or the time of the process in a file that builds without //go:build unix && complexity; "+
+				"move it into such a file, or, where it reads the clock for a deadline rather than to measure a cost, add it to %s with the reason", f, untaggedCostTests)
 		}
 	}
 	for k, finding := range known {
@@ -144,6 +148,14 @@ func metering(path string, src any) ([]string, error) {
 			if x, ok := sel.X.(*ast.Ident); ok && slices.Contains(meters[local[x.Name]], sel.Sel.Name) {
 				reads = true
 			}
+			// time.Now().Sub(start) is time.Since(start) written out
+			if call, ok := sel.X.(*ast.CallExpr); ok && sel.Sel.Name == "Sub" {
+				if now, ok := call.Fun.(*ast.SelectorExpr); ok && now.Sel.Name == "Now" {
+					if x, ok := now.X.(*ast.Ident); ok && local[x.Name] == "time" {
+						reads = true
+					}
+				}
+			}
 			return !reads
 		})
 		if reads {
@@ -178,7 +190,7 @@ func buildsOnlyUnderComplexity(file *ast.File) bool {
 }
 
 // readKnown returns the lines of [untaggedCostTests] by "<path> <function>",
-// each with its finding.
+// each with its finding or reason.
 func readKnown(t *testing.T) map[string]string {
 	t.Helper()
 	f, err := os.Open(untaggedCostTests)
@@ -195,7 +207,7 @@ func readKnown(t *testing.T) map[string]string {
 		}
 		fields := strings.SplitN(line, " ", 3)
 		if len(fields) < 3 {
-			t.Fatalf("%s: %q is not <path> <function> <finding>", untaggedCostTests, line)
+			t.Fatalf("%s: %q is not <path> <function> <finding or reason>", untaggedCostTests, line)
 		}
 		known[fields[0]+" "+fields[1]] = fields[2]
 	}
@@ -221,9 +233,11 @@ func TestAllocs(t *testing.T) { _ = testing.AllocsPerRun(1, func() {}) }
 
 func TestClockOnly(t *testing.T) { _ = clock.Now() }
 
+func TestNowSub(t *testing.T) { start := clock.Now(); _ = clock.Now().Sub(start) }
+
 func BenchmarkTime(b *testing.B) { _ = clock.Since(clock.Now()) }
 `
-	all := []string{"TestTime", "helper", "TestAllocs"}
+	all := []string{"TestTime", "helper", "TestAllocs", "TestNowSub"}
 	for _, tc := range []struct {
 		name, header string
 		want         []string

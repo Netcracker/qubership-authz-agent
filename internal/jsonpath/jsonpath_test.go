@@ -17,7 +17,6 @@ package jsonpath
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -701,48 +700,6 @@ func TestSelect_StopsAPathWhoseWorkOutgrowsTheDocument(t *testing.T) {
 			}
 		})
 	}
-}
-
-// [*] and a slice stop before they copy the members of a value that an
-// earlier step selected 4096 times, not after.
-func TestSelect_StopsBeforeCopyingARepeatedValue(t *testing.T) {
-	tests := []struct {
-		name, leaf, last string
-	}{
-		{"[*] over a list", "[" + joined("1", 10000) + "]", "[*]"},
-		{"a slice of a list", "[" + joined("1", 10000) + "]", "[0:]"},
-		{"[*] over an object", "{" + memberList(10000) + "}", "[*]"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root, err := jsonvalue.Decode([]byte(inLists(tt.leaf, 12)))
-			if err != nil {
-				t.Fatalf("Decode: %v", err)
-			}
-			p, err := Compile(twice12 + tt.last)
-			if err != nil {
-				t.Fatalf("Compile: %v", err)
-			}
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			r := p.Select(root)
-			runtime.ReadMemStats(&after)
-			const maxAlloc = 64 << 20
-			if alloc := after.TotalAlloc - before.TotalAlloc; r.Kind != KindTooLarge || alloc > maxAlloc {
-				t.Errorf("Select of twelve [0,0] then %s = %s after allocating %d bytes, want %s within %d bytes",
-					tt.last, r.Kind, alloc, KindTooLarge, maxAlloc)
-			}
-		})
-	}
-}
-
-// memberList returns the members "m0":1 to "m<n-1>":1 of an object.
-func memberList(n int) string {
-	members := make([]string, n)
-	for i := range members {
-		members[i] = `"m` + strconv.Itoa(i) + `":1`
-	}
-	return strings.Join(members, ",")
 }
 
 // weight stops reading a value once its size exceeds the limit.

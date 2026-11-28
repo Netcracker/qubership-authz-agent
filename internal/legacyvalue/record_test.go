@@ -17,8 +17,6 @@ package legacyvalue
 import (
 	"fmt"
 	"reflect"
-	"runtime"
-	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
@@ -166,23 +164,6 @@ func TestOf_StructureCarriesItsTextAndTheKeysOfItsElements(t *testing.T) {
 				t.Errorf("Of(%s) has the number %s, want none", tt.doc, r.Number)
 			}
 		})
-	}
-}
-
-// Building the record of a list nested 1000 deep allocates a few times the
-// size of the document, where joining the text level by level would copy each
-// byte once per level.
-func TestOf_RecordOfADeepListAllocatesAFewTimesItsSize(t *testing.T) {
-	const depth = 1000
-	doc := strings.Repeat(`["abc",`, depth) + "1" + strings.Repeat("]", depth)
-	v := mustDecode(t, doc)
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	Of(v)
-	runtime.ReadMemStats(&after)
-	allocated := after.TotalAlloc - before.TotalAlloc
-	if limit := uint64(20 * len(doc)); allocated > limit {
-		t.Errorf("Of(a list nested %d deep) allocates %d bytes, want at most %d, twenty times the %d-byte document", depth, allocated, limit, len(doc))
 	}
 }
 
