@@ -286,8 +286,8 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 // collectVetoes registers the veto of every condition at or below n that
 // applies in pass (-1 outside an iterate): under targets that are not false,
 // in each pass of an iterate, and in a simplified policy whose resource type,
-// operation, and roles match. An iterate under such targets whose permission
-// scope failed vetoes every row.
+// operation, and roles match. A node under such targets that fails as a
+// source by itself on the request vetoes every row.
 func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	switch n.kind {
 	case kindSimplified:
@@ -314,13 +314,12 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	if e.status(n.tgt, pass).v == 0 {
 		return
 	}
+	if e.failsAt(n.own) {
+		e.vetoAll = true
+		return
+	}
 	if n.kind == kindIterate {
-		sc := e.req.Scope
-		if sc == nil || sc.Failed {
-			e.vetoAll = true
-			return
-		}
-		for i := range sc.Passes {
+		for i := range e.req.Scope.Passes {
 			e.collectVetoes(n.kids[0], i)
 		}
 	} else {
@@ -328,6 +327,18 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 			e.collectVetoes(k, pass)
 		}
 	}
+}
+
+// failsAt reports whether a node of own failure fails on the request, as
+// [node.failsAt] gives in the check.
+func (e *filterEval) failsAt(own *ownFailure) bool {
+	switch own {
+	case nil:
+		return false
+	case failsWithTheScope:
+		return e.req.Scope == nil || e.req.Scope.Failed
+	}
+	return true
 }
 
 // simplified evaluates the policies of one operation of a simplified group.

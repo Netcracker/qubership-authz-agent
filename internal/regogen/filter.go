@@ -77,8 +77,11 @@ type fnode struct {
 	alg  policyir.Algorithm
 	tgt  status
 	kids []*fnode
-	// vetoes is set where a condition in the subtree may veto rows.
+	// vetoes is set where a condition in the subtree, or a node that fails
+	// as a source by itself, may veto rows.
 	vetoes bool
+	// own is the failure of the node itself, as [node.own].
+	own *ownFailure
 
 	// a rule
 	cond   status
@@ -265,7 +268,8 @@ func (fg *filterGen) simplified(n *node, sg *policyir.SimplifiedGroup) []*fnode 
 // targets prefix.
 func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 	g := fg.g
-	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", prefix, n.tgt)}
+	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", prefix, n.tgt),
+		own: n.own, vetoes: n.own != nil}
 	switch n.kind {
 	case kindUnknown:
 		return f
@@ -275,8 +279,7 @@ func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 		g.pass = true
 		f.kids = []*fnode{fg.setKids(n.kids[0], s, inner)}
 		g.pass = saved
-		// a failed permission scope vetoes the rows as a failed source does
-		f.vetoes = true
+		f.inheritVetoes()
 		return f
 	}
 	inner := g.product(prefix, n.tgt.notF())
@@ -318,7 +321,7 @@ func (fg *filterGen) setKids(n *node, s *policyir.PolicySet, prefix dnf) *fnode 
 // policy returns the node of policy n, translated from p.
 func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 	if n.kind == kindUnknown {
-		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", prefix, n.tgt)}
+		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", prefix, n.tgt), own: n.own, vetoes: true}
 	}
 	f := &fnode{kind: kindPolicy, alg: n.alg, tgt: fg.status(n.id+".t", prefix, n.tgt)}
 	inner := fg.g.product(prefix, n.tgt.notF())

@@ -95,31 +95,34 @@ type railCase struct {
 
 // railFailingSets are the sets the agent reads as a source that fails, each
 // with an ALLOW rule that would permit read if the set were executed, by the
-// target the set gets, and the source that makes it fail.
+// target the set gets, and the source that makes it fail. everywhere is set
+// for a set whose own target the agent refuses: the target then matches
+// every request, so the set fails under a target written for write only too.
 var railFailingSets = []struct {
-	name   string
-	set    func(id, target string) string
-	source railSource
+	name       string
+	set        func(id, target string) string
+	source     railSource
+	everywhere bool
 }{
 	{"an iterate over subject.roles", func(id, target string) string {
 		return railSet(id, target, "DENY_UNLESS_PERMIT",
 			`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
-	}, railAnswered},
+	}, railAnswered, false},
 	{"an iterate without a combiningAlgorithm", func(id, target string) string {
 		return railSet(id, target, "DENY_UNLESS_PERMIT", `{"foreach": "subject.permissionScope"}`,
 			[]string{railAllowPolicy})
-	}, railAnswered},
+	}, railAnswered, false},
 	{"an iterate with an unknown combiningAlgorithm", func(id, target string) string {
 		return railSet(id, target, "DENY_UNLESS_PERMIT",
 			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "FIRST_APPLICABLE"}`, []string{railAllowPolicy})
-	}, railAnswered},
+	}, railAnswered, false},
 	{"an iterate over a permission scope that failed", func(id, target string) string {
 		return railSet(id, target, "DENY_UNLESS_PERMIT",
 			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
-	}, railScopeFails},
+	}, railScopeFails, false},
 	{"a set whose target holds a pattern that does not compile", func(id, target string) string {
 		return railSet(id, target+" AND "+railBadPattern, "PERMIT_UNLESS_DENY", "", []string{railAllowPolicy})
-	}, railAnswered},
+	}, railAnswered, true},
 }
 
 // railFailingPolicies are the policies the agent isolates, each of which would
@@ -134,20 +137,22 @@ var railFailingPolicies = []struct {
 
 // railWriteDecisions are the parts of a tree that make the decision for
 // write fail, each beside nothing else that applies to write; with the
-// source answered, each permits write.
+// source answered, each permits write, except a set the agent never executes,
+// which fails whatever the sources answer (always).
 var railWriteDecisions = []struct {
 	name   string
 	set    string
 	source railSource
+	always bool
 }{
 	{"a failed GENERAL PIP", railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_UNLESS_PERMIT", "",
-		[]string{railPolicy("wp", "true", "subject.g == 'x'")}), railPIPFailed},
+		[]string{railPolicy("wp", "true", "subject.g == 'x'")}), railPIPFailed, false},
 	{"a failed permission scope", railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`,
-		[]string{railAllowPolicy}), railScopeFails},
+		[]string{railAllowPolicy}), railScopeFails, false},
 	{"a set the agent never executes", railSet("w", "resourceType == 'doc' AND operation == 'write'",
 		"DENY_UNLESS_PERMIT", `{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`,
-		[]string{railAllowPolicy}), railAnswered},
+		[]string{railAllowPolicy}), railAnswered, true},
 }
 
 // railReadOnly is the target under which a node applies to read alone.
@@ -174,7 +179,7 @@ func railCases() []railCase {
 			"ERROR", f.source.failed}, false,
 			railSet("top", "resourceType == 'doc'", "PERMIT_OVERRIDES", "", []string{railAllowPolicy},
 				f.set("f", "subject.g == 'x'")), railAllowSet)
-		add(f.name+", under a target that holds for write only", f.source, true,
+		add(f.name+", under a target that holds for write only", f.source, !f.everywhere,
 			f.set("f", "resourceType == 'doc' AND operation == 'write'"), railAllowSet)
 	}
 	scoped := railFailingSets[3]
@@ -201,7 +206,7 @@ func railCases() []railCase {
 				false, w.set, railSet("r", railReadOnly, "PERMIT_OVERRIDES", "",
 					[]string{railPolicy("rp", "true", leaf), railAllowPolicy}))
 		}
-		add("subject allowed 'write' on resource over "+w.name+", in a rule", railAnswered, true, w.set,
+		add("subject allowed 'write' on resource over "+w.name+", in a rule", railAnswered, !w.always, w.set,
 			railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
 				[]string{railPolicy("rp", "true", "subject allowed 'write' on resource")}))
 		add("subject allowed 'write' on resource OR true over "+w.name+", in a rule", w.source, true, w.set,

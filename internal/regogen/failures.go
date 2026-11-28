@@ -80,20 +80,19 @@ func (e *RejectedError) Error() string {
 
 // Failure is a part of the tenant that the module cannot evaluate on any
 // request; the tenant stays in service, and the list is what a health check
-// reports. The module answers each kind of part in one of two ways.
+// reports. Every such part fails as a source, as a PIP whose call failed
+// does: where it is reached, the resource is denied with the decision
+// unknown, whatever the other parts give.
 //
-// Three kinds of part are an unknown decision, [deny, permit] under its
-// target, so a resource is allowed only where the answer does not depend on
-// them: a set the legacy service never evaluates
-// ([policyir.PolicySet.AlwaysFails]), a set that a damaged export leaves
-// unusable ([policyir.PolicySet.Isolated]), and a set or a policy with a MATCH
-// pattern or an operand the agent refuses ([policyir.Policy.Isolated]).
+// A set the legacy service never evaluates ([policyir.PolicySet.AlwaysFails]),
+// a set that a damaged export leaves unusable ([policyir.PolicySet.Isolated]),
+// and a set or a policy with a MATCH pattern or an operand the agent refuses
+// ([policyir.Policy.Isolated]) fail wherever their target lets them apply.
 //
 // A PIP a condition reads that the tenant does not declare, an isolated PIP
 // declaration ([policyir.PIP.Isolated]), or a PERMISSION_SCOPE PIP a condition
-// reads by its name rather than by a key is a failed value: a rule whose
-// condition it leaves unknown denies the resource whole, as a PIP whose call
-// failed does.
+// reads by its name rather than by a key is a failed value: it fails where a
+// rule's condition depends on it.
 type Failure struct {
 	// Set is the ID of the failing set, of the set that holds the failing
 	// policy, or of the innermost set whose condition reads the failing PIP.

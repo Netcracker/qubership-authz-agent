@@ -25,40 +25,10 @@ package regogen
 // reads p.
 //
 // No pass is no kid, so an empty scope gives the algorithm's outcome over no
-// children. A failed scope makes the node a failed source under its set's
-// target: it is on the failed rail (bound lo, x E), which denies the
-// resource, and its bounds are [deny, permit].
+// children. A failed scope makes the iterate fail as a source by itself
+// ([failsWithTheScope]) under its set's target.
 
 const scopeFailed = "input." + memberScopeFailed
-
-// iterateFlag returns the clauses where bound b of iterate node n is x.
-func (g *gen) iterateFlag(n *node, b, x string) (dnf, error) {
-	read := func(b, x string) (dnf, error) {
-		var inner dnf
-		var err error
-		if x == "E" {
-			inner, err = g.anyPass(n, b, x, false)
-		} else {
-			inner, err = g.inner(n, b, x)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return prod(dnf{{{cls: clsCheck, text: "not " + scopeFailed}}}, inner, true), nil
-	}
-	in, err := read(b, x)
-	if err != nil {
-		return nil, err
-	}
-	switch b + x {
-	case "loD", "hiP", "loE":
-		in = union(in, dnf{{{cls: clsCheck, text: scopeFailed}}})
-	}
-	if x == "P" {
-		return g.product(n.tgt.T(), in), nil
-	}
-	return g.product(n.tgt.notF(), in), nil
-}
 
 // anyPass returns the clauses of "some pass of iterate node n has bound b
 // equal to x", or of their negation, as a reference to a rule: a rule keeps
