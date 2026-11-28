@@ -15,22 +15,13 @@
 package authn
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"net/http"
-	"net/url"
-	"regexp"
 	"strings"
+
+	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
-
-// tenantLookupPath resolves one of a tenant's names to its identifier. The
-// endpoint answers with the identifier as a bare text body and needs no
-// credentials.
-const tenantLookupPath = "/api/v4/tenant-manager/registration/tenants"
-
-// realmSegment is the accepted shape of a realm name, applied to the name
-// sent and to the identifier received: it becomes a URL path segment of a
-// discovery request, and tenant-manager's answer is input.
-var realmSegment = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // realmResolver turns a realm display name into the realm name Keycloak
 // serves under. A tenant realm is created with a generated UUID as its name
@@ -67,7 +58,7 @@ func (r *realmResolver) resolveIssuer(issuer string) (string, bool) {
 		return issuer, false
 	}
 	prefix, segment := trimmed[:idx], trimmed[idx+1:]
-	if !realmSegment.MatchString(segment) {
+	if !tenantmanager.ValidID(segment) {
 		return issuer, false
 	}
 	resolved, ok := r.resolve(segment)
@@ -98,18 +89,13 @@ func (r *realmResolver) resolve(displayName string) (string, bool) {
 }
 
 func (r *realmResolver) lookup(displayName string) (string, bool) {
-	endpoint := fmt.Sprintf("%s%s?dns=%s", r.baseURL, tenantLookupPath, url.QueryEscape(displayName))
-	body, err := fetchWithRetry(r.client, endpoint, 1)
+	resolved, err := tenantmanager.Lookup(context.Background(), r.client, r.baseURL, displayName)
+	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok && ae.State == tenantmanager.NotAnID {
+		r.log.Warnf("trusted providers: realm %q is not resolved via tenant-manager (%v); using it as the realm name", displayName, err)
+		return "", false
+	}
 	if err != nil {
 		r.log.Infof("trusted providers: realm %q not resolved via tenant-manager (%v); using it as the realm name", displayName, err)
-		return "", false
-	}
-	resolved := strings.TrimSpace(string(body))
-	if resolved == "" {
-		return "", false
-	}
-	if !realmSegment.MatchString(resolved) {
-		r.log.Warnf("trusted providers: tenant-manager answered %q for realm %q, which is not a usable realm name; ignoring", truncate(resolved), displayName)
 		return "", false
 	}
 	if resolved == displayName {
@@ -117,12 +103,4 @@ func (r *realmResolver) lookup(displayName string) (string, bool) {
 	}
 	r.log.Infof("trusted providers: realm %q resolved to %q via tenant-manager", displayName, resolved)
 	return resolved, true
-}
-
-func truncate(s string) string {
-	const limit = 80
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit] + "..."
 }

@@ -27,6 +27,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
 
 // store records every Put.
@@ -331,7 +333,7 @@ func TestBootstrap_NoProviders(t *testing.T) {
 func TestBootstrap_ResolvesTheRealmDisplayName(t *testing.T) {
 	srv := idp(t)
 	tenantManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == tenantLookupPath && r.URL.Query().Get("dns") == "default" {
+		if r.URL.Path == tenantmanager.LookupPath && r.URL.Query().Get("dns") == "default" {
 			_, _ = w.Write([]byte("a\n"))
 			return
 		}

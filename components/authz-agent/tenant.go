@@ -22,20 +22,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
-
-// tenantLookupPath resolves a tenant's display name to its ID; the
-// endpoint answers with the ID as a bare text body.
-const tenantLookupPath = "/api/v4/tenant-manager/registration/tenants"
-
-// tenantID is the accepted shape of an ID tenant-manager answers with.
-var tenantID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // defaultTenant is the tenant a check request that names none is decided
 // in. It starts as the configured display name and becomes the tenant's ID
@@ -85,10 +78,12 @@ func (d *defaultTenant) Unresolved() string {
 //
 // While the name is unresolved, /ready reports the state, and Run logs only
 // its changes: one warning for each way the lookup fails, as [lookupState]
-// names it, and a debug line when the lookup fails again in a way it has
-// already warned of. A lookup that alternates between two failures thus
-// writes two warnings. An info line on resolution ends the state and says
-// how long it lasted. A lookup that fails because ctx ended logs nothing.
+// names it, and a debug line when the lookup switches back to a way it has
+// already warned of. A failure the same as the previous one logs nothing,
+// so a lookup that alternates between two failures writes two warnings and
+// then a debug line per lookup. An info line on resolution ends the state
+// and says how long it lasted. A lookup that fails because ctx ended logs
+// nothing.
 func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 	if d.baseURL == "" || d.name == "" {
 		return
@@ -97,7 +92,7 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 	warned := map[string]bool{}
 	var previous string
 	for attempt := 0; ; attempt++ {
-		id, err := d.lookup(ctx)
+		id, err := tenantmanager.Lookup(ctx, d.client, d.baseURL, d.name)
 		if err == nil {
 			d.id.Store(&id)
 			d.resolved.Store(true)
@@ -124,7 +119,7 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 				"AUTHZ_TENANT_MANAGER_URL %s: %v; retrying with a pause that doubles from a second up to %s, "+
 				"and warning again only when it fails in a way not reported yet; until it resolves, the service is "+
 				"not ready, and a check request that needs the default tenant is refused with 503",
-				d.name, redacted(d.baseURL), err, maxPause)
+				d.name, tenantmanager.Redacted(d.baseURL), err, maxPause)
 		case state != previous:
 			d.log.Debugf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager, "+
 				"which fails again as warned before: %v", d.name, err)
@@ -138,17 +133,6 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 	}
 }
 
-// lookupError is a failed lookup. state names how it failed, and stays the
-// same while tenant-manager keeps failing the same way; err varies with
-// details such as the local port of a reset connection.
-type lookupError struct {
-	state string
-	err   error
-}
-
-func (e *lookupError) Error() string { return e.err.Error() }
-func (e *lookupError) Unwrap() error { return e.err }
-
 // lookupState names the way a lookup failed, which Run warns of once. The
 // name comes from a closed set, so that one steady failure keeps one name
 // however its text varies (a local port, the current time of an expired
@@ -156,8 +140,8 @@ func (e *lookupError) Unwrap() error { return e.err }
 // DNS failure, the reason a certificate is invalid, an errno, EOF, a
 // timeout, or else the type of the innermost cause, never its text.
 func lookupState(err error) string {
-	if le, ok := errors.AsType[*lookupError](err); ok {
-		return le.state
+	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok {
+		return ae.State
 	}
 	if dns, ok := errors.AsType[*net.DNSError](err); ok {
 		switch {
@@ -199,41 +183,4 @@ func lookupState(err error) string {
 // a second, doubled after each attempt, and maxPause at most.
 func retryPause(attempt int, maxPause time.Duration) time.Duration {
 	return min(time.Second<<min(attempt, 30), maxPause)
-}
-
-// redacted is raw with the password of its user info masked, for a log line.
-func redacted(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	return u.Redacted()
-}
-
-func (d *defaultTenant) lookup(ctx context.Context) (string, error) {
-	endpoint := fmt.Sprintf("%s%s?dns=%s", d.baseURL, tenantLookupPath, url.QueryEscape(d.name))
-	shown := redacted(endpoint)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", &lookupError{state: fmt.Sprintf("HTTP %d", resp.StatusCode),
-			err: fmt.Errorf("%s: HTTP %d", shown, resp.StatusCode)}
-	}
-	id := strings.TrimSpace(string(body))
-	if !tenantID.MatchString(id) {
-		return "", &lookupError{state: "not a tenant ID",
-			err: fmt.Errorf("%s: the answer %.80q is not a tenant ID", shown, id)}
-	}
-	return id, nil
 }

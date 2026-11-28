@@ -92,9 +92,10 @@ while a tenant rejected on its first load holds readiness back, and `policies no
 `AUTHZ_TENANT_MANAGER_URL` set, `/ready` also waits until tenant-manager resolves `AUTHZ_DEFAULT_TENANT` to its tenant
 ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the agent retries the lookup after 1,
 2, 4, 8, and then every 10 seconds. It logs one warning for each way the lookup fails, such as a refused connection
-or an HTTP 404. When the lookup fails again in a way it has already warned of, it logs that at `debug`. Once the name
-resolves, it logs at info how many attempts failed and how long they took. The reason names each unmet condition,
-separated by semicolons. `GET /health` does not wait for tenant-manager. Until tenant-manager resolves the name, every
+or an HTTP 404. When the lookup switches back to a way of failing it has already warned of, it logs that at `debug`;
+a failure the same as the previous one logs nothing. Once the name resolves, it logs at info how many attempts failed
+and how long they took. The reason names each unmet condition, separated by semicolons. `GET /health` does not wait
+for tenant-manager. Until tenant-manager resolves the name, every
 check route answers 503 with an empty body and `Retry-After: 60` to a request that needs the ID of the default tenant:
 one that names no tenant by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an M2M token and has
 no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the name is never used

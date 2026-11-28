@@ -31,6 +31,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
 
 // tenantManager answers the lookup of the display name acme with answers
@@ -40,7 +42,7 @@ func tenantManager(t *testing.T, answers ...string) (*httptest.Server, *atomic.I
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := int(n.Add(1)) - 1
-		if r.URL.Path != tenantLookupPath || r.URL.Query().Get("dns") != "acme" {
+		if r.URL.Path != tenantmanager.LookupPath || r.URL.Query().Get("dns") != "acme" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -64,7 +66,7 @@ func TestDefaultTenant_IsResolvedOnceTenantManagerAnswers(t *testing.T) {
 		t.Fatalf("Get, Unresolved before Run = %q, %q, want the display name acme for both", got, unresolved)
 	}
 
-	d.Run(context.Background(), time.Millisecond)
+	runUntilResolved(t, d)
 
 	if got := d.Get(); got != "0b9e-acme" || lookups.Load() != 2 {
 		t.Errorf("Get after Run = %q after %d lookups, want 0b9e-acme after 2", got, lookups.Load())
@@ -95,7 +97,7 @@ func TestDefaultTenant_WithoutTenantManagerKeepsTheName(t *testing.T) {
 	if got := d.Unresolved(); got != "" {
 		t.Errorf("Unresolved before Run = %q, want \"\"", got)
 	}
-	d.Run(context.Background(), time.Millisecond)
+	runUntilResolved(t, d)
 	if got := d.Get(); got != "acme" {
 		t.Errorf("Get = %q, want acme", got)
 	}
@@ -117,6 +119,19 @@ func TestRetryPause(t *testing.T) {
 	}
 	if got := retryPause(1000, 10*time.Second); got != 10*time.Second {
 		t.Errorf("retryPause(1000, 10s) = %v, want 10s", got)
+	}
+}
+
+// runUntilResolved runs d with a pause of a millisecond until the name is
+// resolved, and fails the test with the lookup's state if it is not
+// resolved within 5 seconds.
+func runUntilResolved(t *testing.T, d *defaultTenant) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d.Run(ctx, time.Millisecond)
+	if ctx.Err() != nil {
+		t.Fatalf("Run did not resolve %q within 5s; Unresolved = %q", d.name, d.Unresolved())
 	}
 }
 
@@ -184,6 +199,10 @@ func TestDefaultTenant_WarnsOnceWhileTheLookupFailsTheSameWay(t *testing.T) {
 	if len(log.infos) != 0 {
 		t.Errorf("info lines with the name unresolved = %q, want none", log.infos)
 	}
+	if len(log.debugs) != 0 {
+		t.Errorf("debug lines after 20 lookups answered 404 = %q, want none: a repeat of the previous failure logs nothing",
+			log.debugs)
+	}
 }
 
 func TestDefaultTenant_WarnsAgainOnlyWhenTheLookupFailsDifferently(t *testing.T) {
@@ -200,7 +219,7 @@ func TestDefaultTenant_WarnsAgainOnlyWhenTheLookupFailsDifferently(t *testing.T)
 		}
 	})
 
-	d.Run(context.Background(), time.Millisecond)
+	runUntilResolved(t, d)
 
 	if len(log.warns) != 2 || !strings.Contains(log.warns[0], "connection refused") || !strings.Contains(log.warns[1], "HTTP 404") {
 		t.Errorf("warnings after 10 refused connections and 5 answers 404 = %q, "+
@@ -217,7 +236,7 @@ func TestDefaultTenant_ResolvedOnTheFirstAttemptLogsNoFailure(t *testing.T) {
 	d := newDefaultTenant("acme", "http://tenant-manager:8080", &log)
 	scriptedLookups(d, func(int) (int, error) { return http.StatusOK, nil })
 
-	d.Run(context.Background(), time.Millisecond)
+	runUntilResolved(t, d)
 
 	if len(log.warns) != 0 || len(log.infos) != 1 || strings.Contains(log.infos[0], "failed attempts") {
 		t.Errorf("warnings, infos = %q, %q, want no warning and one info that counts no failed attempt", log.warns, log.infos)
@@ -282,10 +301,16 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 			get(verifying(x509.UnknownAuthorityError{})), get(expired("2026-11-27T10:00:00Z")), false},
 		{"a certificate for another host and an unknown certificate authority",
 			get(verifying(x509.HostnameError{Host: "tenant-manager"})), get(verifying(x509.UnknownAuthorityError{})), false},
+		{"a DNS timeout and an unreachable DNS server",
+			get(&net.DNSError{Err: "i/o timeout", Name: "tenant-manager", IsTimeout: true}), get(dnsServerDown(51234)), false},
+		{"a DNS timeout and an unknown host",
+			get(&net.DNSError{Err: "i/o timeout", Name: "tenant-manager", IsTimeout: true}),
+			get(&net.DNSError{Err: "no such host", Name: "tenant-manager", IsNotFound: true}), false},
 		{"an unknown host and an unreachable DNS server",
 			get(&net.DNSError{Err: "no such host", Name: "tenant-manager", IsNotFound: true}), get(dnsServerDown(51234)), false},
 		{"a timeout and a refused connection", get(timeoutText("awaiting headers")), get(refused(40000)), false},
-		{"HTTP 404 and HTTP 503", &lookupError{state: "HTTP 404", err: io.EOF}, &lookupError{state: "HTTP 503", err: io.EOF}, false},
+		{"HTTP 404 and HTTP 503", answered(t, http.StatusNotFound), answered(t, http.StatusServiceUnavailable), false},
+		{"HTTP 404 twice", answered(t, http.StatusNotFound), answered(t, http.StatusNotFound), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := lookupState(tc.a), lookupState(tc.b)
@@ -294,6 +319,19 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// answered is the error of a lookup that tenant-manager answers with status.
+func answered(t *testing.T, status int) error {
+	t.Helper()
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	})}
+	_, err := tenantmanager.Lookup(context.Background(), client, "http://tenant-manager:8080", "acme")
+	if err == nil {
+		t.Fatalf("lookup answered %d succeeded", status)
+	}
+	return err
 }
 
 // timeoutText is a timeout whose text varies, as the client's timeout
