@@ -170,8 +170,8 @@ func (s answerShape) check(raw []byte) error {
 // decodeAnswer decodes raw, the body of a 200 answer to row id, into a new
 // golden target of the row (NewGoldenTarget). For a row that records a
 // decision (answerShapeOf), a body without the row's shape is an error, and an
-// empty body of a v1 row reads as null. Any other row reads an empty body as
-// its zero target.
+// empty body of a v1 row reads as null. A row that records no decision reads
+// an empty body as its zero target.
 func decodeAnswer(id ParityEndpointID, raw []byte) (any, error) {
 	target := NewGoldenTarget(id)
 	shape, ok := answerShapeOf(target)

@@ -17,6 +17,7 @@ package paritysuite
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"authz-agent/test/parity/suite/model"
@@ -149,6 +150,25 @@ func TestAllowanceOf_ReadsTheTargetOfEveryDecisionRow(t *testing.T) {
 		_, ok := allowanceOf(NewGoldenTarget(id))
 		if ok == noDecision[id] {
 			t.Errorf("allowanceOf(%T) of row %s reads it: %t, want %t", NewGoldenTarget(id), Meta(id).GoldenDir, ok, !noDecision[id])
+		}
+	}
+}
+
+// decodeAnswer reads the 200 body of every row that is not an outcome row, and
+// only a shape from answerShapeOf keeps it from reading a body of the wrong
+// kind as no decision. So a row has a shape exactly where allowanceOf reads a
+// decision from its target.
+func TestAnswerShapeOf_GivesAShapeToEveryDecisionRow(t *testing.T) {
+	t.Parallel()
+	for id, meta := range rowMetas {
+		if strings.HasSuffix(meta.GoldenDir, "-outcome") {
+			continue
+		}
+		target := NewGoldenTarget(id)
+		_, decides := allowanceOf(target)
+		if _, shaped := answerShapeOf(target); shaped != decides {
+			t.Errorf("answerShapeOf(%T) of row %s has a shape: %t, want %t, as allowanceOf reads a decision: %t",
+				target, meta.GoldenDir, shaped, decides, decides)
 		}
 	}
 }
