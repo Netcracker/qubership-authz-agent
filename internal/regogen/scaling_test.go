@@ -267,11 +267,11 @@ func TestBulkCostIsLinearInItsItems(t *testing.T) {
 }
 
 // CONTAINS ANY of a PIP list and a resource list walks the resource of each
-// bulk item and looks the PIP up by key in a record built once per request,
-// so the bytes and the time grow linearly when the items and the PIP's list
-// grow together: walking the list, or building its record, once per item
-// would grow with the product. The record is built once per request by the
-// cache of GENERAL PIP records, which this branch does not have yet.
+// bulk item and looks the PIP up by key, so the bytes and the time grow
+// linearly when the items and the PIP's list grow together: walking the list
+// once per item would grow with the product. The test also needs the record
+// of a GENERAL PIP built once per request rather than once per item, which
+// this branch lacks, so it fails here until that cache lands.
 // The lists share no element, so every item reads its list to the end, and
 // both orders of the operands and both forms of the elements, scalars and
 // lists, are checked.
