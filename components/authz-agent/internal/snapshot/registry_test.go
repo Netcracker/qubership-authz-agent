@@ -1505,7 +1505,7 @@ func TestAMappedPermissionTooBigToCompareFailsItsSource(t *testing.T) {
 		name, perms string
 		want        []Result
 	}{
-		{"16 lists", tooBig, []Result{{Reason: ReasonUnknown}, {Allowed: true}}},
+		{"16 lists", tooBig, []Result{{Reason: ReasonUnknown + ": subject.permissions"}, {Allowed: true}}},
 		{"the permission p", `["p"]`, []Result{{Allowed: true}, {Allowed: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

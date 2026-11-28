@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -134,7 +135,7 @@ func (b *Bulk) newView(res jsonvalue.Value) *resourceView {
 		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {
 			continue
 		}
-		rec, err := projectRecord(r, body.resolve(r))
+		rec, err := probe.projectRecord(r, body.resolve(r))
 		if err != nil {
 			v.err = err
 			return v
@@ -247,6 +248,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		SubjectGroups: b.in.SubjectGroups,
 		Passes:        b.in.Passes,
 		ScopeFailed:   b.in.ScopeFailed,
+		failed:        slices.Clip(b.in.failed),
 		refs:          b.in.refs,
 		docs:          regobuiltins.NewDocuments(),
 		bulk:          b,
@@ -276,7 +278,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 			}
 			v = body.resolve(r)
 		}
-		rec, err := projectRecord(r, v)
+		rec, err := in.projectRecord(r, v)
 		if err != nil {
 			return nil, err
 		}

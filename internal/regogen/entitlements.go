@@ -86,12 +86,10 @@ func entRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.ent.record: %w", err)
 			} else if ok {
-				noteFailed(bctx, q, st)
-				return record(r, Resolved{State: st}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
 			v := entResolve(resp, string(typ), as)
-			noteFailed(bctx, q, v.State)
-			return sourceRecord(r, v).term(), nil
+			return sourceRecord(r, v, failedCall(bctx, q)).term(), nil
 		})
 }
 

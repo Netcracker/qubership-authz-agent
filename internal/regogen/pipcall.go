@@ -371,17 +371,16 @@ func callState(q *ast.Term) (spectables.State, bool, error) {
 	return spectables.State(st), true, nil
 }
 
-// noteFailed records the source of the call q as failed
-// ([regobuiltins.NoteFailed]) where its record has the state ERROR, whether
-// the call was not made, failed, or answered what the source cannot read, so
-// that the reason of a denial names it.
-func noteFailed(bctx rego.BuiltinContext, q *ast.Term, st spectables.State) {
-	if st != spectables.StateError {
-		return
-	}
-	if t := q.Get(ast.StringTerm("pip")); t != nil {
-		pip, _ := t.Value.(ast.String)
-		regobuiltins.NoteFailed(bctx.Context, string(pip))
+// failedCall returns the function [sourceRecord] calls where the record of
+// the call q ends in state ERROR, whether the call was not made, failed, or
+// answered what the source cannot read: it records the source q names as
+// failed ([regobuiltins.NoteFailed]), so that the reason of a denial names it.
+func failedCall(bctx rego.BuiltinContext, q *ast.Term) func() {
+	return func() {
+		if t := q.Get(ast.StringTerm("pip")); t != nil {
+			pip, _ := t.Value.(ast.String)
+			regobuiltins.NoteFailed(bctx.Context, string(pip))
+		}
 	}
 }
 
@@ -564,15 +563,13 @@ func pipRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.pip.record: %w", err)
 			} else if ok {
-				noteFailed(bctx, q, st)
-				return record(r, Resolved{State: st}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
 			v, err := pipResolve(bctx, resp, jp)
 			if err != nil {
 				return nil, err
 			}
-			noteFailed(bctx, q, v.State)
-			return sourceRecord(r, v).term(), nil
+			return sourceRecord(r, v, failedCall(bctx, q)).term(), nil
 		})
 }
 
