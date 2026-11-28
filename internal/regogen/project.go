@@ -642,8 +642,9 @@ func Project(m *Module, req Request) (*Input, error) {
 }
 
 // setCalls sets in the q of each GENERAL or FILTERED PIP of m on req
-// ([pipCall]). It fails where req lacks the value of a subject's operand a
-// request of such a PIP reads ([Module.Placeholders]).
+// ([pipCall]) and of each operand of the entitlements service ([entCall]).
+// It fails where req lacks the value of a subject's operand a request of
+// such a PIP reads ([Module.Placeholders]).
 func (in *Input) setCalls(m *Module, req *Request) error {
 	for _, k := range m.placeholders {
 		if _, ok := req.Values[k]; !ok {
@@ -953,7 +954,7 @@ func fieldObjects(refs []*Ref, rec func(*Ref) (Record, bool)) map[string]ast.Obj
 	return fields
 }
 
-// fields gives put each entry of the record in the maps of [fieldMaps] that
+// fields passes put each entry of the record in the maps of [fieldMaps] that
 // emit holds: the name of the map and the value under the reference's ID.
 func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	if emit.has(fieldState) {

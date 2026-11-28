@@ -445,7 +445,7 @@ func failedCall(bctx rego.BuiltinContext, q *ast.Term) func() {
 // remoteRefused returns the state of a GENERAL or FILTERED PIP the agent
 // does not call for the subject of req: ABSENT for an anonymous request,
 // ERROR for a service account or a token whose claim level is m2m or
-// external in any case.
+// external, compared without regard to case.
 func remoteRefused(req *Request) (spectables.State, bool) {
 	if req.Anonymous {
 		return spectables.StateAbsent, true

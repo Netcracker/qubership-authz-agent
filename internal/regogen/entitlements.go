@@ -36,7 +36,8 @@ import (
 //	ent_<Var> := nc.ent.record(q, pip_send(q), {...}) if q := input.pip_requests[<ID>]
 //
 // Go builds q before the query ([entCall]): the GET of the entitlements
-// service for the subject, or {"state": "ERROR"} where the agent makes no call.
+// service for the subject, or {"state": "ERROR", "pip": "subject.entitledResources"}
+// where the agent makes no call.
 // Every operand of one subject sends the same request, which nc.http.send
 // makes once per decision request. nc.ent.record reads the response as the
 // specification's entitled does.
