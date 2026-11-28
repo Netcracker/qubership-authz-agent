@@ -329,8 +329,8 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	}
 }
 
-// failsAt reports whether a node of own failure fails on the request, as
-// [node.failsAt] gives in the check.
+// failsAt reports whether a node whose own failure is own fails by itself
+// on the request, as [node.failsAt] gives in the check.
 func (e *filterEval) failsAt(own *ownFailure) bool {
 	switch own {
 	case nil:

@@ -31,7 +31,9 @@
 // which it is false. A request on neither rail leaves it undefined, as
 // resource.a == 'x' is on a request whose resource has no field a. A
 // condition combines the rails of its comparisons, so it is true, false, or
-// undefined on a request too.
+// undefined on a request too. A node has a third rail, the failed rail: the
+// requests on which it fails as a source (see below) where its target lets it
+// apply.
 //
 // # Bounds
 //
@@ -39,8 +41,9 @@
 // Where an undefined comparison decides the outcome, the module cannot pick
 // one, so a node has two bounds: lo, the outcome where every undefined
 // comparison counts against permit, and hi, where it counts for it. allow
-// holds where the lo bound of the root is permit; the decision is unknown
-// where only the hi bound is.
+// holds where the lo bound of the root is permit and no node is on the
+// failed rail; the decision is unknown where only the hi bound is permit, or
+// where a node is on the failed rail.
 //
 // # Passes
 //

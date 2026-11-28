@@ -43,9 +43,10 @@ type TenantHealth struct {
 	PublishedAt string `json:"publishedAt,omitempty"`
 	// Failures lists the parts of the published snapshot that fail
 	// permanently: a set the legacy service never evaluates, a PIP the
-	// tenant does not declare, and the like. A decision that depends on such
-	// a part denies with a reason that starts with [ReasonUnknown]; the rest
-	// of the tenant is served.
+	// tenant does not declare, and the like. Wherever such a part is
+	// reached, the decision denies with a reason that starts with
+	// [ReasonUnknown], whatever the other parts give; the rest of the tenant
+	// is served.
 	Failures []Failure `json:"failures,omitempty"`
 	// Rejected is the rejection of the tenant's latest candidate, nil when
 	// the published snapshot is the latest candidate.

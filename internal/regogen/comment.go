@@ -31,9 +31,11 @@ import (
 // [setLabels] gives its set's ID for a top-level set or simplified group, then _sK for the K-th nested set, _pK for the
 // K-th policy, and _rK for the K-th rule, counting from 1 within the parent.
 // The label also starts the names of the node's rules. A label depends on
-// the IDs and positions inside one top-level set alone, unless two IDs share
-// a short label, so an edit of one set
-// leaves the labels and the rule names of the others as they were. The first
+// the IDs and positions inside one top-level set alone, so an edit of one
+// set leaves the labels and the rule names of the others as they were. The
+// exception is two IDs that share a short label: both then take their full
+// labels, so adding a set whose short label clashes renames the rules of the
+// set it clashes with. The first
 // clause that reads a node writes the node's source above it: the IDs, the
 // names, the target, and the condition.
 
