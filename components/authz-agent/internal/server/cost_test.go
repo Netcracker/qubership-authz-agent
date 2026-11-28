@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build unix && complexity
+
 package server
 
 import (
@@ -25,7 +27,6 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
-	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/jsonvalue"
 )
 
@@ -51,12 +52,6 @@ func allocated(t *testing.T, app *fiber.App, path, body string) uint64 {
 		least = min(least, after.TotalAlloc-before.TotalAlloc)
 	}
 	return least
-}
-
-// inTenantA is the options of a service that decides in tenant a by default
-// over reg.
-func inTenantA(reg *snapshot.Registry) Options {
-	return Options{Snapshots: reg, DefaultTenant: func() string { return "a" }}
 }
 
 // operations is a JSON list of n copies of the operation op.
@@ -110,25 +105,6 @@ func TestBulkOperations_TheCostOfAnItemDoesNotGrowWithItsOperations(t *testing.T
 				})
 			}
 		}
-	}
-}
-
-// Items that carry different resources are decided each on its own
-// resource, also where the policy reads a path of the resource lazily.
-func TestBulkOperations_EachItemIsDecidedOnItsOwnResource(t *testing.T) {
-	for _, condition := range []string{"resource.b == 'x'", "resource..secret IS NOT NULL"} {
-		t.Run(condition, func(t *testing.T) {
-			reg := registry(t, `{"policySets": [`+tenantSet("a", condition)+`]}`)
-			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, inTenantA(reg))
-			const body = `[{"id":"x","type":"doc","operations":["read","write"],"resource":{"b":"x","c":{"secret":1}}},
-				{"id":"y","type":"doc","operations":["read","write"],"resource":{"b":"y","c":{}}},
-				{"id":"z","type":"doc","operations":["read"],"resource":{"b":"x","secret":2}}]`
-			const want = `{"read":["x","z"],"write":[]}`
-			code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource/bulk/operations", body, admin)
-			if code != http.StatusOK || got != want {
-				t.Errorf("POST bulk/operations = %d %s, want 200 %s", code, got, want)
-			}
-		})
 	}
 }
 

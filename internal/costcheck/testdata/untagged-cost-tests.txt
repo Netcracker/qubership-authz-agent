@@ -1,0 +1,6 @@
+# One line per test function of the root module that reads the memory or the time
+# of the process outside //go:build unix && complexity: <path> <function> <finding>.
+internal/jsonpath/jsonpath_test.go TestSelect_StopsBeforeCopyingARepeatedValue B801: bounds the bytes Select allocates on a large value
+internal/legacyvalue/record_test.go TestOf_RecordOfADeepListAllocatesAFewTimesItsSize B802: bounds the bytes Of allocates on a deep list
+internal/regogen/filtertext_test.go TestRSQLMayBeOrDoesNotBuildTheGroups B803: bounds the allocations of rsqlMayBeOr on deep groups
+internal/regogen/project_test.go TestADeepWithoutTextsAddsNoGroup B804: bounds the allocations per deep of a deepIndex
