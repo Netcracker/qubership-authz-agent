@@ -106,13 +106,18 @@ type genPolicy struct {
 type genSet struct {
 	id, target, alg string
 	simplified      bool
-	policies        []*genPolicy
-	nested          []*genSet
+	// iterate is the JSON object of the set's iterate, or "" for none.
+	iterate  string
+	policies []*genPolicy
+	nested   []*genSet
 }
 
-// genTree is the sets of one tenant, t1, of resource type doc.
+// genTree is the sets of one tenant, t1, of resource type doc. failure, where
+// set, names the part of the tree that fails as a source for a subject, as
+// [genTree.reachedFailure] does for the parts it recognizes.
 type genTree struct {
-	sets []*genSet
+	sets    []*genSet
+	failure func(diffSubject) string
 }
 
 // The atoms of conditions and targets: GENERAL PIPs g and h (see
@@ -132,9 +137,15 @@ var (
 )
 
 // treeGen draws trees from a seeded source; ids are unique within one tree.
+// preds, where set, replaces [genPredicates], and subjectOnly keeps the
+// resource out of every condition and target. Their zero values draw the
+// trees the seeds of [TestAnAnswerDoesNotDependOnTheOrderIdsOrInertPartsOfTheTree]
+// name.
 type treeGen struct {
-	rnd *rand.Rand
-	id  int
+	rnd         *rand.Rand
+	id          int
+	preds       []genPredicate
+	subjectOnly bool
 }
 
 func newTreeGen(seed uint64) *treeGen {
@@ -149,6 +160,9 @@ func (g *treeGen) next(prefix string) string {
 func pick[T any](g *treeGen, xs []T) T { return xs[g.rnd.IntN(len(xs))] }
 
 func (g *treeGen) atom() *genCond {
+	if g.subjectOnly {
+		return genAtom(pick(g, genSubjectAtoms))
+	}
 	if g.rnd.IntN(3) == 0 {
 		return genAtom(pick(g, genResourceAtoms))
 	}
@@ -171,13 +185,24 @@ func (g *treeGen) pred() *genPredicate {
 	if g.rnd.IntN(2) == 0 {
 		return nil
 	}
+	if g.preds != nil {
+		return &g.preds[g.rnd.IntN(len(g.preds))]
+	}
 	return &genPredicates[g.rnd.IntN(len(genPredicates))]
 }
 
+// target draws a target of a rule, a policy, or a nested set.
+func (g *treeGen) target() string {
+	if g.subjectOnly {
+		return pick(g, genTargets[:len(genTargets)-1])
+	}
+	return pick(g, genTargets)
+}
+
 func (g *treeGen) policy() *genPolicy {
-	p := &genPolicy{id: g.next("p"), target: pick(g, genTargets), alg: pick(g, genAlgorithms)}
+	p := &genPolicy{id: g.next("p"), target: g.target(), alg: pick(g, genAlgorithms)}
 	for k := g.rnd.IntN(3) + 1; k > 0; k-- {
-		p.rules = append(p.rules, &genRule{id: g.next("r"), target: pick(g, genTargets),
+		p.rules = append(p.rules, &genRule{id: g.next("r"), target: g.target(),
 			effect: pick(g, []string{"ALLOW", "DENY"}), cond: g.cond(), pred: g.pred()})
 	}
 	return p
@@ -202,7 +227,7 @@ func (g *treeGen) set(depth int) *genSet {
 	}
 	s := &genSet{id: g.next("s"), target: "resourceType == 'doc'", alg: pick(g, genAlgorithms)}
 	if depth > 0 {
-		s.target = pick(g, genTargets)
+		s.target = g.target()
 	}
 	for k := g.rnd.IntN(2) + 1; k > 0; k-- {
 		s.policies = append(s.policies, g.policy())
@@ -278,6 +303,9 @@ func (t *genTree) policySets() string {
 		if len(ns) > 0 {
 			nested = `"policySets": [` + strings.Join(ns, ", ") + `], `
 		}
+		if s.iterate != "" {
+			nested += `"iterate": ` + s.iterate + `, `
+		}
 		return fmt.Sprintf(`{"policySetId": %q, "name": %q, "status": "ACTIVE", %s"target": %s, `+
 			`"combiningAlgorithm": %q, "tenantId": "t1", %s"policies": [%s]}`,
 			s.id, s.id, typ, genJSON(s.target), s.alg, nested, strings.Join(ps, ", "))
@@ -341,7 +369,7 @@ func (t *genTree) clone() *genTree {
 		}
 		return &c
 	}
-	out := &genTree{}
+	out := &genTree{failure: t.failure}
 	for _, s := range t.sets {
 		out.sets = append(out.sets, set(s))
 	}
