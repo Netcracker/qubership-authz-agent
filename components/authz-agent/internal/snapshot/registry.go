@@ -40,6 +40,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/components/authz-agent/internal/panics"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
@@ -58,8 +59,10 @@ type Config struct {
 	// that a PIP the module calls reads as a failed source.
 	HTTP *regobuiltins.HTTP
 	// Workers bounds the tenants generated and compiled at once during a
-	// load; zero or less takes a quarter of the CPUs, at least one, so that
-	// a load leaves the rest to the decisions served meanwhile.
+	// load; zero or less takes a quarter of runtime.GOMAXPROCS, at least
+	// one, so that a load leaves the rest to the decisions served
+	// meanwhile. GOMAXPROCS follows the container's CPU limit, where the
+	// number of CPUs of the node does not.
 	Workers int
 	// BulkWorkers bounds the items of one bulk request evaluated at once;
 	// zero or less means 4.
@@ -134,7 +137,7 @@ type Registry struct {
 // generator reads.
 func New(cfg Config, tab *spectables.Table, log Logger) *Registry {
 	if cfg.Workers <= 0 {
-		cfg.Workers = max(1, runtime.NumCPU()/4)
+		cfg.Workers = max(1, runtime.GOMAXPROCS(0)/4)
 	}
 	if cfg.BulkWorkers <= 0 {
 		cfg.BulkWorkers = 4
@@ -407,10 +410,25 @@ func exportFailure(err error) string {
 }
 
 // build generates and compiles the candidate of tenant t, or keeps its
-// snapshot from prev where the tree is unchanged.
+// snapshot from prev where the tree is unchanged. A panic of the generator
+// or the compiler rejects the candidate at the stage it reached, with the
+// panic value as the reason, and is logged with its stack once; the other
+// tenants of the load are unaffected, and a later load of the same tree
+// repeats the rejection without generating it again.
 func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, prev *state,
-	shared map[string]*queries, mu *sync.Mutex) build {
-	var b build
+	shared map[string]*queries, mu *sync.Mutex) (b build) {
+	stage := "generate"
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		p := panics.Catch(v)
+		r.log.Warnf("policies: tenant %s: a defect in the agent panicked at stage %s: %v at %s\n%s",
+			t, stage, p.Value, p.Site, p.Stack)
+		b = build{rejected: b.rejected}
+		b.health.Rejected = &Rejection{At: now(), Stage: stage, Reason: fmt.Sprintf("a defect in the agent: %v", p.Value)}
+	}()
 	tree, ok := exp.Trees[t]
 	if !ok {
 		reason := exp.Failed[t].Error()
@@ -462,6 +480,7 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 	q, ok := shared[hash]
 	mu.Unlock()
 	if !ok {
+		stage = "compile"
 		q, err = r.compile(ctx, m, f)
 		if err != nil {
 			b.health.Rejected = &Rejection{At: now(), Stage: "compile", Reason: err.Error()}
