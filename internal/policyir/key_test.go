@@ -285,3 +285,58 @@ func TestTreeKeyOfACopyInNewMemoryIsTheSame(t *testing.T) {
 		}
 	}
 }
+
+// Two disjuncts of one atom each and one conjunction of the same two atoms
+// hold the same atoms in the same order, and only the slices around them
+// differ.
+func TestTreeKeyTellsADisjunctionFromTheConjunctionOfItsAtoms(t *testing.T) {
+	t.Parallel()
+
+	write := Compare{Op: OpEQ, Left: Operation{}, Right: String{Value: "WRITE"}}
+	or, and := validParts(), validParts()
+	or.rule().Condition = &Condition{Place: PlaceRuleCondition, Disjuncts: [][]Atom{{readOp}, {write}}}
+	and.rule().Condition = &Condition{Place: PlaceRuleCondition, Disjuncts: [][]Atom{{readOp, write}}}
+	orTree, err := NewTree(or.simplified, or.sets, or.pips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	andTree, err := NewTree(and.simplified, and.sets, and.pips)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orTree.Key() == andTree.Key() {
+		t.Errorf("the tree with the condition operation == 'READ' OR operation == 'WRITE' has the key of the tree with " +
+			"operation == 'READ' AND operation == 'WRITE'")
+	}
+}
+
+// An entry that moves from one map to the map after it changes the encoding.
+// The moved key and value are made of the byte 'm', which opens the encoding
+// of a map, so only the count of the entries of each map tells the two apart.
+func TestAppendKeyTellsAnEntryOfOneMapFromAnEntryOfTheNext(t *testing.T) {
+	t.Parallel()
+
+	type twoMaps struct{ A, B map[string]string }
+	m := strings.Repeat("m", 'm')
+	first := twoMaps{A: map[string]string{"a": "b", m: m}, B: map[string]string{}}
+	second := twoMaps{A: map[string]string{"a": "b"}, B: map[string]string{m: m}}
+	if string(appendKey(nil, reflect.ValueOf(first))) == string(appendKey(nil, reflect.ValueOf(second))) {
+		t.Errorf("appendKey gives {A: {a: b, m…: m…}, B: {}} the encoding of {A: {a: b}, B: {m…: m…}}")
+	}
+}
+
+// An element that moves from the end of one slice to the start of the next
+// changes the encoding. The moved element is made of the byte 'l', which
+// opens the encoding of a slice, so only the length of each slice tells the
+// two apart.
+func TestAppendKeyTellsAnElementOfOneSliceFromAnElementOfTheNext(t *testing.T) {
+	t.Parallel()
+
+	type twoSlices struct{ A, B []string }
+	l := strings.Repeat("l", 'l')
+	first := twoSlices{A: []string{"a", l}, B: []string{}}
+	second := twoSlices{A: []string{"a"}, B: []string{l}}
+	if string(appendKey(nil, reflect.ValueOf(first))) == string(appendKey(nil, reflect.ValueOf(second))) {
+		t.Errorf("appendKey gives {A: [a, l…], B: []} the encoding of {A: [a], B: [l…]}")
+	}
+}

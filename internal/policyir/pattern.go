@@ -84,13 +84,17 @@ func patternRefused(text string) string {
 	return ""
 }
 
-// conditionRefused returns why the agent refuses c: the reason
+// conditionRefused returns why the agent refuses c. When c has no
+// disjuncts, the reason is that its text is blank. Otherwise it is the reason
 // [patternRefused] gives for the first MATCH or NOT MATCH pattern of c it
 // refuses, or the reason for the first [RefusedSubject] operand; "" when c
-// holds neither. A nil c holds neither.
+// holds none of these. A nil c holds none.
 func conditionRefused(c *Condition) string {
 	if c == nil {
 		return ""
+	}
+	if len(c.Disjuncts) == 0 {
+		return fmt.Sprintf("the text at %s is blank", c.Place)
 	}
 	for _, d := range c.Disjuncts {
 		for _, a := range d {
@@ -123,8 +127,8 @@ func trueCondition(place Place) *Condition {
 }
 
 // isolatedTarget is the target of a set isolated for another reason, whose
-// target c is kept: c, or the condition true when c holds a pattern
-// [conditionRefused] refuses, which the generator could not translate.
+// target c is kept: c, or the condition true when [conditionRefused]
+// refuses c, which the generator could not translate.
 func isolatedTarget(c *Condition) *Condition {
 	if conditionRefused(c) != "" {
 		return trueCondition(PlaceSetTarget)

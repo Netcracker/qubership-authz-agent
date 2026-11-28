@@ -121,8 +121,12 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // operand, isolate the node they stand in:
 // a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by its
 // target, and a set of simplified policies, by a condition, become
-// [PolicySet.Isolated]. A node isolated by its own target gets the target
-// true. Each isolation is listed in [Export.Dropped].
+// [PolicySet.Isolated]. A target or condition that is empty, or that holds
+// only characters up to U+0020, isolates its node the same way: legacy fails
+// to parse such text and answers 400 to every check of the tenant, where the
+// agent isolates the node and the tenant's other nodes decide. A node
+// isolated by its own target gets the target true. Each isolation is listed
+// in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A set of
@@ -578,10 +582,16 @@ type exportCustom struct {
 const ruleTypeFrontend = "APPLICABLE_FOR_FRONTEND"
 
 // condition parses text at place, and turns text the parser refuses into a
-// condition of one [Unsupported] atom of [FormSyntax].
+// condition of one [Unsupported] atom of [FormSyntax]. Text that [enumText]
+// cut to nothing gives a condition with no disjuncts, which
+// [conditionRefused] refuses and [NewTree] rejects: the legacy service fails
+// to parse such text, so it is never the condition true.
 func condition(text *string, place Place, iterVar string) *Condition {
 	if text == nil {
 		return nil
+	}
+	if *text == "" {
+		return &Condition{Place: place}
 	}
 	c, err := ParseCondition(*text, place, iterVar)
 	if err != nil {
@@ -653,7 +663,7 @@ func (b setBuilder) isolate(label, why string) {
 	*b.notes = append(*b.notes, b.path+label+"isolated: "+why)
 }
 
-// groupRefused returns the reason [patternRefused] gives for
+// groupRefused returns the reason [conditionRefused] gives for
 // the first condition of g that it refuses, or "" when there is none.
 func groupRefused(g *SimplifiedGroup) string {
 	for _, p := range g.Policies {
@@ -898,10 +908,11 @@ func notGlobal(s *exportSet) string {
 	return ""
 }
 
-// onlyRoles reports whether the target text is absent, true, or compares
-// subject.roles with literals alone.
+// onlyRoles reports whether the target text is absent, blank, true, or
+// compares subject.roles with literals alone. A blank target isolates its
+// policy when the set is read, so it does not fail the tenant here.
 func onlyRoles(text *string) bool {
-	if text == nil || *text == "true" {
+	if text == nil || *text == "" || *text == "true" {
 		return true
 	}
 	c, err := ParseCondition(*text, PlaceRuleTarget, "")
@@ -958,7 +969,7 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 				return nil, false
 			}
 			roles, ok := rolesOf(*r.Target)
-			if !ok || *r.Target != rolesTarget(roles) {
+			if !ok || *r.Target != SimplifiedRuleTarget(roles) {
 				return nil, false
 			}
 			preds := predicates(r)
@@ -1014,9 +1025,13 @@ func operationTarget(op string) string {
 	return "operation == '" + op + "'"
 }
 
-// rolesTarget is the rule target the PAP writes for a simplified policy of
-// roles.
-func rolesTarget(roles []string) string {
+// SimplifiedRuleTarget returns the rule target the PAP writes for a
+// simplified policy of roles, which must not be empty. [FromRegular] reads a
+// set of type SIMPLIFIED as simplified policies only when each rule target is
+// exactly this text: subject.roles CONTAINS ANY 'r1','r2', with no space
+// between the roles. A single role is written in the same form, never as
+// CONTAINS 'r1'.
+func SimplifiedRuleTarget(roles []string) string {
 	return "subject.roles CONTAINS ANY '" + strings.Join(roles, "','") + "'"
 }
 

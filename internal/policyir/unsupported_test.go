@@ -117,3 +117,40 @@ func TestTreeWarningsNameEveryComparisonWithSubjectIsM2M(t *testing.T) {
 		t.Errorf("Warnings() =\n%v\nwant\n%v", got, want)
 	}
 }
+
+// A warning's identity names its node without the positions of the siblings
+// that share an ID: rules with no effect in policies of two IDs have two
+// identities, and in two policies of one ID they have one.
+func TestTreeWarningIdentityNamesTheNodeWithoutPositions(t *testing.T) {
+	t.Parallel()
+
+	identities := func(t *testing.T, first, second string) []Warning {
+		t.Helper()
+		policy := func(id string) *Policy { return &Policy{ID: id, Rules: []*Rule{{ID: "r"}}} }
+		tree, err := NewTree(nil, []*PolicySet{{ID: "s", Policies: []*Policy{policy(first), policy(second)}}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []Warning
+		for _, w := range tree.Warnings() {
+			out = append(out, w.Identity())
+		}
+		return out
+	}
+	t.Run("policies of two IDs", func(t *testing.T) {
+		t.Parallel()
+		got := identities(t, "p1", "p2")
+		want := []string{`set "s" > policy "p1" > rule "r"`, `set "s" > policy "p2" > rule "r"`}
+		if len(got) != 2 || got[0].Where != want[0] || got[1].Where != want[1] {
+			t.Errorf("identities of the warnings = %v, want the paths %q", got, want)
+		}
+	})
+	t.Run("two policies of one ID", func(t *testing.T) {
+		t.Parallel()
+		got := identities(t, "p", "p")
+		if len(got) != 2 || got[0] != got[1] || got[0].Where != `set "s" > policy "p" > rule "r"` {
+			t.Errorf("identities of the warnings = %v, want two equal ones with the path %q", got,
+				`set "s" > policy "p" > rule "r"`)
+		}
+	})
+}

@@ -650,6 +650,35 @@ func TestLoadRejectsAnInvalidTable(t *testing.T) {
 			edit:  func(d doc) { d["kinds"].(doc)["pip:REGO"] = doc{"states": []any{"NULL"}} },
 			names: `unknown operand kind "pip:REGO"`,
 		},
+		{
+			name:  "an operand kind with no states",
+			edit:  func(d doc) { d["kinds"].(doc)["res:path"] = doc{"states": []any{}} },
+			names: "operand kind res:path has no states",
+		},
+		{
+			name: "an unknown state",
+			edit: func(d doc) {
+				d["kinds"].(doc)["res:path"] = doc{"states": []any{"VALUE", "UNSET"}, "classes": []any{"string"}}
+			},
+			names: `operand kind res:path: state "UNSET" is unknown or repeated`,
+		},
+		{
+			name: "a repeated state",
+			edit: func(d doc) {
+				d["kinds"].(doc)["res:path"] = doc{"states": []any{"VALUE", "NULL", "VALUE"}, "classes": []any{"string"}}
+			},
+			names: `operand kind res:path: state "VALUE" is unknown or repeated`,
+		},
+		{
+			name:  "state VALUE without classes",
+			edit:  func(d doc) { d["kinds"].(doc)["res:path"] = doc{"states": []any{"VALUE", "NULL"}} },
+			names: "operand kind res:path lists classes without state VALUE, or state VALUE without classes",
+		},
+		{
+			name:  "classes without state VALUE",
+			edit:  func(d doc) { d["kinds"].(doc)["res:path"] = doc{"states": []any{"NULL"}, "classes": []any{"string"}} },
+			names: "operand kind res:path lists classes without state VALUE, or state VALUE without classes",
+		},
 
 		{
 			name:  "an unknown outcome of a rule effect",
