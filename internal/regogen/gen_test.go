@@ -4613,3 +4613,42 @@ func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
 		})
 	}
 }
+
+// CONTAINS ANY of a PIP and the resource walks the resource and looks it up
+// in the index of the PIP, so the limit on an index applies to the PIP's
+// value: one over it fails the PIP as a source, and the rule denies, while a
+// resource of the same shape is walked and accepted.
+func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
+	fourTexts := func(n int) string {
+		elems := make([]string, n)
+		for i := range elems {
+			elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
+		}
+		return "[" + strings.Join(elems, ",") + "]"
+	}
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g CONTAINS ANY resource.a",
+		generalPIPs), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, tc := range []struct {
+		name, g, a string
+		want       bool
+	}{
+		{"a resource over the limit is walked", `[["1", "2", "3", "0e0"], ["9"]]`, fourTexts(16), true},
+		{"a PIP under the limit is looked up", fourTexts(15), `[["1", "2", "3", "0e0"]]`, true},
+		{"a PIP over the limit fails as a source", fourTexts(16), `[["1", "2", "3", "0e0"]]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + tc.a + `}}`))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			req := Request{Body: b, Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g)}}
+			m.Resolve(b, req.Values)
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow(subject.g = %s, resource.a = %s) = %v, want %v", tc.g, tc.a, got, tc.want)
+			}
+		})
+	}
+}
