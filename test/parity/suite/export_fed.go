@@ -520,6 +520,10 @@ type exportResult struct {
 	Families                  []string
 	Verdict                   exportVerdict
 	Detail                    string
+	// StaleAcceptance is set on a match of a golden whose class
+	// acceptedExportDivergences lists: the bundle predicts that the agent
+	// differs there, and the agent answers as legacy did.
+	StaleAcceptance bool
 }
 
 // exportReplayer replays the functions of a bundle against the agent.
@@ -658,7 +662,8 @@ func (r *exportReplayer) send(ctx context.Context, ev exportEvent) (int, []byte,
 
 // judge compares the answer to the last request with a golden, or with the
 // variants of a classified one. A difference whose class acceptedExportDivergences
-// lists passes when the agent answers as the bundle predicts for that class.
+// lists passes when the agent answers as the bundle predicts for that class,
+// and a match of such a golden is marked StaleAcceptance.
 func (r *exportReplayer) judge(group []exportEvent, sent bool, status int, body []byte, sendErr error) exportResult {
 	ev := group[0]
 	res := exportResult{Path: ev.Path, Class: ev.Class, Status: ev.Status, Families: ev.Families}
@@ -706,7 +711,8 @@ func (r *exportReplayer) judge(group []exportEvent, sent bool, status int, body 
 		gid, gsub, _ := goldenRow(g.Path)
 		d := sameOutcome(gid, gsub, wants[i], actual)
 		if d == "" {
-			res.Verdict = verdictMatch
+			_, accepted := acceptedExportDivergences[ev.Class]
+			res.Verdict, res.StaleAcceptance = verdictMatch, accepted
 			return res
 		}
 		diffs = append(diffs, d)
@@ -771,6 +777,74 @@ func exportRunProblem(results []exportResult) string {
 		"the stand skipped every golden, or the agent loaded none of the exports, or the suite could replay none of them",
 		len(results))
 }
+
+// acceptedClassMatch counts the pinned goldens of one class of
+// acceptedExportDivergences: those the agent was compared on (Compared) and
+// those it matched (Matched), the first of them First. The bundle predicts
+// that the agent differs on each, so a match shows the prediction out of
+// date, and a match of every one shows the entry stale. A golden whose export
+// is inferred counts in neither, since legacy may have held another export.
+type acceptedClassMatch struct {
+	Class             string
+	Matched, Compared int
+	First             string
+}
+
+// Stale reports whether the agent matched every pinned golden of the class
+// it was compared on.
+func (m acceptedClassMatch) Stale() bool { return m.Matched == m.Compared }
+
+func (m acceptedClassMatch) String() string {
+	if m.Stale() {
+		return fmt.Sprintf("%s class %s: the agent matched all %d pinned goldens of the class, on which the bundle "+
+			"predicts it differs (first %s). Delete the entry %q of acceptedExportDivergences in "+
+			"accepted_divergences.go; the legacy-export check accepts the class through the same entry.",
+			staleAcceptancePrefix, m.Class, m.Compared, m.First, m.Class)
+	}
+	return fmt.Sprintf("PARTLY MATCHED class %s: the agent matched %d of %d pinned goldens of the class, on which the "+
+		"bundle predicts it differs (first %s). The entry stays while the agent differs on the others; the bundle's "+
+		"prediction for the agent is out of date for the matched ones.", m.Class, m.Matched, m.Compared, m.First)
+}
+
+// acceptedClassMatches returns, sorted by class, the classes of
+// acceptedExportDivergences whose pinned goldens the agent matched at least
+// once (StaleAcceptance).
+func acceptedClassMatches(results []exportResult) []acceptedClassMatch {
+	byClass := map[string]*acceptedClassMatch{}
+	for _, r := range results {
+		if _, ok := acceptedExportDivergences[r.Class]; !ok || r.Status != "pinned" {
+			continue
+		}
+		switch r.Verdict {
+		case verdictMatch, verdictAccepted, verdictDiffers:
+		default:
+			continue
+		}
+		m := byClass[r.Class]
+		if m == nil {
+			m = &acceptedClassMatch{Class: r.Class}
+			byClass[r.Class] = m
+		}
+		m.Compared++
+		if r.StaleAcceptance {
+			if m.Matched == 0 {
+				m.First = r.Path
+			}
+			m.Matched++
+		}
+	}
+	var out []acceptedClassMatch
+	for _, class := range slices.Sorted(maps.Keys(byClass)) {
+		if m := byClass[class]; m.Matched > 0 {
+			out = append(out, *m)
+		}
+	}
+	return out
+}
+
+// staleAcceptancePrefix starts the report of a class of
+// acceptedExportDivergences whose every pinned golden the agent matched.
+const staleAcceptancePrefix = "STALE ACCEPTANCE"
 
 // checkKnownUser mints the token of a user the parity realm always seeds, so
 // that a wrong end-user password or client secret fails the run instead of

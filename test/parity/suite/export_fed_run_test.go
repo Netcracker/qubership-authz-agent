@@ -28,7 +28,10 @@ import (
 // it, and every compared golden. A golden fails when the agent's answer
 // matches neither the golden nor, for an accepted class, the answer the bundle
 // predicts. A golden the suite cannot replay from the bundle fails with
-// cannotReplayPrefix, apart from the agent's answers. An export the agent did not load fails a subtest "setup" of the
+// cannotReplayPrefix, apart from the agent's answers. The run also fails,
+// with staleAcceptancePrefix, when the agent matches every pinned golden of
+// an accepted class, and logs a class whose pinned goldens it matched in
+// part. An export the agent did not load fails a subtest "setup" of the
 // function, with setupBrokenPrefix, and the goldens after it are not
 // compared. It runs only under PARITY_PROFILE=authz-agent-export, and needs
 // the kind stand with the agent's AUTHZ_PAP_CLIENT_SOURCE_URL pointing at the
@@ -105,5 +108,12 @@ func TestExportFedAgent(t *testing.T) {
 	t.Log("\n" + exportReport(all))
 	if problem := exportRunProblem(all); problem != "" {
 		t.Error(problem)
+	}
+	for _, m := range acceptedClassMatches(all) {
+		if m.Stale() {
+			t.Error(m)
+		} else {
+			t.Log(m)
+		}
 	}
 }

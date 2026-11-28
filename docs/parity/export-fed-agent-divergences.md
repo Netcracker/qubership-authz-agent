@@ -24,10 +24,12 @@ Each golden of the bundle carries the class of the difference the specification 
 
 ## Decision
 
-The `set-type` class is accepted. The agent evaluates the simplified model only: `internal/acconfig` skips every
-policy set whose type is not `SIMPLIFIED`, and the agent has no evaluator for regular policy sets. A legacy
-installation whose decisions rest on regular sets cannot be served by the agent; the export-fed profile reports such a
-golden as an accepted divergence when the agent answers as the bundle predicts.
+The `set-type` class is accepted. The agent evaluates the simplified model only: `internal/acconfig` skips every policy
+set whose type is not `SIMPLIFIED`, and the agent has no evaluator for regular policy sets. A legacy installation whose
+decisions rest on regular sets cannot be served by the agent; the export-fed profile reports such a golden as an
+accepted divergence when the agent answers as the bundle predicts. The acceptance is temporary: the change that gives
+the agent an evaluator for regular policy sets deletes the entry. Until then `TestExportFedAgent` fails with
+`STALE ACCEPTANCE` when the agent matches every pinned `set-type` golden, on which the bundle predicts a difference.
 
 The `undeclared-pip` class of the legacy-export check (`TestExportFedLegacyAgent`) is accepted for an answer that
 allows nothing the golden denies. A rule of a simplified policy reads `subject.<attribute>`, the attribute is neither
@@ -85,7 +87,9 @@ The other classes are not accepted; they are defects of the conversion:
   decision on a regular set (a PIP of that set answers with an error) is the exception to watch for when the bundle
   grows.
 - When the agent gains an evaluator for regular policy sets, this entry is removed, and the profile then compares
-  those goldens with legacy directly.
+  those goldens with legacy directly. The legacy-export check reads the same entry, so the removal ends its acceptance
+  of `set-type` differences too; that check has no predicted answer and cannot tell on its own that the entry is
+  stale.
 - The legacy-export check (`TestExportFedLegacyAgent`, `make parity-export-legacy`) has the export source serve the
   exports legacy access-control recorded, and has no prediction of the agent's answer. A point of the check is a run
   of decisions of a sequence case during which the export did not change. A golden whose point holds a regular

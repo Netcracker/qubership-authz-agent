@@ -89,7 +89,9 @@ var acceptedDivergences = map[string]AcceptedDivergence{
 // when the agent answers exactly as the bundle predicts for it, so an agent that
 // answers a third way still fails.
 //
-// Every entry needs a decision document, as acceptedDivergences does. An
+// Every entry needs a decision document, as acceptedDivergences does.
+// TestExportFedAgent fails when the agent matches every pinned golden of a
+// listed class (acceptedClassMatches), because the entry is then stale. An
 // answer that allows what the golden denies (grantsMore) is never accepted:
 // it is an agent defect unless the rule it rests on is one an entry's
 // decision covers, and no check of the profile can tell from a golden which
@@ -97,6 +99,10 @@ var acceptedDivergences = map[string]AcceptedDivergence{
 // also keys this map by the classes it derives from the exports legacy held
 // (legacyClass), such as undeclared-pip, which the bundle never gives.
 var acceptedExportDivergences = map[string]AcceptedDivergence{
+	// The entry is temporary: it goes in the change that gives the agent an
+	// evaluator for regular policy sets, together with the skip of the
+	// regular cases on the authz-agent profiles. TestExportFedAgent fails
+	// once the agent matches every pinned golden of the class.
 	"set-type": {
 		Reason: "The agent evaluates the simplified model only: it skips every policy set whose type is not " +
 			"SIMPLIFIED, so a decision that rests on a regular policy set differs from legacy.",

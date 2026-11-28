@@ -691,7 +691,10 @@ func legacyClass(p legacyExportPoint) string {
 // acceptedLegacyDifference returns the entry of acceptedExportDivergences
 // that covers a difference of class at a point of the legacy-export check,
 // keyed by the kind of the class (set-type for set-type:DEFAULT). No entry
-// covers a wrong allow, an answer that allows what the golden denies.
+// covers a wrong allow, an answer that allows what the golden denies. The
+// check has no predicted answer, so it cannot tell a stale entry from a
+// current one; TestExportFedAgent does (acceptedClassMatches), and deleting the
+// entry ends its acceptance here too.
 func acceptedLegacyDifference(class string, wrongAllow bool) (AcceptedDivergence, bool) {
 	kind, _, _ := strings.Cut(class, ":")
 	accepted, ok := acceptedExportDivergences[kind]
