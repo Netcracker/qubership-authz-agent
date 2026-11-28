@@ -35,6 +35,7 @@ import (
 	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/regogen"
 )
 
 type quiet struct{}
@@ -57,7 +58,7 @@ func newEngine(t *testing.T) *engine.Engine {
 type refusingLoader struct{}
 
 func (refusingLoader) LoadSnapshots(context.Context, []byte, []byte) error {
-	return &snapshot.RefusedError{Tenants: []snapshot.TenantRefusal{{Tenant: "a", Stage: "compile", Reason: "broken"}}}
+	return &snapshot.RejectedTenantsError{Tenants: []snapshot.TenantRejection{{Tenant: "a", Stage: "compile", Reason: "broken"}}}
 }
 
 func TestReportNamesTheTenantsWithoutASnapshot(t *testing.T) {
@@ -74,6 +75,27 @@ func TestReportNamesTheTenantsWithoutASnapshot(t *testing.T) {
 
 	if r.Loaded || !reflect.DeepEqual(r.Waiting, []string{"a"}) {
 		t.Errorf("report = %+v, want not loaded and waiting for [a]", r)
+	}
+}
+
+// The report carries the health of every tenant of the registry's last
+// load, which the public /health counts and the internal one lists.
+func TestReportCarriesTheHealthOfTheSnapshots(t *testing.T) {
+	tab, err := regogen.DefaultTable()
+	if err != nil {
+		t.Fatalf("DefaultTable: %v", err)
+	}
+	snaps := snapshot.New(snapshot.Config{}, tab, quiet{})
+	sets := []byte(`{"policySets": [{"policySetId": "s-a", "name": "s", "status": "ACTIVE", "tenantId": "a",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": []}]}`)
+	if _, err := snaps.Load(context.Background(), sets, []byte(`{"pips": []}`)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	r := report(nil, pull.New(pull.Config{}, nil, quiet{}), snaps, newDefaultTenant("default", "", quiet{}))
+
+	if r.Snapshots == nil || len(r.Snapshots.Tenants) != 1 || r.Snapshots.Tenants[0].Tenant != "a" || !r.Snapshots.Tenants[0].Ready {
+		t.Errorf("report().Snapshots = %+v, want the health of the registry with tenant a ready", r.Snapshots)
 	}
 }
 

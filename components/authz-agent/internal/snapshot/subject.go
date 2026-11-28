@@ -17,7 +17,6 @@ package snapshot
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/internal/jsonvalue"
@@ -64,17 +63,14 @@ func NewSubject(tenant string, headers map[string][]string, payload any) (Subjec
 		RequestID: legacy.Header(headers, "X-Request-Id")}, nil
 }
 
-// NewRequest is the check request of sub with one item per resource, as
-// the request wrote it: a field the request left out is null, and a
-// resource it left out is absent.
+// NewRequest is the check request of sub with one item per resource: the
+// type and the operation as the text [legacy.Resource] holds, and the
+// resource as the request wrote it, absent where the request left it out.
+// The error is always nil.
 func NewRequest(sub Subject, resources []legacy.Resource) (Request, error) {
 	req := Request{Subject: sub, Items: make([]regogen.Body, 0, len(resources))}
 	for _, r := range resources {
-		b, err := body(r)
-		if err != nil {
-			return req, err
-		}
-		req.Items = append(req.Items, b)
+		req.Items = append(req.Items, body(r))
 	}
 	return req, nil
 }
@@ -82,8 +78,8 @@ func NewRequest(sub Subject, resources []legacy.Resource) (Request, error) {
 // NewFilterRequest is the check/filter request of sub for the resource type
 // and the operation of r as the query sent them, an empty operation as none.
 func NewFilterRequest(sub Subject, r legacy.Resource) FilterRequest {
-	req := FilterRequest{Subject: sub, ResourceType: fmt.Sprint(r.ResourceType)}
-	if op := fmt.Sprint(r.Operation); op != "" {
+	req := FilterRequest{Subject: sub, ResourceType: r.ResourceType}
+	if op := r.Operation; op != "" {
 		req.Operation = &op
 	}
 	return req
@@ -109,23 +105,9 @@ func claimsOf(payload any) (*jsonvalue.Object, error) {
 
 // body is the item of one resource. The resource is the one r carries,
 // which the operations of a bulk/operations item share.
-func body(r legacy.Resource) (regogen.Body, error) {
-	b := regogen.Body{Resource: r.Resource, HasResource: len(r.Raw.Resource) > 0}
-	var err error
-	if b.ResourceType, err = decode(r.Raw.Type); err != nil {
-		return b, err
-	}
-	if b.Operation, err = decode(r.Raw.Operation); err != nil {
-		return b, err
-	}
-	return b, nil
-}
-
-func decode(raw json.RawMessage) (jsonvalue.Value, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	return jsonvalue.Decode(raw)
+func body(r legacy.Resource) regogen.Body {
+	return regogen.Body{Resource: r.Resource, HasResource: len(r.RawResource) > 0,
+		ResourceType: r.ResourceType, Operation: r.Operation}
 }
 
 // prepare is the request of module m for sub before any item: the subject's

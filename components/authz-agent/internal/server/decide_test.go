@@ -97,7 +97,8 @@ func TestDecide_TheTenantComesFromTheQueryThenTheHeaderThenTheDefault(t *testing
 }
 
 // callerStub admits every request and gives as callerClaims the claims of
-// the token in Authorization, by the token's text.
+// the token in Authorization, by the token's text; a request without
+// Authorization has no callerClaims, as one without an admission token.
 const callerStub = `package authorize_internals
 
 import rego.v1
@@ -115,7 +116,11 @@ callers := {
 	"Bearer PARITY_LEVEL_KEY_MANAGER": {"level": "Key-Manager"},
 }
 
-admission := {"tokenPayload": {"sub": "u1"}, "callerClaims": callers[input.authorizationToken]}
+admission := {"tokenPayload": {"sub": "u1"}, "callerClaims": callers[input.authorizationToken]} if {
+	input.authorizationToken != ""
+}
+
+admission := {"tokenPayload": {"sub": "u1"}} if input.authorizationToken == ""
 `
 
 func TestDecide_ACallerThatIsNotM2MReachesOnlyItsOwnTenant(t *testing.T) {
@@ -164,7 +169,8 @@ func TestDecide_ACallerThatIsNotM2MReachesOnlyItsOwnTenant(t *testing.T) {
 // A caller whose token is not M2M and has no tenant-id claim may ask only
 // about the default tenant, so until tenant-manager resolves its name such a
 // caller cannot be compared with any tenant, whichever the request names. A
-// caller with a claim gets the 503 only for a request that names no tenant.
+// caller with a claim, and a request without Authorization, which has no
+// caller to compare, get the 503 only for a request that names no tenant.
 func TestDecide_ACallerWithoutATenantClaimGets503UntilTheDefaultTenantIsResolved(t *testing.T) {
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "true")+`]}`)
 	resolved := false
@@ -173,30 +179,40 @@ func TestDecide_ACallerWithoutATenantClaimGets503UntilTheDefaultTenantIsResolved
 	const body = `{"type":"doc","operation":"read","resource":{}}`
 	for _, tc := range []struct {
 		name, token, tenant string
+		byHeader            bool
 		resolved            bool
 		status              int
 		want, retryAfter    string
 	}{
-		{"no claim, unresolved, another tenant", "PARITY_NONE", "b", false, 503, "", "60"},
-		{"no claim, unresolved, the default tenant by name", "PARITY_NONE", "a", false, 503, "", "60"},
-		{"an empty claim, unresolved", "PARITY_EMPTY", "b", false, 503, "", "60"},
-		{"a null claim, unresolved", "PARITY_NULL", "b", false, 503, "", "60"},
-		{"a claim of another tenant, unresolved, no tenant named", "PARITY_UNKNOWN", "", false, 503, "", "60"},
-		{"a claim, unresolved, its tenant", "PARITY_A", "a", false, 200, "true", ""},
-		{"a claim, unresolved, another tenant", "PARITY_A", "b", false, 403, "", ""},
-		{"a claim that is not a string, unresolved", "PARITY_NUMBER", "a", false, 403, "", ""},
-		{"M2M without a claim, unresolved, another tenant", "PARITY_LEVEL_M2M", "b", false, 200, "true", ""},
-		{"no claim, resolved, the default tenant", "PARITY_NONE", "a", true, 200, "true", ""},
-		{"no claim, resolved, another tenant", "PARITY_NONE", "b", true, 403, "", ""},
+		{"no claim, unresolved, another tenant", "PARITY_NONE", "b", false, false, 503, "", "60"},
+		{"no claim, unresolved, the default tenant by name", "PARITY_NONE", "a", false, false, 503, "", "60"},
+		{"an empty claim, unresolved", "PARITY_EMPTY", "b", false, false, 503, "", "60"},
+		{"a null claim, unresolved", "PARITY_NULL", "b", false, false, 503, "", "60"},
+		{"a claim of another tenant, unresolved, no tenant named", "PARITY_UNKNOWN", "", false, false, 503, "", "60"},
+		{"a claim, unresolved, its tenant", "PARITY_A", "a", false, false, 200, "true", ""},
+		{"a claim, unresolved, another tenant", "PARITY_A", "b", false, false, 403, "", ""},
+		{"a claim that is not a string, unresolved", "PARITY_NUMBER", "a", false, false, 403, "", ""},
+		{"M2M without a claim, unresolved, another tenant", "PARITY_LEVEL_M2M", "b", false, false, 200, "true", ""},
+		{"no claim, resolved, the default tenant", "PARITY_NONE", "a", false, true, 200, "true", ""},
+		{"no claim, resolved, another tenant", "PARITY_NONE", "b", false, true, 403, "", ""},
+		{"no Authorization, unresolved, a tenant by tenant_id", "", "a", false, false, 200, "true", ""},
+		{"no Authorization, unresolved, a tenant by Tenant", "", "b", true, false, 200, "true", ""},
+		{"no Authorization, unresolved, no tenant named", "", "", false, false, 503, "", "60"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved = tc.resolved
 			path := "/access/v1/check/resource"
-			if tc.tenant != "" {
+			headers := map[string]string{}
+			switch {
+			case tc.tenant != "" && tc.byHeader:
+				headers["Tenant"] = tc.tenant
+			case tc.tenant != "":
 				path += "?tenant_id=" + tc.tenant
 			}
-			code, got, header := callForHeaders(t, app, http.MethodPost, path, body,
-				map[string]string{"Authorization": "Bearer " + tc.token})
+			if tc.token != "" {
+				headers["Authorization"] = "Bearer " + tc.token
+			}
+			code, got, header := callForHeaders(t, app, http.MethodPost, path, body, headers)
 			if code != tc.status || got != tc.want || header.Get("Retry-After") != tc.retryAfter {
 				t.Errorf("POST %s as %s = %d %q Retry-After %q, want %d %q Retry-After %q",
 					path, tc.token, code, got, header.Get("Retry-After"), tc.status, tc.want, tc.retryAfter)
@@ -262,6 +278,44 @@ func TestDecide_BulkRoutesAnswerEachItem(t *testing.T) {
 			code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
 			if code != 200 || got != tc.want {
 				t.Errorf("POST %s = %d %s, want 200 %s", tc.path, code, got, tc.want)
+			}
+		})
+	}
+}
+
+// A type or an operation sent as a number or a boolean is compared with
+// the policy's text literals as the text the request wrote, as legacy binds
+// it, on every check route.
+func TestDecide_ATypeOrOperationThatIsANumberOrABooleanIsItsText(t *testing.T) {
+	set := func(id, typ, op string) string {
+		return fmt.Sprintf(`{"policySetId": "s-%[1]s", "name": "s", "status": "ACTIVE", "tenantId": "a",
+			"target": "resourceType == '%[2]s'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "a", "rules": [{"ruleId": "r", "target": "operation == '%[3]s'",
+					"condition": "true", "effect": "ALLOW", "tenantId": "a"}]}]}`, id, typ, op)
+	}
+	reg := registry(t, `{"policySets": [`+set("n", "7501", "5")+`,`+set("b", "true", "false")+`]}`)
+	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+		Options{Snapshots: reg, DefaultTenant: func() string { return "a" }})
+	for _, tc := range []struct {
+		name, path, body, want string
+	}{
+		{"check/resource with numbers", "/access/v1/check/resource", `{"type":7501,"operation":5}`, "true"},
+		{"check/resource with booleans", "/access/v1/check/resource", `{"type":true,"operation":false}`, "true"},
+		{"check/resource with another number", "/access/v1/check/resource", `{"type":7502,"operation":5}`, "false"},
+		{"check/resource with a number written another way", "/access/v1/check/resource",
+			`{"type":7501.0,"operation":5}`, "false"},
+		{"bulk with a number beside its text", "/access/v1/check/resource/bulk",
+			`[{"id":"odd","type":7501,"operation":5},{"id":"plain","type":"7501","operation":"5"}]`, `["odd","plain"]`},
+		{"bulk/operations with numbers", "/access/v1/check/resource/bulk/operations",
+			`[{"id":"x","type":7501,"operations":[5,6]}]`, `{"5":["x"],"6":[]}`},
+		{"v2 bulk/operations with a boolean", "/access/v2/check/resource/bulk/operations",
+			`{"type":true,"entries":[{"id":"x","operations":[false]}]}`, `{"decision":{"false":["x"]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
+			if code != 200 || got != tc.want {
+				t.Errorf("POST %s %s = %d %s, want 200 %s", tc.path, tc.body, code, got, tc.want)
 			}
 		})
 	}

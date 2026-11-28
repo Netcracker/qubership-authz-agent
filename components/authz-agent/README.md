@@ -51,7 +51,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed` |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from `AUTHZ_PAP_CLIENT_TOKEN_FILE` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
-| `AUTHZ_M2M_RENEW_BEFORE_SECONDS` | `60` | Seconds before its expiry that the token is refreshed, at half its lifetime at the earliest; `0` refreshes it at its expiry |
+| `AUTHZ_M2M_RENEW_BEFORE_SECONDS` | `60` | Seconds before its expiry that the token is refreshed, at half its lifetime at the earliest. The refresh starts at least a tenth of the lifetime before the expiry, so with a smaller value, `0` included, a token that lives 300 seconds is refreshed 30 seconds before its expiry; a refresh that takes longer than that leaves no token to present until it completes |
 | `AUTHZ_PAP_CLIENT_TOKEN_FILE` | `/var/run/secrets/tokens/netcracker/token` | The token file, read every 15 seconds, when there is no token endpoint; the default is where the platform's charts mount the netcracker-audience projected token. Empty, with no token endpoint either, sends the policy source no token and fails every PIP call |
 
 An unset variable takes its default, and white space around the value of an `AUTHZ_` variable is ignored. A variable set to the empty string
@@ -92,9 +92,10 @@ while a tenant rejected on its first load holds readiness back, and `policies no
 `AUTHZ_TENANT_MANAGER_URL` set, `/ready` also waits until tenant-manager resolves `AUTHZ_DEFAULT_TENANT` to its tenant
 ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the agent retries the lookup after 1,
 2, 4, 8, and then every 10 seconds. It logs one warning for each way the lookup fails, such as a refused connection
-or an HTTP 404. When the lookup fails again in a way it has already warned of, it logs that at `debug`. Once the name
-resolves, it logs at info how many attempts failed and how long they took. The reason names each unmet condition,
-separated by semicolons. `GET /health` does not wait for tenant-manager. Until tenant-manager resolves the name, every
+or an HTTP 404. When the lookup switches back to a way of failing it has already warned of, it logs that at `debug`;
+a failure the same as the previous one logs nothing. Once the name resolves, it logs at info how many attempts failed
+and how long they took. The reason names each unmet condition, separated by semicolons. `GET /health` does not wait
+for tenant-manager. Until tenant-manager resolves the name, every
 check route answers 503 with an empty body and `Retry-After: 60` to a request that needs the ID of the default tenant:
 one that names no tenant by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an M2M token and has
 no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the name is never used
@@ -106,7 +107,7 @@ providers meet the bootstrap rules and the default tenant is resolved, with no p
 
 `GET /health` on the public port gives the same status, 200 `healthy` or 503 `unhealthy`, and counts the tenants
 instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
-refused), and `failing` (whose snapshot has a part listed under `failures`). It names no tenant and no reason.
+rejected), and `failing` (whose snapshot has a part listed under `failures`). It names no tenant and no reason.
 
 ### How long a request waits for a PIP
 

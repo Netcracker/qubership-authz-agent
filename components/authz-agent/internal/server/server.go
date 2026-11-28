@@ -172,8 +172,8 @@ type HealthErrorDetails struct {
 
 // health answers 200 with the state of every
 // tenant's generated policies when healthy, 503 with the reason and its
-// details otherwise. A tenant whose candidate was refused leaves the
-// service healthy: the tenant names the refusal, and the other tenants
+// details otherwise. A tenant whose candidate was rejected leaves the
+// service healthy: the tenant names the rejection, and the other tenants
 // are served. The policies' first load is not part of it, so a liveness
 // probe does not restart a service that is still waiting for its source;
 // /ready carries that.

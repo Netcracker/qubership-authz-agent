@@ -63,29 +63,21 @@ func required(field string, raw json.RawMessage) *RequestError {
 }
 
 // Resource is one item a request asks about, or one operation of a
-// bulk/operations item. The type and operation are
-// kept as the caller sent them, so a resource type that is a number or a
-// boolean reaches the policy unchanged, and so does such an operation on
-// check/resource and check/resource/bulk. The bulk/operations routes give the
-// policy the text of each operation.
+// bulk/operations item. The type and the operation are text on every
+// route, as legacy binds them: a string as it is, and a number or a
+// boolean as the JSON text the request wrote, so 7501 is "7501" and true
+// is "true".
 type Resource struct {
-	ResourceType any
-	Operation    any
+	ResourceType string
+	Operation    string
 	// Resource is the resource decoded once per item of the request: the
 	// Resources of the operations of one bulk/operations item share it, so
 	// it must not be modified. It is nil where the request left the resource
 	// out or sent null.
 	Resource jsonvalue.Value
-	// Raw holds the same three fields as the request wrote them, member
-	// order and number text included, for the generated policies; a field
-	// the request left out is empty.
-	Raw RawResource
-}
-
-// RawResource is the JSON text of a resource's fields as the request wrote
-// them; an empty field is one the request left out.
-type RawResource struct {
-	Type, Operation, Resource json.RawMessage
+	// RawResource is the JSON text of the resource as the request wrote
+	// it, empty where the request left the resource out.
+	RawResource json.RawMessage
 }
 
 // Entry is the legacy id and operation behind one Resource of a
@@ -298,7 +290,7 @@ func newResource(typ, op, res json.RawMessage) (Resource, *RequestError) {
 	if err != nil {
 		return Resource{}, err
 	}
-	r := Resource{ResourceType: t, Operation: o, Raw: RawResource{Type: typ, Operation: op, Resource: res}}
+	r := Resource{ResourceType: t, Operation: o, RawResource: res}
 	if len(res) > 0 {
 		v, err := jsonvalue.Decode(res)
 		if err != nil {
@@ -309,18 +301,17 @@ func newResource(typ, op, res json.RawMessage) (Resource, *RequestError) {
 	return r, nil
 }
 
-// scalar decodes a type or an operation into the Go value the engine takes,
-// with numbers as json.Number and "" where the field is absent, and refuses
-// a list or an object.
-func scalar(raw json.RawMessage) (any, *RequestError) {
+// scalar is the text of a type or an operation, as [text] gives it, ""
+// where the field is absent, and refuses a list or an object.
+func scalar(raw json.RawMessage) (string, *RequestError) {
 	if len(raw) == 0 {
 		return "", nil
 	}
 	var v any
 	if err := util.UnmarshalJSON(raw, &v); err != nil || structure(v) {
-		return nil, errBadRequest
+		return "", errBadRequest
 	}
-	return v, nil
+	return text(raw), nil
 }
 
 // structure reports whether v is a list or an object.
@@ -357,7 +348,6 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 		r := *item
 		name := text(op)
 		r.Operation = name
-		r.Raw.Operation = op
 		resources = append(resources, r)
 		entries = append(entries, Entry{ID: id, Operation: name})
 	}

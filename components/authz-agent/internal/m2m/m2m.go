@@ -54,8 +54,11 @@ const (
 
 // Config selects the source of the token. TokenURL selects client
 // credentials: the id and the secret are read from their files on every
-// fetch, and the token is refreshed RenewBefore its expiry, at the expiry
-// itself when RenewBefore is zero. An empty TokenURL selects the file:
+// fetch, and the token is refreshed RenewBefore its expiry, and at least a
+// tenth of its lifetime before it, so that a fetch shorter than that tenth
+// replaces the token before it expires whatever RenewBefore is. A slower
+// fetch, or a retry after a failed one, can still outlast the token, and
+// Bearer then fails until a token arrives. An empty TokenURL selects the file:
 // TokenFile is read every WatchInterval, the default interval when zero or
 // negative, and a changed content is published.
 type Config struct {
@@ -149,7 +152,7 @@ func (s *Source) Ready() <-chan struct{} { return s.ready }
 // Run keeps the token current until ctx ends.
 func (s *Source) Run(ctx context.Context) {
 	if s.cfg.TokenURL != "" {
-		s.log.Infof("m2m token: client credentials from %s, refreshed %s before expiry", s.cfg.TokenURL, s.cfg.RenewBefore)
+		s.log.Infof("m2m token: client credentials from %s, refreshed %s or a tenth of its lifetime before expiry, whichever is earlier", s.cfg.TokenURL, s.cfg.RenewBefore)
 		s.runClientCredentials(ctx)
 		return
 	}
@@ -158,8 +161,7 @@ func (s *Source) Run(ctx context.Context) {
 }
 
 // runClientCredentials fetches a token, publishes it, and sleeps until the
-// renewal is due: RenewBefore before the expiry, no later than half the
-// lifetime, and never sooner than one second. A failed fetch is retried
+// renewal is due, as [renewal] computes it. A failed fetch is retried
 // with a backoff that doubles up to five minutes.
 func (s *Source) runClientCredentials(ctx context.Context) {
 	backoff := initialBackoff
@@ -186,9 +188,12 @@ func (s *Source) runClientCredentials(ctx context.Context) {
 }
 
 // renewal is the wait before the next fetch for a token that lives
-// lifetime.
+// lifetime: renewBefore or a tenth of the lifetime before the expiry,
+// whichever is earlier, but never sooner than half the lifetime or than one
+// second. The tenth leaves the fetch time to complete, which
+// Bearer needs, as it refuses an expired token.
 func renewal(lifetime, renewBefore time.Duration) time.Duration {
-	sleep := lifetime - renewBefore
+	sleep := lifetime - max(renewBefore, lifetime/10)
 	if half := lifetime / 2; sleep < half {
 		sleep = half
 	}

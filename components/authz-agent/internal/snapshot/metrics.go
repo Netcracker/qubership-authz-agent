@@ -16,15 +16,15 @@ package snapshot
 
 import "github.com/prometheus/client_golang/prometheus"
 
-// tenantsDesc answers whether a refused policy change leaves a tenant on an
+// tenantsDesc answers whether a rejected policy change leaves a tenant on an
 // earlier snapshot, or on none: the tenant then allows what its latest
 // policies revoke, and a replica that restarts meanwhile has no snapshot of
 // it and denies what its siblings allow. Its warning names the tenant; the
 // gauge counts them for an alert.
 var tenantsDesc = prometheus.NewDesc("authz_agent_policy_tenants",
 	"Tenants of the last policy load by the snapshot they answer from: current (the latest candidate), "+
-		"stale (an earlier snapshot, because the latest candidate was refused), or none (every candidate was "+
-		"refused, so the tenant denies every request).",
+		"stale (an earlier snapshot, because the latest candidate was rejected), or none (every candidate was "+
+		"rejected, so the tenant denies every request).",
 	[]string{"snapshot"}, nil)
 
 // Collector exports the gauge authz_agent_policy_tenants of a [Registry].

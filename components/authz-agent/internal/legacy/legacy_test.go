@@ -16,7 +16,6 @@ package legacy
 
 import (
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"testing"
 
@@ -53,14 +52,20 @@ func TestCheckResource(t *testing.T) {
 			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
 		{"a null resource stays null", `{"type":"ORDER","operation":"READ","resource":null}`,
 			[]Resource{{ResourceType: "ORDER", Operation: "READ", Resource: nil}}, ""},
-		{"a type that is not a string reaches the policy unchanged", `{"type":5,"operation":"READ"}`,
-			[]Resource{{ResourceType: json.Number("5"), Operation: "READ"}}, ""},
+		{"a type that is a number is its text", `{"type":7501,"operation":"READ"}`,
+			[]Resource{{ResourceType: "7501", Operation: "READ"}}, ""},
+		{"a number keeps the text the request wrote", `{"type":1.50,"operation":-0}`,
+			[]Resource{{ResourceType: "1.50", Operation: "-0"}}, ""},
+		{"a type that is a boolean is its text", `{"type":true,"operation":"READ"}`,
+			[]Resource{{ResourceType: "true", Operation: "READ"}}, ""},
 		{"a type that is a list is a bad request", `{"type":["ORDER"],"operation":"READ"}`, nil, "bad request"},
 		{"a type that is an object is a bad request", `{"type":{"a":1},"operation":"READ"}`, nil, "bad request"},
 		{"an operation that is a list is a bad request", `{"type":"ORDER","operation":["DELETE"]}`, nil, "bad request"},
 		{"an operation that is an object is a bad request", `{"type":"ORDER","operation":{"a":1}}`, nil, "bad request"},
-		{"an operation that is a number reaches the policy unchanged", `{"type":"ORDER","operation":5}`,
-			[]Resource{{ResourceType: "ORDER", Operation: json.Number("5")}}, ""},
+		{"an operation that is a number is its text", `{"type":"ORDER","operation":5}`,
+			[]Resource{{ResourceType: "ORDER", Operation: "5"}}, ""},
+		{"an operation that is a boolean is its text", `{"type":"ORDER","operation":false}`,
+			[]Resource{{ResourceType: "ORDER", Operation: "false"}}, ""},
 		{"an empty body is a bad request", ``, nil, "bad request"},
 		{"a blank body is a bad request", " \n\t", nil, "bad request"},
 		{"an array body is a bad request", `[{"type":"ORDER","operation":"READ"}]`, nil, "bad request"},
@@ -456,48 +461,41 @@ func TestCheckResourceBulkOperationsResponse(t *testing.T) {
 	}
 }
 
-// decoded returns rs without their raw fields, which TestRawFieldsKeepTheTextOfTheRequest
-// checks on its own.
+// decoded returns rs without their raw resource, which
+// TestTheRawResourceKeepsTheTextOfTheRequest checks on its own.
 func decoded(rs []Resource) []Resource {
 	if rs == nil {
 		return nil
 	}
 	out := make([]Resource, len(rs))
 	for i, r := range rs {
-		r.Raw = RawResource{}
+		r.RawResource = nil
 		out[i] = r
 	}
 	return out
 }
 
-func TestRawFieldsKeepTheTextOfTheRequest(t *testing.T) {
+func TestTheRawResourceKeepsTheTextOfTheRequest(t *testing.T) {
 	got, err := CheckResource([]byte(`{"type":"ORDER","operation":"READ","resource":{"b":1.50,"a":2}}`))
 	if err != nil {
 		t.Fatalf("CheckResource: %v", err)
 	}
-	want := RawResource{Type: json.RawMessage(`"ORDER"`), Operation: json.RawMessage(`"READ"`),
-		Resource: json.RawMessage(`{"b":1.50,"a":2}`)}
-	if !reflect.DeepEqual(got[0].Raw, want) {
-		t.Errorf("CheckResource raw = %s, want %s", rawText(got[0].Raw), rawText(want))
+	if want := `{"b":1.50,"a":2}`; string(got[0].RawResource) != want {
+		t.Errorf("CheckResource raw resource = %s, want %s", got[0].RawResource, want)
 	}
 
-	got, _, err = CheckResourceBulkOperations([]byte(`[{"id":"a","type":"ORDER","operations":["READ",5]}]`))
+	got, _, err = CheckResourceBulkOperations([]byte(`[{"id":"a","type":7501,"operations":["READ",5,true]}]`))
 	if err != nil {
 		t.Fatalf("CheckResourceBulkOperations: %v", err)
 	}
-	if len(got) != 2 || string(got[1].Raw.Operation) != "5" || string(got[1].Raw.Type) != `"ORDER"` || got[1].Raw.Resource != nil {
-		t.Errorf("CheckResourceBulkOperations raw = %v, want type \"ORDER\", operation 5, no resource", rawTexts(got))
+	var ops []string
+	for _, r := range got {
+		if r.ResourceType != "7501" || r.RawResource != nil {
+			t.Errorf("CheckResourceBulkOperations resource = %+v, want type \"7501\" and no resource", r)
+		}
+		ops = append(ops, r.Operation)
 	}
-}
-
-func rawText(r RawResource) string {
-	return fmt.Sprintf("{type %s, operation %s, resource %s}", r.Type, r.Operation, r.Resource)
-}
-
-func rawTexts(rs []Resource) []string {
-	var out []string
-	for _, r := range rs {
-		out = append(out, rawText(r.Raw))
+	if want := []string{"READ", "5", "true"}; !reflect.DeepEqual(ops, want) {
+		t.Errorf("CheckResourceBulkOperations operations = %q, want %q", ops, want)
 	}
-	return out
 }

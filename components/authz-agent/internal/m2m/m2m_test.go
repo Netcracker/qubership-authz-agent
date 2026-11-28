@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -156,6 +157,36 @@ func TestClientCredentials_RefreshesBeforeExpiry(t *testing.T) {
 	waitFor(t, "the refreshed token", func() bool { return current(src) == "tok2" })
 }
 
+// TestClientCredentials_TheTokenNeverExpiresWithRenewBeforeZero: with
+// RenewBefore 0, a token that lives two seconds and takes 20 ms to fetch is
+// refreshed before it expires, so Bearer, polled for three seconds, never
+// fails.
+func TestClientCredentials_TheTokenNeverExpiresWithRenewBeforeZero(t *testing.T) {
+	var fetches atomic.Int32
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		_, _ = fmt.Fprintf(w, `{"access_token":"tok%d","expires_in":2}`, fetches.Add(1))
+	}))
+	defer idp.Close()
+	src := New(Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b"),
+		RenewBefore: 0}, quiet{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go src.Run(ctx)
+	<-src.Ready()
+
+	var failures []string
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if _, err := src.Bearer(); err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) > 0 || fetches.Load() < 2 {
+		t.Errorf("Bearer failed %d times over 3s after %d fetches, first %q; want no failure and a refresh",
+			len(failures), fetches.Load(), append(failures, "")[0])
+	}
+}
+
 // TestClientCredentials_RetriesAfterAFailure: a fetch the provider refuses
 // is retried, and the token arrives once the provider answers.
 func TestClientCredentials_RetriesAfterAFailure(t *testing.T) {
@@ -253,9 +284,11 @@ func TestRenewal(t *testing.T) {
 		want                  time.Duration
 	}{
 		{"the margin before expiry", 300 * time.Second, 60 * time.Second, 240 * time.Second},
-		{"no later than half the lifetime", 100 * time.Second, 60 * time.Second, 50 * time.Second},
+		{"no sooner than half the lifetime", 100 * time.Second, 60 * time.Second, 50 * time.Second},
 		{"never sooner than one second", time.Second, 60 * time.Second, time.Second},
-		{"at the expiry when RenewBefore is zero", 300 * time.Second, 0, 300 * time.Second},
+		{"a tenth of the lifetime before the expiry when RenewBefore is zero", 300 * time.Second, 0, 270 * time.Second},
+		{"a tenth of the lifetime before the expiry when RenewBefore is less", 300 * time.Second, 10 * time.Second, 270 * time.Second},
+		{"RenewBefore when it is more than a tenth", 300 * time.Second, 31 * time.Second, 269 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

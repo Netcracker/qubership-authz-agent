@@ -23,19 +23,21 @@ import (
 
 // The collector counts the tenants of the last load by the snapshot they
 // answer from: a tenant whose latest candidate is published is current, one
-// whose refused candidate leaves an earlier snapshot in place is stale, and
-// one refused on its first load has none.
+// whose rejected candidate leaves an earlier snapshot in place is stale, and
+// one rejected on its first load has none. The three counts differ, so that
+// a tenant counted under another value changes the output.
 func TestTheCollectorCountsTenantsBySnapshot(t *testing.T) {
 	r := New(Config{}, tab(t), quiet{})
-	load(t, r, ``, set("a", "true"), set("b", "true"))
-	loadUnchecked(t, r, ``, set("a", broken), set("b", "true"), set("c", broken))
+	load(t, r, ``, set("a", "true"), set("b", "true"), set("d", "true"), set("f", "true"))
+	loadUnchecked(t, r, ``, set("a", broken), set("b", "true"), set("c", broken), set("d", "true"),
+		set("e", "true"), set("f", broken))
 
 	const want = `
-# HELP authz_agent_policy_tenants Tenants of the last policy load by the snapshot they answer from: current (the latest candidate), stale (an earlier snapshot, because the latest candidate was refused), or none (every candidate was refused, so the tenant denies every request).
+# HELP authz_agent_policy_tenants Tenants of the last policy load by the snapshot they answer from: current (the latest candidate), stale (an earlier snapshot, because the latest candidate was rejected), or none (every candidate was rejected, so the tenant denies every request).
 # TYPE authz_agent_policy_tenants gauge
-authz_agent_policy_tenants{snapshot="current"} 1
+authz_agent_policy_tenants{snapshot="current"} 3
 authz_agent_policy_tenants{snapshot="none"} 1
-authz_agent_policy_tenants{snapshot="stale"} 1
+authz_agent_policy_tenants{snapshot="stale"} 2
 `
 	if err := testutil.CollectAndCompare(NewCollector(r), strings.NewReader(want)); err != nil {
 		t.Error(err)

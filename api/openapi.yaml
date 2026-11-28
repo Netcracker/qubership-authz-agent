@@ -962,7 +962,7 @@ components:
           description: Tenants with published policies.
         rejected:
           type: integer
-          description: Tenants whose latest policies were refused.
+          description: Tenants whose latest policies were rejected.
         failing:
           type: integer
           description: |
