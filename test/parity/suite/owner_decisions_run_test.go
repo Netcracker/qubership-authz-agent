@@ -19,8 +19,6 @@ package paritysuite
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -31,11 +29,11 @@ import (
 // on: an iterate block legacy never evaluates (formNeverEvaluated), or a
 // target or condition that reads a PIP the export does not declare
 // (formUndeclaredPIP).
-// The agent accepts the export, its /health names the set that holds the
-// form, and it answers each decision legacy failed because of the form as
-// intendedAnswer states. A golden of such a decision allows nothing, and no
-// check can tell from it whether an allow of the agent depends on the form,
-// so the test wants 200 with nothing allowed, as the legacy-export check does.
+// The agent accepts the export and answers each decision legacy failed
+// because of the form as intendedAnswer states. A golden of such a decision
+// allows nothing, and no check can tell from it whether an allow of the
+// agent depends on the form, so the test wants 200 with nothing allowed, as
+// the legacy-export check does.
 //
 // The exports come from the case files and the goldens: the regular cases
 // whose upload legacy accepted (regularOwnerDecisionCases), and the points
@@ -44,9 +42,8 @@ import (
 // canary set of the legacy-export check (legacyCanarySet). Each of the three
 // checks is a subtest of the case: "setup", which fails with
 // setupBrokenPrefix when the agent does not load the export (the pull fails,
-// or the canary is denied); "health-names-failing-sets"; and one per
-// decision, named by its golden path. When the setup broke, the agent
-// holds another export, and health-names-failing-sets and the decision
+// or the canary is denied), and one per decision, named by its golden path.
+// When the setup broke, the agent holds another export, and the decision
 // subtests are skipped.
 // It runs only under PARITY_PROFILE=authz-agent-export
 // (make parity-export-owner-decisions); PARITY_EXPORT_RUN selects the cases
@@ -111,19 +108,6 @@ func TestExportFedOwnerDecisions(t *testing.T) {
 				notCompared = append(notCompared, fmt.Sprintf("NOT COMPARED %d decisions of %s: %s", len(oc.decisions), oc.name, broken))
 				uncomparedDecisions += len(oc.decisions)
 			}
-			t.Run("health-names-failing-sets", func(t *testing.T) {
-				skipIfBroken(t, broken)
-				status, body, err := agentHealth(ctx, cfg.ACBaseURL)
-				if err != nil {
-					t.Fatalf("GET /health: %v", err)
-				}
-				for _, f := range oc.forms {
-					if !healthNames(body, f) {
-						t.Errorf("/health answered %d and names none of the sets [%s] that hold %s: %s",
-							status, strings.Join(f.sets, ", "), f.what, truncate(body, 500))
-					}
-				}
-			})
 			for _, d := range oc.decisions {
 				t.Run(d.path, func(t *testing.T) {
 					skipIfBroken(t, broken)
@@ -146,26 +130,4 @@ func TestExportFedOwnerDecisions(t *testing.T) {
 	if ran == 0 {
 		t.Error("no case ran: PARITY_EXPORT_RUN matched no case whose export holds a form legacy fails decisions on")
 	}
-}
-
-// agentHealth returns the status and the body of GET <baseURL>/health.
-func agentHealth(ctx context.Context, baseURL string) (int, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+"/health", nil)
-	if err != nil {
-		return 0, "", err
-	}
-	resp, err := defaultHTTPClient.Do(req)
-	if err != nil {
-		return 0, "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(raw), err
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

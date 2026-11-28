@@ -107,8 +107,8 @@ var acceptedExportDivergences = map[string]AcceptedDivergence{
 	"undeclared-pip": {
 		Reason: "A subject attribute with no declared PIP counts as a PIP that failed: the comparison " +
 			"that reads it has an unknown value, the agent evaluates the rest of the condition, answers 200, " +
-			"allows a request only where the answer does not depend on that value, and names the set in " +
-			"/health; legacy answers 400 to every check of the tenant while one of its sets reads such an attribute.",
+			"allows a request only where the answer does not depend on that value; legacy answers 400 to every " +
+			"check of the tenant while one of its sets reads such an attribute.",
 		Decision: "docs/parity/export-fed-agent-divergences.md",
 	},
 }

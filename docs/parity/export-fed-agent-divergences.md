@@ -37,10 +37,13 @@ tenant, whatever resource type the check asks about.
 
 The agent's intended answer is written once, as the `Reason` of the `undeclared-pip` entry of
 `acceptedExportDivergences`, and both export-fed checks read that entry. Such an attribute counts as a PIP that failed:
-the comparison that reads it has an unknown value, and the agent evaluates the rest of the condition, answers 200,
-allows a request only where the answer does not depend on that value, and names the set in `/health`. So
-`subject.x == 'v' OR resource.a == 'y'` allows a request with `resource.a` equal to `y` and denies every other one. The
-order of the operands of `OR` decides nothing.
+the comparison that reads it has an unknown value, and the agent evaluates the rest of the condition, answers 200, and
+allows a request only where the answer does not depend on that value. So `subject.x == 'v' OR resource.a == 'y'` allows
+a request with `resource.a` equal to `y` and denies every other one. The order of the operands of `OR` decides nothing.
+
+The agent's `/health` reports the counts of its last conversion, and no field of it names a policy set, so an operator
+cannot learn from it which set reads such an attribute. Whether `/health` should name such a set is left to the
+maintainers; until it has a field for it, no check of the suite asks for one.
 
 The agent's Rego (`policies/rls.rego`) gives that answer for a comparison and for `OR`, but it reads an attribute no
 PIP declares as `null`, as it reads an attribute missing from the subject. A negation such as `subject.x != 'v'`

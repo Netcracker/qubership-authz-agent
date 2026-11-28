@@ -201,26 +201,27 @@ denies, before the other differences. `PARITY_EXPORT_RUN` selects the cases whos
 ### Forms legacy accepts and fails every decision on
 
 `make parity-export-owner-decisions` runs `TestExportFedOwnerDecisions` on the same stand, also with no bundle. Legacy
-access-control accepts two forms into its configuration and then fails every decision that depends on them: an
-`iterate` block whose `foreach` is not `subject.permissionScope` or that has no `combiningAlgorithm` (legacy answers
-500), and a target or condition that reads `subject.<attribute>` with no PIP of that name declared (legacy answers 400
-to every check). The agent accepts the export, and its `/health` names the set that holds the form. A set with such an
-`iterate` block is a source that always fails. For an undeclared attribute the agent's intended answer is the one the
-`undeclared-pip` entry of `acceptedExportDivergences` states (see
-[Divergences of the export-fed agent](../../docs/parity/export-fed-agent-divergences.md)): the comparison that reads the
-attribute has an unknown value, and a request is allowed only where the answer does not depend on it. The test cannot
-tell whether an allow depends on the form, so it wants 200 with nothing allowed for each decision legacy failed.
+access-control accepts two forms into its configuration and then fails every decision that depends on them: an `iterate`
+block whose `foreach` is not `subject.permissionScope` or that has no `combiningAlgorithm` (legacy answers 500), and a
+target or condition that reads `subject.<attribute>` with no PIP of that name declared (legacy answers 400 to every
+check). The agent accepts the export. A set with such an `iterate` block is a source that always fails. For an
+undeclared attribute the agent's intended answer is the one the `undeclared-pip` entry of `acceptedExportDivergences`
+states (see [Divergences of the export-fed agent](../../docs/parity/export-fed-agent-divergences.md)): the comparison
+that reads the attribute has an unknown value, and a request is allowed only where the answer does not depend on it. The
+test cannot tell whether an allow depends on the form, so it wants 200 with nothing allowed for each decision legacy
+failed.
 
 The test builds an export for each regular case whose upload legacy accepted and whose sets hold such a form, and for
 each point of the legacy exports whose raw reads hold one. A set that reads an undeclared PIP counts only when legacy
 refused a check of the case with 400, because legacy resolves some attributes without a PIP. Each export is configured
-with the canary of the legacy exports. Each case has three kinds of subtests, and each fails on its own: `setup` fails
-with `SETUP BROKEN: <reason>` when the pull fails or the canary is denied (the agent refused the export);
-`health-names-failing-sets` fails when `/health` does not name the set; and a subtest per decision, named by its golden
-path, fails when the agent does not answer with 200 and nothing allowed. When `setup` fails, the other subtests are
-skipped, and the test logs the number of such cases and of their decisions, with a `NOT COMPARED` line per case. The
-canary sits in the case's tenant only, so a decision in another tenant the agent rejected is compared against that
-tenant's previous configuration. `PARITY_EXPORT_RUN` selects the cases whose `<case file>/<case id>` it matches.
+with the canary of the legacy exports. Each case has two kinds of subtests, and each fails on its own: `setup` fails
+with `SETUP BROKEN: <reason>` when the pull fails or the canary is denied (the agent refused the export), and a subtest
+per decision, named by its golden path, fails when the agent does not answer with 200 and nothing allowed. The test does
+not check `/health`: the agent's `/health` reports the counts of its last conversion, and no field of it names a policy
+set. When `setup` fails, the decision subtests are skipped, and the test logs the number of such cases and of their
+decisions, with a `NOT COMPARED` line per case. The canary sits in the case's tenant only, so a decision in another
+tenant the agent rejected is compared against that tenant's previous configuration. `PARITY_EXPORT_RUN` selects the
+cases whose `<case file>/<case id>` it matches.
 
 The bundle also checks the specification's model of the agent's conversion. Without a stand, from the repository
 root:

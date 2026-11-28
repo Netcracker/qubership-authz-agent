@@ -77,8 +77,8 @@ func TestExportForms(t *testing.T) {
 	}
 }
 
-// The /health check accepts a name of any set above the form, so a form in a
-// nested set carries the chain from the top-level set down.
+// The log of a case names the set that holds a form by its chain from the
+// top-level set down.
 func TestExportForms_AFormInANestedSetCarriesTheSetsAboveIt(t *testing.T) {
 	set := formSet(`"policySets":[{"policySetId":"set-2","name":"s2","tenantId":"t","iterate":{"foreach":"subject.roles","combiningAlgorithm":"DENY_OVERRIDES"}}]`)
 	forms := exportForms([]any{set}, nil)

@@ -61,8 +61,7 @@ type exportForm struct {
 	// tenant is the tenantId of the policy set that holds the form.
 	tenant string
 	// sets holds the policySetId and the name of the set that holds the form
-	// and of every set above it, top level first. The agent's /health names
-	// the failed set when it names any of them.
+	// and of every set above it, top level first.
 	sets []string
 }
 
@@ -482,7 +481,7 @@ func intendedAnswer(kind string) string {
 	if d, ok := acceptedExportDivergences[kind]; ok {
 		return d.Reason
 	}
-	return "the set that holds the form is a source that fails every time, and /health names it"
+	return "the set that holds the form is a source that fails every time"
 }
 
 // formKindFailing returns the kind of form legacy fails a decision with
@@ -528,10 +527,4 @@ func refusalProblem(outcome any) string {
 		return fmt.Sprintf("an allow: %s", raw)
 	}
 	return ""
-}
-
-// healthNames reports whether the body of the agent's /health names one of
-// the sets of form, by policySetId or by name.
-func healthNames(body string, form exportForm) bool {
-	return slices.ContainsFunc(form.sets, func(s string) bool { return strings.Contains(body, s) })
 }
