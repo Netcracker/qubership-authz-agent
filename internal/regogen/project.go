@@ -179,7 +179,7 @@ type Input struct {
 	// calls holds the q of each GENERAL or FILTERED PIP by reference ID,
 	// the member pip_requests of the input; nil for a module without one.
 	// pipValues holds the values [Request.Values] gave those PIPs, by
-	// reference ID, which [ReplayTransport] answers their calls with.
+	// reference ID, for a replay of their calls.
 	calls     ast.Object
 	pipValues map[string]Resolved
 	// bulk is set on the input of an item of a bulk request, whose Records
@@ -644,7 +644,7 @@ func Project(m *Module, req Request) (*Input, error) {
 // setCalls sets in the q of each GENERAL or FILTERED PIP of m on req
 // ([pipCall]) and of each operand of the entitlements service ([entCall]).
 // It fails where req lacks the value of a subject's operand a request of
-// such a PIP reads ([Module.Placeholders]).
+// such a PIP reads.
 func (in *Input) setCalls(m *Module, req *Request) error {
 	for _, k := range m.placeholders {
 		if _, ok := req.Values[k]; !ok {
@@ -670,11 +670,6 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 	}
 	return nil
 }
-
-// Placeholders returns the keys of the subject's operands that the request
-// of a GENERAL or FILTERED PIP of m reads from [Request.Values], besides the
-// operands m reads itself.
-func (m *Module) Placeholders() []string { return m.placeholders }
 
 func strTerm(s string) *ast.Term { return ast.StringTerm(s) }
 

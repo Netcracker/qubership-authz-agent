@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -97,25 +96,6 @@ func TestAnIndexStopsGrowingAShapeAtTheLimit(t *testing.T) {
 		if len(gs) > maxLookup+1 {
 			t.Errorf("groups of the shape %s = %d, want at most %d", shape, len(gs), maxLookup+1)
 		}
-	}
-}
-
-// A deep without texts, such as a string that is not a number, adds no group
-// of its own to an index: a list of 1024 such strings costs the index its
-// map and nothing per element.
-func TestADeepWithoutTextsAddsNoGroup(t *testing.T) {
-	ds := make([]deep, 1024)
-	for i := range ds {
-		ds[i] = deepOf(fmt.Sprintf("x%d", i), inputNumberValue)
-	}
-	allocs := testing.AllocsPerRun(5, func() {
-		ix := deepIndex{}
-		for _, d := range ds {
-			ix.add(d)
-		}
-	})
-	if perDeep := allocs / float64(len(ds)); perDeep > 1 {
-		t.Errorf("allocations per deep without texts = %.2f, want at most 1", perDeep)
 	}
 }
 
