@@ -156,8 +156,8 @@ func TestParseConditionReadsTheLongestLegacyToken(t *testing.T) {
 		text string
 		want string
 	}{
-		{"resource.x IN true,false", `resource.x IN unsupported(jsonpath "true,false")`},
-		{"resource.x IN FALSE,true", `resource.x IN unsupported(jsonpath "FALSE,true")`},
+		{"resource.x IN true,false", `resource.x IN resource.true,false`},
+		{"resource.x IN FALSE,true", `resource.x IN resource.FALSE,true`},
 		{"resource.x == true", `resource.x EQ true`},
 		{"subject.x-y == 'v'", `refused("subject.x-y") EQ "v"`},
 		{"subject.1x == 'v'", `refused("subject.1x") EQ "v"`},
@@ -351,8 +351,9 @@ func TestParseConditionMarksAPathOutsideTheJSONPathSubset(t *testing.T) {
 		want string
 	}{
 		{"resource.a[*] == 1", `resource.a[*] EQ 1`},
-		{"resource.x/y == 1", `unsupported(jsonpath "resource.x/y") EQ 1`},
-		{"resource.x/y[ 0 ]. == 1", `unsupported(jsonpath "resource.x/y[ 0 ].") EQ 1`},
+		{"resource.x/y == 1", `resource.x/y EQ 1`},
+		{"resource.m.x/y == 1", `resource.m.x/y EQ 1`},
+		{"resource.x/y[ 0 ]. == 1", `resource.x/y[0]. EQ 1`},
 		{"resource.a['b','c'] == 1", `unsupported(jsonpath "resource.a['b','c']") EQ 1`},
 		{"resource.a[?(@.k ~ 'v')] == 1", `unsupported(jsonpath "resource.a[?(@.k ~ 'v')]") EQ 1`},
 		{"resource.o[?(@.n=~/(?=u)/)].n == 1", `unsupported(jsonpath "resource.o[?(@.n=~/(?=u)/)].n") EQ 1`},
