@@ -142,7 +142,7 @@ func loadAs(t *testing.T, r *Registry, want setShape, pips string, sets ...strin
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	for _, ref := range sum.Refused {
+	for _, ref := range sum.RejectedTenants {
 		problems = append(problems, fmt.Sprintf("Load refuses tenant %s at stage %s: %s", ref.Tenant, ref.Stage, ref.Reason))
 	}
 	if len(problems) > 0 {
@@ -611,7 +611,7 @@ func TestALoadWarnsOfEachTenantWhoseRefusalIsNew(t *testing.T) {
 	refusals := func() []string {
 		var out []string
 		for _, l := range w.lines {
-			if strings.Contains(l, "candidate snapshot refused") {
+			if strings.Contains(l, "candidate snapshot rejected") {
 				out = append(out, l)
 			}
 		}
@@ -620,14 +620,14 @@ func TestALoadWarnsOfEachTenantWhoseRefusalIsNew(t *testing.T) {
 	}
 
 	loadUnchecked(t, r, ``, set("a", broken), set("b", broken), set("c", "true"))
-	if got := refusals(); len(got) != 2 || !strings.HasPrefix(got[0], "policies: tenant a: candidate snapshot refused, "+
+	if got := refusals(); len(got) != 2 || !strings.HasPrefix(got[0], "policies: tenant a: candidate snapshot rejected, "+
 		"the tenant is not served: unsupported: ") || !strings.HasPrefix(got[1], "policies: tenant b: ") {
 		t.Errorf("refusal warnings of the first load = %q, want one for tenant a and one for tenant b", got)
 	}
 
 	loadUnchecked(t, r, ``, set("c", "false"), set("a", broken), set("b", otherBroken))
 	got := refusals()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "policies: tenant b: candidate snapshot refused, the tenant is not served: ") ||
+	if len(got) != 1 || !strings.HasPrefix(got[0], "policies: tenant b: candidate snapshot rejected, the tenant is not served: ") ||
 		!strings.Contains(got[0], "resource.b") {
 		t.Errorf("refusal warnings of a load that changes only the refusal of b = %q, want one naming b and resource.b", got)
 	}
@@ -757,7 +757,7 @@ func TestAPredicateOverAPIPWithAJSONPathOutsideTheSubsetRejectsTheTenant(t *test
 	}
 }
 
-// LoadSnapshots fails with a *RefusedError for as long as a tenant's latest
+// LoadSnapshots fails with a *RejectedTenantsError for as long as a tenant's latest
 // candidate is refused: on the load that refuses it, on a load of the same
 // documents, and on a load that changes only another tenant. The load that
 // publishes the tenant's new tree succeeds.
@@ -776,9 +776,9 @@ func TestLoadSnapshotsFailsWhileACandidateIsRefused(t *testing.T) {
 	}
 	for _, step := range steps {
 		err := loadSnapshots(r, step.sets...)
-		var refused *RefusedError
+		var refused *RejectedTenantsError
 		if !errors.As(err, &refused) {
-			t.Errorf("LoadSnapshots after %s = %v, want a *RefusedError", step.name, err)
+			t.Errorf("LoadSnapshots after %s = %v, want a *RejectedTenantsError", step.name, err)
 			continue
 		}
 		if len(refused.Tenants) != 1 || refused.Tenants[0].Tenant != "a" || !refused.Tenants[0].Served ||
@@ -786,7 +786,7 @@ func TestLoadSnapshotsFailsWhileACandidateIsRefused(t *testing.T) {
 			t.Errorf("LoadSnapshots after %s refused %+v, want tenant a served by its previous snapshot at stage unsupported",
 				step.name, refused.Tenants)
 		}
-		if want := "tenants with a refused candidate snapshot: 1"; err.Error() != want {
+		if want := "tenants with a rejected candidate snapshot: 1"; err.Error() != want {
 			t.Errorf("LoadSnapshots after %s = %q, want %q", step.name, err, want)
 		}
 		if got := refused.Unserved(); got != nil {
@@ -804,11 +804,11 @@ func TestLoadSnapshotsNamesARefusedTenantWithNoSnapshotAsNotServed(t *testing.T)
 
 	err := loadSnapshots(r, set("a", broken), set("b", "true"))
 
-	var refused *RefusedError
+	var refused *RejectedTenantsError
 	if !errors.As(err, &refused) || len(refused.Tenants) != 1 || refused.Tenants[0].Served {
-		t.Fatalf("LoadSnapshots = %v, want a *RefusedError naming tenant a as not served", err)
+		t.Fatalf("LoadSnapshots = %v, want a *RejectedTenantsError naming tenant a as not served", err)
 	}
-	if want := "tenants with a refused candidate snapshot: 1; not served: a"; err.Error() != want {
+	if want := "tenants with a rejected candidate snapshot: 1; not served: a"; err.Error() != want {
 		t.Errorf("LoadSnapshots = %q, want %q", err, want)
 	}
 	if got := refused.Unserved(); !reflect.DeepEqual(got, []string{"a"}) {
@@ -829,7 +829,7 @@ func TestLoadSnapshotsCountsEveryRefusedTenantAndNamesTheUnserved(t *testing.T) 
 
 	err := loadSnapshots(r, set("a", broken), set("b", broken), set("c", "true"))
 
-	if want := "tenants with a refused candidate snapshot: 2; not served: b"; err == nil || err.Error() != want {
+	if want := "tenants with a rejected candidate snapshot: 2; not served: b"; err == nil || err.Error() != want {
 		t.Errorf("LoadSnapshots = %v, want %q", err, want)
 	}
 }
@@ -843,9 +843,9 @@ func TestLoadSnapshotsNamesRefusedTenantsInOrderAcrossLoads(t *testing.T) {
 	first := loadSnapshots(r, set("b", broken), set("c", "true"), set("a", broken))
 	second := loadSnapshots(r, set("b", broken), set("c", "true"), set("a", broken))
 
-	var refused *RefusedError
+	var refused *RejectedTenantsError
 	if !errors.As(first, &refused) {
-		t.Fatalf("LoadSnapshots = %v, want a *RefusedError", first)
+		t.Fatalf("LoadSnapshots = %v, want a *RejectedTenantsError", first)
 	}
 	var tenants []string
 	for _, tr := range refused.Tenants {
@@ -854,7 +854,7 @@ func TestLoadSnapshotsNamesRefusedTenantsInOrderAcrossLoads(t *testing.T) {
 	if !reflect.DeepEqual(tenants, []string{"a", "b"}) {
 		t.Errorf("refused tenants = %q, want [a b]", tenants)
 	}
-	if want := "tenants with a refused candidate snapshot: 2; not served: a, b"; first.Error() != want {
+	if want := "tenants with a rejected candidate snapshot: 2; not served: a, b"; first.Error() != want {
 		t.Errorf("LoadSnapshots = %q, want %q", first, want)
 	}
 	if second == nil || second.Error() != first.Error() {

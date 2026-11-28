@@ -47,7 +47,7 @@ type TenantHealth struct {
 	// a part denies with a reason that starts with [ReasonUnknown]; the rest
 	// of the tenant is served.
 	Failures []Failure `json:"failures,omitempty"`
-	// Rejected is the refusal of the tenant's latest candidate, nil when
+	// Rejected is the rejection of the tenant's latest candidate, nil when
 	// the published snapshot is the latest candidate.
 	Rejected *Rejection `json:"rejected,omitempty"`
 	// Dropped lists what the tenant's tree leaves out of the export, one

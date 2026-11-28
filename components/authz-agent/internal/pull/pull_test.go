@@ -437,7 +437,7 @@ func TestPullNow_WithoutASourceURLLoadsNothing(t *testing.T) {
 type refusal struct{ refused, unserved []string }
 
 func (e refusal) Error() string      { return "refused: " + strings.Join(e.refused, ", ") }
-func (e refusal) Refused() []string  { return e.refused }
+func (e refusal) Rejected() []string { return e.refused }
 func (e refusal) Unserved() []string { return e.unserved }
 
 // kept is a refusal of tenants that keep their previous snapshot.
@@ -479,7 +479,7 @@ func TestPullNow_ATenantWithoutASnapshotKeepsThePoliciesNotLoaded(t *testing.T) 
 	if got := p.Status(); got.PoliciesLoaded || !reflect.DeepEqual(got.Waiting, []string{"a"}) {
 		t.Errorf("Status() = %+v, want not loaded and waiting for [a]", got)
 	}
-	want := []string{"warn: policies: pulled from " + srv.URL + "; tenants refused: 1; the service is not ready until these tenants have a snapshot: a"}
+	want := []string{"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1; the service is not ready until these tenants have a snapshot: a"}
 	if !reflect.DeepEqual(rec.lines, want) {
 		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(rec.lines, "\n"), strings.Join(want, "\n"))
 	}
@@ -566,9 +566,9 @@ func TestPull_ReportsARefusalWhenItChanges(t *testing.T) {
 		}
 	}
 	want := []string{
-		"warn: policies: pulled from " + srv.URL + "; tenants refused: 1, each keeps its previous snapshot",
-		"warn: policies: pulled from " + srv.URL + "; tenants refused: 2, each keeps its previous snapshot",
-		"warn: policies: pulled from " + srv.URL + "; tenants refused: 2; these tenants have no snapshot and deny every request: b",
+		"warn: policies: pulled from " + srv.URL + "; tenants rejected: 1, each keeps its previous snapshot",
+		"warn: policies: pulled from " + srv.URL + "; tenants rejected: 2, each keeps its previous snapshot",
+		"warn: policies: pulled from " + srv.URL + "; tenants rejected: 2; these tenants have no snapshot and deny every request: b",
 		"info: policies: pulled from " + srv.URL + ", and every tenant is updated",
 	}
 	if !reflect.DeepEqual(got, want) {

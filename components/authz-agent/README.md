@@ -107,7 +107,7 @@ providers meet the bootstrap rules and the default tenant is resolved, with no p
 
 `GET /health` on the public port gives the same status, 200 `healthy` or 503 `unhealthy`, and counts the tenants
 instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
-refused), and `failing` (whose snapshot has a part listed under `failures`). It names no tenant and no reason.
+rejected), and `failing` (whose snapshot has a part listed under `failures`). It names no tenant and no reason.
 
 ### How long a request waits for a PIP
 

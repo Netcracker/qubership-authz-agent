@@ -290,8 +290,8 @@ func loadAndAsk(t *testing.T, c deepText, n int) string {
 	if err != nil {
 		return "load error: " + err.Error()
 	}
-	if len(sum.Refused) > 0 {
-		return fmt.Sprintf("refused: %+v", sum.Refused)
+	if len(sum.RejectedTenants) > 0 {
+		return fmt.Sprintf("refused: %+v", sum.RejectedTenants)
 	}
 	return c.ask(t, r)
 }

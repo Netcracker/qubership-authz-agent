@@ -65,11 +65,11 @@ type SnapshotLoader interface {
 
 // PartialLoad is implemented by an error of [SnapshotLoader.LoadSnapshots]
 // that reports a load which published the documents for some tenants and
-// refused the others. Refused names the refused tenants. Unserved names
+// rejected the others. Rejected names the rejected tenants. Unserved names
 // those of them that have no snapshot at all and deny every request; a
-// refused tenant that keeps its previous snapshot is not among them.
+// rejected tenant that keeps its previous snapshot is not among them.
 type PartialLoad interface {
-	Refused() []string
+	Rejected() []string
 	Unserved() []string
 }
 
@@ -90,7 +90,7 @@ type Logger interface {
 
 // Status reports the pull. PoliciesLoaded is set by the first load after
 // which every tenant the documents name has a snapshot, and never cleared:
-// a later load that refuses a tenant, or a source that becomes unreachable,
+// a later load that rejects a tenant, or a source that becomes unreachable,
 // leaves the snapshots already published, which are better than none.
 // Until it is set, Waiting names the tenants of the last load that have no
 // snapshot. Reason explains a PoliciesLoaded set without a load because the
@@ -120,7 +120,7 @@ type Puller struct {
 	mu           sync.Mutex
 	status       Status
 	firstSuccess time.Time
-	// partial is the number of refused tenants and the unserved tenants of
+	// partial is the number of rejected tenants and the unserved tenants of
 	// the last pull that loaded, the zero value when that pull published
 	// every tenant. A failed pull leaves it unchanged.
 	partial partialState
@@ -189,7 +189,7 @@ func (p *Puller) pull(ctx context.Context) {
 
 // partialState is what [Puller.PullNow] reports of a partial load.
 type partialState struct {
-	refused  int
+	rejected int
 	unserved string
 }
 
@@ -197,8 +197,8 @@ type partialState struct {
 // returns once they are loaded or the load has failed. The policies it
 // loads were fetched after the call: a load already in progress finishes
 // first. A failed load keeps the previous snapshots and is returned. A
-// partial load published the tenants it did not refuse, and PullNow
-// returns nil for it; it reports the number of refused tenants and the
+// partial load published the tenants it did not reject, and PullNow
+// returns nil for it; it reports the number of rejected tenants and the
 // unserved ones when either differs from the previous pull's, and their end
 // at info. A
 // partial load that leaves a tenant without a snapshot sets no
@@ -218,7 +218,7 @@ func (p *Puller) PullNow(ctx context.Context) error {
 	var unserved []string
 	if err != nil {
 		unserved = partial.Unserved()
-		now = partialState{refused: len(partial.Refused()), unserved: strings.Join(unserved, ", ")}
+		now = partialState{rejected: len(partial.Rejected()), unserved: strings.Join(unserved, ", ")}
 	}
 	p.mu.Lock()
 	previous := p.partial
@@ -231,14 +231,14 @@ func (p *Puller) PullNow(ctx context.Context) error {
 	switch {
 	case now == previous:
 	case waiting:
-		p.log.Warnf("policies: pulled from %s; tenants refused: %d; the service is not ready until these tenants have a snapshot: %s",
-			p.cfg.SourceURL, now.refused, now.unserved)
+		p.log.Warnf("policies: pulled from %s; tenants rejected: %d; the service is not ready until these tenants have a snapshot: %s",
+			p.cfg.SourceURL, now.rejected, now.unserved)
 	case now.unserved != "":
-		p.log.Warnf("policies: pulled from %s; tenants refused: %d; these tenants have no snapshot and deny every request: %s",
-			p.cfg.SourceURL, now.refused, now.unserved)
-	case now.refused > 0:
-		p.log.Warnf("policies: pulled from %s; tenants refused: %d, each keeps its previous snapshot",
-			p.cfg.SourceURL, now.refused)
+		p.log.Warnf("policies: pulled from %s; tenants rejected: %d; these tenants have no snapshot and deny every request: %s",
+			p.cfg.SourceURL, now.rejected, now.unserved)
+	case now.rejected > 0:
+		p.log.Warnf("policies: pulled from %s; tenants rejected: %d, each keeps its previous snapshot",
+			p.cfg.SourceURL, now.rejected)
 	default:
 		p.log.Infof("policies: pulled from %s, and every tenant is updated", p.cfg.SourceURL)
 	}

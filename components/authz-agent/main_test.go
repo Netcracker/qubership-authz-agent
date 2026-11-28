@@ -57,7 +57,7 @@ func newEngine(t *testing.T) *engine.Engine {
 type refusingLoader struct{}
 
 func (refusingLoader) LoadSnapshots(context.Context, []byte, []byte) error {
-	return &snapshot.RefusedError{Tenants: []snapshot.TenantRefusal{{Tenant: "a", Stage: "compile", Reason: "broken"}}}
+	return &snapshot.RejectedTenantsError{Tenants: []snapshot.TenantRejection{{Tenant: "a", Stage: "compile", Reason: "broken"}}}
 }
 
 func TestReportNamesTheTenantsWithoutASnapshot(t *testing.T) {

@@ -105,9 +105,9 @@ type state struct {
 	// warnings maps a tenant to the warnings of its tree, which
 	// [TenantHealth.Warnings] lists as text.
 	warnings map[string][]policyir.Warning
-	// refused holds each tenant's refused candidate, so that an unchanged
-	// candidate is not refused and reported again.
-	refused   map[string]refusal
+	// rejected holds each tenant's rejected candidate, so that an unchanged
+	// candidate is not rejected and reported again.
+	rejected  map[string]rejectedCandidate
 	loadedAt  time.Time
 	sourceKey string
 }
@@ -122,7 +122,7 @@ type Registry struct {
 	// generate, generateFilter, and prepareQuery are [regogen.Generate],
 	// [regogen.GenerateFilter], and [prepareQuery]: they generate the module
 	// and the filter, and prepare each query of the compile stage. A test
-	// replaces one to refuse a candidate there.
+	// replaces one to reject a candidate there.
 	generate, generateFilter func(*policyir.Tree, *spectables.Table, regogen.Options) (*regogen.Module, error)
 	prepareQuery             func(ctx context.Context, query, file, text string) (rego.PreparedEvalQuery, error)
 
@@ -167,14 +167,14 @@ type LoadSummary struct {
 	Rejected  int
 	Removed   int
 	Duration  time.Duration
-	// Refused lists, by tenant ID order, every tenant whose latest
-	// candidate is refused, including one refused by an earlier load whose
+	// RejectedTenants lists, by tenant ID order, every tenant whose latest
+	// candidate is rejected, including one rejected by an earlier load whose
 	// tree has not changed since.
-	Refused []TenantRefusal
+	RejectedTenants []TenantRejection
 }
 
-// TenantRefusal is a tenant whose latest candidate is refused.
-type TenantRefusal struct {
+// TenantRejection is a tenant whose latest candidate is rejected.
+type TenantRejection struct {
 	Tenant string
 	// Served is set when the tenant keeps a previous snapshot, and clear
 	// when the tenant has none and denies every request.
@@ -183,26 +183,26 @@ type TenantRefusal struct {
 	Reason string
 }
 
-// RefusedError is the error of [Registry.LoadSnapshots] after a load that
+// RejectedTenantsError is the error of [Registry.LoadSnapshots] after a load that
 // published every tenant except the ones it names.
-type RefusedError struct {
-	// Tenants is [LoadSummary.Refused], never empty.
-	Tenants []TenantRefusal
+type RejectedTenantsError struct {
+	// Tenants is [LoadSummary.RejectedTenants], never empty.
+	Tenants []TenantRejection
 }
 
-// Error counts the refused tenants and names those that are not served. The
-// reason of each refusal is in [Registry.Health] and in the warning the load
-// writes when the refusal is new.
-func (e *RefusedError) Error() string {
-	msg := fmt.Sprintf("tenants with a refused candidate snapshot: %d", len(e.Tenants))
+// Error counts the rejected tenants and names those that are not served. The
+// reason of each rejection is in [Registry.Health] and in the warning the load
+// writes when the rejection is new.
+func (e *RejectedTenantsError) Error() string {
+	msg := fmt.Sprintf("tenants with a rejected candidate snapshot: %d", len(e.Tenants))
 	if u := e.Unserved(); len(u) > 0 {
 		msg += "; not served: " + strings.Join(u, ", ")
 	}
 	return msg
 }
 
-// Refused returns the refused tenants, in the order of e.Tenants.
-func (e *RefusedError) Refused() []string {
+// Rejected returns the rejected tenants, in the order of e.Tenants.
+func (e *RejectedTenantsError) Rejected() []string {
 	out := make([]string, len(e.Tenants))
 	for i, t := range e.Tenants {
 		out[i] = t.Tenant
@@ -210,9 +210,9 @@ func (e *RefusedError) Refused() []string {
 	return out
 }
 
-// Unserved returns the refused tenants that have no previous snapshot and
+// Unserved returns the rejected tenants that have no previous snapshot and
 // deny every request, in the order of e.Tenants.
-func (e *RefusedError) Unserved() []string {
+func (e *RejectedTenantsError) Unserved() []string {
 	var out []string
 	for _, t := range e.Tenants {
 		if !t.Served {
@@ -227,7 +227,7 @@ func (e *RefusedError) Unserved() []string {
 // publishes each tenant whose candidate compiles. A tenant whose tree is
 // unchanged since the last load keeps its snapshot. A tenant whose
 // candidate is rejected or fails keeps its previous snapshot and reports
-// why in [Registry.Health] and [LoadSummary.Refused]; on the first load it
+// why in [Registry.Health] and [LoadSummary.RejectedTenants]; on the first load it
 // has none and is not served. A tenant the documents no longer name is
 // removed.
 //
@@ -248,7 +248,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 		next.loadedAt = time.Now()
 		r.cur.Store(&next)
 		return LoadSummary{Tenants: len(prev.tenants), Kept: len(prev.snapshots), Duration: time.Since(start),
-			Refused: refusalsOf(prev.tenants)}, nil
+			RejectedTenants: rejectionsOf(prev.tenants)}, nil
 	}
 	exp, err := policyir.FromRegular(policySets, pips)
 	if err != nil {
@@ -257,7 +257,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 	next := &state{
 		snapshots: map[string]*Snapshot{},
 		tenants:   map[string]TenantHealth{},
-		refused:   map[string]refusal{},
+		rejected:  map[string]rejectedCandidate{},
 		dropped:   exp.Dropped,
 		warnings:  map[string][]policyir.Warning{},
 		orphans:   exp.Orphans,
@@ -325,7 +325,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 				}
 			}
 		case hadOld:
-			// the candidate is refused, and the tenant keeps what it had
+			// the candidate is rejected, and the tenant keeps what it had
 			next.snapshots[t] = old
 			if !b.repeat {
 				sum.Rejected++
@@ -339,8 +339,8 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 			th.PublishedAt = s.PublishedAt.UTC().Format(time.RFC3339)
 			th.Failures = failuresOf(s.Module)
 		}
-		if b.refused != nil {
-			next.refused[t] = *b.refused
+		if b.rejected != nil {
+			next.rejected[t] = *b.rejected
 		}
 		next.tenants[t] = th
 	}
@@ -352,17 +352,17 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 	r.warnNew(prev, next)
 	r.cur.Store(next)
 	sum.Duration = time.Since(start)
-	sum.Refused = refusalsOf(next.tenants)
+	sum.RejectedTenants = rejectionsOf(next.tenants)
 	return sum, nil
 }
 
-// refusalsOf returns the tenants of tenants whose latest candidate is
-// refused, by tenant ID order.
-func refusalsOf(tenants map[string]TenantHealth) []TenantRefusal {
-	var out []TenantRefusal
+// rejectionsOf returns the tenants of tenants whose latest candidate is
+// rejected, by tenant ID order.
+func rejectionsOf(tenants map[string]TenantHealth) []TenantRejection {
+	var out []TenantRejection
 	for _, t := range slices.Sorted(maps.Keys(tenants)) {
 		if th := tenants[t]; th.Rejected != nil {
-			out = append(out, TenantRefusal{Tenant: t, Served: th.Ready, Stage: th.Rejected.Stage, Reason: th.Rejected.Reason})
+			out = append(out, TenantRejection{Tenant: t, Served: th.Ready, Stage: th.Rejected.Stage, Reason: th.Rejected.Reason})
 		}
 	}
 	return out
@@ -381,23 +381,23 @@ type build struct {
 	kept     bool
 	compiled bool
 	health   TenantHealth
-	// refused is the refused candidate, nil for one that is not refused,
-	// and repeat is set when the previous load refused the same candidate.
-	refused *refusal
-	repeat  bool
+	// rejected is the rejected candidate, nil for one that is not rejected,
+	// and repeat is set when the previous load rejected the same candidate.
+	rejected *rejectedCandidate
+	repeat   bool
 }
 
-// refusal is a refused candidate: the key of its tree, or the reason the
+// rejectedCandidate is a rejected candidate: the key of its tree, or the reason the
 // export has no tree for the tenant, without the position of the element
 // that fails it.
-type refusal struct {
+type rejectedCandidate struct {
 	tree   policyir.Key
 	export string
 }
 
 // exportFailure returns the text of err, naming the element that fails the
 // export by its [policyir.Element.Identity], so that moving the element in
-// the export does not make the refusal new.
+// the export does not make the rejection new.
 func exportFailure(err error) string {
 	var ee *policyir.ElementError
 	if errors.As(err, &ee) {
@@ -414,8 +414,8 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 	tree, ok := exp.Trees[t]
 	if !ok {
 		reason := exp.Failed[t].Error()
-		b.refused = &refusal{export: exportFailure(exp.Failed[t])}
-		if p, ok := prev.refused[t]; ok && p == *b.refused {
+		b.rejected = &rejectedCandidate{export: exportFailure(exp.Failed[t])}
+		if p, ok := prev.rejected[t]; ok && p == *b.rejected {
 			// the reason names the element by its position in this export
 			rej := *prev.tenants[t].Rejected
 			rej.Reason = reason
@@ -430,9 +430,9 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 		b.snap, b.kept = old, true
 		return b
 	}
-	b.refused = &refusal{tree: treeKey}
-	if p, ok := prev.refused[t]; ok && p == *b.refused {
-		// a refusal of the same tree stays visible until the tree changes
+	b.rejected = &rejectedCandidate{tree: treeKey}
+	if p, ok := prev.rejected[t]; ok && p == *b.rejected {
+		// a rejection of the same tree stays visible until the tree changes
 		b.health.Rejected, b.repeat = prev.tenants[t].Rejected, true
 		return b
 	}
@@ -472,7 +472,7 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 		shared[hash] = q
 		mu.Unlock()
 	}
-	b.refused = nil
+	b.rejected = nil
 	b.snap = &Snapshot{Tenant: t, Hash: hash, Module: m, Filter: f, PublishedAt: time.Now(), treeKey: treeKey, q: q}
 	return b
 }
@@ -511,8 +511,8 @@ func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // LoadSnapshots is [Registry.Load] for package pull: it reports a load that
 // changed a tenant at info. After a load that published the other tenants,
-// it returns a [*RefusedError] naming every tenant whose latest candidate is
-// refused, so a caller that asked for this load learns that its documents
+// it returns a [*RejectedTenantsError] naming every tenant whose latest candidate is
+// rejected, so a caller that asked for this load learns that its documents
 // are not served in full.
 func (r *Registry) LoadSnapshots(ctx context.Context, policySets, pips []byte) error {
 	sum, err := r.Load(ctx, policySets, pips)
@@ -520,18 +520,18 @@ func (r *Registry) LoadSnapshots(ctx context.Context, policySets, pips []byte) e
 		return err
 	}
 	if sum.Generated+sum.Rejected+sum.Removed > 0 {
-		r.log.Infof("policies: snapshots of %d tenants: %d generated (%d compiled), %d kept, %d refused, %d removed in %s",
+		r.log.Infof("policies: snapshots of %d tenants: %d generated (%d compiled), %d kept, %d rejected, %d removed in %s",
 			sum.Tenants, sum.Generated, sum.Compiled, sum.Kept, sum.Rejected, sum.Removed, sum.Duration.Round(time.Millisecond))
 	}
-	if len(sum.Refused) > 0 {
-		return &RefusedError{Tenants: sum.Refused}
+	if len(sum.RejectedTenants) > 0 {
+		return &RejectedTenantsError{Tenants: sum.RejectedTenants}
 	}
 	return nil
 }
 
 // warnNew warns of what next has and prev did not: an element that names no
 // tenant or that a tenant's tree leaves out, each compared by
-// [policyir.Element.Identity]; a refused candidate; a part of a published
+// [policyir.Element.Identity]; a rejected candidate; a part of a published
 // snapshot that fails permanently; and a warning of a tenant's tree,
 // compared by [policyir.Warning.Identity]. A rule that loses a key or a set
 // that is dropped changes the answers while every tenant stays ready, so
@@ -545,9 +545,9 @@ func (r *Registry) warnNew(prev, next *state) {
 		for _, d := range newElements(prev.dropped[t], next.dropped[t]) {
 			r.log.Warnf("policies: tenant %s: the tree leaves out an element, listed under dropped in /health: %s", t, d)
 		}
-		if rf, ok := next.refused[t]; ok {
-			if p, had := prev.refused[t]; !had || p != rf {
-				r.log.Warnf("policies: tenant %s: candidate snapshot refused, %s: %s: %s",
+		if rf, ok := next.rejected[t]; ok {
+			if p, had := prev.rejected[t]; !had || p != rf {
+				r.log.Warnf("policies: tenant %s: candidate snapshot rejected, %s: %s: %s",
 					t, keepsWhat(th.Ready), th.Rejected.Stage, th.Rejected.Reason)
 			}
 		}
