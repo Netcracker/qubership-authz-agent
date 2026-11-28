@@ -132,7 +132,7 @@ mutation-diff:
 	  base="$(MUTATION_BASE)"; \
 	  echo "mutation-diff: HEAD and $(MUTATION_BASE) have no merge base in this clone, so the diff starts at the tip of $(MUTATION_BASE) and takes in lines this branch did not change; in a shallow clone, run git fetch --unshallow first." >&2; \
 	fi; \
-	files=$$(git diff --name-only --no-color --diff-filter=d "$$base" -- '*.go' ':!:*_test.go' ':!:test/') || exit 2; \
+	files=$$(git diff --name-only --no-color --diff-filter=d "$$base" -- '*.go' ':!:*_test.go' ':!:test/' ':!:**/testdata/**') || exit 2; \
 	if [ -z "$$files" ]; then \
 	  echo "mutation-diff: no Go file outside test/ changed since $$base; nothing to mutate."; \
 	  exit 0; \
