@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"authz-agent/internal/jsonpath"
@@ -24,6 +25,9 @@ import (
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
+
+// keySubjPermissions is the key of subject.permissions ([Ref.Key]).
+var keySubjPermissions = specKey("subj", "permissions")
 
 // ResolveSubject sets in req.Values the value of each operand of m that
 // the subject's token, the request's headers, and the tenant's mapping
@@ -37,7 +41,10 @@ import (
 // the module, which calls the entitlements service, unless req names no
 // such service: then it is ERROR, and the result holds [entitlementsPIP],
 // the name the reason of a denial gives that source. A placeholder a PIP's
-// request reads and nothing gives is ABSENT. An operand
+// request reads takes its value from its source as an operand does:
+// ${subject.permissions} from the mapping tables, whether or not a
+// condition reads subject.permissions; any other that nothing gives is
+// ABSENT. An operand
 // req.Values already holds is left as it is.
 //
 // The knobs of the agent profile these follow, which the export of the
@@ -94,9 +101,15 @@ func (m *Module) ResolveSubject(req *Request) []string {
 		req.Values[r.Key] = v
 	}
 	for _, k := range m.placeholders {
-		if _, ok := req.Values[k]; !ok {
-			req.Values[k] = Resolved{State: spectables.StateAbsent}
+		if _, ok := req.Values[k]; ok {
+			continue
 		}
+		if k == keySubjPermissions {
+			// the mapping tables give it whether or not a condition reads it
+			req.Values[k] = m.permissions(req)
+			continue
+		}
+		req.Values[k] = Resolved{State: spectables.StateAbsent}
 	}
 	return unread
 }
@@ -181,16 +194,8 @@ func tokenPIP(decl *policyir.PIP, claims *jsonvalue.Object) Resolved {
 // tokenSelect selects the claim of TOKEN PIP decl over claims, nil for none;
 // ok is false for a claim that is blank or outside the jsonPath subset.
 func tokenSelect(decl *policyir.PIP, claims *jsonvalue.Object) (sel jsonpath.Result, ok bool) {
-	claim := decl.Claim
-	if strings.TrimSpace(claim) == "" {
-		return sel, false
-	}
-	path := "." + claim
-	if strings.HasPrefix(claim, "$") {
-		path = claim[1:]
-	}
-	p, err := jsonpath.CompileRootKey(path)
-	if err != nil {
+	p, err := claimPath(decl)
+	if p == nil || err != nil {
 		return sel, false
 	}
 	var doc jsonvalue.Value = jsonvalue.NewObject()
@@ -198,6 +203,25 @@ func tokenSelect(decl *policyir.PIP, claims *jsonvalue.Object) (sel jsonpath.Res
 		doc = claims
 	}
 	return p.Select(doc), true
+}
+
+// claimPath compiles the claim of TOKEN PIP decl, a path from the root of the
+// claims with or without its $: nil for a blank claim, and an error for a
+// claim outside the jsonPath subset.
+func claimPath(decl *policyir.PIP) (*jsonpath.Path, error) {
+	claim := decl.Claim
+	if strings.TrimSpace(claim) == "" {
+		return nil, nil
+	}
+	path := "." + claim
+	if strings.HasPrefix(claim, "$") {
+		path = claim[1:]
+	}
+	p, err := jsonpath.CompileRootKey(path)
+	if err != nil {
+		return nil, fmt.Errorf("claim %q of PIP %s: %w", decl.Claim, decl.Name, err)
+	}
+	return p, nil
 }
 
 // tokenDefault returns the text of the defaultValue that TOKEN PIP decl gives

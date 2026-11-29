@@ -1,0 +1,74 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regogen
+
+import (
+	"context"
+	"math"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/open-policy-agent/opa/v1/rego"
+)
+
+// The operations of one bulk/operations item share its resource, and so do
+// the records derived from it, whether the resource is an object or a list:
+// the items of 100 operations over a list of 16001 elements allocate at most
+// three times what the item of one operation does.
+func TestTheOperationsOfABulkItemShareTheRecordsOfAResourceThatIsAList(t *testing.T) {
+	m, pq := bulkAnswerModule(t, "resource..x CONTAINS 'z'", "")
+	read, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": [` +
+		strings.Repeat(`{"x": "yyyyyyyy"},`, 16000) + `{"x": "z"}]}`))
+	if err != nil {
+		t.Fatalf("ReadBody: %v", err)
+	}
+	decide := func(ops int) {
+		b := serviceBulk(t, m, "")
+		for i := range ops {
+			// the bodies of one item's operations share the decoded resource
+			body := read
+			if i%2 == 1 {
+				body.Operation = "write"
+			}
+			in := bulkItem(t, b, body)
+			rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			if got := len(rs) == 1 && rs[0].Expressions[0].Value == true; got != (body.Operation == "read") {
+				t.Fatalf("allow of %s over the list = %v, want %v", body.Operation, got, !got)
+			}
+		}
+	}
+	one, hundred := allocatedBy(func() { decide(1) }), allocatedBy(func() { decide(100) })
+	if hundred > 3*one {
+		t.Errorf("100 operations over a list allocated %d KiB, %.1f times the %d KiB of one; want at most 3 times",
+			hundred>>10, float64(hundred)/float64(one), one>>10)
+	}
+}
+
+// allocatedBy returns the bytes act allocates, the least of three runs.
+func allocatedBy(act func()) uint64 {
+	least := uint64(math.MaxUint64)
+	for range 3 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		act()
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least
+}

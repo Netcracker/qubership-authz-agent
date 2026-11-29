@@ -197,17 +197,17 @@ inserted before it.
 
 A request fails when a value a comparison reads is a list of nested lists or objects whose elements hold numbers as
 strings in too many ways, such as `"1"`, `"1.0"`, and `"01"` at differing positions, so that looking a value up among
-them would read more than 16 groups and scanned elements. Such a value is the caller's error when the request carries
+its elements would take more than 16 steps. Such a value is the caller's error when the request carries
 it: in the body, or in a token claim that a TOKEN PIP or a built-in subject attribute reads. The agent answers such a
 `check/resource` or `check/filter` request with 400, as it answers a malformed body, and logs it at `debug`. One such
 item refuses a whole bulk request, as one malformed item does. The `message` of the response names the operand, as in
 `the value of resource.b:`, and goes on with:
 
 ```text
-a list holds elements of one shape that write their numbers in too many ways: a lookup among them would read more than 16 groups and scanned elements; the limit keeps the cost of a request linear in its size, and a list whose elements write their numbers alike stays below it
+a list of nested lists or objects writes the same numbers as strings in too many ways, such as "1", "1.0", and "01" at differing positions, so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing each number the same way in every element, such as "1" everywhere, stays below it
 ```
 
-A list whose elements write their numbers alike stays far below the limit.
+A list whose elements write each number the same way stays far below the limit.
 
 The other values a condition reads come from a source: the permissions the tenant's MAPPING tables grant, or the
 answer of a GENERAL or FILTERED PIP, of the entitlements service, or of the permission scope. Such a value over the

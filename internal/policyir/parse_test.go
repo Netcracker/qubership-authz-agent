@@ -80,6 +80,12 @@ func TestParseCondition(t *testing.T) {
 		{"resource.v NOT MATCH resource.*", `resource.v NOT_MATCH pattern("resource.*", path)`},
 		{"resource.v MATCH subject.l[:]", `resource.v MATCH pattern("subject.l[:]")`},
 		{"resource.v MATCH resource.a[0, 1]", `resource.v MATCH pattern("resource.a[0, 1]", path)`},
+		{"resource.v MATCH subject.l[0, 1]", `resource.v MATCH pattern("subject.l[0, 1]")`},
+		{"resource.l[ 0 , 1 ] == 1", `resource.l[0,1] EQ 1`},
+		{"resource.l[ 1 ,0 ] == 1", `resource.l[1,0] EQ 1`},
+		{"resource.a == trueX", `resource.a EQ resource.trueX`},
+		{"nullable == 1", `resource.nullable EQ 1`},
+		{"resource.a == resource", `resource.a EQ resource`},
 		{"subject allowed 'EDIT' on resource OR subject.isM2M", `subject allowed "EDIT" on resource OR subject.isM2M`},
 		{"TRUE AND resource.a == 1", `TRUE AND resource.a EQ 1`},
 		{"subject.region.code == 'x'", `pip("subject.region.code") EQ "x"`},
@@ -150,8 +156,8 @@ func TestParseConditionReadsTheLongestLegacyToken(t *testing.T) {
 		text string
 		want string
 	}{
-		{"resource.x IN true,false", `resource.x IN unsupported(jsonpath "true,false")`},
-		{"resource.x IN FALSE,true", `resource.x IN unsupported(jsonpath "FALSE,true")`},
+		{"resource.x IN true,false", `resource.x IN resource.true,false`},
+		{"resource.x IN FALSE,true", `resource.x IN resource.FALSE,true`},
 		{"resource.x == true", `resource.x EQ true`},
 		{"subject.x-y == 'v'", `refused("subject.x-y") EQ "v"`},
 		{"subject.1x == 'v'", `refused("subject.1x") EQ "v"`},
@@ -191,6 +197,8 @@ func TestParseConditionRefuses(t *testing.T) {
 
 	cases := []struct{ name, text, reason string }{
 		{"two spaces between tokens", "resource.a  == 'y'", "double space"},
+		{"an unprefixed pattern with a space inside brackets", "resource.v MATCH a[b c]", "trailing: c]"},
+		{"a keyword as an operand", "resource.a == AND", "operand: AND"},
 		{"no spaces around a comparison", "resource.a=='y'", "operator at: no space around a comparison"},
 		{"a double-quoted string", `resource.a == "y"`, "double-quoted string"},
 		{"a lower-case connective", "resource.a == 'y' or resource.b == 'z'", "lower-case keyword"},
@@ -343,8 +351,9 @@ func TestParseConditionMarksAPathOutsideTheJSONPathSubset(t *testing.T) {
 		want string
 	}{
 		{"resource.a[*] == 1", `resource.a[*] EQ 1`},
-		{"resource.x/y == 1", `unsupported(jsonpath "resource.x/y") EQ 1`},
-		{"resource.x/y[ 0 ]. == 1", `unsupported(jsonpath "resource.x/y[ 0 ].") EQ 1`},
+		{"resource.x/y == 1", `resource.x/y EQ 1`},
+		{"resource.m.x/y == 1", `resource.m.x/y EQ 1`},
+		{"resource.x/y[ 0 ]. == 1", `resource.x/y[0]. EQ 1`},
 		{"resource.a['b','c'] == 1", `unsupported(jsonpath "resource.a['b','c']") EQ 1`},
 		{"resource.a[?(@.k ~ 'v')] == 1", `unsupported(jsonpath "resource.a[?(@.k ~ 'v')]") EQ 1`},
 		{"resource.o[?(@.n=~/(?=u)/)].n == 1", `unsupported(jsonpath "resource.o[?(@.n=~/(?=u)/)].n") EQ 1`},
@@ -367,6 +376,32 @@ func TestParseConditionMarksAPathOutsideTheJSONPathSubset(t *testing.T) {
 			}
 			if got := FormatCondition(c); got != tc.want {
 				t.Errorf("ParseCondition(%q) = %s, want %s", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// The bare word null is the null literal and resource.null the path to the
+// member null; both read that member, and only the literal is marked Null.
+func TestParseConditionTellsTheNullLiteralFromResourceNull(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		text string
+		want Operand
+	}{
+		{"resource.y != null", Resource{Path: ".null", Null: true}},
+		{"resource.y != resource.null", Resource{Path: ".null"}},
+		{"resource.y != resource.null.", Resource{Path: ".null", TrailingDot: true}},
+		{"resource.y != nullable", Resource{Path: ".nullable"}},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			c, err := ParseCondition(tc.text, PlaceRuleCondition, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Disjuncts[0][0].(Compare).Right; got != tc.want {
+				t.Errorf("right operand of %s = %#v, want %#v", tc.text, got, tc.want)
 			}
 		})
 	}

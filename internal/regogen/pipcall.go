@@ -63,8 +63,8 @@ func pipText(r *Ref) string {
 
 // pipPath returns the path nc.pip.record selects from the body of the
 // response of decl, without the $: the jsonPath of a declaration of type JSON
-// (ECFG jsonpath_types JSON), where a path without $ starts at the root
-// (jsonpath_no_dollar ROOT) and a leading ['key'] step selects the member
+// (jsonpath_types=JSON), where a path without $ starts at the root
+// (jsonpath_no_dollar=ROOT) and a leading ['key'] step selects the member
 // key ([jsonpath.CompileRootKey]); "" for a declaration whose body is the
 // value. It fails for a path outside the subset [jsonpath] accepts.
 func pipPath(decl *policyir.PIP) (string, error) {
@@ -87,8 +87,8 @@ func pipPath(decl *policyir.PIP) (string, error) {
 var (
 	placeholderRE     = regexp.MustCompile(`\$\{([^}]+)\}`)
 	fullPlaceholderRE = regexp.MustCompile(`^\$\{([^}]+)\}$`)
-	// a resource placeholder in a url fails the call (ECFG
-	// url_resource_placeholder ERROR), the whole resource included
+	// a resource placeholder in a url fails the call
+	// (url_resource_placeholder=ERROR), the whole resource included
 	urlResourceRE = regexp.MustCompile(`\$\{resource[.\[}]`)
 )
 
@@ -112,12 +112,14 @@ var (
 //	general_single_list_is_odd=true, pip_set_dedupe=true, idiom_pip_set_key=value,
 //	pip_single_as_scalar=true, pip_one_call_per_request=false
 //
-// The functions depart from the profile three times. A body that is not
+// The functions depart from the profile four times. A body that is not
 // empty and is not one JSON value, such as an HTML page or truncated JSON,
 // fails the PIP, where the profile and the recorded answers read it as a JSON
-// string body, and so a null source. A value that cannot stand as a segment
-// of the path of the url ([pathSegment]) fails the PIP, where the profile
-// calls the url it gives. A declaration that
+// string body, and so a null source. A value that makes a segment of the
+// path of the url empty, . or .. ([urlBuilder.url]) fails the PIP, where
+// the profile calls the url it gives. A url that package net/url does not
+// parse, such as one with a % that starts no escape in its path, or that has
+// a second #, fails the PIP, where the profile calls it. A declaration that
 // names Accept-Encoding or TE does not forward the caller's: the agent
 // reads the answer, so it asks for the codings it decodes.
 //
@@ -191,43 +193,35 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	if urlResourceRE.MatchString(decl.URL) {
 		return stateCall(decl.Name, spectables.StateError)
 	}
-	// java.net.URI refuses these in a url, and the call fails before it is made
-	const refused = " \"<>\\^`{|}"
-	failed := false
-	query := strings.IndexByte(decl.URL, '?')
-	// where the path begins; a url without a scheme of its own has none
-	path := len(decl.URL)
-	if i := strings.Index(decl.URL, "://"); i >= 0 {
-		if j := strings.IndexAny(decl.URL[i+3:], "/?#"); j >= 0 {
-			path = i + 3 + j
-		}
-	}
-	url := replaceAllIndex(placeholderRE, decl.URL, func(at int, m string) string {
+	path := urlPathStart(decl.URL)
+	var u urlBuilder
+	last := 0
+	for _, loc := range placeholderRE.FindAllStringIndex(decl.URL, -1) {
+		u.text(decl.URL[last:loc[0]])
+		last = loc[1]
+		m := decl.URL[loc[0]:loc[1]]
 		expr := m[2 : len(m)-1]
 		if !strings.HasPrefix(expr, "subject.") && !strings.HasPrefix(expr, "resource") {
-			return m
+			u.text(m)
+			continue
 		}
 		v, ok := placeholderValue(expr, req, pips)
 		if !ok || v == nil {
-			return m
+			u.text(m)
+			continue
 		}
-		s := valueText(v)
-		if strings.ContainsAny(s, refused) {
-			failed = true
+		if loc[0] < path {
+			// a value before the path would name the host the agent's
+			// token is sent to
+			return stateCall(decl.Name, spectables.StateError)
 		}
-		// the value stays one path segment or one query component: it
-		// cannot add a segment, a parameter, or a fragment to the call,
-		// and it cannot name the host the agent's token is sent to
-		if query >= 0 && at > query {
-			return neturl.QueryEscape(s)
+		if !u.value(v) {
+			return stateCall(decl.Name, spectables.StateError)
 		}
-		seg, ok := pathSegment(v)
-		if at < path || !ok {
-			failed = true
-		}
-		return seg
-	})
-	if failed || strings.ContainsAny(url, refused) {
+	}
+	u.text(decl.URL[last:])
+	url, ok := u.url()
+	if !ok {
 		return stateCall(decl.Name, spectables.StateError)
 	}
 	headers := tenantHeaders(req)
@@ -257,6 +251,23 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	return ast.ObjectTerm(items...)
 }
 
+// urlRefused holds the characters java.net.URI refuses in a url; it refuses a
+// second # too.
+const urlRefused = " \"<>\\^`{|}"
+
+// urlPathStart returns the offset in url, a url as a declaration writes it,
+// where its path begins: past the host of a url with a scheme, and the end of
+// a url without a scheme of its own, so that [pipCall] puts no value into
+// such a url.
+func urlPathStart(url string) int {
+	if i := strings.Index(url, "://"); i >= 0 {
+		if j := strings.IndexAny(url[i+3:], "/?#"); j >= 0 {
+			return i + 3 + j
+		}
+	}
+	return len(url)
+}
+
 // ownHeaders are the headers of a PIP call, by lower-case name, that the
 // agent sets and a declaration does not forward from the caller: the
 // agent's token, the tenant, the request id, and the content codings the
@@ -273,10 +284,10 @@ func valueText(v jsonvalue.Value) string {
 	return legacyvalue.Text(v)
 }
 
-// pathSegment returns v percent-encoded as one segment of the path of a
-// url, and false where v cannot stand as one, so the call is not made and
-// its source fails: "" and an empty list, which a source that selected
-// nothing gives, as well as . and .., which name another resource.
+// pathSegment returns v percent-encoded as one segment of the path of a url
+// the agent builds for a service it calls for the subject, and false where v
+// cannot stand as one, so the call is not made and its source fails: "" and
+// an empty list, as well as . and .., which name another resource.
 func pathSegment(v jsonvalue.Value) (string, bool) {
 	if l, ok := v.([]jsonvalue.Value); ok && len(l) == 0 {
 		return "", false
@@ -288,18 +299,78 @@ func pathSegment(v jsonvalue.Value) (string, bool) {
 	return neturl.PathEscape(s), true
 }
 
-// replaceAllIndex is [regexp.Regexp.ReplaceAllStringFunc] with the offset of
-// each match in s passed to repl.
-func replaceAllIndex(re *regexp.Regexp, s string, repl func(at int, m string) string) string {
-	var b strings.Builder
-	last := 0
-	for _, loc := range re.FindAllStringIndex(s, -1) {
-		b.WriteString(s[last:loc[0]])
-		b.WriteString(repl(loc[0], s[loc[0]:loc[1]]))
-		last = loc[1]
+// urlBuilder builds the url of a call, the values of its placeholders put in
+// as written, not percent-encoded, as the legacy service substitutes them.
+type urlBuilder struct {
+	b strings.Builder
+	// values holds the offsets in b of the text each value put in, from
+	// and to.
+	values [][2]int
+}
+
+// text appends s, a part of the url as written.
+func (u *urlBuilder) text(s string) { u.b.WriteString(s) }
+
+// value appends the text of v ([valueText]), and false for an empty list,
+// which a source that selected nothing gives: it has no text to put in.
+func (u *urlBuilder) value(v jsonvalue.Value) bool {
+	if l, ok := v.([]jsonvalue.Value); ok && len(l) == 0 {
+		return false
 	}
-	b.WriteString(s[last:])
-	return b.String()
+	from := u.b.Len()
+	u.b.WriteString(valueText(v))
+	u.values = append(u.values, [2]int{from, u.b.Len()})
+	return true
+}
+
+// url returns the url built, and false where the agent does not call it, so
+// that its source fails: a url with a character of [urlRefused], which
+// java.net.URI refuses too, so the legacy service's call fails before it is
+// made; a url with a second # or one that package net/url does not parse;
+// and a url whose path has a segment that a value put in or touches and
+// that is empty, . or .., which would call another resource of the service
+// than the one the template names.
+func (u *urlBuilder) url() (string, bool) {
+	s := u.b.String()
+	if strings.ContainsAny(s, urlRefused) || strings.Count(s, "#") > 1 {
+		return "", false
+	}
+	parsed, err := neturl.Parse(s)
+	if err != nil {
+		return "", false
+	}
+	start := len(s)
+	if parsed.Host != "" {
+		i := strings.Index(s, "://") + 3
+		if j := strings.IndexAny(s[i:], "/?#"); j >= 0 {
+			start = i + j
+		}
+	} else if j := strings.IndexByte(s, '/'); j >= 0 {
+		start = j
+	}
+	end := len(s)
+	if j := strings.IndexAny(s[start:], "?#"); j >= 0 {
+		end = start + j
+	}
+	// each segment of the path, from just past its / to the next / or end
+	for from := start; from < end; {
+		from++
+		to := strings.IndexByte(s[from:end], '/')
+		if to < 0 {
+			to = end
+		} else {
+			to += from
+		}
+		if seg := s[from:to]; seg == "" || seg == "." || seg == ".." {
+			for _, v := range u.values {
+				if v[0] <= to && v[1] >= from {
+					return "", false
+				}
+			}
+		}
+		from = to
+	}
+	return s, true
 }
 
 func mapsKeys(m map[string]string) func(func(string) bool) {
@@ -371,24 +442,23 @@ func callState(q *ast.Term) (spectables.State, bool, error) {
 	return spectables.State(st), true, nil
 }
 
-// noteFailed records the source of the call q as failed
-// ([regobuiltins.NoteFailed]) where its record has the state ERROR, whether
-// the call was not made, failed, or answered what the source cannot read, so
-// that the reason of a denial names it.
-func noteFailed(bctx rego.BuiltinContext, q *ast.Term, st spectables.State) {
-	if st != spectables.StateError {
-		return
-	}
-	if t := q.Get(ast.StringTerm("pip")); t != nil {
-		pip, _ := t.Value.(ast.String)
-		regobuiltins.NoteFailed(bctx.Context, string(pip))
+// failedCall returns the function [sourceRecord] calls where the record of
+// the call q ends in state ERROR, whether the call was not made, failed, or
+// answered what the source cannot read: it records the source q names as
+// failed ([regobuiltins.NoteFailed]), so that the reason of a denial names it.
+func failedCall(bctx rego.BuiltinContext, q *ast.Term) func() {
+	return func() {
+		if t := q.Get(ast.StringTerm("pip")); t != nil {
+			pip, _ := t.Value.(ast.String)
+			regobuiltins.NoteFailed(bctx.Context, string(pip))
+		}
 	}
 }
 
 // remoteRefused returns the state of a GENERAL or FILTERED PIP the agent
 // does not call for the subject of req: ABSENT for an anonymous request,
 // ERROR for a service account or a token whose claim level is m2m or
-// external in any case.
+// external, compared without regard to case.
 func remoteRefused(req *Request) (spectables.State, bool) {
 	if req.Anonymous {
 		return spectables.StateAbsent, true
@@ -564,16 +634,35 @@ func pipRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.pip.record: %w", err)
 			} else if ok {
-				noteFailed(bctx, q, st)
-				return record(r, Resolved{State: st}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			v, err := pipResolve(bctx, resp, jp)
-			if err != nil {
-				return nil, err
-			}
-			noteFailed(bctx, q, v.State)
-			return sourceRecord(r, v).term(), nil
+			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
+				v, err := pipResolve(bctx, resp, jp)
+				if err != nil {
+					return Record{}, err
+				}
+				return sourceRecord(r, v, failed), nil
+			})
 		})
+}
+
+// answerRecord returns the term of the record build makes of the answer to
+// the call q, read with opts. For an item of a bulk request it is built once
+// per request and shared by every item that sends the same call
+// ([Bulk.answer]); otherwise it is built for the query. build is given what
+// notes the source as failed.
+func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
+	build func(failed func()) (Record, error)) (*ast.Term, error) {
+	failed := failedCall(bctx, q)
+	in, _ := bctx.Context.Value(inputKey{}).(*Input)
+	if in == nil || in.bulk == nil {
+		rec, err := build(failed)
+		if err != nil {
+			return nil, err
+		}
+		return rec.term(), nil
+	}
+	return in.bulk.answer(q.String()+"\x00"+opts.String(), failed, build)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of

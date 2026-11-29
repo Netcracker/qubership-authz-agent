@@ -46,11 +46,10 @@ var JSONPathDecl = &ast.Builtin{
 // Builtins returns the built-in functions a generated module calls: those of
 // [regobuiltins]; nc.resource_path, which [JSONPathRecord] answers, and which
 // one query calls once per path; nc.pip.record, which reads the response of a
-// GENERAL or FILTERED PIP into its record; nc.ent.record, which reads the
-// answer of the entitlements service; and nc.pip, which returns a record the
-// input carries.
+// GENERAL or FILTERED PIP into its record; and nc.ent.record, which reads the
+// answer of the entitlements service.
 func Builtins() []func(*rego.Rego) {
-	return append(regobuiltins.Options(), pipRecordFunction(), jsonPathFunction(), pipFunction(), entRecordFunction())
+	return append(regobuiltins.Options(), pipRecordFunction(), jsonPathFunction(), entRecordFunction())
 }
 
 // pathText returns the rule that holds the record of the lazily read
@@ -129,11 +128,11 @@ type jsonPathKey struct {
 }
 
 // Capabilities returns the capabilities of [regobuiltins] with
-// nc.resource_path, nc.pip.record, nc.pip, and nc.ent.record added, for a
+// nc.resource_path, nc.pip.record, and nc.ent.record added, for a
 // compiler that checks generated modules.
 func Capabilities() *ast.Capabilities {
 	c := regobuiltins.Capabilities()
-	c.Builtins = append(c.Builtins, JSONPathDecl, PIPRecordDecl, PIPDecl, EntRecordDecl)
+	c.Builtins = append(c.Builtins, JSONPathDecl, PIPRecordDecl, EntRecordDecl)
 	return c
 }
 

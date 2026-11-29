@@ -45,56 +45,27 @@ import (
 // mapping_key_nonvalue=EMPTY, permissions_without_mapping=ABSENT,
 // product_mapping_only_without_custom=true, custom_mapping_empty_counts=true,
 // roles_empty=ABSENT, scope_outside_iterate=SCOPE_OUTSIDE.
+//
+// The tables are decoded and indexed once per module ([mappingIndex]), so a
+// request costs time linear in the values of the subject's attributes and in
+// the permissions granted, not in the product of a table and an attribute.
 func (m *Module) permissions(req *Request) Resolved {
 	if len(m.mappings) == 0 {
 		return Resolved{State: spectables.StateAbsent}
 	}
-	hasCustom := false
-	var sources [][]jsonvalue.Value
-	for _, decl := range m.mappings {
-		custom := decodeMapping(decl.CustomMapping)
-		if _, ok := custom.(*jsonvalue.Object); ok || truthy(custom) {
-			hasCustom = true
-		}
-		sources = append(sources, []jsonvalue.Value{custom, decodeMapping(decl.ProductMapping)})
-	}
+	m.mapOnce.Do(func() { m.mapIx = newMappingIndex(m.mappings) })
 	failed := false
 	var perms []jsonvalue.Value
 	seen := map[string]bool{}
-	for _, s := range sources {
-		tables := s[:1]
-		if !hasCustom {
-			tables = s
-		}
-		for _, src := range tables {
-			obj, ok := src.(*jsonvalue.Object)
-			if !ok {
-				continue
-			}
-			for _, key := range obj.Keys() {
-				vals, fail := m.mappingKeyValues(key, req)
-				failed = failed || fail
-				t, _ := obj.Get(key)
-				table, ok := t.(*jsonvalue.Object)
-				if !ok {
-					continue
-				}
-				for _, val := range table.Keys() {
-					if !slices.ContainsFunc(vals, func(v jsonvalue.Value) bool {
-						return legacyvalue.EqualsString(v, val)
-					}) {
-						continue
-					}
-					granted, _ := table.Get(val)
-					list, ok := granted.([]jsonvalue.Value)
-					if !ok {
-						continue
-					}
-					for _, g := range list {
-						if k := pyKey(g); !seen[k] {
-							seen[k] = true
-							perms = append(perms, g)
-						}
+	for _, t := range m.mapIx.tables {
+		for _, k := range t {
+			vals, fail := m.mappingKeyValues(k.attr, req)
+			failed = failed || fail
+			for _, at := range k.match(vals) {
+				for _, g := range k.grants[at] {
+					if pk := pyKey(g); !seen[pk] {
+						seen[pk] = true
+						perms = append(perms, g)
 					}
 				}
 			}
@@ -107,6 +78,94 @@ func (m *Module) permissions(req *Request) Resolved {
 		return Resolved{State: spectables.StateEmptyColl}
 	}
 	return Resolved{State: spectables.StateValue, Value: perms}
+}
+
+// mappingIndex holds the tables of the tenant's MAPPING PIPs that count, in
+// the order [Module.permissions] reads them: each MAPPING PIP's
+// customMapping, and its productMapping only where no PIP has a
+// customMapping that counts.
+type mappingIndex struct {
+	tables [][]mappingKey
+}
+
+// mappingKey is one key of a mapping table: the subject attribute attr,
+// and the values of its table in the order the table lists them, each with
+// the permissions it grants, nil where the table gives no list.
+type mappingKey struct {
+	attr   string
+	grants [][]jsonvalue.Value
+	// byText and byNumber find the values a subject's value equals, as
+	// [legacyvalue.EqualsString] compares: a number by its value, any other
+	// value by its folded text.
+	byText   map[string][]int
+	byNumber map[jsonvalue.Decimal][]int
+}
+
+func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
+	hasCustom := false
+	var sources [][]jsonvalue.Value
+	for _, decl := range decls {
+		custom := decodeMapping(decl.CustomMapping)
+		if _, ok := custom.(*jsonvalue.Object); ok || truthy(custom) {
+			hasCustom = true
+		}
+		sources = append(sources, []jsonvalue.Value{custom, decodeMapping(decl.ProductMapping)})
+	}
+	ix := &mappingIndex{}
+	for _, s := range sources {
+		tables := s[:1]
+		if !hasCustom {
+			tables = s
+		}
+		for _, src := range tables {
+			obj, ok := src.(*jsonvalue.Object)
+			if !ok {
+				continue
+			}
+			var keys []mappingKey
+			for _, attr := range obj.Keys() {
+				k := mappingKey{attr: attr, byText: map[string][]int{}, byNumber: map[jsonvalue.Decimal][]int{}}
+				t, _ := obj.Get(attr)
+				if table, ok := t.(*jsonvalue.Object); ok {
+					for i, val := range table.Keys() {
+						granted, _ := table.Get(val)
+						list, _ := granted.([]jsonvalue.Value)
+						k.grants = append(k.grants, list)
+						f := legacyvalue.Fold(val)
+						k.byText[f] = append(k.byText[f], i)
+						if d, ok := jsonvalue.ParseBigDecimal(val); ok {
+							k.byNumber[d] = append(k.byNumber[d], i)
+						}
+					}
+				}
+				keys = append(keys, k)
+			}
+			ix.tables = append(ix.tables, keys)
+		}
+	}
+	return ix
+}
+
+// match returns the positions of the values of k that equal one of vals,
+// as [legacyvalue.EqualsString] compares a value with a string, in the order
+// of the table.
+func (k mappingKey) match(vals []jsonvalue.Value) []int {
+	var at []int
+	for _, v := range vals {
+		switch x := v.(type) {
+		case nil:
+		case jsonvalue.Number:
+			if d, ok := jsonvalue.ParseBigDecimal(legacyvalue.NumberText(x)); ok {
+				at = append(at, k.byNumber[d]...)
+			}
+		case []jsonvalue.Value, *jsonvalue.Object:
+			at = append(at, k.byText[legacyvalue.Fold(legacyvalue.StructureText(x))]...)
+		default:
+			at = append(at, k.byText[legacyvalue.Fold(legacyvalue.Text(x))]...)
+		}
+	}
+	slices.Sort(at)
+	return slices.Compact(at)
 }
 
 // decodeMapping reads a customMapping or productMapping as policyir keeps

@@ -75,8 +75,11 @@ type substituter struct {
 	ctx context.Context
 	req *Request
 	// general caches the value of each GENERAL or FILTERED PIP: one call per
-	// filter.
-	general map[string]sourceValue
+	// filter. permissions caches subject.permissions, which the mapping
+	// tables give: one lookup per filter, whatever the number of
+	// placeholders that read it.
+	general     map[string]sourceValue
+	permissions *Resolved
 }
 
 // term returns the predicates preds of the rule key with their
@@ -135,7 +138,7 @@ var templateRE = regexp.MustCompile(`\$\$\{|\$\{([^}]+)\}`)
 //
 // Every text written from a predicate template goes through it: the
 // predicate, the negation of its template, and the placeholders
-// [predicateRejections] checks.
+// [gen.predicateSources] checks.
 func fillTemplate(tmpl string, value func(name string) (string, error)) (string, error) {
 	var b strings.Builder
 	at := 0
@@ -171,7 +174,11 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	case "roles", "scopes":
 		return fromResolved(s.req.Values[specKey("subj", name)], valList)
 	case "permissions":
-		v := s.m.permissions(s.req)
+		if s.permissions == nil {
+			v := s.m.permissions(s.req)
+			s.permissions = &v
+		}
+		v := *s.permissions
 		if v.State == spectables.StateAbsent {
 			// no MAPPING PIP: the placeholder names a source the tenant lacks
 			return sourceValue{}, errDenyAll
@@ -425,43 +432,3 @@ func hashSetOrder(vals []jsonvalue.Value) []jsonvalue.Value {
 }
 
 func sortedKeys[K ~string, V any](m map[K]V) []K { return slices.Sorted(maps.Keys(m)) }
-
-// predicateRejections lists the filter predicates of tree that read a GENERAL
-// or FILTERED PIP whose jsonPath package jsonpath does not compile: by a
-// placeholder of a template, as [substituter.substitute] reads it, or by the
-// first word of a customPredicate parameter, as [substituter.param] reads it.
-func predicateRejections(tree *policyir.Tree) []Rejection {
-	var out []Rejection
-	tree.EachPredicates(func(where string, p policyir.Predicates) {
-		var names []string
-		for _, d := range slices.Sorted(maps.Keys(p.Text)) {
-			_, _ = fillTemplate(p.Text[d], func(name string) (string, error) {
-				names = append(names, name)
-				return "", nil
-			})
-		}
-		if p.Custom != nil {
-			for _, k := range slices.Sorted(maps.Keys(p.Custom.Params)) {
-				if v, err := jsonvalue.Decode([]byte(p.Custom.Params[k])); err == nil {
-					if s, ok := v.(string); ok {
-						word, _, _ := strings.Cut(s, " ")
-						names = append(names, word)
-					}
-				}
-			}
-		}
-		seen := map[string]bool{}
-		for _, name := range names {
-			decl, ok := tree.PIP(name)
-			if !ok || seen[name] ||
-				decl.Type != policyir.PIPGeneral && decl.Type != policyir.PIPFiltered && decl.Type != "" {
-				continue
-			}
-			seen[name] = true
-			if _, err := pipPath(decl); err != nil {
-				out = append(out, Rejection{Where: where, Form: policyir.FormJSONPath, Text: err.Error()})
-			}
-		}
-	})
-	return out
-}

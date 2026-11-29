@@ -193,8 +193,8 @@ var (
 	filterToken = `\[\?\((?:[^\[\]()]|\([^()]*\)|\[[^\[\]?]*\]|\[\?\((?:[^\[\]()]|\([^()]*\)|\[[^\[\]?]*\])*\)\])*\)\]`
 	// A bracket step may follow a dot, as in .[*] and .['key'].
 	tokenRE = regexp.MustCompile(`\.(?:length|min|max|avg|sum|first|last|keys)\(\)$` +
-		`|\.\.[` + word + `:$~@!&|-]+` +
-		`|\.[` + word + `:$~@!&|-][` + word + `:$~@!&|*-]*` +
+		`|\.\.[` + word + `:$~@!&|/,-]+` +
+		`|\.[` + word + `:$~@!&|/,-][` + word + `:$~@!&|*/,-]*` +
 		`|\.?` + filterToken +
 		`|\.?\[[^\]]*\]`)
 	bracketKeyRE = regexp.MustCompile(`^\['([^']*)'\]$`)

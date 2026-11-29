@@ -179,12 +179,15 @@ type Input struct {
 	// calls holds the q of each GENERAL or FILTERED PIP by reference ID,
 	// the member pip_requests of the input; nil for a module without one.
 	// pipValues holds the values [Request.Values] gave those PIPs, by
-	// reference ID, which [ReplayTransport] answers their calls with.
+	// reference ID, for a replay of their calls.
 	calls     ast.Object
 	pipValues map[string]Resolved
 	// bulk is set on the input of an item of a bulk request, whose Records
 	// then hold the item's own records only ([Bulk.Item]).
 	bulk *Bulk
+	// failed names the sources whose value failed in the projection
+	// ([Input.FailedSources]).
+	failed []string
 }
 
 // class is the class of a value in state VALUE that is not null: the class
@@ -213,26 +216,19 @@ func class(v jsonvalue.Value, lv legacyvalue.Record) spectables.Class {
 // errIndexTooBig fails a request with a value whose index is too big to look
 // up in linear time: a request is untrusted input, and its cost has to stay
 // linear in its size. [Record.err] wraps it.
-var errIndexTooBig = fmt.Errorf("a list holds elements of one shape that write their numbers in too many ways: "+
-	"a lookup among them would read more than %d groups and scanned elements; the limit keeps the cost of a "+
-	"request linear in its size, and a list whose elements write their numbers alike stays below it", maxLookup)
+var errIndexTooBig = fmt.Errorf("a list of nested lists or objects writes the same numbers as strings in too many "+
+	"ways, such as \"1\", \"1.0\", and \"01\" at differing positions, so looking a value up among its elements "+
+	"would take more than %d steps; the limit keeps the cost of a request linear in its size, and writing each "+
+	"number the same way in every element, such as \"1\" everywhere, stays below it", maxLookup)
 
-// fromRequest reports whether the request carries the value of an operand
-// of kind k: its body, or the subject's token or headers. Such a value over
-// a limit is the caller's error, a [badrequest.Error]. A source gives the
-// value of any other operand with a record: the tenant's mapping tables, or
-// a service the module calls. Its value over the limit reads as the
-// source's failure ([sourceRecord]). The policy gives a literal, which has
-// no record.
-func fromRequest(k spectables.Kind) bool {
-	switch k {
-	case spectables.KindOperation, spectables.KindResourceType, spectables.KindResource, spectables.KindResPath,
-		spectables.KindResNested, spectables.KindResJSONPath, spectables.KindSubjID, spectables.KindSubjName,
-		spectables.KindSubjType, spectables.KindSubjServiceAccount, spectables.KindSubjRoles,
-		spectables.KindSubjScopes, spectables.KindSubjIsM2M, spectables.KindPIPToken, spectables.KindPIPHeader:
-		return true
-	}
-	return false
+// fromSource reports whether a source gives the value of r: the tenant's
+// mapping tables give subject.permissions, and the module calls a GENERAL or
+// FILTERED PIP and the entitlements service. Such a value over a limit reads
+// as the source's failure ([sourceRecord]). The request carries the value of
+// any other reference with a record, in its body, its token, or its headers,
+// and that value over a limit is the caller's error, a [badrequest.Error].
+func fromSource(r *Ref) bool {
+	return r.pip != nil || r.ent != nil || r.Kind == spectables.KindSubjPermissions
 }
 
 // errOutsideDomain fails a request in which an operand has a state the domain
@@ -331,30 +327,65 @@ func (in *Input) checkPaths() error {
 }
 
 // sourceRecord is the record of a value a source gave: the tenant's mapping
-// tables, a GENERAL or FILTERED PIP, or the entitlements service. Such a
-// value too big to compare reads as the source's failure, the ERROR state of
-// a call that failed, so the answer of a source the module calls does not
-// depend on whether evaluation reaches the call, and the items of a bulk
-// request that do not read the value are decided as usual.
-func sourceRecord(r *Ref, v Resolved) Record {
+// tables, a GENERAL or FILTERED PIP, the entitlements service, or the
+// permission scope. Such a value too big to compare reads as the source's
+// failure, the ERROR state of a call that failed, so the answer of a source
+// the module calls does not depend on whether evaluation reaches the call,
+// and the items of a bulk request that do not read the value are decided as
+// usual. Where the record ends in state ERROR, whatever made it so, it calls
+// failed, which names the source in the reason of a denial.
+func sourceRecord(r *Ref, v Resolved, failed func()) Record {
 	rec := record(r, v)
 	if rec.TooBig {
-		return record(r, Resolved{State: spectables.StateError})
+		rec = record(r, Resolved{State: spectables.StateError})
+	}
+	if rec.State == string(spectables.StateError) {
+		failed()
 	}
 	return rec
 }
 
 // projectRecord is the record of r the projection builds before evaluation,
 // or the error of a request with a value too big to compare or a state
-// outside the domain of r's kind.
-func projectRecord(r *Ref, v Resolved) (Record, error) {
+// outside the domain of r's kind. A source whose record ends in state ERROR
+// is added to in's failed sources.
+func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
 	var rec Record
-	if !fromRequest(r.Kind) {
-		rec = sourceRecord(r, v)
+	if fromSource(r) {
+		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) })
 	} else {
 		rec = record(r, v)
 	}
 	return rec, rec.err(r.ID)
+}
+
+// sourceName is the name the reason of a denial gives the source of r, a
+// reference that reads one ([fromSource]): the name of its PIP, that of the
+// entitlements service, or subject.permissions.
+func sourceName(r *Ref) string {
+	switch {
+	case r.pip != nil:
+		return r.pip.Name
+	case r.ent != nil:
+		return entitlementsPIP
+	}
+	return r.ID
+}
+
+// failSource adds name to the sources that failed in the projection of in.
+func (in *Input) failSource(name string) {
+	if !slices.Contains(in.failed, name) {
+		in.failed = append(in.failed, name)
+	}
+}
+
+// FailedSources returns the names of the sources whose value failed in the
+// projection of in, before evaluation: subject.permissions where a mapped
+// value is too big to compare, and the permission scope where a pass is. A
+// source the module calls during evaluation is named through
+// [regobuiltins.NoteFailed] instead.
+func (in *Input) FailedSources() []string {
+	return in.failed
 }
 
 // pathRecord is the term of the record nc.resource_path returns where the
@@ -560,7 +591,7 @@ func Project(m *Module, req Request) (*Input, error) {
 				return nil, fmt.Errorf("no resolved value of %s (%s)", r.Key, r.ID)
 			}
 		}
-		rec, err := projectRecord(r, v)
+		rec, err := in.projectRecord(r, v)
 		if err != nil {
 			return nil, err
 		}
@@ -592,6 +623,7 @@ func Project(m *Module, req Request) (*Input, error) {
 					// the permission scope is a source too, and an answer
 					// too big to compare reads as one that failed
 					in.ScopeFailed, in.Passes = true, nil
+					in.failSource(ScopePIP)
 					break passes
 				}
 				if err := rec.err(r.ID); err != nil {
@@ -610,8 +642,9 @@ func Project(m *Module, req Request) (*Input, error) {
 }
 
 // setCalls sets in the q of each GENERAL or FILTERED PIP of m on req
-// ([pipCall]). It fails where req lacks the value of a subject's operand a
-// request of such a PIP reads ([Module.Placeholders]).
+// ([pipCall]) and of each operand of the entitlements service ([entCall]).
+// It fails where req lacks the value of a subject's operand a request of
+// such a PIP reads.
 func (in *Input) setCalls(m *Module, req *Request) error {
 	for _, k := range m.placeholders {
 		if _, ok := req.Values[k]; !ok {
@@ -637,11 +670,6 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 	}
 	return nil
 }
-
-// Placeholders returns the keys of the subject's operands that the request
-// of a GENERAL or FILTERED PIP of m reads from [Request.Values], besides the
-// operands m reads itself.
-func (m *Module) Placeholders() []string { return m.placeholders }
 
 func strTerm(s string) *ast.Term { return ast.StringTerm(s) }
 
@@ -722,7 +750,7 @@ func (r Record) term() *ast.Term {
 // pass values), scope_failed, for a module with a lazily read resource path
 // resource, the document, and for a module with a GENERAL or FILTERED PIP
 // pip_requests, the requests of its calls. A network PIP's record is not in
-// it: its function pip_<Var>, or nc.pip, returns it.
+// it: its function pip_<Var> returns it.
 func (in *Input) Value() ast.Value {
 	if in.bulk != nil {
 		return in.bulk.value(in)
@@ -921,8 +949,9 @@ func fieldObjects(refs []*Ref, rec func(*Ref) (Record, bool)) map[string]ast.Obj
 	return fields
 }
 
-// fields gives put each entry of the record in the maps of [fieldMaps] that
-// emit holds: the name of the map and the value under the reference's ID.
+// fields calls put with each entry of the record that goes in a map of
+// [fieldMaps] that emit holds: the name of the map and the value to store
+// under the reference's ID.
 func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	if emit.has(fieldState) {
 		put(fieldState, strTerm(rec.State))
@@ -995,17 +1024,4 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 			put(fieldSegmentCount, ast.IntNumberTerm(len(rec.Segments)))
 		}
 	}
-}
-
-// PIPRecord returns the record nc.pip returns for a network reference, and
-// false for an unknown one.
-func (in *Input) PIPRecord(id string) (*ast.Term, bool) {
-	r, ok := in.Records[id]
-	if !ok && in.bulk != nil {
-		r, ok = in.bulk.in.Records[id]
-	}
-	if !ok {
-		return nil, false
-	}
-	return r.term(), true
 }

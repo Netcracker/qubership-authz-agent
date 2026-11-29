@@ -233,11 +233,12 @@ var placeholderProducers = map[string]placeholderProducer{
 			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}, true
 	},
 	"pip:TOKEN": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
-		// a claim outside the jsonPath subset reads as ERROR
+		// a blank claim reads as ERROR; a claim outside the jsonPath subset
+		// refuses the tenant at load instead
 		in, ok := map[spectables.State]struct{ claim, claims string }{
 			spectables.StateValue:    {"dept", `{"dept": "x"}`},
 			spectables.StatePIPEmpty: {"dept", `{}`},
-			spectables.StateError:    {"dept[", `{"dept": "x"}`},
+			spectables.StateError:    {"  ", `{"dept": "x"}`},
 		}[state]
 		if !ok {
 			return placeholderSetup{}, false
@@ -523,6 +524,11 @@ func TestAListItemIsWrittenAsItsJavaText(t *testing.T) {
 		return placeholderSetup{name: "subject.g", answer: &answer,
 			pips: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {}}`}
 	}
+	listAnswer := func(body string) placeholderSetup {
+		answer := resolved(t, "VALUE", body)
+		return placeholderSetup{name: "subject.g", answer: &answer,
+			pips: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {}}`}
+	}
 	scope := func(v jsonvalue.Value) placeholderSetup {
 		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
 			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": {v}}}}}}
@@ -539,6 +545,8 @@ func TestAListItemIsWrittenAsItsJavaText(t *testing.T) {
 		{"an integer of a GENERAL PIP answer", general(`[5]`), `c=in=("5")`},
 		{"a boolean of a GENERAL PIP answer", general(`[true]`), `c=in=("true")`},
 		{"a fraction of a permission scope grant", scope(jsonvalue.Number("2.0")), `c=in=("2.0")`},
+		{"a null of a GENERAL PIP answer", listAnswer(`["a", null]`), `c=in=("None", "a")`},
+		{"a null of a permission scope grant", scope(nil), `c=in=("None")`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${" + tc.setup.name + "})"},

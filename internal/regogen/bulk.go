@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -45,6 +46,45 @@ type Bulk struct {
 	// by [identity]; mu guards it.
 	mu    sync.Mutex
 	views map[any]*resourceView
+	// answers holds the record of each answer of a source the items have
+	// read, by the call and the options of the record ([answerRecord]); mu
+	// guards it.
+	answers map[string]sharedAnswer
+}
+
+// sharedAnswer is the record of an answer of a source as a term, and
+// whether the source failed, which every item that reads it notes.
+type sharedAnswer struct {
+	term   *ast.Term
+	failed bool
+}
+
+// answer returns the term of the record of the answer key names, which
+// build makes once per bulk request: the items of a request that send the
+// same call receive the same answer, so its record does not depend on the
+// item. failed runs for each item that reads the answer of a failed source.
+// An error of build is returned and nothing is kept.
+func (b *Bulk) answer(key string, failed func(), build func(failed func()) (Record, error)) (*ast.Term, error) {
+	b.mu.Lock()
+	a, ok := b.answers[key]
+	b.mu.Unlock()
+	if !ok {
+		rec, err := build(func() { a.failed = true })
+		if err != nil {
+			return nil, err
+		}
+		a.term = rec.term()
+		b.mu.Lock()
+		if b.answers == nil {
+			b.answers = make(map[string]sharedAnswer)
+		}
+		b.answers[key] = a
+		b.mu.Unlock()
+	}
+	if a.failed {
+		failed()
+	}
+	return a.term, nil
 }
 
 // resourceView is what the items of a bulk request derive from one decoded
@@ -134,7 +174,7 @@ func (b *Bulk) newView(res jsonvalue.Value) *resourceView {
 		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {
 			continue
 		}
-		rec, err := projectRecord(r, body.resolve(r))
+		rec, err := probe.projectRecord(r, body.resolve(r))
 		if err != nil {
 			v.err = err
 			return v
@@ -247,6 +287,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		SubjectGroups: b.in.SubjectGroups,
 		Passes:        b.in.Passes,
 		ScopeFailed:   b.in.ScopeFailed,
+		failed:        slices.Clip(b.in.failed),
 		refs:          b.in.refs,
 		docs:          regobuiltins.NewDocuments(),
 		bulk:          b,
@@ -276,7 +317,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 			}
 			v = body.resolve(r)
 		}
-		rec, err := projectRecord(r, v)
+		rec, err := in.projectRecord(r, v)
 		if err != nil {
 			return nil, err
 		}

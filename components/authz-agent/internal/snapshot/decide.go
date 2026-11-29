@@ -167,15 +167,17 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input,
 		return Result{}, fmt.Errorf("evaluate maybe: %w", err)
 	}
 	if len(rs) == 1 && rs[0].Expressions[0].Value == true {
-		return Result{Reason: unknownReason(ctx, s, unread)}, nil
+		return Result{Reason: unknownReason(ctx, s, slices.Concat(unread, in.FailedSources()))}, nil
 	}
 	return Result{Reason: ReasonDenied}, nil
 }
 
 // unknownReason names the sources a denial may rest on: the PIPs whose call
 // failed in this decision request, the parts of the snapshot that fail
-// permanently, and the operands that failed for want of a source: no
-// entitlements URL, no PERMISSION_SCOPE PIP, or a failed read of the scope. The items of a
+// permanently, and unread, the sources that failed before evaluation: no
+// entitlements URL, no PERMISSION_SCOPE PIP, a failed read of the scope, and
+// a value of the mapping tables or of the scope too big to compare
+// ([regogen.Input.FailedSources]). The items of a
 // bulk request share their calls, so a PIP that failed for one item is named
 // in the reason of every item denied on an unknown operand.
 func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {

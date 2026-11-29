@@ -15,7 +15,7 @@
 package regogen
 
 import (
-	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -96,25 +96,6 @@ func TestAnIndexStopsGrowingAShapeAtTheLimit(t *testing.T) {
 		if len(gs) > maxLookup+1 {
 			t.Errorf("groups of the shape %s = %d, want at most %d", shape, len(gs), maxLookup+1)
 		}
-	}
-}
-
-// A deep without texts, such as a string that is not a number, adds no group
-// of its own to an index: a list of 1024 such strings costs the index its
-// map and nothing per element.
-func TestADeepWithoutTextsAddsNoGroup(t *testing.T) {
-	ds := make([]deep, 1024)
-	for i := range ds {
-		ds[i] = deepOf(fmt.Sprintf("x%d", i), inputNumberValue)
-	}
-	allocs := testing.AllocsPerRun(5, func() {
-		ix := deepIndex{}
-		for _, d := range ds {
-			ix.add(d)
-		}
-	})
-	if perDeep := allocs / float64(len(ds)); perDeep > 1 {
-		t.Errorf("allocations per deep without texts = %.2f, want at most 1", perDeep)
 	}
 }
 
@@ -353,36 +334,90 @@ func TestMarkEmittedSetsTheFieldsTheTextReads(t *testing.T) {
 	}
 }
 
-// Each operand kind is classified by whether the request carries its value,
-// which decides whether a value too big to compare is the caller's error. A
-// kind added to [spectables.Kinds] fails here until it has a row.
-func TestEveryOperandKindSaysWhetherTheRequestCarriesItsValue(t *testing.T) {
-	want := map[spectables.Kind]bool{
-		spectables.KindOperation: true, spectables.KindResourceType: true,
-		spectables.KindResource: true, spectables.KindResPath: true, spectables.KindResNested: true,
-		spectables.KindResJSONPath: true,
-		// the subject's token gives these
-		spectables.KindSubjID: true, spectables.KindSubjName: true, spectables.KindSubjType: true,
-		spectables.KindSubjServiceAccount: true, spectables.KindSubjRoles: true, spectables.KindSubjScopes: true,
-		spectables.KindSubjIsM2M: true, spectables.KindPIPToken: true, spectables.KindPIPHeader: true,
-		// the tenant's mapping tables give these
-		spectables.KindSubjPermissions: false, spectables.KindPIPMapping: false,
-		// a source the module calls gives these
-		spectables.KindSubjPermissionScope: false, spectables.KindPIPGeneral: false,
-		spectables.KindPIPFiltered: false, spectables.KindEntitled: false,
-		// the policy gives these
-		spectables.KindLitStr: false, spectables.KindLitNum: false, spectables.KindLitBool: false,
-		spectables.KindNull: false, spectables.KindListStr1: false, spectables.KindListStrN: false,
-		spectables.KindListNum1: false, spectables.KindListNumN: false, spectables.KindPattern: false,
+// A reference reads a source where the tenant's mapping tables or a service
+// the module calls give its value, and the request carries every other
+// value, the null operand's included, which reads the member null of the
+// resource. That decides whether a value too big to compare is the caller's
+// error or the source's failure.
+func TestAReferenceReadsASourceWhereNoRequestCarriesItsValue(t *testing.T) {
+	const cond = "resource.a == null OR resource.a == resource.b OR resource.a == subject.id OR " +
+		"resource.a == subject.t OR resource.a CONTAINS ANY subject.permissions OR resource.a == subject.g OR " +
+		"resource.a CONTAINS ANY subject.entitledResources.of('doc').as('owner')"
+	pips := `{"name": "subject.t", "pipType": "TOKEN", "claim": "dept"},
+		{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}, ` + mapping(`null`, `{"subject.roles": {"R": ["p"]}}`)
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", cond, pips), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
 	}
-	for _, k := range spectables.Kinds {
-		w, ok := want[k]
-		if !ok {
-			t.Errorf("kind %s has no row: add whether the request carries its value", k)
-			continue
+	want := map[string]bool{"null": false, "resource.a": false, "resource.b": false, "subject.id": false,
+		"subject.t": false, "subject.permissions": true, "subject.g": true,
+		"subject.entitledResources.of('doc').as('owner')": true}
+	got := map[string]bool{}
+	for _, r := range m.Refs {
+		if _, ok := want[r.ID]; ok {
+			got[r.ID] = fromSource(r)
 		}
-		if got := fromRequest(k); got != w {
-			t.Errorf("fromRequest(%s) = %v, want %v", k, got, w)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("fromSource by reference ID = %v, want %v", got, want)
+	}
+}
+
+// Project refuses a request that lacks what the module reads rather than
+// reading the gap as a decision: an iterating module given no permission
+// scope, a pass of the scope without the value an iterate compares, and a
+// request without the subject's value that the url of a GENERAL PIP reads.
+// The same request with the value projects.
+func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
+	iterating, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT",
+		"subject.permissionScope.domain CONTAINS resource.domain"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	calling, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == resource.a",
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}"}`), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	const domain = `["subj","permissionScope.domain"]`
+	request := func(m *Module, scope *Scope, subject map[string]Resolved) Request {
+		b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"domain": "d", "a": "x"}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
 		}
+		req := Request{Body: b, Scope: scope, Values: maps.Clone(subject)}
+		if req.Values == nil {
+			req.Values = map[string]Resolved{}
+		}
+		m.Resolve(b, req.Values)
+		return req
+	}
+	id := map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}
+	for _, tc := range []struct {
+		name string
+		m    *Module
+		req  Request
+		want string
+	}{
+		{"an iterating module without a scope", iterating, request(iterating, nil, nil),
+			"no permission scope for the iterate of the module"},
+		{"a pass without the value the iterate compares", iterating,
+			request(iterating, &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}, {}}}, nil),
+			"in pass 1"},
+		{"a PIP url without the subject's id", calling, request(calling, nil, nil),
+			"no resolved value of " + keySubjID + ", which the request of a PIP reads"},
+		{"an iterating module with every pass", iterating,
+			request(iterating, &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}}, nil), ""},
+		{"a PIP url with the subject's id", calling, request(calling, nil, id), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Project(tc.m, tc.req)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("Project: %v, want no error", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("Project: %v, want an error that contains %q", err, tc.want)
+			}
+		})
 	}
 }

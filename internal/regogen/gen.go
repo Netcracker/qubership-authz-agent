@@ -114,6 +114,10 @@ type Module struct {
 	// PIP, whose url [Module.ReadScope] calls; nil for none.
 	mappings []*policyir.PIP
 	scopePIP *policyir.PIP
+	// mapIx indexes the tables of mappings, built at the first request that
+	// reads them ([Module.permissions]).
+	mapOnce sync.Once
+	mapIx   *mappingIndex
 
 	ixOnce sync.Once
 	ix     *groupIndex
@@ -325,7 +329,7 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 	for _, f := range tree.Unsupported() {
 		rej.Rejections = append(rej.Rejections, Rejection{Where: f.Where, Form: f.Form, Text: f.Text})
 	}
-	rej.Rejections = append(rej.Rejections, predicateRejections(tree)...)
+	rej.Rejections = append(rej.Rejections, g.predicateSources()...)
 	if len(rej.Rejections) > 0 {
 		return g, rej
 	}
