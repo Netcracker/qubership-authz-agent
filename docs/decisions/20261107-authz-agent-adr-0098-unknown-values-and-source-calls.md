@@ -192,9 +192,9 @@ are a nested decision that is unknown, so R2 decides them: a resource is allowed
 on that decision.
 
 A comparison on which legacy throws, such as `IS EMPTY` over a PIP body `null`, drops the decision of the resource in
-legacy as a failed PIP does, although the source answered normally. Reading it as `false` would let a `NOT` or a DENY
-rule over it open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
-(item 8), and R11 denies through it. A number that a GENERAL PIP returned ends a rule in legacy under `<`, `<=`,
+legacy as a failed PIP does, although the source answered normally. Reading it as `false` would make a DENY rule over
+it inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed
+value (item 8), and R11 denies through it. A number that a GENERAL PIP returned ends a rule in legacy under `<`, `<=`,
 `>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R1 makes the
 comparison false, which gives the same answer, where a failed value would make that DENY rule deny, so item 8 leaves
 the comparison out.
