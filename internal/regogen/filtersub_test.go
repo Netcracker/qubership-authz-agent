@@ -781,3 +781,29 @@ func TestAnIterateOverASetWithNestedSetsReadsEachSetsOwnRules(t *testing.T) {
 		})
 	}
 }
+
+// A permission scope key that the grant of a pass does not hold gives the
+// placeholder no value, and the filter is DENY; a key the grant holds with no
+// value gives an empty list, and the rule writes its predicate.
+func TestAPermissionScopeKeyMissingFromThePassDeniesTheFilter(t *testing.T) {
+	scope := func(grant map[string][]jsonvalue.Value) placeholderSetup {
+		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
+			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{grant}}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup placeholderSetup
+		want  string
+	}{
+		{"a grant without the key", scope(map[string][]jsonvalue.Value{"other": {"v"}}), FilterDeny},
+		{"a grant with the key and no value", scope(map[string][]jsonvalue.Value{"k": {}}), FilterCondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${subject.permissionScope.k})"},
+				tc.setup)
+			if fa.Result != tc.want {
+				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tc.want)
+			}
+		})
+	}
+}
