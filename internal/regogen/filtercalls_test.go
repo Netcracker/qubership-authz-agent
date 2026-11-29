@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -32,7 +33,8 @@ import (
 )
 
 // hostAnswers answers each request by the host of its url and counts the
-// requests of each host. A host it has no answer for gets 404.
+// requests of each host. A host it has no answer for gets 404, and one whose
+// answer has status 0 a transport error.
 type hostAnswers struct {
 	answers map[string]fixedAnswer
 	mu      sync.Mutex
@@ -44,8 +46,11 @@ func (h *hostAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
 	h.hits[r.URL.Host]++
 	h.mu.Unlock()
 	a, ok := h.answers[r.URL.Host]
-	if !ok {
+	switch {
+	case !ok:
 		a = fixedAnswer{http.StatusNotFound, ""}
+	case a.status == 0:
+		return nil, errors.New("connection refused")
 	}
 	return &http.Response{StatusCode: a.status, Body: io.NopCloser(strings.NewReader(a.body)),
 		Header: http.Header{}, Request: r}, nil
@@ -63,8 +68,8 @@ func pipsAtHosts(hosts ...string) string {
 }
 
 // filterCalls answers check/filter of operation on resourceType over the
-// policy sets sets and the PIPs pips of tenant t1, for a subject in role R
-// whose GENERAL PIPs answer as answers gives by host. It returns the answer
+// policy sets sets and the PIPs pips of tenant t1, for a subject of id u1
+// in role R whose GENERAL PIPs answer as answers gives by host. It returns the answer
 // and the requests each host got, from the module and from the
 // substitution of the predicates together.
 func filterCalls(t *testing.T, sets, pips, resourceType, operation string,
@@ -83,7 +88,7 @@ func filterCalls(t *testing.T, sets, pips, resourceType, operation string,
 		t.Fatalf("GenerateFilter: %v", err)
 	}
 	req := Request{Body: Body{Operation: operation, ResourceType: resourceType}, Roles: []string{"R"},
-		Values: map[string]Resolved{}}
+		Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}}
 	in, err := Project(m, req)
 	if err != nil {
 		t.Fatalf("Project: %v", err)
@@ -269,6 +274,62 @@ func TestAGeneralAnswerIsWrittenByItsReturnTypeAndShape(t *testing.T) {
 				rsql != tc.rsql || mongo != tc.mongo {
 				t.Errorf("check/filter(read) for a PIP answering %s = %s, rsql %q, mongodb %q; want %s, %q, %q",
 					tc.answer, fa.Result, rsql, mongo, FilterCondition, tc.rsql, tc.mongo)
+			}
+		})
+	}
+}
+
+// A placeholder whose source cannot give a value on this request denies the
+// whole filter, whatever the reason; the rows are keyed by the reason, not by
+// a state of the specification's table. The control, a placeholder of the
+// subject's id, answers a condition, so a row cannot pass on its setup alone.
+func TestAPlaceholderOfASourceThatGivesNoValueDeniesTheFilter(t *testing.T) {
+	sets := func(predicate string) string {
+		return `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+			"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
+			"target": "true", "effect": "ALLOW", "tenantId": "t1", ` + predicate + `}]}]}`
+	}
+	rsql := func(text string) string { return sets(`"rsqlPredicate": "` + text + `"`) }
+	custom := func(param string) string {
+		return sets(`"customPredicate": {"predicate": "owner", "params": {"x": ` + param + `}}`)
+	}
+	general := pipsAtHosts("g")
+	for _, tc := range []struct {
+		name, sets, pips string
+		answer           fixedAnswer
+		want             string
+	}{
+		{"the resource", rsql("c==${resource.x}"), general, fixedAnswer{}, FilterDeny},
+		{"an undeclared PIP", rsql("c==${subject.nope}"), general, fixedAnswer{}, FilterDeny},
+		{"a permission scope key outside an iterate", rsql("c==${subject.permissionScope.k}"), general,
+			fixedAnswer{}, FilterDeny},
+		{"the permissions of a tenant with no MAPPING PIP", rsql("c=in=(${subject.permissions})"), general,
+			fixedAnswer{}, FilterDeny},
+		{"a MAPPING PIP by its own name", rsql("c==${subject.m}"),
+			`{"pips": [{"tenantId": "t1", "name": "subject.m", "pipType": "MAPPING", "customMapping": {}}]}`,
+			fixedAnswer{}, FilterDeny},
+		{"a GENERAL PIP whose call fails in transport", rsql("c==${subject.g}"), general, fixedAnswer{}, FilterDeny},
+		{"a GENERAL PIP that answers 503", rsql("c==${subject.g}"), general,
+			fixedAnswer{http.StatusServiceUnavailable, ""}, FilterDeny},
+		{"a GENERAL PIP whose body is not JSON", rsql("c==${subject.g}"), general,
+			fixedAnswer{http.StatusOK, "<html>"}, FilterDeny},
+		{"a customPredicate parameter that is a list", custom(`["subject.id"]`), general, fixedAnswer{}, FilterDeny},
+		{"a customPredicate parameter that is an object", custom(`{"a": "subject.id"}`), general, fixedAnswer{},
+			FilterDeny},
+		{"a customPredicate parameter whose first word is empty", custom(`" subject.id"`), general, fixedAnswer{},
+			FilterDeny},
+		// controls: a source that gives a value
+		{"the subject's id", rsql("c==${subject.id}"), general, fixedAnswer{}, FilterCondition},
+		{"a GENERAL PIP that answers", rsql("c==${subject.g}"), general, fixedAnswer{http.StatusOK, `["x"]`},
+			FilterCondition},
+		{"a customPredicate parameter that names the subject's id", custom(`"subject.id"`), general, fixedAnswer{},
+			FilterCondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa, _ := filterCalls(t, tc.sets, tc.pips, "doc", "read", map[string]fixedAnswer{"g": tc.answer})
+			if fa.Result != tc.want {
+				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tc.want)
 			}
 		})
 	}
