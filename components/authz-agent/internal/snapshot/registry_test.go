@@ -978,6 +978,25 @@ func TestADenialOnAnUnreadSourceNamesIt(t *testing.T) {
 	}
 }
 
+// A denial on an unread source names no part that only check/filter reads: a
+// customPredicate parameter that is a list fails the filter of its policy,
+// and a check of the same tenant leaves that policy out of its reason.
+func TestADenialOnAnUnreadSourceNamesNoPartOfTheFilterAlone(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	custom := `{"policySetId": "s-c", "name": "c", "status": "ACTIVE", "tenantId": "a",
+		"target": "resourceType == 'other'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policies": [{"policyId": "pc", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "a", "rules": [{"ruleId": "rc", "target": "true", "effect": "ALLOW", "tenantId": "a",
+				"customPredicate": {"predicate": "owner", "params": {"x": ["subject.id"]}}}]}]}`
+	load(t, r, ``, set("a", "subject.entitledResources == 'x'"), custom)
+
+	got := decide(t, r, readDoc(t, "a", "y", 1))
+
+	if want := (Result{Reason: ReasonUnknown + ": subject.entitledResources"}); got[0] != want {
+		t.Errorf("Decide = %+v, want %+v", got[0], want)
+	}
+}
+
 // A denial that rests on a PIP whose call failed names the PIP.
 func TestADenialOnAFailedPIPNamesIt(t *testing.T) {
 	srv, _ := pipServer(t, http.StatusInternalServerError, `oops`)

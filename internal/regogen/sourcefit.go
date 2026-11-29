@@ -55,7 +55,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 		case err != nil:
 			reject(err)
 		case p == nil:
-			g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the claim is blank"})
+			g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the claim is blank", Filter: !resource})
 		}
 	}
 	switch decl.Type {
@@ -222,7 +222,7 @@ func (g *gen) customParams(p policyir.Predicates, set, policy, rule string) {
 			}
 		}
 		if why != "" {
-			g.fail(Failure{Set: set, Policy: policy, Reason: fmt.Sprintf(
+			g.fail(Failure{Set: set, Policy: policy, Filter: true, Reason: fmt.Sprintf(
 				"the customPredicate parameter %s%s %s, so the filter denies every row", k, of, why)})
 		}
 	}
@@ -239,7 +239,7 @@ func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate 
 			return
 		}
 		seen[name] = true
-		fail := func(reason string) { g.fail(Failure{Set: set, PIP: name, Reason: reason}) }
+		fail := func(reason string) { g.fail(Failure{Set: set, PIP: name, Reason: reason, Filter: true}) }
 		attr, ok := strings.CutPrefix(name, "subject.")
 		switch {
 		case name == "resourceType":

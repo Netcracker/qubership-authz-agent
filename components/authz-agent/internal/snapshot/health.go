@@ -45,8 +45,10 @@ type TenantHealth struct {
 	// permanently: a set the legacy service never evaluates, a PIP the
 	// tenant does not declare, and the like. Wherever such a part is
 	// reached, the decision denies with a reason that starts with
-	// [ReasonUnknown], whatever the other parts give; the rest of the tenant
-	// is served.
+	// [ReasonUnknown], whatever the other parts give, and a check/filter
+	// answers DENY; a part only check/filter reads, such as a parameter of a
+	// customPredicate, denies the filter alone. The rest of the tenant is
+	// served.
 	Failures []Failure `json:"failures,omitempty"`
 	// Rejected is the rejection of the tenant's latest candidate, nil when
 	// the published snapshot is the latest candidate.

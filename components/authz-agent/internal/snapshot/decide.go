@@ -174,7 +174,7 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input,
 
 // unknownReason names the sources a denial may rest on: the PIPs whose call
 // failed in this decision request, the parts of the snapshot that fail
-// permanently, and unread, the sources that failed before evaluation: no
+// permanently but those only check/filter reads, and unread, the sources that failed before evaluation: no
 // entitlements URL, no PERMISSION_SCOPE PIP, a failed read of the scope, and
 // a value of the mapping tables or of the scope too big to compare
 // ([regogen.Input.FailedSources]). The items of a
@@ -185,6 +185,8 @@ func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	names = append(names, regobuiltins.FailedPIPs(ctx)...)
 	for _, f := range s.Module.Failures {
 		switch {
+		case f.Filter:
+			// only check/filter reads it
 		case f.PIP != "":
 			names = append(names, f.PIP)
 		case f.Policy != "":

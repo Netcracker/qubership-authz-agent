@@ -313,10 +313,10 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			want := []Failure{{Set: "s1", PIP: "subject.nos1", Reason: "not declared"},
-				{Set: "s2", PIP: "subject.nos2", Reason: "not declared"},
+			want := []Failure{{Set: "s1", PIP: "subject.nos1", Reason: "not declared", Filter: true},
+				{Set: "s2", PIP: "subject.nos2", Reason: "not declared", Filter: true},
 				{Set: tc.failing, PIP: "subject.permissionScope.k",
-					Reason: "a permission scope key gives a value only inside an iterate"}}
+					Reason: "a permission scope key gives a value only inside an iterate", Filter: true}}
 			got := slices.SortedFunc(slices.Values(m.Failures), func(a, b Failure) int {
 				return strings.Compare(a.PIP, b.PIP)
 			})
@@ -358,11 +358,66 @@ func TestACustomPredicateParameterThatDeniesEveryRowFailsItsPolicy(t *testing.T)
 			}
 			var want []Failure
 			if tc.why != "" {
-				want = []Failure{{Set: "s1", Policy: "p1",
+				want = []Failure{{Set: "s1", Policy: "p1", Filter: true,
 					Reason: "the customPredicate parameter x of rule r1 " + tc.why + ", so the filter denies every row"}}
 			}
 			if !slices.Equal(m.Failures, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
+			}
+		})
+	}
+}
+
+// A failure that only a filter predicate reaches is marked Filter, and one
+// that a condition reaches is not: an undeclared PIP that both a condition
+// and a predicate read fails once, unmarked, so check/resource still names it
+// among the causes of a denial, in either order of the condition and the
+// predicate in the rule.
+func TestAFailureOfAPredicateIsMarkedAsTheFilters(t *testing.T) {
+	rule := func(fields string) string {
+		return `{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p1",
+			"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r1",
+			"target": "true", "effect": "ALLOW", "tenantId": "t1", ` + fields + `}]}]}`
+	}
+	for _, tc := range []struct {
+		name, fields string
+		// check and filter count the failures not marked Filter and
+		// those marked
+		check, filter int
+	}{
+		{"a predicate", `"rsqlPredicate": "c==${subject.nos}"`, 0, 1},
+		{"a condition", `"condition": "subject.nos == 'x'"`, 1, 0},
+		{"a condition and a predicate", `"condition": "subject.nos == 'x'", "rsqlPredicate": "c==${subject.nos}"`,
+			1, 0},
+		{"a predicate and a condition", `"rsqlPredicate": "c==${subject.nos}", "condition": "subject.nos == 'x'"`,
+			1, 0},
+		{"a predicate and a condition in two rules", `"rsqlPredicate": "c==${subject.nos}"}, {"ruleId": "r2",
+			"target": "true", "effect": "ALLOW", "tenantId": "t1", "condition": "subject.nos == 'x'"`, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+rule(tc.fields)+`]}`), []byte(`{"pips": []}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			check, filter := 0, 0
+			for _, f := range m.Failures {
+				if f.PIP != "subject.nos" {
+					t.Errorf("Generate: failure %+v, want one of subject.nos", f)
+				}
+				if f.Filter {
+					filter++
+				} else {
+					check++
+				}
+			}
+			if check != tc.check || filter != tc.filter {
+				t.Errorf("Generate: failures %+v, want %d without Filter and %d with it", m.Failures, tc.check,
+					tc.filter)
 			}
 		})
 	}
