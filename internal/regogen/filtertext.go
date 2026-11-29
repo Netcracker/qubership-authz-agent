@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,9 @@ type fexpr struct {
 	kind  string
 	term  *fterm
 	parts []*fexpr
+	// k caches [fexpr.key]; the parts of a node never change once it is
+	// built.
+	k string
 }
 
 // fterm is the predicate of one rule with its placeholders substituted.
@@ -65,20 +69,28 @@ func orOf(terms []*fexpr) *fexpr {
 	return &fexpr{kind: "or", parts: terms}
 }
 
-// key identifies x by its structure and its predicates.
+// key identifies x by its structure and its predicates: two expressions have
+// the same key where they have the same kind and their parts, in order, the
+// same keys. It is a digest of fixed length, computed once per node, so the
+// cost of the keys follows the nodes of an expression rather than the tree
+// its shared parts unfold to.
 func (x *fexpr) key() string {
+	if x.k != "" {
+		return x.k
+	}
+	h := sha256.New()
+	h.Write([]byte(x.kind))
 	if x.kind == "leaf" {
-		k := "leaf:" + x.term.key + "\x00" + jsonvalue.Encode(x.term.textObject())
+		h.Write([]byte("\x00" + x.term.key + "\x00" + jsonvalue.Encode(x.term.textObject())))
 		if c := x.term.custom; c != nil {
-			k += "\x00" + jsonvalue.Encode(c.object())
+			h.Write([]byte("\x00" + jsonvalue.Encode(c.object())))
 		}
-		return k
 	}
-	parts := make([]string, len(x.parts))
-	for i, p := range x.parts {
-		parts[i] = p.key()
+	for _, p := range x.parts {
+		h.Write([]byte(p.key()))
 	}
-	return x.kind + "(" + strings.Join(parts, "\x01") + ")"
+	x.k = string(h.Sum(nil))
+	return x.k
 }
 
 func (t *fterm) textObject() *jsonvalue.Object {

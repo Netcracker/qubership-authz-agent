@@ -68,6 +68,16 @@ complexity-tests:
 	@test -n "$(COMPLEXITY_PACKAGES)" || { echo "complexity-tests: no *_test.go file has a //go:build line with the complexity tag" >&2; exit 1; }
 	go test -count=1 -tags complexity $(addprefix ./,$(COMPLEXITY_PACKAGES))
 
+# fuzz-checkfilter: fuzz FuzzCheckFilter for FUZZTIME, which draws a tree from
+# the fuzzer's bytes and fails where check/filter and check/resource differ,
+# but for the narrowings over a failed source that await an owner decision
+# (relNarrowerPending in internal/regogen/checkfilter_test.go). A failing input lands
+# in internal/regogen/testdata/fuzz/FuzzCheckFilter, where go test runs it
+# from then on. CI does not run it.
+FUZZTIME ?= 1m
+fuzz-checkfilter:
+	go test -run '^$$' -fuzz '^FuzzCheckFilter$$' -fuzztime $(FUZZTIME) ./internal/regogen/
+
 # jayway-suite-calls: run the tests of Jayway JsonPath with the agent in
 # testdata/jayway/recorder, which writes the path and the document of every
 # read they make into JAYWAY_SUITE_CALLS, replacing the calls-*.jsonl files a
@@ -365,4 +375,4 @@ parity-logs:
 	kind export logs --name $(KIND_CLUSTER) $(E2E_ARTIFACTS)/parity/cluster
 	$(PARITY_KUBECTL) get events --sort-by=.lastTimestamp > $(E2E_ARTIFACTS)/parity/events.txt
 
-.PHONY: lint install-hooks test-jayway complexity-tests jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs
+.PHONY: lint install-hooks test-jayway complexity-tests fuzz-checkfilter jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs

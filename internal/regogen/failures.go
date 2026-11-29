@@ -82,7 +82,8 @@ func (e *RejectedError) Error() string {
 // request; the tenant stays in service, and the list is what a health check
 // reports. Every such part fails as a source, as a PIP whose call failed
 // does: where it is reached, the resource is denied with the decision
-// unknown, whatever the other parts give.
+// unknown, whatever the other parts give. A part marked [Failure.Filter] is
+// the exception: only check/filter reads it, and it denies the filter alone.
 //
 // A set the legacy service never evaluates ([policyir.PolicySet.AlwaysFails]),
 // a set that a damaged export leaves unusable ([policyir.PolicySet.Isolated]),
@@ -103,12 +104,21 @@ type Failure struct {
 	PIP string
 	// Reason says why the part fails.
 	Reason string
+	// Filter is set where only check/filter reads the part: a filter
+	// predicate, a parameter of a customPredicate, or the PIP one of them
+	// names. Such a part denies the filter where its rule is reached and
+	// leaves check/resource as it is.
+	Filter bool
 }
 
-// fail records a failure once.
+// fail records a failure once. A part that check/resource reads as well as
+// check/filter is one failure, not marked Filter.
 func (g *gen) fail(f Failure) {
-	for _, x := range g.failures {
-		if x == f {
+	for i, x := range g.failures {
+		y := x
+		y.Filter = f.Filter
+		if y == f {
+			g.failures[i].Filter = x.Filter && f.Filter
 			return
 		}
 	}

@@ -63,3 +63,32 @@ func TestNegateRSQLSurvivesAMillionGroups(t *testing.T) {
 		})
 	}
 }
+
+// negateRSQL refuses a text the RSQL parser refuses, and a comparison it has
+// no negation for, wherever it stands; it writes the negation of an accepted
+// text, ` and ` and ` or ` read as ; and ,, by De Morgan's laws.
+func TestNegateRSQLRefusesATextItCannotNegate(t *testing.T) {
+	for _, text := range []string{
+		"(a==1",           // an unclosed group
+		"a==1)",           // a trailing token
+		"a==1~",           // a character no token matches
+		"a==(1,2)",        // several values after ==
+		"a==1;b=like=x",   // a comparison with no negation
+		"(a==1;b=like=x)", // the same inside a group
+	} {
+		if got, ok := negateRSQL(text); ok {
+			t.Errorf("negateRSQL(%q) = %q, true, want a refusal", text, got)
+		}
+	}
+	for _, tc := range []struct{ text, want string }{
+		{"a==1;b==2", "a!=1,b!=2"},
+		{"a==1 and b==2", "a!=1,b!=2"},
+		{"a==1 or b==2", "a!=1;b!=2"},
+		{"a==1 and (b==2 or c==3)", "a!=1,(b!=2;c!=3)"},
+		{"a=in=(1,2)", "a=out=(1,2)"},
+	} {
+		if got, ok := negateRSQL(tc.text); !ok || got != tc.want {
+			t.Errorf("negateRSQL(%q) = %q, %v, want %q, true", tc.text, got, ok, tc.want)
+		}
+	}
+}

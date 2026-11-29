@@ -191,11 +191,13 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 // leaves the filter reads row by row where a failed source may leave c
 // unknown, or where c reads the resource beside a leaf that may be unknown
 // on every row. A target has no such leaves: the filter reads it only on
-// the request.
+// the request. The leaves are recorded under prefix as well, so that the
+// module evaluates a leaf, and calls the PIP it reads, only where the
+// targets above the condition are not false.
 func (fg *filterGen) condStatus(key string, prefix dnf, c *cond) status {
 	s := fg.status(key, prefix, c)
 	if s.key != "" && (c.fails || s.resource && anyLeaf(c, func(l leafRails) bool { return !l.row && l.threeValued })) {
-		s.leaves = fg.leaves(key, c)
+		s.leaves = fg.leaves(key, prefix, c)
 	}
 	return s
 }
@@ -307,8 +309,11 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 	inner := fg.g.product(prefix, n.tgt.notF())
 	for j, k := range n.kids {
 		r := p.Rules[j]
+		// the filter reads a rule's condition only where its target is not
+		// false
 		rule := &fnode{kind: kindRule, effect: k.effect, preds: r.Predicates, ruleID: r.ID,
-			tgt: fg.status(k.id+".t", inner, k.tgt), cond: fg.condStatus(k.id+".c", inner, k.cond)}
+			tgt:  fg.status(k.id+".t", inner, k.tgt),
+			cond: fg.condStatus(k.id+".c", fg.g.product(inner, k.tgt.notF()), k.cond)}
 		rule.vetoes = k.cond.fails
 		f.kids = append(f.kids, rule)
 	}
@@ -473,15 +478,15 @@ type leafStatus struct {
 }
 
 // leaves records what the filter reads of condition c on the rows, under
-// key. A condition that reads the resource gets the status of each leaf; one
+// key and below the targets prefix. A condition that reads the resource gets the status of each leaf; one
 // that does not has the same value on every row, and gets one leaf, whole,
 // unknown where the check denies over a failed value and false elsewhere:
 // where it is not unknown, the filter reads its status alone.
-func (fg *filterGen) leaves(key string, c *cond) [][]leafStatus {
+func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 	if !anyLeaf(c, func(l leafRails) bool { return l.row }) {
 		k := key + ".w"
 		if c.fails {
-			fg.record(k+"e", c.failedU())
+			fg.record(k+"e", fg.g.product(prefix, c.failedU()))
 		}
 		return [][]leafStatus{{{key: k, fails: c.fails, whole: true}}}
 	}
@@ -495,12 +500,12 @@ func (fg *filterGen) leaves(key string, c *cond) [][]leafStatus {
 			}
 			k := fmt.Sprintf("%s.l%d.%d", key, i, j)
 			ls := leafStatus{row: l.row, key: k, three: l.threeValued, fails: !l.failed.isFalse()}
-			fg.record(k, l.t)
+			fg.record(k, fg.g.product(prefix, l.t))
 			if l.threeValued {
-				fg.f[k] = l.f
+				fg.f[k] = fg.g.product(prefix, l.f)
 			}
 			if ls.fails {
-				fg.record(k+"e", l.failed)
+				fg.record(k+"e", fg.g.product(prefix, l.failed))
 			}
 			out[i][j] = ls
 		}

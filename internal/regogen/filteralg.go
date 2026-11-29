@@ -60,14 +60,18 @@ const (
 	rowsAll             // every row
 	rowsSome            // the rows of any of groups
 	rowsNot             // every row but those of any of groups
-	rowsUnknown         // rows the agent cannot name
+	rowsUnknown         // rows the agent cannot name, none of them in except
 )
 
 // rows is a set of rows. groups are the predicates of rowsSome and rowsNot,
-// joined by OR, each rendered as one group of the answer.
+// joined by OR, each rendered as one group of the answer. except, of
+// rowsUnknown, are predicates joined by OR whose rows the set does not hold:
+// the rows a sibling allows under PERMIT_OVERRIDES, which an unknown denial
+// cannot reach.
 type rows struct {
 	kind   rowKind
 	groups []*fexpr
+	except []*fexpr
 }
 
 // pair is what a node gives on the rows: those it allows and those it denies.
@@ -94,10 +98,12 @@ func unionRows(xs ...rows) rows {
 		case x.kind == rowsNone:
 		case out.kind == rowsAll || x.kind == rowsAll:
 			out = allRows
-		case out.kind == rowsUnknown || x.kind == rowsUnknown:
-			out = rows{kind: rowsUnknown}
 		case out.kind == rowsNone:
-			out = rows{kind: x.kind, groups: slices.Clone(x.groups)}
+			out = rows{kind: x.kind, groups: slices.Clone(x.groups), except: x.except}
+		case out.kind == rowsUnknown && x.kind == rowsUnknown && groupsKey(out.except) == groupsKey(x.except):
+			// unknown but for the same rows, twice
+		case out.kind == rowsUnknown || x.kind == rowsUnknown:
+			out = unionUnknown(out, x)
 		case out.kind == x.kind && out.kind == rowsSome:
 			out.groups = distinct(append(out.groups, x.groups...))
 		case out.kind == x.kind && groupsKey(out.groups) == groupsKey(x.groups):
@@ -117,6 +123,35 @@ func unionRows(xs ...rows) rows {
 		}
 	}
 	return out
+}
+
+// unionUnknown is the union of u, a set of rows that are unknown, with x,
+// any set but none or every row. Its exception is the rows of the exception
+// E of u that x does not hold either: E ∖ G where x holds the rows of G,
+// E ∩ G where x holds every row but those of G, and E ∩ F where x is unknown
+// but for the rows of F. Where E or F is empty, the union has no exception.
+func unionUnknown(u, x rows) rows {
+	if u.kind != rowsUnknown {
+		u, x = x, u
+	}
+	var others []*fexpr
+	switch x.kind {
+	case rowsSome:
+		for _, g := range x.groups {
+			others = append(others, negate(g))
+		}
+	case rowsNot:
+		others = []*fexpr{groupOf(x.groups)}
+	case rowsUnknown:
+		if len(x.except) == 0 {
+			return rows{kind: rowsUnknown}
+		}
+		others = []*fexpr{groupOf(x.except)}
+	}
+	if len(u.except) == 0 {
+		return rows{kind: rowsUnknown}
+	}
+	return rows{kind: rowsUnknown, except: []*fexpr{andOf(append([]*fexpr{groupOf(u.except)}, others...))}}
 }
 
 // filterEval holds what one evaluation of the filter reads.
@@ -263,6 +298,11 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 	for _, n := range plan.tops {
 		e.collectVetoes(n, -1)
 	}
+	if e.vetoAll {
+		// a veto denies every row: return before a predicate calls the PIPs
+		// of its placeholders
+		return none, nil
+	}
 	var as []rows
 	for _, n := range plan.tops {
 		var p pair
@@ -276,9 +316,6 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 			return none, err
 		}
 		as = append(as, p.a)
-	}
-	if e.vetoAll {
-		return none, nil
 	}
 	return unionRows(as...), nil
 }
@@ -342,34 +379,41 @@ func (e *filterEval) failsAt(own *ownFailure) bool {
 }
 
 // simplified evaluates the policies of one operation of a simplified group.
+// The predicate of every policy whose resource type, operation, and roles
+// match is substituted before its condition is read and before a policy that
+// allows every row decides the answer, so a placeholder no source renders
+// denies whatever the order of the policies and their conditions.
 func (e *filterEval) simplified(n *fnode) (pair, error) {
 	var terms []*fexpr
+	all := false
 	for _, s := range n.simp {
 		if e.status(s.match, -1).v != 1 {
 			continue
 		}
-		c := e.cond(s.cond, -1)
-		if c.unknown != rowsFalse {
-			// the filter cannot write the rows apart from those where the
-			// condition is unknown, so the policy allows no row
-			continue
-		}
+		var term *fexpr
 		if hasPredicate(s.preds) {
-			if c.v == 0 {
-				continue
-			}
-			t, err := e.sub.term(s.preds, s.id, -1)
-			if err != nil {
+			var err error
+			if term, err = e.sub.term(s.preds, s.id, -1); err != nil {
 				return pair{}, err
 			}
-			terms = append(terms, t)
-			continue
 		}
-		if c.v == 1 {
-			return pair{a: allRows}, nil
+		c := e.cond(s.cond, -1)
+		switch {
+		case c.unknown != rowsFalse:
+			// the filter cannot write the rows apart from those where the
+			// condition is unknown, so the policy allows no row
+		case term != nil:
+			if c.v != 0 {
+				terms = append(terms, term)
+			}
+		case c.v == 1:
+			all = true
 		}
 	}
-	if len(terms) == 0 {
+	switch {
+	case all:
+		return pair{a: allRows}, nil
+	case len(terms) == 0:
 		return pair{}, nil
 	}
 	return pair{a: rows{kind: rowsSome, groups: []*fexpr{orOf(terms)}}}, nil
@@ -491,6 +535,21 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 		if r.effect != "ALLOW" && r.effect != "DENY" {
 			continue
 		}
+		// the sources of the predicate of a rule whose target holds are
+		// read before its condition decides whether the rule gives rows, and
+		// the predicate is written only where it does
+		var term *fexpr
+		if hasPredicate(r.preds) {
+			var err error
+			if c.unknown == rowsFalse && c.v != 0 {
+				term, err = e.sub.term(r.preds, prefix+r.ruleID, pass)
+			} else {
+				err = e.sub.check(r.preds, pass)
+			}
+			if err != nil {
+				return pair{}, err
+			}
+		}
 		if c.unknown != rowsFalse {
 			// the filter cannot write the rows apart from those where the
 			// condition is unknown whatever the resource: an ALLOW rule allows
@@ -504,13 +563,9 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 			}
 			continue
 		}
-		if hasPredicate(r.preds) {
+		if term != nil {
 			if c.v == 0 {
 				continue
-			}
-			term, err := e.sub.term(r.preds, prefix+r.ruleID, pass)
-			if err != nil {
-				return pair{}, err
 			}
 			if r.effect == "ALLOW" {
 				allow = append(allow, term)
@@ -567,15 +622,18 @@ func (e *filterEval) combine(alg policyir.Algorithm, kids []pair) pair {
 	return pair{a: A, d: D}
 }
 
-// denied is d ∖ a, the rows d denies that a does not allow. Where the
-// predicates cannot write d ∖ a, it is d whole: a d that grows only shrinks
-// the allowed rows of an ancestor.
+// denied is d ∖ a, the rows d denies that a does not allow. An unknown d
+// stays unknown, but not on the rows of a. Where the predicates cannot write
+// d ∖ a, it is d whole: a d that grows only shrinks the allowed rows of an
+// ancestor.
 func (e *filterEval) denied(d, a rows) rows {
 	switch {
 	case a.kind == rowsAll:
 		return none
 	case a.kind == rowsNone || d.kind == rowsNone:
 		return d
+	case d.kind == rowsUnknown && a.kind == rowsSome && !e.approx:
+		return rows{kind: rowsUnknown, except: distinct(append(slices.Clone(d.except), a.groups...))}
 	case a.kind == rowsUnknown || d.kind == rowsUnknown || d.kind == rowsNot || e.approx:
 		return d
 	}
@@ -597,12 +655,16 @@ func complement(x rows) rows {
 	return rows{kind: rowsUnknown}
 }
 
-// subtract is a ∖ d, or what of it the predicates can write: an unknown d,
-// or any d under the first approximation, leaves nothing.
+// subtract is a ∖ d, or what of it the predicates can write: an unknown d
+// leaves the rows of a it does not hold, those of its exception, and any d
+// under the first approximation leaves nothing.
 func (e *filterEval) subtract(a, d rows) rows {
 	switch {
 	case d.kind == rowsNone || a.kind == rowsNone:
 		return a
+	case d.kind == rowsUnknown && len(d.except) > 0 && !e.approx:
+		// a ∖ d holds a ∩ except, as d ⊆ all ∖ except
+		return e.subtract(a, rows{kind: rowsNot, groups: d.except})
 	case d.kind == rowsAll || d.kind == rowsUnknown || e.approx:
 		return none
 	}

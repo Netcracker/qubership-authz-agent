@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	neturl "net/url"
 	"regexp"
@@ -193,35 +194,11 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	if urlResourceRE.MatchString(decl.URL) {
 		return stateCall(decl.Name, spectables.StateError)
 	}
-	path := urlPathStart(decl.URL)
-	var u urlBuilder
-	last := 0
-	for _, loc := range placeholderRE.FindAllStringIndex(decl.URL, -1) {
-		u.text(decl.URL[last:loc[0]])
-		last = loc[1]
-		m := decl.URL[loc[0]:loc[1]]
-		expr := m[2 : len(m)-1]
-		if !strings.HasPrefix(expr, "subject.") && !strings.HasPrefix(expr, "resource") {
-			u.text(m)
-			continue
-		}
-		v, ok := placeholderValue(expr, req, pips)
-		if !ok || v == nil {
-			u.text(m)
-			continue
-		}
-		if loc[0] < path {
-			// a value before the path would name the host the agent's
-			// token is sent to
-			return stateCall(decl.Name, spectables.StateError)
-		}
-		if !u.value(v) {
-			return stateCall(decl.Name, spectables.StateError)
-		}
-	}
-	u.text(decl.URL[last:])
-	url, ok := u.url()
-	if !ok {
+	url, err := callURL(decl.URL, func(expr string) jsonvalue.Value {
+		v, _ := placeholderValue(expr, req, pips)
+		return v
+	})
+	if err != nil {
 		return stateCall(decl.Name, spectables.StateError)
 	}
 	headers := tenantHeaders(req)
@@ -249,6 +226,40 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 			ast.ObjectTerm(ast.Item(ast.StringTerm("requestAttributes"), body))))
 	}
 	return ast.ObjectTerm(items...)
+}
+
+// callURL returns the url a call of a PIP whose url is written as url
+// calls, value giving the value of each placeholder of the subject or the
+// resource, nil for none, and why the agent does not call it otherwise. A
+// placeholder without a value stays as written, and so does a placeholder of
+// another source; either keeps a { that a url refuses. A value before the
+// path would name the host the agent's token is sent to.
+func callURL(url string, value func(expr string) jsonvalue.Value) (string, error) {
+	path := urlPathStart(url)
+	var u urlBuilder
+	last := 0
+	for _, loc := range placeholderRE.FindAllStringIndex(url, -1) {
+		u.text(url[last:loc[0]])
+		last = loc[1]
+		m := url[loc[0]:loc[1]]
+		expr := m[2 : len(m)-1]
+		var v jsonvalue.Value
+		if strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
+			v = value(expr)
+		}
+		switch {
+		case v == nil:
+			return "", fmt.Errorf("the url keeps %s as written, since no value is put in for it, and a url refuses its {", m)
+		case loc[0] < path && !strings.Contains(url, "://"):
+			return "", fmt.Errorf("the url has no scheme and host, so no value is put in, %s included", m)
+		case loc[0] < path:
+			return "", fmt.Errorf("the placeholder %s is in the host of the url, where no value is put", m)
+		case !u.value(v):
+			return "", fmt.Errorf("%s selects nothing, so it has no text to put in the url", m)
+		}
+	}
+	u.text(url[last:])
+	return u.url()
 }
 
 // urlRefused holds the characters java.net.URI refuses in a url; it refuses a
@@ -323,21 +334,28 @@ func (u *urlBuilder) value(v jsonvalue.Value) bool {
 	return true
 }
 
-// url returns the url built, and false where the agent does not call it, so
+// url returns the url built, and an error where the agent does not call it, so
 // that its source fails: a url with a character of [urlRefused], which
 // java.net.URI refuses too, so the legacy service's call fails before it is
 // made; a url with a second # or one that package net/url does not parse;
 // and a url whose path has a segment that a value put in or touches and
 // that is empty, . or .., which would call another resource of the service
 // than the one the template names.
-func (u *urlBuilder) url() (string, bool) {
+func (u *urlBuilder) url() (string, error) {
 	s := u.b.String()
-	if strings.ContainsAny(s, urlRefused) || strings.Count(s, "#") > 1 {
-		return "", false
+	if strings.ContainsAny(s, urlRefused) {
+		return "", errors.New("the url has a space, a quote, or another character a url refuses")
+	}
+	if strings.Count(s, "#") > 1 {
+		return "", errors.New("the url has a second #")
 	}
 	parsed, err := neturl.Parse(s)
 	if err != nil {
-		return "", false
+		var ue *neturl.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return "", fmt.Errorf("the url does not parse: %w", err)
 	}
 	start := len(s)
 	if parsed.Host != "" {
@@ -364,13 +382,13 @@ func (u *urlBuilder) url() (string, bool) {
 		if seg := s[from:to]; seg == "" || seg == "." || seg == ".." {
 			for _, v := range u.values {
 				if v[0] <= to && v[1] >= from {
-					return "", false
+					return "", fmt.Errorf("a value makes a segment of the path of the url %q", seg)
 				}
 			}
 		}
 		from = to
 	}
-	return s, true
+	return s, nil
 }
 
 func mapsKeys(m map[string]string) func(func(string) bool) {

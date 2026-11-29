@@ -79,7 +79,9 @@ then. On the internal port, its `snapshots` member lists each tenant of the last
 snapshot it answers from, the sets, policies, and PIPs that fail permanently (`failures`), what the load left out
 (`dropped`), and the `rejected` reason of a candidate that was not published; its `orphans` member lists the elements
 that name no tenant. A check request whose decision depends on a part listed under `failures` is denied with a reason
-that starts with `PIP resolution failed`; the rest of the tenant is served. A load writes a warning for each element
+that starts with `PIP resolution failed`; the rest of the tenant is served. A part marked `"filter": true`, such as a
+parameter of a customPredicate, is read only by check/filter: a filter request that reaches it answers DENY, and a
+check request neither depends on it nor names it in its reason. A load writes a warning for each element
 under `orphans` or `dropped`, each part under `failures`, and each tenant whose candidate is rejected, unless the
 previous load had the same one. An element is the same when its kind, its ID, and the reason match, whatever its
 position in the document; the warning and `/health` name a set or a PIP declaration by its position in this load's

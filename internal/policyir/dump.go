@@ -217,8 +217,9 @@ func formatAtom(a Atom, brief bool) string {
 // its source spelling, such as resource.a or subject.roles; a literal, a PIP
 // name, and a key are Go-quoted, so a literal is told apart from an attribute.
 // A resource path with a character outside printable ASCII is Go-quoted too,
-// as resource"['a\nb']", so the dump keeps one node per line. A list of
-// several items also prints its raw token.
+// as resource"['a\nb']", so the dump keeps one node per line. The null
+// literal prints as null, apart from the path resource.null that it reads. A
+// list of several items also prints its raw token.
 func FormatOperand(o Operand) string { return formatOperand(o, false) }
 
 func formatOperand(o Operand, brief bool) string {
@@ -228,6 +229,9 @@ func formatOperand(o Operand, brief bool) string {
 	case ResourceType:
 		return "resourceType"
 	case Resource:
+		if v.Null {
+			return "null"
+		}
 		path := v.Path
 		if v.TrailingDot {
 			path += "."

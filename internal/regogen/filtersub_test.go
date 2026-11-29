@@ -657,3 +657,155 @@ func TestACustomParameterFailsTheFilterWhereItsSourceIsInError(t *testing.T) {
 		})
 	}
 }
+
+// The values of a permission scope key go into a predicate once each, the
+// number 1 apart from the string "1", and 5 and 5.0 as one, in the order a
+// java.util.HashSet of them iterates: r2 before r1, whose String.hashCode
+// falls in the last of the 16 buckets, as the legacy service writes them. A
+// number is placed by the String.hashCode of its text; no recorded answer
+// shows where the legacy service places one. The
+// orders of the values that share a bucket are those of JDK 21: eight values
+// in a bucket of 16 keep the table and their order of insertion, a ninth value
+// in a bucket of 16 doubles the table and puts a, alone in bucket 1 of 32,
+// first; ten values of one hash double it twice, and a, in bucket 33 of 64,
+// comes last.
+func TestAPermissionScopeKeyWritesItsValuesInHashSetOrder(t *testing.T) {
+	scope := func(vals ...jsonvalue.Value) placeholderSetup {
+		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
+			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}
+	}
+	for _, tc := range []struct {
+		name        string
+		setup       placeholderSetup
+		rsql, mongo string
+	}{
+		{"two values", scope("r1", "r2"), `c=in=("r2", "r1")`, `{ {"c": {"$in": [ "r2", "r1" ]}} }`},
+		{"two values the scope lists in the other order", scope("r2", "r1"), `c=in=("r2", "r1")`, `{ {"c": {"$in": [ "r2", "r1" ]}} }`},
+		{"three values whose buckets are in neither sorted nor written order", scope("r1", "q", "r2"),
+			`c=in=("r2", "q", "r1")`, `{ {"c": {"$in": [ "r2", "q", "r1" ]}} }`},
+		{"a number and a string of the same text", scope(jsonvalue.Number("1"), "1"),
+			`c=in=("1", "1")`, `{ {"c": {"$in": [ "1", "1" ]}} }`},
+		{"a value the scope repeats", scope("r1", "r1", jsonvalue.Number("5"), jsonvalue.Number("5.0")),
+			`c=in=("5", "r1")`, `{ {"c": {"$in": [ "5", "r1" ]}} }`},
+		{"eight values in one bucket of 16", scope("p11", "p22", "p33", "p44", "p55", "p66", "p77", "a"),
+			`c=in=("p11", "p22", "p33", "p44", "p55", "p66", "p77", "a")`,
+			`{ {"c": {"$in": [ "p11", "p22", "p33", "p44", "p55", "p66", "p77", "a" ]}} }`},
+		{"nine values in one bucket of 16", scope("p11", "p22", "p33", "p44", "p55", "p66", "p77", "p88", "a"),
+			`c=in=("a", "p11", "p22", "p33", "p44", "p55", "p66", "p77", "p88")`, `{ {"c": {"$in": [ "a", "p11", "p22", "p33", "p44", "p55", "p66", "p77", "p88" ]}} }`},
+		{"ten values of one hash beside another", scope("AaAaAaAa", "AaAaAaBB", "AaAaBBAa", "AaAaBBBB", "AaBBAaAa",
+			"AaBBAaBB", "AaBBBBAa", "AaBBBBBB", "BBAaAaAa", "BBAaAaBB", "a"),
+			`c=in=("AaAaAaAa", "AaAaAaBB", "AaAaBBAa", "AaAaBBBB", "AaBBAaAa", "AaBBAaBB", "AaBBBBAa", "AaBBBBBB", "BBAaAaAa", "BBAaAaBB", "a")`, `{ {"c": {"$in": [ "AaAaAaAa", "AaAaAaBB", "AaAaBBAa", "AaAaBBBB", "AaBBAaAa", "AaBBAaBB", "AaBBBBAa", "AaBBBBBB", "BBAaAaAa", "BBAaAaBB", "a" ]}} }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${" + tc.setup.name + "})"},
+				tc.setup)
+			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.rsql {
+				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.rsql)
+			}
+			fa = predicateAnswer(t, "ALLOW", map[string]string{"mongodbPredicate": `{"c": {"$in": ${` + tc.setup.name +
+				`}}}`}, tc.setup)
+			if got := fa.Text[policyir.DialectMongoDB]; got != tc.mongo {
+				t.Errorf("mongodb text = %q, want %q", got, tc.mongo)
+			}
+		})
+	}
+}
+
+// ${subject.permissions} writes the permissions in the order a
+// java.util.HashSet of them iterates. The orders below are those of JDK 21,
+// literals rather than the output of the agent: fourteen names grow the table
+// past its 16 buckets, and r1 and r2 stand out of text order in 16 buckets.
+func TestThePermissionsAreWrittenInHashSetOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, granted, want string
+	}{
+		{"fourteen names",
+			`["read", "write", "delete", "list", "export", "import", "approve", "reject", "archive", "restore", "share", "audit", "admin", "view"]`,
+			`c=in=("read", "import", "restore", "admin", "archive", "list", "delete", "view", "approve", "reject", "audit", "share", "write", "export")`},
+		{"two names", `["r1", "r2"]`, `c=in=("r2", "r1")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := roles(`["admin"]`)
+			req := Request{Claims: mustDecode(t, claims).(*jsonvalue.Object)}
+			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			setup := placeholderSetup{name: "subject.permissions", req: req,
+				pips: mapping(`{"subject.roles": {"admin": `+tc.granted+`}}`, `null`)}
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${subject.permissions})"}, setup)
+			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.want {
+				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.want)
+			}
+		})
+	}
+}
+
+// A pass of an iterate evaluates the policies and the nested sets of its
+// set, each nested set with its own rules: a policy that allows a==1 and
+// nested sets that allow b==2 and c==3 allow the rows of all three.
+func TestAnIterateOverASetWithNestedSetsReadsEachSetsOwnRules(t *testing.T) {
+	rule := func(id, predicate string) string {
+		return `{"ruleId": "` + id + `", "target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "` +
+			predicate + `"}`
+	}
+	policy := func(id, predicate string) string {
+		return `{"policyId": "` + id + `", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [` + rule("r"+id, predicate) + `]}`
+	}
+	nested := func(id, predicate string) string {
+		return `{"policySetId": "` + id + `", "name": "` + id + `", "status": "ACTIVE", "target": "true",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [` + policy("p"+id, predicate) + `]}`
+	}
+	for _, tc := range []struct{ name, sets, want string }{
+		{"a policy and a nested set", nested("n1", "b==2"), `(a==1),(b==2)`},
+		{"a policy and two nested sets", nested("n1", "b==2") + ", " + nested("n2", "c==3"), `(a==1),(b==2),(c==3)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := `{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+				"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+				"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+				"policies": [` + policy("p1", "a==1") + `], "policySets": [` + tc.sets + `]}]}`
+			exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			tree, ok := exp.Trees["t1"]
+			if !ok {
+				t.Fatalf("FromRegular: no tree of t1; failed %v, dropped %v", exp.Failed, exp.Dropped)
+			}
+			m, err := GenerateFilter(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("GenerateFilter: %v", err)
+			}
+			fa := placeholderAnswer(t, m, placeholderSetup{iterate: true, req: Request{Scope: &Scope{
+				Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": {"v"}}}}}})
+			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.want {
+				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.want)
+			}
+		})
+	}
+}
+
+// A permission scope key that the grant of a pass does not hold gives the
+// placeholder no value, and the filter is DENY; a key the grant holds with no
+// value gives an empty list, and the rule writes its predicate.
+func TestAPermissionScopeKeyMissingFromThePassDeniesTheFilter(t *testing.T) {
+	scope := func(grant map[string][]jsonvalue.Value) placeholderSetup {
+		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
+			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{grant}}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup placeholderSetup
+		want  string
+	}{
+		{"a grant without the key", scope(map[string][]jsonvalue.Value{"other": {"v"}}), FilterDeny},
+		{"a grant with the key and no value", scope(map[string][]jsonvalue.Value{"k": {}}), FilterCondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${subject.permissionScope.k})"},
+				tc.setup)
+			if fa.Result != tc.want {
+				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tc.want)
+			}
+		})
+	}
+}
