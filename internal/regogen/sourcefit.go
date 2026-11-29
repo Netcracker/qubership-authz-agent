@@ -69,35 +69,18 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	if _, err := pipPath(decl); err != nil {
 		reject(err)
 	}
-	if urlResourceRE.MatchString(decl.URL) {
+	switch {
+	case decl.URL == "":
+	case urlResourceRE.MatchString(decl.URL):
 		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url reads the resource, which a call never puts in"})
-	}
-	path := urlPathStart(decl.URL)
-	var exprs []string
-	// the url with a value in place of each placeholder pipCall fills
-	literal := placeholderRE.ReplaceAllStringFunc(decl.URL, func(m string) string {
-		// ${resourceType} stays as written in a url (placeholderValue)
-		expr := m[2 : len(m)-1]
-		if expr != "resourceType" && (strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource")) {
-			return "v"
+	default:
+		if _, err := callURL(decl.URL, g.urlValue); err != nil {
+			g.fail(Failure{Set: set, PIP: decl.Name, Reason: err.Error()})
 		}
-		return m
-	})
-	if decl.URL != "" && (strings.ContainsAny(literal, urlRefused) || strings.Count(literal, "#") > 1) {
-		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url keeps a text a url refuses, such as " +
-			"a placeholder of another source"})
 	}
-	for _, loc := range placeholderRE.FindAllStringSubmatchIndex(decl.URL, -1) {
-		expr := decl.URL[loc[2]:loc[3]]
-		if strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
-			switch {
-			case loc[0] < path && !strings.Contains(decl.URL, "://"):
-				g.fail(Failure{Set: set, PIP: decl.Name,
-					Reason: fmt.Sprintf("the url has no scheme and host, so no value is put in, ${%s} included", expr)})
-			case loc[0] < path:
-				g.fail(Failure{Set: set, PIP: decl.Name,
-					Reason: fmt.Sprintf("the placeholder ${%s} is in the host of the url, where no value is put", expr)})
-			}
+	var exprs []string
+	for _, m := range placeholderRE.FindAllStringSubmatch(decl.URL, -1) {
+		if expr := m[1]; strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
 			exprs = append(exprs, expr)
 		}
 	}
@@ -126,6 +109,38 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	return out
 }
 
+// urlValue returns a value that the placeholder expr of a url may put in on
+// some request, as [placeholderValue] gives it, and nil where it puts in none
+// on any: a built-in attribute of the subject, a HEADER or TOKEN PIP, and the
+// permissions of a tenant with a MAPPING PIP give one. [Module.ResolveSubject]
+// leaves any other PIP absent, as it leaves a GENERAL PIP, which the module
+// calls itself.
+func (g *gen) urlValue(expr string) jsonvalue.Value {
+	attr, ok := strings.CutPrefix(expr, "subject.")
+	if !ok {
+		v, _ := placeholderValue(expr, &Request{}, g.tree.PIP)
+		return v
+	}
+	const some = "v"
+	switch {
+	case attr == string(policyir.SubjectPermissions):
+		if slices.ContainsFunc(g.tree.PIPs, func(p *policyir.PIP) bool {
+			return p.Type == policyir.PIPMapping && p.Isolated == ""
+		}) {
+			return some
+		}
+		return nil
+	case slices.Contains([]policyir.SubjectAttr{policyir.SubjectID, policyir.SubjectName, policyir.SubjectType,
+		policyir.SubjectServiceAccount, policyir.SubjectRoles, policyir.SubjectScopes, policyir.SubjectIsM2M},
+		policyir.SubjectAttr(attr)), strings.HasPrefix(attr, "permissionScope."):
+		return some
+	}
+	if p, ok := g.tree.PIP(expr); ok && p.Isolated == "" && (p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken) {
+		return some
+	}
+	return nil
+}
+
 // predicateSources checks the sources that the filter predicates of the tree
 // read, by a placeholder of a template or by the first word of a parameter of
 // a customPredicate, as [substituter] reads them. A source that fails the
@@ -142,21 +157,21 @@ func (g *gen) predicateSources() []Rejection {
 	// EachPredicates: the simplified groups, then each set's rules before its
 	// child sets
 	type scope struct {
-		set     string
-		iterate bool
+		set, policy, rule string
+		iterate           bool
 	}
 	var scopes []scope
 	for _, sg := range g.tree.Simplified {
-		for range sg.Policies {
-			scopes = append(scopes, scope{set: sg.ID})
+		for _, p := range sg.Policies {
+			scopes = append(scopes, scope{set: sg.ID, policy: p.ID})
 		}
 	}
 	var walk func(s *policyir.PolicySet, iterate bool)
 	walk = func(s *policyir.PolicySet, iterate bool) {
 		iterate = iterate || s.Iterate != nil
 		for _, p := range s.Policies {
-			for range p.Rules {
-				scopes = append(scopes, scope{set: s.ID, iterate: iterate})
+			for _, r := range p.Rules {
+				scopes = append(scopes, scope{set: s.ID, policy: p.ID, rule: r.ID, iterate: iterate})
 			}
 		}
 		for _, c := range s.Sets {
@@ -172,8 +187,45 @@ func (g *gen) predicateSources() []Rejection {
 		sc := scopes[i]
 		i++
 		out = append(out, g.predicateSource(p, sc.set, where, sc.iterate)...)
+		g.customParams(p, sc.set, sc.policy, sc.rule)
 	})
 	return out
+}
+
+// customParams records a [Failure] of the policy policy of the set set for
+// each parameter of the customPredicate of p, of the rule rule or of a
+// simplified policy where rule is empty, that denies every row of the filter
+// whatever the request holds ([substituter.param]): a parameter that is not
+// JSON, a list or an object, and text whose first word is empty.
+func (g *gen) customParams(p policyir.Predicates, set, policy, rule string) {
+	if p.Custom == nil {
+		return
+	}
+	of := ""
+	if rule != "" {
+		of = fmt.Sprintf(" of rule %s", rule)
+	}
+	for _, k := range slices.Sorted(maps.Keys(p.Custom.Params)) {
+		var why string
+		switch v, err := jsonvalue.Decode([]byte(p.Custom.Params[k])); x := v.(type) {
+		case nil:
+			if err != nil {
+				why = "is not JSON"
+			}
+		case []jsonvalue.Value:
+			why = "is a list"
+		case *jsonvalue.Object:
+			why = "is an object"
+		case string:
+			if word, _, _ := strings.Cut(x, " "); word == "" {
+				why = "has an empty first word, which names no source"
+			}
+		}
+		if why != "" {
+			g.fail(Failure{Set: set, Policy: policy, Reason: fmt.Sprintf(
+				"the customPredicate parameter %s%s %s, so the filter denies every row", k, of, why)})
+		}
+	}
 }
 
 // predicateSource checks the sources of the predicates p of a rule or a

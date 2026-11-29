@@ -116,7 +116,9 @@ func namesOutsideRule(t *testing.T, msg, rule, source string) bool {
 // the claim of a TOKEN PIP; the unfitness is a jsonPath outside the subset the
 // agent reads, a blank claim, an undeclared name, subject.permissions without
 // a MAPPING PIP, and a url with a resource placeholder, a placeholder in the
-// host or in a url without a scheme, or a text a url refuses.
+// host or in a url without a scheme, a placeholder whose source puts no value
+// into a url (a GENERAL, FILTERED, or undeclared PIP), or a text that a url
+// refuses or package net/url does not parse.
 func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 	const (
 		outside    = "groups[?(!@.off)].n" // a filter the jsonPath subset does not read
@@ -154,6 +156,19 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 		{"a condition over a GENERAL PIP whose url has no scheme and a placeholder",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "/u/${subject.id}"}`,
 			"subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads a GENERAL PIP", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.b}"},
+			{"name": "subject.b", "pipType": "GENERAL", "url": "http://b"}`, "subject.g"},
+		{"a condition over a FILTERED PIP whose url path reads a GENERAL PIP", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "FILTERED", "url": "http://g/u/${subject.b}"},
+			{"name": "subject.b", "pipType": "GENERAL", "url": "http://b"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads an undeclared PIP", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.nosuch}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads the permissions of a tenant with no MAPPING PIP",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissions}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url does not parse", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/a%zz/${subject.id}"}`, "subject.g"},
 		{"a predicate over the permissions of a tenant with no MAPPING PIP",
 			`"rsqlPredicate": "c=in=(${subject.permissions})"`, ``, "subject.permissions"},
 		{"a predicate over the permissions of a tenant whose only MAPPING PIP is isolated, declared twice differently",
@@ -212,9 +227,16 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON", "jsonPath": "` + inside + `"}`},
 		{"a condition over a TOKEN PIP whose claim is inside the subset", `"condition": "subject.t == 'x'"`,
 			`{"name": "subject.t", "pipType": "TOKEN", "claim": "` + inside + `"}`},
-		{"a condition over a GENERAL PIP whose url path reads a declared PIP", `"condition": "subject.g == 'x'"`,
+		{"a condition over a GENERAL PIP whose url path reads a HEADER PIP", `"condition": "subject.g == 'x'"`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.b}"},
-			{"name": "subject.b", "pipType": "GENERAL", "url": "http://b"}`},
+			{"name": "subject.b", "pipType": "HEADER", "header": "X-B"}`},
+		{"a condition over a FILTERED PIP whose url path reads a TOKEN PIP", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "FILTERED", "url": "http://g/u/${subject.b}"},
+			{"name": "subject.b", "pipType": "TOKEN", "claim": "dept"}`},
+		{"a condition over a GENERAL PIP whose url path reads the permissions of a tenant with a MAPPING PIP",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissions}"},
+			{"name": "subject.permissions", "pipType": "MAPPING", "subjectKey": "subject.roles", "customMapping": {}}`},
 		{"a condition over a GENERAL PIP whose requestAttributes read a resource path inside the subset",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
 			"httpMethod": "POST", "requestAttributes": {"ids": "${resource.items[*].id}"}}`},
@@ -299,6 +321,47 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 				return strings.Compare(a.PIP, b.PIP)
 			})
 			if !slices.Equal(got, want) {
+				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
+			}
+		})
+	}
+}
+
+// A customPredicate parameter that denies every row of the filter whatever
+// the request holds is a failure of its policy, which names the rule and the
+// parameter: a list, an object, and text whose first word is empty. A
+// parameter that names a source, names none, or is a scalar fails nothing.
+func TestACustomPredicateParameterThatDeniesEveryRowFailsItsPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, param, why string
+	}{
+		{"a list", `["subject.id"]`, "is a list"},
+		{"an object", `{"a": "subject.id"}`, "is an object"},
+		{"text that starts with a space", `" subject.id"`, "has an empty first word, which names no source"},
+		{"empty text", `""`, "has an empty first word, which names no source"},
+		// controls: a parameter the filter renders
+		{"a source", `"subject.id"`, ""},
+		{"a source and more text", `"subject.id and more"`, ""},
+		{"text that names no source", `"plain"`, ""},
+		{"a number", `7`, ""},
+		{"a boolean", `true`, ""},
+		{"null", `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := sourceTreeOf(t, "", `"customPredicate": {"predicate": "owner", "params": {"x": `+tc.param+`}}`, ``)
+			if err != nil {
+				t.Fatalf("the export reader fails the tenant: %v", err)
+			}
+			m, err := Generate(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var want []Failure
+			if tc.why != "" {
+				want = []Failure{{Set: "s1", Policy: "p1",
+					Reason: "the customPredicate parameter x of rule r1 " + tc.why + ", so the filter denies every row"}}
+			}
+			if !slices.Equal(m.Failures, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
 			}
 		})
