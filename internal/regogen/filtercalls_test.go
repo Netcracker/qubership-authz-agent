@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -102,6 +103,45 @@ func filterCalls(t *testing.T, sets, pips, resourceType, operation string,
 		t.Fatalf("Filter: %v", err)
 	}
 	return fa, maps.Clone(tr.hits)
+}
+
+// A GENERAL PIP that only the conditions of policies of another resource
+// type or operation read is not called by check/filter, as check/resource
+// does not call it: a leaf's status is recorded under the targets above it.
+func TestTheFilterCallsNoPIPOfAPolicyTheRequestDoesNotReach(t *testing.T) {
+	simplified := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "type": "SIMPLIFIED", "tenantId": "t1",
+		"target": "resourceType == 'customer'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [
+		{"policyId": "q", "target": "operation == 'read'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY 'R'", "condition": "%s", "effect": "ALLOW",
+		"tenantId": "t1", "rsqlPredicate": "customerId==1"}]}]}`
+	regular := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "t1",
+		"target": "resourceType == '%s'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [
+		{"policyId": "q", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [{"ruleId": "r", "target": "operation == 'read'", "condition": "%s", "effect": "ALLOW",
+		"tenantId": "t1", "rsqlPredicate": "customerId==1"}]}]}`
+	answers := map[string]fixedAnswer{"g": {http.StatusOK, `["x"]`}}
+	for _, cond := range []string{"resource.customerId IN subject.g", "subject.g == 'x'",
+		"subject.g == 'x' AND resource.a == 'y'"} {
+		for _, tc := range []struct {
+			name, sets, resourceType, operation string
+			calls                               int
+		}{
+			{"a simplified policy of another resource type", fmt.Sprintf(simplified, cond), "doc", "read", 0},
+			{"a set whose target names another resource type", fmt.Sprintf(regular, "customer", cond), "doc", "read", 0},
+			{"a rule whose target names another operation", fmt.Sprintf(regular, "doc", cond), "doc", "write", 0},
+			// controls: the request the policy is for calls the PIP
+			{"a simplified policy of the resource type", fmt.Sprintf(simplified, cond), "customer", "read", 1},
+			{"a rule of the operation", fmt.Sprintf(regular, "doc", cond), "doc", "read", 1},
+		} {
+			t.Run(cond+"/"+tc.name, func(t *testing.T) {
+				_, hits := filterCalls(t, tc.sets, pipsAtHosts("g"), tc.resourceType, tc.operation, answers)
+				if hits["g"] != tc.calls {
+					t.Errorf("check/filter(%s, %s) called subject.g %d times, want %d", tc.resourceType, tc.operation,
+						hits["g"], tc.calls)
+				}
+			})
+		}
+	}
 }
 
 // Once a condition over a failed PIP has vetoed every row, check/filter
