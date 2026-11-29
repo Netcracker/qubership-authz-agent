@@ -86,6 +86,10 @@ type substituter struct {
 	// placeholders that read it.
 	general     map[string]sourceValue
 	permissions *Resolved
+	// values caches the value of each placeholder that reads no permission
+	// scope key, which every pass gives alike: [substituter.source] reads
+	// the pass only for such a key.
+	values map[string]sourceValue
 }
 
 // term returns the predicates preds of the rule key with their
@@ -115,6 +119,35 @@ func (s *substituter) term(preds policyir.Predicates, key string, pass int) (*fe
 		t.custom = ct
 	}
 	return &fexpr{kind: "leaf", term: t}, nil
+}
+
+// check resolves the sources that the predicates preds read in pass, as
+// [substituter.term] does, and renders none of them: a rule whose condition
+// is false gives no rows, and a source of its predicate that fails still
+// denies the filter.
+func (s *substituter) check(preds policyir.Predicates, pass int) error {
+	for _, text := range preds.Text {
+		if _, err := fillTemplate(text, func(name string) (string, error) {
+			_, err := s.source(name, pass)
+			return "", err
+		}); err != nil {
+			return err
+		}
+	}
+	if c := preds.Custom; c != nil {
+		for _, raw := range c.Params {
+			word, _, err := paramWord(raw)
+			if err != nil {
+				return err
+			}
+			if word != "" {
+				if _, err := s.source(word, pass); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // substitute renders each placeholder of text for dialect d and records in
@@ -167,6 +200,21 @@ func fillTemplate(tmpl string, value func(name string) (string, error)) (string,
 
 // source returns the value of the placeholder expr.
 func (s *substituter) source(expr string, pass int) (sourceValue, error) {
+	if v, ok := s.values[expr]; ok {
+		return v, nil
+	}
+	v, err := s.resolve(expr, pass)
+	if err == nil && !strings.HasPrefix(expr, "subject.permissionScope.") {
+		if s.values == nil {
+			s.values = map[string]sourceValue{}
+		}
+		s.values[expr] = v
+	}
+	return v, err
+}
+
+// resolve is [substituter.source] without the cache.
+func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 	if expr == "resourceType" {
 		return sourceValue{kind: valScalar, text: legacyvalue.FilterText(s.req.Body.ResourceType)}, nil
 	}
@@ -325,29 +373,9 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 // for any other word. A boolean or null goes in as it is, and a leading
 // space fails the filter.
 func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
-	v, err := jsonvalue.Decode([]byte(raw))
-	if err != nil {
-		return nil, errDenyAll
-	}
-	var src string
-	switch x := v.(type) {
-	case nil, bool:
-		return x, nil
-	case jsonvalue.Number:
-		src = string(x)
-	case string:
-		src = x
-	default:
-		return nil, errDenyAll
-	}
-	word, _, _ := strings.Cut(src, " ")
-	switch {
-	case word == "":
-		return nil, errDenyAll
-	case word == "resource":
-		return word, nil
-	case !strings.HasPrefix(word, "subject.") && word != "resourceType":
-		return nil, nil
+	word, v, err := paramWord(raw)
+	if err != nil || word == "" {
+		return v, err
 	}
 	sv, err := s.source(word, pass)
 	if err != nil {
@@ -371,6 +399,37 @@ func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 		}
 	}
 	return items, nil
+}
+
+// paramWord returns the placeholder that the customPredicate parameter
+// written as raw reads, as [substituter.param] reads it, or, where it reads
+// none, an empty word and the value it goes in as.
+func paramWord(raw string) (word string, v jsonvalue.Value, err error) {
+	v, err = jsonvalue.Decode([]byte(raw))
+	if err != nil {
+		return "", nil, errDenyAll
+	}
+	var src string
+	switch x := v.(type) {
+	case nil, bool:
+		return "", x, nil
+	case jsonvalue.Number:
+		src = string(x)
+	case string:
+		src = x
+	default:
+		return "", nil, errDenyAll
+	}
+	word, _, _ = strings.Cut(src, " ")
+	switch {
+	case word == "":
+		return "", nil, errDenyAll
+	case word == "resource":
+		return "", word, nil
+	case !strings.HasPrefix(word, "subject.") && word != "resourceType":
+		return "", nil, nil
+	}
+	return word, nil, nil
 }
 
 // renderValue is the text of v in dialect d.

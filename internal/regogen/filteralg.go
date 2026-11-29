@@ -535,12 +535,18 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 		if r.effect != "ALLOW" && r.effect != "DENY" {
 			continue
 		}
-		// the predicate of a rule whose target holds is substituted before
-		// its condition decides whether the rule gives rows
+		// the sources of the predicate of a rule whose target holds are
+		// read before its condition decides whether the rule gives rows, and
+		// the predicate is written only where it does
 		var term *fexpr
 		if hasPredicate(r.preds) {
 			var err error
-			if term, err = e.sub.term(r.preds, prefix+r.ruleID, pass); err != nil {
+			if c.unknown == rowsFalse && c.v != 0 {
+				term, err = e.sub.term(r.preds, prefix+r.ruleID, pass)
+			} else {
+				err = e.sub.check(r.preds, pass)
+			}
+			if err != nil {
 				return pair{}, err
 			}
 		}

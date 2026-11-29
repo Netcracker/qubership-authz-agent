@@ -54,7 +54,9 @@ func alternatingChain(depth int, first int, pad string) string {
 // alternate costs in proportion to the text it returns: the key of each
 // expression is computed once, so the work follows the shared expressions
 // rather than the tree they unfold to. Before, each level doubled the work,
-// and eight levels with predicates of a kilobyte took 72 ms.
+// and eight levels with predicates of a kilobyte took 72 ms. The text itself
+// grows geometrically with the levels, as the shared expressions are written
+// out whole; this test bounds the work for each of its bytes, not the text.
 func TestTheFilterOfAlternatingNestedSetsCostsInProportionToItsText(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
