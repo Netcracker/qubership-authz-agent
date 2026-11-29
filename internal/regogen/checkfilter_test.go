@@ -15,8 +15,11 @@
 package regogen
 
 import (
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
@@ -322,10 +325,9 @@ func (tr *genTree) reachedFailure(s diffSubject) string {
 
 // deniesOverFailure reports whether a rule of tr with a predicate has a
 // condition that reads a source failed for s, directly or through a decision
-// for another operation. Such a rule denies the rows of its predicate
-// (ADR-0098 R11, ADR-0099 R9), and the agent denying the whole list instead
-// is a narrowing that awaits an owner decision; an ALLOW rule denies there as
-// a DENY rule does.
+// for another operation: the rule denies the rows of its predicate (ADR-0098
+// R11, ADR-0099 R9), and the agent denies the whole list instead, which awaits
+// an owner decision; an ALLOW rule denies there as a DENY rule does.
 func (tr *genTree) deniesOverFailure(s diffSubject) bool {
 	failed := s.failed()
 	found := false
@@ -336,14 +338,110 @@ func (tr *genTree) deniesOverFailure(s diffSubject) bool {
 					continue
 				}
 				c := r.cond.text()
-				for _, f := range failed {
-					found = found || strings.Contains(c, f)
-				}
-				found = found || len(failed) > 0 && strings.Contains(c, "on resource")
+				found = found || slices.ContainsFunc(failed, func(f string) bool { return strings.Contains(c, f) }) ||
+					len(failed) > 0 && strings.Contains(c, "on resource")
 			}
 		}
 	})
 	return found
+}
+
+// withFailedTargets is tr with the target of each set and policy that reads
+// a source of failed replaced by value, and reports whether it replaced any.
+func (tr *genTree) withFailedTargets(failed []string, value string) (*genTree, bool) {
+	reads := func(text string) bool {
+		return slices.ContainsFunc(failed, func(f string) bool { return strings.Contains(text, f) })
+	}
+	c, replaced := tr.clone(), false
+	c.eachSet(func(set *genSet) {
+		if reads(set.target) {
+			set.target, replaced = value, true
+		}
+		for _, p := range set.policies {
+			if reads(p.target) {
+				p.target, replaced = value, true
+			}
+		}
+	})
+	return c, replaced
+}
+
+// checksOf generates check/resource of each folded reading of tr, and reports
+// false where the generator refuses one.
+func checksOf(t *testing.T, tr *genTree) ([]diffCheck, bool) {
+	t.Helper()
+	var checks []diffCheck
+	readings := []bool{false}
+	if tr.reads("on resource") {
+		readings = append(readings, true)
+	}
+	for _, readOnly := range readings {
+		ft, err := tr.folded(readOnly).export()
+		if err != nil {
+			t.Fatalf("export of the folded tree: %v\n%s", err, tr.folded(readOnly).policySets())
+		}
+		m, err := Generate(ft, table(t), DefaultOptions())
+		if err != nil {
+			return nil, false
+		}
+		checks = append(checks, diffCheck{m, prepareAllow(t, m)})
+	}
+	return checks, true
+}
+
+// diffFilter is a generated module of check/filter with its query.
+type diffFilter struct {
+	m  *Module
+	pq rego.PreparedEvalQuery
+}
+
+// admits reports whether the answer of f for s admits r in d.
+func (f diffFilter) admits(t *testing.T, s diffSubject, d policyir.Dialect, r diffRow) bool {
+	t.Helper()
+	fa := evalFilter(t, f.m, f.pq, Request{Body: Body{Operation: "read", ResourceType: "doc"},
+		Values: s.values, Roles: s.mmSubject.roles})
+	g, ok, err := answerFormula(fa, d)
+	if err != nil || !ok {
+		return false
+	}
+	admits, err := compileFormula(g, func(a string) (rowPredicate, error) { return compileAtom(d, a) })
+	return err == nil && admits(r.text()) == isTrue
+}
+
+// narrowsOnlyThroughAFailedTarget reports whether tr has a set or policy
+// target that reads a source failed for s, and the filter of tr with every
+// such target true and the filter with every such target false both admit r
+// in d. The filter cannot name the rows such a node gives and leaves them
+// out, which awaits an owner decision; a narrowing that stays once the target
+// is known comes from another node. cache holds the two filters by the
+// sources that failed.
+func (tr *genTree) narrowsOnlyThroughAFailedTarget(t *testing.T, cache map[string][]diffFilter, s diffSubject,
+	d policyir.Dialect, r diffRow) bool {
+	t.Helper()
+	failed := s.failed()
+	key := strings.Join(failed, ",")
+	filters, ok := cache[key]
+	if !ok {
+		for _, v := range []string{"true", "false"} {
+			c, replaced := tr.withFailedTargets(failed, v)
+			if !replaced {
+				break
+			}
+			tree, err := c.export()
+			if err != nil {
+				t.Fatalf("export: %v\n%s", err, c.policySets())
+			}
+			m, err := GenerateFilter(tree, table(t), DefaultOptions())
+			if err != nil {
+				filters = nil
+				break
+			}
+			filters = append(filters, diffFilter{m, prepareFilter(t, m)})
+		}
+		cache[key] = filters
+	}
+	return len(filters) == 2 &&
+		!slices.ContainsFunc(filters, func(f diffFilter) bool { return !f.admits(t, s, d, r) })
 }
 
 // diffCheck is a generated module of check/resource with its query.
@@ -361,10 +459,15 @@ func (c diffCheck) allows(t *testing.T, s diffSubject, r diffRow) bool {
 
 // The relations the comparison checks, by the name a known failure lists.
 const (
-	relWider       = "wider"        // the filter admits a row the folded check denies
-	relNarrower    = "narrower"     // the filter leaves out a row the check allows whatever the failed sources held
-	relUnreadable  = "unreadable"   // the text of the filter is not one the dialect evaluators read
-	relFailureDeny = "failure-deny" // a part that fails as a source is reached, and the filter is not DENY
+	relWider    = "wider"    // the filter admits a row the folded check denies
+	relNarrower = "narrower" // the filter leaves out a row the check allows whatever the failed sources held
+	// relNarrowerPending is relNarrower where a rule denies over a failed
+	// source ([genTree.deniesOverFailure]) or goes once the targets that read
+	// one are known ([genTree.narrowsOnlyThroughAFailedTarget]), which awaits an
+	// owner decision
+	relNarrowerPending = relNarrower + " (owner decision pending)"
+	relUnreadable      = "unreadable"   // the text of the filter is not one the dialect evaluators read
+	relFailureDeny     = "failure-deny" // a part that fails as a source is reached, and the filter is not DENY
 )
 
 // checkFilterViolations asks tr about every subject and returns, by relation,
@@ -392,22 +495,13 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject) (m
 	if err != nil {
 		return nil, false
 	}
-	var checks []diffCheck
-	readings := []bool{false}
-	if tr.reads("on resource") {
-		readings = append(readings, true)
+	checks, ok := checksOf(t, tr)
+	if !ok {
+		return nil, false
 	}
-	for _, readOnly := range readings {
-		ft, err := tr.folded(readOnly).export()
-		if err != nil {
-			t.Fatalf("export of the folded tree: %v\n%s", err, tr.folded(readOnly).policySets())
-		}
-		m, err := Generate(ft, table(t), DefaultOptions())
-		if err != nil {
-			return nil, false
-		}
-		checks = append(checks, diffCheck{m, prepareAllow(t, m)})
-	}
+	// the filters of tr with the targets that read a source failed for a
+	// subject known, by the sources that failed
+	targeted := map[string][]diffFilter{}
 	fq := prepareFilter(t, filter)
 	narrowing := !tr.reads("resource.") && !tr.hasPredicate("bad")
 	// A simplified set has no QueryDSL predicate, so its rows have no
@@ -473,8 +567,8 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject) (m
 						continue
 					}
 					rel := relNarrower
-					if tr.deniesOverFailure(s) {
-						rel += " (owner decision pending)"
+					if tr.deniesOverFailure(s) || tr.narrowsOnlyThroughAFailedTarget(t, targeted, s, d, r) {
+						rel = relNarrowerPending
 					}
 					note(rel, fmt.Sprintf("for %s, %s: check/filter(read) = %s leaves it out in %s; "+
 						"check/resource(read) of the folded tree allows it whatever the failed sources %v held",
@@ -600,20 +694,11 @@ func checkFilterNamedTrees() map[string]*genTree {
 // The rows check/filter admits are those check/resource allows for the same
 // subject when the predicate of each rule is its condition on the row
 // (ADR-0099 R1): never more, and no fewer where no rule of the agent's own
-// narrows them. The trees are the named shapes and generated ones; a
+// narrows them. The trees are the named shapes and the ones seed 1 draws; a
 // difference is listed in testdata/known-failures/checkfilter.txt by tree and
-// relation. REGOGEN_CHECKFILTER_TREES sets how many trees are generated, and
-// REGOGEN_CHECKFILTER_SEED draws them from another seed, where every
-// difference in a generated tree fails the test, listed or not.
+// relation. REGOGEN_CHECKFILTER_TREES sets how many trees are generated.
 func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
-	seed, trees, explore := uint64(1), 48, false
-	if s := os.Getenv("REGOGEN_CHECKFILTER_SEED"); s != "" {
-		v, err := strconv.ParseUint(s, 10, 64)
-		if err != nil {
-			t.Fatalf("REGOGEN_CHECKFILTER_SEED=%q: %v", s, err)
-		}
-		seed, explore = v, true
-	}
+	trees := 48
 	if s := os.Getenv("REGOGEN_CHECKFILTER_TREES"); s != "" {
 		v, err := strconv.Atoi(s)
 		if err != nil {
@@ -623,30 +708,158 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 	} else if testing.Short() {
 		trees = 8
 	}
-	type tcase struct {
-		key   string
-		tree  *genTree
-		named bool
-	}
-	var cases []tcase
+	var cases []checkFilterCase
 	named := checkFilterNamedTrees()
 	for _, name := range slices.Sorted(mapKeys(named)) {
-		cases = append(cases, tcase{"named/" + name, named[name], true})
+		cases = append(cases, checkFilterCase{"named/" + name, named[name], true})
 	}
-	// Half the generated trees keep the resource out of conditions and
-	// targets, so that the relation narrower holds them.
-	g := newTreeGen(seed)
-	g.preds = diffPredicates
-	for i := range trees {
-		g.subjectOnly = i%2 == 1
-		cases = append(cases, tcase{fmt.Sprintf("generated/%d", i), g.tree(), false})
-	}
+	cases = append(cases, generatedCheckFilterCases(1, trees)...)
 
 	known := loadKnownFailures(t, "checkfilter")
+	found, ran := checkFilterCases(t, cases, func(c checkFilterCase, key string) bool {
+		_, listed := known.entries[key]
+		return !listed && !c.named
+	})
+	for _, key := range slices.Sorted(maps.Keys(ran)) {
+		known.report(t, key, found[key])
+	}
+	known.checkListed(t, "named/")
+	if !testing.Short() && os.Getenv("REGOGEN_CHECKFILTER_TREES") == "" {
+		known.checkListed(t, "generated/")
+	}
+}
+
+// checkFilterRandomTrees is how many trees a run of
+// [TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed] draws: a
+// few seconds of work.
+const checkFilterRandomTrees = 48
+
+// The relation of [TestTheFilterAdmitsTheRowsTheCheckAllows] holds on the
+// trees of a seed that each run draws anew, so that the runs together search
+// trees the corpus of seed 1 does not hold. REGOGEN_CHECKFILTER_SEED repeats
+// the trees of a seed, and REGOGEN_CHECKFILTER_TREES sets how many are drawn.
+// A tree narrower where a rule denies over a failed source, or narrower only
+// while a target that reads one is unknown ([relNarrowerPending]), awaits the
+// owner's decision and is logged;
+// any other difference fails the run, with its seed and its shrunk tree.
+func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("draws trees for seconds")
+	}
+	seed := rand.Uint64()
+	if s := os.Getenv("REGOGEN_CHECKFILTER_SEED"); s != "" {
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			t.Fatalf("REGOGEN_CHECKFILTER_SEED=%q: %v", s, err)
+		}
+		seed = v
+	}
+	trees := checkFilterRandomTrees
+	if s := os.Getenv("REGOGEN_CHECKFILTER_TREES"); s != "" {
+		v, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatalf("REGOGEN_CHECKFILTER_TREES=%q: %v", s, err)
+		}
+		trees = v
+	}
+	t.Logf("REGOGEN_CHECKFILTER_SEED=%d repeats this run", seed)
+	pending := func(key string) bool { return strings.HasSuffix(key, "/"+relNarrowerPending) }
+	found, _ := checkFilterCases(t, generatedCheckFilterCases(seed, trees),
+		func(_ checkFilterCase, key string) bool { return !pending(key) })
+	for _, key := range slices.Sorted(maps.Keys(found)) {
+		if pending(key) {
+			t.Logf("REGOGEN_CHECKFILTER_SEED=%d %s: %s", seed, key, found[key])
+			continue
+		}
+		t.Errorf("REGOGEN_CHECKFILTER_SEED=%d %s: %s", seed, key, found[key])
+	}
+}
+
+// FuzzCheckFilter holds one tree to the relation of
+// [TestTheFilterAdmitsTheRowsTheCheckAllows]: the generator draws it from the
+// fuzzer's bytes, and once they run out, from a source the bytes seed. A
+// difference other than the one awaiting the owner's decision fails it.
+// make fuzz-checkfilter runs it; go test runs the seeds below alone.
+func FuzzCheckFilter(f *testing.F) {
+	for _, seed := range [][]byte{nil, []byte("PARITY_A"), {0, 1, 2, 3, 4, 5, 6, 7, 8}, {0xff, 0x10, 0x7f, 0x3c}} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		subjects := diffSubjects(t)
+		g := &treeGen{rnd: rand.New(newByteSource(data)), preds: diffPredicates}
+		g.subjectOnly = len(data) > 0 && data[0]&1 == 1
+		tr := g.tree()
+		vs, ok := checkFilterViolations(t, tr, subjects)
+		if !ok {
+			return
+		}
+		for _, rel := range slices.Sorted(maps.Keys(vs)) {
+			if rel == relNarrowerPending {
+				continue
+			}
+			small, d := shrinkDiffTree(t, tr, subjects, rel, vs[rel])
+			t.Errorf("%s: %s\nshrunk tree:\n%s", rel, d, small.policySets())
+		}
+	})
+}
+
+// byteSource is a [rand.Source] that returns the bytes of data eight at a
+// time, and then the values of a PCG seeded by a hash of data, so that the
+// fuzzer's bytes steer the first draws of the generator and any data draws a
+// whole tree.
+type byteSource struct {
+	data []byte
+	rest *rand.PCG
+}
+
+func newByteSource(data []byte) *byteSource {
+	h := fnv.New64a()
+	h.Write(data)
+	s := h.Sum64()
+	return &byteSource{data: data, rest: rand.NewPCG(s, s^0x9e3779b97f4a7c15)}
+}
+
+func (b *byteSource) Uint64() uint64 {
+	if len(b.data) == 0 {
+		return b.rest.Uint64()
+	}
+	var buf [8]byte
+	n := copy(buf[:], b.data)
+	b.data = b.data[n:]
+	return binary.LittleEndian.Uint64(buf[:])
+}
+
+// checkFilterCase is a tree [checkFilterCases] asks about, under the key its
+// differences are reported by.
+type checkFilterCase struct {
+	key   string
+	tree  *genTree
+	named bool
+}
+
+// generatedCheckFilterCases draws n trees from seed, keyed generated/<i>.
+// Half of them keep the resource out of conditions and targets, so that the
+// relation narrower holds them.
+func generatedCheckFilterCases(seed uint64, n int) []checkFilterCase {
+	g := newTreeGen(seed)
+	g.preds = diffPredicates
+	var cases []checkFilterCase
+	for i := range n {
+		g.subjectOnly = i%2 == 1
+		cases = append(cases, checkFilterCase{fmt.Sprintf("generated/%d", i), g.tree(), false})
+	}
+	return cases
+}
+
+// checkFilterCases asks about each case on eight workers and returns the
+// differences by <key>/<relation>, with the tree, shrunk where shrink says
+// so; ran holds every key and relation asked about.
+func checkFilterCases(t *testing.T, cases []checkFilterCase,
+	shrink func(c checkFilterCase, key string) bool) (found map[string]string, ran map[string]bool) {
+	t.Helper()
 	subjects := diffSubjects(t)
 	var mu sync.Mutex
-	found := map[string]string{}
-	ran := map[string]bool{}
+	found, ran = map[string]string{}, map[string]bool{}
 	t.Run("trees", func(t *testing.T) {
 		const workers = 8
 		for w := range workers {
@@ -664,7 +877,7 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 					out := map[string]string{}
 					for rel, d := range vs {
 						key := c.key + "/" + rel
-						if _, listed := known.entries[key]; listed && !explore || c.named {
+						if !shrink(c, key) {
 							out[key] = fmt.Sprintf("%s\ntree:\n%s", d, c.tree.policySets())
 							continue
 						}
@@ -673,8 +886,8 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 					}
 					mu.Lock()
 					maps.Copy(found, out)
-					for _, rel := range []string{relWider, relNarrower, relNarrower + " (owner decision pending)",
-						relUnreadable, relFailureDeny} {
+					for _, rel := range []string{relWider, relNarrower, relNarrowerPending, relUnreadable,
+						relFailureDeny} {
 						ran[c.key+"/"+rel] = true
 					}
 					mu.Unlock()
@@ -682,19 +895,7 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 			})
 		}
 	})
-	for _, key := range slices.Sorted(maps.Keys(ran)) {
-		if explore && strings.HasPrefix(key, "generated/") {
-			if d, ok := found[key]; ok {
-				t.Errorf("%s: %s", key, d)
-			}
-			continue
-		}
-		known.report(t, key, found[key])
-	}
-	known.checkListed(t, "named/")
-	if !explore && !testing.Short() && os.Getenv("REGOGEN_CHECKFILTER_TREES") == "" {
-		known.checkListed(t, "generated/")
-	}
+	return found, ran
 }
 
 // shrinkDiffTree removes parts of tr while the relation rel still fails, in
@@ -855,4 +1056,29 @@ func TestAPredicateOverAFailedPIPUnderATargetOverTheResourceDeniesOnlyItsNode(t 
 		})
 	}
 	known.checkListed(t, "failed-pip-under-unknown-target/")
+}
+
+// A narrowing is the owner's to decide only on a row that the filters with
+// the failed target known, true and false, both admit; a row one of them
+// leaves out is left out for another reason.
+func TestANarrowingAwaitsTheOwnerOnlyWhereTheFiltersWithTheTargetKnownAdmitTheRow(t *testing.T) {
+	pred := genPredicates[0] // a==y
+	tr := &genTree{sets: []*genSet{{id: "s1", target: "resourceType == 'doc'", alg: "PERMIT_UNLESS_DENY",
+		policies: []*genPolicy{{id: "p1", target: "subject.g == 'x'", alg: "DENY_UNLESS_PERMIT",
+			rules: []*genRule{{id: "r1", target: "operation == 'read'", effect: "ALLOW", pred: &pred}}}}}}}
+	s := newDiffSubject(t, "ERROR", "x", "x")
+	row := func(a string) diffRow { return diffRow{"a=" + a, map[string]string{"a": a, "b": "y", "c": "x"}} }
+	for _, tc := range []struct {
+		row  diffRow
+		want bool
+	}{
+		{row("y"), true},  // the policy allows it, and without the policy the set does
+		{row("z"), false}, // with the target true, the policy leaves it out
+	} {
+		if got := tr.narrowsOnlyThroughAFailedTarget(t, map[string][]diffFilter{}, s, policyir.DialectRSQL,
+			tc.row); got != tc.want {
+			t.Errorf("narrowsOnlyThroughAFailedTarget(%s) = %v, want %v\n%s", tc.row.name, got, tc.want,
+				tr.policySets())
+		}
+	}
 }
