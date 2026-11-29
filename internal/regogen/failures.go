@@ -82,7 +82,8 @@ func (e *RejectedError) Error() string {
 // request; the tenant stays in service, and the list is what a health check
 // reports. Every such part fails as a source, as a PIP whose call failed
 // does: where it is reached, the resource is denied with the decision
-// unknown, whatever the other parts give.
+// unknown, whatever the other parts give. A part marked [Failure.Filter] is
+// the exception: only check/filter reads it, and it denies the filter alone.
 //
 // A set the legacy service never evaluates ([policyir.PolicySet.AlwaysFails]),
 // a set that a damaged export leaves unusable ([policyir.PolicySet.Isolated]),

@@ -660,8 +660,10 @@ func TestACustomParameterFailsTheFilterWhereItsSourceIsInError(t *testing.T) {
 
 // The values of a permission scope key go into a predicate once each, the
 // number 1 apart from the string "1", and 5 and 5.0 as one, in the order a
-// java.util.HashSet of them iterates, as the legacy service writes them: r2
-// before r1, whose String.hashCode falls in the last of the 16 buckets. The
+// java.util.HashSet of them iterates: r2 before r1, whose String.hashCode
+// falls in the last of the 16 buckets, as the legacy service writes them. A
+// number is placed by the String.hashCode of its text; no recorded answer
+// shows where the legacy service places one. The
 // orders of the values that share a bucket are those of JDK 21: eight values
 // in a bucket of 16 keep the table and their order of insertion, a ninth value
 // in a bucket of 16 doubles the table and puts a, alone in bucket 1 of 32,
