@@ -197,7 +197,7 @@ rule over it open access that legacy denies, so the owner decided on 2026-11-10 
 (item 8), and R11 denies through it. A number that a GENERAL PIP returned ends a rule in legacy under `<`, `<=`,
 `>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R1 makes the
 comparison false, which gives the same answer, where a failed value would make that DENY rule deny, so item 8 leaves
-the comparison out. Under `NOT`, the false comparison allows more, and ADR-0083 R1 names that departure.
+the comparison out.
 
 The agent changes how it reacts to a failure, not what a response means, so a source's answers keep the meaning legacy
 gave them (R5). The permission scope service never returns 404 by its contract: its release of 2026-10-12, called with a

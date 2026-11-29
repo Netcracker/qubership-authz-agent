@@ -122,9 +122,8 @@ that number alone.
   the rest of the condition. An attribute of the resource during `check/filter` is not a failed value, so the
   comparison is false there too. Where legacy ends the rule at such a comparison of a number, an ALLOW rule whose
   condition ADR-0098 R1 settles as true without the comparison, such as `resource.amount <= subject.limit OR
-  resource.a == 'y'` with `a` equal to `y`, allows a resource that legacy denies. An ALLOW rule whose condition holds
-  the comparison under `NOT`, such as `NOT (resource.amount <= subject.limit)` with `amount` equal to 500 and the limit
-  equal to 1000, allows a resource that legacy denies too. Both departures allow more under ADR-0097 R5.
+  resource.a == 'y'` with `a` equal to `y`, allows a resource that legacy denies, and this departure allows more under
+  ADR-0097 R5.
 
 ### Justification
 
@@ -135,9 +134,9 @@ that number alone.
   `OR` allows depends on which operand legacy reads first. ADR-0097 R3 does not let the agent reproduce that point. A
   false comparison gives the legacy answer wherever the comparison alone decides the rule, and a boolean does not end
   the rule in legacy either. Comparing by value would open access that legacy never gave, such as `500 <= 1000` with the
-  limit from a PIP. A false comparison opens access only under `NOT`. The owner chose it on 2026-11-29 over a failed
-  value of ADR-0098, which would make a DENY rule over the comparison alone deny where legacy does not apply it. With a failed value on the other side, the comparison stays unknown, so ADR-0098 R11 still
-  denies through the failed source (R1).
+  limit from a PIP. The owner chose a false comparison on 2026-11-29 over a failed value of ADR-0098, which would make a
+  DENY rule over the comparison alone deny where legacy does not apply it. With a failed value on the other side, the
+  comparison stays unknown, so ADR-0098 R11 still denies through the failed source (R1).
 - Two numbers compared by value match what a policy author writes. JSON serializers differ on whether 5 prints as `5`
   or `5.0`, and a decision should not change with the serializer.
 - A string compared with a number by value makes `==` agree with `<` and `>`, which read the string as a number
@@ -185,8 +184,7 @@ that number alone.
 - A number that a GENERAL PIP returned gets a different answer under `<`, `<=`, `>`, and `>=` wherever the rest of the
   condition decides the rule (R1). A DENY rule whose condition is the comparison alone does not apply, as in legacy.
   With `a` equal to `y`, the DENY rule `resource.amount <= subject.limit OR resource.a == 'y'` applies, where legacy
-  ends the rule, and the ALLOW rule with that condition allows, where legacy denies. The ALLOW rule `NOT
-  (resource.amount <= subject.limit)` allows, where legacy denies. The parity cases
+  ends the rule, and the ALLOW rule with that condition allows, where legacy denies. The parity cases
   `nv-number-amount-at-most-the-pip` and `nv-number-pip-at-least-the-amount` record the legacy answer. A boolean gets
   the legacy answer.
 - The set, type, and case rule for two lists or two objects follows how legacy reads a resource attribute, not a
