@@ -478,33 +478,54 @@ func sortedItems(vals []jsonvalue.Value) []jsonvalue.Value {
 	return out
 }
 
-// hashSetOrder returns the names without repeats in the order a
-// java.util.HashSet of them iterates: by bucket of their String.hashCode,
-// then by insertion. The table has 16 buckets and doubles whenever the size
-// passes three quarters of them, as when the names are added one by one.
+// hashSetOrder returns vals without repeats, as [dedupe] finds them, ordered
+// as a java.util.HashSet iterates values added one by one whose hashCode is
+// the String.hashCode of their text: by bucket, then by insertion. Two values
+// of one text, such as 1 and "1", both stay.
+// The table starts with 16 buckets and doubles where its size passes three
+// quarters of them, and where a bucket that already holds eight values takes
+// another while the table has fewer than 64 buckets. A bucket of nine values
+// or more in a larger table is a tree in Java, whose order this does not
+// follow.
 func hashSetOrder(vals []jsonvalue.Value) []jsonvalue.Value {
-	var out []jsonvalue.Value
-	seen := map[string]bool{}
-	for _, v := range vals {
-		t := legacyvalue.FilterText(v)
-		if !seen[t] {
-			seen[t] = true
-			out = append(out, v)
-		}
-	}
-	n := uint32(16)
-	for float64(len(out)) > 0.75*float64(n) {
-		n *= 2
-	}
-	bucket := func(v jsonvalue.Value) uint32 {
+	out := dedupe(vals)
+	hashes := make([]uint32, len(out))
+	for i, v := range out {
 		var h uint32
 		for _, c := range utf16.Encode([]rune(legacyvalue.FilterText(v))) {
 			h = 31*h + uint32(c)
 		}
-		return (h ^ h>>16) & (n - 1)
+		hashes[i] = h ^ h>>16
 	}
-	slices.SortStableFunc(out, func(a, b jsonvalue.Value) int { return int(bucket(a)) - int(bucket(b)) })
-	return out
+	n := uint32(16)
+	bins := map[uint32]int{}
+	for i, h := range hashes {
+		if bins[h&(n-1)] >= 8 && n < 64 {
+			n *= 2
+			clear(bins)
+			for _, x := range hashes[:i] {
+				bins[x&(n-1)]++
+			}
+		}
+		bins[h&(n-1)]++
+		for float64(i+1) > 0.75*float64(n) {
+			n *= 2
+			clear(bins)
+			for _, x := range hashes[:i+1] {
+				bins[x&(n-1)]++
+			}
+		}
+	}
+	order := make([]int, len(out))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return int(hashes[a]&(n-1)) - int(hashes[b]&(n-1)) })
+	sorted := make([]jsonvalue.Value, len(out))
+	for i, j := range order {
+		sorted[i] = out[j]
+	}
+	return sorted
 }
 
 func sortedKeys[K ~string, V any](m map[K]V) []K { return slices.Sorted(maps.Keys(m)) }

@@ -658,23 +658,41 @@ func TestACustomParameterFailsTheFilterWhereItsSourceIsInError(t *testing.T) {
 	}
 }
 
-// The values of a permission scope key go into a predicate in the order a
+// The values of a permission scope key go into a predicate once each, the
+// number 1 apart from the string "1", and 5 and 5.0 as one, in the order a
 // java.util.HashSet of them iterates, as the legacy service writes them: r2
-// before r1, whose String.hashCode falls in the last of the 16 buckets.
+// before r1, whose String.hashCode falls in the last of the 16 buckets. The
+// orders of the values that share a bucket are those of JDK 21: eight values
+// in a bucket of 16 keep the table and their order of insertion, a ninth value
+// in a bucket of 16 doubles the table and puts a, alone in bucket 1 of 32,
+// first; ten values of one hash double it twice, and a, in bucket 33 of 64,
+// comes last.
 func TestAPermissionScopeKeyWritesItsValuesInHashSetOrder(t *testing.T) {
 	scope := func(vals ...jsonvalue.Value) placeholderSetup {
 		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
 			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}
 	}
 	for _, tc := range []struct {
-		name         string
-		setup        placeholderSetup
+		name        string
+		setup       placeholderSetup
 		rsql, mongo string
 	}{
 		{"two values", scope("r1", "r2"), `c=in=("r2", "r1")`, `{ {"c": {"$in": [ "r2", "r1" ]}} }`},
 		{"two values the scope lists in the other order", scope("r2", "r1"), `c=in=("r2", "r1")`, `{ {"c": {"$in": [ "r2", "r1" ]}} }`},
 		{"three values whose buckets are in neither sorted nor written order", scope("r1", "q", "r2"),
 			`c=in=("r2", "q", "r1")`, `{ {"c": {"$in": [ "r2", "q", "r1" ]}} }`},
+		{"a number and a string of the same text", scope(jsonvalue.Number("1"), "1"),
+			`c=in=("1", "1")`, `{ {"c": {"$in": [ "1", "1" ]}} }`},
+		{"a value the scope repeats", scope("r1", "r1", jsonvalue.Number("5"), jsonvalue.Number("5.0")),
+			`c=in=("5", "r1")`, `{ {"c": {"$in": [ "5", "r1" ]}} }`},
+		{"eight values in one bucket of 16", scope("p11", "p22", "p33", "p44", "p55", "p66", "p77", "a"),
+			`c=in=("p11", "p22", "p33", "p44", "p55", "p66", "p77", "a")`,
+			`{ {"c": {"$in": [ "p11", "p22", "p33", "p44", "p55", "p66", "p77", "a" ]}} }`},
+		{"nine values in one bucket of 16", scope("p11", "p22", "p33", "p44", "p55", "p66", "p77", "p88", "a"),
+			`c=in=("a", "p11", "p22", "p33", "p44", "p55", "p66", "p77", "p88")`, `{ {"c": {"$in": [ "a", "p11", "p22", "p33", "p44", "p55", "p66", "p77", "p88" ]}} }`},
+		{"ten values of one hash beside another", scope("AaAaAaAa", "AaAaAaBB", "AaAaBBAa", "AaAaBBBB", "AaBBAaAa",
+			"AaBBAaBB", "AaBBBBAa", "AaBBBBBB", "BBAaAaAa", "BBAaAaBB", "a"),
+			`c=in=("AaAaAaAa", "AaAaAaBB", "AaAaBBAa", "AaAaBBBB", "AaBBAaAa", "AaBBAaBB", "AaBBBBAa", "AaBBBBBB", "BBAaAaAa", "BBAaAaBB", "a")`, `{ {"c": {"$in": [ "AaAaAaAa", "AaAaAaBB", "AaAaBBAa", "AaAaBBBB", "AaBBAaAa", "AaBBAaBB", "AaBBBBAa", "AaBBBBBB", "BBAaAaAa", "BBAaAaBB", "a" ]}} }`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${" + tc.setup.name + "})"},
