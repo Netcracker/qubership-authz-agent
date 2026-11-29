@@ -2,4 +2,3 @@
 # of the process outside //go:build unix && complexity, as <path> <function> <why>:
 # what the function bounds, for a test not yet moved, or why it reads the clock,
 # for a test that reads it for a deadline.
-internal/regogen/project_test.go TestADeepWithoutTextsAddsNoGroup bounds the allocations per deep of a deepIndex

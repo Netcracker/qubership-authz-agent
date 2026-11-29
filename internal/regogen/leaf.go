@@ -107,7 +107,7 @@ func (s *side) bind() clause {
 	if s.ref.ent != nil {
 		return clause{{cls: clsBuiltin, text: fmt.Sprintf("p_%s := ent_%s", s.ref.Var, s.ref.Var)}}
 	}
-	return clause{{cls: clsBuiltin, text: fmt.Sprintf("p_%s := nc.pip(%s)", s.ref.Var, lit(s.ref.ID))}}
+	panic(fmt.Sprintf("regogen: network reference %s has no path, PIP, or entitlements source", s.ref.ID))
 }
 
 // cls is the class of a check of the side: after the binding for a network PIP.

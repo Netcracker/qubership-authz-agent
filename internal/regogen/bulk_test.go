@@ -84,7 +84,6 @@ func TestBulkItemIsTheInputOfItsRequestAlone(t *testing.T) {
 		`{"resource": null}`)
 }
 
-// nc.pip reads a network PIP of an item from the shared records.
 func TestBulkItemReadsANetworkPIP(t *testing.T) {
 	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'x' AND resource.a == 'y'",
 		generalPIPs), table(t), DefaultOptions())

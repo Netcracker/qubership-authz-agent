@@ -33,8 +33,9 @@ import (
 // Ref is an operand the module reads from the request: an attribute of the
 // resource, the subject, or a PIP, or a value an iterate's pass binds. The
 // projection puts its value record into input under the reference's ID, into
-// each pass of input.scope_passes for a pass value; for a network PIP the stub nc.pip
-// returns it, and for a lazily read resource path nc.resource_path.
+// each pass of input.scope_passes for a pass value; for a GENERAL or FILTERED
+// PIP and an entitlements operand the module's own call binds it (pip_<Var>,
+// ent_<Var>), and for a lazily read resource path nc.resource_path does.
 type Ref struct {
 	// ID is the name of the reference in the module and the key of its
 	// record in each field map of the input: the operand as a policy writes

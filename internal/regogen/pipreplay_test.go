@@ -40,9 +40,7 @@ import (
 // the errors name each value of a call that no response gives. Two PIPs
 // whose calls are one HTTP request, with different values recorded, are an
 // error too: one service gives one request one answer, so no replay
-// reproduces the recording, and the request fails for both. So is a url Go
-// does not parse, such as one with a port that is not a number: the call
-// fails before it reaches the transport.
+// reproduces the recording, and the request fails for both.
 func ReplayTransport(in *Input) (http.RoundTripper, []error) {
 	t := replay{}
 	if in.calls == nil {
@@ -209,8 +207,8 @@ func replayOf(t *testing.T, condition, pips string, values map[string]Resolved) 
 }
 
 // ReplayTransport refuses a recording no transport can replay, naming the
-// PIP: a value no response gives, two PIPs that send one request with
-// different values, and a url the call fails on before it is sent. A test
+// PIP: a value no response gives, and two PIPs that send one request with
+// different values. A test
 // that replays such a recording would read an answer the recording never
 // gave.
 func TestReplayTransportRefusesARecordingItCannotReplay(t *testing.T) {
@@ -227,9 +225,6 @@ func TestReplayTransportRefusesARecordingItCannotReplay(t *testing.T) {
 		{"two PIPs that send one request with different values", "subject.g == 'a' OR subject.h == 'b'", g + "," + h,
 			map[string]Resolved{`["subj","g"]`: value("a"), `["subj","h"]`: value("b")},
 			[]string{"subject.g", "subject.h", "different values"}},
-		{"a url with a port that is not a number", "subject.g == 'a'",
-			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g:port/x"}`,
-			map[string]Resolved{`["subj","g"]`: value("a")}, []string{"subject.g", "fails before it is sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, errs := replayOf(t, tc.condition, tc.pips, tc.values)
@@ -269,5 +264,45 @@ func TestReplayTransportAnswersARecordedRequestOnly(t *testing.T) {
 	}
 	if resp, err := tr.RoundTrip(other); err == nil || !strings.Contains(err.Error(), "no recorded value") {
 		t.Errorf("RoundTrip of a request no PIP sends = %v, %v; want an error holding %q", resp, err, "no recorded value")
+	}
+}
+
+// The module makes no call for a url that package net/url does not parse, so
+// the source fails before the request reaches a transport.
+func TestAURLThatDoesNotParseIsNotCalled(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+		called    bool
+	}{
+		{"a port that is not a number", "http://g:port/x", false},
+		{"a numeric port", "http://g:8080/x", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pips := `{"name": "subject.g", "pipType": "GENERAL", "url": "` + tc.url + `"}`
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'a'", pips),
+				table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Tenant: "t1",
+				Values: map[string]Resolved{`["subj","g"]`: {State: "VALUE", Value: "a"}}})
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			for _, r := range in.refs {
+				if r.pip == nil || r.pip.Name != "subject.g" {
+					continue
+				}
+				q := in.calls.Get(strTerm(r.ID))
+				if q == nil {
+					t.Fatalf("Project gave no q for subject.g with url %s", tc.url)
+				}
+				if called := q.Get(strTerm(queryState)) == nil; called != tc.called {
+					t.Errorf("call of subject.g with url %s made = %t, want %t; q = %v", tc.url, called, tc.called, q)
+				}
+				return
+			}
+			t.Fatalf("Project read no PIP subject.g")
+		})
 	}
 }
