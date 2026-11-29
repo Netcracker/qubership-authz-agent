@@ -263,6 +263,11 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 	for _, n := range plan.tops {
 		e.collectVetoes(n, -1)
 	}
+	if e.vetoAll {
+		// a veto denies every row: return before a predicate calls the PIPs
+		// of its placeholders
+		return none, nil
+	}
 	var as []rows
 	for _, n := range plan.tops {
 		var p pair
@@ -276,9 +281,6 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 			return none, err
 		}
 		as = append(as, p.a)
-	}
-	if e.vetoAll {
-		return none, nil
 	}
 	return unionRows(as...), nil
 }
@@ -342,34 +344,41 @@ func (e *filterEval) failsAt(own *ownFailure) bool {
 }
 
 // simplified evaluates the policies of one operation of a simplified group.
+// The predicate of every policy whose resource type, operation, and roles
+// match is substituted before its condition is read and before a policy that
+// allows every row decides the answer, so a placeholder no source renders
+// denies whatever the order of the policies and their conditions.
 func (e *filterEval) simplified(n *fnode) (pair, error) {
 	var terms []*fexpr
+	all := false
 	for _, s := range n.simp {
 		if e.status(s.match, -1).v != 1 {
 			continue
 		}
-		c := e.cond(s.cond, -1)
-		if c.unknown != rowsFalse {
-			// the filter cannot write the rows apart from those where the
-			// condition is unknown, so the policy allows no row
-			continue
-		}
+		var term *fexpr
 		if hasPredicate(s.preds) {
-			if c.v == 0 {
-				continue
-			}
-			t, err := e.sub.term(s.preds, s.id, -1)
-			if err != nil {
+			var err error
+			if term, err = e.sub.term(s.preds, s.id, -1); err != nil {
 				return pair{}, err
 			}
-			terms = append(terms, t)
-			continue
 		}
-		if c.v == 1 {
-			return pair{a: allRows}, nil
+		c := e.cond(s.cond, -1)
+		switch {
+		case c.unknown != rowsFalse:
+			// the filter cannot write the rows apart from those where the
+			// condition is unknown, so the policy allows no row
+		case term != nil:
+			if c.v != 0 {
+				terms = append(terms, term)
+			}
+		case c.v == 1:
+			all = true
 		}
 	}
-	if len(terms) == 0 {
+	switch {
+	case all:
+		return pair{a: allRows}, nil
+	case len(terms) == 0:
 		return pair{}, nil
 	}
 	return pair{a: rows{kind: rowsSome, groups: []*fexpr{orOf(terms)}}}, nil
@@ -491,6 +500,15 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 		if r.effect != "ALLOW" && r.effect != "DENY" {
 			continue
 		}
+		// the predicate of a rule whose target holds is substituted before
+		// its condition decides whether the rule gives rows
+		var term *fexpr
+		if hasPredicate(r.preds) {
+			var err error
+			if term, err = e.sub.term(r.preds, prefix+r.ruleID, pass); err != nil {
+				return pair{}, err
+			}
+		}
 		if c.unknown != rowsFalse {
 			// the filter cannot write the rows apart from those where the
 			// condition is unknown whatever the resource: an ALLOW rule allows
@@ -504,13 +522,9 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 			}
 			continue
 		}
-		if hasPredicate(r.preds) {
+		if term != nil {
 			if c.v == 0 {
 				continue
-			}
-			term, err := e.sub.term(r.preds, prefix+r.ruleID, pass)
-			if err != nil {
-				return pair{}, err
 			}
 			if r.effect == "ALLOW" {
 				allow = append(allow, term)
