@@ -89,8 +89,8 @@ func entRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			return answerRecord(bctx, q, opts, func(failed func()) (*ast.Term, error) {
-				return sourceRecord(r, entResolve(resp, string(typ), as), failed).term(), nil
+			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
+				return sourceRecord(r, entResolve(resp, string(typ), as), failed), nil
 			})
 		})
 }
