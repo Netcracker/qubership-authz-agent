@@ -690,3 +690,30 @@ func TestAPermissionScopeKeyWritesItsValuesInHashSetOrder(t *testing.T) {
 		})
 	}
 }
+
+// ${subject.permissions} writes the permissions in the order a
+// java.util.HashSet of them iterates. The orders below are those of JDK 21,
+// literals rather than the output of the agent: fourteen names grow the table
+// past its 16 buckets, and r1 and r2 stand out of text order in 16 buckets.
+func TestThePermissionsAreWrittenInHashSetOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, granted, want string
+	}{
+		{"fourteen names",
+			`["read", "write", "delete", "list", "export", "import", "approve", "reject", "archive", "restore", "share", "audit", "admin", "view"]`,
+			`c=in=("read", "import", "restore", "admin", "archive", "list", "delete", "view", "approve", "reject", "audit", "share", "write", "export")`},
+		{"two names", `["r1", "r2"]`, `c=in=("r2", "r1")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := roles(`["admin"]`)
+			req := Request{Claims: mustDecode(t, claims).(*jsonvalue.Object)}
+			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			setup := placeholderSetup{name: "subject.permissions", req: req,
+				pips: mapping(`{"subject.roles": {"admin": `+tc.granted+`}}`, `null`)}
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${subject.permissions})"}, setup)
+			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.want {
+				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.want)
+			}
+		})
+	}
+}
