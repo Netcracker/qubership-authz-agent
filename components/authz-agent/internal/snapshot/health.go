@@ -68,6 +68,11 @@ type Failure struct {
 	Policy string `json:"policy,omitempty"`
 	PIP    string `json:"pip,omitempty"`
 	Reason string `json:"reason"`
+	// Filter is set where only check/filter reads the part, such as a
+	// parameter of a customPredicate: the part denies the filter where its
+	// rule is reached, and check/resource neither reads it nor names it in a
+	// reason.
+	Filter bool `json:"filter,omitempty"`
 }
 
 // String names the set, the policy, or the PIP of f and the reason.
@@ -122,7 +127,7 @@ func (r *Registry) Health() Health {
 func failuresOf(m *regogen.Module) []Failure {
 	var out []Failure
 	for _, f := range m.Failures {
-		out = append(out, Failure{Set: f.Set, Policy: f.Policy, PIP: f.PIP, Reason: f.Reason})
+		out = append(out, Failure{Set: f.Set, Policy: f.Policy, PIP: f.PIP, Reason: f.Reason, Filter: f.Filter})
 	}
 	return out
 }

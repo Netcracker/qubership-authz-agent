@@ -997,6 +997,59 @@ func TestADenialOnAnUnreadSourceNamesNoPartOfTheFilterAlone(t *testing.T) {
 	}
 }
 
+// The reason of a check/resource denial on an unknown operand names each
+// failed part a check reads, and leaves out each one marked Filter, which
+// only check/filter reads.
+func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures []regogen.Failure
+		want     string
+	}{
+		{"a failure a check reads", []regogen.Failure{{PIP: "subject.a", Reason: "not declared"}},
+			ReasonUnknown + ": subject.a"},
+		{"a failure only the filter reads", []regogen.Failure{{PIP: "subject.b", Reason: "not declared", Filter: true}},
+			ReasonUnknown},
+		{"one of each", []regogen.Failure{{Policy: "p", Reason: "a list", Filter: true},
+			{Set: "s", Reason: "isolated"}}, ReasonUnknown + ": set s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Snapshot{Module: &regogen.Module{Failures: tc.failures}}
+			if got := unknownReason(context.Background(), s, nil); got != tc.want {
+				t.Errorf("unknownReason(%+v) = %q, want %q", tc.failures, got, tc.want)
+			}
+		})
+	}
+}
+
+// /health marks a failure that only check/filter reads with filter, and
+// leaves the mark off a failure a check reads.
+func TestHealthMarksTheFailuresOnlyTheFilterReads(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	custom := `{"policySetId": "s-c", "name": "c", "status": "ACTIVE", "tenantId": "a",
+		"target": "resourceType == 'other'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policies": [{"policyId": "pc", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "a", "rules": [{"ruleId": "rc", "target": "true", "effect": "ALLOW", "tenantId": "a",
+				"customPredicate": {"predicate": "owner", "params": {"x": ["subject.id"]}}}]}]}`
+	load(t, r, ``, set("a", "subject.nosuch == 'x'"), custom)
+
+	th, _ := tenantHealth(r, "a")
+
+	var marked, unmarked []string
+	for _, f := range th.Failures {
+		if f.Filter {
+			marked = append(marked, f.String())
+		} else {
+			unmarked = append(unmarked, f.String())
+		}
+	}
+	if len(marked) != 1 || !strings.Contains(marked[0], "policy pc") || len(unmarked) != 1 ||
+		!strings.Contains(unmarked[0], "subject.nosuch") {
+		t.Errorf("failures of a marked filter: %q, unmarked: %q; want the customPredicate parameter of pc marked "+
+			"and the PIP subject.nosuch unmarked", marked, unmarked)
+	}
+}
+
 // A denial that rests on a PIP whose call failed names the PIP.
 func TestADenialOnAFailedPIPNamesIt(t *testing.T) {
 	srv, _ := pipServer(t, http.StatusInternalServerError, `oops`)
