@@ -23,6 +23,7 @@ import (
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // pipSource checks decl, the declaration of a PIP that a condition of the
@@ -72,10 +73,21 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	switch {
 	case decl.URL == "":
 	case urlResourceRE.MatchString(decl.URL):
-		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url reads the resource, which a call never puts in"})
+		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url reads the resource, which a call never puts in",
+			Filter: !resource})
 	default:
-		if _, err := callURL(decl.URL, g.urlValue); err != nil {
-			g.fail(Failure{Set: set, PIP: decl.Name, Reason: err.Error()})
+		// a value of the subject can make a url that fails on another value
+		// work, as 41 makes the % before it an escape, so a url fails for
+		// good only where it fails on two
+		_, err := callURL(decl.URL, g.urlValue)
+		if _, err41 := callURL(decl.URL, func(expr string) jsonvalue.Value {
+			v := g.urlValue(expr)
+			if strings.HasPrefix(expr, "subject.") {
+				v = withText(v, "41")
+			}
+			return v
+		}); err != nil && err41 != nil {
+			g.fail(Failure{Set: set, PIP: decl.Name, Reason: err.Error(), Filter: !resource})
 		}
 	}
 	var exprs []string
@@ -111,34 +123,49 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 
 // urlValue returns a value that the placeholder expr of a url may put in on
 // some request, as [placeholderValue] gives it, and nil where it puts in none
-// on any: a built-in attribute of the subject, a HEADER or TOKEN PIP, and the
-// permissions of a tenant with a MAPPING PIP give one. [Module.ResolveSubject]
-// leaves any other PIP absent, as it leaves a GENERAL PIP, which the module
-// calls itself.
+// on any. The subject's own attributes are those [SubjectOf] gives a token
+// that holds each claim they read, so subject.serviceAccount, which it leaves
+// NULL, puts in none; a HEADER or TOKEN PIP and the permissions of a tenant
+// with a MAPPING PIP give one, and [Module.ResolveSubject] leaves any other
+// absent, a permission scope key and a GENERAL PIP among them.
 func (g *gen) urlValue(expr string) jsonvalue.Value {
-	attr, ok := strings.CutPrefix(expr, "subject.")
-	if !ok {
-		v, _ := placeholderValue(expr, &Request{}, g.tree.PIP)
-		return v
+	if p, ok := g.tree.PIP(expr); ok && p.Isolated == "" && (p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken) {
+		return "v"
 	}
-	const some = "v"
-	switch {
-	case attr == string(policyir.SubjectPermissions):
+	req := &Request{}
+	if strings.HasPrefix(expr, "subject.") {
+		realm := jsonvalue.NewObject()
+		realm.Set("roles", []jsonvalue.Value{"v"})
+		claims := jsonvalue.NewObject()
+		for _, c := range []string{"sub", "preferred_username", "scope"} {
+			claims.Set(c, "v")
+		}
+		claims.Set("realm_access", realm)
+		SubjectOf(claims, false, SubjectRules{}).Apply(req)
 		if slices.ContainsFunc(g.tree.PIPs, func(p *policyir.PIP) bool {
 			return p.Type == policyir.PIPMapping && p.Isolated == ""
 		}) {
-			return some
+			req.Values[keySubjPermissions] = Resolved{State: spectables.StateValue, Value: []jsonvalue.Value{"v"}}
 		}
-		return nil
-	case slices.Contains([]policyir.SubjectAttr{policyir.SubjectID, policyir.SubjectName, policyir.SubjectType,
-		policyir.SubjectServiceAccount, policyir.SubjectRoles, policyir.SubjectScopes, policyir.SubjectIsM2M},
-		policyir.SubjectAttr(attr)), strings.HasPrefix(attr, "permissionScope."):
-		return some
 	}
-	if p, ok := g.tree.PIP(expr); ok && p.Isolated == "" && (p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken) {
-		return some
+	v, _ := placeholderValue(expr, req, g.tree.PIP)
+	return v
+}
+
+// withText is v with each string in it, v itself or an item of a list, made
+// text.
+func withText(v jsonvalue.Value, text string) jsonvalue.Value {
+	switch x := v.(type) {
+	case string:
+		return text
+	case []jsonvalue.Value:
+		out := make([]jsonvalue.Value, len(x))
+		for i, e := range x {
+			out[i] = withText(e, text)
+		}
+		return out
 	}
-	return nil
+	return v
 }
 
 // predicateSources checks the sources that the filter predicates of the tree

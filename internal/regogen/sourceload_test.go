@@ -117,8 +117,10 @@ func namesOutsideRule(t *testing.T, msg, rule, source string) bool {
 // agent reads, a blank claim, an undeclared name, subject.permissions without
 // a MAPPING PIP, and a url with a resource placeholder, a placeholder in the
 // host or in a url without a scheme, a placeholder whose source puts no value
-// into a url (a GENERAL, FILTERED, or undeclared PIP), or a text that a url
-// refuses or package net/url does not parse.
+// into a url (a GENERAL, FILTERED, or undeclared PIP, subject.serviceAccount,
+// which the token never gives, and a permission scope key, which only a pass
+// of an iterate holds), or a text that a url refuses or package net/url does
+// not parse whatever value goes in.
 func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 	const (
 		outside    = "groups[?(!@.off)].n" // a filter the jsonPath subset does not read
@@ -169,6 +171,10 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissions}"}`, "subject.g"},
 		{"a condition over a GENERAL PIP whose url does not parse", `"condition": "subject.g == 'x'"`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/a%zz/${subject.id}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads subject.serviceAccount", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.serviceAccount}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads a permission scope key", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissionScope.k}"}`, "subject.g"},
 		{"a predicate over the permissions of a tenant with no MAPPING PIP",
 			`"rsqlPredicate": "c=in=(${subject.permissions})"`, ``, "subject.permissions"},
 		{"a predicate over the permissions of a tenant whose only MAPPING PIP is isolated, declared twice differently",
@@ -246,6 +252,11 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 		{"a customPredicate parameter over a declared GENERAL PIP",
 			`"customPredicate": {"predicate": "owner", "params": {"x": "subject.g"}}`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`},
+		{"a condition over a GENERAL PIP whose url puts the subject id after a percent sign",
+			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/%${subject.id}"}`},
+		{"a condition over a GENERAL PIP whose url path reads the subject's own attributes",
+			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL",
+			"url": "http://g/${subject.id}/${subject.name}/${subject.type}/${subject.roles}/${subject.scopes}?m=${subject.isM2M}"}`},
 		{"a condition over a GENERAL PIP whose url puts the subject id just past the host",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${subject.id}"}`},
 		{"a predicate over resourceType", `"rsqlPredicate": "t==${resourceType}"`, ``},
