@@ -15,7 +15,9 @@ They cannot be regenerated from this repository. If you change authz-agent
 behaviour in a way that alters the answers to these cases, leave the goldens
 as recorded and add an entry to
 [`suite/accepted_divergences.go`](suite/accepted_divergences.go) that names
-the ADR rule allowing the departure, as ADR-0097 R8 and R10 require. The
+the ADR rule allowing the departure, as ADR-0097 R8 and R10 require. A
+defect of the agent goes to the list of known defects instead, as
+"Goldens, accepted divergences, and the divergence backlog" describes. The
 goldens are evidence of which cases the authz-agent matches the legacy service
 on; they are not a test oracle that can be refreshed
 without access to the original service.
@@ -98,6 +100,11 @@ case:
   and mark it as allowing more if the agent allows what the golden denies
   (ADR-0097 R9). A
   legacy bug that allows access is kept until a rule names it (ADR-0097 R1).
+- If the difference is a defect of the agent that an open issue reports and
+  the agent allows nothing the golden denies: add an entry to the list of
+  known defects that names the issue (ADR-0097 R11). The change that fixes
+  the defect removes the entry. Until the suite has that list, file the issue
+  and leave the case failing.
 - If the new behaviour is a regression: fix the regression.
 - The golden files themselves should not be edited — they are the record of
   what the legacy service did, not a living test spec.

@@ -16,6 +16,8 @@ vlsi
 
 #### Related ADRs
 
+- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
+  the comparisons it makes false, which item 8 of the unknown values leaves out.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 2, the PIPs and policy sets it isolates, whose values are unknown values here.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
@@ -47,6 +49,12 @@ inapplicable, and a deny list then lets the request through.
 
 Legacy keeps the answers of a PIP declared cacheable between requests, so an answer can depend on an earlier request.
 
+Legacy reads a GENERAL PIP response with status 200 whose body is not JSON as it reads the body `null`, so
+`subject.x IS NULL` holds when the PIP answers with plain text or an HTML page of a proxy (`q15-a-text-body-is-null`,
+`g75-body-html`, `g75-body-text`, `g75-body-truncated`). It reads a response with any other 2xx status as a failure,
+whatever its body: with a PIP that answers 204 and no body, a DENY rule over the PIP applies
+(`o78s-204-empty-eq-deny`).
+
 ## Decision
 
 We will evaluate a value the agent could not read as unknown in three-valued logic, allow only what does not depend on
@@ -56,7 +64,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
-  open circuit breaker, or without a current agent token to present, or a response that R5 reads as a failure.
+  open circuit breaker, or without a current agent token to present, or a response that R5, R6, or R15 reads as a
+  failure.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure;
   2. a value of a PIP that the tenant's policy data does not declare;
@@ -68,7 +77,9 @@ it, answer 200, and read each value from its source at most once per request and
      isolates;
   8. the result of a comparison on which legacy fails with an exception, over a value that the source returned
      normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or an
-     operator that legacy cannot apply to an attribute of the resource that is `null`.
+     operator that legacy cannot apply to an attribute of the resource that is `null`. A comparison under `<`, `<=`,
+     `>`, or `>=` with a number or a boolean that a GENERAL PIP returned is not an unknown value of this item:
+     ADR-0083 R1 decides it.
 - **Failed value**: an unknown value of item 1, 2, 6, or 8 of the list above. Items 4, 5, and 7 are unknown values that
   are not failed values: R2 alone decides a resource that depends on them.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
@@ -112,8 +123,7 @@ it, answer 200, and read each value from its source at most once per request and
   3. a PIP value read afresh for each request can allow where legacy denies from a value it kept from an earlier
      request (R10);
   4. a request that legacy refuses with 400 because a loaded policy set reads a PIP that the domain does not declare,
-     as the description of the parity case `failed-pip-beside-allow` states without a golden that records it, gets 200, and each resource whose
-     conditions do not read that PIP gets its decision (R8).
+     gets 200, and each resource whose conditions do not read that PIP gets its decision (R8).
 
 #### Telemetry
 
@@ -130,8 +140,13 @@ it, answer 200, and read each value from its source at most once per request and
 - **R5** (`client`). The agent reads each class of response of a source as legacy reads it, and a class that legacy
   reads as an error is a source failure. A class that legacy reads as a value is a source failure only where the
   contract of the source shows that the class means a failure: a golden of the source, a recorded answer of a released
-  version of it, or an answer of the team that owns it.
+  version of it, or an answer of the team that owns it. R15 is the exception: it makes a class a source failure without
+  such a contract.
 - **R6** (`client`). A 404 from the permission scope service is a source failure. Legacy reads it as an empty scope.
+- **R15** (`client`). A GENERAL PIP response is a value only when its status is 200. A response with status 200 whose
+  body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
+  failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value `null`. A
+  response with any other 2xx status, such as 204, is a source failure, whatever its body.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
@@ -179,15 +194,25 @@ on that decision.
 A comparison on which legacy throws, such as `IS EMPTY` over a PIP body `null`, drops the decision of the resource in
 legacy as a failed PIP does, although the source answered normally. Reading it as `false` would let a `NOT` or a DENY
 rule over it open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed value
-(item 8), and R11 denies through it.
+(item 8), and R11 denies through it. A number that a GENERAL PIP returned ends a rule in legacy under `<`, `<=`,
+`>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R1 makes the
+comparison false, which gives the same answer, where a failed value would make that DENY rule deny, so item 8 leaves
+the comparison out. Under `NOT`, the false comparison allows more, and ADR-0083 R1 names that departure.
 
 The agent changes how it reacts to a failure, not what a response means, so a source's answers keep the meaning legacy
 gave them (R5). The permission scope service never returns 404 by its contract: its release of 2026-10-12, called with a
 production identity provider, answers 200 with an empty list to a subject without assignments, in a group or not, and
 answered no request with 404. A 404 therefore comes from something other than the service, and reading it as an empty
-scope would hide the fault (R6). A call without a timeout can hold a request for as long as the source does not answer,
-so every call has one, and its expiry is a failure like any other (R7). An undeclared PIP is a configuration error that
-lasts until someone fixes the data, so `/health` shows it rather than only the reason of each denial (R8).
+scope would hide the fault (R6). A proxy error page or the answer of a broken service is a fault, not an answer that the
+attribute has no value. Reading such a body as `null`, as legacy does, lets `IS NULL` grant access and a DENY rule over
+the PIP stay silent because a service failed, so the owner decided on 2026-11-26 that a body that is not JSON is a
+failure (R15). Under R2 a failed value allows only what every value allows, `null` included, so the agent never allows
+through a failed value a resource that it would deny with `null`. Where legacy stops at the operand and denies, R12 item
+1 names the departure. A body of zero bytes with status 200 is the usual answer of a service that has nothing to return,
+so it stays `null`. Every other 2xx status is a failure, as in legacy, so a GENERAL PIP has one success status (R15). A
+call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
+expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
+data, so `/health` shows it rather than only the reason of each denial (R8).
 
 One call per key keeps a condition that reads a value twice consistent within a request, and keeps a bulk request from
 calling a source once per item (R9). A value kept between requests can be stale and makes an answer depend on an earlier
@@ -220,6 +245,10 @@ Negative:
 - Without a cache between requests, a source gets one call per key per decision request, which is more calls than
   legacy sends for a cacheable PIP.
 - A permission scope service that answers 404 makes the agent deny where legacy reads an empty scope.
+- A GENERAL PIP that answers 200 with a body that is not JSON makes the agent deny where legacy reads `null` (R15).
+  With the PIP answering the text `v`, `subject.x IS NULL OR resource.a == 'y'` allows a resource with `a` equal to
+  `n` in legacy and denies it in the agent; with `a` equal to `y` both allow. The parity case
+  `isolated/q15-a-text-body-is-null/true-value` of `check-resource-v1-outcome` records the legacy answer.
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
@@ -227,6 +256,8 @@ Follow-ups:
 
 - #205 denies a resource whose failure was read only in a target with the reason `no policy of the tenant allows the
   operation on the resource`, where R4 names the failed source.
+- #205 reads a GENERAL PIP response with status 204 and no body as `null` (`internal/regogen/pipcall_test.go`), where
+  R15 makes it a source failure.
 
 ## Open points
 

@@ -130,14 +130,12 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      level 1. A set counts when the filter evaluates its children: its target is true, or it is an unknown target that
      R9 evaluates. A set whose target is false does not count. A set with `iterate` counts as any other set. A tree of
      8 nested sets gets its text; a tree of 9 gets `DENY`.
-  2. Size: the text of any dialect, the text of a predicate after any pass of the substitution of R13, or the compact
-     JSON of `customFilterCondition`, is longer than 1 MiB, that is, 1 048 576 bytes in UTF-8. Each text is measured on
-     its own and in bytes, so a text in Cyrillic can pass the bound with fewer characters than that, and one dialect,
-     such as mongodb, can pass it alone. A pass whose text of a predicate passes the bound gives `DENY` even where a
-     later pass would shorten that text, such as by substituting an empty value. Compact JSON has no space after `,`
-     or `:`, and escaping that the JSON encoder adds to `<`, `>`, and `&` is not counted. A text of exactly 1 MiB is
-     returned; one byte more gives `DENY`. The agent stops building a text, and stops a pass of the substitution, as
-     soon as the part it has written passes the bound.
+  2. Size: the text of any dialect, the text of a predicate after the substitution of R13, or the compact JSON of
+     `customFilterCondition`, is longer than 1 MiB, that is, 1 048 576 bytes in UTF-8. Each text is measured on its own
+     and in bytes, so a text in Cyrillic can pass the bound with fewer characters than that, and one dialect, such as
+     mongodb, can pass it alone. Compact JSON has no space after `,` or `:`, and escaping that the JSON encoder adds to
+     `<`, `>`, and `&` is not counted. A text of exactly 1 MiB is returned; one byte more gives `DENY`. The agent stops
+     building a text, and stops the substitution, as soon as the part it has written passes the bound.
 
 #### The text of a predicate
 
@@ -159,10 +157,10 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   dialect without escaping any character of it: a quote, a separator, or an operator of the dialect inside the value
   stays in the text. The quotes and the form that surround a value, or stand for a value that is empty or that legacy
   does not substitute, are those legacy writes under ADR-0097 R7; `${subject.id}`, for one, is written without
-  quotes. A value that holds a placeholder is substituted again, at most four more times, a bound of the agent's own,
-  and a placeholder still left after the fourth of those substitutions stays in the text as written. `$${name}` in a
-  template is written as the text `${name}`. In `customPredicate` the agent returns `predicate` as
-  the template states it and puts each value only into `params`.
+  quotes. The agent substitutes only the placeholders that the template of the rule holds, and each of them once: a
+  placeholder inside a substituted value stays in the text as the source returned it, where legacy substitutes it
+  again. `$${name}` in a template is written as the text `${name}`. In `customPredicate` the agent returns `predicate`
+  as the template states it and puts each value only into `params`. R8 names this departure as allowing more.
 - **R14** (`translate`). The agent writes no text that it derives from the condition or the target of a rule, or from
   the target of a policy or a set above it. Where the rows that ADR-0098 R11 item 2 denies depend on a comparison of
   such a condition or target with an attribute of the resource, every dialect gets `null` for that subtraction, and the
@@ -178,7 +176,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      predicate `null`, as the parity case `deny-without-predicate-false-beside-a-predicate-under-permit-unless-deny`
      records;
   3. the corrected negation of a DENY predicate (R7), where the legacy negation selects other rows or is not a valid
-     query.
+     query;
+  4. a placeholder inside a substituted value written as text (R13), where legacy substitutes it again.
 
 ### Justification
 
@@ -204,10 +203,16 @@ they can be shared, but no dialect can write a shared part once, so the exact te
 2026-11-10 to answer `DENY` past 8 levels and past 1 MiB of text. `DENY` admits fewer rows than R1 states, in the
 direction R5 allows, and legacy has neither bound (R12).
 
-A value that holds placeholders is substituted up to four more times under R13, and each pass can multiply the length
-of the text, so a short value from a token claim or a PIP can build a text far longer than anything the caller sent.
-Checking the size during each pass, and not only on the finished text, limits the substitution to five passes of at
-most 1 MiB each, whatever the values hold, and an oversized value fails its request with `DENY` (R12).
+Legacy substitutes the placeholders inside a substituted value again, so the value of a source becomes part of the
+template. A caller that sets the header of a HEADER PIP can then read `${resourceType}` and the values of other PIPs in
+the filter, and make the agent call any GENERAL PIP the tenant declares. Values that refer to each other also grow the
+text exponentially: d HEADER PIPs whose values each hold k references to the next give a text of about k^d bytes. The
+owner decided on 2026-11-26 that a substituted value is final text (R13). The predicate then matches the placeholder
+text where legacy matches the value it stands for. An allowing predicate admits a row whose attribute holds that text,
+such as `a` equal to `${subject.id}`, and a DENY predicate excludes that row in place of the subject's own row, which
+the filter then admits. Either can admit a row that legacy does not admit, so R8 names the departure as allowing
+more. Checking the size while the text is written limits a predicate to 1 MiB whatever the values
+hold, and an oversized value fails its request with `DENY` (R12).
 
 A node whose target is unknown either applies or does not, and ADR-0098 R2 allows a resource only if it is allowed
 both ways. A node that can deny may deny when its target holds, so `check/resource` denies, and the filter gives the
@@ -313,9 +318,9 @@ Negative:
   `null` (R8).
 - A node that can deny and whose target reads the resource makes the answer `DENY` under a `DENY_OVERRIDES` or
   `PERMIT_UNLESS_DENY` parent (R9, R5), where legacy leaves the node out and returns the predicates of its siblings.
-- A tree that evaluates sets deeper than 8 levels, whose text in any dialect passes 1 MiB, or in which a pass of the
-  substitution makes the text of a predicate longer than 1 MiB, even where the finished text would be shorter, gets
-  `DENY` (R12), where legacy, which has neither bound, answers with a predicate.
+- A tree that evaluates sets deeper than 8 levels, whose text in any dialect passes 1 MiB, or in which the
+  substitution makes the text of a predicate longer than 1 MiB, gets `DENY` (R12), where legacy, which has neither
+  bound, answers with a predicate.
 - Where the template of a DENY rule selects fewer rows than its condition denies, `check/filter` admits rows that
   `check/resource` denies, as legacy does (R11). With the condition `resource.segment == "VIP"` and the SQL template
   `segment = 'VIP'`, a row with `segment = 'vip'` appears in the list, and `check/resource` denies it because `==`
@@ -323,12 +328,16 @@ Negative:
   differ in the same way.
 - A predicate is only as safe as the values substituted into it (R13). A value that holds a quote, a separator, or an
   operator of the dialect changes the structure of the predicate, and the predicate can then select rows the policy
-  does not allow. A value that holds a placeholder, such as `${subject.id}`, pulls another value of the subject into
-  the predicate. In RSQL, a value that holds `*` or `^`, has the form `{{name}}`, or is `EMPTY` keeps the structure of
+  does not allow. In RSQL, a value that holds `*` or `^`, has the form `{{name}}`, or is `EMPTY` keeps the structure of
   the predicate and still changes the rows that some consumers select: with the value `Pay*`, the template
   `owner=="${subject.name}"` selects every owner whose name starts with `Pay`. The policy author decides which values
   a template substitutes: a value whose characters a caller or a user controls, such as a token claim or a PIP answer
   built from the request, belongs in `customPredicate` instead, where the application binds it as a parameter.
+- A PIP value that holds a placeholder reaches the filter as that text (R13). With the template
+  `a=in=(${subject.parityIdiomGen})` and a GENERAL PIP that returns `["${subject.id}"]`, legacy writes the subject's id
+  in the filter and the agent writes `a=in=("${subject.id}")`. The parity case `regular/id44-template-0/filter` of
+  `check-filter-v1-outcome` records the legacy answer; `id44-template-1` (`$${...}`) and `id44-template-2`
+  (`${...:-d}`) answer the same in both.
 - While a source fails, a filter in which ADR-0098 R11 denies the rows of a condition that compares an attribute of
   the resource answers `null` in every dialect for that subtraction, and `DENY` where no dialect is left (R14). The
   rows that `check/resource` allows there are not admitted.
@@ -343,8 +352,8 @@ Follow-ups:
 - #205 writes a text derived from the condition for the rows that ADR-0098 R11 item 2 denies, such as `a!="y"` for
   `subject.x == 'v' OR resource.a == 'y'`, and a text derived from the targets above the rule (`e.path` in
   `internal/regogen/filteralg.go`), where R14 gives `null`.
-- `substitute` in `internal/regogen/filtersub.go` of #205 runs each pass of R13 over the whole text of a predicate and
-  checks no size, where R12 item 2 stops the pass at 1 MiB.
+- `substitute` in `internal/regogen/filtersub.go` of #205 checks no size, where R12 item 2 stops the substitution at
+  1 MiB.
 - A page for policy authors that states how a value is substituted into each dialect, and that `customPredicate` is the
   form for a value a caller controls (R13).
 - An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix
@@ -356,9 +365,7 @@ Follow-ups:
   as the second negative consequence states. The owner of the policy decision code (`vlsi`) confirms it against data on
   `check/filter` calls for resource types that use deny lists. The point affects R3 and R5.
 - **O2.** Whether the agent fails the request instead of substituting a value that contains the quote character of the
-  surrounding template, or, for a placeholder without quotes, a separator or an operator of the dialect, and whether a
-  value that holds a placeholder is substituted again or fails the request too. In RSQL, the characters and forms that
-  change the meaning of a value without changing the structure of the predicate, such as `*` and `{{name}}`, belong to
-  the same question. Legacy sets no bound on the repeated substitution, so the placeholder that R13 leaves in the text
-  after the bound is a departure whose direction this point settles as well. The owner of the policy decision code
+  surrounding template, or, for a placeholder without quotes, a separator or an operator of the dialect. In RSQL, the
+  characters and forms that change the meaning of a value without changing the structure of the predicate, such as `*`
+  and `{{name}}`, belong to the same question. The owner of the policy decision code
   (`vlsi`) decides. The point affects R13.

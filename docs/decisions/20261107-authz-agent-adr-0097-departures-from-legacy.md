@@ -97,11 +97,16 @@ meaning and only toward less access, and record every other departure in an ADR 
   `test/parity/suite/accepted_divergences.go`, and the `Decision` of the entry names the ADR and the rule that allow the
   departure, as `ADR-0097 R3`. An entry without such a rule fails the suite. A normalization in the comparison of the
   suite that removes only an order that R7 excludes from the legacy answer is not a departure and needs no entry; any
-  other normalization that hides a difference needs one.
+  other normalization that hides a difference needs one. R11 states the exception for a known defect.
 - **R9** (`parity`). An entry whose agent answer allows a resource or a row that the golden denies is marked as allowing
   more (`AllowsMore`), and its `Decision` names a rule under R5.
 - **R10** (`parity`). A golden stays as it was recorded when the agent departs from it. The agent's answer goes into
   the entry, never into the golden.
+- **R11** (`parity`). A parity case that the agent answers differently from its golden because of a defect of the agent
+  may have an entry in a list of known defects, kept apart from the entries of R8, instead of an entry under R8. The
+  entry names the issue that reports the defect, and an entry without an issue fails the suite. An agent answer that
+  allows a resource or a row that the golden denies fails the suite whatever the list holds. An entry whose cases the
+  agent all answers as their goldens fails the suite, so the change that fixes the defect removes the entry.
 
 ### Justification
 
@@ -128,6 +133,11 @@ The parity suite runs every case, including a departed one, and compares the age
 rule in each entry turns the list of entries into a list of decisions, and a reviewer of a new entry checks the rule
 rather than a free-text reason (R8). The goldens are the evidence of what legacy did, so they are never edited to match
 the agent (R10).
+
+A defect is not a decision, so its entry names no rule. Keeping it apart, with its issue, stops a defect from reading
+as an accepted departure, and keeps a profile that runs every case in CI from failing on a difference whose fix is
+already filed. A defect that allows more could open data, so a list of defects never accepts it, and an entry that the
+fix makes stale fails the suite until it is removed (R11).
 
 ### Alternatives considered
 
@@ -156,19 +166,24 @@ Negative:
 Follow-ups:
 
 - The entries for `general-pip-dict` in `test/parity/suite/accepted_divergences.go` name
-  `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies. They
-  need a rule under R5, or the agent gives the legacy answer there.
+  `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies.
+  ADR-0083 R1 makes `<=` over a number that a GENERAL PIP returned false, so the agent gives the legacy answer there,
+  and the entries are removed.
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
 - #42 adds `acceptedExportDivergences`, whose entries `set-type` and `undeclared-pip` name
-  `docs/parity/export-fed-agent-divergences.md` as their `Decision`. Under R8 each needs an ADR rule; `undeclared-pip`
-  allows more, so its rule is one under R5, such as ADR-0098 R12.
-- The suite prints `Decision` and does not check it, and `AllowsMore` arrives with #42. The check that R8 and R9
-  describe needs a change of the suite of its own.
+  `docs/parity/export-fed-agent-divergences.md` as their `Decision`. `undeclared-pip` allows more, and its rule is
+  ADR-0098 R12. `set-type` is the defect #84, a policy set of a type other than `SIMPLIFIED` that the agent skips, and
+  its entry moves to the list of known defects of R11.
+- The suite checks that the `Decision` of an entry names a file that exists, except the pages it lists in
+  `decisionsNotWritten`, such as the page of the `general-pip-dict` entries, and has no `AllowsMore` and no list of
+  known defects. The checks that R8, R9, and R11 describe, a `Decision` that names a rule of an ADR among them, need a
+  change of the suite of their own.
 - Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
   to cite under R8: ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from
   `false` to `true`, and ADR-0083, which compares a number with a string by value and a list with its text in document
-  order. Each needs a numbered rule that names the departure.
+  order. Each needs a numbered rule that names the departure, as ADR-0083 R1 does for an order operator over a value
+  that a GENERAL PIP returned.
 
 ## Open points
 
