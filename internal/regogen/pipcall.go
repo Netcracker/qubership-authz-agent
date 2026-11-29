@@ -636,10 +636,10 @@ func pipRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
+			return answerRecord(bctx, q, opts, func(failed func()) (rec Record, err error) {
 				v, err := pipResolve(bctx, resp, jp)
 				if err != nil {
-					return Record{}, err
+					return rec, err
 				}
 				return sourceRecord(r, v, failed), nil
 			})
