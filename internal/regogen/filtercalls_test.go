@@ -26,6 +26,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 )
@@ -195,4 +196,45 @@ func TestAnUnrenderablePlaceholderDeniesWhateverTheOrderOfSimplifiedPolicies(t *
 			}
 		})
 	}
+}
+
+// A number beyond the range of a double in the list a customPredicate
+// parameter reads goes into customFilterCondition as the text Java's Double
+// gives it, Infinity or -Infinity; a fraction, an exponent within the range,
+// and an integer beyond it go in as the PIP wrote them.
+func TestACustomPredicateParameterWritesANumberBeyondADoubleAsInfinity(t *testing.T) {
+	sets := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
+		"target": "true", "effect": "ALLOW", "tenantId": "t1",
+		"customPredicate": {"predicate": "owner", "params": {"p": "subject.g"}}}]}]}`
+	pips := `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g",
+		"type": "JSON", "jsonPath": "$.value"}]}`
+	for _, tc := range []struct{ answer, want string }{
+		{`1e400`, `["Infinity"]`},
+		{`-1e400`, `["-Infinity"]`},
+		{`1.5E+400`, `["Infinity"]`},
+		// controls: numbers a double holds, and an integer, which has no such limit
+		{`0.1`, `[0.1]`},
+		{`1e3`, `[1e3]`},
+		{`1` + strings.Repeat("0", 400), `[1` + strings.Repeat("0", 400) + `]`},
+	} {
+		t.Run(tc.answer[:min(len(tc.answer), 12)], func(t *testing.T) {
+			fa, _ := filterCalls(t, sets, pips, "doc", "read",
+				map[string]fixedAnswer{"g": {http.StatusOK, `{"value": [` + tc.answer + `]}`}})
+			want := `{"logic": {"path": "r"}, "data": {"r": {"predicate": "owner", "params": {"p": ` + tc.want + `}}}}`
+			if fa.Custom == nil || jsonvalue.Encode(fa.Custom) != jsonvalue.Encode(mustDecode(t, want)) {
+				t.Errorf("customFilterCondition for a PIP answering [%s] = %s, want %s", tc.answer,
+					customText(fa), want)
+			}
+		})
+	}
+}
+
+// customText is the customFilterCondition of fa, or "none".
+func customText(fa FilterAnswer) string {
+	if fa.Custom == nil {
+		return "none"
+	}
+	return jsonvalue.Encode(fa.Custom)
 }

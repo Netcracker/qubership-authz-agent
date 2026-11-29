@@ -17,8 +17,10 @@ package regogen
 import (
 	"context"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -353,7 +355,18 @@ func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 	case valEmpty:
 		return []jsonvalue.Value{}, nil
 	}
-	return slices.Clone(sv.items), nil
+	items := slices.Clone(sv.items)
+	for i, x := range items {
+		// a number beyond the range of a double goes in as the text Java's
+		// Double gives it (custom_param_infinite=TEXT); an integer is read
+		// as a BigInteger, which has no such limit
+		if n, ok := x.(jsonvalue.Number); ok && strings.ContainsAny(string(n), ".eE") {
+			if f, err := strconv.ParseFloat(string(n), 64); err != nil && math.IsInf(f, 0) {
+				items[i] = jsonvalue.DoubleText(f)
+			}
+		}
+	}
+	return items, nil
 }
 
 // renderValue is the text of v in dialect d.
