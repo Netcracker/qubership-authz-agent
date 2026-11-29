@@ -179,10 +179,6 @@ func Load(r io.Reader) (*Table, error) {
 	return t, nil
 }
 
-// SpecTag returns the tag of the specification commit the table was computed
-// from.
-func (t *Table) SpecTag() string { return t.specTag }
-
 // Nodes returns how the agent profile combines the outcomes of nodes.
 func (t *Table) Nodes() Nodes { return t.nodes }
 

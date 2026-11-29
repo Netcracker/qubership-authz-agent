@@ -16,9 +16,10 @@
 
 // Package gorules holds the ruleguard rules of the repository, which
 // golangci-lint runs through gocritic (see .github/linters/.golangci.yml). A
-// known violation is suppressed where it stands with
-// //nolint:gocritic // <finding>: <what is wrong>, and nolintlint fails the
-// build once the line no longer violates the rule.
+// match is suppressed where it stands with
+// //nolint:gocritic // <reason>: <explanation>, where <reason> is
+// either "not a defect" or the number of the issue that tracks the defect,
+// such as #123. nolintlint fails the build once the line no longer matches.
 package gorules
 
 import "github.com/quasilyte/go-ruleguard/dsl"
@@ -124,10 +125,10 @@ func discardedResponse(m dsl.Matcher) {
 func pathTextOutsideJSONPath(m dsl.Matcher) {
 	m.Match(`regexp.MustCompile($s)`, `regexp.Compile($s)`).
 		Where(!m.File().PkgPath.Matches(`(^|/)internal/jsonpath$`) && m["s"].Text.Matches(`\\\[\s*'`)).
-		Report(`a jsonPath bracket step is read by internal/jsonpath only`)
+		Report(`a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`)
 	m.Match(`strings.HasPrefix($_, $s)`, `strings.TrimPrefix($_, $s)`, `strings.CutPrefix($_, $s)`,
 		`strings.Index($_, $s)`, `strings.Contains($_, $s)`, `strings.Cut($_, $s)`, `strings.Split($_, $s)`,
 		`strings.SplitN($_, $s, $_)`).
 		Where(!m.File().PkgPath.Matches(`(^|/)internal/jsonpath$`) && m["s"].Text.Matches("^[\"`]\\$?\\['")).
-		Report(`a jsonPath bracket step is read by internal/jsonpath only`)
+		Report(`a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`)
 }

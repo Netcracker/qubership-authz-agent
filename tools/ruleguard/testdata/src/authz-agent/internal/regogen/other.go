@@ -53,11 +53,11 @@ func textAsIdentity(t tree, v any, m map[string]int, s string) {
 }
 
 func pathText(p string) {
-	_ = regexp.MustCompile(`^\$\['([^']*)'\]`) // want `a jsonPath bracket step is read by internal/jsonpath only`
-	_ = strings.HasPrefix(p, "$['")            // want `a jsonPath bracket step is read by internal/jsonpath only`
-	_ = strings.TrimPrefix(p, `['`)            // want `a jsonPath bracket step is read by internal/jsonpath only`
-	_, _, _ = strings.Cut(p, "['")             // want `a jsonPath bracket step is read by internal/jsonpath only`
-	_ = strings.SplitN(p, "$['", 2)            // want `a jsonPath bracket step is read by internal/jsonpath only`
+	_ = regexp.MustCompile(`^\$\['([^']*)'\]`) // want `a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`
+	_ = strings.HasPrefix(p, "$['")            // want `a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`
+	_ = strings.TrimPrefix(p, `['`)            // want `a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`
+	_, _, _ = strings.Cut(p, "['")             // want `a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`
+	_ = strings.SplitN(p, "$['", 2)            // want `a jsonPath bracket step is read by internal/jsonpath only; compile the path with jsonpath.Compile and read its keys with Keys`
 
 	// A dotted path and a bracket not at the start are not bracket text.
 	_ = strings.HasPrefix(p, "$.")

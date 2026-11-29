@@ -23,11 +23,13 @@ import (
 
 // The packages under testdata mark each line a rule must report with a want
 // comment and leave unmarked the lines it must not: analysistest fails on a
-// report missing from either side. The module there is named authz-agent, as
-// the repository is, so the rules that name its packages apply to it.
+// report missing from either side. testdata is a GOPATH tree, not a module,
+// so the Go tools and linters that walk the repository skip it. Its packages
+// sit under src/authz-agent, the module path of the repository, so the rules
+// that name its packages apply to them.
 func TestRulesReportWhatTestdataMarks(t *testing.T) {
 	if err := analyzer.Analyzer.Flags.Set("rules", "rules.go"); err != nil {
 		t.Fatal(err)
 	}
-	analysistest.Run(t, analysistest.TestData(), analyzer.Analyzer, "./...")
+	analysistest.Run(t, analysistest.TestData(), analyzer.Analyzer, "authz-agent/...")
 }

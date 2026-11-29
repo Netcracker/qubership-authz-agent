@@ -978,3 +978,7 @@ func TestLoadRejectsAnInvalidDerivation(t *testing.T) {
 		})
 	}
 }
+
+// SpecTag returns the tag of the specification commit the table was computed
+// from.
+func (t *Table) SpecTag() string { return t.specTag }

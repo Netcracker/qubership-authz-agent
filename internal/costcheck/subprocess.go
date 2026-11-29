@@ -92,14 +92,26 @@ func InSubprocess(t *testing.T, maxStack int, act func()) Run {
 	if ctx.Err() != nil {
 		t.Fatalf("child run of %s did not finish within %v; output:\n%s", t.Name(), childTimeout, out.String())
 	}
+	r, err := finished(t.Name(), err, out.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// finished returns the outcome of a child run of the test name that ended
+// with err from [exec.Cmd.Run] and printed output. It returns an error when
+// the child did not start, or exited with status 0 without printing
+// [childDone].
+func finished(name string, err error, output string) (Run, error) {
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		t.Fatalf("start a child run of %s: %v", t.Name(), err)
+		return Run{}, fmt.Errorf("start a child run of %s: %w", name, err)
 	}
-	if err == nil && !strings.Contains(out.String(), childDone) {
-		t.Fatalf("child run of %s exited with status 0 and never ran the act; output:\n%s", t.Name(), out.String())
+	if err == nil && !strings.Contains(output, childDone) {
+		return Run{}, fmt.Errorf("child run of %s exited with status 0 and never ran the act; output:\n%s", name, output)
 	}
-	return Run{Crashed: err != nil, Output: out.String()}
+	return Run{Crashed: err != nil, Output: output}, nil
 }
 
 // runPattern returns the -test.run pattern that selects exactly the test or

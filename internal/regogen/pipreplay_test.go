@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"testing"
 
 	"github.com/open-policy-agent/opa/v1/util"
 
@@ -189,4 +190,84 @@ func pipAnswer(v Resolved, jp string) (int, string, error) {
 		}
 	}
 	return http.StatusOK, jsonvalue.Encode(body), nil
+}
+
+// replayOf returns the transport and the errors of [ReplayTransport] for a
+// request of a module with condition and the GENERAL PIPs pips, where values
+// gives the PIPs their values.
+func replayOf(t *testing.T, condition, pips string, values map[string]Resolved) (http.RoundTripper, []error) {
+	t.Helper()
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pips), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Tenant: "t1", Values: values})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	return ReplayTransport(in)
+}
+
+// ReplayTransport refuses a recording no transport can replay, naming the
+// PIP: a value no response gives, two PIPs that send one request with
+// different values, and a url the call fails on before it is sent. A test
+// that replays such a recording would read an answer the recording never
+// gave.
+func TestReplayTransportRefusesARecordingItCannotReplay(t *testing.T) {
+	const g = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/x", "requestAttributes": {"k": "v"}}`
+	const h = `{"name": "subject.h", "pipType": "GENERAL", "url": "http://g/x", "requestAttributes": {"k": "v"}}`
+	value := func(s string) Resolved { return Resolved{State: "VALUE", Value: s} }
+	for _, tc := range []struct {
+		name, condition, pips string
+		values                map[string]Resolved
+		want                  []string
+	}{
+		{"a value no response gives", "subject.g == 'a'", g,
+			map[string]Resolved{`["subj","g"]`: {State: "ABSENT"}}, []string{"subject.g", "ABSENT"}},
+		{"two PIPs that send one request with different values", "subject.g == 'a' OR subject.h == 'b'", g + "," + h,
+			map[string]Resolved{`["subj","g"]`: value("a"), `["subj","h"]`: value("b")},
+			[]string{"subject.g", "subject.h", "different values"}},
+		{"a url with a port that is not a number", "subject.g == 'a'",
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g:port/x"}`,
+			map[string]Resolved{`["subj","g"]`: value("a")}, []string{"subject.g", "fails before it is sent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errs := replayOf(t, tc.condition, tc.pips, tc.values)
+			text := fmt.Sprint(errs)
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("ReplayTransport errors = %s, want an error holding %s", text, w)
+				}
+			}
+		})
+	}
+}
+
+// The control of the refusals: two PIPs that send one request with one value
+// recorded replay without an error and answer that request, and a request no
+// PIP sends fails.
+func TestReplayTransportAnswersARecordedRequestOnly(t *testing.T) {
+	const g = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/x", "requestAttributes": {"k": "v"}}`
+	const h = `{"name": "subject.h", "pipType": "GENERAL", "url": "http://g/x", "requestAttributes": {"k": "v"}}`
+	a := Resolved{State: "VALUE", Value: "a"}
+	tr, errs := replayOf(t, "subject.g == 'a' OR subject.h == 'b'", g+","+h,
+		map[string]Resolved{`["subj","g"]`: a, `["subj","h"]`: a})
+	if len(errs) > 0 {
+		t.Fatalf("ReplayTransport errors = %v, want none", errs)
+	}
+	const body = `{"requestAttributes": {"k": "v"}}`
+	sent, err := http.NewRequest(http.MethodPost, "http://g/x", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := tr.RoundTrip(sent); err != nil || resp.StatusCode != http.StatusOK {
+		t.Errorf("RoundTrip of the request both PIPs send = %v, %v; want 200", resp, err)
+	}
+	other, err := http.NewRequest(http.MethodPost, "http://g/other", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := tr.RoundTrip(other); err == nil || !strings.Contains(err.Error(), "no recorded value") {
+		t.Errorf("RoundTrip of a request no PIP sends = %v, %v; want an error holding %q", resp, err, "no recorded value")
+	}
 }

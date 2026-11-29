@@ -200,9 +200,9 @@ func run(b bundle, tab *spectables.Table, reps int) outcome {
 		for _, th := range r.Health().Tenants {
 			if th.Tenant == b.Tenant && th.Rejected != nil {
 				o.rejected = th.Rejected.Stage + ": " + th.Rejected.Reason
+				return o
 			}
 		}
-		return o
 	}
 	for _, q := range b.Requests {
 		rs, err := resources(q)
@@ -244,6 +244,34 @@ func run(b bundle, tab *spectables.Table, reps int) outcome {
 		}
 	}
 	return o
+}
+
+// runAll returns a channel of the outcomes of each of bundles, which workers
+// goroutines compute with run, and closes it after the last one. It returns an
+// error when workers is below 1.
+func runAll(bundles []bundle, workers int, run func(bundle) outcome) (<-chan outcome, error) {
+	if workers < 1 {
+		return nil, fmt.Errorf("snapshot-corpus: -workers is %d, want at least 1", workers)
+	}
+	jobs := make(chan bundle)
+	results := make(chan outcome)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for b := range jobs {
+				results <- run(b)
+			}
+		})
+	}
+	go func() {
+		for _, b := range bundles {
+			jobs <- b
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
+	return results, nil
 }
 
 func pct(xs []float64, p float64) float64 {
@@ -356,7 +384,7 @@ func liveHeap(b bundle, tab *spectables.Table) float64 {
 
 func main() {
 	path := flag.String("bundles", "", "bundles.jsonl")
-	workers := flag.Int("workers", runtime.NumCPU()/2, "bundles in parallel")
+	workers := flag.Int("workers", max(1, runtime.NumCPU()/2), "bundles in parallel, at least 1")
 	reps := flag.Int("reps", 3, "decisions per request; the fastest counts")
 	limit := flag.Int("limit", 0, "bundles to read, 0 for all")
 	perf := flag.Bool("perf", true, "measure bulk, the live heap, and Decide during a load")
@@ -387,26 +415,11 @@ func main() {
 		}
 	}
 	t0 := time.Now()
-	jobs := make(chan bundle)
-	results := make(chan outcome)
-	var wg sync.WaitGroup
-	for range *workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for b := range jobs {
-				results <- run(b, tab, *reps)
-			}
-		}()
+	results, err := runAll(bundles, *workers, func(b bundle) outcome { return run(b, tab, *reps) })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
-	go func() {
-		for _, b := range bundles {
-			jobs <- b
-		}
-		close(jobs)
-		wg.Wait()
-		close(results)
-	}()
 	counts := map[string]int{}
 	rejected := map[string]int{}
 	var loads, decides []float64
