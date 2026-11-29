@@ -686,6 +686,9 @@ func TestALiteralListSplitsAtCommas(t *testing.T) {
 		{"a list of one item is not split", "resource.a IN 'a,b'", `"a,b"`, true},
 		{"each part is trimmed", "resource.a IN ' a', 'x'", `"a"`, true},
 		{"an empty part is kept", "resource.a IN 'a', ''", `""`, true},
+		{"an empty part between two others is kept", "resource.a IN 'a,,b', 'x'", `""`, true},
+		{"a trailing empty part is dropped", "resource.a IN 'x', 'a,'", `""`, false},
+		{"two trailing empty parts are dropped", "resource.a IN 'x', 'a,,'", `""`, false},
 		{"a list of numbers is not read as text", "resource.a IN 1, 2", `2`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1036,7 +1039,8 @@ const generalPIPs = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://
 // A one-element GENERAL list of null (SINGLE_ODD) fails the PIP on the left
 // of CONTAINS ANY, and the agent reads that as undefined; one of a boolean
 // is a list without a null. On the right the list of null is a value, so a
-// null element on the left ends the rule only against the list of a boolean.
+// null element on the left fails the comparison only against the list of a
+// boolean.
 // Under PERMIT_UNLESS_DENY a DENY rule permits only when its condition is
 // false, which tells false from undefined.
 func TestASingleOddListUnderContainsAny(t *testing.T) {
@@ -1051,7 +1055,7 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 		{"a boolean against a list with a null is false", "SINGLE_ODD", `[true]`, "VALUE", `[null, "x"]`, true},
 		{"a null on the left is undefined against a list with a null", "SINGLE_ODD", `[null]`, "VALUE",
 			`[null, "x"]`, false},
-		{"a null element against a boolean ends the rule", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, false},
+		{"a null element against a boolean fails the comparison", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[true]`, false},
 		{"a null element against a null compares the values", "VALUE", `[null, "x"]`, "SINGLE_ODD", `[null]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1066,7 +1070,7 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 }
 
 // NOT CONTAINS ANY negates CONTAINS ANY and keeps its undefined cell: a null
-// element on the left ends the rule against a one-element GENERAL list
+// element on the left fails the comparison against a one-element GENERAL list
 // (SINGLE_ODD) of a boolean, and against a list of null the values are
 // compared, so the null equals nothing and no element is common. ALLOW under
 // DENY_UNLESS_PERMIT tells true from the rest, and DENY under
@@ -1216,7 +1220,7 @@ func TestMatchInASubjectGroupAnswersAsTheFlatModule(t *testing.T) {
 }
 
 // A null whole resource is in no list, and a one-element GENERAL list of null
-// on the right of IN ends the rule, which the agent reads as undefined.
+// on the right of IN fails the comparison, which the agent reads as undefined.
 func TestANullResourceIsInNoSingleOddList(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "resource IN subject.g", generalPIPs)
 	for _, tc := range []struct {
@@ -1791,6 +1795,117 @@ func TestASubjectGroupFindsAKeyAmongMany(t *testing.T) {
 	}
 }
 
+// The PAP writes the set target resourceType == 'ALL' for a simplified
+// policy uploaded with the resource type " ALL ", which names one resource
+// type: only the global policy, uploaded as exactly ALL, has the target true.
+func TestASimplifiedPolicyOfTheResourceTypeALLGrantsThatTypeAlone(t *testing.T) {
+	target := policyir.SimplifiedSetTarget(" ALL ")
+	sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s", "status": "ACTIVE", "type": "SIMPLIFIED",
+		"target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "t1", "rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY 'reader'",
+				"effect": "ALLOW", "tenantId": "t1"}]}]}]}`, target)
+	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	tree := exp.Trees["t1"]
+	if len(tree.Simplified) != 1 || tree.Simplified[0].ResourceType != "ALL" {
+		t.Fatalf("set target %q: want one simplified group of resource type ALL, got %+v", target, tree.Simplified)
+	}
+	for _, opt := range []struct {
+		name   string
+		groups bool
+	}{{"inline roles", false}, {"subject groups", true}} {
+		o := DefaultOptions()
+		o.Groups = opt.groups
+		m, err := Generate(tree, table(t), o)
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		for _, c := range []struct {
+			resourceType string
+			want         bool
+		}{{"ALL", true}, {"doc", false}} {
+			t.Run(opt.name+"/"+c.resourceType, func(t *testing.T) {
+				req := Request{Body: Body{Operation: "read", ResourceType: c.resourceType}, Roles: []string{"reader"}}
+				if got := evalModule(t, m, req); got != c.want {
+					t.Errorf("read of resource type %q under set target %q: allow = %v, want %v",
+						c.resourceType, target, got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A target that reads subject.permissionScope outside an iterate leaves its
+// node not applicable wherever the target is not true, at each level, so a
+// DENY rule below it denies nothing; the same comparison in a condition fails
+// the decision.
+func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T) {
+	// set is a PERMIT_UNLESS_DENY set over doc holding a nested
+	// PERMIT_UNLESS_DENY set with one policy of one DENY rule, the targets of
+	// the nested set, the policy, and the rule given
+	set := func(setTarget, policyTarget, ruleTarget, condition string) string {
+		cond := ""
+		if condition != "" {
+			cond = fmt.Sprintf(`"condition": %q, `, condition)
+		}
+		return fmt.Sprintf(`{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1", "policies": [],
+			"policySets": [{"policySetId": "n", "status": "ACTIVE", "target": %q,
+				"combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1",
+				"policies": [{"policyId": "p", "target": %q, "combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1",
+					"rules": [{"ruleId": "r", "target": %q, %s"effect": "DENY", "tenantId": "t1"}]}]}]}`,
+			setTarget, policyTarget, ruleTarget, cond)
+	}
+	cases := []struct {
+		name   string
+		sets   string
+		allow  bool
+		filter string
+	}{
+		{"IS EMPTY in the nested set target", set("subject.permissionScope.region IS EMPTY", "true", "true", ""),
+			true, FilterAllow},
+		{"IS EMPTY in the policy target", set("true", "subject.permissionScope.region IS EMPTY", "true", ""),
+			true, FilterAllow},
+		{"IS EMPTY in the rule target", set("true", "true", "subject.permissionScope.region IS EMPTY", ""),
+			true, FilterAllow},
+		{"CONTAINS in the policy target", set("true", "subject.permissionScope.region CONTAINS 'r1'", "true", ""),
+			true, FilterAllow},
+		{"IS NULL beside another comparison in the policy target",
+			set("true", "operation == 'read' AND subject.permissionScope.region IS NULL", "true", ""),
+			true, FilterAllow},
+		{"a target that holds whatever the scope gives",
+			set("true", "operation == 'read' OR subject.permissionScope.region IS EMPTY", "true", ""), false, FilterDeny},
+		{"IS EMPTY in the rule condition", set("true", "true", "true", "subject.permissionScope.region IS EMPTY"),
+			false, FilterDeny},
+		{"IS EMPTY beside a failed source in the policy target",
+			set("true", "subject.permissionScope.region IS EMPTY OR subject.g == 'x'", "true", ""), true, FilterAllow},
+		{"subject.permissionScope without a key, which names a PIP, in the policy target",
+			set("true", "subject.permissionScope IS EMPTY", "true", ""), false, FilterDeny},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+c.sets+`]}`), []byte(`{"pips": []}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}}
+			if got := evalModule(t, m, req); got != c.allow {
+				t.Errorf("check/resource(read): allow = %v, want %v", got, c.allow)
+			}
+			if got := filterOfRead(t, c.sets, nil); got.Result != c.filter {
+				t.Errorf("check/filter(read) = %v, want %v", got.Result, c.filter)
+			}
+		})
+	}
+}
+
 // One module answers the groups of each input apart from the inputs before
 // it, in turn and at once: the roles of a simplified policy, of a factor of
 // more than maxPlainClauses keys and of a factor of one key, are looked up in
@@ -2162,20 +2277,76 @@ func TestTheRulesOfANodeAreNamedByItsSetAndPosition(t *testing.T) {
 	}
 }
 
-// A label is a function of one set's ID, so two IDs with one label would read
-// each other's rules; the generation fails instead. IDs that share the first
-// 8 hex digits alone get labels that differ in the hash.
-func TestSetsWhoseIDsShareALabelFailTheGeneration(t *testing.T) {
+// Two UUIDs whose short labels clash get their full labels, so neither reads
+// the other's rules, whether they name sets or simplified groups. IDs that
+// share the first 8 hex digits alone keep their short labels.
+func TestSetsWhoseIDsShareAShortLabelGetTheirFullLabels(t *testing.T) {
 	// the SHA-256 of either ID starts with af87
-	_, err := Generate(twoSets(t, "d5f62ec4-1111-4111-8111-000000000183", "d5f62ec4-1111-4111-8111-0000000001a3"),
-		table(t), DefaultOptions())
-	want := `policy sets "d5f62ec4-1111-4111-8111-000000000183" and "d5f62ec4-1111-4111-8111-0000000001a3" share the label set_d5f62ec4_af87`
-	if err == nil || err.Error() != want {
-		t.Errorf("Generate error = %v, want %s", err, want)
+	const id1, id2 = "d5f62ec4-1111-4111-8111-000000000183", "d5f62ec4-1111-4111-8111-0000000001a3"
+	full1, full2 := "set_d5f62ec4_2d_1111_2d_4111_2d_8111_2d_000000000183", "set_d5f62ec4_2d_1111_2d_4111_2d_8111_2d_0000000001a3"
+	if setLabel(id1) != setLabel(id2) {
+		t.Fatalf("setLabel(%q) = %s and setLabel(%q) = %s, want one short label", id1, setLabel(id1), id2, setLabel(id2))
+	}
+	simplified := func(id, role string) string {
+		return fmt.Sprintf(`{"policySetId": %q, "status": "ACTIVE", "type": "SIMPLIFIED",
+			"target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY '%s'",
+					"effect": "ALLOW", "tenantId": "t1"}]}]}`, id, policyir.SimplifiedSetTarget("doc"), role)
+	}
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+simplified(id1, "PARITY_R1")+", "+
+		simplified(id2, "PARITY_R2")+`]}`), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	groups := exp.Trees["t1"]
+	if groups == nil || len(groups.Simplified) != 2 {
+		t.Fatalf("want two simplified groups, got %+v", groups)
+	}
+	for _, c := range []struct {
+		name string
+		tree *policyir.Tree
+	}{{"sets", twoSets(t, id1, id2)}, {"simplified groups", groups}} {
+		t.Run(c.name, func(t *testing.T) { checkFullLabels(t, c.tree, full1, setLabel(id1), full2) })
+	}
+	m, err := Generate(groups, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, role := range []string{"PARITY_R1", "PARITY_R2"} {
+		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{role}}
+		if !evalModule(t, m, req) {
+			t.Errorf("read of doc with role %s: allow = false, want true", role)
+		}
 	}
 	if _, err := Generate(twoSets(t, "d5f62ec4-1111-4111-8111-111111111111", "d5f62ec4-2222-4222-8222-222222222222"),
 		table(t), DefaultOptions()); err != nil {
 		t.Errorf("Generate of IDs that share the first 8 hex digits only: %v", err)
+	}
+}
+
+// checkFullLabels fails t unless the check and the filter module of tree name
+// rules by each of full and none by short.
+func checkFullLabels(t *testing.T, tree *policyir.Tree, full1, short string, full ...string) {
+	t.Helper()
+	full = append([]string{full1}, full...)
+	for name, gen := range map[string]func() (*Module, error){
+		"check":  func() (*Module, error) { return Generate(tree, table(t), DefaultOptions()) },
+		"filter": func() (*Module, error) { return GenerateFilter(tree, table(t), DefaultOptions()) },
+	} {
+		m, err := gen()
+		if err != nil {
+			t.Errorf("%s: generation error: %v", name, err)
+			continue
+		}
+		for _, want := range full {
+			if !regexp.MustCompile(regexp.QuoteMeta(want) + `[_.]`).MatchString(m.Text) {
+				t.Errorf("%s: the module has no rule of label %s; module:\n%s", name, want, m.Text)
+			}
+		}
+		if strings.Contains(m.Text, short) {
+			t.Errorf("%s: the module still has the short label %s; module:\n%s", name, short, m.Text)
+		}
 	}
 }
 
@@ -2470,6 +2641,29 @@ func TestTheModuleNamesThePolicyEachClauseCameFrom(t *testing.T) {
 	} {
 		if !strings.Contains(m.Text, want) {
 			t.Errorf("the module lacks\n%s\nmodule:\n%s", want, m.Text)
+		}
+	}
+}
+
+// The source of a node is written once, above the first clause that came from
+// it, and its label once above a run of clauses from it: the four clauses of
+// a rule over two comparisons, each read by key and by text, share one source
+// and one label line.
+func TestTheModuleWritesASourceOnceAndALabelOncePerRun(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == 'x' OR resource.b == 'y'"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for want, n := range map[string]int{
+		"\n# set_s1: set ":            1,
+		"\n# set_s1_p1: policy ":      1,
+		"\n# set_s1_p1_r1: rule ":     1,
+		"\n# set_s1_p1_r1\npermit if": 1,
+		"\npermit if {":               4,
+	} {
+		if got := strings.Count(m.Text, want); got != n {
+			t.Errorf("the module has %q %d times, want %d; module:\n%s", want, got, n, m.Text)
 		}
 	}
 }
@@ -4256,32 +4450,26 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 		}
 		return "[" + strings.Join(elems, ",") + "]"
 	}
-	type row struct {
-		name, condition, a, b string
-		// fails is whether the request fails; want is allow otherwise
-		fails, want bool
-	}
-	// a matches the first list of b
-	rows := []row{
-		{"15 lists of four texts", "resource.a CONTAINS ANY resource.b", `[["1", "2", "3", "0e0"]]`, fourTexts(15),
-			false, true},
+	type row struct{ name, condition, a, b string }
+	// a matches the first list of b, and the index is looked up
+	accepted := []row{
+		{"15 lists of four texts", "resource.a CONTAINS ANY resource.b", `[["1", "2", "3", "0e0"]]`, fourTexts(15)},
 		{"16 groups of one text", "resource.a CONTAINS ANY resource.b", `[["1"` + strings.Repeat(", 1", 19) + `]]`,
-			leafSets(16), false, true},
-		{"17 groups of one text", "resource.a CONTAINS ANY resource.b", `[["z"]]`, leafSets(17), true, false},
+			leafSets(16)},
 		// CONTAINS ANY reads the index of its right operand only, and the
 		// structure text of the first list of a is the string in b
 		{"16 lists of four texts on the left", "resource.a CONTAINS ANY resource.b", fourTexts(16),
-			`["[1, 2, 3, 0e0]"]`, false, true},
+			`["[1, 2, 3, 0e0]"]`},
 		{"15 lists of four texts at a path", "resource.a[0] CONTAINS ANY resource.b[0]",
-			`[[["1", "2", "3", "0e0"]]]`, "[" + fourTexts(15) + "]", false, true},
+			`[[["1", "2", "3", "0e0"]]]`, "[" + fourTexts(15) + "]"},
 	}
+	refused := []row{{"17 groups of one text", "resource.a CONTAINS ANY resource.b", `[["z"]]`, leafSets(17)}}
 	for _, op := range []string{"==", "!=", "IS SUBSET", "IS NOT SUBSET", "CONTAINS ANY", "NOT CONTAINS ANY",
 		"CONTAINS", "NOT CONTAINS", "IN", "NOT IN"} {
-		rows = append(rows,
-			row{"16 lists of four texts " + op, "resource.a " + op + " resource.b", `[["z"]]`, fourTexts(16), true,
-				false},
+		refused = append(refused,
+			row{"16 lists of four texts " + op, "resource.a " + op + " resource.b", `[["z"]]`, fourTexts(16)},
 			row{"16 lists of four texts at a path " + op, "resource.a[0] " + op + " resource.b[0]", `[[["z"]]]`,
-				"[" + fourTexts(16) + "]", true, false})
+				"[" + fourTexts(16) + "]"})
 	}
 	// the request fails whichever alternative of an OR comes first, though
 	// the other one holds
@@ -4291,55 +4479,175 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 		if strings.Contains(c[0], "[0]") {
 			b = "[" + b + "]"
 		}
-		rows = append(rows,
-			row{"16 lists of four texts after a true alternative " + c[0], "resource.x == '1' OR " + c[0], c[1], b,
-				true, false},
-			row{"16 lists of four texts before a true alternative " + c[0], c[0] + " OR resource.x == '1'", c[1], b,
-				true, false})
+		refused = append(refused,
+			row{"16 lists of four texts after a true alternative " + c[0], "resource.x == '1' OR " + c[0], c[1], b},
+			row{"16 lists of four texts before a true alternative " + c[0], c[0] + " OR resource.x == '1'", c[1], b})
 	}
-	for _, tc := range rows {
+	// eval generates the tree in each form and evaluates allow for a read of
+	// the resource of tc, with the error of the projection or the evaluation
+	eval := func(t *testing.T, tree *policyir.Tree, tc row, each func(form string, allow bool, err error)) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": ` +
+			tc.a + `, "b": ` + tc.b + `}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		for form, opt := range forms {
+			m, err := Generate(tree, table(t), opt)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: body, Values: map[string]Resolved{}}
+			m.Resolve(body, req.Values)
+			in, err := Project(m, req)
+			if err != nil {
+				each(form, false, err)
+				continue
+			}
+			pq, err := rego.New(append([]func(*rego.Rego){rego.Query("data." + opt.Package + ".allow"),
+				rego.Module("gen.rego", m.Text)}, Builtins()...)...).PrepareForEval(context.Background())
+			if err != nil {
+				t.Fatalf("PrepareForEval: %v", err)
+			}
+			rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
+			each(form, err == nil && len(rs) == 1 && rs[0].Expressions[0].Value == true, err)
+		}
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			eval(t, tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition), tc, func(form string, allow bool, err error) {
+				if err != nil || !allow {
+					t.Errorf("allow(%s) %s = %v, err = %v; want true, no error", tc.condition, form, allow, err)
+				}
+			})
+		})
+	}
+	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
 			// a DENY rule, which a comparison that failed silently would let
 			// through
-			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition)
-			if tc.fails {
-				tree = tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition)
-			}
-			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": ` +
-				tc.a + `, "b": ` + tc.b + `}}`))
+			eval(t, tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition), tc, func(form string, _ bool, err error) {
+				if !errors.Is(err, errIndexTooBig) {
+					t.Errorf("the request of %s %s: err = %v, want errIndexTooBig", tc.condition, form, err)
+				}
+			})
+		})
+	}
+}
+
+// CONTAINS ANY is symmetric: an element of one side equal to an element of the
+// other. The module walks the resource where only one side reads it, so it
+// relies on a CONTAINS ANY b and b CONTAINS ANY a agreeing, which this test
+// checks over scalars, spellings of one number, nested lists, and objects.
+func TestContainsAnyOfTwoReferencesIsSymmetric(t *testing.T) {
+	values := []string{`"x"`, `"1"`, `1`, `1.0`, `"1.0"`, `"1e0"`, `true`, `"true"`, `["x", "y"]`, `["1", 2]`,
+		`[1.0]`, `[["x"]]`, `["[x]"]`, `{"k": "v"}`, `[{"k": "v"}]`, `["{k=v}"]`, `[{"k": 1}]`, `[{"k": 1.0}]`, `[]`}
+	modules := map[string]*Module{}
+	for _, c := range []string{"resource.a CONTAINS ANY resource.b", "resource.b CONTAINS ANY resource.a"} {
+		m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", c), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate %s: %v", c, err)
+		}
+		modules[c] = m
+	}
+	for _, a := range values {
+		for _, b := range values {
+			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + a + `, "b": ` + b + `}}`))
 			if err != nil {
 				t.Fatalf("ReadBody: %v", err)
 			}
-			for form, opt := range forms {
-				m, err := Generate(tree, table(t), opt)
-				if err != nil {
-					t.Fatalf("Generate: %v", err)
-				}
+			got := map[string]bool{}
+			for c, m := range modules {
 				req := Request{Body: body, Values: map[string]Resolved{}}
 				m.Resolve(body, req.Values)
-				in, err := Project(m, req)
-				if err == nil {
-					pq, perr := rego.New(append([]func(*rego.Rego){rego.Query("data." + opt.Package + ".allow"),
-						rego.Module("gen.rego", m.Text)}, Builtins()...)...).PrepareForEval(context.Background())
-					if perr != nil {
-						t.Fatalf("PrepareForEval: %v", perr)
-					}
-					var rs rego.ResultSet
-					if rs, err = pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value())); err == nil &&
-						!tc.fails {
-						if got := len(rs) == 1 && rs[0].Expressions[0].Value == true; got != tc.want {
-							t.Errorf("allow(%s) %s = %v, want %v", tc.condition, form, got, tc.want)
-						}
-					}
-				}
-				got := errors.Is(err, errIndexTooBig)
-				if err != nil && !got {
-					t.Fatalf("the request of %s %s: %v", tc.condition, form, err)
-				}
-				if got != tc.fails {
-					t.Errorf("the request of %s %s fails with errIndexTooBig = %v, want %v; err = %v", tc.condition,
-						form, got, tc.fails, err)
-				}
+				got[c] = evalModule(t, m, req)
+			}
+			if l, r := got["resource.a CONTAINS ANY resource.b"], got["resource.b CONTAINS ANY resource.a"]; l != r {
+				t.Errorf("a = %s, b = %s: a CONTAINS ANY b allows %v, b CONTAINS ANY a allows %v", a, b, l, r)
+			}
+		}
+	}
+}
+
+// IN, CONTAINS ANY, and IS SUBSET compare an object with a list of one
+// literal by the object's text, as they compare a list: an object equal to
+// the literal's text holds, an object of another text does not. The object
+// is resource.a, or subject.g where the condition reads the PIP.
+func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
+	for _, tc := range []struct {
+		condition, resource string
+		want                bool
+	}{
+		{"resource.a IN '{x=1}'", `{"x": 1}`, true},
+		{"resource.a IN '{x=2}'", `{"x": 1}`, false},
+		{"resource.a IN '{}'", `{}`, true},
+		{"resource.a CONTAINS ANY '{x=1}'", `{"x": 1}`, true},
+		{"resource.a CONTAINS ANY '{x=2}'", `{"x": 1}`, false},
+		{"resource.a IS SUBSET '{x=1}'", `{"x": 1}`, true},
+		{"resource.a IS SUBSET '{x=2}'", `{"x": 1}`, false},
+		{"resource.a NOT IN '{x=1}'", `{"x": 1}`, false},
+		// subject.g, a GENERAL PIP, answers the object
+		{"subject.g IN '{x=1}'", `{"x": 1}`, true},
+		{"subject.g CONTAINS ANY '{x=1}'", `{"x": 1}`, true},
+		{"subject.g IS SUBSET '{x=1}'", `{"x": 1}`, true},
+		{"subject.g NOT CONTAINS ANY '{x=1}'", `{"x": 1}`, false},
+		{"subject.g NOT CONTAINS ANY '{x=2}'", `{"x": 1}`, true},
+	} {
+		t.Run(tc.condition+" over "+tc.resource, func(t *testing.T) {
+			// a jsonPath lets the PIP's answer select an object
+			pips := `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON", "jsonPath": "$.v"}`
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition, pips),
+				table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + tc.resource + `}}`))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			req := Request{Body: b, Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.resource)}}
+			m.Resolve(b, req.Values)
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow(%s, resource.a = %s) = %v, want %v", tc.condition, tc.resource, got, tc.want)
+			}
+		})
+	}
+}
+
+// CONTAINS ANY of a PIP and the resource walks the resource and looks it up
+// in the index of the PIP, so the limit on an index applies to the PIP's
+// value: one over it fails the PIP as a source, and the rule denies, while a
+// resource of the same shape is walked and accepted.
+func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
+	fourTexts := func(n int) string {
+		elems := make([]string, n)
+		for i := range elems {
+			elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
+		}
+		return "[" + strings.Join(elems, ",") + "]"
+	}
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g CONTAINS ANY resource.a",
+		generalPIPs), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, tc := range []struct {
+		name, g, a string
+		want       bool
+	}{
+		{"a resource over the limit is walked", `[["1", "2", "3", "0e0"], ["9"]]`, fourTexts(16), true},
+		{"a PIP under the limit is looked up", fourTexts(15), `[["1", "2", "3", "0e0"]]`, true},
+		{"a PIP over the limit fails as a source", fourTexts(16), `[["1", "2", "3", "0e0"]]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + tc.a + `}}`))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			req := Request{Body: b, Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g)}}
+			m.Resolve(b, req.Values)
+			if got := evalModule(t, m, req); got != tc.want {
+				t.Errorf("allow(subject.g = %s, resource.a = %s) = %v, want %v", tc.g, tc.a, got, tc.want)
 			}
 		})
 	}

@@ -182,11 +182,10 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 		return valueTemplate(op, L, R, cl, cr)
 	}
 	// A list with a null element (class list_with_null, or a SINGLE_ODD list
-	// read as one) ends the rule on one side of a collection operator: the
-	// right of IN, the left of CONTAINS, and the left of CONTAINS ANY when the
-	// right has none.
-	// The agent reads the end as ERR, so both rails require that side to hold
-	// no null element, and u holds where it holds one; elsewhere the null
+	// read as one) fails the comparison (ERR) on one side of a collection
+	// operator: the right of IN, the left of CONTAINS, and the left of
+	// CONTAINS ANY when the right has none. Both rails require that side to
+	// hold no null element, and u holds where it holds one; elsewhere the null
 	// element has no key and the list compares as any other.
 	var ends *side
 	switch op {
@@ -395,7 +394,8 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 	case spectables.OpIn:
 		if cl == spectables.ClassNull && lref {
 			// a null on the left is in no list; a null element on the right
-			// ends the rule before the values are compared
+			// fails the comparison before the values are compared, which
+			// the guard of template decides
 			return out(spectables.RuleInAny, dnfFalse, dnf{conj(L.bind(), R.bind())})
 		}
 		if (cl == spectables.ClassList || isStructure(cl)) && lref && rref {
@@ -512,17 +512,16 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 					test: rightTest(test("deepnone"))}})
 				return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
 			}
-			b.use(L, fieldElementAlts)
-			b.use(R, fieldElementIndex)
+			it, other := walkedSide(L, R)
+			b.use(it, fieldElementAlts)
+			b.use(other, fieldElementIndex)
 			bind := conj(L.bind(), R.bind())
-			alts, ix := L.field(fieldElementAlts), R.field(fieldElementIndex)
-			t := conj(bind, clause{{cls: c, text: regoDeepAny(alts, ix), fact: vfact(L), test: pairTest("deepany", L, R)}})
-			f := conj(bind, clause{{cls: c, text: regoDeepNone(alts, ix), fact: vfact(L), test: pairTest("deepnone", L, R)}})
+			alts, ix := it.field(fieldElementAlts), other.field(fieldElementIndex)
+			t := conj(bind, clause{{cls: c, text: regoDeepAny(alts, ix), fact: vfact(it),
+				test: pairTest("deepany", it, other)}})
+			f := conj(bind, clause{{cls: c, text: regoDeepNone(alts, ix), fact: vfact(it),
+				test: pairTest("deepnone", it, other)}})
 			return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
-		}
-		rks := ""
-		if rref {
-			rks = b.elementKeys(R)
 		}
 		// With literals on one side, each literal gets a clause of its own,
 		// "k" in element_keys, because the OPA rule index files such a clause
@@ -537,6 +536,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 			if !rref {
 				return tpl{}, false
 			}
+			rks := b.elementKeys(R)
 			var ts dnf
 			for _, k := range L.lit.own {
 				ts = append(ts, conj(R.bind(), clause{{cls: R.cls(clsIndexIn), text: lit(k) + " in " + rks,
@@ -564,23 +564,47 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 		}
 		v := "x_" + L.ref.Var + "_" + R.ref.Var
 		bind := conj(L.bind(), R.bind())
-		b.use(L, fieldElementOwnKeys)
-		own := L.field(fieldElementOwnKeys)
+		it, other := walkedSide(L, R)
+		b.use(it, fieldElementOwnKeys)
+		own := it.field(fieldElementOwnKeys)
+		keys := b.elementKeys(other)
 		pair := func(kind string) *test {
-			if t := pairTest(kind, L, R); t != nil {
+			if t := pairTest(kind, it, other); t != nil {
 				t.field = fieldElementOwnKeys
 				return t
 			}
 			return nil
 		}
-		t := conj(bind, clause{{cls: c, text: fmt.Sprintf("some %s in %s", v, own), fact: vfact(L),
+		t := conj(bind, clause{{cls: c, text: fmt.Sprintf("some %s in %s", v, own), fact: vfact(it),
 			test: pair("overlap")},
-			{cls: c, text: fmt.Sprintf("%s in %s", v, rks), fact: vfact(R), test: pairTest("noop", L, R)}})
-		f := conj(bind, clause{{cls: c, fact: vfact(L), test: pair("disjoint"),
-			text: fmt.Sprintf("every %s in %s { not %s in %s }", v, own, v, rks)}})
+			{cls: c, text: fmt.Sprintf("%s in %s", v, keys), fact: vfact(other), test: pairTest("noop", it, other)}})
+		f := conj(bind, clause{{cls: c, fact: vfact(it), test: pair("disjoint"),
+			text: fmt.Sprintf("every %s in %s { not %s in %s }", v, own, v, keys)}})
 		return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
 	}
 	return tpl{}, false
+}
+
+// walkedSide orders the references of CONTAINS ANY as its loop takes them:
+// the loop walks the elements of it and looks each up in other. CONTAINS ANY
+// holds where an element of one side equals one of the other, so either
+// order gives the same outcome. it is R where R alone reads the resource: a
+// bulk item brings its own resource, and the value of a PIP, which the items
+// share, is then looked up by key rather than walked once per item.
+func walkedSide(L, R *side) (it, other *side) {
+	if !L.readsResource() && R.readsResource() {
+		return R, L
+	}
+	return L, R
+}
+
+// readsResource reports whether the side reads the resource of the request.
+func (s *side) readsResource() bool {
+	switch s.kind {
+	case spectables.KindResource, spectables.KindResPath, spectables.KindResNested, spectables.KindResJSONPath:
+		return true
+	}
+	return false
 }
 
 // matchRegex is the [policyir.Pattern.Anchored] of a MATCH pattern.

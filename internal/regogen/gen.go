@@ -146,7 +146,7 @@ const (
 	kindPolicy
 	kindSet
 	kindSimplified
-	kindUnknown // a set or a policy the agent evaluates to [deny, permit] under its target
+	kindUnknown // a set or a policy the agent never executes: it has no kids, and its own failure is total
 	kindIterate // an iterate set: its only kid is the set evaluated in one pass
 )
 
@@ -159,6 +159,33 @@ type node struct {
 	cond   *cond
 	effect string // ALLOW, DENY, NA
 	simp   []simpKid
+	// own is where the node fails as a source by itself, as [failureOf]
+	// decides; nil for a node that fails only where a node or a condition
+	// below it does.
+	own *ownFailure
+}
+
+// ownFailure holds where a node fails as a source by itself, and where it
+// does not. Where it fails, the decision fails under the node's target: the
+// node is on the failed rail, and its bounds are [deny, permit].
+type ownFailure struct {
+	at, not dnf
+}
+
+// failsAt is where n fails as a source by itself.
+func (n *node) failsAt() dnf {
+	if n.own == nil {
+		return dnfFalse
+	}
+	return n.own.at
+}
+
+// runs is where n does not fail by itself, so its kids decide it.
+func (n *node) runs() dnf {
+	if n.own == nil {
+		return dnfTrue
+	}
+	return n.own.not
 }
 
 type simpKid struct {
@@ -407,30 +434,12 @@ func (g *gen) fresh(p string) string {
 func (g *gen) nodeID(label string) string { return g.copyPrefix + label }
 
 // tops translates the top-level sets and simplified groups into nodes in the
-// order of their labels. Two IDs with one label fail the generation.
+// order of their labels.
 func (g *gen) tops() ([]*node, error) {
 	var tops []*node
-	// ids maps a label to the ID it was given to; seen counts the sets of
-	// each ID, as a tenant may hold several under one ID
-	ids, seen := map[string]string{}, map[string]int{}
-	label := func(id string) (string, error) {
-		seen[id]++
-		l := setLabel(id)
-		if k := seen[id]; k > 1 {
-			l = fmt.Sprintf("%s_dup%d", l, k)
-		}
-		if other, ok := ids[l]; ok && other != id {
-			return "", fmt.Errorf("policy sets %q and %q share the label %s", other, id, l)
-		}
-		ids[l] = id
-		return l, nil
-	}
+	labels := newSetLabels(g.tree)
 	for _, sg := range g.tree.Simplified {
-		l, err := label(sg.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.simplified(sg, l)
+		n, err := g.simplified(sg, labels.label(sg.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -439,18 +448,14 @@ func (g *gen) tops() ([]*node, error) {
 		}
 	}
 	for _, s := range g.tree.Sets {
-		l, err := label(s.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.set(s, l, "")
+		n, err := g.set(s, labels.label(s.ID), "")
 		if err != nil {
 			return nil, err
 		}
 		tops = append(tops, n)
 	}
 	// the module lists the sets by label, so where a set stands depends
-	// on its ID alone, not on the sets before it or on whether it is
+	// on its label alone, not on the sets before it or on whether it is
 	// simplified
 	slices.SortStableFunc(tops, func(a, b *node) int { return naturalCompare(a.id, b.id) })
 	return tops, nil
@@ -513,16 +518,15 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 		g.source(pl, label, fmt.Sprintf("simplified policy %q, operation %q, roles %q", p.ID, p.Operation, p.Roles),
 			"condition: "+condText(p.Condition))
 		simpSrc := func(atom string) *exprSrc { return &exprSrc{node: pl, atom: atom} }
-		var m clause
-		if sg.ResourceType != "ALL" {
-			r, err := g.ref(policyir.ResourceType{}, spectables.KindResourceType, false)
-			if err != nil {
-				return nil, err
-			}
-			r.read |= fieldBit(fieldKey)
-			m = conj(m, clause{{cls: clsIndexEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(sg.ResourceType)),
-				src: simpSrc("resourceType == " + lit(sg.ResourceType))}})
+		// a simplified group is never global: [policyir.SimplifiedGroup]
+		// names one resource type, ALL included
+		r, err := g.ref(policyir.ResourceType{}, spectables.KindResourceType, false)
+		if err != nil {
+			return nil, err
 		}
+		r.read |= fieldBit(fieldKey)
+		m := clause{{cls: clsIndexEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(sg.ResourceType)),
+			src: simpSrc("resourceType == " + lit(sg.ResourceType))}}
 		op := p.Operation
 		if g.fixedOp != nil {
 			if op != "ALL" && g.fold(op) != g.fold(*g.fixedOp) {
@@ -570,6 +574,33 @@ func (g *gen) alg(a policyir.Algorithm) policyir.Algorithm {
 	return a
 }
 
+// The failures a node can have by itself.
+var (
+	// failsAlways fails wherever the node's target lets it apply.
+	failsAlways = &ownFailure{at: dnfTrue, not: dnfFalse}
+	// failsWithTheScope fails where the permission scope failed.
+	failsWithTheScope = &ownFailure{at: dnf{{{cls: clsCheck, text: scopeFailed}}},
+		not: dnf{{{cls: clsCheck, text: "not " + scopeFailed}}}}
+)
+
+// failureOf decides where a set or a policy fails as a source by itself,
+// where the agent profile gives it the outcome ERR whatever its kids give.
+// reason is why the agent never executes the node, empty for a node it
+// executes: a set legacy never evaluates or a damaged export leaves unusable,
+// and a set or a policy with a MATCH pattern or an operand the agent refuses.
+// Such a node fails everywhere. An iterate the agent executes fails where its
+// permission scope failed. Any other node gives nil: it fails only where a
+// node or a condition below it does.
+func failureOf(reason string, iterates bool) *ownFailure {
+	switch {
+	case reason != "":
+		return failsAlways
+	case iterates:
+		return failsWithTheScope
+	}
+	return nil
+}
+
 // effect returns what a rule's effect counts as: ALLOW, DENY, or NA, by the
 // profile's effects for any effect other than ALLOW and DENY.
 func (g *gen) effect(e policyir.Effect) (string, error) {
@@ -609,13 +640,13 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.AlwaysFails != "" || s.Isolated != "" {
-		reason := s.AlwaysFails
-		if s.Isolated != "" {
-			reason = "isolated: " + s.Isolated
-		}
+	reason := s.AlwaysFails
+	if s.Isolated != "" {
+		reason = "isolated: " + s.Isolated
+	}
+	if own := failureOf(reason, s.Iterate != nil); own == failsAlways {
 		g.fail(Failure{Set: s.ID, Reason: reason})
-		return &node{kind: kindUnknown, id: id, tgt: tgt}, nil
+		return &node{kind: kindUnknown, id: id, tgt: tgt, own: own}, nil
 	}
 	n := &node{kind: kindSet, id: id, alg: g.alg(s.Algorithm), tgt: tgt}
 	if s.Iterate != nil {
@@ -628,7 +659,8 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		defer func() { g.pass = saved }()
 		n.tgt = g.constCond(true)
 		n.id = id + "_each"
-		it := &node{kind: kindIterate, id: id, alg: g.alg(s.Iterate.Algorithm), tgt: tgt, kids: []*node{n}}
+		it := &node{kind: kindIterate, id: id, alg: g.alg(s.Iterate.Algorithm), tgt: tgt, kids: []*node{n},
+			own: failureOf("", true)}
 		if err := g.setKids(n, s, label); err != nil {
 			return nil, err
 		}
@@ -670,9 +702,13 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
+	reason := ""
 	if p.Isolated != "" {
-		g.fail(Failure{Set: set, Policy: p.ID, Reason: "isolated: " + p.Isolated})
-		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt}, nil
+		reason = "isolated: " + p.Isolated
+	}
+	if own := failureOf(reason, false); own == failsAlways {
+		g.fail(Failure{Set: set, Policy: p.ID, Reason: reason})
+		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: own}, nil
 	}
 	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt}
 	for j, r := range p.Rules {
@@ -765,11 +801,41 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 		}
 		cc.groups = append(cc.groups, leaves)
 	}
+	if targetPlaces[place] && readsScopeOutsideIterate(c) {
+		// a target that reads the permission scope outside an iterate is
+		// unknown there, and its node does not apply wherever the target is
+		// not true: the target is two-valued, false where it is unknown
+		cc.three, cc.failed, cc.fails = false, dnfFalse, false
+	}
 	if cc.three {
 		g.stats.ThreeValuedConds++
 	}
 	g.condMemo[k] = cc
 	return cc, nil
+}
+
+// targetPlaces are the places of a target.
+var targetPlaces = map[spectables.Place]bool{spectables.PlaceRuleTarget: true, spectables.PlacePolicyTarget: true,
+	spectables.PlaceSetTarget: true}
+
+// readsScopeOutsideIterate reports whether a comparison of c reads
+// subject.permissionScope itself, which a condition reads only outside an
+// iterate: inside one it reads a [policyir.PassValue].
+func readsScopeOutsideIterate(c *policyir.Condition) bool {
+	for _, d := range c.Disjuncts {
+		for _, a := range d {
+			cmp, ok := a.(policyir.Compare)
+			if !ok {
+				continue
+			}
+			for _, o := range []policyir.Operand{cmp.Left, cmp.Right} {
+				if s, ok := o.(policyir.Subject); ok && s.Attr == policyir.SubjectPermissionScope {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (g *gen) leaf(a policyir.Atom, ctx spectables.Context) (leafRails, error) {
@@ -846,69 +912,90 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	if !three {
 		hi = name + "_loP"
 	}
-	// where a rule of the decision applies over a failed source, the
-	// decision denies the resource as a whole, so the leaf is unknown; a
-	// rule that reads it keeps its bounds there, unlike a comparison over a
-	// failed value, which denies the resource of its own decision
-	known := dnfTrue
+	// where the decision fails, the leaf reads a failed value, as a
+	// comparison over a failed PIP does: a rule whose condition it leaves
+	// unknown denies the resource
+	known, failed := dnfTrue, dnfFalse
 	if g.fails(g.decRoots[name]) {
-		known, three = ref(name+"_loE", true), true
+		known, failed, three = ref(name+"_loE", true), ref(name+"_loE", false), true
 	}
 	if !a.Denied {
 		return leafRails{t: g.product(ref(name+"_loP", false), known), f: g.product(ref(hi, true), known),
-			threeValued: three}, nil
+			failed: failed, threeValued: three}, nil
 	}
 	// denied: deny is true, permit false, and not applicable is
 	// denied_without_decision, true
 	return leafRails{t: g.product(ref(hi, true), known), f: g.product(ref(name+"_loP", false), known),
-		threeValued: three}, nil
+		failed: failed, threeValued: three}, nil
 }
 
-// fails reports whether a rule condition at or below n reads a value that
-// may fail ([cond.fails]), or n or a node below it iterates over a permission
-// scope, which may fail.
+// fails reports whether n or a node below it may fail as a source by itself
+// ([node.own]), or a rule condition at or below n reads a value that may fail
+// ([cond.fails]).
 func (g *gen) fails(n *node) bool {
 	if f, ok := g.failsMemo[n]; ok {
 		return f
 	}
-	f := false
+	f := n.own != nil
 	switch n.kind {
-	case kindUnknown:
-	case kindIterate:
-		f = true
 	case kindRule:
-		f = n.cond.fails
+		f = f || n.cond.fails
 	case kindSimplified:
-		f = slices.ContainsFunc(n.simp, func(k simpKid) bool { return k.c.fails })
+		f = f || slices.ContainsFunc(n.simp, func(k simpKid) bool { return k.c.fails })
 	default:
-		f = slices.ContainsFunc(n.kids, g.fails)
+		f = f || slices.ContainsFunc(n.kids, g.fails)
 	}
 	g.failsMemo[n] = f
 	return f
 }
 
-// uncertain reports whether the lo and hi bounds of n can differ: a rule
-// condition at or below n is three-valued, or n or a node below it fails as a
-// source or iterates over a permission scope that may fail. A three-valued
-// target does not split the bounds, as an undefined target gives both bounds
+// uncertain reports whether the lo and hi bounds of n can differ: n or a node
+// below it may fail as a source by itself, a rule condition at or below n is
+// three-valued, or, in check/filter, a target at or below n reads the
+// resource ([gen.targetRail]). A target that is three-valued over a failed
+// source does not split the bounds, as an undefined target gives both bounds
 // of the node's body with its permit taken away.
 func (g *gen) uncertain(n *node) bool {
 	if u, ok := g.uncertainMemo[n]; ok {
 		return u
 	}
-	u := false
+	u := n.own != nil || g.rowTarget(n.tgt)
 	switch n.kind {
-	case kindUnknown, kindIterate:
-		u = true
 	case kindRule:
-		u = n.cond.three
+		u = u || n.cond.three
 	case kindSimplified:
-		u = slices.ContainsFunc(n.simp, func(k simpKid) bool { return k.c.three })
+		u = u || slices.ContainsFunc(n.simp, func(k simpKid) bool { return k.c.three })
 	default:
-		u = slices.ContainsFunc(n.kids, g.uncertain)
+		u = u || slices.ContainsFunc(n.kids, g.uncertain)
 	}
 	g.uncertainMemo[n] = u
 	return u
+}
+
+// rowTarget reports whether target t reads the resource in check/filter,
+// where its value differs from row to row.
+func (g *gen) rowTarget(t *cond) bool {
+	return g.filter && t != nil && anyLeaf(t, func(l leafRails) bool { return l.row })
+}
+
+// targetRail returns where target t lets bound b (lo, hi) of its node be x
+// (P permit, D deny). A target that is not false lets the node deny and
+// one that is true lets it permit, so a target undefined over a failed
+// source takes the permit away from both bounds. In check/filter a target
+// that reads the resource holds on some rows and not on others: the node's
+// hi bound may permit where the target is not false, and is deny only where
+// the target is true.
+func (g *gen) targetRail(t *cond, b, x string) dnf {
+	if b == "hi" && g.rowTarget(t) {
+		if x == "P" {
+			return t.notF()
+		}
+		return t.T()
+	}
+	if x == "P" {
+		return t.T()
+	}
+	return t.notF()
 }
 
 // T is the true rail: a clause per disjunct, the product of its leaves' true
@@ -1054,13 +1141,6 @@ func (c *cond) failedU() dnf {
 	return d
 }
 
-func (c *cond) U() dnf {
-	if c.isTrue != nil || !c.three {
-		return dnfFalse
-	}
-	return prod(c.railRule(c.T(), spectables.OutcomeT), c.railRule(c.F(), spectables.OutcomeF), true)
-}
-
 // -- rules --------------------------------------------------------------------
 
 func (g *gen) rule(name string, body dnf) string {
@@ -1084,8 +1164,8 @@ func (g *gen) call(name string) string {
 }
 
 // ruleFailed holds where a rule applies and its condition is unknown because
-// a value it reads failed ([cond.failedU]), or where an iterate applies whose
-// permission scope failed; the resource is denied there. allow reads it
+// a value it reads failed ([cond.failedU]), or where a node applies that
+// fails as a source by itself ([node.own]); the resource is denied there. allow reads it
 // once, beside rulePermit, which holds the clauses where the policies
 // permit: a reference in each of those clauses would cost the compiler of
 // OPA a walk of the rules of failed per clause.
@@ -1198,9 +1278,10 @@ var sequentialFactors = 16
 // -- flags --------------------------------------------------------------------
 
 // flag returns the clauses that hold exactly when bound b (lo, hi) of node n
-// is x (P permit, D deny), or, for x E and bound lo, when a rule at or below n
-// applies and its condition is unknown because a value it reads failed,
-// which denies the resource. A rule applies under a target that is not
+// is x (P permit, D deny), or, for x E and bound lo, when a node at or below n
+// applies that fails as a source by itself, or a rule that applies and whose
+// condition is unknown because a value it reads failed, which denies the
+// resource. A rule applies under a target that is not
 // false: an undefined target makes it a node that can deny. The hi
 // bound of a node no unknown value reaches (uncertain) is its lo bound, and
 // reads the same clauses.
@@ -1236,7 +1317,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			case x == "P" && b == "lo":
 				return g.product(t.T(), c.T()), nil
 			case x == "P":
-				return g.product(t.T(), c.notF()), nil
+				return g.product(g.targetRail(t, b, x), c.notF()), nil
 			}
 			return dnfFalse, nil
 		case "DENY":
@@ -1244,7 +1325,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 				if b == "lo" {
 					return g.product(t.notF(), c.notF()), nil
 				}
-				return g.product(t.notF(), c.T()), nil
+				return g.product(g.targetRail(t, b, x), c.T()), nil
 			}
 		}
 		return dnfFalse, nil
@@ -1283,37 +1364,36 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			parts = append(parts, g.product(alts, body))
 		}
 		return union(parts...), nil
-	case kindIterate:
-		return g.iterateFlag(n, b, x)
-	case kindUnknown:
-		// [deny, permit] under a true target, [deny, not applicable] under
-		// an undefined one
-		switch b + x {
-		case "loD":
-			return n.tgt.notF(), nil
-		case "hiP":
-			return n.tgt.T(), nil
-		}
-		return dnfFalse, nil
 	}
+	// where n fails by itself it is on the failed rail and [deny, permit],
+	// [deny, not applicable] under an undefined target; elsewhere its kids
+	// decide it
+	own := n.failsAt()
 	if x == "E" {
-		kids, err := g.anyKid(n, "lo", "E", false)
+		kids := dnfFalse
+		if len(n.kids) > 0 {
+			var err error
+			if kids, err = g.anyKid(n, "lo", "E", false); err != nil {
+				return nil, err
+			}
+		}
+		return g.product(n.tgt.notF(), union(own, kids)), nil
+	}
+	in := dnfFalse
+	if runs := n.runs(); !runs.isFalse() {
+		inner, err := g.inner(n, b, x)
 		if err != nil {
 			return nil, err
 		}
-		return g.product(n.tgt.notF(), kids), nil
+		if !g.opt.Flat {
+			inner = g.refRule(inner, n.id+"_in_"+b+x+"_", false)
+		}
+		in = prod(runs, inner, true)
 	}
-	inner, err := g.inner(n, b, x)
-	if err != nil {
-		return nil, err
+	if b+x == "loD" || b+x == "hiP" {
+		in = union(in, own)
 	}
-	if !g.opt.Flat {
-		inner = g.refRule(inner, n.id+"_in_"+b+x+"_", false)
-	}
-	if x == "P" {
-		return g.product(n.tgt.T(), inner), nil
-	}
-	return g.product(n.tgt.notF(), inner), nil
+	return g.product(g.targetRail(n.tgt, b, x), in), nil
 }
 
 // anyKid returns the clauses of "some child of n has bound b equal to x",

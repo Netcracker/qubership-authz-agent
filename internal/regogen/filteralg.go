@@ -286,8 +286,8 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 // collectVetoes registers the veto of every condition at or below n that
 // applies in pass (-1 outside an iterate): under targets that are not false,
 // in each pass of an iterate, and in a simplified policy whose resource type,
-// operation, and roles match. An iterate under such targets whose permission
-// scope failed vetoes every row.
+// operation, and roles match. A node under such targets that fails as a
+// source by itself on the request vetoes every row.
 func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	switch n.kind {
 	case kindSimplified:
@@ -314,13 +314,12 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	if e.status(n.tgt, pass).v == 0 {
 		return
 	}
+	if e.failsAt(n.own) {
+		e.vetoAll = true
+		return
+	}
 	if n.kind == kindIterate {
-		sc := e.req.Scope
-		if sc == nil || sc.Failed {
-			e.vetoAll = true
-			return
-		}
-		for i := range sc.Passes {
+		for i := range e.req.Scope.Passes {
 			e.collectVetoes(n.kids[0], i)
 		}
 	} else {
@@ -328,6 +327,18 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 			e.collectVetoes(k, pass)
 		}
 	}
+}
+
+// failsAt reports whether a node whose own failure is own fails by itself
+// on the request, as [node.failsAt] gives in the check.
+func (e *filterEval) failsAt(own *ownFailure) bool {
+	switch own {
+	case nil:
+		return false
+	case failsWithTheScope:
+		return e.req.Scope == nil || e.req.Scope.Failed
+	}
+	return true
 }
 
 // simplified evaluates the policies of one operation of a simplified group.
@@ -393,9 +404,11 @@ func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
 
 // body evaluates node n as node does where its target holds.
 func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
-	switch n.kind {
-	case kindUnknown:
+	if e.failsAt(n.own) {
+		// the veto of the node denies every row ([filterEval.collectVetoes])
 		return pair{d: rows{kind: rowsUnknown}}, nil
+	}
+	switch n.kind {
 	case kindPolicy:
 		return e.policy(n, pass, prefix)
 	case kindIterate:
@@ -418,12 +431,10 @@ func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 
 // iterate evaluates the set of iterate n once per pass of the subject's
 // permission scope and combines the passes by the iterate's algorithm. The
-// groups of the passes form one group of the answer.
+// groups of the passes form one group of the answer. body calls it only
+// where the scope was read.
 func (e *filterEval) iterate(n *fnode) (pair, error) {
 	sc := e.req.Scope
-	if sc == nil || sc.Failed {
-		return pair{d: rows{kind: rowsUnknown}}, nil
-	}
 	each := n.kids[0]
 	passes := make([]pair, 0, len(sc.Passes))
 	for i := range sc.Passes {

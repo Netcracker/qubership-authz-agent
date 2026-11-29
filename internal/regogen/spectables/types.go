@@ -229,8 +229,9 @@ const (
 	RuleSubset ValueRule = "subset"
 	// RuleMatch is the pattern of MATCH.
 	RuleMatch ValueRule = "match"
-	// RuleNullElementEnds is a null element of a list that ends the rule
-	// before the values are compared.
+	// RuleNullElementEnds is a null element of a list that fails the
+	// comparison before the values are compared; the name is the
+	// specification's.
 	RuleNullElementEnds ValueRule = "null_element_ends"
 	// RuleRightListScalarOps is a list on the right of ==, !=, CONTAINS, or
 	// NOT CONTAINS.

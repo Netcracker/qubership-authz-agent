@@ -77,8 +77,11 @@ type fnode struct {
 	alg  policyir.Algorithm
 	tgt  status
 	kids []*fnode
-	// vetoes is set where a condition in the subtree may veto rows.
+	// vetoes is set where a condition in the subtree, or a node that fails
+	// as a source by itself, may veto rows.
 	vetoes bool
+	// own is the failure of the node itself, as [node.own].
+	own *ownFailure
 
 	// a rule
 	cond   status
@@ -123,36 +126,16 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	g.filter = true
 	fg := &filterGen{g: g, t: map[string]dnf{}, f: map[string]dnf{}}
 	plan := &filterPlan{approx: opt.FirstApproximation}
-	ids, seen := map[string]string{}, map[string]int{}
-	label := func(id string) (string, error) {
-		seen[id]++
-		l := setLabel(id)
-		if k := seen[id]; k > 1 {
-			l = fmt.Sprintf("%s_dup%d", l, k)
-		}
-		if other, ok := ids[l]; ok && other != id {
-			return "", fmt.Errorf("policy sets %q and %q share the label %s", other, id, l)
-		}
-		ids[l] = id
-		return l, nil
-	}
+	labels := newSetLabels(tree)
 	for _, sg := range tree.Simplified {
-		l, err := label(sg.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.simplified(sg, l)
+		n, err := g.simplified(sg, labels.label(sg.ID))
 		if err != nil {
 			return &Module{Stats: g.stats}, err
 		}
 		plan.tops = append(plan.tops, fg.simplified(n, sg)...)
 	}
 	for _, s := range tree.Sets {
-		l, err := label(s.ID)
-		if err != nil {
-			return nil, err
-		}
-		n, err := g.set(s, l, "")
+		n, err := g.set(s, labels.label(s.ID), "")
 		if err != nil {
 			return &Module{Stats: g.stats}, err
 		}
@@ -265,7 +248,8 @@ func (fg *filterGen) simplified(n *node, sg *policyir.SimplifiedGroup) []*fnode 
 // targets prefix.
 func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 	g := fg.g
-	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", prefix, n.tgt)}
+	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", prefix, n.tgt),
+		own: n.own, vetoes: n.own != nil}
 	switch n.kind {
 	case kindUnknown:
 		return f
@@ -275,8 +259,7 @@ func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 		g.pass = true
 		f.kids = []*fnode{fg.setKids(n.kids[0], s, inner)}
 		g.pass = saved
-		// a failed permission scope vetoes the rows as a failed source does
-		f.vetoes = true
+		f.inheritVetoes()
 		return f
 	}
 	inner := g.product(prefix, n.tgt.notF())
@@ -318,7 +301,7 @@ func (fg *filterGen) setKids(n *node, s *policyir.PolicySet, prefix dnf) *fnode 
 // policy returns the node of policy n, translated from p.
 func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 	if n.kind == kindUnknown {
-		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", prefix, n.tgt)}
+		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", prefix, n.tgt), own: n.own, vetoes: true}
 	}
 	f := &fnode{kind: kindPolicy, alg: n.alg, tgt: fg.status(n.id+".t", prefix, n.tgt)}
 	inner := fg.g.product(prefix, n.tgt.notF())

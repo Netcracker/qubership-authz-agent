@@ -27,13 +27,15 @@ import (
 )
 
 // The module text carries comments that lead a reader from a line back to
-// the policy it came from. Every node of the tree has a label: setLabel of
-// its set's ID for a top-level set or simplified group (with _dupK for the
-// K-th set of a repeated ID), then _sK for the K-th nested set, _pK for the
+// the policy it came from. Every node of the tree has a label: the label
+// [setLabels] gives its set's ID for a top-level set or simplified group, then _sK for the K-th nested set, _pK for the
 // K-th policy, and _rK for the K-th rule, counting from 1 within the parent.
 // The label also starts the names of the node's rules. A label depends on
-// the IDs and positions inside one top-level set alone, so an edit of one set
-// leaves the labels and the rule names of the others as they were. The first
+// the IDs and positions inside one top-level set alone, so an edit of one
+// set leaves the labels and the rule names of the others as they were. The
+// exception is two IDs that share a short label: both then take their full
+// labels, so adding a set whose short label clashes renames the rules of the
+// set it clashes with. The first
 // clause that reads a node writes the node's source above it: the IDs, the
 // names, the target, and the condition.
 
@@ -56,18 +58,73 @@ type exprSrc struct {
 
 var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// setLabel returns the label of a top-level set or simplified group. For a
-// UUID it is set_, the first 8 hex digits, _, and the first 4 hex digits of
-// the SHA-256 of the whole ID: hand-made IDs in one tenant often share the
-// first 8 digits and differ anywhere after them. For any other ID it is set_
-// and the ID with each _ doubled and each character other than a letter or a
-// digit written as _<hex code>_, which reads back to the ID.
+// setLabel returns the short label of a top-level set or simplified group.
+// For a UUID it is set_, the first 8 hex digits, _, and the first 4 hex
+// digits of the SHA-256 of the whole ID: hand-made IDs in one tenant often
+// share the first 8 digits and differ anywhere after them. For any other ID
+// it is fullLabel. Two UUIDs may share a short label; [setLabels] gives
+// them their full labels instead.
 func setLabel(id string) string {
 	if uuidRE.MatchString(id) {
 		sum := sha256.Sum256([]byte(id))
 		return "set_" + strings.ToLower(id[:8]) + "_" + hex.EncodeToString(sum[:2])
 	}
-	return "set_" + escapeID(id)
+	return fullLabel(id)
+}
+
+// fullLabel returns set_ and the ID with each _ doubled and each character
+// other than a letter or a digit written as _<hex code>_, which reads back to
+// the ID. No short label of a UUID is a full label: in an escaped ID every _
+// is doubled or opens a _<hex code>_ that a _ closes, so it never holds the
+// one lone _ of set_<8 hex digits>_<4 hex digits>.
+func fullLabel(id string) string { return "set_" + escapeID(id) }
+
+// setLabels gives the top-level sets and simplified groups of one tree their
+// labels: the short label of an ID unless another ID of the tree shares it,
+// the full label otherwise. The k-th set of an ID that the tree holds more
+// than once gets _dup<k> after the label.
+type setLabels struct {
+	full map[string]bool
+	seen map[string]int
+}
+
+func newSetLabels(t *policyir.Tree) *setLabels {
+	byShort := map[string]map[string]bool{}
+	add := func(id string) {
+		l := setLabel(id)
+		if byShort[l] == nil {
+			byShort[l] = map[string]bool{}
+		}
+		byShort[l][id] = true
+	}
+	for _, sg := range t.Simplified {
+		add(sg.ID)
+	}
+	for _, s := range t.Sets {
+		add(s.ID)
+	}
+	full := map[string]bool{}
+	for _, ids := range byShort {
+		if len(ids) > 1 {
+			for id := range ids {
+				full[id] = true
+			}
+		}
+	}
+	return &setLabels{full: full, seen: map[string]int{}}
+}
+
+// label returns the label of the next set of id.
+func (s *setLabels) label(id string) string {
+	s.seen[id]++
+	l := setLabel(id)
+	if s.full[id] {
+		l = fullLabel(id)
+	}
+	if k := s.seen[id]; k > 1 {
+		l = fmt.Sprintf("%s_dup%d", l, k)
+	}
+	return l
 }
 
 // escapeID writes id as an identifier: letters and digits as they are, _ as
@@ -249,8 +306,10 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # allow holds where permit holds and failed does not: permit where the
 # policies permit, failed where a rule applies whose condition is unknown
 # because a value it reads failed, such as a PIP whose call failed or IS EMPTY
-# over a null PIP body, or where an iterate applies whose permission scope
-# failed; failed denies the resource whatever the other rules give.
+# over a null PIP body, or where a node applies that fails as a source by
+# itself: a set or a policy the agent never executes, or an iterate whose
+# permission scope failed; failed denies the resource whatever the other
+# rules give.
 #
 # Rules: <node>_<b><x>_K holds when bound b (lo, hi) of the node equals x (P
 # permit, D deny), and <node>_loE_K where failed holds at or below the node;
@@ -354,5 +413,4 @@ func (cm *commenter) source(label string) {
 	for _, l := range src.lines[1:] {
 		cm.b.WriteString("#   " + commentLine(l) + "\n")
 	}
-	cm.last = ""
 }

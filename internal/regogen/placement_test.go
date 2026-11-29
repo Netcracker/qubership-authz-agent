@@ -44,6 +44,15 @@ var placementGaps = map[string]string{
 		"needs a copy of the tree per pass, which the generator does not build",
 }
 
+// placementNotPlain lists the conditions that do not generate in a plain
+// rule, so that no place is checked for them, with the reason. An unlisted
+// condition that does not generate fails the test, and so does a listed one
+// that generates.
+var placementNotPlain = map[string]string{
+	"subject.id NOT CONTAINS subject.g": "the cell of NOT CONTAINS of subject.id over a list from a GENERAL PIP " +
+		"depends on the values, and the generator has no template for it",
+}
+
 // The places a condition can stand in. The condition c reads the operation
 // write wherever it stands, so a request for write in the plain place and a
 // request for read in the copy that subject allowed reads ask the same
@@ -232,7 +241,7 @@ func TestAConditionThatGeneratesInARuleGeneratesAndDecidesAlikeInEveryPlace(t *t
 	var (
 		mu       sync.Mutex
 		failures = map[string]string{}
-		notPlain int
+		notPlain = map[string]string{}
 	)
 	fail := func(key, why string) {
 		mu.Lock()
@@ -245,15 +254,28 @@ func TestAConditionThatGeneratesInARuleGeneratesAndDecidesAlikeInEveryPlace(t *t
 			t.Run(fmt.Sprint(w), func(t *testing.T) {
 				t.Parallel()
 				for i := w; i < len(conds); i += workers {
-					n := placementCheck(t, conds[i], values, fail)
-					mu.Lock()
-					notPlain += n
-					mu.Unlock()
+					if why := placementCheck(t, conds[i], values, fail); why != "" {
+						mu.Lock()
+						notPlain[conds[i]] = why
+						mu.Unlock()
+					}
 				}
 			})
 		}
 	})
-	t.Logf("%d conditions: %d generate in no plain rule", len(conds), notPlain)
+	t.Logf("%d conditions: %d generate in no plain rule", len(conds), len(notPlain))
+	for _, c := range slices.Sorted(mapKeys(notPlain)) {
+		if why, ok := placementNotPlain[c]; ok {
+			t.Logf("refused in a plain rule by design %q (%s): %s", c, why, notPlain[c])
+			continue
+		}
+		t.Errorf("%q generates in no plain rule, so no place is checked for it: %s", c, notPlain[c])
+	}
+	for _, c := range slices.Sorted(mapKeys(placementNotPlain)) {
+		if _, ok := notPlain[c]; !ok {
+			t.Errorf("%q generates in a plain rule now: remove its entry from placementNotPlain", c)
+		}
+	}
 	for _, key := range slices.Sorted(mapKeys(failures)) {
 		if why, ok := placementKnown[key]; ok {
 			t.Logf("known violation %s (%s): %s", key, why, failures[key])
@@ -275,16 +297,16 @@ func TestAConditionThatGeneratesInARuleGeneratesAndDecidesAlikeInEveryPlace(t *t
 }
 
 // placementCheck asks every place about the condition c and reports each
-// place where it fails by fail. It returns 1 where c does not generate in a
-// plain rule, and 0 otherwise.
+// place where it fails by fail. It returns why c does not generate in a plain
+// rule, and "" where it does.
 func placementCheck(t *testing.T, c string, values map[string]map[string]Resolved,
-	fail func(key, why string)) (notPlain int) {
+	fail func(key, why string)) (notPlain string) {
 	t.Helper()
 	plain, why := placementOutcome(t, placements[0].sets(c))
 	if why != "" {
 		// A condition that does not generate in a plain rule generates nowhere,
-		// so it tells nothing about places: it is counted, not checked.
-		return 1
+		// so it tells nothing about places
+		return why
 	}
 	if tree, err := placementTree(placements[0].sets(c)); err != nil {
 		t.Fatalf("load of %q: %v", c, err)
@@ -314,7 +336,7 @@ func placementCheck(t *testing.T, c string, values map[string]map[string]Resolve
 			}
 		}
 	}
-	return 0
+	return ""
 }
 
 // prepareAllow compiles the query of allow; unlike evalModule, it keeps no

@@ -13,12 +13,6 @@
 # owner questions: case 1, a rule whose condition reads a failed source (the
 # generated narrower lines), and case 2, such a rule that also substitutes a
 # failed PIP in its predicate (the failed-pip-under-unknown-target/ lines).
-named/an iterate over the permission scope without an algorithm beside a set that allows/failure-deny	F86: a set the agent never executes is no failed rail, so the filter allows beside a permitting set (W1)
-named/an iterate over the roles beside a set that allows/failure-deny	F86: a set the agent never executes is no failed rail, so the filter allows beside a permitting set (W1)
-named/subject allowed over a decision that reads a failed source beside a set that allows/failure-deny	F104: subject allowed over a failed decision is an unknown leaf, not a failed value, in the filter as in the check (W1)
-named/subject denied over a decision whose policy target reads the resource/wider	F110: a target over the resource leaves the decision two-valued, so subject denied admits the rows where write is allowed (W1)
-named/subject denied over a decision whose set target reads the resource/wider	F110: a set target over the resource leaves the decision two-valued, so subject denied admits the rows where write is allowed (W1)
-named/subject denied over a decision whose rule target reads the resource/wider	F110: a rule target over the resource leaves the decision two-valued, so subject denied admits the rows where write is allowed (W1)
 named/an unknown denial under PERMIT_OVERRIDES in a PERMIT_UNLESS_DENY set/narrower	F137: an unknown denial under PERMIT_OVERRIDES passes up whole and drops the rows its sibling allows (W4)
 named/an unknown denial under PERMIT_OVERRIDES in a nested set of a DENY_OVERRIDES set/narrower	F137: an unknown denial under a nested PERMIT_OVERRIDES set passes up whole and drops the rows its sibling allows (W4)
 named/an unrenderable simplified predicate after a policy that allows every row/failure-deny	F105: the predicate of a later simplified policy is not substituted once a policy allows every row (W4)
