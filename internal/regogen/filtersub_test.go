@@ -717,3 +717,49 @@ func TestThePermissionsAreWrittenInHashSetOrder(t *testing.T) {
 		})
 	}
 }
+
+// A pass of an iterate evaluates the policies and the nested sets of its
+// set, each nested set with its own rules: a policy that allows a==1 and
+// nested sets that allow b==2 and c==3 allow the rows of all three.
+func TestAnIterateOverASetWithNestedSetsReadsEachSetsOwnRules(t *testing.T) {
+	rule := func(id, predicate string) string {
+		return `{"ruleId": "` + id + `", "target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "` +
+			predicate + `"}`
+	}
+	policy := func(id, predicate string) string {
+		return `{"policyId": "` + id + `", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [` + rule("r"+id, predicate) + `]}`
+	}
+	nested := func(id, predicate string) string {
+		return `{"policySetId": "` + id + `", "name": "` + id + `", "status": "ACTIVE", "target": "true",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [` + policy("p"+id, predicate) + `]}`
+	}
+	for _, tc := range []struct{ name, sets, want string }{
+		{"a policy and a nested set", nested("n1", "b==2"), `(a==1),(b==2)`},
+		{"a policy and two nested sets", nested("n1", "b==2") + ", " + nested("n2", "c==3"), `(a==1),(b==2),(c==3)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := `{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+				"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+				"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+				"policies": [` + policy("p1", "a==1") + `], "policySets": [` + tc.sets + `]}]}`
+			exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			tree, ok := exp.Trees["t1"]
+			if !ok {
+				t.Fatalf("FromRegular: no tree of t1; failed %v, dropped %v", exp.Failed, exp.Dropped)
+			}
+			m, err := GenerateFilter(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("GenerateFilter: %v", err)
+			}
+			fa := placeholderAnswer(t, m, placeholderSetup{iterate: true, req: Request{Scope: &Scope{
+				Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": {"v"}}}}}})
+			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.want {
+				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.want)
+			}
+		})
+	}
+}
