@@ -238,3 +238,38 @@ func customText(fa FilterAnswer) string {
 	}
 	return jsonvalue.Encode(fa.Custom)
 }
+
+// A GENERAL PIP's answer goes into a predicate by its return type and its
+// shape. An answer of returnType REGULAR or JSON goes into MongoDB as quoted
+// strings, any other as {"$uuid": …}; an object and an empty list put in no
+// value, which RSQL writes as nothing; a string a jsonPath selects is one item.
+func TestAGeneralAnswerIsWrittenByItsReturnTypeAndShape(t *testing.T) {
+	sets := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
+		"target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "c=in=(${subject.g})",
+		"mongodbPredicate": "{\"c\": {\"$in\": ${subject.g}}}"}]}]}`
+	pip := func(fields string) string {
+		return `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"` + fields + `}]}`
+	}
+	for _, tc := range []struct {
+		name, pips, answer, rsql, mongo string
+	}{
+		{"type REGULAR", pip(`, "type": "REGULAR"`), `["x"]`, `c=in=("x")`, `{ {"c": {"$in": [ "x" ]}} }`},
+		{"type JSON", pip(`, "type": "JSON"`), `["x"]`, `c=in=("x")`, `{ {"c": {"$in": [ "x" ]}} }`},
+		{"type UUID", pip(`, "type": "UUID"`), `["x"]`, `c=in=("x")`, `{ {"c": {"$in": [ { "$uuid": "x" } ]}} }`},
+		{"no type", pip(``), `["x"]`, `c=in=("x")`, `{ {"c": {"$in": [ { "$uuid": "x" } ]}} }`},
+		{"an object", pip(`, "type": "JSON", "jsonPath": "$.v"`), `{"v": {"a": "x"}}`, `c=in=()`, `{ {"c": {"$in": [  ]}} }`},
+		{"an empty list", pip(``), `[]`, `c=in=()`, `{ {"c": {"$in": [  ]}} }`},
+		{"a string a jsonPath selects", pip(`, "type": "JSON", "jsonPath": "$.v"`), `{"v": "x"}`, `c=in=("x")`, `{ {"c": {"$in": [ "x" ]}} }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa, _ := filterCalls(t, sets, tc.pips, "doc", "read", map[string]fixedAnswer{"g": {http.StatusOK, tc.answer}})
+			if rsql, mongo := fa.Text[policyir.DialectRSQL], fa.Text[policyir.DialectMongoDB]; fa.Result != FilterCondition ||
+				rsql != tc.rsql || mongo != tc.mongo {
+				t.Errorf("check/filter(read) for a PIP answering %s = %s, rsql %q, mongodb %q; want %s, %q, %q",
+					tc.answer, fa.Result, rsql, mongo, FilterCondition, tc.rsql, tc.mongo)
+			}
+		})
+	}
+}
