@@ -654,12 +654,12 @@ func pipRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
+			return answerRecord(bctx, q, opts, func(failed func()) (*ast.Term, error) {
 				v, err := pipResolve(bctx, resp, jp)
 				if err != nil {
-					return Record{}, err
+					return nil, err
 				}
-				return sourceRecord(r, v, failed), nil
+				return sourceRecord(r, v, failed).term(), nil
 			})
 		})
 }
@@ -670,15 +670,11 @@ func pipRecordFunction() func(*rego.Rego) {
 // ([Bulk.answer]); otherwise it is built for the query. build is given what
 // notes the source as failed.
 func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
-	build func(failed func()) (Record, error)) (*ast.Term, error) {
+	build func(failed func()) (*ast.Term, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
 	in, _ := bctx.Context.Value(inputKey{}).(*Input)
 	if in == nil || in.bulk == nil {
-		rec, err := build(failed)
-		if err != nil {
-			return nil, err
-		}
-		return rec.term(), nil
+		return build(failed)
 	}
 	return in.bulk.answer(q.String()+"\x00"+opts.String(), failed, build)
 }

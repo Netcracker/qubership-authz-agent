@@ -64,16 +64,16 @@ type sharedAnswer struct {
 // same call receive the same answer, so its record does not depend on the
 // item. failed runs for each item that reads the answer of a failed source.
 // An error of build is returned and nothing is kept.
-func (b *Bulk) answer(key string, failed func(), build func(failed func()) (Record, error)) (*ast.Term, error) {
+func (b *Bulk) answer(key string, failed func(), build func(failed func()) (*ast.Term, error)) (*ast.Term, error) {
 	b.mu.Lock()
 	a, ok := b.answers[key]
 	b.mu.Unlock()
 	if !ok {
-		rec, err := build(func() { a.failed = true })
+		t, err := build(func() { a.failed = true })
 		if err != nil {
 			return nil, err
 		}
-		a.term = rec.term()
+		a.term = t
 		b.mu.Lock()
 		if b.answers == nil {
 			b.answers = make(map[string]sharedAnswer)
