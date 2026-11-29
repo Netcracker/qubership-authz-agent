@@ -657,3 +657,36 @@ func TestACustomParameterFailsTheFilterWhereItsSourceIsInError(t *testing.T) {
 		})
 	}
 }
+
+// The values of a permission scope key go into a predicate in the order a
+// java.util.HashSet of them iterates, as the legacy service writes them: r2
+// before r1, whose String.hashCode falls in the last of the 16 buckets.
+func TestAPermissionScopeKeyWritesItsValuesInHashSetOrder(t *testing.T) {
+	scope := func(vals ...jsonvalue.Value) placeholderSetup {
+		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
+			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}
+	}
+	for _, tc := range []struct {
+		name         string
+		setup        placeholderSetup
+		rsql, mongo string
+	}{
+		{"two values", scope("r1", "r2"), `c=in=("r2", "r1")`, `{ {"c": {"$in": [ "r2", "r1" ]}} }`},
+		{"two values the scope lists in the other order", scope("r2", "r1"), `c=in=("r2", "r1")`, `{ {"c": {"$in": [ "r2", "r1" ]}} }`},
+		{"three values whose buckets are in neither sorted nor written order", scope("r1", "q", "r2"),
+			`c=in=("r2", "q", "r1")`, `{ {"c": {"$in": [ "r2", "q", "r1" ]}} }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${" + tc.setup.name + "})"},
+				tc.setup)
+			if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.rsql {
+				t.Errorf("rsql text = %s %q, want %s %q", fa.Result, got, FilterCondition, tc.rsql)
+			}
+			fa = predicateAnswer(t, "ALLOW", map[string]string{"mongodbPredicate": `{"c": {"$in": ${` + tc.setup.name +
+				`}}}`}, tc.setup)
+			if got := fa.Text[policyir.DialectMongoDB]; got != tc.mongo {
+				t.Errorf("mongodb text = %q, want %q", got, tc.mongo)
+			}
+		})
+	}
+}

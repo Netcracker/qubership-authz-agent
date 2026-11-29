@@ -53,6 +53,10 @@ import (
 // unresolved_placeholder=DENY_ALL, resource_type_text=request,
 // custom_param_source=FIRST_WORD, custom_param_resource=TEXT_BARE,
 // custom_param_non_string=VALUE.
+//
+// The values of a permission scope key depart from list_order=sorted: they
+// go in in the order a java.util.HashSet of them iterates, as the recorded
+// answers show.
 
 // valueKind is how a source's value renders.
 type valueKind int
@@ -198,7 +202,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		if !ok {
 			return sourceValue{}, errDenyAll
 		}
-		return sourceValue{kind: valList, items: sortedItems(vals)}, nil
+		return sourceValue{kind: valList, items: hashSetOrder(vals)}, nil
 	}
 	decl, ok := s.m.pips(expr)
 	if !ok || decl.Isolated != "" {
