@@ -60,14 +60,18 @@ const (
 	rowsAll             // every row
 	rowsSome            // the rows of any of groups
 	rowsNot             // every row but those of any of groups
-	rowsUnknown         // rows the agent cannot name
+	rowsUnknown         // rows the agent cannot name, none of them in except
 )
 
 // rows is a set of rows. groups are the predicates of rowsSome and rowsNot,
-// joined by OR, each rendered as one group of the answer.
+// joined by OR, each rendered as one group of the answer. except, of
+// rowsUnknown, are predicates joined by OR whose rows the set does not hold:
+// the rows a sibling allows under PERMIT_OVERRIDES, which an unknown denial
+// cannot reach.
 type rows struct {
 	kind   rowKind
 	groups []*fexpr
+	except []*fexpr
 }
 
 // pair is what a node gives on the rows: those it allows and those it denies.
@@ -94,10 +98,14 @@ func unionRows(xs ...rows) rows {
 		case x.kind == rowsNone:
 		case out.kind == rowsAll || x.kind == rowsAll:
 			out = allRows
-		case out.kind == rowsUnknown || x.kind == rowsUnknown:
-			out = rows{kind: rowsUnknown}
 		case out.kind == rowsNone:
-			out = rows{kind: x.kind, groups: slices.Clone(x.groups)}
+			out = rows{kind: x.kind, groups: slices.Clone(x.groups), except: x.except}
+		case out.kind == rowsUnknown && x.kind == rowsUnknown && groupsKey(out.except) == groupsKey(x.except):
+			// unknown but for the same rows, twice
+		case out.kind == rowsUnknown || x.kind == rowsUnknown:
+			// the rows another set adds may be among those an unknown one
+			// does not hold, so the union keeps no exception
+			out = rows{kind: rowsUnknown}
 		case out.kind == x.kind && out.kind == rowsSome:
 			out.groups = distinct(append(out.groups, x.groups...))
 		case out.kind == x.kind && groupsKey(out.groups) == groupsKey(x.groups):
@@ -581,15 +589,18 @@ func (e *filterEval) combine(alg policyir.Algorithm, kids []pair) pair {
 	return pair{a: A, d: D}
 }
 
-// denied is d ∖ a, the rows d denies that a does not allow. Where the
-// predicates cannot write d ∖ a, it is d whole: a d that grows only shrinks
-// the allowed rows of an ancestor.
+// denied is d ∖ a, the rows d denies that a does not allow. An unknown d
+// stays unknown, but not on the rows of a. Where the predicates cannot write
+// d ∖ a, it is d whole: a d that grows only shrinks the allowed rows of an
+// ancestor.
 func (e *filterEval) denied(d, a rows) rows {
 	switch {
 	case a.kind == rowsAll:
 		return none
 	case a.kind == rowsNone || d.kind == rowsNone:
 		return d
+	case d.kind == rowsUnknown && a.kind == rowsSome && !e.approx:
+		return rows{kind: rowsUnknown, except: distinct(append(slices.Clone(d.except), a.groups...))}
 	case a.kind == rowsUnknown || d.kind == rowsUnknown || d.kind == rowsNot || e.approx:
 		return d
 	}
@@ -611,12 +622,16 @@ func complement(x rows) rows {
 	return rows{kind: rowsUnknown}
 }
 
-// subtract is a ∖ d, or what of it the predicates can write: an unknown d,
-// or any d under the first approximation, leaves nothing.
+// subtract is a ∖ d, or what of it the predicates can write: an unknown d
+// leaves the rows of a it does not hold, those of its exception, and any d
+// under the first approximation leaves nothing.
 func (e *filterEval) subtract(a, d rows) rows {
 	switch {
 	case d.kind == rowsNone || a.kind == rowsNone:
 		return a
+	case d.kind == rowsUnknown && len(d.except) > 0 && !e.approx:
+		// a ∖ d holds a ∩ except, as d ⊆ all ∖ except
+		return e.subtract(a, rows{kind: rowsNot, groups: d.except})
 	case d.kind == rowsAll || d.kind == rowsUnknown || e.approx:
 		return none
 	}

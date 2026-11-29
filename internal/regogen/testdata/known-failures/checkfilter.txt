@@ -13,8 +13,6 @@
 # owner questions: case 1, a rule whose condition reads a failed source (the
 # generated narrower lines), and case 2, such a rule that also substitutes a
 # failed PIP in its predicate (the failed-pip-under-unknown-target/ lines).
-named/an unknown denial under PERMIT_OVERRIDES in a PERMIT_UNLESS_DENY set/narrower	F137: an unknown denial under PERMIT_OVERRIDES passes up whole and drops the rows its sibling allows (W4)
-named/an unknown denial under PERMIT_OVERRIDES in a nested set of a DENY_OVERRIDES set/narrower	F137: an unknown denial under a nested PERMIT_OVERRIDES set passes up whole and drops the rows its sibling allows (W4)
 generated/11/narrower (owner decision pending)	B26 owner decision pending: an ALLOW rule whose condition reads failed subject.h denies the whole list, not the rows of its predicate
 generated/16/narrower (owner decision pending)	B26 owner decision pending: a DENY rule whose condition reads failed subject.g denies the whole list, not the rows of its predicate
 generated/21/narrower (owner decision pending)	B26 owner decision pending: a DENY rule whose condition reads failed subject.h denies the whole list, not the rows of its predicate
