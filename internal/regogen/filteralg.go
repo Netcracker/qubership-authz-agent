@@ -103,9 +103,7 @@ func unionRows(xs ...rows) rows {
 		case out.kind == rowsUnknown && x.kind == rowsUnknown && groupsKey(out.except) == groupsKey(x.except):
 			// unknown but for the same rows, twice
 		case out.kind == rowsUnknown || x.kind == rowsUnknown:
-			// the rows another set adds may be among those an unknown one
-			// does not hold, so the union keeps no exception
-			out = rows{kind: rowsUnknown}
+			out = unionUnknown(out, x)
 		case out.kind == x.kind && out.kind == rowsSome:
 			out.groups = distinct(append(out.groups, x.groups...))
 		case out.kind == x.kind && groupsKey(out.groups) == groupsKey(x.groups):
@@ -125,6 +123,35 @@ func unionRows(xs ...rows) rows {
 		}
 	}
 	return out
+}
+
+// unionUnknown is the union of u, a set of rows that are unknown, with x,
+// any set but none or every row. Its exception is the rows of the exception
+// E of u that x does not hold either: E ∖ G where x holds the rows of G,
+// E ∩ G where x holds every row but those of G, and E ∩ F where x is unknown
+// but for the rows of F. Where E or F is empty, the union has no exception.
+func unionUnknown(u, x rows) rows {
+	if u.kind != rowsUnknown {
+		u, x = x, u
+	}
+	var others []*fexpr
+	switch x.kind {
+	case rowsSome:
+		for _, g := range x.groups {
+			others = append(others, negate(g))
+		}
+	case rowsNot:
+		others = []*fexpr{groupOf(x.groups)}
+	case rowsUnknown:
+		if len(x.except) == 0 {
+			return rows{kind: rowsUnknown}
+		}
+		others = []*fexpr{groupOf(x.except)}
+	}
+	if len(u.except) == 0 {
+		return rows{kind: rowsUnknown}
+	}
+	return rows{kind: rowsUnknown, except: []*fexpr{andOf(append([]*fexpr{groupOf(u.except)}, others...))}}
 }
 
 // filterEval holds what one evaluation of the filter reads.
