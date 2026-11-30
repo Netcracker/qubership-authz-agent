@@ -56,11 +56,12 @@ const maxWarned = 1024
 //
 // A failed call is a state of its PIP: the first failure of a PIP, and each
 // failure in another way than the last (another status or origin, a
-// timeout after a status), is a warning; the next call of the PIP that
-// succeeds is an informational record, after which the next failure warns
-// again. A redirect the call follows, and a url refused for the value of a
-// placeholder, warn once per PIP and origin, or per PIP and reason, for the
-// life of the process.
+// timeout after a status), is a warning, except a call with no token to
+// present, which writes none; the next call of the PIP that succeeds is an
+// informational record, after which the next failure warns again. A
+// redirect the call follows, and a url refused for the value of a
+// placeholder, warn once per PIP and origin, or per PIP and kind of reason,
+// for the life of the process.
 //
 // A PIPLog is a [prometheus.Collector]; a nil *PIPLog records nothing.
 type PIPLog struct {

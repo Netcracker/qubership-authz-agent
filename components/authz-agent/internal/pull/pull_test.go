@@ -747,7 +747,7 @@ func TestPull_FetchErrorsNameTheSourceURLWithoutItsPassword(t *testing.T) {
 	_ = ln.Close()
 	for _, tc := range []struct{ source, want string }{
 		{closed, "Get http://reader:xxxxx@" + strings.TrimPrefix(closed, "http://reader:s3cret@") + "/x: "},
-		{"http://reader:s3cret@h:port/", "get the source url, which does not parse/x: the url does not parse"},
+		{"http://reader:s3cret@h:port/", "get /x from the source: the source url does not parse"},
 	} {
 		p := New(Config{SourceURL: tc.source, Interval: time.Hour}, nil, &recorder{})
 		_, err := p.fetch(context.Background(), "/x", "")

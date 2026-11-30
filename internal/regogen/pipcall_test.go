@@ -809,3 +809,18 @@ func TestMATCHReadsANumberBeyondADoubleAtAnIndexAsInTheBody(t *testing.T) {
 		}
 	}
 }
+
+// urlValueError takes each end of the ranges of unreserved characters and
+// refuses the character just outside each end.
+func TestURLValueError_AcceptsTheUnreservedCharactersAndNoNeighbour(t *testing.T) {
+	for _, c := range []string{"A", "Z", "a", "z", "0", "9", "-", ".x", "_", "~"} {
+		if err := urlValueError(c); err != nil {
+			t.Errorf("urlValueError(%q) = %v, want nil", c, err)
+		}
+	}
+	for _, c := range []string{"@", "[", "`", "{", "/", ":", ",", "}", "\x7f"} {
+		if err := urlValueError(c); err == nil {
+			t.Errorf("urlValueError(%q) = nil, want an error", c)
+		}
+	}
+}

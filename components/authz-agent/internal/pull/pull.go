@@ -334,7 +334,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
 		// the error quotes the url, password included
-		return nil, fmt.Errorf("get %s: the url does not parse", shown)
+		return nil, fmt.Errorf("get %s from the source: the source url does not parse", path)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -342,7 +342,8 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		// the error names the url with the password masked another way
+		// the error names the url with its password masked as "***", where
+		// the log masks it as "xxxxx"
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			return nil, fmt.Errorf("%s %s: %w", ue.Op, shown, ue.Err)
 		}

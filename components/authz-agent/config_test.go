@@ -156,6 +156,21 @@ func TestLoadConfig_RefusesAValueItsKeyDoesNotAccept(t *testing.T) {
 	}
 }
 
+// A URL that a setting refuses is named with its password masked, and one
+// that does not parse, which may hold a password, is not quoted at all.
+func TestLoadConfig_RefusesAURLWithoutNamingItsPassword(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"ftp://reader:s3cret@policy-admin", `"ftp://reader:xxxxx@policy-admin"`},
+		{"http://reader:s3cret@policy-admin:port", `"a value that does not parse as a URL"`},
+	} {
+		_, err := loadConfig(fromMap(map[string]string{"authz.pap.client.source.url": tc.value}))
+		if err == nil || !strings.Contains(err.Error(), "AUTHZ_PAP_CLIENT_SOURCE_URL is "+tc.want) ||
+			strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("loadConfig with AUTHZ_PAP_CLIENT_SOURCE_URL=%q: error %v, want one naming it as %s", tc.value, err, tc.want)
+		}
+	}
+}
+
 // TestLoadConfig_AcceptsTheBoundsOfEachKind: the smallest and the largest
 // value each kind of setting accepts, and the empty value where it switches
 // a feature off.

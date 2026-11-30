@@ -27,8 +27,8 @@ import (
 )
 
 // pipSource checks decl, the declaration of a PIP that a condition of the
-// set set reads, and the TOKEN PIPs that its url and its requestAttributes
-// put into its request.
+// set set reads, and the TOKEN PIPs that its requestAttributes put into its
+// request.
 //
 // A part that fails the PIP on every request that reaches its call is a
 // [Failure] of that PIP under set: a blank claim, which [tokenPIP]
@@ -92,8 +92,10 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	}
 	var exprs []string
 	for _, m := range placeholderRE.FindAllStringSubmatch(decl.URL, -1) {
-		if expr := m[1]; strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
-			exprs = append(exprs, expr)
+		// a url gets a value for ${subject.id} alone, so another placeholder
+		// fails the PIP above and reads no TOKEN PIP
+		if m[1] == urlPlaceholder {
+			exprs = append(exprs, m[1])
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(decl.RequestAttributes)) {
@@ -127,7 +129,8 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 // that holds each claim they read, so subject.serviceAccount, which it leaves
 // NULL, puts in none; a HEADER or TOKEN PIP and the permissions of a tenant
 // with a MAPPING PIP give one, and [Module.ResolveSubject] leaves any other
-// absent, a permission scope key and a GENERAL PIP among them.
+// absent, a permission scope key and a GENERAL PIP among them. [callURL]
+// asks it only for ${subject.id}.
 func (g *gen) urlValue(expr string) jsonvalue.Value {
 	if p, ok := g.tree.PIP(expr); ok && p.Isolated == "" && (p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken) {
 		return "v"

@@ -180,8 +180,9 @@ that breaks a condition fails the source, with no request to its `Location`, and
 `authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the
 permission scope by `pip` and `outcome`: `ok` (status 200), `status` (any other status), `timeout`, `transport`,
 `too_big` (a body over 8 MiB), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see
-[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source. The first failure of a PIP writes a
-warning that names its url, and so does each failure of another kind or from another origin. The next call of that PIP
+[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source. The first failure of a PIP after a status, a timeout, a transport error,
+a body over the limit, or a redirect writes a warning that names its url, and so does each failure of another kind or
+from another origin; a `no_token` failure writes none, and a `url` failure writes the warning that section shows. The next call of that PIP
 that answers 200 writes an informational record, and the failure after it warns again.
 
 `authz_agent_pip_redirects_total` counts the redirects by `pip` and `outcome`: `followed`, `another_host`,
