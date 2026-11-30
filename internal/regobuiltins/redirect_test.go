@@ -22,40 +22,39 @@ import (
 )
 
 // checkRedirect compares host names by their bytes, ASCII letters ignoring
-// case, and cuts the text of a refusal a Location makes long.
-func TestCheckRedirect_ComparesHostsByteWiseAndCutsItsText(t *testing.T) {
+// case, and names the condition a refusal breaks without the Location,
+// however long the Location is.
+func TestCheckRedirect_ComparesHostsByteWise(t *testing.T) {
 	longPort := strings.Repeat("9", 1000)
 	for _, tc := range []struct {
 		name, from, to string
-		want           string // the error, "" for a redirect the call follows
+		why            string // the condition, "" for a redirect the call follows
 	}{
 		{"the host in other ASCII case", "http://Pip.Example:8080/a", "http://pip.example:8080/b", ""},
 		{"a host that folds to the declared one in Unicode alone", "http://σ.example/a", "http://ς.example/b",
-			"redirect to http://ς.example not followed: another host"},
-		{"a port of 1000 digits", "http://pip.example/a", "http://pip.example:" + longPort + "/b",
-			"redirect to " + clip("http://pip.example:"+longPort) + " not followed: " +
-				clip("from port 80 to port "+longPort)},
+			"another host"},
+		{"a port of 1000 digits", "http://pip.example/a", "http://pip.example:" + longPort + "/b", "another port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			from, to := mustURL(t, tc.from), mustURL(t, tc.to)
 
 			got := ""
 			if err := checkRedirect(to, []*http.Request{{URL: from}}); err != nil {
-				got = err.Error()
+				got = err.Why
+				if len(err.Origin) > maxURLText+3 {
+					t.Errorf("the origin is %d bytes, want at most %d", len(err.Origin), maxURLText+3)
+				}
 			}
 
-			if got != tc.want {
-				t.Errorf("checkRedirect(%s after %s) = %q, want %q", tc.to, tc.from, got, tc.want)
-			}
-			if len(got) > 2*maxURLText+50 {
-				t.Errorf("the error is %d bytes, want at most %d", len(got), 2*maxURLText+50)
+			if got != tc.why {
+				t.Errorf("checkRedirect(%s after %s) refuses for %q, want %q", tc.to, tc.from, got, tc.why)
 			}
 		})
 	}
 }
 
 // Each refusal of checkRedirect carries the outcome that the counter of
-// [Redirects] labels it with.
+// [PIPLog] labels it with.
 func TestCheckRedirect_LabelsEachRefusalWithItsOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, to string

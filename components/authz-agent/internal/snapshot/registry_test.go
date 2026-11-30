@@ -1076,7 +1076,8 @@ func TestADenialOnAFailedPIPNamesIt(t *testing.T) {
 }
 
 // A GENERAL PIP whose answer has a status other than 200 failed, whatever
-// its body, so a DENY rule over it denies.
+// its body, so a DENY rule over it denies. The reason names the status and
+// not the url, which the caller of the API is not to see.
 func TestADenyOverAPIPThatAnswersAStatusOtherThan200Denies(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1085,21 +1086,18 @@ func TestADenyOverAPIPThatAnswersAStatusOtherThan200Denies(t *testing.T) {
 		want   string
 	}{
 		{"204 without a body", http.StatusNoContent, ``,
-			`PIP resolution failed: subject.g; PIP "subject.g" answered 204 from %s/g; only 200 is read`},
+			`PIP resolution failed: subject.g; PIP "subject.g" answered 204; only 200 is read`},
 		{"201 with a body", http.StatusCreated, `"y"`,
-			`PIP resolution failed: subject.g; PIP "subject.g" answered 201 from %s/g; only 200 is read`},
+			`PIP resolution failed: subject.g; PIP "subject.g" answered 201; only 200 is read`},
 		{"203 with a body", http.StatusNonAuthoritativeInfo, `"y"`,
-			`PIP resolution failed: subject.g; PIP "subject.g" answered 203 from %s/g; only 200 is read`},
+			`PIP resolution failed: subject.g; PIP "subject.g" answered 203; only 200 is read`},
 		{"200 with a body", http.StatusOK, `"y"`, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := pipServer(t, tc.status, tc.body)
 			r := pipRegistry(t)
 			load(t, r, generalPIP(srv.URL+"/g?u=secret", ""), denyWhere("subject.g == 'x'"))
-			want := Result{Allowed: tc.want == ""}
-			if !want.Allowed {
-				want.Reason = fmt.Sprintf(tc.want, srv.URL)
-			}
+			want := Result{Allowed: tc.want == "", Reason: tc.want}
 			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != want {
 				t.Errorf("Decide(PIP answers %d %q) = %+v, want %+v", tc.status, tc.body, got[0], want)
 			}

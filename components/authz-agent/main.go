@@ -104,14 +104,14 @@ func main() {
 		logger.Errorf("specification table: %v", err)
 		os.Exit(1)
 	}
-	redirects := regobuiltins.NewRedirects(logger)
+	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
 		HTTP: &regobuiltins.HTTP{Client: &http.Client{}, Token: ownToken, Timeout: cfg.PIPTimeout,
-			Redirects: redirects},
+			Log: pipLog},
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)
 	// /prometheus serves the default registry
-	prometheus.MustRegister(snapshot.NewCollector(snapshots), redirects)
+	prometheus.MustRegister(snapshot.NewCollector(snapshots), pipLog)
 	cfg.Pull.Snapshots = snapshots
 	tenant := newDefaultTenant(cfg.DefaultTenant, cfg.Authn.TenantManagerURL, logger)
 	puller := pull.New(cfg.Pull, source, logger)

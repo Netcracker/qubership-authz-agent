@@ -17,6 +17,7 @@ package regobuiltins
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -26,7 +27,7 @@ import (
 // maxRedirects is the most redirects one call of nc.http.send follows.
 const maxRedirects = 5
 
-// Outcomes of a redirect, the outcome label of [Redirects].
+// Outcomes of a redirect, the outcome label of [PIPLog].
 const (
 	redirectFollowed    = "followed"
 	redirectAnotherHost = "another_host"
@@ -42,7 +43,8 @@ type RedirectError struct {
 	// Origin is the scheme, the host, and the port, where it names one, of
 	// the Location of the redirect.
 	Origin string
-	// Why names the condition the redirect breaks.
+	// Why names the condition the redirect breaks, in words that hold no
+	// part of the Location.
 	Why string
 
 	outcome string
@@ -61,18 +63,18 @@ func (e *RedirectError) Error() string {
 func checkRedirect(to *url.URL, via []*http.Request) *RedirectError {
 	from, prev := via[0].URL, via[len(via)-1].URL
 	refuse := func(why, outcome string) *RedirectError {
-		return &RedirectError{Origin: clip(to.Scheme + "://" + to.Host), Why: clip(why), outcome: outcome}
+		return &RedirectError{Origin: origin(to), Why: why, outcome: outcome}
 	}
 	upgrade := prev.Scheme == "http" && to.Scheme == "https"
 	switch {
 	case !asciiEqualFold(to.Hostname(), from.Hostname()):
 		return refuse("another host", redirectAnotherHost)
 	case to.Scheme != prev.Scheme && !upgrade:
-		return refuse("from "+prev.Scheme+" to "+to.Scheme, redirectScheme)
+		return refuse("another scheme", redirectScheme)
 	case upgrade && port(to) != "443":
-		return refuse("from http to https on port "+port(to)+", not 443", redirectAnotherPort)
+		return refuse("http to https on a port other than 443", redirectAnotherPort)
 	case !upgrade && port(to) != port(prev):
-		return refuse("from port "+port(prev)+" to port "+port(to), redirectAnotherPort)
+		return refuse("another port", redirectAnotherPort)
 	case len(via) > maxRedirects:
 		return refuse("more than 5 redirects", redirectTooMany)
 	}
@@ -125,13 +127,13 @@ func withoutQuery(u *url.URL) string {
 	return clip(c.String())
 }
 
-// maxURLText is the most bytes of a url a message, a failure cause, or a
+// maxURLText is the most bytes of a url that an error, a warning, or a
 // remembered warning keeps.
 const maxURLText = 256
 
 // clip returns s cut to maxURLText bytes, with "..." in place of the rest,
-// so the bytes a PIP puts in a Location cannot grow a denial reason, a
-// warning, or the memory of [Redirects] past a bound.
+// so the bytes a PIP puts in a Location cannot grow an error, a warning,
+// or the memory of [PIPLog] past a bound.
 func clip(s string) string {
 	if len(s) <= maxURLText {
 		return s
@@ -144,29 +146,33 @@ type Warner interface {
 	Warnf(format string, args ...any)
 }
 
-// maxWarnedRedirects bounds the pairs of a PIP and an origin that
-// [Redirects] remembers having warned about. The origins of one PIP are
-// few, so the bound is met only by a PIP that redirects to many hosts or
-// ports; past it, a pair it has not seen gets no warning, and the counter
-// still counts it.
-const maxWarnedRedirects = 1024
+// maxWarned bounds the keys [PIPLog] remembers having warned about: a
+// pair of a PIP and the origin it redirects to, or a PIP, a status, and
+// the origin that answered it. The origins of one PIP are few, so the
+// bound is met only by a PIP that answers from many hosts or ports; past
+// it, a key it has not seen gets no warning, and the counter still counts
+// a redirect.
+const maxWarned = 1024
 
-// Redirects counts the redirects that calls of nc.http.send follow and
-// refuse, and writes one warning for each pair of a PIP and the origin of
-// the Location it redirects to, not of the whole Location: the path of a
-// scope or entitlements call names the subject. It is a [prometheus.Collector]; a nil
-// *Redirects records nothing.
-type Redirects struct {
+// PIPLog counts the redirects that calls of nc.http.send follow and
+// refuse, and writes a warning for each pair of a PIP and the origin of
+// the Location it redirects to, and for each PIP, status other than 200,
+// and origin that answered with it. The key holds the origin, not the
+// whole url, since the path of a scope or entitlements call names the
+// subject. The warnings, and not the reason of a denial, carry the urls:
+// the reason reaches the caller of the API. A PIPLog is a
+// [prometheus.Collector]; a nil *PIPLog records nothing.
+type PIPLog struct {
 	total *prometheus.CounterVec
 	log   Warner
 
 	mu     sync.Mutex
-	warned map[[2]string]bool
+	warned map[[3]string]bool
 }
 
-// NewRedirects returns a Redirects that writes its warnings to log.
-func NewRedirects(log Warner) *Redirects {
-	return &Redirects{
+// NewPIPLog returns a PIPLog that writes its warnings to log.
+func NewPIPLog(log Warner) *PIPLog {
+	return &PIPLog{
 		total: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",
 			Help: "Redirects in answers of a PIP, the entitlements service, or the permission scope service, by " +
@@ -176,20 +182,37 @@ func NewRedirects(log Warner) *Redirects {
 				"A PIP with any such redirect has a url the operator should replace with the address that answers.",
 		}, []string{"pip", "outcome"}),
 		log:    log,
-		warned: map[[2]string]bool{},
+		warned: map[[3]string]bool{},
 	}
 }
 
 // Describe implements [prometheus.Collector].
-func (r *Redirects) Describe(ch chan<- *prometheus.Desc) { r.total.Describe(ch) }
+func (r *PIPLog) Describe(ch chan<- *prometheus.Desc) { r.total.Describe(ch) }
 
 // Collect implements [prometheus.Collector].
-func (r *Redirects) Collect(ch chan<- prometheus.Metric) { r.total.Collect(ch) }
+func (r *PIPLog) Collect(ch chan<- prometheus.Metric) { r.total.Collect(ch) }
+
+// first reports whether key is new, and remembers it while fewer than
+// maxWarned keys are.
+func (r *PIPLog) first(key [3]string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.warned[key] || len(r.warned) >= maxWarned {
+		return false
+	}
+	r.warned[key] = true
+	return true
+}
+
+// origin returns the scheme, the host, and the port of u, [clip]ped.
+func origin(u *url.URL) string {
+	return clip(u.Scheme + "://" + u.Host)
+}
 
 // record counts a redirect of the call of pip from the url from to the
 // Location to, followed where refused is nil, and warns about it the first
 // time it sees pip redirect to the origin of to.
-func (r *Redirects) record(pip string, refused *RedirectError, from, to *url.URL) {
+func (r *PIPLog) record(pip string, refused *RedirectError, from, to *url.URL) {
 	if r == nil {
 		return
 	}
@@ -198,22 +221,24 @@ func (r *Redirects) record(pip string, refused *RedirectError, from, to *url.URL
 		outcome = refused.outcome
 	}
 	r.total.WithLabelValues(pip, outcome).Inc()
-	loc := withoutQuery(to)
-	key := [2]string{pip, clip(to.Scheme + "://" + to.Host)}
-	r.mu.Lock()
-	warn := !r.warned[key] && len(r.warned) < maxWarnedRedirects
-	if warn {
-		r.warned[key] = true
-	}
-	r.mu.Unlock()
-	if !warn || r.log == nil {
+	if r.log == nil || !r.first([3]string{pip, "redirect", origin(to)}) {
 		return
 	}
 	if refused == nil {
 		r.log.Warnf("PIP %q: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
-			"that answers", pip, withoutQuery(from), loc)
+			"that answers", pip, withoutQuery(from), withoutQuery(to))
 		return
 	}
 	r.log.Warnf("PIP %q: %s redirects to %s, and the agent does not follow it (%s), so the PIP fails; set the url "+
-		"of the PIP to the address that answers", pip, withoutQuery(from), loc, refused.Why)
+		"of the PIP to the address that answers", pip, withoutQuery(from), withoutQuery(to), refused.Why)
+}
+
+// status warns, the first time it sees pip answered with code from the
+// origin of at, that the call of pip to at failed for its status.
+func (r *PIPLog) status(pip string, code int, at *url.URL) {
+	if r == nil || r.log == nil || !r.first([3]string{pip, strconv.Itoa(code), origin(at)}) {
+		return
+	}
+	r.log.Warnf("PIP %q: %s answered %d, and the agent reads only 200, so the PIP fails; make the service answer "+
+		"200, or set the url of the PIP to an address that does", pip, withoutQuery(at), code)
 }

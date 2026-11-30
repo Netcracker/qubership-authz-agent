@@ -139,8 +139,10 @@ request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz
 A PIP, the entitlements service, and the permission scope are read only from an answer with status 200. Any other
 status fails the source, 204 and every other 2xx included: a DENY rule over a failed PIP applies, an operand on
 `subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
-the source after `PIP resolution failed`, then the status and the url without its query, cut to 256 bytes, for example
-`PIP resolution failed: subject.g; PIP "subject.g" answered 204 from http://pip:8090/g; only 200 is read`.
+the source after `PIP resolution failed`, then the status, for example
+`PIP resolution failed: subject.g; PIP "subject.g" answered 204; only 200 is read`. The reason reaches the caller and
+names no url: the url, without its query and cut to 256 bytes, is in a warning of the agent's log, written once for
+each PIP, status, and origin that answered it.
 
 A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all three hold:
 
@@ -151,14 +153,14 @@ A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when al
 The agent sends its token on each request it follows.
 
 301, 302, and 303 turn a POST into a GET without a body; 307 and 308 send the method and the body again. A redirect
-that breaks a condition fails the source, with no request to its `Location`, and the reason names the origin of the
-`Location` and the condition, such as
-`PIP "subject.g": redirect to https://other-host:8443 not followed: another host`.
+that breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
+`another host`, `another port`, `another scheme`, `http to https on a port other than 443`, or `more than 5 redirects`,
+as in `PIP "subject.g": redirect not followed: another host`.
 
 `authz_agent_pip_redirects_total` on `/prometheus` counts the redirects by `pip` and `outcome`: `followed`,
 `another_host`, `another_port`, `another_scheme`, or `too_many`. The first redirect of a PIP to an origin (a scheme,
-host, and port) writes a warning that names both urls without their queries; the agent remembers 1024 such pairs, and
-past them a new pair gets no warning. A PIP that redirects at all has a url to replace with the address that answers.
+host, and port) writes a warning that names both urls without their queries. The agent remembers 1024 warnings of
+redirects and statuses together, and past them a new one is not written. A PIP that redirects at all has a url to replace with the address that answers.
 
 ## The tenant of a request
 
