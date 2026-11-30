@@ -251,7 +251,11 @@ env_value_of() {
   shift 2
   helm template t "${chart}" -f "${SIZING}" "$@" 2>&1 \
     | grep -A1 "name: ${name}$" \
-    | awk -F"'" '/value:/ && !seen {print $2; seen=1}' || true
+    | awk '/value:/ && !seen {
+        sub(/^[^:]*value: */, "")
+        if ($0 ~ /^\047.*\047$/ || $0 ~ /^".*"$/) $0 = substr($0, 2, length($0) - 2)
+        print; seen = 1
+      }' || true
 }
 
 env_value() {
