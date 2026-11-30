@@ -379,11 +379,12 @@ func (in *Input) failSource(name string) {
 	}
 }
 
-// FailedSources returns the names of the sources whose value failed in the
-// projection of in, before evaluation: subject.permissions where a mapped
-// value is too big to compare, and the permission scope where a pass is. A
-// source the module calls during evaluation is named through
-// [regobuiltins.NoteFailed] instead.
+// FailedSources returns the names of the sources whose value the projection
+// of in read in state ERROR, before evaluation: a value too big to compare
+// reads as ERROR, and subject.permissions is also ERROR where the mapping
+// tables could not read a key. The permission scope is named where a pass is
+// too big to compare. A source the module calls during evaluation is named
+// through [regobuiltins.NoteFailed] instead.
 func (in *Input) FailedSources() []string {
 	return in.failed
 }

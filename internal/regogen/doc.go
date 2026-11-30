@@ -32,8 +32,8 @@
 // resource.a == 'x' is on a request whose resource has no field a. A
 // condition combines the rails of its comparisons, so it is true, false, or
 // undefined on a request too. A node has a third rail, the failed rail: the
-// requests on which it fails as a source (see below) where its target lets it
-// apply.
+// requests on which it fails as a source, as the section Failing as a source
+// defines it, where its target lets it apply.
 //
 // # Bounds
 //

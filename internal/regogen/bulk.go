@@ -60,10 +60,12 @@ type sharedAnswer struct {
 }
 
 // answer returns the term of the record of the answer key names, which
-// build makes once per bulk request: the items of a request that send the
-// same call receive the same answer, so its record does not depend on the
-// item. failed runs for each item that reads the answer of a failed source.
-// An error of build is returned and nothing is kept.
+// build makes and the items of a bulk request then share: the items that
+// send the same call receive the same answer, so its record does not depend
+// on the item. Items that read key at the same time before any record is
+// kept each run build, and every run gives the same record. failed runs for
+// each item that reads the answer of a failed source. An error of build is
+// returned and nothing is kept.
 func (b *Bulk) answer(key string, failed func(), build func(failed func()) (Record, error)) (*ast.Term, error) {
 	b.mu.Lock()
 	a, ok := b.answers[key]
