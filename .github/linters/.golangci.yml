@@ -21,6 +21,12 @@ linters:
       allow-unused: false
       require-explanation: true
       require-specific: true
+  exclusions:
+    # The ruleguard fixtures hold the code its rules report, on purpose.
+    # super-linter names their files on the command line, which skips the
+    # usual exclusion of testdata, so their findings are excluded here.
+    paths:
+      - tools/ruleguard/testdata/
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
