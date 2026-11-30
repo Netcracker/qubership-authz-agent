@@ -53,10 +53,10 @@ func alternatingChain(depth int, first int, pad string) string {
 // The Go side of check/filter over sets nested depth deep whose algorithms
 // alternate costs in proportion to the text it returns: the key of each
 // expression is computed once, so the work follows the shared expressions
-// rather than the tree they unfold to. Before, each level doubled the work,
-// and eight levels with predicates of a kilobyte took 72 ms. The text itself
-// grows geometrically with the levels, up to policyir.MaxSetDepth, as the shared expressions are written
-// out whole; this test bounds the work for each of its bytes, not the text.
+// rather than the tree they unfold to; before, each level doubled the work.
+// The text itself grows geometrically with the levels, up to
+// policyir.MaxSetDepth, as the shared expressions are written out whole;
+// this test bounds the work for each of its bytes, not the text.
 func TestTheFilterOfAlternatingNestedSetsCostsInProportionToItsText(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -86,10 +86,11 @@ func TestTheFilterOfAlternatingNestedSetsCostsInProportionToItsText(t *testing.T
 					c.bytes, perByte[len(perByte)-1], c.time)
 			}
 			// the text itself grows with the depth; the work done for each of
-			// its bytes stays within a constant of what depth 4 needs, where
-			// it grew by a fifth with each level before
+			// its bytes stays within a fifth of what depth 4 needs, where it
+			// grew by a fifth with each level before. Below depth 4 the fixed
+			// cost of a request outweighs its text
 			for i, b := range perByte[2:] {
-				if b > 1.3*perByte[2] {
+				if b > 1.2*perByte[2] {
 					t.Errorf("depth %d allocates %.1f bytes per byte of text, depth 4 %.1f: the work outgrows the text",
 						i+4, b, perByte[2])
 				}

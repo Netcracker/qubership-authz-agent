@@ -27,8 +27,9 @@ type Form string
 // The forms the agent cannot execute yet. A frontend writes FormJSONPath and
 // FormSyntax as an [Unsupported] atom or operand; [Tree.Unsupported] finds
 // FormNestedIterate and FormNestedSets from the shape of the tree and
-// FormPIPExtension from [PIP.Unsupported]. A generator also rejects with FormJSONPath a condition
-// that reads a PIP whose jsonPath it does not compile.
+// FormPIPExtension from [PIP.Unsupported]. A generator also rejects with
+// FormJSONPath a condition that reads a PIP whose jsonPath it does not
+// compile.
 const (
 	// FormJSONPath is a resource path, or the jsonPath of a PIP a condition
 	// reads, that package jsonpath does not compile.
