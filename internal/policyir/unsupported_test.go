@@ -15,6 +15,7 @@
 package policyir
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -82,6 +83,62 @@ func TestTreeUnsupportedTellsApartSiblingsThatShareAnID(t *testing.T) {
 	}
 	if got := tree.Unsupported(); !slices.Equal(got, want) {
 		t.Errorf("Unsupported() =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// A chain of sets is refused once a set nests deeper than MaxSetDepth, with
+// one finding at the first set past the bound, however deep the chain goes on;
+// a chain MaxSetDepth deep is not.
+func TestTreeUnsupportedRefusesASetDeeperThanMaxSetDepth(t *testing.T) {
+	t.Parallel()
+
+	// chain returns a set holding n-1 sets nested one in another, under the
+	// path its findings name
+	chain := func(id string, n int) (*PolicySet, string) {
+		top := &PolicySet{ID: id + "1"}
+		where := `set "` + top.ID + `"`
+		for s, i := top, 2; i <= n; i++ {
+			c := &PolicySet{ID: fmt.Sprintf("%s%d", id, i)}
+			s.Sets, s = []*PolicySet{c}, c
+			if i <= MaxSetDepth+1 {
+				where += ` > set "` + c.ID + `"`
+			}
+		}
+		return top, where
+	}
+	past := fmt.Sprintf("a set at depth %d, deeper than %d", MaxSetDepth+1, MaxSetDepth)
+	for _, tc := range []struct {
+		name   string
+		depths []int
+		want   func(wheres []string) []Finding
+	}{
+		{"a chain MaxSetDepth deep", []int{MaxSetDepth}, func([]string) []Finding { return nil }},
+		{"a chain one deeper", []int{MaxSetDepth + 1}, func(w []string) []Finding {
+			return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}}
+		}},
+		{"a chain three deeper", []int{MaxSetDepth + 3}, func(w []string) []Finding {
+			return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}}
+		}},
+		{"two chains past the bound and one within it", []int{MaxSetDepth + 1, MaxSetDepth, MaxSetDepth + 2},
+			func(w []string) []Finding {
+				return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}, {Where: w[2], Form: FormNestedSets, Text: past}}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sets []*PolicySet
+			var wheres []string
+			for i, n := range tc.depths {
+				s, where := chain(fmt.Sprintf("c%d_", i), n)
+				sets, wheres = append(sets, s), append(wheres, where)
+			}
+			tree, err := NewTree(nil, sets, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := tree.Unsupported(), tc.want(wheres); !slices.Equal(got, want) {
+				t.Errorf("Unsupported() =\n%v\nwant\n%v", got, want)
+			}
+		})
 	}
 }
 

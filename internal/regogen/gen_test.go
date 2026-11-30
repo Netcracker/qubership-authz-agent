@@ -2920,6 +2920,45 @@ func TestAFormTheAgentCannotExecuteRejectsTheTenant(t *testing.T) {
 	}
 }
 
+// A set nested deeper than policyir.MaxSetDepth rejects the tenant in the
+// module and in the filter alike, and a chain of sets that deep generates.
+func TestASetNestedTooDeepRejectsTheTenant(t *testing.T) {
+	chain := func(depth int) *policyir.Tree {
+		var build func(i int) string
+		build = func(i int) string {
+			inner := ""
+			if i < depth {
+				inner = `, "policySets": [` + build(i+1) + `]`
+			}
+			return fmt.Sprintf(`{"policySetId": "s%d", "status": "ACTIVE", "target": "resourceType == 'doc'",
+				"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "policies": [{"policyId": "p%d",
+				"target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "rules": [
+				{"ruleId": "a%d", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}]%s}`, i, i, i, inner)
+		}
+		exp, err := policyir.FromRegular([]byte(`{"policySets": [`+build(1)+`]}`), []byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		return exp.Trees["t1"]
+	}
+	for _, g := range []struct {
+		name     string
+		generate func(*policyir.Tree, *spectables.Table, Options) (*Module, error)
+	}{{"Generate", Generate}, {"GenerateFilter", GenerateFilter}} {
+		t.Run(g.name, func(t *testing.T) {
+			if _, err := g.generate(chain(policyir.MaxSetDepth), table(t), DefaultOptions()); err != nil {
+				t.Errorf("%s of sets %d deep: %v, want no error", g.name, policyir.MaxSetDepth, err)
+			}
+			_, err := g.generate(chain(policyir.MaxSetDepth+1), table(t), DefaultOptions())
+			var rej *RejectedError
+			if !errors.As(err, &rej) || len(rej.Rejections) != 1 || rej.Rejections[0].Form != policyir.FormNestedSets {
+				t.Fatalf("%s of sets %d deep: error %v, want a *RejectedError with one %s rejection",
+					g.name, policyir.MaxSetDepth+1, err, policyir.FormNestedSets)
+			}
+		})
+	}
+}
+
 // A comparison the generator does not translate rejects the tenant too, and
 // the rejection names the place of its condition.
 func TestAComparisonWithoutATemplateRejectsTheTenantAtItsPlace(t *testing.T) {

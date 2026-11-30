@@ -26,8 +26,8 @@ type Form string
 
 // The forms the agent cannot execute yet. A frontend writes FormJSONPath and
 // FormSyntax as an [Unsupported] atom or operand; [Tree.Unsupported] finds
-// FormNestedIterate from the shape of the tree and FormPIPExtension from
-// [PIP.Unsupported]. A generator also rejects with FormJSONPath a condition
+// FormNestedIterate and FormNestedSets from the shape of the tree and
+// FormPIPExtension from [PIP.Unsupported]. A generator also rejects with FormJSONPath a condition
 // that reads a PIP whose jsonPath it does not compile.
 const (
 	// FormJSONPath is a resource path, or the jsonPath of a PIP a condition
@@ -39,12 +39,22 @@ const (
 	FormSyntax Form = "syntax"
 	// FormNestedIterate is a set with iterate inside a set with iterate.
 	FormNestedIterate Form = "nested-iterate"
+	// FormNestedSets is a set nested deeper than [MaxSetDepth].
+	FormNestedSets Form = "nested-sets"
 	// FormPIPExtension is a PIP declaration with fields of an extension the
 	// legacy service does not have.
 	FormPIPExtension Form = "pip-extension"
 )
 
-var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormPIPExtension}
+var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, FormPIPExtension}
+
+// MaxSetDepth is the deepest a set may nest, a top-level set being at depth
+// 1. The text of a check/filter answer doubles with every two levels whose
+// algorithms alternate between one that writes the denied rows into the
+// allowed ones (DENY_OVERRIDES) and one that writes the allowed rows into the
+// denied ones (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without a bound it
+// grows exponentially with the depth.
+const MaxSetDepth = 6
 
 // Unsupported stands for an atom or an operand the agent cannot execute yet.
 // Text is the source text of the form, so the report can quote it.
@@ -99,8 +109,14 @@ func (t *Tree) Unsupported() []Finding {
 				}
 			}
 		}
-	}, func(where *node, s *PolicySet) {
-		out = append(out, Finding{Where: where.String(), Form: FormNestedIterate, Text: "iterate var " + s.Iterate.Var})
+	}, func(where *node, s *PolicySet, depth int, iterating bool) {
+		if depth == MaxSetDepth+1 {
+			out = append(out, Finding{Where: where.String(), Form: FormNestedSets,
+				Text: fmt.Sprintf("a set at depth %d, deeper than %d", depth, MaxSetDepth)})
+		}
+		if s.Iterate != nil && iterating {
+			out = append(out, Finding{Where: where.String(), Form: FormNestedIterate, Text: "iterate var " + s.Iterate.Var})
+		}
 	}, nil)
 	return out
 }
@@ -184,10 +200,11 @@ func (t *Tree) Warnings() []Warning {
 
 // walk calls cond for every condition of the tree with its place: the
 // conditions of the simplified groups, then those of the sets in tree order.
-// It calls nested, where nested is not nil, for every set with iterate inside
-// a set with iterate, and rule, where rule is not nil, for every rule of a
-// set, after the conditions of the rule.
-func (t *Tree) walk(cond func(where *node, c *Condition), nested func(where *node, s *PolicySet),
+// It calls set, where set is not nil, for every set before its conditions,
+// with its depth, a top-level set being at depth 1, and whether a set above it
+// has iterate; and rule, where rule is not nil, for every rule of a set, after
+// the conditions of the rule.
+func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, s *PolicySet, depth int, iterating bool),
 	rule func(where *node, r *Rule)) {
 	visit := func(where *node, c *Condition) {
 		if c != nil {
@@ -202,10 +219,10 @@ func (t *Tree) walk(cond func(where *node, c *Condition), nested func(where *nod
 			visit(group.at(policies[j]).child("condition"), p.Condition)
 		}
 	}
-	var set func(here *node, s *PolicySet, iterating bool)
-	set = func(here *node, s *PolicySet, iterating bool) {
-		if s.Iterate != nil && iterating && nested != nil {
-			nested(here, s)
+	var visitSet func(here *node, s *PolicySet, depth int, iterating bool)
+	visitSet = func(here *node, s *PolicySet, depth int, iterating bool) {
+		if set != nil {
+			set(here, s, depth, iterating)
 		}
 		visit(here.child("target"), s.Target)
 		policies := labels(s.Policies, policyLabel)
@@ -224,12 +241,12 @@ func (t *Tree) walk(cond func(where *node, c *Condition), nested func(where *nod
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			set(here.at(children[i]), c, iterating || s.Iterate != nil)
+			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		set((*node)(nil).at(top[i]), s, false)
+		visitSet((*node)(nil).at(top[i]), s, 1, false)
 	}
 }
 

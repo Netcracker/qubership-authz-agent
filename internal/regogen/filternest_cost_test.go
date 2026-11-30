@@ -55,7 +55,7 @@ func alternatingChain(depth int, first int, pad string) string {
 // expression is computed once, so the work follows the shared expressions
 // rather than the tree they unfold to. Before, each level doubled the work,
 // and eight levels with predicates of a kilobyte took 72 ms. The text itself
-// grows geometrically with the levels, as the shared expressions are written
+// grows geometrically with the levels, up to policyir.MaxSetDepth, as the shared expressions are written
 // out whole; this test bounds the work for each of its bytes, not the text.
 func TestTheFilterOfAlternatingNestedSetsCostsInProportionToItsText(t *testing.T) {
 	for _, tc := range []struct {
@@ -69,7 +69,7 @@ func TestTheFilterOfAlternatingNestedSetsCostsInProportionToItsText(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var perByte []float64
-			for depth := 2; depth <= 10; depth++ {
+			for depth := 2; depth <= policyir.MaxSetDepth; depth++ {
 				m, st, req := nestedFilter(t, alternatingChain(depth, tc.first, tc.pad))
 				var text int
 				act := func() {
