@@ -649,6 +649,8 @@ func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
 			`the url holds ${subject.who}, and only ${subject.id} gets a value in a url`},
 		{"a placeholder in the host", "http://${subject.id}/u", "g",
 			`the url holds ${subject.id} before its path, where no value is put`},
+		{"a placeholder in the fragment", "http://g/u#${subject.id}", "u1",
+			`the url holds ${subject.id} in its fragment, where no value is put`},
 		{"a url of the scheme ftp", "ftp://g/${subject.id}", "u1",
 			`the url has the scheme ftp; a call is made over http or https`},
 	} {
@@ -659,6 +661,18 @@ func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
 				t.Errorf("callURL(%s) with ${subject.id} = %q: %v, want %q", tc.url, tc.id, err, tc.want)
 			}
 		})
+	}
+}
+
+// A placeholder in the path or the query of a url whose fragment follows it
+// gets its value: the fragment refuses only a placeholder inside it.
+func TestCallURL_PutsTheValueBeforeTheFragment(t *testing.T) {
+	for _, url := range []string{"http://g/u/${subject.id}#top", "http://g/u?id=${subject.id}#top"} {
+		got, err := callURL(url, func(string) jsonvalue.Value { return "u1" })
+		want := strings.Replace(url, "${subject.id}", "u1", 1)
+		if err != nil || got != want {
+			t.Errorf("callURL(%s) = %q, %v, want %q", url, got, err, want)
+		}
 	}
 }
 

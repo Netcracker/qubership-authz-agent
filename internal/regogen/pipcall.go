@@ -238,12 +238,17 @@ const urlPlaceholder = "subject.id"
 // agent does not call it otherwise: the url holds another placeholder, which
 // the legacy service either refuses at save or leaves as written; holds
 // ${subject.id} before its path, where the value would name the host the
-// agent's token goes to; has no value for it, or a value [urlValueError]
+// agent's token goes to, or in its fragment, which the request does not
+// carry; has no value for it, or a value [urlValueError]
 // refuses; or [regobuiltins.CheckURL] refuses the url built. The error names
 // the placeholder, or the first character of the value it refuses, and not
 // the value, which comes from the caller.
 func callURL(url string, value func(expr string) jsonvalue.Value) (string, error) {
 	path := urlPathStart(url)
+	fragment := len(url)
+	if i := strings.IndexByte(url[path:], '#'); i >= 0 {
+		fragment = path + i
+	}
 	var b strings.Builder
 	last := 0
 	for _, loc := range placeholderRE.FindAllStringIndex(url, -1) {
@@ -255,6 +260,9 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		}
 		if loc[0] < path {
 			return "", fmt.Errorf("the url holds %s before its path, where no value is put", m)
+		}
+		if loc[0] > fragment {
+			return "", fmt.Errorf("the url holds %s in its fragment, where no value is put", m)
 		}
 		v := value(urlPlaceholder)
 		if v == nil {
@@ -642,10 +650,10 @@ func pipRecordFunction() func(*rego.Rego) {
 }
 
 // answerRecord returns the term of the record build makes of the answer to
-// the call q, read with opts. For an item of a bulk request it is built once
-// per request and shared by every item that sends the same call
-// ([Bulk.answer]); otherwise it is built for the query. build is given what
-// notes the source as failed.
+// the call q, read with opts. For an item of a bulk request the items that
+// send the same call share one record ([Bulk.answer]), and build may run more
+// than once when items miss it at the same time; otherwise it is built for
+// the query. build is given what notes the source as failed.
 func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
 	build func(failed func()) (Record, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)

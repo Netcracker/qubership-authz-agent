@@ -149,7 +149,7 @@ PIP "subject.g": call not made: the value of ${subject.id} holds "?", which a va
 The warning is written once for each PIP and reason.
 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
-gets no value, and neither does `${subject.id}` in the host. The agent lists such a PIP under `failures` at load and
+gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under `failures` at load and
 never calls it, so every condition that reads it finds the source failed. The same holds for a url whose scheme is not
 `http` or `https`, that names no host, or that does not parse. `requestAttributes` are not limited this way: their
 values go into the JSON body of the request.
@@ -189,6 +189,21 @@ that answers 200 writes an informational record, and the failure after it warns 
 that the call follows writes a warning that names both urls without their queries. The agent keeps 1024 such
 warnings in memory, together with the failing PIPs and the refused urls, and past that bound writes no new one. A PIP
 that redirects at all should have its url set to the final address, the one that answers 200.
+
+### Policy data the agent isolates or rejects
+
+A target, a condition, a `combiningAlgorithm`, or an `effect` that is empty or white space isolates its policy, or its
+set for a set's target or `combiningAlgorithm`: a check request that reaches it is denied with the decision unknown,
+and `/health` lists it with the reason `the text at <field> is blank`. Leave the field out instead to get the default
+algorithm, or a rule with no effect.
+
+A tenant whose policy sets nest more than 8 levels deep, a top-level set being at level 1, is rejected whole, for
+check/resource and check/filter alike: it keeps its previous snapshot, or is not ready if it has none, and `/health`
+names the first set at level 9 with the form `nested-sets` and the text `a set at depth 9, deeper than 8`. The
+legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 levels or fewer.
+
+A path in a warning or in `/health` names the top-level set, the innermost set above the node, and the nodes below it,
+and counts the sets between them, as in `set "a" > (2 sets) > set "d" > policy "p" > rule "r"`.
 
 ## The tenant of a request
 
