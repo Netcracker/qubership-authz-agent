@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -45,7 +44,7 @@ import (
 //
 // The knobs of the agent profile this follows, the template idiom aside:
 // idiom_render_number_text=java, idiom_render_quote=none,
-// list_order=sorted, dedupe_lists=true, permissions_order=hashset, permissions_capacity=GROWTH,
+// list_order=sorted, dedupe_lists=true,
 // mongo_uuid_for_mapping=true, mongo_uuid_for_untyped=true,
 // mongo_uuid_for_regular=false, object_placeholder=EMPTY,
 // scalar_body_placeholder=KEEP, null_body_keeps_placeholder=true,
@@ -54,9 +53,11 @@ import (
 // custom_param_source=FIRST_WORD, custom_param_resource=TEXT_BARE,
 // custom_param_non_string=VALUE.
 //
-// The values of a permission scope key depart from list_order=sorted: they
-// go in in the order a java.util.HashSet of them iterates, as the recorded
-// answers show.
+// The values of a permission scope key and the permissions follow neither
+// list_order=sorted nor permissions_order=hashset: they go in in the order
+// the grant or the MAPPING PIP gives them. The legacy service writes them in
+// the order a java.util.HashSet of them iterates, which depends on how Java
+// hashes each value; the agent does not reproduce it.
 
 // valueKind is how a source's value renders.
 type valueKind int
@@ -238,7 +239,7 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 			return sourceValue{}, errDenyAll
 		}
 		sv, err := fromResolved(v, valUUID)
-		sv.items = hashSetOrder(sv.items)
+		sv.items = dedupe(sv.items)
 		return sv, err
 	}
 	if key, ok := strings.CutPrefix(name, "permissionScope."); ok {
@@ -250,7 +251,7 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 		if !ok {
 			return sourceValue{}, errDenyAll
 		}
-		return sourceValue{kind: valList, items: hashSetOrder(vals)}, nil
+		return sourceValue{kind: valList, items: dedupe(vals)}, nil
 	}
 	decl, ok := s.m.pips(expr)
 	if !ok || decl.Isolated != "" {
@@ -476,56 +477,6 @@ func sortedItems(vals []jsonvalue.Value) []jsonvalue.Value {
 		return strings.Compare(legacyvalue.FilterText(a), legacyvalue.FilterText(b))
 	})
 	return out
-}
-
-// hashSetOrder returns vals without repeats, as [dedupe] finds them, ordered
-// as a java.util.HashSet iterates values added one by one whose hashCode is
-// the String.hashCode of their text: by bucket, then by insertion. Two values
-// of one text, such as 1 and "1", both stay.
-// The table starts with 16 buckets and doubles where its size passes three
-// quarters of them, and where a bucket that already holds eight values takes
-// another while the table has fewer than 64 buckets. A bucket of nine values
-// or more in a larger table is a tree in Java, whose order this does not
-// follow.
-func hashSetOrder(vals []jsonvalue.Value) []jsonvalue.Value {
-	out := dedupe(vals)
-	hashes := make([]uint32, len(out))
-	for i, v := range out {
-		var h uint32
-		for _, c := range utf16.Encode([]rune(legacyvalue.FilterText(v))) {
-			h = 31*h + uint32(c)
-		}
-		hashes[i] = h ^ h>>16
-	}
-	n := uint32(16)
-	bins := map[uint32]int{}
-	for i, h := range hashes {
-		if bins[h&(n-1)] >= 8 && n < 64 {
-			n *= 2
-			clear(bins)
-			for _, x := range hashes[:i] {
-				bins[x&(n-1)]++
-			}
-		}
-		bins[h&(n-1)]++
-		for float64(i+1) > 0.75*float64(n) {
-			n *= 2
-			clear(bins)
-			for _, x := range hashes[:i+1] {
-				bins[x&(n-1)]++
-			}
-		}
-	}
-	order := make([]int, len(out))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return int(hashes[a]&(n-1)) - int(hashes[b]&(n-1)) })
-	sorted := make([]jsonvalue.Value, len(out))
-	for i, j := range order {
-		sorted[i] = out[j]
-	}
-	return sorted
 }
 
 func sortedKeys[K ~string, V any](m map[K]V) []K { return slices.Sorted(maps.Keys(m)) }
