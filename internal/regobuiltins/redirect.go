@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
 )
 
 // maxRedirects is the most redirects one call of nc.http.send follows.
@@ -135,4 +134,3 @@ func clip(s string) string {
 	}
 	return strings.ToValidUTF8(s[:maxURLText], "") + "..."
 }
-

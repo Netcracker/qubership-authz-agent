@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1274,6 +1275,15 @@ func TestFromRegularSkipsTheValueOfAnUnknownKey(t *testing.T) {
 	}
 }
 
+// withoutIndexes drops the array indexes from the field path of a json type
+// error, which Go 1.27 writes (policies.0.name) and Go 1.26 does not
+// (policies.name).
+func withoutIndexes(s string) string {
+	return jsonIndexRE.ReplaceAllString(s, "")
+}
+
+var jsonIndexRE = regexp.MustCompile(`\.[0-9]+\b`)
+
 // Of two members of one object that cannot be decoded, the error names the one
 // whose key sorts first.
 func TestFromRegularReportsTheFirstBadKeyInSortedOrder(t *testing.T) {
@@ -1281,7 +1291,7 @@ func TestFromRegularReportsTheFirstBadKeyInSortedOrder(t *testing.T) {
 
 	e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "policies": [{"policyId": 1, "name": 2}]}]`, `[]`)
 
-	if err := e.Failed["t"]; err == nil || !strings.Contains(err.Error(), "exportSet.policies.0.name of type string") {
+	if err := e.Failed["t"]; err == nil || !strings.Contains(withoutIndexes(err.Error()), "policies.name of type string") {
 		t.Errorf("Failed[t] = %v, want the type error of the name key", err)
 	}
 }
@@ -1605,9 +1615,9 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		{"a boolean target, which the policy service never exports", `[{"tenantId": "bad", "target": true}]`, `[]`,
 			"target"},
 		{"a boolean condition", `[{"tenantId": "bad", "policies": [{"rules": [{"condition": false}]}]}]`, `[]`,
-			"policies.0.rules.0.condition"},
+			"policies.rules.condition"},
 		{"a policy target that is an array", `[{"tenantId": "bad", "policies": [{"target": [true]}]}]`, `[]`,
-			"policies.0.target"},
+			"policies.target"},
 		{"an unknown pipType", `[]`, `[{"tenantId": "bad", "name": "subject.x", "pipType": "ENTITLEMENT"}]`,
 			`pipType "ENTITLEMENT" unknown`},
 		{"a PIP name shorter than subject.", `[]`, `[{"tenantId": "bad", "name": "x", "pipType": "TOKEN"}]`,
@@ -1629,7 +1639,7 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 				sets = "[" + before + "," + after + "]"
 			}
 			e := fromRegular(t, sets, tc.pips)
-			if err := e.Failed["bad"]; err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			if err := e.Failed["bad"]; err == nil || !strings.Contains(withoutIndexes(err.Error()), tc.wantErr) {
 				t.Errorf("Failed[bad] = %v, want an error containing %q", err, tc.wantErr)
 			}
 			if _, ok := e.Trees["bad"]; ok {
