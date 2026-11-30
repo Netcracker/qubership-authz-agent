@@ -26,7 +26,8 @@ import (
 // as [v, w] or {k=v}; a scalar member as its Java text, with a number as
 // structureNumberText prints it; and a member that is itself a list or an
 // object as [jsonvalue.Encode] writes it. For a scalar v it is the text of v
-// as such a member.
+// as such a member. Whether legacy writes a nested member the same way is
+// unconfirmed: issue #398 tracks it.
 func StructureText(v jsonvalue.Value) string {
 	member := func(x jsonvalue.Value) string {
 		switch x := x.(type) {
