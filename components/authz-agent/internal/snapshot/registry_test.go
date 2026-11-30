@@ -990,6 +990,36 @@ func TestADenialOnAnUnreadSourceNamesIt(t *testing.T) {
 	}
 }
 
+// Every item of a bulk request that is denied on a failed PIP gives the same
+// reason, which names each PIP whose call failed anywhere in the request,
+// whatever the number of workers and the order they run the items in.
+func TestTheItemsOfABulkRequestDeniedOnAFailedPIPShareOneReason(t *testing.T) {
+	for _, workers := range []int{1, 2, 4} {
+		t.Run(fmt.Sprintf("%d workers", workers), func(t *testing.T) {
+			srv, _ := pipServer(t, http.StatusInternalServerError, `oops`)
+			r := New(Config{BulkWorkers: workers, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
+				Token: func() (string, error) { return "t", nil }}}, tab(t), quiet{})
+			pip := func(name string) string {
+				return `{"tenantId": "a", "name": "` + name + `", "pipType": "GENERAL", "url": "` + srv.URL +
+					`/` + name + `", "httpMethod": "GET"}`
+			}
+			load(t, r, pip("subject.f")+","+pip("subject.s"),
+				set("a", "resource.a == '1' AND subject.f == 'x' OR resource.a == '2' AND subject.s == 'x'"))
+			req := readDoc(t, "a", "1", 1)
+			req.Items = append(req.Items, readDoc(t, "a", "2", 1).Items...)
+
+			got := namedSources(decide(t, r, req))
+
+			want := Result{Reason: ReasonUnknown + ": subject.f, subject.s"}
+			for i, g := range got {
+				if g != want {
+					t.Errorf("item %d (resource.a = %d) = %+v, want %+v", i, i+1, g, want)
+				}
+			}
+		})
+	}
+}
+
 // A denial on an unread source names no part that only check/filter reads: a
 // customPredicate parameter that is a list fails the filter of its policy,
 // and a check of the same tenant leaves that policy out of its reason.
