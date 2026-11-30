@@ -129,7 +129,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   1. Depth: the filter evaluates the children of a set deeper than level 8, where a set at the root of the tree is at
      level 1. A set counts when the filter evaluates its children: its target is true, or it is an unknown target that
      R9 evaluates. A set whose target is false does not count. A set with `iterate` counts as any other set. A tree of
-     8 nested sets gets its text; a tree of 9 gets `DENY`.
+     8 nested sets gets its text; a tree of 9 gets `DENY`. The load refuses a tenant with a set deeper than level 8
+     (ADR-0100 R14), so this bound fires on no loaded tree; it stays in force where the load bound is removed or raised.
   2. Size: the text of any dialect, the text of a predicate after the substitution of R13, or the compact JSON of
      `customFilterCondition`, is longer than 1 MiB, that is, 1 048 576 bytes in UTF-8. Each text is measured on its own
      and in bytes, so a text in Cyrillic can pass the bound with fewer characters than that, and one dialect, such as

@@ -27,8 +27,8 @@ vlsi
   the attributes of a resource in a filter, which are unknown values of this record, and the terms unknown target and
   node that can deny, which R11 uses.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
-  ADR-0100 R4, a policy set that legacy never evaluates, and ADR-0100 R10, a node that a pattern that does not compile
-  isolates.
+  ADR-0100 R4, a policy set that legacy never evaluates, ADR-0100 R10, a node that a pattern that does not compile
+  isolates, and ADR-0100 R13, a node that blank text isolates.
 
 ## Context
 
@@ -73,8 +73,8 @@ it, answer 200, and read each value from its source at most once per request and
   4. the result of `subject allowed` or `subject denied` over a decision that depends on an unknown value;
   5. the decision of a policy set that legacy never evaluates, as ADR-0100 defines it;
   6. a value of a PIP that ADR-0090 rule 2 isolates;
-  7. the decision of a policy set that ADR-0090 rule 2 isolates, or of a policy or a policy set that ADR-0100 R10
-     isolates;
+  7. the decision of a policy set that ADR-0090 rule 2 isolates, or of a policy or a policy set that ADR-0100 R10 or
+     R13 isolates;
   8. the result of a comparison on which legacy fails with an exception, over a value that the source returned
      normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or an
      operator that legacy cannot apply to an attribute of the resource that is `null`. A comparison under `<`, `<=`,
@@ -147,12 +147,16 @@ it, answer 200, and read each value from its source at most once per request and
   body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
   failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value `null`. A
   response with any other 2xx status, such as 204, is a source failure, whatever its body.
-- **R16** (`client`). The agent puts a value into the URL of a PIP call as the text it substitutes, without
-  percent-encoding. Where the value holds `/`, `?`, `#`, or `&`, the agent makes no call, the PIP has a source failure,
-  and a log record names the PIP and the character. The exception is the `sub` claim of the token, which goes into the
-  URL as is where its only such character is one `#` or one `?` at its end, as in legacy (`r28subj-user-04-url`,
-  `r28subj-user-05-url`). A value that makes a path segment `.`, `..`, or empty, and a value that the URL template puts
-  into the host, is a source failure too.
+- **R16** (`client`). The only placeholder that gets a value in the URL of a PIP call is `${subject.id}`, in the path
+  or the query. Its value goes in as written, and has to be a non-empty string of the characters `A`–`Z`, `a`–`z`,
+  `0`–`9`, `.`, `_`, `~`, and `-` that is not `.` or `..`. Where the URL holds any other placeholder, a placeholder
+  outside its path and its query, or a value outside that set, the agent makes no call, the PIP has a source failure,
+  and a log record names the PIP and the placeholder, the first character it refuses, or that the value is empty, `.`,
+  or `..`. Legacy calls such a URL, and with a `sub` that
+  ends in `#` or `?` it calls another resource (`r28subj-user-04-url`, `r28subj-user-05-url`). A URL whose scheme is
+  not `http` or `https`, or that names no host, is a source failure on every call. Where the URL itself is refused,
+  by its scheme, its host, or a placeholder, the tenant still loads, and the internal `/health` names the PIP among the
+  failures of the load.
 - **R17** (`client`). The agent follows a redirect from a PIP only to the same scheme, host, and port, and follows at
   most 5 redirects for one call. A redirect to another scheme, host, or port, including from `http` to `https` on port
   443, and a sixth redirect are not followed, and R15 reads their 3xx response as a source failure.
@@ -221,13 +225,15 @@ through a failed value a resource that it would deny with `null`. Where legacy s
 so it stays `null`. Every other 2xx status is a failure, as in legacy, so a GENERAL PIP has one success status (R15).
 
 A value with `/`, `?`, `#`, or `&` changes which resource a PIP call reads: it adds a path segment, starts a query or a
-fragment, or adds a parameter. The goldens show what legacy sends only for a `sub` that ends in `#` or `?`, so the agent
-sends that value as legacy does and makes no call for any other such value, a HEADER value above all, where the caller
-chooses the text. The owner decided this on 2026-11-30. A segment `.` or `..` moves the path to another resource, and a
-value in the host sends the call, with the agent token, to a server the policy data did not name; refusing both is new
-behavior that ADR-0097 R6 requires a rule for (R16). A redirect to another host or port would send the call where the
-policy data did not point, and one from `http` to `https` changes the server that answers; limiting the redirects to
-5 ends a loop (R17).
+fragment, or adds a parameter, and the call goes there with the agent token. Legacy substitutes only `${subject.id}`
+into a URL, and the goldens show it calling another resource for a `sub` that ends in `#` or `?`, which is a defect of
+legacy, not a behavior to keep. The owner decided on 2026-11-30 that `${subject.id}` is the only placeholder of a URL,
+and that its value passes an allowlist of the unreserved characters of RFC 3986. For such a value, writing it as is
+and percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. A list of refused
+characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. A
+segment `.` or `..` moves the path to another resource. The refusals are new behavior that ADR-0097 R6 requires a rule
+for (R16). A redirect to another host or port would send the call where the policy data did not point, and one from
+`http` to `https` changes the server that answers; limiting the redirects to 5 ends a loop (R17).
 
 A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
