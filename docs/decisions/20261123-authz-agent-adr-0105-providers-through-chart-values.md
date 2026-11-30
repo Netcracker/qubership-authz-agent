@@ -36,6 +36,9 @@ kichasov
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   builds on the provider files that the chart writes; deletes the sentences of ADR-0104 that left the chart rules to
   this record and its Follow-up that names this record.
+- [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md):
+  builds on the cluster CA in the system roots (ADR-0106 R2, R6), on which the readiness of every Pod depends with the
+  default address of R5.
 
 ## Context
 
@@ -205,7 +208,7 @@ Negative:
   warning at the start.
 - Every Pod that the chart deploys waits for the keys of the provider `kubernetes` before it becomes ready (R2; ADR-0104
   R25). With the default address of R5, its readiness depends on the API server and on the agent's trust in the CA that
-  signs the certificate of the API server (ADR-0094 Context). On a cluster whose API server has an issuer that is not an
+  signs the certificate of the API server (ADR-0106 R2, R6). On a cluster whose API server has an issuer that is not an
   https URL, the API server serves no keys, so with the default address of R5 no Pod becomes ready, and the values
   cannot leave the provider `kubernetes` out (Context; R2; ADR-0091 R19).
 - By default every Pod that the chart deploys holds a token for the API server, with the access of the agent's service
