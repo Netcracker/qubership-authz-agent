@@ -242,6 +242,8 @@ func TestPIPHTTPMethodAndHeadersAreRefusedUnlessAllowed(t *testing.T) {
 	for _, tc := range []uploadCase{
 		{"httpMethod POST", `[{` + general + `,"httpMethod":"POST"}]`, ""},
 		{"headers of two names", `[{` + general + `,"headers":"X-Trace,X-Org"}]`, ""},
+		{"headers of separators only", `[{` + general + `,"headers":",,"}]`, ""},
+		{"headers with a separator at the end", `[{` + general + `,"headers":"X-Trace,"}]`, ""},
 		{"a HEADER PIP reading X-Org", `[{"name":"subject.org","pipType":"HEADER","header":"X-Org"}]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, pipsPath+"billing", tc) })
@@ -521,5 +523,29 @@ func TestPolicyConditionReadingAnUndeclaredPIPIsRefusedWhenRequired(t *testing.T
 			assertAcceptedOn(t, mux, policiesPath+"billing", tc)
 		})
 		t.Run(tc.name+" not required", func(t *testing.T) { assertAccepted(t, policiesPath+"billing", tc) })
+	}
+}
+
+// A key that names a field only when case is ignored binds no field, as
+// access-control binds keys by their exact names: the stored item reads as
+// if the key were absent, so a value no check has read never reaches the
+// export.
+func TestAnUploadKeyThatDiffersFromAFieldInCaseIsIgnored(t *testing.T) {
+	mux := newTestServer(t, t.TempDir())
+	do(t, mux, http.MethodPut, policiesPath+"billing",
+		`[{"component":"BILLING","resourceType":"INVOICE","operation":"READ","roles":["R"],"Condition":"resource.x MATCH 'a)'"}]`,
+		http.StatusOK)
+	var policies []map[string]any
+	decode(t, do(t, mux, http.MethodGet, policiesPath+"billing", "", http.StatusOK).Bytes(), &policies)
+	if len(policies) != 1 || policies[0]["condition"] != nil {
+		t.Errorf("stored policies = %v, want one policy without a condition", policies)
+	}
+
+	do(t, mux, http.MethodPut, pipsPath+"billing",
+		`[{"name":"subject.ids","url":"http://h/x","URL":"http://h/${subject.roles}"}]`, http.StatusOK)
+	var pips []map[string]any
+	decode(t, do(t, mux, http.MethodGet, pipsPath+"billing", "", http.StatusOK).Bytes(), &pips)
+	if len(pips) != 1 || pips[0]["url"] != "http://h/x" {
+		t.Errorf("stored PIPs = %v, want one PIP with url http://h/x", pips)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -66,6 +67,33 @@ func decodeUpload(raw []byte) ([]map[string]any, error) {
 		}
 	}
 	return items, nil
+}
+
+// dropCaseVariants deletes from each item a key that names a JSON field of
+// the struct type t only when case is ignored, such as Condition for
+// condition, and reports whether it deleted any. access-control binds a key
+// to a field by its exact name and ignores such a key, while json.Unmarshal
+// would bind it to the field and so store a value the checks never read.
+func dropCaseVariants(items []map[string]any, t reflect.Type) bool {
+	var fields []string
+	for f := range t.Fields() {
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
+			fields = append(fields, name)
+		}
+	}
+	dropped := false
+	for _, item := range items {
+		for key := range item {
+			if slices.Contains(fields, key) {
+				continue
+			}
+			if slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(f, key) }) {
+				delete(item, key)
+				dropped = true
+			}
+		}
+	}
+	return dropped
 }
 
 // coerceTexts returns the upload items as JSON, with a number or a boolean in
@@ -611,10 +639,14 @@ func unicodeBlank(s string) bool {
 }
 
 // javaSplit splits s at sep as Java's String.split does with a literal
-// separator: the empty parts at the end are dropped.
+// separator: the empty parts at the end are dropped, so a text made only of
+// separators has no parts. A text without sep is its one part, even empty.
 func javaSplit(s, sep string) []string {
+	if !strings.Contains(s, sep) {
+		return []string{s}
+	}
 	parts := strings.Split(s, sep)
-	for len(parts) > 1 && parts[len(parts)-1] == "" {
+	for len(parts) > 0 && parts[len(parts)-1] == "" {
 		parts = parts[:len(parts)-1]
 	}
 	return parts

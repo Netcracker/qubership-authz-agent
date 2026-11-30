@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -90,6 +91,7 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 	defer s.uploads.Unlock()
 	objects, err := decodeUpload(raw)
 	if err == nil {
+		dropped := dropCaseVariants(objects, reflect.TypeFor[simplifiedPolicy]())
 		var declared map[string]bool
 		if s.requireDeclaredPIPs {
 			declared = s.st.TenantPIPNames(tenant)
@@ -98,7 +100,7 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, why.status, map[string]string{"error": why.reason})
 			return
 		}
-		raw, err = coerceTexts(raw, objects, policyTexts, false)
+		raw, err = coerceTexts(raw, objects, policyTexts, dropped)
 	}
 	var items []simplifiedPolicy
 	if err == nil {
@@ -144,12 +146,13 @@ func (s *server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	defer s.uploads.Unlock()
 	objects, err := decodeUpload(raw)
 	if err == nil {
+		dropped := dropCaseVariants(objects, reflect.TypeFor[simplifiedPIP]())
 		trimmed := trimPIPEnums(objects)
 		if why := validatePIPs(objects, domain, s.st.TenantPIPs(tenant)); why != nil {
 			writeJSON(w, why.status, map[string]string{"error": why.reason})
 			return
 		}
-		raw, err = coerceTexts(raw, objects, pipTexts, trimmed)
+		raw, err = coerceTexts(raw, objects, pipTexts, dropped || trimmed)
 	}
 	var items []simplifiedPIP
 	if err == nil {

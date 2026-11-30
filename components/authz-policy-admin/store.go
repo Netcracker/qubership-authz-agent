@@ -43,9 +43,10 @@ import (
 // leaves the domain it holds out of what the stub serves.
 const unreadableFile = "cannot read %s: %v"
 
-// shadowedFile is the warning for a data file named <tenant>@<domain> of the
-// default tenant beside the file the store writes for the same collection.
-const shadowedFile = "ignoring %s: the collection of the default tenant %q for domain %q is read from %s"
+// shadowedFile is the warning for a data file named <prefix><domain>.json,
+// written by an earlier version of the stub for the default tenant, beside
+// the file of the same collection named for its tenant.
+const shadowedFile = "keeping %s aside as %s: the collection of the default tenant %q for domain %q is read from %s"
 
 const (
 	policiesFilePrefix = "policies-"
@@ -76,12 +77,10 @@ func scopeKey(tenant, domain string) string {
 	return tenant + "/" + domain
 }
 
-// scopeFileName is the data file of a collection: <prefix><domain>.json for
-// the default tenant, <prefix><tenant>@<domain>.json for another.
-func (s *store) scopeFileName(prefix, tenant, domain string) string {
-	if tenant == s.defaultTenant {
-		return prefix + domain + ".json"
-	}
+// scopeFileName is the data file of a collection,
+// <prefix><tenant>@<domain>.json, so that the tenant of a file is on disk
+// rather than inferred from the default tenant the stub runs with.
+func scopeFileName(prefix, tenant, domain string) string {
 	return prefix + tenant + "@" + domain + ".json"
 }
 
@@ -162,6 +161,9 @@ func newStore(dataDir, defaultTenantID string) (*store, error) {
 // file is logged and skipped — it is deliberately left in place as evidence, and
 // the next successful upload for that domain overwrites it.
 func (s *store) loadFromDisk() {
+	for _, prefix := range []string{policiesFilePrefix, pipsFilePrefix} {
+		s.renameUnnamedFiles(prefix)
+	}
 	for _, f := range globDomainFiles(s.dataDir, policiesFilePrefix, s.defaultTenant) {
 		raw, err := os.ReadFile(f.path)
 		if err != nil {
@@ -210,7 +212,7 @@ func (s *store) SetDomainPolicies(tenant, domain string, items []simplifiedPolic
 	key := scopeKey(tenant, domain)
 	previous, existed := s.policies[key]
 	s.policies[key] = withPolicyScope(normalizePolicies(items), tenant, domain)
-	if err := s.commitLocked(s.scopeFileName(policiesFilePrefix, tenant, domain), raw); err != nil {
+	if err := s.commitLocked(scopeFileName(policiesFilePrefix, tenant, domain), raw); err != nil {
 		if existed {
 			s.policies[key] = previous
 		} else {
@@ -231,7 +233,7 @@ func (s *store) SetDomainPIPs(tenant, domain string, items []simplifiedPIP, raw 
 	key := scopeKey(tenant, domain)
 	previous, existed := s.pips[key]
 	s.pips[key] = withPIPTenant(normalizePIPs(items), tenant)
-	if err := s.commitLocked(s.scopeFileName(pipsFilePrefix, tenant, domain), raw); err != nil {
+	if err := s.commitLocked(scopeFileName(pipsFilePrefix, tenant, domain), raw); err != nil {
 		if existed {
 			s.pips[key] = previous
 		} else {
@@ -244,17 +246,46 @@ func (s *store) SetDomainPIPs(tenant, domain string, items []simplifiedPIP, raw 
 	return nil
 }
 
-// removeShadowedLocked removes the data file named <tenant>@<domain> of the
-// default tenant's collection for domain once the store has written that
-// collection under its own name, so that the old file cannot come back if the
-// new one is later lost. A file it cannot remove stays shadowed by the new one.
+// removeShadowedLocked removes the data file <prefix><domain>.json that
+// [store.renameUnnamedFiles] could not rename, once the default tenant's
+// collection for domain is written under its own name, so that the old file
+// cannot come back if the new one is later lost.
 func (s *store) removeShadowedLocked(prefix, tenant, domain string) {
 	if s.dataDir == "" || tenant != s.defaultTenant {
 		return
 	}
-	path := filepath.Join(s.dataDir, prefix+tenant+"@"+domain+".json")
+	path := filepath.Join(s.dataDir, prefix+domain+".json")
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		logger.Warnf("cannot remove %s, which %s now shadows: %v", path, s.scopeFileName(prefix, tenant, domain), err)
+		logger.Warnf("cannot remove %s, which %s now shadows: %v", path, scopeFileName(prefix, tenant, domain), err)
+	}
+}
+
+// renameUnnamedFiles gives each data file <prefix><domain>.json, which an
+// earlier version of the stub wrote for the default tenant, the name
+// <prefix><tenant>@<domain>.json of the default tenant the stub now runs
+// with. Where a file of that name exists, it was written for that tenant
+// and is kept; the unnamed file is renamed to <name>.shadowed, out of what
+// the store reads, rather than deleted. A file it cannot rename is read in
+// place by [globDomainFiles].
+func (s *store) renameUnnamedFiles(prefix string) {
+	matches, err := filepath.Glob(filepath.Join(s.dataDir, prefix+"*.json"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		domain := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(m), prefix), ".json")
+		if strings.Contains(domain, "@") || !validDomain(domain) {
+			continue
+		}
+		named := filepath.Join(s.dataDir, scopeFileName(prefix, s.defaultTenant, domain))
+		target := named
+		if _, err := os.Lstat(named); err == nil {
+			target = m + ".shadowed"
+			logger.Warnf(shadowedFile, m, target, s.defaultTenant, domain, named)
+		}
+		if err := os.Rename(m, target); err != nil {
+			logger.Errorf("cannot rename %s to %s: %v", m, target, err)
+		}
 	}
 }
 
@@ -460,16 +491,11 @@ type domainFile struct {
 }
 
 // globDomainFiles finds `<prefix><tenant>@<domain>.json` files and recovers the
-// tenant and the domain from the name; a name without @ is a file of the
-// default tenant. Files whose recovered tenant or domain is not legal are
-// ignored and logged: they cannot have been written by this stub.
-//
-// The default tenant's collection for a domain has two names on disk:
-// `<prefix><domain>.json`, which the store writes, and
-// `<prefix><defaultTenantID>@<domain>.json`, written while the default tenant
-// had another ID, or by an earlier version of the stub for an upload that
-// named the default tenant ID. The first is returned whenever it exists,
-// readable or not, and the second only where the first is absent.
+// tenant and the domain from the name. A name without @ is a file
+// [store.renameUnnamedFiles] could not rename; it is the default tenant's
+// where no file names that tenant for its domain. Files whose recovered
+// tenant or domain is not legal are ignored and logged: they cannot have
+// been written by this stub.
 func globDomainFiles(dir, prefix, defaultTenantID string) []domainFile {
 	matches, err := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
 	if err != nil {
@@ -487,9 +513,10 @@ func globDomainFiles(dir, prefix, defaultTenantID string) []domainFile {
 			logger.Warnf("ignoring %s: %q@%q is not a valid tenant and domain", m, tenant, domain)
 			continue
 		}
-		if found && tenant == defaultTenantID {
-			if _, err := os.Lstat(filepath.Join(dir, prefix+domain+".json")); err == nil {
-				logger.Warnf(shadowedFile, m, tenant, domain, prefix+domain+".json")
+		if !found {
+			if _, err := os.Lstat(filepath.Join(dir, scopeFileName(prefix, tenant, domain))); err == nil {
+				logger.Warnf("ignoring %s: the collection of the default tenant %q for domain %q is read from %s",
+					m, tenant, domain, scopeFileName(prefix, tenant, domain))
 				continue
 			}
 		}

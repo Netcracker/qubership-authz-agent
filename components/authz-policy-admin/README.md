@@ -145,14 +145,16 @@ by the Helm chart probes and the Docker Compose health checks.
 When `AUTHZ_POLICY_ADMIN_DATA_DIR` is set, policies and PIPs are persisted to
 disk so that a restart reloads the last uploaded state.  Data is stored as
 JSON files under that directory, one file per tenant, domain, and collection:
-`policies-<domain>.json` for the default tenant and
-`policies-<tenant>@<domain>.json` for another tenant, and the same with the
-`pips-` prefix.  A file without a tenant belongs to whichever tenant
-`AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` names at start.  A file
-`policies-<default tenant ID>@<domain>.json`, written while the default tenant
-had another ID, or by an earlier version for an upload that named the default
-tenant ID, is read only where `policies-<domain>.json` is absent, and the next
-upload of that collection removes it.
+`policies-<tenant>@<domain>.json`, and the same with the `pips-` prefix. The
+default tenant's files are named for the ID that
+`AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` gives it.
+
+An earlier version wrote the default tenant's files as
+`policies-<domain>.json`. At start, such a file is renamed for the default
+tenant the stub starts with. Where a file named for that tenant already
+exists for the domain, the earlier file was written for another default
+tenant: it is renamed to `policies-<domain>.json.shadowed`, which the stub
+does not read, and a warning names both files.
 
 In the Helm chart:
 

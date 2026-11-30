@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -213,7 +214,7 @@ func TestStoreReloadsPersistedDomainsWithSameHash(t *testing.T) {
 		t.Errorf("reloaded %d policy sets, want 2 (one per domain)", len(resp.PolicySets))
 	}
 
-	raw, err := os.ReadFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "BSS")))
 	if err != nil {
 		t.Fatalf("read persisted file: %v", err)
 	}
@@ -360,7 +361,7 @@ func TestNewStoreSweepsStaleTempFiles(t *testing.T) {
 // the other domains with it: the file stays as evidence and its domain is empty.
 func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
 	dir := t.TempDir()
-	bad := filepath.Join(dir, policiesFilePrefix+"BROKEN.json")
+	bad := filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "BROKEN"))
 	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
@@ -625,9 +626,8 @@ func TestTenantsKeepSeparateCollectionsOfOneDomain(t *testing.T) {
 	}
 }
 
-// A collection of a tenant other than the default one survives a restart under
-// that tenant, and the default tenant keeps the file name it had before
-// uploads were kept per tenant.
+// A collection survives a restart under the tenant that uploaded it, the
+// default tenant included, and its file is named for that tenant.
 func TestStoreReloadsTenantCollections(t *testing.T) {
 	dir := t.TempDir()
 	first := newTestServer(t, dir)
@@ -635,7 +635,7 @@ func TestStoreReloadsTenantCollections(t *testing.T) {
 	do(t, first, http.MethodPut, policiesPath+"support?tenant_id=tenant-a", `[{"component":"support","resourceType":"Ticket","operation":"UPDATE","roles":["ROLE_ENGINEER"]}]`, http.StatusOK)
 	before := hashOf(t, first)
 
-	for _, name := range []string{policiesFilePrefix + "billing.json", policiesFilePrefix + "tenant-a@support.json"} {
+	for _, name := range []string{policiesFilePrefix + defaultTenant + "@billing.json", policiesFilePrefix + "tenant-a@support.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("data file %s: %v", name, err)
 		}
@@ -732,49 +732,82 @@ func exportedTargets(t *testing.T, mux *http.ServeMux) []string {
 	return targets
 }
 
-// The default tenant's collection for a domain is read from the file the
-// store writes for it, <domain>.json, whenever that file exists, and from a
-// file named <default ID>@<domain>.json, written while the default tenant had
-// another ID, only where it does not.
-func TestTheDefaultTenantReadsTheFileTheStoreWrites(t *testing.T) {
-	for _, tc := range []struct {
-		name, defaultID, canonical, alias string
-		want                              []string
-	}{
-		{"both files, the old name sorting first", "T1", "New", "Old", []string{"T1: resourceType == 'New'"}},
-		{"both files, the old name sorting last", "zz", "New", "Old", []string{"zz: resourceType == 'New'"}},
-		{"the old name alone", "T1", "-", "Old", []string{"T1: resourceType == 'Old'"}},
-		{"a malformed file beside the old name", "T1", "", "Old", []string{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// A data file without a tenant in its name, which an earlier version of the
+// stub wrote for its default tenant, takes the name of the default tenant
+// the stub starts with.
+func TestAFileWithoutATenantTakesTheNameOfTheDefaultTenant(t *testing.T) {
+	dir := t.TempDir()
+	writePolicyFile(t, dir, policiesFilePrefix+"billing.json", "Old")
+	got := exportedTargets(t, newTestServerWithDefaultTenantID(t, dir, "T1"))
+	if want := []string{"T1: resourceType == 'Old'"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("exported sets = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, policiesFilePrefix+"T1@billing.json")); err != nil {
+		t.Errorf("stat of policies-T1@billing.json: %v, want the renamed file", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, policiesFilePrefix+"billing.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stat of policies-billing.json: %v, want it renamed", err)
+	}
+}
+
+// A file without a tenant beside the file that names the default tenant for
+// the same domain was written for another default tenant: the named file is
+// read, the other is kept aside as <name>.shadowed rather than deleted, and
+// no later upload of another tenant removes the named file.
+func TestAFileWithoutATenantBesideTheNamedOneIsKeptAside(t *testing.T) {
+	for _, prefix := range []string{policiesFilePrefix, pipsFilePrefix} {
+		t.Run(prefix, func(t *testing.T) {
 			dir := t.TempDir()
-			if tc.canonical != "-" {
-				writePolicyFile(t, dir, policiesFilePrefix+"billing.json", tc.canonical)
+			for name, body := range map[string][]byte{"billing.json": collectionFile(prefix, "Old"), "T1@billing.json": collectionFile(prefix, "New")} {
+				if err := os.WriteFile(filepath.Join(dir, prefix+name), body, 0o600); err != nil {
+					t.Fatalf("write %s: %v", name, err)
+				}
 			}
-			writePolicyFile(t, dir, policiesFilePrefix+tc.defaultID+"@billing.json", tc.alias)
-			got := exportedTargets(t, newTestServerWithDefaultTenantID(t, dir, tc.defaultID))
-			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
-				t.Errorf("exported sets = %q, want %q", got, tc.want)
+			mux := newTestServerWithDefaultTenantID(t, dir, "T1")
+			if got, want := exportedNames(t, mux, prefix), []string{"T1: New"}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("exported = %q, want %q", got, want)
+			}
+			kept, err := os.ReadFile(filepath.Join(dir, prefix+"billing.json.shadowed"))
+			if err != nil || string(kept) != string(collectionFile(prefix, "Old")) {
+				t.Errorf("read of %sbilling.json.shadowed = %q, %v; want the file without a tenant as it was", prefix, kept, err)
+			}
+			path := policiesPath
+			if prefix == pipsFilePrefix {
+				path = pipsPath
+			}
+			do(t, mux, http.MethodPut, path+"billing?tenant_id=default", string(collectionFile(prefix, "Other")), http.StatusOK)
+			if got, want := exportedNames(t, newTestServerWithDefaultTenantID(t, dir, "T1"), prefix),
+				[]string{"T1: New", "default: Other"}; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("exported after an upload of tenant default and a restart = %q, want %q", got, want)
 			}
 		})
 	}
 }
 
-// An upload of the default tenant removes the file of its collection named
-// <default ID>@<domain>.json, so that a restart serves the upload.
-func TestAnUploadOfTheDefaultTenantRemovesItsOldFile(t *testing.T) {
-	dir := t.TempDir()
-	writePolicyFile(t, dir, policiesFilePrefix+"T1@billing.json", "Old")
-	do(t, newTestServerWithDefaultTenantID(t, dir, "T1"), http.MethodPut, policiesPath+"billing",
-		`[{"component":"billing","resourceType":"New","operation":"READ","roles":["ROLE_ADMIN"]}]`, http.StatusOK)
+// collectionFile is the body of a data file with prefix whose one item is
+// named by v: a policy of resource type v, or a TOKEN PIP reading claim v.
+func collectionFile(prefix, v string) []byte {
+	if prefix == pipsFilePrefix {
+		return pipFile(v)
+	}
+	return []byte(`[{"component":"billing","resourceType":"` + v + `","operation":"READ","roles":["ROLE_ADMIN"]}]`)
+}
 
-	if _, err := os.Stat(filepath.Join(dir, policiesFilePrefix+"T1@billing.json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("stat of the old file after the upload: %v, want it removed", err)
+// exportedNames returns, for the export of the collections with prefix, the
+// tenantId of each item and the value collectionFile named it by, sorted.
+func exportedNames(t *testing.T, mux *http.ServeMux, prefix string) []string {
+	t.Helper()
+	var out []string
+	if prefix == pipsFilePrefix {
+		out = exportedPIPClaims(t, mux)
+	} else {
+		for _, target := range exportedTargets(t, mux) {
+			tenant, rest, _ := strings.Cut(target, ": ")
+			out = append(out, tenant+": "+strings.TrimSuffix(strings.TrimPrefix(rest, "resourceType == '"), "'"))
+		}
 	}
-	got := exportedTargets(t, newTestServerWithDefaultTenantID(t, dir, "T1"))
-	if want := []string{"T1: resourceType == 'New'"}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("exported sets after a restart = %q, want %q", got, want)
-	}
+	slices.Sort(out)
+	return out
 }
 
 // exportedPIPClaims returns the tenantId and the claim of each exported PIP.
@@ -792,39 +825,6 @@ func exportedPIPClaims(t *testing.T, mux *http.ServeMux) []string {
 // pipFile is the body of a PIP data file of one TOKEN PIP reading claim.
 func pipFile(claim string) []byte {
 	return []byte(`[{"name":"subject.org","pipType":"TOKEN","claim":"` + claim + `"}]`)
-}
-
-// The PIP collection of the default tenant follows the rule of its policies:
-// <domain>.json is read whenever it exists, and an upload removes the file
-// named <default ID>@<domain>.json.
-func TestTheDefaultTenantReadsThePIPFileTheStoreWrites(t *testing.T) {
-	dir := t.TempDir()
-	for name, claim := range map[string]string{"billing.json": "New", "T1@billing.json": "Old"} {
-		if err := os.WriteFile(filepath.Join(dir, pipsFilePrefix+name), pipFile(claim), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
-	got := exportedPIPClaims(t, newTestServerWithDefaultTenantID(t, dir, "T1"))
-	if want := []string{"T1: New"}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("exported PIPs = %q, want %q", got, want)
-	}
-}
-
-func TestAnUploadOfTheDefaultTenantRemovesItsOldPIPFile(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, pipsFilePrefix+"T1@billing.json"), pipFile("Old"), 0o600); err != nil {
-		t.Fatalf("write the old file: %v", err)
-	}
-	do(t, newTestServerWithDefaultTenantID(t, dir, "T1"), http.MethodPut, pipsPath+"billing", string(pipFile("New")),
-		http.StatusOK)
-
-	if _, err := os.Stat(filepath.Join(dir, pipsFilePrefix+"T1@billing.json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("stat of the old file after the upload: %v, want it removed", err)
-	}
-	got := exportedPIPClaims(t, newTestServerWithDefaultTenantID(t, dir, "T1"))
-	if want := []string{"T1: New"}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("exported PIPs after a restart = %q, want %q", got, want)
-	}
 }
 
 // A tenant names a data file, so a tenant that is not a legal name is
