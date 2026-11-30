@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
@@ -314,16 +313,27 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 	return v, nil
 }
 
+// callGeneral calls the GENERAL or FILTERED PIP decl and renders its value.
+// A call the agent does not make renders by the state of its record: no url
+// (PIP_NULL) keeps the placeholder, as a null body does; a refused subject
+// (ABSENT) is one null item, which prints as None; ERROR denies the filter.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	keep := sourceValue{kind: valKeep, text: expr}
+	kind := valUUID
+	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
+		kind = valList
+	}
 	q := pipCall(&Ref{pip: decl}, s.req, s.m.pips)
-	if o, ok := q.Value.(ast.Object); ok {
-		if st := o.Get(ast.StringTerm(queryState)); st != nil {
-			if st.Value.Compare(ast.String(spectables.StateError)) == 0 {
-				return sourceValue{}, errDenyAll
-			}
+	if st, ok, err := callState(q); err != nil {
+		return sourceValue{}, errDenyAll
+	} else if ok {
+		switch st {
+		case spectables.StatePIPNull:
 			return keep, nil
+		case spectables.StateAbsent:
+			return sourceValue{kind: kind, items: []jsonvalue.Value{nil}}, nil
 		}
+		return sourceValue{}, errDenyAll
 	}
 	resp, err := regobuiltins.Send(s.ctx, q)
 	if err != nil {
@@ -336,10 +346,6 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	r, err := pipResolve(rego.BuiltinContext{Context: s.ctx}, resp, jp)
 	if err != nil {
 		return sourceValue{}, errDenyAll
-	}
-	kind := valUUID
-	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
-		kind = valList
 	}
 	switch r.State {
 	case spectables.StateError:

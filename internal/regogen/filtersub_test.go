@@ -794,3 +794,31 @@ func TestAPermissionScopeKeyMissingFromThePassDeniesTheFilter(t *testing.T) {
 		})
 	}
 }
+
+// A placeholder of a GENERAL PIP the agent does not call renders by the state
+// of the call: a PIP without a url keeps the placeholder, as a null body does;
+// an anonymous request, for which no remote PIP is called, puts one null item,
+// printed as None; a url the agent cannot build denies the filter.
+func TestAPlaceholderOfAGeneralPIPTheAgentDoesNotCallRendersByTheStateOfTheCall(t *testing.T) {
+	preds := map[string]string{"sqlPredicate": "c IN (${subject.g})", "rsqlPredicate": "c=in=(${subject.g})"}
+	for _, tc := range []struct {
+		name, url       string
+		anonymous       bool
+		want, sql, rsql string
+	}{
+		{"an anonymous request", `"url": "http://g", `, true, FilterCondition, `c IN ('None')`, `c=in=("None")`},
+		{"a PIP without a url", ``, false, FilterCondition, `c IN (${subject.g})`, `c=in=(${subject.g})`},
+		{"a url over the resource", `"url": "http://g/${resource.a}", `, false, FilterDeny, ``, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := predicateAnswer(t, "ALLOW", preds, placeholderSetup{
+				pips: `{"name": "subject.g", "pipType": "GENERAL", ` + tc.url + `"requestAttributes": {}}`,
+				req:  Request{Anonymous: tc.anonymous}})
+			if got.Result != tc.want || got.Text[policyir.DialectSQL] != tc.sql ||
+				got.Text[policyir.DialectRSQL] != tc.rsql {
+				t.Errorf("check/filter(read) = %s sql %q rsql %q, want %s sql %q rsql %q", got.Result,
+					got.Text[policyir.DialectSQL], got.Text[policyir.DialectRSQL], tc.want, tc.sql, tc.rsql)
+			}
+		})
+	}
+}
