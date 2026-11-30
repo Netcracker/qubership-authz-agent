@@ -67,44 +67,56 @@ func loadSets(t *testing.T, sets string) *policyir.Tree {
 	return tree
 }
 
-// A set or policy that names no combining algorithm combines its children by
-// the table's absent_algorithm, wherever it stands. Each tree holds one DENY
-// rule that does not apply, under the node without an algorithm, so the node
-// denies under DENY_UNLESS_PERMIT and permits under PERMIT_UNLESS_DENY.
-func TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
+// absentAlgorithmTrees are trees with one node whose combiningAlgorithm
+// member is alg, such as `"combiningAlgorithm": "  ",`, or nothing where alg is
+// empty. Each tree holds one DENY rule that does not apply, under that node.
+func absentAlgorithmTrees(alg string) []struct {
+	name, sets string
+	scope      *Scope
+} {
 	const notApplying = `{"ruleId": "r1", "target": "true", "condition": "resource.a == 'x'", "effect": "DENY",
 		"tenantId": "t1"}`
-	trees := []struct {
+	return []struct {
 		name, sets string
 		scope      *Scope
 	}{
 		{"a policy", `{"policySetId": "s1", "status": "ACTIVE", "target": "true", "combiningAlgorithm": "PERMIT_OVERRIDES",
-			"tenantId": "t1", "policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "",
+			"tenantId": "t1", "policies": [{"policyId": "p1", "target": "true", ` + alg + `
 			"tenantId": "t1", "rules": [` + notApplying + `]}]}`, nil},
-		{"a top-level set", `{"policySetId": "s1", "status": "ACTIVE", "target": "true", "combiningAlgorithm": "",
+		{"a top-level set", `{"policySetId": "s1", "status": "ACTIVE", "target": "true", ` + alg + `
 			"tenantId": "t1", "policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "PERMIT_OVERRIDES",
 			"tenantId": "t1", "rules": [` + notApplying + `]}]}`, nil},
 		{"a nested set under an iterate", `{"policySetId": "s1", "status": "ACTIVE", "target": "true",
 			"combiningAlgorithm": "PERMIT_OVERRIDES", "tenantId": "t1",
 			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"},
-			"policySets": [{"policySetId": "s2", "status": "ACTIVE", "target": "true", "combiningAlgorithm": "",
+			"policySets": [{"policySetId": "s2", "status": "ACTIVE", "target": "true", ` + alg + `
 			"tenantId": "t1", "policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "PERMIT_OVERRIDES",
 			"tenantId": "t1", "rules": [` + notApplying + `]}]}], "policies": []}`,
 			&Scope{Passes: []map[string]Resolved{{}}}},
 	}
-	tables := []struct {
-		name string
-		tab  func(t *testing.T) *spectables.Table
-		want bool
-	}{
-		{"DENY_UNLESS_PERMIT", embeddedTable, false},
-		{"PERMIT_UNLESS_DENY", func(t *testing.T) *spectables.Table {
-			return editedTable(t, `"absent_algorithm": "DENY_UNLESS_PERMIT"`, `"absent_algorithm": "PERMIT_UNLESS_DENY"`)
-		}, true},
-	}
-	for _, tr := range trees {
-		for _, tb := range tables {
+}
+
+// The tables of [TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm]:
+// the embedded one, whose absent_algorithm is DENY_UNLESS_PERMIT, and one
+// edited to PERMIT_UNLESS_DENY.
+var absentAlgorithmTables = []struct {
+	name string
+	tab  func(t *testing.T) *spectables.Table
+}{
+	{"DENY_UNLESS_PERMIT", embeddedTable},
+	{"PERMIT_UNLESS_DENY", func(t *testing.T) *spectables.Table {
+		return editedTable(t, `"absent_algorithm": "DENY_UNLESS_PERMIT"`, `"absent_algorithm": "PERMIT_UNLESS_DENY"`)
+	}},
+}
+
+// A set or policy that leaves out its combining algorithm combines its
+// children by the table's absent_algorithm, wherever it stands, so the node
+// denies under DENY_UNLESS_PERMIT and permits under PERMIT_UNLESS_DENY.
+func TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm(t *testing.T) {
+	known := loadKnownFailures(t, "c25")
+	want := map[string]bool{"DENY_UNLESS_PERMIT": false, "PERMIT_UNLESS_DENY": true}
+	for _, tr := range absentAlgorithmTrees("") {
+		for _, tb := range absentAlgorithmTables {
 			t.Run(tr.name+"/"+tb.name, func(t *testing.T) {
 				failure := ""
 				m, err := Generate(loadSets(t, tr.sets), tb.tab(t), DefaultOptions())
@@ -113,8 +125,8 @@ func TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm(t *testing.T) {
 				} else {
 					req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: tr.scope,
 						Values: map[string]Resolved{keyA: resolved(t, "VALUE", `"y"`)}}
-					if got := evalModule(t, m, req); got != tb.want {
-						failure = fmt.Sprintf("allow(read) = %v with absent_algorithm %s, want %v", got, tb.name, tb.want)
+					if got := evalModule(t, m, req); got != want[tb.name] {
+						failure = fmt.Sprintf("allow(read) = %v with absent_algorithm %s, want %v", got, tb.name, want[tb.name])
 					}
 				}
 				known.report(t, t.Name(), failure)
@@ -122,6 +134,27 @@ func TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm(t *testing.T) {
 		}
 	}
 	known.checkListed(t, t.Name()+"/")
+}
+
+// A set or policy whose combiningAlgorithm is blank is isolated, so it
+// denies whatever the table's absent_algorithm, where the same node without
+// the field permits under PERMIT_UNLESS_DENY.
+func TestANodeWithABlankAlgorithmDeniesWhateverTheTablesAbsentAlgorithm(t *testing.T) {
+	for _, tr := range absentAlgorithmTrees(`"combiningAlgorithm": "  ",`) {
+		for _, tb := range absentAlgorithmTables {
+			t.Run(tr.name+"/"+tb.name, func(t *testing.T) {
+				m, err := Generate(loadSets(t, tr.sets), tb.tab(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: tr.scope,
+					Values: map[string]Resolved{keyA: resolved(t, "VALUE", `"y"`)}}
+				if got := evalModule(t, m, req); got {
+					t.Errorf("allow(read) = %v with absent_algorithm %s, want false", got, tb.name)
+				}
+			})
+		}
+	}
 }
 
 // Each row of the table's algorithms gives a node the outcome its children
