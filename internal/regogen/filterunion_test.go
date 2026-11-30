@@ -65,7 +65,8 @@ func TestADenyOverridesSetDeniesTheUnionOfTheRowsItsPoliciesDeny(t *testing.T) {
 // policies, the set allows the rows both ALLOW rules allow, and beside a
 // policy that denies every row but e==5, the rows of a==1 and e==5. A
 // DENY_OVERRIDES set allows the same rows. Without the sibling ALLOW rule no
-// row is known allowed, and the filter is DENY.
+// row is known allowed, and the filter is DENY; so it is where such a policy
+// stands beside one with the sibling ALLOW rule, in either order.
 func TestAnUnknownDenialUnitedWithAnotherKeepsTheRowsASiblingAllows(t *testing.T) {
 	const unknownBeside = `{"policyId": "pk", "target": "true", "combiningAlgorithm": "PERMIT_OVERRIDES",
 		"tenantId": "t1", "rules": [
@@ -90,6 +91,7 @@ func TestAnUnknownDenialUnitedWithAnotherKeepsTheRowsASiblingAllows(t *testing.T
 		"sqlPredicate": "e = 5"}]}`
 	unknownAlone := `{"policyId": "pk", "target": "true", "combiningAlgorithm": "PERMIT_OVERRIDES", "tenantId": "t1",
 		"rules": [{"ruleId": "ru", "target": "subject.g == 'x'", "effect": "DENY", "tenantId": "t1"}]}`
+	otherAlone := strings.NewReplacer(`"pk"`, `"pk3"`, `"ru"`, `"rw"`).Replace(unknownAlone)
 	cond := func(text string) string { return FilterCondition + " " + strconv.Quote(text) }
 	for _, tc := range []struct{ name, sets, rsql, sql string }{
 		{"the unknown denial first", set("PERMIT_UNLESS_DENY", unknownBeside+", "+denies("b==2", "b = 2")),
@@ -106,6 +108,12 @@ func TestAnUnknownDenialUnitedWithAnotherKeepsTheRowsASiblingAllows(t *testing.T
 			cond("(a==1);b!=2"), cond("(a = 1) AND NOT (b = 2)")},
 		{"an unknown denial with no sibling that allows", set("PERMIT_UNLESS_DENY", unknownAlone+", "+
 			denies("b==2", "b = 2")), FilterDeny, FilterDeny},
+		{"an unknown denial with a sibling that allows, then one without", set("PERMIT_UNLESS_DENY",
+			unknownBeside+", "+otherAlone), FilterDeny, FilterDeny},
+		{"an unknown denial without a sibling that allows, then one with", set("PERMIT_UNLESS_DENY",
+			otherAlone+", "+unknownBeside), FilterDeny, FilterDeny},
+		{"a DENY_OVERRIDES set of an unknown denial with a sibling that allows, then one without",
+			set("DENY_OVERRIDES", unknownBeside+", "+otherAlone), FilterDeny, FilterDeny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fa := filterOfRead(t, tc.sets, failed)
