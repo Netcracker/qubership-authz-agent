@@ -893,10 +893,11 @@ func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 	}
 }
 
-// A target or condition that the cut leaves empty isolates the policy that
-// holds it, whether it was empty or white space as written. The set keeps its
-// other policy.
-func TestFromRegularIsolatesAPolicyWithABlankTargetOrCondition(t *testing.T) {
+// A target, a condition, a combiningAlgorithm, or an effect that the cut
+// leaves empty isolates the policy that holds it, whether it was empty or
+// white space as written. The set keeps its other policy, which omits its
+// algorithm.
+func TestFromRegularIsolatesAPolicyWithBlankText(t *testing.T) {
 	t.Parallel()
 
 	const control = `{"policyId": "p2", "rules": [{"ruleId": "r2", "effect": "ALLOW", "condition": "resource.a == 'x'"}]}`
@@ -923,6 +924,18 @@ func TestFromRegularIsolatesAPolicyWithABlankTargetOrCondition(t *testing.T) {
 		{"a policy target of spaces", `{"policyId": "p1", "target": "  ",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW"}]}`,
 			"the text at policy_target is blank", "    target[policy_target]: TRUE\n"},
+		{"a rule effect of spaces", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r1", "effect": "  "}]}`,
+			"the text at rule_effect is blank", keptTarget},
+		{"an empty rule effect", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r1", "effect": ""}]}`,
+			"the text at rule_effect is blank", keptTarget},
+		{"a policy combiningAlgorithm of spaces", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"combiningAlgorithm": " \t ", "rules": [{"ruleId": "r1", "effect": "DENY"}]}`,
+			"the text at policy_combining_algorithm is blank", keptTarget},
+		{"an empty policy combiningAlgorithm", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"combiningAlgorithm": "", "rules": [{"ruleId": "r1", "effect": "DENY"}]}`,
+			"the text at policy_combining_algorithm is blank", keptTarget},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -942,10 +955,11 @@ func TestFromRegularIsolatesAPolicyWithABlankTargetOrCondition(t *testing.T) {
 	}
 }
 
-// A set target that the cut leaves empty isolates its set, top-level or
-// nested, with the target true, and so does a blank condition of a simplified
-// policy. The tenant keeps its other set.
-func TestFromRegularIsolatesASetWithABlankTargetOrCondition(t *testing.T) {
+// A set target or a set combiningAlgorithm that the cut leaves empty isolates
+// its set, top-level or nested, and so does a blank condition of a simplified
+// policy. A blank target becomes true; a set isolated by its algorithm keeps
+// its target. The tenant keeps its other set, which omits its algorithm.
+func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 	t.Parallel()
 
 	const control = `{"tenantId": "t", "policySetId": "ok", "policies": [{"policyId": "p",
@@ -971,6 +985,21 @@ func TestFromRegularIsolatesASetWithABlankTargetOrCondition(t *testing.T) {
 				"    isolated: \"the text at set_target is blank\"\n" +
 				"    target[set_target]: TRUE\n",
 			`policy set 0 "s": policy set "n": isolated: the text at set_target is blank`},
+		{"a top-level set combiningAlgorithm of spaces", `{"tenantId": "t", "policySetId": "s",
+			"target": "resourceType == 'R'", "combiningAlgorithm": "  ",
+			"policies": [{"policyId": "p1", "rules": [{"ruleId": "r1", "effect": "DENY"}]}]}`,
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"  isolated: \"the text at set_combining_algorithm is blank\"\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n",
+			`policy set 0 "s": isolated: the text at set_combining_algorithm is blank`},
+		{"an empty nested set combiningAlgorithm", `{"tenantId": "t", "policySetId": "s", "target": "resourceType == 'R'",
+			"policySets": [{"policySetId": "n", "target": "operation == 'read'", "combiningAlgorithm": ""}]}`,
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"  target[set_target]: resourceType EQ \"R\"\n" +
+				"  set \"n\" name=\"\" domain=\"\" algorithm=absent\n" +
+				"    isolated: \"the text at set_combining_algorithm is blank\"\n" +
+				"    target[set_target]: operation EQ \"read\"\n",
+			`policy set 0 "s": policy set "n": isolated: the text at set_combining_algorithm is blank`},
 		{"a condition of spaces of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "   "}]}]`),
@@ -988,6 +1017,45 @@ func TestFromRegularIsolatesASetWithABlankTargetOrCondition(t *testing.T) {
 			}
 			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.wantDropped}) {
 				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.wantDropped)
+			}
+		})
+	}
+}
+
+// An isolation note names the innermost set above the isolated node and puts
+// in place of more than one nested set above that how many they are; a single
+// one stays named.
+func TestFromRegularNamesTheInnermostNestedSetInAnIsolationNote(t *testing.T) {
+	t.Parallel()
+
+	// nested returns the sets n1 to n<depth>, each nested in the one before,
+	// with policies in n<depth>.
+	nested := func(depth int, policies string) string {
+		var b strings.Builder
+		for i := 1; i <= depth; i++ {
+			fmt.Fprintf(&b, `{"policySetId": "n%d", "policySets": [`, i)
+		}
+		b.WriteString(`], "policies": [` + policies + `]}`)
+		b.WriteString(strings.Repeat(`]}`, depth-1))
+		return b.String()
+	}
+	const blankPolicy = `{"policyId": "p", "target": " ", "rules": []}`
+	for _, tc := range []struct {
+		name  string
+		depth int
+		want  string
+	}{
+		{"one nested set above", 2, `policy set 0 "s": policy set "n1": policy set "n2": policy "p": ` +
+			`isolated: the text at policy_target is blank`},
+		{"two nested sets above", 3, `policy set 0 "s": (2 sets): policy set "n3": policy "p": ` +
+			`isolated: the text at policy_target is blank`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "policySets": [`+
+				nested(tc.depth, blankPolicy)+`]}]`, `[]`)
+			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.want)
 			}
 		})
 	}

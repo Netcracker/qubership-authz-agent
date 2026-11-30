@@ -51,12 +51,16 @@ const (
 var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, FormPIPExtension}
 
 // MaxSetDepth is the deepest a set may nest, a top-level set being at depth
-// 1. The text of a check/filter answer doubles with every two levels whose
-// algorithms alternate between one that writes the denied rows into the
-// allowed ones (DENY_OVERRIDES) and one that writes the allowed rows into the
-// denied ones (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without a bound it
-// grows exponentially with the depth.
-const MaxSetDepth = 6
+// 1. A tenant with a deeper set is refused whole, for check/resource as for
+// check/filter, where the legacy service executes a set at any depth. The text
+// of a check/filter answer doubles with every two levels whose algorithms
+// alternate between one that writes the denied rows into the allowed ones
+// (DENY_OVERRIDES) and one that writes the allowed rows into the denied ones
+// (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without a bound it grows
+// exponentially with the depth. The bound is the depth past which ADR-0099
+// R12 has check/filter answer DENY, and since the load refuses every deeper
+// set, the filter never reaches that bound of its own.
+const MaxSetDepth = 8
 
 // Unsupported stands for an atom or an operand the agent cannot execute yet.
 // Text is the source text of the form, so the report can quote it.
@@ -243,12 +247,12 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil)
+			visitSet(here.atSet(children[i]), c, depth+1, iterating || s.Iterate != nil)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		visitSet((*node)(nil).at(top[i]), s, 1, false)
+		visitSet((*node)(nil).atSet(top[i]), s, 1, false)
 	}
 }
 
@@ -276,12 +280,12 @@ func (t *Tree) EachPredicates(f func(where string, p Predicates)) {
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			set(here.at(children[i]), c)
+			set(here.atSet(children[i]), c)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		set((*node)(nil).at(top[i]), s)
+		set((*node)(nil).atSet(top[i]), s)
 	}
 }
 

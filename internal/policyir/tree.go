@@ -325,35 +325,75 @@ type checker struct {
 }
 
 // node is a path from the root of the tree, held as the sibling the path ends
-// at and a link to the parent path. Its text is built only when an error or a
-// finding names it, so a check of a deep tree or of a set with a long ID does
-// not copy the ancestors' labels at every node.
+// at and a link to the parent path. Its text is built only when an error, a
+// finding, or a warning names it, so a check of a deep tree or of a set with a
+// long ID does not copy the ancestors' labels at every node.
 type node struct {
 	parent *node
 	sibling
+	// set marks a node that is a policy set.
+	set bool
 }
 
 func (n *node) child(label string) *node { return n.at(sibling{label: label, pos: -1}) }
 
 func (n *node) at(s sibling) *node { return &node{parent: n, sibling: s} }
 
+// atSet is [node.at] for a policy set.
+func (n *node) atSet(s sibling) *node { return &node{parent: n, sibling: s, set: true} }
+
 // String returns the labels from the root to n, each with its position where
-// it has one, joined by " > ", or empty for a nil n.
+// it has one, joined by " > " and shortened as [shortPath] shortens them, or
+// empty for a nil n.
 func (n *node) String() string { return n.path(true) }
 
-// path returns the labels from the root to n, joined by " > ", each with its
-// position only where positions is true.
-func (n *node) path(positions bool) string {
-	var labels []string
-	for ; n != nil; n = n.parent {
+// path is [node.String] with the positions only where positions is true.
+func (n *node) path(positions bool) string { return shortPath(n, positions, " > ", true) }
+
+// shortPath returns the labels from the root to n joined by sep, each with its
+// position only where positions is true. Of the sets above the innermost set
+// of the path, it keeps the root where keepRoot is true and puts in place of
+// the others how many they are, as in `set "a" > (12 sets) > set "x" > policy
+// "p"`, unless that leaves out just one. The text a warning, a finding, or an
+// isolation note keeps for a node then does not grow with the depth of the
+// tree.
+func shortPath(n *node, positions bool, sep string, keepRoot bool) string {
+	text := func(n *node) string {
 		if positions {
-			labels = append(labels, n.sibling.String())
-		} else {
-			labels = append(labels, n.label)
+			return n.sibling.String()
 		}
+		return n.label
+	}
+	var labels []string // innermost first
+	for ; n != nil && !n.set; n = n.parent {
+		labels = append(labels, text(n))
+	}
+	if n != nil {
+		labels = append(labels, text(n))
+		n = n.parent
+	}
+	// above holds the first two sets above the innermost one, and count
+	// counts them all.
+	var above []string
+	count := 0
+	var root *node
+	for ; n != nil; n = n.parent {
+		if count < 2 {
+			above = append(above, text(n))
+		}
+		count++
+		root = n
+	}
+	switch {
+	case keepRoot && count > 2:
+		labels = append(labels, fmt.Sprintf("(%d sets)", count-1), text(root))
+	case !keepRoot && count > 1:
+		labels = append(labels, fmt.Sprintf("(%d sets)", count))
+	default:
+		labels = append(labels, above...)
 	}
 	slices.Reverse(labels)
-	return strings.Join(labels, " > ")
+	return strings.Join(labels, sep)
 }
 
 func (t *Tree) validate() error {
@@ -423,7 +463,7 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 		return fmt.Errorf("%s: set %d: nil", parent.child("sets"), i)
 	}
 	for i, l := range labels(sets, setLabel) {
-		if err := c.set(parent.at(l), sets[i]); err != nil {
+		if err := c.set(parent.atSet(l), sets[i]); err != nil {
 			return err
 		}
 	}

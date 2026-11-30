@@ -94,7 +94,7 @@ func conditionRefused(c *Condition) string {
 		return ""
 	}
 	if len(c.Disjuncts) == 0 {
-		return fmt.Sprintf("the text at %s is blank", c.Place)
+		return blankReason(string(c.Place))
 	}
 	for _, d := range c.Disjuncts {
 		for _, a := range d {
