@@ -689,15 +689,24 @@ type setBuilder struct {
 	// notes collects a line per policy or set the builder isolates, starting
 	// with path.
 	notes *[]string
-	// path names the nested sets between the top-level set and the node being
-	// built, each followed by ": ", and is empty at the top-level set.
-	path string
+	// at is the path of nested sets from the top-level set to the set being
+	// built, nil at the top-level set, which the note's element names.
+	at *node
 }
 
 // isolate records that the builder isolates the node named by label, which is
-// empty for the set being built, for the reason why.
+// empty for the set being built, for the reason why. The note names the
+// nested sets above the node as [shortPath] shortens them.
 func (b setBuilder) isolate(label, why string) {
-	*b.notes = append(*b.notes, b.path+label+"isolated: "+why)
+	n := b.at
+	if label != "" {
+		n = n.child(label)
+	}
+	where := shortPath(n, false, ": ", false)
+	if where != "" {
+		where += ": "
+	}
+	*b.notes = append(*b.notes, where+"isolated: "+why)
 }
 
 // groupRefused returns the reason [conditionRefused] gives for
@@ -789,7 +798,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	}
 	for i := range s.PolicySets {
 		kb := b
-		kb.path += fmt.Sprintf("policy set %q: ", s.PolicySets[i].PolicySetID)
+		kb.at = b.at.atSet(sibling{label: fmt.Sprintf("policy set %q", s.PolicySets[i].PolicySetID), pos: -1})
 		k, err := kb.set(&s.PolicySets[i], inner)
 		if err != nil {
 			return nil, within(fmt.Sprintf("policy set %q", s.PolicySets[i].PolicySetID), err)
@@ -871,7 +880,7 @@ func (b setBuilder) policy(p *exportPolicy, iterVar string) (*Policy, error) {
 		}
 	}
 	if why != "" {
-		b.isolate(fmt.Sprintf("policy %q: ", out.ID), why)
+		b.isolate(fmt.Sprintf("policy %q", out.ID), why)
 		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm, Target: target, Isolated: why}, nil
 	}
 	return out, nil

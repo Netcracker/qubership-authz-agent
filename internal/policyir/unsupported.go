@@ -243,12 +243,12 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil)
+			visitSet(here.atSet(children[i]), c, depth+1, iterating || s.Iterate != nil)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		visitSet((*node)(nil).at(top[i]), s, 1, false)
+		visitSet((*node)(nil).atSet(top[i]), s, 1, false)
 	}
 }
 
@@ -276,12 +276,12 @@ func (t *Tree) EachPredicates(f func(where string, p Predicates)) {
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			set(here.at(children[i]), c)
+			set(here.atSet(children[i]), c)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		set((*node)(nil).at(top[i]), s)
+		set((*node)(nil).atSet(top[i]), s)
 	}
 }
 

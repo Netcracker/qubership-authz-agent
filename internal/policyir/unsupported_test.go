@@ -93,18 +93,15 @@ func TestTreeUnsupportedRefusesASetDeeperThanMaxSetDepth(t *testing.T) {
 	t.Parallel()
 
 	// chain returns a set holding n-1 sets nested one in another, and the
-	// Where of the finding for its set at depth MaxSetDepth+1
+	// Where of the finding for its set at depth MaxSetDepth+1, which names
+	// the sets between that set and the top-level one by their count.
 	chain := func(id string, n int) (*PolicySet, string) {
 		top := &PolicySet{ID: id + "1"}
-		where := `set "` + top.ID + `"`
 		for s, i := top, 2; i <= n; i++ {
 			c := &PolicySet{ID: fmt.Sprintf("%s%d", id, i)}
 			s.Sets, s = []*PolicySet{c}, c
-			if i <= MaxSetDepth+1 {
-				where += ` > set "` + c.ID + `"`
-			}
 		}
-		return top, where
+		return top, fmt.Sprintf(`set "%s1" > (%d sets) > set "%s%d"`, id, MaxSetDepth-1, id, MaxSetDepth+1)
 	}
 	past := fmt.Sprintf("a set at depth %d, deeper than %d", MaxSetDepth+1, MaxSetDepth)
 	for _, tc := range []struct {
@@ -172,6 +169,47 @@ func TestTreeWarningsNameEveryComparisonWithSubjectIsM2M(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Warnings() =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// A warning names the top-level set, the innermost set, and the nodes below it,
+// and puts in place of more than one set between those two how many they are;
+// a single set between them stays named. Its identity names the node alike.
+func TestTreeWarningsNameADeepNodeByTheTopLevelAndTheInnermostSet(t *testing.T) {
+	t.Parallel()
+
+	// chain returns a set holding depth-1 sets nested one in another, with
+	// the IDs s1 to s<depth>, and a rule with no effect in the innermost set.
+	chain := func(depth int) *PolicySet {
+		top := &PolicySet{ID: "s1"}
+		s := top
+		for i := 2; i <= depth; i++ {
+			c := &PolicySet{ID: fmt.Sprintf("s%d", i)}
+			s.Sets, s = []*PolicySet{c}, c
+		}
+		s.Policies = []*Policy{{ID: "p", Rules: []*Rule{{ID: "r"}}}}
+		return top
+	}
+	for _, tc := range []struct {
+		name  string
+		depth int
+		want  string
+	}{
+		{"one set between", 3, `set "s1" > set "s2" > set "s3" > policy "p" > rule "r"`},
+		{"two sets between", 4, `set "s1" > (2 sets) > set "s4" > policy "p" > rule "r"`},
+		{"498 sets between", 500, `set "s1" > (498 sets) > set "s500" > policy "p" > rule "r"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := NewTree(nil, []*PolicySet{chain(tc.depth)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := tree.Warnings()
+			if len(ws) != 1 || ws[0].Where != tc.want || ws[0].Identity().Where != tc.want {
+				t.Errorf("Warnings() = %v, want one warning whose Where and identity are %q", ws, tc.want)
+			}
+		})
 	}
 }
 

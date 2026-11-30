@@ -1022,6 +1022,45 @@ func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 	}
 }
 
+// An isolation note names the innermost set above the isolated node and puts
+// in place of more than one nested set above that how many they are; a single
+// one stays named.
+func TestFromRegularNamesTheInnermostNestedSetInAnIsolationNote(t *testing.T) {
+	t.Parallel()
+
+	// nested returns the sets n1 to n<depth>, each nested in the one before,
+	// with policies in n<depth>.
+	nested := func(depth int, policies string) string {
+		var b strings.Builder
+		for i := 1; i <= depth; i++ {
+			fmt.Fprintf(&b, `{"policySetId": "n%d", "policySets": [`, i)
+		}
+		b.WriteString(`], "policies": [` + policies + `]}`)
+		b.WriteString(strings.Repeat(`]}`, depth-1))
+		return b.String()
+	}
+	const blankPolicy = `{"policyId": "p", "target": " ", "rules": []}`
+	for _, tc := range []struct {
+		name  string
+		depth int
+		want  string
+	}{
+		{"one nested set above", 2, `policy set 0 "s": policy set "n1": policy set "n2": policy "p": ` +
+			`isolated: the text at policy_target is blank`},
+		{"two nested sets above", 3, `policy set 0 "s": (2 sets): policy set "n3": policy "p": ` +
+			`isolated: the text at policy_target is blank`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "policySets": [`+
+				nested(tc.depth, blankPolicy)+`]}]`, `[]`)
+			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.want)
+			}
+		})
+	}
+}
+
 // A set isolated for another reason keeps its target, unless the target
 // holds a pattern that package regexp does not compile: then the target is
 // true, as for a set that pattern isolates, and the reason stays the first.
