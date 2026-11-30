@@ -210,7 +210,7 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 				HasResource: true}}
 			got := decide(t, r, req)[0]
 			failure := ""
-			names, _ := strings.CutPrefix(got.Reason, ReasonUnknown+": ")
+			names, _ := strings.CutPrefix(namedSources([]Result{got})[0].Reason, ReasonUnknown+": ")
 			if got.Allowed || !strings.HasPrefix(got.Reason, ReasonUnknown) ||
 				!slices.Contains(strings.Split(names, ", "), tc.source) {
 				failure = fmt.Sprintf("Decide = %+v, want a denial whose reason names %s", got, tc.source)

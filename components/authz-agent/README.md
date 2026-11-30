@@ -47,7 +47,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. It may not be empty |
-| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 and 204 (the agent follows no redirect), whose body exceeds 8 MiB, or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
+| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds 8 MiB, or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
 | `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed` |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from `AUTHZ_PAP_CLIENT_TOKEN_FILE` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
@@ -133,6 +133,32 @@ A bulk request of 50 items, each reading one FILTERED PIP with a request of its 
 13 × 2 = 26 seconds with the default timeout. The agent does not cancel these calls when the caller disconnects, so a
 caller that gives up and retries adds the calls of its new request to those still waiting. A deadline for the whole
 request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz-agent/issues/372).
+
+### Status codes and redirects of a PIP
+
+A PIP, the entitlements service, and the permission scope are read only from an answer with status 200. Any other
+status fails the source, 204 and every other 2xx included: a DENY rule over a failed PIP applies, an operand on
+`subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
+the source after `PIP resolution failed`, then the status and the url without its query, cut to 256 bytes, for example
+`PIP resolution failed: subject.g; PIP "subject.g" answered 204 from http://pip:8090/g; only 200 is read`.
+
+A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all three hold:
+
+- the `Location` names the host of the url the call started from;
+- the redirect is at most the 5th of the call;
+- the `Location` keeps the scheme and the port of the request it answers, or moves from `http` to `https` on port 443.
+
+The agent sends its token on each request it follows.
+
+301, 302, and 303 turn a POST into a GET without a body; 307 and 308 send the method and the body again. A redirect
+that breaks a condition fails the source, with no request to its `Location`, and the reason names the origin of the
+`Location` and the condition, such as
+`PIP "subject.g": redirect to https://other-host:8443 not followed: another host`.
+
+`authz_agent_pip_redirects_total` on `/prometheus` counts the redirects by `pip` and `outcome`: `followed`,
+`another_host`, `another_port`, `another_scheme`, or `too_many`. The first redirect of a PIP to an origin (a scheme,
+host, and port) writes a warning that names both urls without their queries; the agent remembers 1024 such pairs, and
+past them a new pair gets no warning. A PIP that redirects at all has a url to replace with the address that answers.
 
 ## The tenant of a request
 

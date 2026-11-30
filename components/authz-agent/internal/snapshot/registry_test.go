@@ -206,6 +206,18 @@ func decide(t *testing.T, r *Registry, req Request) []Result {
 	return got
 }
 
+// namedSources returns results with each reason cut before its first
+// semicolon, where the causes of the calls that failed with an answer start:
+// a cause names the url of a test server, whose port changes from run to run.
+func namedSources(results []Result) []Result {
+	out := make([]Result, len(results))
+	for i, r := range results {
+		r.Reason, _, _ = strings.Cut(r.Reason, "; ")
+		out[i] = r
+	}
+	return out
+}
+
 func tenantHealth(r *Registry, tenant string) (TenantHealth, bool) {
 	for _, th := range r.Health().Tenants {
 		if th.Tenant == tenant {
@@ -1056,10 +1068,42 @@ func TestADenialOnAFailedPIPNamesIt(t *testing.T) {
 	r := pipRegistry(t)
 	load(t, r, generalPIP(srv.URL, ""), set("a", "subject.g == 'x'"))
 
-	got := decide(t, r, readDoc(t, "a", "y", 1))
+	got := namedSources(decide(t, r, readDoc(t, "a", "y", 1)))
 
 	if want := (Result{Reason: "PIP resolution failed: subject.g"}); got[0] != want {
 		t.Errorf("Decide = %+v, want %+v", got[0], want)
+	}
+}
+
+// A GENERAL PIP whose answer has a status other than 200 failed, whatever
+// its body, so a DENY rule over it denies.
+func TestADenyOverAPIPThatAnswersAStatusOtherThan200Denies(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"204 without a body", http.StatusNoContent, ``,
+			`PIP resolution failed: subject.g; PIP "subject.g" answered 204 from %s/g; only 200 is read`},
+		{"201 with a body", http.StatusCreated, `"y"`,
+			`PIP resolution failed: subject.g; PIP "subject.g" answered 201 from %s/g; only 200 is read`},
+		{"203 with a body", http.StatusNonAuthoritativeInfo, `"y"`,
+			`PIP resolution failed: subject.g; PIP "subject.g" answered 203 from %s/g; only 200 is read`},
+		{"200 with a body", http.StatusOK, `"y"`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := pipServer(t, tc.status, tc.body)
+			r := pipRegistry(t)
+			load(t, r, generalPIP(srv.URL+"/g?u=secret", ""), denyWhere("subject.g == 'x'"))
+			want := Result{Allowed: tc.want == ""}
+			if !want.Allowed {
+				want.Reason = fmt.Sprintf(tc.want, srv.URL)
+			}
+			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != want {
+				t.Errorf("Decide(PIP answers %d %q) = %+v, want %+v", tc.status, tc.body, got[0], want)
+			}
+		})
 	}
 }
 
@@ -1080,7 +1124,6 @@ func TestADenyOverAPIPWhoseBodyIsNotJSONDenies(t *testing.T) {
 		{"bare text", http.StatusOK, `x`, failed},
 		{"whitespace alone", http.StatusOK, " \n", failed},
 		{"an empty body", http.StatusOK, ``, Result{Allowed: true}},
-		{"a 204", http.StatusNoContent, ``, Result{Allowed: true}},
 		{"a JSON string", http.StatusOK, `"x"`, Result{Allowed: true}},
 		{"a JSON object", http.StatusOK, `{"k": "v"}`, Result{Allowed: true}},
 	} {
@@ -1088,7 +1131,7 @@ func TestADenyOverAPIPWhoseBodyIsNotJSONDenies(t *testing.T) {
 			srv, _ := pipServer(t, tc.status, tc.body)
 			r := pipRegistry(t)
 			load(t, r, generalPIP(srv.URL, ""), denyWhere("subject.g == 'x'"))
-			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != tc.want {
+			if got := namedSources(decide(t, r, readDoc(t, "a", "y", 1))); got[0] != tc.want {
 				t.Errorf("Decide(PIP answers %d %q) = %+v, want %+v", tc.status, tc.body, got[0], tc.want)
 			}
 		})
@@ -1223,7 +1266,7 @@ func TestADenyOverAFailedPIPDenies(t *testing.T) {
 			srv, _ := pipServer(t, tc.status, `["other"]`)
 			r := pipRegistry(t)
 			load(t, r, generalPIP(srv.URL, ""), denyWhere(tc.condition))
-			if got := decide(t, r, readDoc(t, "a", "x", 1)); got[0] != tc.want {
+			if got := namedSources(decide(t, r, readDoc(t, "a", "x", 1))); got[0] != tc.want {
 				t.Errorf("Decide(%s, PIP status %d) = %+v, want %+v", tc.condition, tc.status, got[0], tc.want)
 			}
 		})
@@ -1374,7 +1417,7 @@ func TestARuleWhoseConditionReadsAFailedPIPDeniesTheResource(t *testing.T) {
 			r := pipRegistry(t)
 			load(t, r, generalPIP(srv.URL, ""), besideAllow(tc.setAlg, tc.policyTarget, tc.ruleTarget, tc.effect,
 				tc.condition))
-			if got := decide(t, r, readDoc(t, "a", "x", 1)); got[0] != tc.want {
+			if got := namedSources(decide(t, r, readDoc(t, "a", "x", 1))); got[0] != tc.want {
 				t.Errorf("Decide(%s %s rule if %s) = %+v, want %+v", tc.setAlg, tc.effect, tc.condition, got[0], tc.want)
 			}
 		})
@@ -1437,7 +1480,7 @@ func TestAFailedValueDeniesUnlessAKnownOperandSettlesIt(t *testing.T) {
 			load(t, r, generalPIP(srv.URL, ""), besideAllow("DENY_OVERRIDES", "true", "true", "ALLOW", tc.condition))
 			req := readDoc(t, "a", "x", 1)
 			req.Items[0].Resource = mustObject(t, `{"a": "x", "b": "yes"}`)
-			if got := decide(t, r, req); got[0] != tc.want {
+			if got := namedSources(decide(t, r, req)); got[0] != tc.want {
 				t.Errorf("Decide(%s, PIP status %d) = %+v, want %+v", tc.condition, tc.status, got[0], tc.want)
 			}
 		})
@@ -1491,7 +1534,7 @@ func TestAFailedPIPDeniesOnlyTheItemWhoseConditionDependsOnIt(t *testing.T) {
 	req := readDoc(t, "a", "x", 1)
 	req.Items = append(req.Items, regogen.Body{Operation: "read", ResourceType: "doc",
 		Resource: mustObject(t, `{"a": "z"}`), HasResource: true})
-	got := decide(t, r, req)
+	got := namedSources(decide(t, r, req))
 	want := []Result{{Allowed: true}, {Reason: "PIP resolution failed: subject.g"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("Decide(a=x, a=z) = %+v, want %+v", got, want)

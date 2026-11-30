@@ -164,7 +164,7 @@ func subjectValues(t *testing.T, id string) map[string]Resolved {
 
 // TestPIPFunction_ReadsTheResponse: the function of a GENERAL PIP reads the
 // response of its call as the agent profile does: a failed call and a
-// status other than 200 and 204 are ERROR, and so is a body that is not
+// status other than 200 are ERROR, and so is a body that is not
 // JSON, which the recorded answers read as a null body; an empty body or a
 // JSON body that is no list is PIP_NULL, a scalar
 // or a list of one value other than a string is odd, and a list of strings
@@ -196,7 +196,11 @@ func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 			{name: "status 503", response: `{"status_code": 503, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`,
 				state: "ERROR"},
 			{name: "status 404", response: `{"status_code": 404, "raw_body": ""}`, state: "ERROR"},
-			{name: "status 204 without a body", response: `{"status_code": 204, "raw_body": ""}`, state: "PIP_NULL"},
+			{name: "status 204 without a body", response: `{"status_code": 204, "raw_body": ""}`, state: "ERROR"},
+			{name: "status 204 with a body", response: `{"status_code": 204, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`,
+				state: "ERROR"},
+			{name: "status 203", response: `{"status_code": 203, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`,
+				state: "ERROR"},
 			{name: "status 201", response: `{"status_code": 201, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`,
 				state: "ERROR"},
 			{name: "status 302", response: `{"status_code": 302, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`,

@@ -24,6 +24,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -52,8 +53,8 @@ const maxResponseBody = 8 << 20
 // fails.
 type HTTP struct {
 	// Client sends the calls, nil for a zero [http.Client]. Its CheckRedirect
-	// is not used: a call follows no redirect, and a redirect is its
-	// response.
+	// is not used: a call follows the redirects [checkRedirect] admits and
+	// fails on any other.
 	Client *http.Client
 	// Token returns the agent's own token, which every call presents in
 	// Authorization. When it returns an error, the call is not made and
@@ -62,6 +63,8 @@ type HTTP struct {
 	// Timeout bounds a call whose request names no timeout; zero means
 	// [DefaultTimeout].
 	Timeout time.Duration
+	// Redirects counts the redirects of the calls, nil for none.
+	Redirects *Redirects
 }
 
 type httpKey struct{}
@@ -92,6 +95,11 @@ type calls struct {
 	// failed holds the PIPs that failed, for the reason of a decision
 	// ([FailedPIPs]).
 	failed map[string]bool
+	// causes holds, for each PIP in failed, why the call of it that ended
+	// first with an answer failed ([FailureCauses]). One cause per PIP bounds the
+	// reason of a denial by the PIPs of the module, however many items of a
+	// bulk request call distinct urls of one PIP.
+	causes map[string]string
 }
 
 type call struct {
@@ -117,22 +125,22 @@ func WithCalls(ctx context.Context) context.Context {
 }
 
 // StatusRead reports whether a source's answer of status code is read for
-// its body: 200 and 204 alone. Any other status fails the source, a redirect
-// included, since a call follows none. The legacy service reads 200 alone: a
-// GENERAL PIP that answers 204 fails there.
-func StatusRead(code int) bool { return code == http.StatusOK || code == http.StatusNoContent }
+// its body: 200 alone. Any other status fails the source, 204 and every other
+// 2xx included, as in the legacy service. A redirect the call follows is not
+// an answer: the status of the answer at its end decides.
+func StatusRead(code int) bool { return code == http.StatusOK }
 
 // Answer is how one call of a source ended, as [ReadAnswer] reads the
 // response of nc.http.send. At most one of Failed and Empty is set; with
 // neither, Body holds the decoded body.
 type Answer struct {
 	// Failed is set for a call that failed, for a status other than 200
-	// and 204 ([StatusRead]), and for a body that is not empty and does not
+	// ([StatusRead]), and for a body that is not empty and does not
 	// decode as one JSON value: a page of a proxy, truncated JSON,
 	// whitespace alone, or bytes in a content coding the agent does not
 	// decode.
 	Failed bool
-	// Empty is set for a body of zero bytes, which a 204 has.
+	// Empty is set for a body of zero bytes.
 	Empty bool
 	Body  jsonvalue.Value
 }
@@ -196,6 +204,23 @@ func FailedPIPs(ctx context.Context) []string {
 	return slices.Sorted(maps.Keys(c.failed))
 }
 
+// FailureCauses returns, in lexical order, why a call of each PIP
+// [FailedPIPs] names failed under the cache of ctx, where the call got an
+// answer: a status other than 200, or a redirect the call does not follow.
+// Each names the PIP, and a status names the url without its query. A PIP
+// with several such calls, as the items of a bulk request make, has the
+// cause of the call that ended first, which need not be the one its item
+// sent.
+func FailureCauses(ctx context.Context) []string {
+	c, ok := ctx.Value(callsKey{}).(*calls)
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Sorted(maps.Values(c.causes))
+}
+
 // Sent returns how many requests nc.http.send sent to the network under the
 // cache of ctx, zero for a context without one.
 func Sent(ctx context.Context) int {
@@ -233,21 +258,30 @@ const (
 	codeNoToken   = "no_token"
 	codeTimeout   = "timeout"
 	codeTransport = "transport"
+	codeRedirect  = "redirect"
 )
 
 // httpSend sends one HTTP request and returns its response as http.send
 // does: status_code, headers (each name in lower case, with the list of its
-// values), raw_body, and body where raw_body parses as JSON.
+// values), raw_body, and body where raw_body parses as JSON. The body of an
+// answer with a status other than 200 is not read: raw_body is empty, since
+// no source reads that body ([StatusRead]).
 //
-// A failed call (no token, a timeout, a transport error, or a body over
-// 8 MiB) is an error of the function, or, with raise_error false, a response
-// with status_code 0 and error {code, message}. A status code of any value
-// is a response, not a failure: the caller reads it. A request that is not
-// an object of the documented shape is always an error.
+// The call follows the redirects [checkRedirect] admits, up to 5, and
+// presents the agent's token on each; the answer at the end of them is the
+// response, which the cache of [WithCalls] keeps under the request the call
+// started with.
+// A failed call (no token, a timeout, a transport error, a redirect the call
+// does not follow, or a body over 8 MiB) is an error of the function, or,
+// with raise_error false, a response with status_code 0 and error {code,
+// message}. A status code of any value is a response, not a failure: the
+// caller reads it. A request that is not an object of the documented shape
+// is always an error.
 func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 	c, _ := bctx.Context.Value(callsKey{}).(*calls)
 	if c == nil {
-		return send(bctx.Context, a)
+		resp, _, err := send(bctx.Context, a)
+		return resp, err
 	}
 	doc, err := ast.JSON(a.Value)
 	if err != nil {
@@ -268,8 +302,9 @@ func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 		}
 		c.mu.Unlock()
 		if !ok {
-			e.resp, e.err = send(bctx.Context, a)
-			c.note(a, e.resp, e.err)
+			var cause string
+			e.resp, cause, e.err = send(bctx.Context, a)
+			c.note(a, e.resp, e.err, cause)
 			if bctx.Context.Err() != nil {
 				c.mu.Lock()
 				delete(c.m, key)
@@ -301,22 +336,30 @@ func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 // beside the PIPs whose call failed.
 func NoteFailed(ctx context.Context, pip string) {
 	if c, ok := ctx.Value(callsKey{}).(*calls); ok && pip != "" {
-		c.fail(pip)
+		c.fail(pip, "")
 	}
 }
 
-func (c *calls) fail(pip string) {
+func (c *calls) fail(pip, cause string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.failed == nil {
 		c.failed = map[string]bool{}
 	}
 	c.failed[pip] = true
+	if cause != "" {
+		if c.causes == nil {
+			c.causes = map[string]string{}
+		}
+		if _, ok := c.causes[pip]; !ok {
+			c.causes[pip] = cause
+		}
+	}
 }
 
 // note records in c a PIP whose call failed or whose answer [ReadAnswer]
-// reads as failed.
-func (c *calls) note(a, resp *ast.Term, err error) {
+// reads as failed, with cause, the reason send gave for it.
+func (c *calls) note(a, resp *ast.Term, err error, cause string) {
 	obj, ok := a.Value.(ast.Object)
 	if !ok {
 		return
@@ -334,10 +377,15 @@ func (c *calls) note(a, resp *ast.Term, err error) {
 			return
 		}
 	}
-	c.fail(string(pip))
+	c.fail(string(pip), cause)
 }
 
-func send(ctx context.Context, a *ast.Term) (*ast.Term, error) {
+// send makes the call of the request a, and returns its response, or its
+// error, and the cause of a failure of the call that got an answer, empty
+// for any other call: [RedirectError] for a redirect the call does not
+// follow, and the status and the url, without its query, of an answer whose
+// status [StatusRead] does not read.
+func send(ctx context.Context, a *ast.Term) (*ast.Term, string, error) {
 	var req sendRequest
 	v, err := ast.JSON(a.Value)
 	var raw []byte
@@ -348,33 +396,49 @@ func send(ctx context.Context, a *ast.Term) (*ast.Term, error) {
 		err = util.UnmarshalJSON(raw, &req)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("nc.http.send: the request is not an object of method, url, headers, body, timeout, "+
+		return nil, "", fmt.Errorf("nc.http.send: the request is not an object of method, url, headers, body, timeout, "+
 			"raise_error, and pip: %w", err)
 	}
 	if req.URL == "" {
-		return nil, errors.New("nc.http.send: the request has no url")
+		return nil, "", errors.New("nc.http.send: the request has no url")
 	}
 	var timeout time.Duration
 	if req.Timeout != "" {
 		var err error
 		if timeout, err = time.ParseDuration(req.Timeout); err != nil || timeout <= 0 {
-			return nil, fmt.Errorf("nc.http.send: timeout %q is not a positive Go duration such as 500ms", req.Timeout)
+			return nil, "", fmt.Errorf("nc.http.send: timeout %q is not a positive Go duration such as 500ms", req.Timeout)
 		}
 	}
 	raise := req.RaiseError == nil || *req.RaiseError
-	resp, code, err := do(ctx, req, timeout)
+	resp, final, code, err := do(ctx, req, timeout)
 	if err == nil {
-		return resp, nil
+		return resp, statusCause(req.PIP, resp, final), nil
+	}
+	var cause string
+	if re, ok := errors.AsType[*RedirectError](err); ok {
+		cause = fmt.Sprintf("PIP %q: %v", req.PIP, re)
 	}
 	err = fmt.Errorf("nc.http.send %s %s%s: %w", req.method(), req.URL, req.pipText(), err)
 	if raise {
-		return nil, err
+		return nil, cause, err
 	}
 	return ast.ObjectTerm(
 		ast.Item(ast.InternedTerm("status_code"), ast.InternedTerm(0)),
 		ast.Item(ast.InternedTerm("error"), ast.ObjectTerm(
 			ast.Item(ast.InternedTerm("code"), ast.StringTerm(code)),
-			ast.Item(ast.InternedTerm("message"), ast.StringTerm(err.Error()))))), nil
+			ast.Item(ast.InternedTerm("message"), ast.StringTerm(err.Error()))))), cause, nil
+}
+
+// statusCause returns why the answer resp of a call of pip from the url
+// final fails the source for its status, empty for a status [StatusRead]
+// reads.
+func statusCause(pip string, resp *ast.Term, final *url.URL) string {
+	n, _ := resp.Get(ast.InternedTerm("status_code")).Value.(ast.Number)
+	code, _ := n.Int()
+	if StatusRead(code) {
+		return ""
+	}
+	return fmt.Sprintf("PIP %q answered %d from %s; only 200 is read", pip, code, withoutQuery(final))
 }
 
 func (r *sendRequest) method() string {
@@ -392,16 +456,16 @@ func (r *sendRequest) pipText() string {
 }
 
 // do sends req within timeout, or within the timeout of the HTTP in ctx
-// where timeout is zero, and returns its response, or the code and the error
-// of a failed call.
-func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term, string, error) {
+// where timeout is zero, and returns its response and the url that gave it,
+// or the code and the error of a failed call.
+func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term, *url.URL, string, error) {
 	h, _ := ctx.Value(httpKey{}).(*HTTP)
 	if h == nil {
-		return nil, codeTransport, errors.New("no HTTP client in the query's context")
+		return nil, nil, codeTransport, errors.New("no HTTP client in the query's context")
 	}
 	token, err := h.Token()
 	if err != nil {
-		return nil, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
+		return nil, nil, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
 	}
 	if timeout == 0 {
 		timeout = h.Timeout
@@ -415,13 +479,13 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if req.Body != nil {
 		b, err := json.Marshal(req.Body)
 		if err != nil {
-			return nil, codeTransport, err
+			return nil, nil, codeTransport, err
 		}
 		body = bytes.NewReader(b)
 	}
 	hr, err := http.NewRequestWithContext(ctx, req.method(), req.URL, body)
 	if err != nil {
-		return nil, codeTransport, err
+		return nil, nil, codeTransport, err
 	}
 	for k, v := range req.Headers {
 		hr.Header.Set(k, v)
@@ -438,33 +502,57 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if h.Client != nil {
 		hc = *h.Client
 	}
-	// a redirect would carry the agent's token to a url the declaration
-	// does not name, on another port of the same host too
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if c, ok := ctx.Value(callsKey{}).(*calls); ok {
-		c.mu.Lock()
-		c.sent++
-		c.mu.Unlock()
+	c, _ := ctx.Value(callsKey{}).(*calls)
+	c.count()
+	// checkRedirect, not the client's own rule for Authorization, decides
+	// which requests carry the token.
+	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		refused := checkRedirect(next.URL, via)
+		h.Redirects.record(req.PIP, refused, via[0].URL, next.URL)
+		if refused != nil {
+			return refused
+		}
+		next.Header.Set("Authorization", "Bearer "+token)
+		c.count()
+		return nil
 	}
 	resp, err := hc.Do(hr)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, codeTimeout, fmt.Errorf("no response within %s", timeout)
+		if re, ok := errors.AsType[*RedirectError](err); ok {
+			return nil, nil, codeRedirect, re
 		}
-		return nil, codeTransport, err
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, codeTimeout, fmt.Errorf("no response within %s", timeout)
+		}
+		return nil, nil, codeTransport, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if !StatusRead(resp.StatusCode) {
+		// the status alone fails the source, so a body that stalls or does
+		// not decode cannot hide it behind a timeout or a transport error
+		return response(resp, nil), resp.Request.URL, "", nil
+	}
 	raw, err := readBody(resp)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, codeTimeout, fmt.Errorf("no complete response within %s", timeout)
+			return nil, nil, codeTimeout, fmt.Errorf("no complete response within %s", timeout)
 		}
-		return nil, codeTransport, fmt.Errorf("read the response: %w", err)
+		return nil, nil, codeTransport, fmt.Errorf("read the response: %w", err)
 	}
 	if len(raw) > maxResponseBody {
-		return nil, codeTransport, fmt.Errorf("the response body exceeds %d bytes (8 MiB), the limit of a PIP response", maxResponseBody)
+		return nil, nil, codeTransport, fmt.Errorf("the response body exceeds %d bytes (8 MiB), the limit of a PIP response", maxResponseBody)
 	}
-	return response(resp, raw), "", nil
+	return response(resp, raw), resp.Request.URL, "", nil
+}
+
+// count counts a request sent to the network under c, a nil c included.
+func (c *calls) count() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.sent++
+	c.mu.Unlock()
 }
 
 // readBody reads the body of resp, up to one byte over maxResponseBody after

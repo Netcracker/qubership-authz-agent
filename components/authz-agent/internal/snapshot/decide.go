@@ -179,7 +179,9 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input,
 // a value of the mapping tables or of the scope too big to compare
 // ([regogen.Input.FailedSources]). The items of a
 // bulk request share their calls, so a PIP that failed for one item is named
-// in the reason of every item denied on an unknown operand.
+// in the reason of every item denied on an unknown operand. After the names,
+// separated by semicolons, come the causes of the calls that failed with an
+// answer ([regobuiltins.FailureCauses]).
 func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	var names []string
 	names = append(names, regobuiltins.FailedPIPs(ctx)...)
@@ -201,5 +203,9 @@ func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	if len(names) == 0 {
 		return ReasonUnknown
 	}
-	return ReasonUnknown + ": " + strings.Join(names, ", ")
+	reason := ReasonUnknown + ": " + strings.Join(names, ", ")
+	for _, c := range regobuiltins.FailureCauses(ctx) {
+		reason += "; " + c
+	}
+	return reason
 }

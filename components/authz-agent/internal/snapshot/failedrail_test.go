@@ -138,7 +138,7 @@ func TestAFailedPermissionScopeDeniesThroughAnIterate(t *testing.T) {
 			r := pipRegistry(t)
 			load(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE",
 				"url": "`+srv.URL+`"}`, scopeDenyBesideAllowAll(tc.alg, tc.target, tc.effect, tc.condition))
-			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != tc.want {
+			if got := namedSources(decide(t, r, readDoc(t, "a", "y", 1))); got[0] != tc.want {
 				t.Errorf("Decide(%s, scope answers %d %q) = %+v, want %+v", tc.condition, tc.status, tc.body, got[0],
 					tc.want)
 			}

@@ -19,9 +19,13 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +34,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/topdown"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // pipServer answers each request with handler and counts the requests.
@@ -220,7 +225,7 @@ func TestHTTPSend_AStatusIsAResponse(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{"503", 503, `{"error": "down"}`, `{"status_code": 503, "raw_body": "{\"error\": \"down\"}", "body": {"error": "down"}}`},
+		{"503, whose body is not read", 503, `{"error": "down"}`, `{"status_code": 503, "raw_body": ""}`},
 		{"a text body", 200, `acc-7`, `{"status_code": 200, "raw_body": "acc-7"}`},
 		{"an empty body", 200, ``, `{"status_code": 200, "raw_body": ""}`},
 		{"NaN", 200, `NaN`, `{"status_code": 200, "raw_body": "NaN"}`},
@@ -485,28 +490,209 @@ func TestHTTPSend_ReadsAGzipBodyDecompressed(t *testing.T) {
 	}
 }
 
-// TestHTTPSend_ARedirectIsTheResponse: a PIP that answers with a redirect
-// gets no second request, so the agent's token reaches only the url the
-// declaration names; the redirect is the response.
-func TestHTTPSend_ARedirectIsTheResponse(t *testing.T) {
-	target, reached := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+// received is what a server received in one request.
+type received struct {
+	method, path, body, auth string
+}
+
+// recording answers each request with 200 and ["acc-7"] and records it.
+func recording(got *[]received) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		*got = append(*got, received{r.Method, r.URL.Path, string(b), r.Header.Get("Authorization")})
 		_, _ = w.Write([]byte(`["acc-7"]`))
-	})
-	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL+"/stolen", http.StatusFound)
-	})
-	ctx := (&HTTP{Client: &http.Client{}, Token: ownToken}).Context(context.Background())
-
-	resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`", "raise_error": false})`)
-	if err != nil {
-		t.Fatal(err)
 	}
+}
 
-	if got := resp.Get(ast.StringTerm("status_code")); got == nil || got.String() != "302" {
-		t.Errorf("nc.http.send of a redirect: status_code = %v, want 302", got)
+// redirecting answers each request with status and the Location to.
+func redirecting(status int, to string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", to)
+		w.WriteHeader(status)
 	}
-	if n := reached.Load(); n != 0 {
-		t.Errorf("the redirect target received %d requests, want 0", n)
+}
+
+// The method and the body of a redirected POST are those the standard
+// client of Go sends: 301, 302, and 303 send GET without a body, 307 and 308
+// send the request again.
+func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   received
+	}{
+		{http.StatusMovedPermanently, received{"GET", "/to", "", "Bearer own-token"}},
+		{http.StatusFound, received{"GET", "/to", "", "Bearer own-token"}},
+		{http.StatusSeeOther, received{"GET", "/to", "", "Bearer own-token"}},
+		{http.StatusTemporaryRedirect, received{"POST", "/to", `{"id":"u1"}`, "Bearer own-token"}},
+		{http.StatusPermanentRedirect, received{"POST", "/to", `{"id":"u1"}`, "Bearer own-token"}},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var got []received
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/from" {
+					redirecting(tc.status, "/to")(w, r)
+					return
+				}
+				recording(&got)(w, r)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+			resp, err := sendEval(t, ctx, `nc.http.send({"method": "post", "url": "`+srv.URL+`/from",
+				"body": {"id": "u1"}}).status_code`)
+
+			if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
+				t.Errorf("status_code after a %d = %v, %v; want 200", tc.status, resp, err)
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("the target of a %d received %+v, want [%+v]", tc.status, got, tc.want)
+			}
+		})
+	}
+}
+
+// onPort443 returns a client of srv, an https server, that sends a request
+// for port 443 of its host to srv, so a test can redirect to the standard
+// https port without listening on it.
+func onPort443(srv *httptest.Server) *http.Client {
+	c := srv.Client()
+	tr := c.Transport.(*http.Transport).Clone()
+	addr := srv.Listener.Addr().String()
+	dial := (&net.Dialer{}).DialContext
+	tr.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+		if strings.HasSuffix(to, ":443") {
+			to = addr
+		}
+		return dial(ctx, network, to)
+	}
+	c.Transport = tr
+	return c
+}
+
+// A redirect from http to https on the same host and the standard https
+// port is followed.
+func TestHTTPSend_FollowsARedirectFromHTTPToHTTPSWithTheToken(t *testing.T) {
+	var got []received
+	target := httptest.NewTLSServer(recording(&got))
+	t.Cleanup(target.Close)
+	srv, _ := pipServer(t, redirecting(http.StatusFound, "https://127.0.0.1/to"))
+	ctx := (&HTTP{Client: onPort443(target), Token: ownToken}).Context(context.Background())
+
+	resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from"}).status_code`)
+
+	if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
+		t.Errorf("status_code = %v, %v; want 200", resp, err)
+	}
+	if want := (received{"GET", "/to", "", "Bearer own-token"}); len(got) != 1 || got[0] != want {
+		t.Errorf("the https target received %+v, want [%+v]", got, want)
+	}
+}
+
+// A redirect that leaves the host or the port of the request, or changes
+// its scheme other than from http to https on port 443, fails the call
+// with no request to its Location.
+func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
+	var got []received
+	target := httptest.NewServer(recording(&got))
+	t.Cleanup(target.Close)
+	otherHost := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	targetPort := target.Listener.Addr().(*net.TCPAddr).Port
+	fromHTTPS := httptest.NewTLSServer(redirecting(http.StatusFound, target.URL+"/to"))
+	t.Cleanup(fromHTTPS.Close)
+	httpsPort := fromHTTPS.Listener.Addr().(*net.TCPAddr).Port
+	fromHTTP, _ := pipServer(t, redirecting(http.StatusFound, otherHost+"/to?u=1"))
+	toAnotherPort, _ := pipServer(t, redirecting(http.StatusFound, target.URL+"/to"))
+	toHTTPSOnItsPort, _ := pipServer(t, redirecting(http.StatusFound, fromHTTPS.URL))
+	toHTTPS, _ := pipServer(t, redirecting(http.StatusFound, "https://127.0.0.1/"))
+	for _, tc := range []struct {
+		name, url, want string
+	}{
+		{"another host", fromHTTP.URL, "redirect to " + otherHost + " not followed: another host"},
+		{"another port", toAnotherPort.URL, fmt.Sprintf("redirect to %s not followed: from port %d to port %d",
+			target.URL, toAnotherPort.Listener.Addr().(*net.TCPAddr).Port, targetPort)},
+		{"http to https on a port other than 443", toHTTPSOnItsPort.URL, fmt.Sprintf(
+			"redirect to %s not followed: from http to https on port %d, not 443", fromHTTPS.URL, httpsPort)},
+		{"https to http", fromHTTPS.URL, "redirect to " + target.URL + " not followed: from https to http"},
+		{"https to http after http to https", toHTTPS.URL,
+			"redirect to " + target.URL + " not followed: from https to http"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := (&HTTP{Client: onPort443(fromHTTPS), Token: ownToken}).Context(context.Background())
+
+			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
+
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Errorf("nc.http.send(%s) = error %v, want one that ends with %q", tc.url, err, tc.want)
+			}
+			if len(got) != 0 {
+				t.Errorf("the Location received %+v, want no request", got)
+			}
+		})
+	}
+}
+
+// A call follows a chain of 5 redirects and fails on the 6th.
+func TestHTTPSend_FollowsAtMost5Redirects(t *testing.T) {
+	for _, tc := range []struct {
+		redirects int
+		status    string
+		code      string
+		requests  int32
+	}{
+		{5, "200", "null", 6},
+		{6, "0", `"redirect"`, 6},
+	} {
+		t.Run(fmt.Sprintf("%d redirects", tc.redirects), func(t *testing.T) {
+			srv, requests := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/r"))
+				if n == 0 {
+					_, _ = w.Write([]byte(`1`))
+					return
+				}
+				redirecting(http.StatusFound, fmt.Sprintf("/r%d", n-1))(w, r)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+			resp, err := sendEval(t, ctx, fmt.Sprintf(`nc.http.send({"url": "%s/r%d", "raise_error": false})`,
+				srv.URL, tc.redirects))
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := ast.NullTerm()
+			if e := resp.Get(ast.StringTerm("error")); e != nil {
+				code = e.Get(ast.StringTerm("code"))
+			}
+			if got := resp.Get(ast.StringTerm("status_code")); got.String() != tc.status || code.String() != tc.code {
+				t.Errorf("status_code, error.code after %d redirects = %v, %v; want %s, %s", tc.redirects, got, code,
+					tc.status, tc.code)
+			}
+			if got := requests.Load(); got != tc.requests {
+				t.Errorf("requests = %d, want %d", got, tc.requests)
+			}
+		})
+	}
+}
+
+// Under WithCalls, the answer at the end of a redirect answers the request
+// that the call sent first, and each request of the call counts as sent.
+func TestHTTPSend_KeepsTheAnswerAtTheEndOfARedirectUnderTheRequest(t *testing.T) {
+	srv, requests := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			redirecting(http.StatusFound, "/to")(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`"at the end"`))
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+	req := `nc.http.send({"url": "` + srv.URL + `/from"}).body`
+
+	for range 2 {
+		if resp, err := sendEval(t, ctx, req); err != nil || !resp.Equal(ast.StringTerm("at the end")) {
+			t.Errorf("body = %v, %v; want \"at the end\"", resp, err)
+		}
+	}
+	if got, sent := requests.Load(), Sent(ctx); got != 2 || sent != 2 {
+		t.Errorf("requests = %d, Sent = %d; want 2 and 2: one redirect and its target, once", got, sent)
 	}
 }
 
@@ -564,7 +750,7 @@ func TestFailedPIPs_NamesThePIPsWhoseCallFailed(t *testing.T) {
 		case "/created":
 			w.WriteHeader(http.StatusCreated)
 		case "/found":
-			w.Header().Set("Location", "/")
+			w.Header().Set("Location", strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1))
 			w.WriteHeader(http.StatusFound)
 		case "/empty":
 			w.WriteHeader(http.StatusNoContent)
@@ -582,9 +768,11 @@ func TestFailedPIPs_NamesThePIPsWhoseCallFailed(t *testing.T) {
 		{"no response", `{"url": "` + srv.URL + `", "pip": "subject.a", "raise_error": false}`, noToken, []string{"subject.a"}},
 		{"a failure status", `{"url": "` + srv.URL + `/fail", "pip": "subject.a", "raise_error": false}`, ownToken, []string{"subject.a"}},
 		{"status 201", `{"url": "` + srv.URL + `/created", "pip": "subject.a", "raise_error": false}`, ownToken, []string{"subject.a"}},
-		{"status 302", `{"url": "` + srv.URL + `/found", "pip": "subject.a", "raise_error": false}`, ownToken, []string{"subject.a"}},
+		{"a redirect to another host", `{"url": "` + srv.URL + `/found", "pip": "subject.a", "raise_error": false}`, ownToken,
+			[]string{"subject.a"}},
 		{"an answer", `{"url": "` + srv.URL + `", "pip": "subject.a", "raise_error": false}`, ownToken, nil},
-		{"status 204", `{"url": "` + srv.URL + `/empty", "pip": "subject.a", "raise_error": false}`, ownToken, nil},
+		{"status 204", `{"url": "` + srv.URL + `/empty", "pip": "subject.a", "raise_error": false}`, ownToken,
+			[]string{"subject.a"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := WithCalls((&HTTP{Token: tt.token}).Context(context.Background()))
@@ -598,6 +786,148 @@ func TestFailedPIPs_NamesThePIPsWhoseCallFailed(t *testing.T) {
 	}
 }
 
+// A call that got an answer and failed has a cause that names the PIP and,
+// for a status, the url of the answer without its query; a call without an
+// answer, and an answer of 200, have none.
+func TestFailureCauses_NamesTheStatusAndTheURLOrTheRedirect(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/empty":
+			w.WriteHeader(http.StatusNoContent)
+		case "/moved":
+			redirecting(http.StatusFound, "/fail?u=2")(w, r)
+		case "/fail":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/bad-gzip":
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusNonAuthoritativeInfo)
+			_, _ = w.Write([]byte("not gzip"))
+		case "/away":
+			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/x?u=3")(w, r)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	for _, tc := range []struct {
+		name, path string
+		token      func() (string, error)
+		want       string
+	}{
+		{"a 204", "/empty?u=1", ownToken, `PIP "subject.a" answered 204 from ` + srv.URL + `/empty; only 200 is read`},
+		{"a 500 after a redirect", "/moved?u=1", ownToken,
+			`PIP "subject.a" answered 500 from ` + srv.URL + `/fail; only 200 is read`},
+		{"a 203 whose body does not decode", "/bad-gzip", ownToken,
+			`PIP "subject.a" answered 203 from ` + srv.URL + `/bad-gzip; only 200 is read`},
+		{"a redirect to another host", "/away", ownToken,
+			`PIP "subject.a": redirect to ` + away + ` not followed: another host`},
+		{"an answer of 200", "/", ownToken, ``},
+		{"no call", "/", func() (string, error) { return "", errors.New("no token yet") }, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithCalls((&HTTP{Token: tc.token}).Context(context.Background()))
+
+			_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+tc.path+`", "pip": "subject.a", "raise_error": false})`)
+
+			if got := strings.Join(FailureCauses(ctx), "|"); got != tc.want {
+				t.Errorf("FailureCauses after %s = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// The items of a bulk request share their calls: a PIP whose calls to
+// several urls fail keeps the cause of the first, so the reason of a denial
+// grows with the PIPs of the module, not with the items.
+func TestFailureCauses_KeepsTheFirstCauseOfEachPIP(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+
+	for _, call := range []struct{ pip, path string }{
+		{"subject.a", "/1"}, {"subject.a", "/2"}, {"subject.b", "/3"}, {"subject.a", "/4"},
+	} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+call.path+`", "pip": "`+call.pip+`", "raise_error": false})`)
+	}
+
+	want := []string{
+		`PIP "subject.a" answered 503 from ` + srv.URL + `/1; only 200 is read`,
+		`PIP "subject.b" answered 503 from ` + srv.URL + `/3; only 200 is read`,
+	}
+	if got := FailureCauses(ctx); !slices.Equal(got, want) {
+		t.Errorf("FailureCauses = %q, want %q", got, want)
+	}
+}
+
+// A PIP sets the length of its Location, and the cause cuts the url to 256
+// bytes, so a long path does not grow the reason of every denied item.
+func TestFailureCauses_CutsALongURL(t *testing.T) {
+	long := "/" + strings.Repeat("a", 1<<16)
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			redirecting(http.StatusFound, long)(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+
+	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from", "pip": "subject.a", "raise_error": false})`)
+
+	url := srv.URL + long
+	want := `PIP "subject.a" answered 503 from ` + url[:256] + `...; only 200 is read`
+	if got := strings.Join(FailureCauses(ctx), "|"); got != want {
+		t.Errorf("FailureCauses = %q, want %q", got, want)
+	}
+}
+
+// warnings records each warning written to it.
+type warnings []string
+
+func (w *warnings) Warnf(format string, args ...any) { *w = append(*w, fmt.Sprintf(format, args...)) }
+
+// Redirects counts every redirect by PIP and outcome, and warns once for
+// each pair of a PIP and the origin of a Location, whatever its path and
+// query.
+func TestRedirects_CountsEachAndWarnsOncePerOrigin(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/from":
+			redirecting(http.StatusFound, "/to?"+r.URL.RawQuery)(w, r)
+		case "/from/u2":
+			redirecting(http.StatusFound, "/to/u2")(w, r)
+		case "/away":
+			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/to")(w, r)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	var log warnings
+	redirects := NewRedirects(&log)
+	ctx := (&HTTP{Token: ownToken, Redirects: redirects}).Context(context.Background())
+
+	for _, path := range []string{"/from?u=1", "/from?u=2", "/from/u2", "/away", "/away"} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false})`)
+	}
+
+	for outcome, want := range map[string]float64{"followed": 3, "another_host": 2} {
+		if got := testutil.ToFloat64(redirects.total.WithLabelValues("subject.a", outcome)); got != want {
+			t.Errorf("authz_agent_pip_redirects_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
+		}
+	}
+	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	want := warnings{
+		`PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `/to, and the agent follows it; set the url ` +
+			`of the PIP to the address that answers`,
+		`PIP "subject.a": ` + srv.URL + `/away redirects to ` + away + `/to, and the agent does not follow it ` +
+			`(another host), so the PIP fails; set the url of the PIP to the address that answers`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // TestReadAnswer_ClassifiesEachResponse: each response of nc.http.send, and
 // each a mock may give in its place, reads as a value, an empty body, or a
 // failure.
@@ -608,7 +938,8 @@ func TestReadAnswer_ClassifiesEachResponse(t *testing.T) {
 	}{
 		{"a JSON body", `{"status_code": 200, "raw_body": "[\"a\"]"}`, `value ["a"]`},
 		{"a body of zero bytes", `{"status_code": 200, "raw_body": ""}`, "empty"},
-		{"a 204", `{"status_code": 204, "raw_body": ""}`, "empty"},
+		{"a 204", `{"status_code": 204, "raw_body": ""}`, "failed"},
+		{"a 203 with a body", `{"status_code": 203, "raw_body": "[\"a\"]"}`, "failed"},
 		{"a body that is not JSON", `{"status_code": 200, "raw_body": "<html>"}`, "failed"},
 		{"a body of white space", `{"status_code": 200, "raw_body": " "}`, "failed"},
 		{"a raw_body that is not a string", `{"status_code": 200, "raw_body": 1}`, "failed"},

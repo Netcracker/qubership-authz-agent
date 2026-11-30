@@ -46,23 +46,29 @@ status/201                     jsonPath      ERROR
 status/201                     entitlements  ERROR
 status/201                     scope         ERROR
 
-status/204                     GENERAL       PIP_NULL
-status/204                     FILTERED      PIP_NULL
-status/204                     jsonPath      PIP_NULL
-status/204                     entitlements  EMPTY_COLL
+status/204                     GENERAL       ERROR
+status/204                     FILTERED      ERROR
+status/204                     jsonPath      ERROR
+status/204                     entitlements  ERROR
 status/204                     scope         ERROR
 
-status/302-with-location       GENERAL       ERROR
-status/302-with-location       FILTERED      ERROR
-status/302-with-location       jsonPath      ERROR
-status/302-with-location       entitlements  ERROR
-status/302-with-location       scope         ERROR
+status/302-with-location       GENERAL       VALUE "x"
+status/302-with-location       FILTERED      VALUE "x"
+status/302-with-location       jsonPath      VALUE "x"
+status/302-with-location       entitlements  VALUE ["x"]
+status/302-with-location       scope         PASSES [VALUE ["x"]]
 
 status/302-without-location    GENERAL       ERROR
 status/302-without-location    FILTERED      ERROR
 status/302-without-location    jsonPath      ERROR
 status/302-without-location    entitlements  ERROR
 status/302-without-location    scope         ERROR
+
+redirect/another-host          GENERAL       ERROR
+redirect/another-host          FILTERED      ERROR
+redirect/another-host          jsonPath      ERROR
+redirect/another-host          entitlements  ERROR
+redirect/another-host          scope         ERROR
 
 status/404                     GENERAL       ERROR
 status/404                     FILTERED      ERROR

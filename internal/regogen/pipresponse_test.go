@@ -291,12 +291,23 @@ func pipClasses() []pipClass {
 		{name: "status/201", base: status(http.StatusCreated)},
 		{name: "status/204", base: status(http.StatusNoContent)},
 		{name: "status/302-with-location", base: func(t *testing.T, s pipSource) string {
-			target := answering(t, http.StatusOK, "", []byte(s.answer))
 			return serve(t, func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
+				if rest, ok := strings.CutPrefix(r.URL.Path, "/to"); ok {
+					r.URL.Path = rest
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(s.answer))
+					return
+				}
+				http.Redirect(w, r, "/to"+r.URL.Path, http.StatusFound)
 			})
 		}},
 		{name: "status/302-without-location", base: status(http.StatusFound)},
+		{name: "redirect/another-host", base: func(t *testing.T, s pipSource) string {
+			target := answering(t, http.StatusOK, "", []byte(s.answer))
+			return serve(t, func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, strings.Replace(target, "127.0.0.1", "localhost", 1)+r.URL.Path, http.StatusFound)
+			})
+		}},
 		{name: "status/404", base: status(http.StatusNotFound)},
 		{name: "status/500", base: status(http.StatusInternalServerError)},
 		{name: "body/empty", base: body("")},
