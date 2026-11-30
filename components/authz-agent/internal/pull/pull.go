@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -105,10 +106,13 @@ type Status struct {
 
 // Puller loads the documents into the snapshots.
 type Puller struct {
-	cfg    Config
-	tokens Tokens
-	log    Logger
-	client *http.Client
+	cfg Config
+	// shownURL is cfg.SourceURL with the password of its user info masked,
+	// for log lines and errors.
+	shownURL string
+	tokens   Tokens
+	log      Logger
+	client   *http.Client
 	// tokenWait is [defaultTokenWait] outside tests.
 	tokenWait time.Duration
 
@@ -141,6 +145,7 @@ func New(cfg Config, tokens Tokens, logger Logger) *Puller {
 	}
 	return &Puller{
 		cfg:       cfg,
+		shownURL:  redacted(cfg.SourceURL),
 		tokens:    tokens,
 		log:       logger,
 		client:    &http.Client{Timeout: cfg.HTTPTimeout},
@@ -169,7 +174,7 @@ func (p *Puller) Run(ctx context.Context) {
 		p.disabled("pull disabled: interval is 0")
 		return
 	}
-	p.log.Infof("policies: pulling from %s every %s", p.cfg.SourceURL, p.cfg.Interval)
+	p.log.Infof("policies: pulling from %s every %s", p.shownURL, p.cfg.Interval)
 	p.waitForToken(ctx)
 	p.pull(ctx)
 	ticker := time.NewTicker(p.cfg.Interval)
@@ -242,15 +247,15 @@ func (p *Puller) PullNow(ctx context.Context) error {
 	case now == previous:
 	case waiting:
 		p.log.Warnf("policies: pulled from %s; tenants rejected: %d; the service is not ready until these tenants have a snapshot: %s",
-			p.cfg.SourceURL, now.rejected, now.unserved)
+			p.shownURL, now.rejected, now.unserved)
 	case now.unserved != "":
 		p.log.Warnf("policies: pulled from %s; tenants rejected: %d; these tenants have no snapshot and deny every request: %s",
-			p.cfg.SourceURL, now.rejected, now.unserved)
+			p.shownURL, now.rejected, now.unserved)
 	case now.rejected > 0:
 		p.log.Warnf("policies: pulled from %s; tenants rejected: %d, each keeps its previous snapshot",
-			p.cfg.SourceURL, now.rejected)
+			p.shownURL, now.rejected)
 	default:
-		p.log.Infof("policies: pulled from %s, and every tenant is updated", p.cfg.SourceURL)
+		p.log.Infof("policies: pulled from %s, and every tenant is updated", p.shownURL)
 	}
 	if !waiting {
 		p.loaded()
@@ -295,11 +300,11 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 			return fmt.Errorf("fetch policySets: no token to present: %w", err)
 		}
 	}
-	policySets, err := p.fetch(ctx, p.cfg.SourceURL+"/access/v3/config/policySets", token)
+	policySets, err := p.fetch(ctx, "/access/v3/config/policySets", token)
 	if err != nil {
 		return fmt.Errorf("fetch policySets: %w", err)
 	}
-	pipsRaw, err := p.fetch(ctx, p.cfg.SourceURL+"/access/v3/config/pips", token)
+	pipsRaw, err := p.fetch(ctx, "/access/v3/config/pips", token)
 	if err != nil {
 		return fmt.Errorf("fetch pips: %w", err)
 	}
@@ -318,12 +323,15 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 	if first {
 		report = p.log.Infof
 	}
-	report("policies: updated from %s", p.cfg.SourceURL)
+	report("policies: updated from %s", p.shownURL)
 	return nil
 }
 
-func (p *Puller) fetch(ctx context.Context, url, token string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// fetch gets path under the source URL. Its errors name the URL as
+// shownURL does, without the password.
+func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
+	shown := p.shownURL + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -338,10 +346,10 @@ func (p *Puller) fetch(ctx context.Context, url, token string) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read response from %s: %w", url, err)
+		return nil, fmt.Errorf("read response from %s: %w", shown, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s: HTTP %d: %s", url, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("%s: HTTP %d: %s", shown, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
 }
@@ -364,4 +372,14 @@ func (p *Puller) disabled(reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.status = Status{PoliciesLoaded: true, Reason: reason}
+}
+
+// redacted is raw with the password of its user info masked; raw that is
+// not a URL is returned as it is.
+func redacted(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Redacted()
 }

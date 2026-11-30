@@ -688,3 +688,48 @@ func TestRun_WithoutATokenSendsNothing(t *testing.T) {
 			strings.Join(got, "\n"), strings.Join(want, "\n"), requests.Load())
 	}
 }
+
+// TestPull_LogsTheSourceURLWithoutItsPassword: the source URL may carry
+// Basic credentials in its user info. The pull sends them, and every line it
+// logs, the start line, a failed fetch, and a partial load, masks the
+// password.
+func TestPull_LogsTheSourceURLWithoutItsPassword(t *testing.T) {
+	var authorization atomic.Value
+	var status atomic.Int32
+	status.Store(http.StatusInternalServerError)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	withUser := strings.Replace(srv.URL, "http://", "http://reader:s3cret@", 1)
+	snaps := &loader{err: kept("a")}
+	rec := &recorder{}
+	p := New(Config{SourceURL: withUser, Interval: time.Hour, Snapshots: snaps}, nil, rec)
+	ctx, cancel := context.WithCancel(context.Background())
+	go p.Run(ctx)
+	waitFor(t, "the failed fetch", func() bool { return len(rec.snapshot()) >= 2 })
+	cancel()
+	status.Store(http.StatusOK)
+	p.pull(context.Background())
+
+	if want := "Basic cmVhZGVyOnMzY3JldA=="; authorization.Load() != want {
+		t.Errorf("Authorization sent = %q, want %q (reader:s3cret)", authorization, want)
+	}
+	lines := rec.snapshot()
+	shown := strings.Replace(srv.URL, "http://", "http://reader:xxxxx@", 1)
+	var named int
+	for _, line := range lines {
+		if strings.Contains(line, "s3cret") {
+			t.Errorf("a logged line holds the password: %q", line)
+		}
+		if strings.Contains(line, shown) {
+			named++
+		}
+	}
+	if named < 3 {
+		t.Errorf("lines naming %s: %d, want the start line, the failed fetch, and the partial load:\n%s",
+			shown, named, strings.Join(lines, "\n"))
+	}
+}
