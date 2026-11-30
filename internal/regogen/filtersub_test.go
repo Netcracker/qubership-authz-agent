@@ -822,3 +822,73 @@ func TestAPlaceholderOfAGeneralPIPTheAgentDoesNotCallRendersByTheStateOfTheCall(
 		})
 	}
 }
+
+// warnings is a regobuiltins.Logger that keeps the warnings it gets.
+type warnings []string
+
+func (w *warnings) Infof(string, ...any) {}
+
+func (w *warnings) Warnf(format string, args ...any) { *w = append(*w, fmt.Sprintf(format, args...)) }
+
+// A GENERAL PIP read only through a placeholder of a filter predicate, whose
+// url the agent refuses for the value of ${subject.id}, denies the filter,
+// is named as a failed source, and writes the warning the check path writes;
+// a value the url takes makes the call.
+func TestAFilterPlaceholderOverARefusedURLNotesTheRefusal(t *testing.T) {
+	preds := map[string]string{"rsqlPredicate": "c=in=(${subject.g})"}
+	tree, err := predicateTree(t, "ALLOW", preds,
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}", "requestAttributes": {}}`,
+		false)
+	if err != nil {
+		t.Fatalf("the tenant does not load: %v", err)
+	}
+	m, err := GenerateFilter(tree, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("GenerateFilter: %v", err)
+	}
+	for _, tc := range []struct {
+		id, want string
+		failed   []string
+		warned   int
+	}{
+		{`"bad?"`, FilterDeny, []string{"subject.g"}, 1},
+		{`"u1"`, FilterCondition, nil, 0},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			var log warnings
+			req := Request{Values: subjectValues(t, tc.id), Body: Body{Operation: "read", ResourceType: "doc"}}
+			status, body, err := pipAnswer(resolved(t, "VALUE", `"x"`), "")
+			if err != nil {
+				t.Fatalf("pipAnswer: %v", err)
+			}
+			h := &regobuiltins.HTTP{Client: &http.Client{Transport: fixedAnswer{status, body}},
+				Token: func() (string, error) { return "own", nil }, Log: regobuiltins.NewPIPLog(&log)}
+			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
+			in, err := Project(m, req)
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			rs, err := prepareFilter(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			st, err := ReadStatuses(rs[0].Expressions[0].Value)
+			if err != nil {
+				t.Fatalf("ReadStatuses: %v", err)
+			}
+			fa, err := m.Filter(ctx, st, &req)
+			if err != nil {
+				t.Fatalf("Filter: %v", err)
+			}
+			if fa.Result != tc.want {
+				t.Errorf("check/filter with ${subject.id} = %s: %s, want %s", tc.id, fa.Result, tc.want)
+			}
+			if got := regobuiltins.FailedPIPs(ctx); !slices.Equal(got, tc.failed) {
+				t.Errorf("FailedPIPs with ${subject.id} = %s: %q, want %q", tc.id, got, tc.failed)
+			}
+			if len(log) != tc.warned {
+				t.Errorf("warnings with ${subject.id} = %s: %q, want %d", tc.id, log, tc.warned)
+			}
+		})
+	}
+}

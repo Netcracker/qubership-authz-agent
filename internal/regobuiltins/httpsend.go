@@ -25,6 +25,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -544,8 +545,10 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			return nil, codeTimeout, err
 		}
 		if ue, ok := errors.AsType[*url.Error](err); ok {
-			// the text of a *url.Error holds the url, query included
-			fail(codeTransport, ue.Err)
+			// the text of a *url.Error holds the url, query included, and
+			// its cause may quote another, such as a Location that does
+			// not parse
+			fail(codeTransport, errors.New(quotedRE.ReplaceAllString(ue.Err.Error(), `"..."`)))
 		} else {
 			fail(codeTransport, err)
 		}
@@ -634,3 +637,7 @@ func response(resp *http.Response, raw []byte) *ast.Term {
 	}
 	return ast.ObjectTerm(items...)
 }
+
+// quotedRE matches a Go-quoted string in the text of an error, which the
+// standard library uses to quote a url or a part of one.
+var quotedRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)

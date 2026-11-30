@@ -979,21 +979,23 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 
 // A url nc.http.send refuses, and one the generated module refuses for a
 // value put into it, fail their PIP without a call, are counted with the
-// outcome url, and warn once for each PIP and reason.
+// outcome url, and warn once for each PIP and kind of reason: two values
+// refused for different characters share a warning.
 func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
 	var log records
 	pipLog := NewPIPLog(&log)
 	ctx := WithCalls((&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background()))
 
 	_, _ = sendEval(t, ctx, `nc.http.send({"url": "ftp://g/x", "pip": "subject.a", "raise_error": false})`)
-	for range 2 {
-		NoteRefused(ctx, "subject.b", `the value of ${subject.id} holds "?", which a value in a url may not hold`)
+	for _, c := range []string{"?", "?", "#"} {
+		NoteRefused(ctx, "subject.b", `the value of ${subject.id} holds "`+c+`", which a value in a url may not hold`)
 	}
+	NoteRefused(ctx, "subject.b", "the value of ${subject.id} is empty")
 
 	if got, want := FailedPIPs(ctx), []string{"subject.a", "subject.b"}; !slices.Equal(got, want) {
 		t.Errorf("FailedPIPs = %q, want %q", got, want)
 	}
-	for pip, want := range map[string]float64{"subject.a": 1, "subject.b": 2} {
+	for pip, want := range map[string]float64{"subject.a": 1, "subject.b": 4} {
 		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues(pip, "url")); got != want {
 			t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"url\"} = %v, want %v", pip, got, want)
 		}
@@ -1003,6 +1005,7 @@ func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
 			`so the PIP fails`,
 		`warn: PIP "subject.b": call not made: the value of ${subject.id} holds "?", which a value in a url may ` +
 			`not hold, so the PIP fails`,
+		`warn: PIP "subject.b": call not made: the value of ${subject.id} is empty, so the PIP fails`,
 	}
 	if !slices.Equal(log, want) {
 		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
@@ -1140,5 +1143,28 @@ func TestHTTPSend_CarriesTheRequestID(t *testing.T) {
 				t.Errorf("X-Request-Id = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A transport failure warns with its cause, and a url the cause quotes, such
+// as a Location that does not parse, is left out of the warning with its
+// user information and query; the address of a refused connection stays.
+func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://u:secret@pip/%zz?credential=private")
+		w.WriteHeader(http.StatusFound)
+	})
+	var log records
+	ctx := WithCalls((&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background()))
+
+	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/a", "pip": "subject.a", "raise_error": false})`)
+
+	if len(log) != 1 || !strings.Contains(log[0], `failed to parse Location header "..."`) {
+		t.Fatalf("records = %q, want one warning that names the Location header without its value", log)
+	}
+	for _, leak := range []string{"secret", "credential", "%zz"} {
+		if strings.Contains(log[0], leak) {
+			t.Errorf("warning %q holds %q", log[0], leak)
+		}
 	}
 }

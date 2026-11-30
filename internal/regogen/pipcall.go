@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -443,19 +444,24 @@ func callState(q *ast.Term) (spectables.State, bool, error) {
 // and, for a call refused for its url ([refusedCall]), logs why
 // ([regobuiltins.NoteRefused]).
 func failedCall(bctx rego.BuiltinContext, q *ast.Term) func() {
-	return func() {
-		t := q.Get(ast.StringTerm("pip"))
-		if t == nil {
-			return
-		}
-		pip, _ := t.Value.(ast.String)
-		if w := q.Get(ast.StringTerm(queryWhy)); w != nil {
-			why, _ := w.Value.(ast.String)
-			regobuiltins.NoteRefused(bctx.Context, string(pip), string(why))
-			return
-		}
-		regobuiltins.NoteFailed(bctx.Context, string(pip))
+	return func() { noteFailedCall(bctx.Context, q) }
+}
+
+// noteFailedCall records the source the call q names as failed in ctx and,
+// for a call refused for its url, logs why: the work of [failedCall], for a
+// caller outside a built-in such as check/filter's substitution.
+func noteFailedCall(ctx context.Context, q *ast.Term) {
+	t := q.Get(ast.StringTerm("pip"))
+	if t == nil {
+		return
 	}
+	pip, _ := t.Value.(ast.String)
+	if w := q.Get(ast.StringTerm(queryWhy)); w != nil {
+		why, _ := w.Value.(ast.String)
+		regobuiltins.NoteRefused(ctx, string(pip), string(why))
+		return
+	}
+	regobuiltins.NoteFailed(ctx, string(pip))
 }
 
 // remoteRefused returns the state of a GENERAL or FILTERED PIP the agent

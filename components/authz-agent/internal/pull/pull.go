@@ -333,7 +333,8 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	shown := p.shownURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
-		return nil, err
+		// the error quotes the url, password included
+		return nil, fmt.Errorf("get %s: the url does not parse", shown)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -341,6 +342,10 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
+		// the error names the url with the password masked another way
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			return nil, fmt.Errorf("%s %s: %w", ue.Op, shown, ue.Err)
+		}
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -375,11 +380,12 @@ func (p *Puller) disabled(reason string) {
 }
 
 // redacted is raw with the password of its user info masked; raw that is
-// not a URL is returned as it is.
+// not a URL gives a fixed text, since it may hold a password.
 func redacted(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return raw
+		// the text may hold a password url.Parse cannot find
+		return "the source url, which does not parse"
 	}
 	return u.Redacted()
 }

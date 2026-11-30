@@ -16,6 +16,8 @@ package regogen
 
 import (
 	"testing"
+
+	"authz-agent/internal/jsonvalue"
 )
 
 // subsetIDLists are lists whose elements equal one another in every way
@@ -73,5 +75,67 @@ func TestTheIndexOfASharedListAnswersAsTheWalkOfIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A shared list whose elements have one shape and numeric strings at
+// differing positions makes a group per set of positions. The index stops
+// adding groups to a shape once a lookup there would read more than
+// maxLookup, so building it stays linear in the list, and the request that
+// holds the list fails as too big.
+func TestTheIndexOfASharedListStopsGrowingAShapePastTheLookupLimit(t *testing.T) {
+	const width, n = 14, 2048
+	var items []jsonvalue.Value
+	for i := range n {
+		var e []jsonvalue.Value
+		for j := range width {
+			if i>>j&1 == 1 {
+				e = append(e, "1")
+			} else {
+				e = append(e, jsonvalue.Number("1"))
+			}
+		}
+		items = append(items, e)
+	}
+	ix := eqIDs(items, inputNumberValue)
+	if !ix.tooBig() {
+		t.Fatalf("eqIDs of %d lists with differing numeric-string positions: tooBig() = false, want true", n)
+	}
+	for shape, gs := range ix.shapes {
+		if len(gs) > maxLookup+1 {
+			t.Errorf("shape %q holds %d groups, want at most %d", shape, len(gs), maxLookup+1)
+		}
+	}
+}
+
+// Lists that differ and share a structure text are filed under one entry of
+// that text with a number each, and a lookup of the text reads its group and
+// every number: the index of maxLookup such lists is too big, and of one
+// fewer is not.
+func TestTheIndexOfASharedListCountsTheNumbersAnAliasReturns(t *testing.T) {
+	// the partitions of "a,b,c,d,e": each is a list whose structure text is
+	// [a, b, c, d, e] once its parts are joined with ", "
+	parts := []string{"a", "b", "c", "d", "e"}
+	var lists []jsonvalue.Value
+	for mask := range 1 << (len(parts) - 1) {
+		var l []jsonvalue.Value
+		cur := parts[0]
+		for j := 1; j < len(parts); j++ {
+			if mask>>(j-1)&1 == 1 {
+				cur += ", " + parts[j]
+			} else {
+				l = append(l, cur)
+				cur = parts[j]
+			}
+		}
+		lists = append(lists, append(l, cur))
+	}
+	for _, tc := range []struct {
+		n    int
+		want bool
+	}{{maxLookup - 1, false}, {maxLookup, true}} {
+		if got := subsetIDs(lists[:tc.n], inputNumberValue).tooBig(); got != tc.want {
+			t.Errorf("subsetIDs of %d lists sharing a structure text: tooBig() = %v, want %v", tc.n, got, tc.want)
+		}
 	}
 }

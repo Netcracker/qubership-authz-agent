@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -731,5 +732,27 @@ func TestPull_LogsTheSourceURLWithoutItsPassword(t *testing.T) {
 	if named < 3 {
 		t.Errorf("lines naming %s: %d, want the start line, the failed fetch, and the partial load:\n%s",
 			shown, named, strings.Join(lines, "\n"))
+	}
+}
+
+// A source that does not answer, and a source url that does not parse, fail
+// the fetch with an error that names the url as the log does, without the
+// password.
+func TestPull_FetchErrorsNameTheSourceURLWithoutItsPassword(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := "http://reader:s3cret@" + ln.Addr().String()
+	_ = ln.Close()
+	for _, tc := range []struct{ source, want string }{
+		{closed, "Get http://reader:xxxxx@" + strings.TrimPrefix(closed, "http://reader:s3cret@") + "/x: "},
+		{"http://reader:s3cret@h:port/", "get the source url, which does not parse/x: the url does not parse"},
+	} {
+		p := New(Config{SourceURL: tc.source, Interval: time.Hour}, nil, &recorder{})
+		_, err := p.fetch(context.Background(), "/x", "")
+		if err == nil || !strings.HasPrefix(err.Error(), tc.want) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("fetch from %s: %v, want an error that starts with %q and holds no password", tc.source, err, tc.want)
+		}
 	}
 }

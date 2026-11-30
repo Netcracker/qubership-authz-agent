@@ -316,7 +316,8 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 // callGeneral calls the GENERAL or FILTERED PIP decl and renders its value.
 // A call the agent does not make renders by the state of its record: no url
 // (PIP_NULL) keeps the placeholder, as a null body does; a refused subject
-// (ABSENT) is one null item, which prints as None; ERROR denies the filter.
+// (ABSENT) is one null item, which prints as None; ERROR denies the filter,
+// and is noted as a call of the check path notes it ([noteFailedCall]).
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	keep := sourceValue{kind: valKeep, text: expr}
 	kind := valUUID
@@ -333,6 +334,7 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 		case spectables.StateAbsent:
 			return sourceValue{kind: kind, items: []jsonvalue.Value{nil}}, nil
 		}
+		noteFailedCall(s.ctx, q)
 		return sourceValue{}, errDenyAll
 	}
 	resp, err := regobuiltins.Send(s.ctx, q)

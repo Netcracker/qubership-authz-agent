@@ -146,7 +146,7 @@ character it refused:
 PIP "subject.g": call not made: the value of ${subject.id} holds "?", which a value in a url may not hold, so the PIP fails
 ```
 
-The warning is written once for each PIP and reason.
+The warning is written once for each PIP and kind of reason, whatever character it names.
 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
 gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under `failures` at load and
@@ -268,19 +268,20 @@ inserted before it.
 
 ### The limit on looking up nested values
 
-A request fails when a value a comparison reads is a list of nested lists or objects whose elements hold numbers as
-strings in too many ways, such as `"1"`, `"1.0"`, and `"01"` at differing positions, so that looking a value up among
-its elements would take more than 16 steps. Such a value is the caller's error when the request carries
+A request fails when a value a comparison reads is a list with too many elements that are equal and written
+differently, such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, at the top or at differing positions
+of nested lists or objects, or a list and a string with the same text, so that looking a value up among its elements
+would take more than 16 steps. Such a value is the caller's error when the request carries
 it: in the body, or in a token claim that a TOKEN PIP or a built-in subject attribute reads. The agent answers such a
 `check/resource` or `check/filter` request with 400, as it answers a malformed body, and logs it at `debug`. One such
 item refuses a whole bulk request, as one malformed item does. The `message` of the response names the operand, as in
 `the value of resource.b:`, and goes on with:
 
 ```text
-a list of nested lists or objects writes the same numbers as strings in too many ways, such as "1", "1.0", and "01" at differing positions, so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing each number the same way in every element, such as "1" everywhere, stays below it
+a list holds too many elements that are equal and written differently, such as the numbers "1", "1.0", and "01" written as strings, or a list and a string with the same text, so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing equal elements the same way, such as "1" everywhere, stays below it
 ```
 
-A list whose elements write each number the same way stays far below the limit.
+A list whose equal elements are written the same way stays far below the limit.
 
 The other values a condition reads come from a source: the permissions the tenant's MAPPING tables grant, or the
 answer of a GENERAL or FILTERED PIP, of the entitlements service, or of the permission scope. Such a value over the

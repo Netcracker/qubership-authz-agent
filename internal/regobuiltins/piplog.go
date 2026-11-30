@@ -18,6 +18,7 @@ import (
 	"context"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -206,13 +207,19 @@ func (r *PIPLog) status(pip string, code int, at *url.URL) {
 
 // refusedURL counts a call of pip not made because its url, or a value put
 // into it, is refused for why, and warns the first time it sees pip refused
-// for why. why names no value: the value comes from the caller.
+// for a reason of that kind, whatever character of the value it quotes. why
+// quotes at most one character of the value, which comes from the caller,
+// or the whole value where it is . or ..
 func (r *PIPLog) refusedURL(pip, why string) {
 	if r == nil {
 		return
 	}
 	r.calls.WithLabelValues(pip, outcomeURL).Inc()
-	if r.log == nil || !r.first([3]string{pip, outcomeURL, why}) {
+	// the warning is remembered by why up to its first quote: a quoted part
+	// is a character of the caller's value, and remembering each would let
+	// callers fill the bound on remembered warnings
+	class, _, _ := strings.Cut(why, `"`)
+	if r.log == nil || !r.first([3]string{pip, outcomeURL, class}) {
 		return
 	}
 	r.log.Warnf("PIP %q: call not made: %s, so the PIP fails", pip, why)

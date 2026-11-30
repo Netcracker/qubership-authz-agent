@@ -61,8 +61,13 @@ type idEntry struct {
 // add files the element number id under each deep of ds.
 func (ix *idIndex) add(id int, ds []deep) {
 	for _, d := range ds {
-		leaves := slices.Sorted(maps.Keys(d.texts))
 		gs := ix.shapes[d.shape]
+		if len(gs) > maxLookup {
+			// tooBig already holds, and the index is never read; looking
+			// the group up would cost the number of groups per deep
+			continue
+		}
+		leaves := slices.Sorted(maps.Keys(d.texts))
 		i := slices.IndexFunc(gs, func(g *idGroup) bool { return slices.Equal(g.leaves, leaves) })
 		if i < 0 {
 			gs = append(gs, &idGroup{leaves: leaves, by: map[string]map[string]*idEntry{}})
@@ -104,13 +109,15 @@ func (g *idGroup) put(sub []string, d deep, id int) {
 }
 
 // tooBig reports whether a lookup in ix may read more than maxLookup groups
-// and entries of one shape, which a value of a request that holds ix fails
+// and numbers of one shape, which a value of a request that holds ix fails
 // on, as [deepIndex.tooBig] decides for a deepIndex; a record without the
 // index has none to look up. A lookup reads every group of the shape, and
-// returns the numbers of up to every entry of it. Deeps of one shape are
-// numerically equal and differ only in how a numeric string spells its
-// number, so a list that holds no two spellings of one number has one entry
-// per shape.
+// returns up to every number filed in a group, each of which the entries of
+// all its leaves hold. Deeps of one shape are numerically equal and differ
+// only in how a numeric string spells its number, so a list that holds no
+// two spellings of one number has one number per shape, unless elements
+// that differ share a text: a string, a list, and an object with the same
+// structure text, or true and "true".
 func (ix *idIndex) tooBig() bool {
 	if ix == nil {
 		return false
@@ -118,7 +125,9 @@ func (ix *idIndex) tooBig() bool {
 	for _, gs := range ix.shapes {
 		read := len(gs)
 		for _, g := range gs {
-			read += len(g.by[textsKey(g.leaves)])
+			for _, e := range g.by[textsKey(g.leaves)] {
+				read += len(e.ids)
+			}
 		}
 		if read > maxLookup {
 			return true
