@@ -222,9 +222,10 @@ with the canary of the legacy exports. Each case has two kinds of subtests, and 
 with `SETUP BROKEN: <reason>` when the pull fails or the canary is denied (the agent refused the export), and a subtest
 per decision, named by its golden path, fails when the agent does not answer with 200 and nothing allowed. The test does
 not check `/health`: the agent's `/health` reports the counts of its last conversion, and no field of it names a policy
-set. When `setup` fails, the decision subtests are skipped, and the test logs the number of such cases and of their
-decisions, with a `NOT COMPARED` line per case. The canary sits in the case's tenant only, so a decision in another
-tenant the agent rejected is compared against that tenant's previous configuration. `PARITY_EXPORT_RUN` selects the
+set; whether one should is open in [#389](https://github.com/Netcracker/qubership-authz-agent/issues/389). When `setup`
+fails, the decision subtests are skipped, and the test logs the number of such cases and of their decisions, with a
+`NOT COMPARED` line per case. The canary sits in the case's tenant only, so a decision in another tenant the agent
+rejected is compared against that tenant's previous configuration. `PARITY_EXPORT_RUN` selects the
 cases whose `<case file>/<case id>` it matches.
 
 The bundle also checks the specification's model of the agent's conversion. Without a stand, from the repository

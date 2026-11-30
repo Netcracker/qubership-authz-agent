@@ -372,8 +372,10 @@ var errNoSecret = errors.New("no secret for the client")
 // it; any other value, and every other header, is sent as recorded, as the
 // case runner sent it. An error of tokens is returned wrapped, and also wraps
 // errCannotReplay when the label names a client the suite has no secret for
-// (errNoSecret); an identity provider that fails is the stand's problem, not
-// the bundle's.
+// (errNoSecret). An identity provider that fails is the stand's problem, not
+// the bundle's, so its golden is judged differs until
+// https://github.com/Netcracker/qubership-authz-agent/issues/390 gives such a
+// failure a verdict of its own.
 func tokenHeaderValue(name, value string, tokens func(label string) (string, error)) (string, error) {
 	switch http.CanonicalHeaderKey(name) {
 	case "Authorization", "Incoming-Token":

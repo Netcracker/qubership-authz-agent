@@ -91,6 +91,9 @@ func TestExportReplayer_ReportsALabelWhoseTokenTheSuiteCannotMintApartFromTheAge
 	}
 }
 
+// A verdict of its own for a failure of the stand is
+// https://github.com/Netcracker/qubership-authz-agent/issues/390; this test
+// pins the answer until then.
 func TestExportReplayer_JudgesALabelTheIdentityProviderFailsOnAsTheAgentsAnswer(t *testing.T) {
 	fn := exportFunction{Test: "TestX", Events: []exportEvent{
 		{Ev: "export", ID: "allows"}, check("idpdown/m2m:parity-m2m"),
