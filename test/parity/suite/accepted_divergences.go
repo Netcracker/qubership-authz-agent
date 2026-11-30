@@ -67,6 +67,16 @@ var acceptedDivergences = map[string]AcceptedDivergence{
 		Reason:   "Same dict-alias resolution as row 2, on the v2 response shape.",
 		Decision: "docs/parity/general-pip-dict-divergences.md",
 	},
+	key(PSUITE_ROW_6_CHECK_FILTER_V1, "full-use-filter"): {
+		Reason: "The test stand differs, not the agent: legacy renders the four predicates of the " +
+			"regular fixture beside the rsqlPredicate of the simplified one, while the authz-agent " +
+			"seeder skips the regular fixtures, so only the simplified rsqlPredicate reaches the agent.",
+		Decision: "test/parity/suite/testdata/fixtures/policies/regular/README.md",
+	},
+	key(PSUITE_ROW_10_CHECK_FILTER_V2, "full-use-filter"): {
+		Reason:   "Same missing regular fixture as row 6, on the v2 endpoint.",
+		Decision: "test/parity/suite/testdata/fixtures/policies/regular/README.md",
+	},
 }
 
 func key(id ParityEndpointID, subCase string) string {
