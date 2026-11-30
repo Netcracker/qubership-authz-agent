@@ -38,10 +38,11 @@ const ScopePIP = "subject.permissionScope"
 // agent's token and once per decision request. Each policy of the answer
 // is one pass, which reads the ids under each key of its scopeItems.
 //
-// The scope fails without a PERMISSION_SCOPE PIP, without a subject.id
-// value, on a failed call, on any status other than 200, 204 and 404 among
-// them, and on a body the specification cannot walk, such as no body or
-// one without permissionScope; it is empty on the body null. Read as the
+// The scope is read from an answer of status 200 alone. It fails without a
+// PERMISSION_SCOPE PIP, without a subject.id value, on a failed call, on any
+// other status, 204 and 404 included, and on a body the specification cannot
+// walk, such as no body or one without permissionScope; it is empty on the
+// body null. Read as the
 // specification's _scope_call reads it under the agent profile:
 // scope_without_pip=http500, scope_error_empty=none,
 // scope_blank_body=json_null, scope_empty_list=empty,

@@ -136,14 +136,25 @@ func TestHTTPSend_SendsTheRequestWithTheOwnToken(t *testing.T) {
 // once and is an error of the function, or, with raise_error false, a
 // response with status_code 0 and the error's code.
 func TestHTTPSend_FailsWithoutACall(t *testing.T) {
+	stall := func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	closed := closedAddress(t)
 	tests := []struct {
 		name    string
 		token   func() (string, error)
 		handler http.HandlerFunc
+		// url replaces the url of the PIP server where set
+		url     string
 		timeout string
-		code    string
-		calls   int32
-		message string
+		// httpTimeout is the Timeout of the HTTP of the query
+		httpTimeout time.Duration
+		code        string
+		calls       int32
+		message     string
 	}{
 		{
 			name:    "no token",
@@ -157,15 +168,31 @@ func TestHTTPSend_FailsWithoutACall(t *testing.T) {
 			code:  codeNoToken, message: "m2m token: expired",
 		},
 		{
-			name:  "no response within the timeout",
+			name: "no response within the timeout", token: ownToken, handler: stall,
+			timeout: "50ms", code: codeTimeout, calls: 1, message: "no response within 50ms",
+		},
+		{
+			name: "no response within the timeout of the HTTP, where the request names none", token: ownToken,
+			handler: stall, httpTimeout: 50 * time.Millisecond, code: codeTimeout, calls: 1,
+			message: "no response within 50ms",
+		},
+		{
+			name:  "a body that stalls after the status",
 			token: ownToken,
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				select {
-				case <-r.Context().Done():
-				case <-time.After(2 * time.Second):
-				}
+				_, _ = w.Write([]byte(`["acc`))
+				w.(http.Flusher).Flush()
+				stall(w, r)
 			},
-			timeout: "50ms", code: codeTimeout, calls: 1, message: "no response within 50ms",
+			timeout: "50ms", code: codeTimeout, calls: 1, message: "no complete response within 50ms",
+		},
+		{
+			name: "a refused connection", token: ownToken, url: closed,
+			code: codeTransport, message: "connection refused",
+		},
+		{
+			name: "a url of the scheme ftp", token: ownToken, url: "ftp://127.0.0.1/x",
+			code: codeURL, message: "the url has the scheme ftp; a call is made over http or https",
 		},
 	}
 	for _, tt := range tests {
@@ -180,8 +207,12 @@ func TestHTTPSend_FailsWithoutACall(t *testing.T) {
 					h = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`1`)) }
 				}
 				srv, calls := pipServer(t, h)
-				ctx := (&HTTP{Token: tt.token}).Context(context.Background())
-				req := `{"url": "` + srv.URL + `", "pip": "subject.accounts", "timeout": "` + tt.timeout + `"`
+				url := srv.URL
+				if tt.url != "" {
+					url = tt.url
+				}
+				ctx := (&HTTP{Token: tt.token, Timeout: tt.httpTimeout}).Context(context.Background())
+				req := `{"url": "` + url + `", "pip": "subject.accounts", "timeout": "` + tt.timeout + `"`
 				if !raise {
 					req += `, "raise_error": false`
 				}
@@ -212,6 +243,33 @@ func TestHTTPSend_FailsWithoutACall(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// closedAddress returns the url of a port of the local host that refuses a
+// connection.
+func closedAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return "http://" + addr
+}
+
+// The smallest timeout nc.http.send accepts, 1ns, bounds the call.
+func TestHTTPSend_AcceptsATimeoutOf1ns(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`1`)) })
+	ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+	resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`", "timeout": "1ns", "raise_error": false}).error.code`)
+
+	if err != nil || !resp.Equal(ast.StringTerm(codeTimeout)) {
+		t.Errorf("error.code of a call with the timeout 1ns = %v, %v; want %q", resp, err, codeTimeout)
 	}
 }
 
@@ -311,6 +369,8 @@ func TestHTTPSend_RefusesARequestOfAnotherShape(t *testing.T) {
 	tests := []struct{ name, req, want string }{
 		{"no url", `{"method": "GET"}`, "the request has no url"},
 		{"a timeout that is not a duration", `{"url": "http://pip", "timeout": "2"}`, `timeout "2" is not a positive Go duration`},
+		{"a timeout of zero", `{"url": "http://pip", "timeout": "0s"}`, `timeout "0s" is not a positive Go duration`},
+		{"a negative timeout", `{"url": "http://pip", "timeout": "-1s"}`, `timeout "-1s" is not a positive Go duration`},
 		{"headers that are not strings", `{"url": "http://pip", "headers": {"Tenant": 1}}`, "the request is not an object"},
 	}
 	for _, tt := range tests {
@@ -568,52 +628,35 @@ func onPort443(srv *httptest.Server) *http.Client {
 	return c
 }
 
-// A redirect from http to https on the same host and the standard https
-// port is followed.
-func TestHTTPSend_FollowsARedirectFromHTTPToHTTPSWithTheToken(t *testing.T) {
-	var got []received
-	target := httptest.NewTLSServer(recording(&got))
-	t.Cleanup(target.Close)
-	srv, _ := pipServer(t, redirecting(http.StatusFound, "https://127.0.0.1/to"))
-	ctx := (&HTTP{Client: onPort443(target), Token: ownToken}).Context(context.Background())
-
-	resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from"}).status_code`)
-
-	if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
-		t.Errorf("status_code = %v, %v; want 200", resp, err)
-	}
-	if want := (received{"GET", "/to", "", "Bearer own-token"}); len(got) != 1 || got[0] != want {
-		t.Errorf("the https target received %+v, want [%+v]", got, want)
-	}
-}
-
-// A redirect that leaves the host or the port of the request, or changes
-// its scheme other than from http to https on port 443, fails the call
-// with no request to its Location.
+// A redirect that leaves the scheme, the host, or the port of the request
+// fails the call with no request to its Location, http to https on port 443
+// included.
 func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 	var got []received
 	target := httptest.NewServer(recording(&got))
 	t.Cleanup(target.Close)
+	tlsTarget := httptest.NewTLSServer(recording(&got))
+	t.Cleanup(tlsTarget.Close)
 	otherHost := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
 	fromHTTPS := httptest.NewTLSServer(redirecting(http.StatusFound, target.URL+"/to"))
 	t.Cleanup(fromHTTPS.Close)
 	fromHTTP, _ := pipServer(t, redirecting(http.StatusFound, otherHost+"/to?u=1"))
 	toAnotherPort, _ := pipServer(t, redirecting(http.StatusFound, target.URL+"/to"))
-	toHTTPSOnItsPort, _ := pipServer(t, redirecting(http.StatusFound, fromHTTPS.URL))
-	toHTTPS, _ := pipServer(t, redirecting(http.StatusFound, "https://127.0.0.1/"))
+	toHTTPSOnItsPort, _ := pipServer(t, redirecting(http.StatusFound, tlsTarget.URL+"/to"))
+	toHTTPS, _ := pipServer(t, redirecting(http.StatusFound, "https://127.0.0.1/to"))
 	for _, tc := range []struct {
 		name, url, want string
 	}{
 		{"another host", fromHTTP.URL, "redirect to " + otherHost + " not followed: another host"},
 		{"another port", toAnotherPort.URL, "redirect to " + target.URL + " not followed: another port"},
-		{"http to https on a port other than 443", toHTTPSOnItsPort.URL,
-			"redirect to " + fromHTTPS.URL + " not followed: http to https on a port other than 443"},
+		{"http to https on another port", toHTTPSOnItsPort.URL,
+			"redirect to " + tlsTarget.URL + " not followed: another scheme"},
+		{"http to https on port 443", toHTTPS.URL, "redirect to https://127.0.0.1 not followed: another scheme"},
 		{"https to http", fromHTTPS.URL, "redirect to " + target.URL + " not followed: another scheme"},
-		{"https to http after http to https", toHTTPS.URL,
-			"redirect to " + target.URL + " not followed: another scheme"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := (&HTTP{Client: onPort443(fromHTTPS), Token: ownToken}).Context(context.Background())
+			got = nil
+			ctx := (&HTTP{Client: onPort443(tlsTarget), Token: ownToken}).Context(context.Background())
 
 			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
 
@@ -857,10 +900,11 @@ func TestFailureCauses_KeepsTheFirstCauseOfEachPIP(t *testing.T) {
 	}
 }
 
-// A status other than 200 writes one warning for each PIP, status, and
-// origin, which names the url without its query and cut to 256 bytes: the
-// url goes to the log, not to the reason of a denial.
-func TestPIPLog_WarnsOncePerStatusAndOriginWithTheURL(t *testing.T) {
+// A status other than 200 warns when its PIP starts failing with it from
+// an origin, and the warning names the url without its user information,
+// query, and fragment, cut to 256 bytes: the url goes to the log, not to the
+// reason of a denial.
+func TestPIPLog_WarnsWhenAPIPStartsFailingWithAStatusAndNamesTheURL(t *testing.T) {
 	long := "/" + strings.Repeat("a", 1<<16)
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/500" {
@@ -869,29 +913,126 @@ func TestPIPLog_WarnsOncePerStatusAndOriginWithTheURL(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
-	var log warnings
+	withUser := strings.Replace(srv.URL, "http://", "http://user:secret@", 1)
+	var log records
 	ctx := WithCalls((&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background()))
 
-	for _, path := range []string{long + "?u=1", "/other?u=2", "/500"} {
-		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false})`)
+	for _, url := range []string{srv.URL + long + "?u=1", srv.URL + "/other?u=2", withUser + "/500#frag"} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+url+`", "pip": "subject.a", "raise_error": false})`)
 	}
 
 	cut := (srv.URL + long)[:256] + "..."
-	want := warnings{
-		`PIP "subject.a": ` + cut + ` answered 503, and the agent reads only 200, so the PIP fails; make the ` +
+	want := records{
+		`warn: PIP "subject.a": ` + cut + ` answered 503, and the agent reads only 200, so the PIP fails; make the ` +
 			`service answer 200, or set the url of the PIP to an address that does`,
-		`PIP "subject.a": ` + srv.URL + `/500 answered 500, and the agent reads only 200, so the PIP fails; make ` +
-			`the service answer 200, or set the url of the PIP to an address that does`,
+		`warn: PIP "subject.a": ` + srv.URL + `/500 answered 500, and the agent reads only 200, so the PIP fails; ` +
+			`make the service answer 200, or set the url of the PIP to an address that does`,
 	}
 	if !slices.Equal(log, want) {
-		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// warnings records each warning written to it.
-type warnings []string
+// Every call of a PIP is counted by its outcome. A failure warns when the
+// PIP starts failing in its way, and the next call that succeeds writes an
+// informational record, so that the failure after it warns again.
+func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stall":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		case "/500":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	var log records
+	pipLog := NewPIPLog(&log)
+	ctx := (&HTTP{Token: ownToken, Log: pipLog, Timeout: 50 * time.Millisecond}).Context(context.Background())
 
-func (w *warnings) Warnf(format string, args ...any) { *w = append(*w, fmt.Sprintf(format, args...)) }
+	for _, path := range []string{"/stall", "/500", "/500", "/ok", "/500"} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`?u=1", "pip": "subject.a", "raise_error": false})`)
+	}
+
+	for outcome, want := range map[string]float64{"timeout": 1, "status": 3, "ok": 1, "transport": 0} {
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("subject.a", outcome)); got != want {
+			t.Errorf("authz_agent_pip_calls_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
+		}
+	}
+	status := `warn: PIP "subject.a": ` + srv.URL + `/500 answered 500, and the agent reads only 200, so the PIP ` +
+		`fails; make the service answer 200, or set the url of the PIP to an address that does`
+	want := records{
+		`warn: PIP "subject.a": the call of ` + srv.URL + `/stall failed (no response within 50ms), so the PIP ` +
+			`fails until a call of it answers`,
+		status,
+		`info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure warned about before`,
+		status,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A url nc.http.send refuses, and one the generated module refuses for a
+// value put into it, fail their PIP without a call, are counted with the
+// outcome url, and warn once for each PIP and reason.
+func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
+	var log records
+	pipLog := NewPIPLog(&log)
+	ctx := WithCalls((&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background()))
+
+	_, _ = sendEval(t, ctx, `nc.http.send({"url": "ftp://g/x", "pip": "subject.a", "raise_error": false})`)
+	for range 2 {
+		NoteRefused(ctx, "subject.b", `the value of ${subject.id} holds "?", which a value in a url may not hold`)
+	}
+
+	if got, want := FailedPIPs(ctx), []string{"subject.a", "subject.b"}; !slices.Equal(got, want) {
+		t.Errorf("FailedPIPs = %q, want %q", got, want)
+	}
+	for pip, want := range map[string]float64{"subject.a": 1, "subject.b": 2} {
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues(pip, "url")); got != want {
+			t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"url\"} = %v, want %v", pip, got, want)
+		}
+	}
+	want := records{
+		`warn: PIP "subject.a": call not made: the url has the scheme ftp; a call is made over http or https, ` +
+			`so the PIP fails`,
+		`warn: PIP "subject.b": call not made: the value of ${subject.id} holds "?", which a value in a url may ` +
+			`not hold, so the PIP fails`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// PIPLog remembers at most maxWarned keys: the maxWarned-th origin of a
+// followed redirect warns, and the next one does not.
+func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
+	var log records
+	pipLog := NewPIPLog(&log)
+	from := mustURL(t, "http://pip.example/a")
+
+	for i := range maxWarned + 1 {
+		pipLog.record("subject.a", nil, from, mustURL(t, fmt.Sprintf("http://pip.example:%d/b", 1000+i)))
+	}
+
+	if len(log) != maxWarned {
+		t.Fatalf("warnings for %d origins = %d, want %d", maxWarned+1, len(log), maxWarned)
+	}
+	if last, want := log[len(log)-1], fmt.Sprintf("http://pip.example:%d/b", 1000+maxWarned-1); !strings.Contains(last, want) {
+		t.Errorf("the last warning is %q, want one naming %s, the %dth origin", last, want, maxWarned)
+	}
+}
+
+// records holds each record written to it, prefixed by its level.
+type records []string
+
+func (w *records) Infof(format string, args ...any) { *w = append(*w, "info: "+fmt.Sprintf(format, args...)) }
+func (w *records) Warnf(format string, args ...any) { *w = append(*w, "warn: "+fmt.Sprintf(format, args...)) }
 
 // PIPLog counts every redirect by PIP and outcome, and warns once for
 // each pair of a PIP and the origin of a Location, whatever its path and
@@ -909,7 +1050,7 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 			_, _ = w.Write([]byte(`1`))
 		}
 	})
-	var log warnings
+	var log records
 	pipLog := NewPIPLog(&log)
 	ctx := (&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background())
 
@@ -918,15 +1059,15 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	}
 
 	for outcome, want := range map[string]float64{"followed": 3, "another_host": 2} {
-		if got := testutil.ToFloat64(pipLog.total.WithLabelValues("subject.a", outcome)); got != want {
+		if got := testutil.ToFloat64(pipLog.redirects.WithLabelValues("subject.a", outcome)); got != want {
 			t.Errorf("authz_agent_pip_redirects_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
 		}
 	}
 	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
-	want := warnings{
-		`PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `/to, and the agent follows it; set the url ` +
+	want := records{
+		`warn: PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `/to, and the agent follows it; set the url ` +
 			`of the PIP to the address that answers`,
-		`PIP "subject.a": ` + srv.URL + `/away redirects to ` + away + `/to, and the agent does not follow it ` +
+		`warn: PIP "subject.a": ` + srv.URL + `/away redirects to ` + away + `/to, and the agent does not follow it ` +
 			`(another host), so the PIP fails; set the url of the PIP to the address that answers`,
 	}
 	if !slices.Equal(log, want) {

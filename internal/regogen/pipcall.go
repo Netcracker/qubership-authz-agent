@@ -116,13 +116,15 @@ var (
 // The functions depart from the profile four times. A body that is not
 // empty and is not one JSON value, such as an HTML page or truncated JSON,
 // fails the PIP, where the profile and the recorded answers read it as a JSON
-// string body, and so a null source. A value that makes a segment of the
-// path of the url empty, . or .. ([urlBuilder.url]) fails the PIP, where
-// the profile calls the url it gives. A url that package net/url does not
-// parse, such as one with a % that starts no escape in its path, or that has
-// a second #, fails the PIP, where the profile calls it. A declaration that
-// names Accept-Encoding or TE does not forward the caller's: the agent
-// reads the answer, so it asks for the codings it decodes.
+// string body, and so a null source. A url gets a value for ${subject.id}
+// alone, and only a value of the characters of [urlValueError] ([callURL]);
+// any other placeholder or value fails the PIP without a call, where the
+// profile calls the url as written, # or ? in the value included. A url that
+// [regobuiltins.CheckURL] refuses, such as one with a % that starts no
+// escape in its path, fails the PIP, where the profile calls it. A
+// declaration that names Accept-Encoding or TE does not forward the
+// caller's: the agent reads the answer, so it asks for the codings it
+// decodes.
 //
 // The functions do not follow pip_one_call_per_request=false: nc.http.send
 // answers an equal request of one decision request from its cache, so a PIP
@@ -132,12 +134,15 @@ var (
 // pipPlaceholders returns the keys of the subject's operands that the url or
 // the requestAttributes of decl put into its request, which [Project] needs
 // in [Request.Values]: a HEADER PIP is read from [Request.Headers] instead,
-// and a TOKEN PIP from [Request.Claims]. The placeholders of requestAttributes
-// are those [substituteAttr] replaces.
+// and a TOKEN PIP from [Request.Claims]. The url puts in ${subject.id} alone
+// ([callURL]); the placeholders of requestAttributes are those
+// [substituteAttr] replaces.
 func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) []string {
 	var exprs []string
 	for _, m := range placeholderRE.FindAllStringSubmatch(decl.URL, -1) {
-		exprs = append(exprs, m[1])
+		if m[1] == urlPlaceholder {
+			exprs = append(exprs, m[1])
+		}
 	}
 	for _, k := range slices.Sorted(mapsKeys(decl.RequestAttributes)) {
 		if v, err := jsonvalue.Decode([]byte(decl.RequestAttributes[k])); err == nil {
@@ -191,15 +196,12 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 		// no url, no call: the state of a null body
 		return stateCall(decl.Name, spectables.StatePIPNull)
 	}
-	if urlResourceRE.MatchString(decl.URL) {
-		return stateCall(decl.Name, spectables.StateError)
-	}
 	url, err := callURL(decl.URL, func(expr string) jsonvalue.Value {
 		v, _ := placeholderValue(expr, req, pips)
 		return v
 	})
 	if err != nil {
-		return stateCall(decl.Name, spectables.StateError)
+		return refusedCall(decl.Name, err.Error())
 	}
 	headers := tenantHeaders(req)
 	for _, name := range strings.Split(decl.Headers, ",") {
@@ -228,43 +230,77 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	return ast.ObjectTerm(items...)
 }
 
+// urlPlaceholder is the one placeholder a url of a PIP gets a value for.
+const urlPlaceholder = "subject.id"
+
 // callURL returns the url a call of a PIP whose url is written as url
-// calls, value giving the value of each placeholder of the subject or the
-// resource, nil for none, and why the agent does not call it otherwise. A
-// placeholder without a value stays as written, and so does a placeholder of
-// another source; either keeps a { that a url refuses. A value before the
-// path would name the host the agent's token is sent to.
+// calls, value giving the value of ${subject.id}, nil for none, and why the
+// agent does not call it otherwise: the url holds another placeholder, which
+// the legacy service either refuses at save or leaves as written; holds
+// ${subject.id} before its path, where the value would name the host the
+// agent's token goes to; has no value for it, or a value [urlValueError]
+// refuses; or [regobuiltins.CheckURL] refuses the url built. The error names
+// the placeholder, or the first character of the value it refuses, and not
+// the value, which comes from the caller.
 func callURL(url string, value func(expr string) jsonvalue.Value) (string, error) {
 	path := urlPathStart(url)
-	var u urlBuilder
+	var b strings.Builder
 	last := 0
 	for _, loc := range placeholderRE.FindAllStringIndex(url, -1) {
-		u.text(url[last:loc[0]])
+		b.WriteString(url[last:loc[0]])
 		last = loc[1]
 		m := url[loc[0]:loc[1]]
-		expr := m[2 : len(m)-1]
-		var v jsonvalue.Value
-		if strings.HasPrefix(expr, "subject.") || strings.HasPrefix(expr, "resource") {
-			v = value(expr)
+		if m[2:len(m)-1] != urlPlaceholder {
+			return "", fmt.Errorf("the url holds %s, and only ${%s} gets a value in a url", m, urlPlaceholder)
 		}
-		switch {
-		case v == nil:
-			return "", fmt.Errorf("the url keeps %s as written, since no value is put in for it, and a url refuses its {", m)
-		case loc[0] < path && !strings.Contains(url, "://"):
-			return "", fmt.Errorf("the url has no scheme and host, so no value is put in, %s included", m)
-		case loc[0] < path:
-			return "", fmt.Errorf("the placeholder %s is in the host of the url, where no value is put", m)
-		case !u.value(v):
-			return "", fmt.Errorf("%s selects nothing, so it has no text to put in the url", m)
+		if loc[0] < path {
+			return "", fmt.Errorf("the url holds %s before its path, where no value is put", m)
 		}
+		v := value(urlPlaceholder)
+		if v == nil {
+			return "", fmt.Errorf("%s has no value to put in the url", m)
+		}
+		s := valueText(v)
+		if err := urlValueError(s); err != nil {
+			return "", fmt.Errorf("the value of %s %w", m, err)
+		}
+		b.WriteString(s)
 	}
-	u.text(url[last:])
-	return u.url()
+	b.WriteString(url[last:])
+	s := b.String()
+	if err := regobuiltins.CheckURL(s); err != nil {
+		return "", err
+	}
+	return s, nil
 }
 
-// urlRefused holds the characters java.net.URI refuses in a url; it refuses a
-// second # too.
-const urlRefused = " \"<>\\^`{|}"
+// urlValueError returns why the text s of a value does not go into a url,
+// nil where it does: it is empty, it is . or .., or it holds a character
+// other than the unreserved ones of RFC 3986, A to Z, a to z, 0 to 9, -, .,
+// _, and ~. Such a value stands as written where percent-encoding would
+// give the same text, so the url is the one the legacy service calls; and it
+// can make no other path, query, or fragment of the url than the one the
+// declaration writes.
+func urlValueError(s string) error {
+	switch s {
+	case "":
+		return errors.New("is empty")
+	case ".", "..":
+		return fmt.Errorf("is %q, which names another segment of the path", s)
+	}
+	for _, r := range s {
+		if !unreserved(r) {
+			return fmt.Errorf("holds %q, which a value in a url may not hold", string(r))
+		}
+	}
+	return nil
+}
+
+// unreserved reports whether r is an unreserved character of RFC 3986.
+func unreserved(r rune) bool {
+	return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' ||
+		r == '-' || r == '.' || r == '_' || r == '~'
+}
 
 // urlPathStart returns the offset in url, a url as a declaration writes it,
 // where its path begins: past the host of a url with a scheme, and the end of
@@ -308,87 +344,6 @@ func pathSegment(v jsonvalue.Value) (string, bool) {
 		return "", false
 	}
 	return neturl.PathEscape(s), true
-}
-
-// urlBuilder builds the url of a call, the values of its placeholders put in
-// as written, not percent-encoded, as the legacy service substitutes them.
-type urlBuilder struct {
-	b strings.Builder
-	// values holds the offsets in b of the text each value put in, from
-	// and to.
-	values [][2]int
-}
-
-// text appends s, a part of the url as written.
-func (u *urlBuilder) text(s string) { u.b.WriteString(s) }
-
-// value appends the text of v ([valueText]), and false for an empty list,
-// which a source that selected nothing gives: it has no text to put in.
-func (u *urlBuilder) value(v jsonvalue.Value) bool {
-	if l, ok := v.([]jsonvalue.Value); ok && len(l) == 0 {
-		return false
-	}
-	from := u.b.Len()
-	u.b.WriteString(valueText(v))
-	u.values = append(u.values, [2]int{from, u.b.Len()})
-	return true
-}
-
-// url returns the url built, and an error where the agent does not call it, so
-// that its source fails: a url with a character of [urlRefused], which
-// java.net.URI refuses too, so the legacy service's call fails before it is
-// made; a url with a second # or one that package net/url does not parse;
-// and a url whose path has a segment that a value put in or touches and
-// that is empty, . or .., which would call another resource of the service
-// than the one the template names.
-func (u *urlBuilder) url() (string, error) {
-	s := u.b.String()
-	if strings.ContainsAny(s, urlRefused) {
-		return "", errors.New("the url has a space, a quote, or another character a url refuses")
-	}
-	if strings.Count(s, "#") > 1 {
-		return "", errors.New("the url has a second #")
-	}
-	parsed, err := neturl.Parse(s)
-	if err != nil {
-		var ue *neturl.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return "", fmt.Errorf("the url does not parse: %w", err)
-	}
-	start := len(s)
-	if parsed.Host != "" {
-		i := strings.Index(s, "://") + 3
-		if j := strings.IndexAny(s[i:], "/?#"); j >= 0 {
-			start = i + j
-		}
-	} else if j := strings.IndexByte(s, '/'); j >= 0 {
-		start = j
-	}
-	end := len(s)
-	if j := strings.IndexAny(s[start:], "?#"); j >= 0 {
-		end = start + j
-	}
-	// each segment of the path, from just past its / to the next / or end
-	for from := start; from < end; {
-		from++
-		to := strings.IndexByte(s[from:end], '/')
-		if to < 0 {
-			to = end
-		} else {
-			to += from
-		}
-		if seg := s[from:to]; seg == "" || seg == "." || seg == ".." {
-			for _, v := range u.values {
-				if v[0] <= to && v[1] >= from {
-					return "", fmt.Errorf("a value makes a segment of the path of the url %q", seg)
-				}
-			}
-		}
-		from = to
-	}
-	return s, nil
 }
 
 func mapsKeys(m map[string]string) func(func(string) bool) {
@@ -439,11 +394,24 @@ func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 // holds the state of its record.
 const queryState = "state"
 
+// queryWhy names the member of the q of a call the agent refuses to make
+// for its url that holds the reason ([refusedCall]).
+const queryWhy = "why"
+
 // stateCall returns the q of a call of the source pip the agent does not
 // make, whose record has the state st.
 func stateCall(pip string, st spectables.State) *ast.Term {
 	return ast.ObjectTerm(ast.Item(ast.StringTerm(queryState), ast.StringTerm(string(st))),
 		ast.Item(ast.StringTerm("pip"), ast.StringTerm(pip)))
+}
+
+// refusedCall returns the q of a call of the source pip the agent does not
+// make because its url, or a value put into it, is refused for why: its
+// record has the state ERROR, and [failedCall] logs why.
+func refusedCall(pip, why string) *ast.Term {
+	q := stateCall(pip, spectables.StateError)
+	q.Value.(ast.Object).Insert(ast.StringTerm(queryWhy), ast.StringTerm(why))
+	return q
 }
 
 // callState returns the state of q, a call the agent does not make, and
@@ -463,13 +431,22 @@ func callState(q *ast.Term) (spectables.State, bool, error) {
 // failedCall returns the function [sourceRecord] calls where the record of
 // the call q ends in state ERROR, whether the call was not made, failed, or
 // answered what the source cannot read: it records the source q names as
-// failed ([regobuiltins.NoteFailed]), so that the reason of a denial names it.
+// failed ([regobuiltins.NoteFailed]), so that the reason of a denial names it,
+// and, for a call refused for its url ([refusedCall]), logs why
+// ([regobuiltins.NoteRefused]).
 func failedCall(bctx rego.BuiltinContext, q *ast.Term) func() {
 	return func() {
-		if t := q.Get(ast.StringTerm("pip")); t != nil {
-			pip, _ := t.Value.(ast.String)
-			regobuiltins.NoteFailed(bctx.Context, string(pip))
+		t := q.Get(ast.StringTerm("pip"))
+		if t == nil {
+			return
 		}
+		pip, _ := t.Value.(ast.String)
+		if w := q.Get(ast.StringTerm(queryWhy)); w != nil {
+			why, _ := w.Value.(ast.String)
+			regobuiltins.NoteRefused(bctx.Context, string(pip), string(why))
+			return
+		}
+		regobuiltins.NoteFailed(bctx.Context, string(pip))
 	}
 }
 

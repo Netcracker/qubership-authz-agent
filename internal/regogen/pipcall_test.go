@@ -509,25 +509,20 @@ func TestPIPCall_ReadsTheAnswerInTheCodingTheAgentAsksFor(t *testing.T) {
 	}
 }
 
-// TestPIPFunction_PutsTheValuesOfTheURLInAsWritten: a value put into the url
-// of a PIP is not percent-encoded, as the legacy service substitutes it: a #
-// starts the fragment, a ? the query, a / another segment, and a & another
-// parameter of the query.
+// A value of ${subject.id} made of the unreserved characters of RFC 3986
+// goes into the url as written, the same text percent-encoding would give.
 func TestPIPFunction_PutsTheValuesOfTheURLInAsWritten(t *testing.T) {
 	const (
-		inPath  = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/r28s/${subject.id}"}`
+		inPath  = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/r28s/${subject.id}/roles"}`
 		inQuery = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u?id=${subject.id}"}`
 	)
 	tests := []struct{ name, decl, id, url string }{
-		{"a plain value", inPath, `alice`, `http://g/r28s/alice`},
-		{"a fragment in the path", inPath, `r28#x`, `http://g/r28s/r28#x`},
-		{"a query in the path", inPath, `r28?x`, `http://g/r28s/r28?x`},
-		{"a segment in the path", inPath, `a/b`, `http://g/r28s/a/b`},
-		{"a percent-encoded text", inPath, `a%20b`, `http://g/r28s/a%20b`},
-		{"dots inside a segment", inPath, `a..`, `http://g/r28s/a..`},
-		{"a parameter of the query", inQuery, `a&all=true`, `http://g/u?id=a&all=true`},
-		{"a fragment in the query", inQuery, `x#y`, `http://g/u?id=x#y`},
-		{"an empty value in the query", inQuery, ``, `http://g/u?id=`},
+		{"every unreserved character in the path", inPath, `aZ09-._~`, `http://g/r28s/aZ09-._~/roles`},
+		{"every unreserved character in the query", inQuery, `aZ09-._~`, `http://g/u?id=aZ09-._~`},
+		{"dots inside a segment", inPath, `a..`, `http://g/r28s/a../roles`},
+		{"three dots", inPath, `...`, `http://g/r28s/.../roles`},
+		{"a value after a percent sign of the url", `{"name": "subject.g", "pipType": "GENERAL",
+			"url": "http://g/%${subject.id}"}`, `41`, `http://g/%41`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -537,14 +532,6 @@ func TestPIPFunction_PutsTheValuesOfTheURLInAsWritten(t *testing.T) {
 					"pip": "subject.g", "body": {"requestAttributes": null}}`}})
 		})
 	}
-	t.Run("a HEADER PIP", func(t *testing.T) {
-		const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/h/${subject.who}"},
-			{"name": "subject.who", "pipType": "HEADER", "header": "X-Who"}`
-		req := Request{Values: map[string]Resolved{}, Headers: map[string]string{"x-who": "bob?all=true#"}}
-		checkPIPCases(t, decl, req, []pipCase{{name: "a HEADER PIP", response: answer, state: "VALUE",
-			want: `{"method": "POST", "url": "http://g/h/bob?all=true#", "headers": {}, "raise_error": false,
-				"pip": "subject.g", "body": {"requestAttributes": null}}`}})
-	})
 }
 
 // TestPIPFunction_FilteredAndUntypedPIPsAreGeneral: a FILTERED PIP and a
@@ -568,9 +555,13 @@ func TestPIPFunction_FilteredAndUntypedPIPsAreGeneral(t *testing.T) {
 }
 
 // TestPIPFunction_MakesNoCall: where the agent does not call the PIP, its
-// record has the state of the case whatever the PIP would answer.
+// record has the state of the case. The mock answers every request with a
+// value, so a record of state ERROR shows that no call was made.
 func TestPIPFunction_MakesNoCall(t *testing.T) {
-	const general = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}"}`
+	const (
+		general = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}/roles"}`
+		inQuery = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u?id=${subject.id}"}`
+	)
 	tests := []struct {
 		name, decl string
 		req        Request
@@ -583,43 +574,90 @@ func TestPIPFunction_MakesNoCall(t *testing.T) {
 			Claims: mustDecode(t, `{"level": "External"}`).(*jsonvalue.Object)}, "ERROR"},
 		{"a token of level m2m", general, Request{Values: subjectValues(t, `"u1"`),
 			Claims: mustDecode(t, `{"level": "M2M"}`).(*jsonvalue.Object)}, "ERROR"},
-		{"a value java.net.URI refuses in the url", general, Request{Values: subjectValues(t, `"u 1"`)}, "ERROR"},
+		{"a / in the value", general, Request{Values: subjectValues(t, `"a/b"`)}, "ERROR"},
+		{"a ? in the value", general, Request{Values: subjectValues(t, `"r28?x"`)}, "ERROR"},
+		{"a # in the value", general, Request{Values: subjectValues(t, `"r28#x"`)}, "ERROR"},
+		{"a & in the value in the query", inQuery, Request{Values: subjectValues(t, `"a&all=true"`)}, "ERROR"},
+		{"a % in the value", general, Request{Values: subjectValues(t, `"a%20b"`)}, "ERROR"},
+		{"a percent-encoded dot segment", general, Request{Values: subjectValues(t, `"%2E%2E"`)}, "ERROR"},
+		{"a ; in the value", general, Request{Values: subjectValues(t, `"bob;x"`)}, "ERROR"},
+		{"a + in the value in the query", inQuery, Request{Values: subjectValues(t, `"a+b"`)}, "ERROR"},
+		{"a space in the value", general, Request{Values: subjectValues(t, `"u 1"`)}, "ERROR"},
+		{"a letter outside ASCII in the value", general, Request{Values: subjectValues(t, `"é"`)}, "ERROR"},
+		{"an empty value", general, Request{Values: subjectValues(t, `""`)}, "ERROR"},
+		{"an empty value in the query", inQuery, Request{Values: subjectValues(t, `""`)}, "ERROR"},
+		{"the value .", general, Request{Values: subjectValues(t, `"."`)}, "ERROR"},
+		{"the value ..", general, Request{Values: subjectValues(t, `".."`)}, "ERROR"},
+		{"an empty collection", general,
+			Request{Values: map[string]Resolved{`["subj","id"]`: {State: "EMPTY_COLL"}}}, "ERROR"},
+		{"an absent subject.id", general,
+			Request{Values: map[string]Resolved{`["subj","id"]`: {State: "ABSENT"}}}, "ERROR"},
+		{"a HEADER PIP in the url",
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/h/${subject.who}"},
+			{"name": "subject.who", "pipType": "HEADER", "header": "X-Who"}`,
+			Request{Values: subjectValues(t, `"u1"`), Headers: map[string]string{"x-who": "bob"}}, "ERROR"},
+		{"a TOKEN PIP in the url",
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/t/${subject.dept}"},
+			{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}`,
+			Request{Values: subjectValues(t, `"u1"`), Claims: mustDecode(t, `{"dept": "d1"}`).(*jsonvalue.Object)}, "ERROR"},
+		{"another attribute of the subject in the url",
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/n/${subject.name}"}`,
+			Request{Values: map[string]Resolved{`["subj","id"]`: {State: "VALUE", Value: "u1"},
+				`["subj","name"]`: {State: "VALUE", Value: "bob"}}}, "ERROR"},
 		{"a placeholder of another source in the url",
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${tenant}"}`,
-			Request{Values: map[string]Resolved{}}, "ERROR"},
+			Request{Values: subjectValues(t, `"u1"`)}, "ERROR"},
 		{"a resource placeholder in the url",
-			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${resource.a}"}`,
-			Request{Values: map[string]Resolved{}}, "ERROR"},
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${resource.x}"}`,
+			Request{Values: subjectValues(t, `"u1"`), Body: Body{Resource: mustDecode(t, `{"x": "r1"}`), HasResource: true}},
+			"ERROR"},
 		{"the resource as a placeholder in the url",
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${resource}"}`,
-			Request{Values: map[string]Resolved{}, Body: Body{Resource: "r1", HasResource: true}}, "ERROR"},
-		{"a dot segment in the path", general, Request{Values: subjectValues(t, `".."`)}, "ERROR"},
-		{"a dot segment a value adds to the path", general, Request{Values: subjectValues(t, `"bob/../admin"`)},
-			"ERROR"},
-		{"an empty segment a value adds to the path",
-			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}/roles"}`,
-			Request{Values: subjectValues(t, `"a/"`)}, "ERROR"},
-		{"a second fragment", `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}#f"}`,
-			Request{Values: subjectValues(t, `"x#y"`)}, "ERROR"},
-		{"a percent sign that starts no escape", general, Request{Values: subjectValues(t, `"50%"`)}, "ERROR"},
-		{"an empty value in the path", general, Request{Values: subjectValues(t, `""`)}, "ERROR"},
-		{"an empty collection in the path", general,
-			Request{Values: map[string]Resolved{`["subj","id"]`: {State: "EMPTY_COLL"}}}, "ERROR"},
-		{"a token claim path that selects nothing in the path",
-			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/t/${subject.none}/x"},
-			{"name": "subject.none", "pipType": "TOKEN", "claim": "$..x"}`,
-			Request{Values: map[string]Resolved{}, Claims: mustDecode(t, `{"sub": "u1"}`).(*jsonvalue.Object)}, "ERROR"},
+			Request{Values: subjectValues(t, `"u1"`), Body: Body{Resource: "r1", HasResource: true}}, "ERROR"},
 		{"a placeholder in the host of the url",
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://${subject.id}/u"}`,
 			Request{Values: subjectValues(t, `"g"`)}, "ERROR"},
 		{"a placeholder that is the whole url",
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "${subject.id}"}`,
-			Request{Values: subjectValues(t, `"http://g/u"`)}, "ERROR"},
+			Request{Values: subjectValues(t, `"g"`)}, "ERROR"},
+		{"a url with a second #",
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}#f#g"}`,
+			Request{Values: subjectValues(t, `"u1"`)}, "ERROR"},
+		{"a percent sign of the url that starts no escape", `{"name": "subject.g", "pipType": "GENERAL",
+			"url": "http://g/50%/${subject.id}"}`, Request{Values: subjectValues(t, `"u1"`)}, "ERROR"},
 		{"no url", `{"name": "subject.g", "pipType": "GENERAL"}`, Request{Values: map[string]Resolved{}}, "PIP_NULL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			checkPIPCases(t, tt.decl, tt.req, []pipCase{{name: tt.name, response: answer, state: tt.state}})
+		})
+	}
+}
+
+// callURL names the placeholder, or the first character of the value it
+// refuses, and not the value, which the caller chose; the agent's log
+// carries the text.
+func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
+	for _, tc := range []struct{ name, url, id, want string }{
+		{"a ? and a # in the value", "http://g/u/${subject.id}", "bob?all=true#",
+			`the value of ${subject.id} holds "?", which a value in a url may not hold`},
+		{"a letter outside ASCII", "http://g/u/${subject.id}", "aé", `the value of ${subject.id} holds "é", ` +
+			`which a value in a url may not hold`},
+		{"the value ..", "http://g/u/${subject.id}", "..", `the value of ${subject.id} is "..", which names ` +
+			`another segment of the path`},
+		{"another placeholder", "http://g/h/${subject.who}", "bob",
+			`the url holds ${subject.who}, and only ${subject.id} gets a value in a url`},
+		{"a placeholder in the host", "http://${subject.id}/u", "g",
+			`the url holds ${subject.id} before its path, where no value is put`},
+		{"a url of the scheme ftp", "ftp://g/${subject.id}", "u1",
+			`the url has the scheme ftp; a call is made over http or https`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := callURL(tc.url, func(string) jsonvalue.Value { return tc.id })
+
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("callURL(%s) with ${subject.id} = %q: %v, want %q", tc.url, tc.id, err, tc.want)
+			}
 		})
 	}
 }

@@ -34,6 +34,11 @@ func TestCheckRedirect_ComparesHostsByteWise(t *testing.T) {
 		{"a host that folds to the declared one in Unicode alone", "http://σ.example/a", "http://ς.example/b",
 			"another host"},
 		{"a port of 1000 digits", "http://pip.example/a", "http://pip.example:" + longPort + "/b", "another port"},
+		{"a host that is a prefix of the declared one", "http://pip.example.com/a", "http://pip.example/b",
+			"another host"},
+		{"a host that extends the declared one", "http://pip.example/a", "http://pip.example.com/b", "another host"},
+		{"the host in capitals up to Z", "http://pip.examplez/a", "http://PIP.EXAMPLEZ/b", ""},
+		{"the declared host in capitals up to Z", "http://PIP.EXAMPLEZ/a", "http://pip.examplez/b", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			from, to := mustURL(t, tc.from), mustURL(t, tc.to)
@@ -63,8 +68,9 @@ func TestCheckRedirect_LabelsEachRefusalWithItsOutcome(t *testing.T) {
 	}{
 		{"another host", "http://pip.example/a", "http://other.example/b", 1, redirectAnotherHost},
 		{"another port", "http://pip.example/a", "http://pip.example:8080/b", 1, redirectAnotherPort},
+		{"http to https on port 443", "http://pip.example/a", "https://pip.example/b", 1, redirectScheme},
 		{"http to https on a port other than 443", "http://pip.example/a", "https://pip.example:8443/b", 1,
-			redirectAnotherPort},
+			redirectScheme},
 		{"https to http", "https://pip.example/a", "http://pip.example/b", 1, redirectScheme},
 		{"the 6th redirect", "http://pip.example/a", "http://pip.example/b", 6, redirectTooMany},
 	} {

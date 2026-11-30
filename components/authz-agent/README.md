@@ -134,6 +134,26 @@ A bulk request of 50 items, each reading one FILTERED PIP with a request of its 
 caller that gives up and retries adds the calls of its new request to those still waiting. A deadline for the whole
 request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz-agent/issues/372).
 
+### The url of a PIP
+
+The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its
+value goes into the url as written, and it may hold only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and
+`~`, and may not be empty, `.`, or `..`. For any other value the agent makes no call: the source fails, the reason of
+a denial reads `PIP resolution failed: subject.g`, and the agent's log has a warning that names the PIP and the first
+character it refused:
+
+```text
+PIP "subject.g": call not made: the value of ${subject.id} holds "?", which a value in a url may not hold, so the PIP fails
+```
+
+The warning is written once for each PIP and reason.
+
+Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
+gets no value, and neither does `${subject.id}` in the host. The agent lists such a PIP under `failures` at load and
+never calls it, so every condition that reads it finds the source failed. The same holds for a url whose scheme is not
+`http` or `https`, that names no host, or that does not parse. `requestAttributes` are not limited this way: their
+values go into the JSON body of the request.
+
 ### Status codes and redirects of a PIP
 
 A PIP, the entitlements service, and the permission scope are read only from an answer with status 200. Any other
@@ -141,26 +161,34 @@ status fails the source, 204 and every other 2xx included: a DENY rule over a fa
 `subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
 the source after `PIP resolution failed`, then the status, for example
 `PIP resolution failed: subject.g; PIP "subject.g" answered 204; only 200 is read`. The reason reaches the caller and
-names no url: the url, without its query and cut to 256 bytes, is in a warning of the agent's log, written once for
-each PIP, status, and origin that answered it.
+names no url: the url, without its user information, query, and fragment and cut to 256 bytes, is in a warning of the
+agent's log.
 
 A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all three hold:
 
 - the `Location` names the host of the url the call started from;
-- the redirect is at most the 5th of the call;
-- the `Location` keeps the scheme and the port of the request it answers, or moves from `http` to `https` on port 443.
+- the `Location` keeps the scheme and the port of that url, so a move from `http` to `https` is not followed;
+- the redirect is at most the 5th of the call.
 
 The agent sends its token on each request it follows.
 
 301, 302, and 303 turn a POST into a GET without a body; 307 and 308 send the method and the body again. A redirect
 that breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
-`another host`, `another port`, `another scheme`, `http to https on a port other than 443`, or `more than 5 redirects`,
-as in `PIP "subject.g": redirect not followed: another host`.
+`another host`, `another port`, `another scheme`, or `more than 5 redirects`, as in
+`PIP "subject.g": redirect not followed: another host`.
 
-`authz_agent_pip_redirects_total` on `/prometheus` counts the redirects by `pip` and `outcome`: `followed`,
-`another_host`, `another_port`, `another_scheme`, or `too_many`. The first redirect of a PIP to an origin (a scheme,
-host, and port) writes a warning that names both urls without their queries. The agent remembers 1024 warnings of
-redirects and statuses together, and past them a new one is not written. A PIP that redirects at all has a url to replace with the address that answers.
+`authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the
+permission scope by `pip` and `outcome`: `ok` (status 200), `status` (any other status), `timeout`, `transport`,
+`too_big` (a body over 8 MiB), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see
+[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source. The first failure of a PIP writes a
+warning that names its url, and so does each failure of another kind or from another origin. The next call of that PIP
+that answers 200 writes an informational record, and the failure after it warns again.
+
+`authz_agent_pip_redirects_total` counts the redirects by `pip` and `outcome`: `followed`, `another_host`,
+`another_port`, `another_scheme`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and port)
+that the call follows writes a warning that names both urls without their queries. The agent keeps 1024 such
+warnings in memory, together with the failing PIPs and the refused urls, and past that bound writes no new one. A PIP
+that redirects at all should have its url set to the final address, the one that answers 200.
 
 ## The tenant of a request
 

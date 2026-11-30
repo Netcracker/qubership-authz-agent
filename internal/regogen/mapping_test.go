@@ -223,9 +223,8 @@ func TestTheIndexOfAMappingTableMatchesAsEqualsString(t *testing.T) {
 
 // A PIP request that reads ${subject.permissions} carries the permissions
 // the mapping tables grant whether or not a condition of the tenant reads
-// subject.permissions: in requestAttributes, inside a nested object, and in
-// the query of the url. Without a MAPPING PIP the placeholder is null, the
-// control.
+// subject.permissions: in requestAttributes and inside a nested object.
+// Without a MAPPING PIP the placeholder is null.
 func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *testing.T) {
 	const grants = `{"name": "subject.permissions", "pipType": "MAPPING",
 		"customMapping": {"subject.roles": {"admin": ["p1"]}}, "productMapping": null}`
@@ -239,7 +238,6 @@ func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *test
 			`"body": {"requestAttributes": {"p": ["p1"]}}`},
 		{"a nested object", general(`", "requestAttributes": {"o": {"p": "${subject.permissions}"}}`) + ", " + grants,
 			`"body": {"requestAttributes": {"o": {"p": ["p1"]}}}`},
-		{"the query of the url", general(`?p=${subject.permissions}"`) + ", " + grants, `"url": "http://g?p=[p1]"`},
 		{"no MAPPING PIP", general(`", "requestAttributes": {"p": "${subject.permissions}"}`),
 			`"body": {"requestAttributes": {"p": null}}`},
 	} {
