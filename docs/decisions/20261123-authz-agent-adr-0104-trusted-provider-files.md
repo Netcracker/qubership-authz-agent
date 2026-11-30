@@ -38,8 +38,9 @@ kichasov
   Kubernetes token). It also deletes ADR-0091 R2 with the member `caFile`. It deletes the terms Trusted providers file,
   Marked provider, File token, and Realm token, points the other terms for providers and tokens at this record, drops
   discovery from the term Load, and restates ADR-0091 R14, R16, R17, R19, R21, R29, R34, R35, R37, R48, R52, R54, R60,
-  R75, A2, A8, and A15 in the terms of this record. It leaves the chart rules ADR-0091 R13, R64, and R72 as they are
-  (Follow-ups).
+  A2, A8, and A15 in the terms of this record. It makes ADR-0091 R75 let a log line name the `iss` of an unverified
+  token, not only its realm, and leaves the rendering of that value to the logger. It leaves the chart rules ADR-0091
+  R13, R64, and R72 as they are (Follow-ups).
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
   the M2M test of an identity-provider token (ADR-0092 R6, R21) and of a Kubernetes token (ADR-0092 R7), the kinds of
   token that `Authorization` accepts (ADR-0092 R11), and ADR-0092 R15, under which `M2M_AUTH_MODE` changes no token
@@ -159,13 +160,16 @@ the configured `jwksUri`.
   are equal. A `single` and a `realms` provider overlap when the `issuer` of the `single` one, taken as an `iss`,
   matches the `realms` one under R19.
 - **R18** (`keys`). Every error with which this record stops the start names the provider directory, the entry, or the
-  provider file at fault, the member at fault where there is one, and the key of the provider where the fault lies in
-  a provider. An error under R6 names the schema by its `$id`. For a key or a member that the schema does not accept in
+  provider file at fault, the member at fault where there is one, and the key of the provider where the fault lies in a
+  provider. An error under R6 names the schema by its `$id`. For a key or a member that the schema does not accept in
   its place, the error names the keys or members that it accepts there; for a value outside a list of values, it names
   that list; and for any other value that the schema refuses, it names the type, the length, or the pattern that the
-  value does not meet. An error about a member that only the other provider accepts also names the key of that
-  provider. An error under R4 for a missing provider directory says that no setting changes its path. An error under
-  R16 or R17 names both providers, each with its provider file.
+  value does not meet. An error about a member that only the other provider accepts also names the key of that provider.
+  An error under R2 says what a provider file is and which entries the agent skips. An error under R4 for a missing
+  provider directory says that no setting changes its path. An error under R12 names the condition of R20 that the name
+  does not meet. An error under R16 or R17 names both providers, each with its provider file. An error under R28 names
+  the hosts of an in-cluster address that `jwksUri` may name, and says that where the API server serves its keys without
+  a token, a provider without `jwksBearerTokenFile` is the other way out.
 
 #### The source of a token
 
@@ -180,9 +184,10 @@ the configured `jwksUri`.
 - **R21** (`verify`). A token whose `iss` is missing or matches no provider under R19 is refused with
   `TOKEN_ISSUER_UNKNOWN`.
 - **R30** (`handler`). The line that a refusal with `TOKEN_ISSUER_UNKNOWN` writes in the application log (ADR-0095 R14)
-  names the `iss` of the token, in quotes as text taken from the token and cut to its first 200 bytes, or says that the
-  token holds no `iss`. An `Incoming-Token` that fails with `TOKEN_ISSUER_UNKNOWN` writes such a line too, rate-limited
-  per client address and reason code as ADR-0095 R12 limits audit records.
+  names the `iss` of the token, or says that the token holds none. A limit per client address and reason code like that
+  of ADR-0095 R12 bounds these lines: past it, the line of a refusal leaves the `iss` out. An `Incoming-Token` that
+  fails with `TOKEN_ISSUER_UNKNOWN` writes such a line within a limit of the same kind, and none past it. The two
+  headers count against limits of their own.
 - **R22** (`verify`). A token whose source under R19 is the provider `kubernetes` is a Kubernetes token, and a token
   whose source is the provider `identity-provider` or one of its realms is an identity-provider token. The key of the
   provider alone decides the kind: no other member of the provider, its `type` included, and no claim of the token
@@ -204,10 +209,8 @@ the configured `jwksUri`.
   `kubernetes` names (R14), it reads the `iss` of the token in it without checking its signature, and logs at most one
   warning:
   1. when the token holds no `iss` that the agent can read, a warning that says so;
-  2. when the `iss` is `kubernetes/serviceaccount`, a warning that the file holds a token from a Secret rather than a
-     projected token, and the agent compares nothing;
-  3. otherwise, when the `iss` differs byte for byte from the `issuer` of the provider, a warning that names both
-     values and says to set `issuer` to the `iss` of the token.
+  2. otherwise, when the `iss` differs byte for byte from the `issuer` of the provider, a warning that names both
+     values.
 
   Each warning names the provider file and the file that `jwksBearerTokenFile` names, and never holds the token. The
   warning changes neither the start nor readiness. Without `jwksBearerTokenFile` the agent compares nothing.
@@ -305,8 +308,9 @@ every verified token carries an `iss` in a form that the configuration names (R1
 a token has one source and no rule has to choose between providers (R17, R19). A wrong `issuerTemplate`, or a wrong
 `issuer` that R29 does not catch, shows only in refusals with `TOKEN_ISSUER_UNKNOWN`, and the `iss` in the log line of
 such a refusal shows which byte differs, where the reason code alone does not (R30). An unverified `iss` is text that
-the sender of the token chose, so the line quotes it and cuts it, and a stream of `Incoming-Token` values with invented
-issuers writes no more lines than the limit allows (R30; ADR-0091 R75).
+the sender of the token chose, in either header, so the limit bounds how often such text reaches the log, and a stream
+of tokens with invented issuers names no more of them than the limit allows (R30; ADR-0091 R75). Keeping each record of
+the log on one line is the job of the logger, for every message alike.
 
 A token selects its source but names no address: the keys come from the `jwksUri` that the operator wrote, so a token
 cannot send the agent to a server of its choosing (R23). A configured `jwksUri` needs no discovery document, whose
@@ -346,8 +350,8 @@ while every token that the API server signs gets `TOKEN_ISSUER_UNKNOWN` (R21). T
 from the API server of the cluster, so its `iss` shows the issuer that the provider should name, and a warning at the
 start points at the mistake before the refusals do. The comparison only warns: the agent reads the token without
 checking its signature, and a token from a Secret names `kubernetes/serviceaccount` in `iss` whatever the `issuer`
-(Context), so the token never becomes a second source of the issuer. The agent logs one warning for a token from a
-Secret and another for a wrong `issuer`, so the operator knows whether to change the token file or `issuer` (R29).
+(Context), so the token never becomes a second source of the issuer. Advice to copy the `iss` of the token into
+`issuer` would be wrong for a token from a Secret, so the warning names both values without advice (R29).
 
 `audience` has no default, so a file for the provider `identity-provider` states whether `aud` is checked. The
 platform's Keycloak has no audience mapper that names the services of an installation, so a file for it sets `ignore`,
@@ -444,8 +448,8 @@ Negative:
   to the provider files in one change.
 - An editor checks a provider file against the schema in `main`, which its `$id` names, so a member that `main` gains
   after a release passes in the editor and stops the start of that release of the agent (R6, R18).
-- An entry of the provider directory that is not a provider file, such as a backup copy of a provider file or the
-  `lost+found` directory of a disk volume, stops the start until it is removed (R2).
+- An entry of the provider directory that is not a provider file, such as a backup copy of a provider file, stops the
+  start until it is removed (R2).
 - No check tells the platform's Keycloak from another identity provider that a provider file describes under the key
   `identity-provider`. The tokens of such a provider are identity-provider tokens, so they pass the M2M test of ADR-0092
   R6 and R21 with whatever claims that provider signs (R22).
@@ -460,10 +464,10 @@ Negative:
   that the agent holds fail, until the provider file names the new `issuerTemplate` and the new address of the keys
   (R19, R21, R23).
 - A wrong `issuer` or `issuerTemplate` leaves the Pod ready: the keys of the provider still load from `jwksUri`, and
-  every token of the provider gets `TOKEN_ISSUER_UNKNOWN`, whose log line names the `iss` of the token (R19, R21, R30).
-  For the provider `kubernetes` the issuer is a value set for each cluster, where A6 would read it from a token that the
-  kubelet writes, so a wrong value refuses every token that the API server signs, in a Pod that is ready. For the
-  provider `kubernetes` with `jwksBearerTokenFile`, R29 logs a warning at the start.
+  every token of the provider gets `TOKEN_ISSUER_UNKNOWN`, whose log line names the `iss` of the token within the limit
+  of R30 (R19, R21, R30). For the provider `kubernetes` the issuer is a value set for each cluster, where A6 would read
+  it from a token that the kubelet writes, so a wrong value refuses every token that the API server signs, in a Pod that
+  is ready. For the provider `kubernetes` with `jwksBearerTokenFile`, R29 logs a warning at the start.
 - In a cluster whose DNS domain is not `cluster.local`, the full name of the API server,
   `kubernetes.default.svc.<domain>`, is not an in-cluster address, so a provider `kubernetes` with `jwksBearerTokenFile`
   names `kubernetes.default.svc` in `jwksUri` (R28).
@@ -493,9 +497,6 @@ Negative:
   that claim among the verified claims (ADR-0091 R54). Its kind is identity-provider (R22), so no check of ADR-0094
   compared the namespace in it with the namespaces of the installation. A policy that reads that namespace without
   checking the kind trusts what the identity provider wrote.
-- A token from a Secret in `jwksBearerTokenFile` gets the warning of R29 at every start, and the `issuer` of the
-  provider `kubernetes` is then compared with nothing. A projected token, such as the one that ADR-0094 R26 mounts,
-  names the issuer of the API server.
 - A provider `kubernetes` without `jwksBearerTokenFile` may name the issuer and the keys of the API server of another
   cluster, because R28 limits the address of its keys only when that member is set (R24, R28). The tokens of that
   cluster are then Kubernetes tokens, ADR-0094 R17 compares only the names of their namespaces, which another cluster

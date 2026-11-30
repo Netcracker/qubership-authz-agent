@@ -38,8 +38,8 @@ kichasov
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the provider files and the words for providers, realms, sources, issuers, and the two kinds of token (ADR-0104 R22);
   the source of a token (ADR-0104 R19 to R21), the address of its keys (ADR-0104 R23), the required sources (ADR-0104
-  R25), the check of the `aud` of an identity-provider token (ADR-0104 R26), and the `iss` in the log line of a refusal
-  (ADR-0104 R30).
+  R25), the check of the `aud` of an identity-provider token (ADR-0104 R26), and the `iss` in the log line of a token
+  that fails with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R30).
 
 ## Context
 
@@ -210,7 +210,7 @@ The word Keycloak names the server.
 - **R74** (`verify`). The verification result of a failed token names its source only when the signature of the token
   verified.
 - **R75** (`keys`, `handler`). A line in the application log may name the `iss` of an unverified token, or the realm in
-  it, in quotes and as text taken from the token.
+  it.
 - **R56** (`verify`). The verification result holds no token in its compact form.
 - **R76** (`handler`). The input of policy evaluation holds no token in its compact form.
 - **R57** (`verify`). The verification selects no claims by what a policy declares.

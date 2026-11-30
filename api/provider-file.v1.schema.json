@@ -174,7 +174,7 @@
           ]
         },
         "jwksBearerTokenFile": {
-          "description": "The absolute path of the file whose token goes with each request for the keys (ADR-0104 R14, R24). At start the agent compares the iss of that token with issuer (ADR-0104 R29).",
+          "description": "The absolute path of the file whose token goes with each request for the keys (ADR-0104 R14, R24). Without this member the agent requests the keys with no token, which a standard cluster refuses. At start the agent compares the iss of that token with issuer (ADR-0104 R29).",
           "type": "string",
           "pattern": "^/"
         }
