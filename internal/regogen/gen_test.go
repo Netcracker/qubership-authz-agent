@@ -1069,6 +1069,52 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 	}
 }
 
+// A null on the left of CONTAINS contains nothing, so NOT CONTAINS holds for
+// it, and a subject list of two or more values on the right ends the rule
+// (right_list_scalar_ops). Under PERMIT_UNLESS_DENY a DENY rule permits only
+// when its condition is false, which tells false from undefined.
+func TestNotContainsWithANullOnTheLeft(t *testing.T) {
+	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.id NOT CONTAINS subject.roles", "")
+	for _, tc := range []struct {
+		name, id, roles string
+		want            bool
+	}{
+		{"a null contains no role of one", `null`, `["a"]`, false},
+		{"an id equal to the one role contains it", `"a"`, `["a"]`, true},
+		{"two roles on the right end the rule", `null`, `["a", "b"]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", tc.id),
+				`["subj","roles"]`: resolved(t, "VALUE", tc.roles)}
+			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
+				t.Errorf("allow(subject.id = %s, subject.roles = %s) = %v, want %v", tc.id, tc.roles, got, tc.want)
+			}
+		})
+	}
+}
+
+// A list contains no null on the right of CONTAINS, so NOT CONTAINS holds,
+// unless a null element of the list fails the comparison, which leaves the
+// ALLOW rule undefined.
+func TestNotContainsWithANullOnTheRight(t *testing.T) {
+	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g NOT CONTAINS subject.id", generalPIPs)
+	for _, tc := range []struct {
+		name, g string
+		want    bool
+	}{
+		{"a list without a null holds", `["a", "b"]`, true},
+		{"a null element fails the comparison", `[null, "a"]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g),
+				`["subj","id"]`: resolved(t, "VALUE", `null`)}
+			if got := decideValues(t, tree, DefaultOptions(), values); got != tc.want {
+				t.Errorf("allow(subject.g = %s, subject.id = null) = %v, want %v", tc.g, got, tc.want)
+			}
+		})
+	}
+}
+
 // NOT CONTAINS ANY negates CONTAINS ANY and keeps its undefined cell: a null
 // element on the left fails the comparison against a one-element GENERAL list
 // (SINGLE_ODD) of a boolean, and against a list of null the values are
@@ -4387,6 +4433,8 @@ func TestAPIPResponseTooBigToLookUpReadsAsAFailedPIP(t *testing.T) {
 		{"resource.a != subject.g", "unknown"},
 		{"resource.a IS SUBSET subject.g", "unknown"},
 		{"resource.a IS NOT SUBSET subject.g", "unknown"},
+		{"subject.g == resource.a", "unknown"},
+		{"subject.g IS SUBSET resource.a", "unknown"},
 	} {
 		for _, pipType := range []string{"GENERAL", "FILTERED"} {
 			tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition,

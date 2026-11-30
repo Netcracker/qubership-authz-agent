@@ -48,10 +48,7 @@ var placementGaps = map[string]string{
 // rule, so that no place is checked for them, with the reason. An unlisted
 // condition that does not generate fails the test, and so does a listed one
 // that generates.
-var placementNotPlain = map[string]string{
-	"subject.id NOT CONTAINS subject.g": "the cell of NOT CONTAINS of subject.id over a list from a GENERAL PIP " +
-		"depends on the values, and the generator has no template for it",
-}
+var placementNotPlain = map[string]string{}
 
 // The places a condition can stand in. The condition c reads the operation
 // write wherever it stands, so a request for write in the plain place and a

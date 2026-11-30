@@ -29,8 +29,8 @@ import (
 // permissions and resolve_subject compute them under the agent profile.
 //
 // Each key of a mapping table names a subject attribute, and each value of
-// the attribute that equals a key of the table, as == compares a string,
-// grants the permissions listed under it, in the order the tables list them,
+// the attribute whose text equals a key of the table ignoring case
+// ([mappingKey.match]) grants the permissions listed under it, in the order the tables list them,
 // where a permission is left out when an earlier one has the same [pyKey].
 // productMapping counts only when no MAPPING PIP has a customMapping that is
 // an object, empty or not, or any other value Python counts true; such a
@@ -94,11 +94,8 @@ type mappingIndex struct {
 type mappingKey struct {
 	attr   string
 	grants [][]jsonvalue.Value
-	// byText and byNumber find the values a subject's value equals, as
-	// [legacyvalue.EqualsString] compares: a number by its value, any other
-	// value by its folded text.
-	byText   map[string][]int
-	byNumber map[jsonvalue.Decimal][]int
+	// byText finds the values of the table by their folded text.
+	byText map[string][]int
 }
 
 func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
@@ -124,7 +121,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 			}
 			var keys []mappingKey
 			for _, attr := range obj.Keys() {
-				k := mappingKey{attr: attr, byText: map[string][]int{}, byNumber: map[jsonvalue.Decimal][]int{}}
+				k := mappingKey{attr: attr, byText: map[string][]int{}}
 				t, _ := obj.Get(attr)
 				if table, ok := t.(*jsonvalue.Object); ok {
 					for i, val := range table.Keys() {
@@ -133,9 +130,6 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 						k.grants = append(k.grants, list)
 						f := legacyvalue.Fold(val)
 						k.byText[f] = append(k.byText[f], i)
-						if d, ok := jsonvalue.ParseBigDecimal(val); ok {
-							k.byNumber[d] = append(k.byNumber[d], i)
-						}
 					}
 				}
 				keys = append(keys, k)
@@ -146,18 +140,15 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 	return ix
 }
 
-// match returns the positions of the values of k that equal one of vals,
-// as [legacyvalue.EqualsString] compares a value with a string, in the order
-// of the table.
+// match returns the positions of the values of k whose text equals the text
+// of one of vals ignoring case, in the order of the table: a scalar by its
+// [legacyvalue.Text], so the number 5.0 matches the value "5.0" and not "5",
+// a list or an object by its [legacyvalue.StructureText], and null nothing.
 func (k mappingKey) match(vals []jsonvalue.Value) []int {
 	var at []int
 	for _, v := range vals {
 		switch x := v.(type) {
 		case nil:
-		case jsonvalue.Number:
-			if d, ok := jsonvalue.ParseBigDecimal(legacyvalue.NumberText(x)); ok {
-				at = append(at, k.byNumber[d]...)
-			}
 		case []jsonvalue.Value, *jsonvalue.Object:
 			at = append(at, k.byText[legacyvalue.Fold(legacyvalue.StructureText(x))]...)
 		default:

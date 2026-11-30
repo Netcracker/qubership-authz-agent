@@ -354,13 +354,12 @@ func TestBulkCostIsLinearInTheItemsAndAPIPList(t *testing.T) {
 	}
 }
 
-// == and IS SUBSET with a PIP list on the left compare each element of the
-// PIP's list with the item's list, so the cost of one bulk item grows with the
-// PIP's list, as it does in the legacy service, which compares each item on
-// its own. With the PIP's list fixed, the bytes and the time grow linearly in
-// the items. The == elements are lists, since == over a PIP's list of several
-// strings fails the request (agent-tables.json, class pip_list).
-func TestBulkCostOfAPIPListEqualToOrASubsetOfTheResourceIsLinearInTheItems(t *testing.T) {
+// == and IS SUBSET with a PIP list on the left look the elements of each bulk
+// item's list up in an index of the PIP's list, so with the items and the
+// PIP's list growing together, the bytes and the time grow linearly in them.
+// The == elements are lists, since == over a PIP's list of several strings
+// fails the request (agent-tables.json, class pip_list).
+func TestBulkCostOfAPIPListEqualToOrASubsetOfTheResourceIsLinearInTheItemsAndTheList(t *testing.T) {
 	for _, op := range []struct{ condition, elem string }{
 		{"subject.g == resource.a", `["%s"]`},
 		{"subject.g IS SUBSET resource.a", `"%s"`},
@@ -408,12 +407,12 @@ func TestBulkCostOfAPIPListEqualToOrASubsetOfTheResourceIsLinearInTheItems(t *te
 			if !eval(control, &cctx, list("r5", "g0")) {
 				t.Fatalf("allow of an item whose list holds the PIP's list = false, want true")
 			}
-			names := make([]string, 64)
-			for i := range names {
-				names[i] = fmt.Sprintf("g%d", i)
-			}
-			shared := pipOf(list(names...))
 			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+				names := make([]string, n+1)
+				for i := range names {
+					names[i] = fmt.Sprintf("g%d", i)
+				}
+				shared := pipOf(list(names...))
 				items := make([]string, n)
 				for i := range items {
 					items[i] = list("g0", fmt.Sprintf("r%d", i))
