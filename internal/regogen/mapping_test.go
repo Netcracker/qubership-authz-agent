@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
-	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
 )
 
@@ -120,22 +119,22 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
 				mapping(`{"subject.dept": {"[1.0E-5]": ["p-n"], "{k=[v]}": ["p-o"]}}`, `null`),
 			`{"dept": [[1e-5], {"k": ["v"]}]}`, nil, Resolved{State: "EMPTY_COLL"}},
-		{"a fraction matches a key of an equal integer",
+		{"an integer matches a key of its text",
 			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
-				mapping(`{"subject.dept": {"5": ["p5"]}}`, `null`),
-			`{"dept": [5.0]}`, nil, resolved(t, "VALUE", `["p5"]`)},
-		{"an integer matches a key of an equal fraction",
-			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
-				mapping(`{"subject.dept": {"5.0": ["p5"]}}`, `null`),
+				mapping(`{"subject.dept": {"5": ["p5"], "5.0": ["p50"]}}`, `null`),
 			`{"dept": [5]}`, nil, resolved(t, "VALUE", `["p5"]`)},
-		{"a fraction matches a key with more trailing zeros",
+		{"a fraction matches a key of its text and not a key of an equal integer",
 			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
-				mapping(`{"subject.dept": {"5.50": ["p5"]}}`, `null`),
-			`{"dept": [5.5]}`, nil, resolved(t, "VALUE", `["p5"]`)},
-		{"a number beyond the range of a double matches no key",
+				mapping(`{"subject.dept": {"5": ["p5"], "5.0": ["p50"]}}`, `null`),
+			`{"dept": [5.0]}`, nil, resolved(t, "VALUE", `["p50"]`)},
+		{"a number in exponent form matches a key of its Double.toString text",
+			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
+				mapping(`{"subject.dept": {"10": ["p10"], "10.0": ["p100"]}}`, `null`),
+			`{"dept": [1e1]}`, nil, resolved(t, "VALUE", `["p100"]`)},
+		{"a number beyond the range of a double matches the key Infinity",
 			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
 				mapping(`{"subject.dept": {"Infinity": ["p-inf"]}}`, `null`),
-			`{"dept": [1e400]}`, nil, Resolved{State: "EMPTY_COLL"}},
+			`{"dept": [1e400]}`, nil, resolved(t, "VALUE", `["p-inf"]`)},
 		{"a numeric string matches a key of another text only by its text",
 			`{"name": "subject.dept", "pipType": "TOKEN", "claim": "dept"}, ` +
 				mapping(`{"subject.dept": {"5": ["p5"], "5.0": ["p50"]}}`, `null`),
@@ -190,16 +189,14 @@ func TestResolveSubject_ComputesPermissionsFromTheMappingTables(t *testing.T) {
 	}
 }
 
-// The index of a mapping table finds a value of the table where
-// [legacyvalue.EqualsString] finds the subject's value equal to it, and
-// nowhere else, over values of every kind a subject attribute holds: texts
-// that differ in case, numbers and numeric strings written in different
-// ways, booleans, null, lists, and objects.
-func TestTheIndexOfAMappingTableMatchesAsEqualsString(t *testing.T) {
-	keys := []string{"admin", "ADMIN", "ǅ", "ǆ", "5", "5.0", "05", "5.50", "1e1", "10", "true", "TRUE", "null",
-		"[1]", "[1.0]", `{k=v}`, "", " 5", "Infinity", "x"}
-	vals := []string{`"Admin"`, `"ǆ"`, `5`, `5.0`, `"5"`, `"5.0"`, `5.5`, `10`, `1e1`, `true`, `false`, `null`,
-		`[1]`, `[1.0]`, `{"k": "v"}`, `""`, `1e400`, `"X"`, `0`}
+// The index of a mapping table finds the values of the table whose text
+// equals the text of the subject's value ignoring case, over values of every
+// kind a subject attribute holds: texts that differ in case, numbers and
+// numeric strings written in different ways, booleans, null, lists, and
+// objects.
+func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
+	keys := []string{"admin", "ADMIN", "ǅ", "ǆ", "5", "5.0", "05", "5.50", "1e1", "10", "10.0", "true", "TRUE",
+		"null", "[1]", "[1.0]", `{k=v}`, "", " 5", "Infinity", "x"}
 	fields := make([]string, len(keys))
 	for i, k := range keys {
 		fields[i] = fmt.Sprintf("%q: [%q]", k, k)
@@ -207,16 +204,35 @@ func TestTheIndexOfAMappingTableMatchesAsEqualsString(t *testing.T) {
 	decl := &policyir.PIP{Name: "subject.permissions", Type: policyir.PIPMapping,
 		CustomMapping: `{"subject.roles": {` + strings.Join(fields, ", ") + `}}`}
 	k := newMappingIndex([]*policyir.PIP{decl}).tables[0][0]
-	for _, text := range vals {
-		v := mustDecode(t, text)
-		var want []int
-		for i, key := range keys {
-			if legacyvalue.EqualsString(v, key) {
-				want = append(want, i)
-			}
+	for _, tc := range []struct {
+		val  string
+		want []string
+	}{
+		{`"Admin"`, []string{"admin", "ADMIN"}},
+		{`"ǆ"`, []string{"ǅ", "ǆ"}},
+		{`5`, []string{"5"}},
+		{`5.0`, []string{"5.0"}},
+		{`"5"`, []string{"5"}},
+		{`"5.0"`, []string{"5.0"}},
+		{`5.5`, nil},
+		{`10`, []string{"10"}},
+		{`1e1`, []string{"10.0"}},
+		{`true`, []string{"true", "TRUE"}},
+		{`false`, nil},
+		{`null`, nil},
+		{`[1]`, []string{"[1]"}},
+		{`{"k": "v"}`, []string{`{k=v}`}},
+		{`""`, []string{""}},
+		{`1e400`, []string{"Infinity"}},
+		{`"X"`, []string{"x"}},
+		{`0`, nil},
+	} {
+		var got []string
+		for _, at := range k.match([]jsonvalue.Value{mustDecode(t, tc.val)}) {
+			got = append(got, keys[at])
 		}
-		if got := k.match([]jsonvalue.Value{v}); !slices.Equal(got, want) {
-			t.Errorf("match(%s) = %v, want %v, the keys EqualsString finds equal", text, got, want)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("match(%s) = %q, want %q", tc.val, got, tc.want)
 		}
 	}
 }
