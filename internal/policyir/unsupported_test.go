@@ -92,8 +92,8 @@ func TestTreeUnsupportedTellsApartSiblingsThatShareAnID(t *testing.T) {
 func TestTreeUnsupportedRefusesASetDeeperThanMaxSetDepth(t *testing.T) {
 	t.Parallel()
 
-	// chain returns a set holding n-1 sets nested one in another, under the
-	// path its findings name
+	// chain returns a set holding n-1 sets nested one in another, and the
+	// Where of the finding for its set at depth MaxSetDepth+1
 	chain := func(id string, n int) (*PolicySet, string) {
 		top := &PolicySet{ID: id + "1"}
 		where := `set "` + top.ID + `"`

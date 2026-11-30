@@ -40,7 +40,8 @@ const (
 	FormSyntax Form = "syntax"
 	// FormNestedIterate is a set with iterate inside a set with iterate.
 	FormNestedIterate Form = "nested-iterate"
-	// FormNestedSets is a set nested deeper than [MaxSetDepth].
+	// FormNestedSets is a set nested deeper than [MaxSetDepth]. The legacy
+	// service executes a set at any depth; the agent refuses it on purpose.
 	FormNestedSets Form = "nested-sets"
 	// FormPIPExtension is a PIP declaration with fields of an extension the
 	// legacy service does not have.

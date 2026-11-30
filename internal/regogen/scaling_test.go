@@ -266,20 +266,25 @@ func TestBulkCostIsLinearInItsItems(t *testing.T) {
 	})
 }
 
-// CONTAINS ANY of a PIP list and a resource list walks the resource of each
-// bulk item and looks the PIP up by key, so the bytes and the time grow
-// linearly when the items and the PIP's list grow together: walking the list
-// once per item would grow with the product. The test also needs the record
-// of a GENERAL PIP built once per request rather than once per item, which
-// this branch lacks, so it fails here until that cache lands.
-// The lists share no element, so every item reads its list to the end, and
-// both orders of the operands and both forms of the elements, scalars and
-// lists, are checked.
+// CONTAINS ANY of a PIP list and a resource list, and CONTAINS of a PIP list
+// and a resource value, walk the resource of each bulk item and look the PIP
+// up by key, so the bytes and the time grow linearly when the items and the
+// PIP's list grow together: walking the list once per item would grow with
+// the product. Each item reads the record of the GENERAL PIP that the bulk
+// request built once. The lists share no element, so every item reads its
+// list to the end, and both orders of the operands and, for CONTAINS ANY,
+// both forms of the elements, scalars and lists, are checked.
 func TestBulkCostIsLinearInTheItemsAndAPIPList(t *testing.T) {
-	for _, op := range []struct{ condition, elem string }{
-		{"subject.g CONTAINS ANY resource.a", `"g%d"`},
-		{"resource.a CONTAINS ANY subject.g", `"g%d"`},
-		{"subject.g CONTAINS ANY resource.a", `["g%d"]`},
+	for _, op := range []struct {
+		condition, elem string
+		// value is whether resource.a is the item itself rather than a
+		// list of it
+		value bool
+	}{
+		{"subject.g CONTAINS ANY resource.a", `"g%d"`, false},
+		{"resource.a CONTAINS ANY subject.g", `"g%d"`, false},
+		{"subject.g CONTAINS ANY resource.a", `["g%d"]`, false},
+		{"subject.g CONTAINS resource.a", `"g%d"`, true},
 	} {
 		t.Run(op.condition+" "+op.elem, func(t *testing.T) {
 			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", op.condition, generalPIPs),
@@ -288,10 +293,14 @@ func TestBulkCostIsLinearInTheItemsAndAPIPList(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			pq, _ := prepareModule(t, m)
-			// eval answers allow of the item whose resource.a is [item] in a
-			// bulk whose PIP gives the list pip
+			// eval answers allow of the item whose resource.a is [item], or
+			// item where op.value, in a bulk whose PIP gives the list pip
 			eval := func(bulk *Bulk, ctx *context.Context, item string) bool {
-				b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": [` + item + `]}}`))
+				a := "[" + item + "]"
+				if op.value {
+					a = item
+				}
+				b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + a + `}}`))
 				if err != nil {
 					t.Fatalf("ReadBody(%s): %v", item, err)
 				}
