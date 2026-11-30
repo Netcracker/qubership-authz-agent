@@ -470,6 +470,14 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 			b.use(L, fieldElementKeys)
 			return out(spectables.RuleContainsRightAttributeList, dnfFalse, dnf{conj(L.bind(), R.bind())})
 		}
+		if op == spectables.OpContains && lref && rref && (cl == spectables.ClassNull && listy(cr) ||
+			listy(cl) && cr == spectables.ClassNull) {
+			// a null holds no element and equals no element, so a null on
+			// either side contains nothing; a null element on the left fails
+			// the comparison before the values are compared, which the guard
+			// of template decides
+			return out(spectables.RuleContainsAny, dnfFalse, dnf{conj(L.bind(), R.bind())})
+		}
 		subjectList := cr == spectables.ClassList || cr == spectables.ClassNullElement ||
 			cr == spectables.ClassNested
 		if op == spectables.OpContains && rref && !isScalar(cr) && cr != spectables.ClassObject &&
@@ -586,11 +594,12 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 }
 
 // walkedSide orders the references of CONTAINS ANY as its loop takes them:
-// the loop walks the elements of it and looks each up in other. CONTAINS ANY
-// holds where an element of one side equals one of the other, so either
-// order gives the same outcome. it is R where R alone reads the resource: a
-// bulk item brings its own resource, and the value of a PIP, which the items
-// share, is then looked up by key rather than walked once per item.
+// the loop walks the elements of the side it returns first and looks each up
+// in the other. CONTAINS ANY holds where an element of one side equals one of
+// the other, so either order gives the same outcome. The walked side is R
+// where R alone reads the resource: a bulk item brings its own resource, and
+// the value of a PIP, which the items share, is then looked up by key rather
+// than walked once per item.
 func walkedSide(L, R *side) (it, other *side) {
 	if !L.readsResource() && R.readsResource() {
 		return R, L
