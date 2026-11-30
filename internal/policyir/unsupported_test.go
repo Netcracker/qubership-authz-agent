@@ -86,37 +86,37 @@ func TestTreeUnsupportedTellsApartSiblingsThatShareAnID(t *testing.T) {
 	}
 }
 
-// A chain of sets is refused once a set nests deeper than MaxSetDepth, with
-// one finding at the first set past the bound, however deep the chain goes on;
-// a chain MaxSetDepth deep is not.
-func TestTreeUnsupportedRefusesASetDeeperThanMaxSetDepth(t *testing.T) {
+// A chain of sets is refused once a set nests deeper than 8 levels, with one
+// finding at the set at depth 9, however deep the chain goes on; a chain 8
+// deep is not.
+func TestTreeUnsupportedRefusesASetDeeperThanEightLevels(t *testing.T) {
 	t.Parallel()
 
-	// chain returns a set holding n-1 sets nested one in another, and the
-	// Where of the finding for its set at depth MaxSetDepth+1, which names
-	// the sets between that set and the top-level one by their count.
+	// chain returns a set holding n-1 sets nested one in another, with the
+	// IDs <id>1 to <id><n>, and the Where of the finding for its set at
+	// depth 9.
 	chain := func(id string, n int) (*PolicySet, string) {
 		top := &PolicySet{ID: id + "1"}
 		for s, i := top, 2; i <= n; i++ {
 			c := &PolicySet{ID: fmt.Sprintf("%s%d", id, i)}
 			s.Sets, s = []*PolicySet{c}, c
 		}
-		return top, fmt.Sprintf(`set "%s1" > (%d sets) > set "%s%d"`, id, MaxSetDepth-1, id, MaxSetDepth+1)
+		return top, fmt.Sprintf(`set "%s1" > (7 sets) > set "%s9"`, id, id)
 	}
-	past := fmt.Sprintf("a set at depth %d, deeper than %d", MaxSetDepth+1, MaxSetDepth)
+	const past = "a set at depth 9, deeper than 8"
 	for _, tc := range []struct {
 		name   string
 		depths []int
 		want   func(wheres []string) []Finding
 	}{
-		{"a chain MaxSetDepth deep", []int{MaxSetDepth}, func([]string) []Finding { return nil }},
-		{"a chain one deeper", []int{MaxSetDepth + 1}, func(w []string) []Finding {
+		{"a chain 8 deep", []int{8}, func([]string) []Finding { return nil }},
+		{"a chain 9 deep", []int{9}, func(w []string) []Finding {
 			return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}}
 		}},
-		{"a chain three deeper", []int{MaxSetDepth + 3}, func(w []string) []Finding {
+		{"a chain 11 deep", []int{11}, func(w []string) []Finding {
 			return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}}
 		}},
-		{"two chains past the bound and one within it", []int{MaxSetDepth + 1, MaxSetDepth, MaxSetDepth + 2},
+		{"chains 9, 8, and 10 deep", []int{9, 8, 10},
 			func(w []string) []Finding {
 				return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}, {Where: w[2], Form: FormNestedSets, Text: past}}
 			}},

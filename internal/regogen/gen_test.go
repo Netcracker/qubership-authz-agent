@@ -2920,8 +2920,8 @@ func TestAFormTheAgentCannotExecuteRejectsTheTenant(t *testing.T) {
 	}
 }
 
-// A set nested deeper than policyir.MaxSetDepth rejects the tenant in the
-// module and in the filter alike, and a chain of sets that deep generates.
+// A set nested deeper than 8 levels rejects the tenant in the module and in
+// the filter alike, and a chain of 8 sets generates.
 func TestASetNestedTooDeepRejectsTheTenant(t *testing.T) {
 	chain := func(depth int) *policyir.Tree {
 		var build func(i int) string
@@ -2946,14 +2946,14 @@ func TestASetNestedTooDeepRejectsTheTenant(t *testing.T) {
 		generate func(*policyir.Tree, *spectables.Table, Options) (*Module, error)
 	}{{"Generate", Generate}, {"GenerateFilter", GenerateFilter}} {
 		t.Run(g.name, func(t *testing.T) {
-			if _, err := g.generate(chain(policyir.MaxSetDepth), table(t), DefaultOptions()); err != nil {
-				t.Errorf("%s of sets %d deep: %v, want no error", g.name, policyir.MaxSetDepth, err)
+			if _, err := g.generate(chain(8), table(t), DefaultOptions()); err != nil {
+				t.Errorf("%s of sets 8 deep: %v, want no error", g.name, err)
 			}
-			_, err := g.generate(chain(policyir.MaxSetDepth+1), table(t), DefaultOptions())
+			_, err := g.generate(chain(9), table(t), DefaultOptions())
 			var rej *RejectedError
 			if !errors.As(err, &rej) || len(rej.Rejections) != 1 || rej.Rejections[0].Form != policyir.FormNestedSets {
-				t.Fatalf("%s of sets %d deep: error %v, want a *RejectedError with one %s rejection",
-					g.name, policyir.MaxSetDepth+1, err, policyir.FormNestedSets)
+				t.Fatalf("%s of sets 9 deep: error %v, want a *RejectedError with one %s rejection",
+					g.name, err, policyir.FormNestedSets)
 			}
 		})
 	}
