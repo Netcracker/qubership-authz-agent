@@ -73,7 +73,7 @@ func fieldOf(f string, cl spectables.Class) bool {
 		return cl != spectables.ClassNull
 	case fieldText, fieldSegments:
 		return cl == spectables.ClassString
-	case fieldTextKey, fieldEqAlts, fieldEqIndex:
+	case fieldTextKey, fieldEqAlts, fieldEqIndex, fieldEqIDs:
 		return cl == spectables.ClassList || cl == spectables.ClassPIPList || isStructure(cl)
 	}
 	return false
@@ -771,20 +771,41 @@ func scalarField(f string) string {
 // two lists or two objects, each element of one equal to some element of the
 // other, and the rows where they are not; net marks a side from the network.
 func (b *tb) eqStructures(L, R *side, net bool) (dnf, dnf) {
-	for _, s := range []*side{L, R} {
-		b.use(s, fieldEqAlts)
-		b.use(s, fieldEqIndex)
+	shared := sharedLeft(L, R)
+	if shared {
+		b.use(L, fieldEqIDs)
+	} else {
+		b.use(L, fieldEqAlts)
+		b.use(R, fieldEqIndex)
 	}
+	b.use(R, fieldEqAlts)
+	b.use(L, fieldEqIndex)
 	c := clsCheck
 	if net {
 		c = clsAfterBuilt
 	}
 	bind := conj(L.bind(), R.bind())
-	la, li, ra, ri := L.field(fieldEqAlts), L.field(fieldEqIndex), R.field(fieldEqAlts), R.field(fieldEqIndex)
-	t := conj(bind, clause{{cls: c, text: regoEqAll(la, ri), fact: vfact(L)}, {cls: c, text: regoEqAll(ra, li), fact: vfact(R)}})
+	// lt holds where each deep of L has an equal one in R, and lf where one
+	// has none. Where L is shared by the items of a bulk and R reads the
+	// item's resource, the deeps of R are looked up in the eq_ids of L, which
+	// costs the item's list rather than L per item. A list of the subject or
+	// a PIP on the right is compared only where it holds at most one value
+	// (right_list_scalar_ops), so walking it costs nothing per item.
+	var lt, lf string
+	if shared {
+		ids := L.field(fieldEqIDs)
+		found := regoIDsFound(R.field(fieldEqAlts), ids, false)
+		lt, lf = fmt.Sprintf("%s == %s[0]", found, ids), fmt.Sprintf("%s != %s[0]", found, ids)
+	} else {
+		la, ri := L.field(fieldEqAlts), R.field(fieldEqIndex)
+		lt, lf = regoEqAll(la, ri), regoEqNotAll(la, ri)
+	}
+	ra, li := R.field(fieldEqAlts), L.field(fieldEqIndex)
+	rt, rf := regoEqAll(ra, li), regoEqNotAll(ra, li)
+	t := conj(bind, clause{{cls: c, text: lt, fact: vfact(L)}, {cls: c, text: rt, fact: vfact(R)}})
 	return dnf{t}, dnf{
-		conj(bind, clause{{cls: c, text: regoEqNotAll(la, ri), fact: vfact(L)}}),
-		conj(bind, clause{{cls: c, text: regoEqNotAll(ra, li), fact: vfact(R)}}),
+		conj(bind, clause{{cls: c, text: lf, fact: vfact(L)}}),
+		conj(bind, clause{{cls: c, text: rf, fact: vfact(R)}}),
 	}
 }
 

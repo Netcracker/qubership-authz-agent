@@ -4433,6 +4433,8 @@ func TestAPIPResponseTooBigToLookUpReadsAsAFailedPIP(t *testing.T) {
 		{"resource.a != subject.g", "unknown"},
 		{"resource.a IS SUBSET subject.g", "unknown"},
 		{"resource.a IS NOT SUBSET subject.g", "unknown"},
+		{"subject.g == resource.a", "unknown"},
+		{"subject.g IS SUBSET resource.a", "unknown"},
 	} {
 		for _, pipType := range []string{"GENERAL", "FILTERED"} {
 			tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition,

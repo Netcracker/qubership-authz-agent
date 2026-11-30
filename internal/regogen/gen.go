@@ -1686,6 +1686,9 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 	if strings.Contains(b.String(), deepHitName+"(") {
 		b.WriteString(deepFunctions)
 	}
+	if strings.Contains(b.String(), deepIDsName+"(") {
+		b.WriteString(deepIDFunctions)
+	}
 	pips := false
 	for _, r := range g.refList {
 		if r.pip == nil && r.ent == nil {

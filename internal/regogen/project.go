@@ -141,6 +141,10 @@ type Record struct {
 	// SubsetIndex is the index IS SUBSET compares the ElementAlts of its
 	// left operand with: the ElementIndex of the value without objects.
 	SubsetIndex deepIndex
+	// EqIDs and SubsetIDs are what == and IS SUBSET look the elements of
+	// the item's list up in when the list on the left is shared by the items
+	// of a bulk (eqIDs, subsetIDs).
+	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where an index of the value the module reads is too big
 	// to look up in linear time ([deepIndex.tooBig]); the record holds its
 	// state alone, and the request fails ([Record.err]) where the request
@@ -271,7 +275,8 @@ func record(r *Ref, v Resolved) Record {
 	}
 	rec := buildRecord(r, v)
 	if r.reads(fieldEqIndex) && rec.EqIndex.tooBig() || r.reads(fieldElementIndex) && rec.ElementIndex.tooBig() ||
-		r.reads(fieldSubsetIndex) && rec.SubsetIndex.tooBig() {
+		r.reads(fieldSubsetIndex) && rec.SubsetIndex.tooBig() || r.reads(fieldEqIDs) && rec.EqIDs.tooBig() ||
+		r.reads(fieldSubsetIDs) && rec.SubsetIDs.tooBig() {
 		return Record{State: rec.State, TooBig: true}
 	}
 	return rec
@@ -306,7 +311,7 @@ type pathKey struct {
 // of an OR ahead of it would decide whether the request fails.
 func (in *Input) checkPaths() error {
 	for _, r := range in.refs {
-		if r.Path == "" || !r.reads(fieldEqIndex, fieldElementIndex, fieldSubsetIndex) {
+		if r.Path == "" || !r.reads(fieldEqIndex, fieldElementIndex, fieldSubsetIndex, fieldEqIDs, fieldSubsetIDs) {
 			continue
 		}
 		p, err := regobuiltins.CompilePath(r.Path)
@@ -478,6 +483,9 @@ func buildRecord(r *Ref, v Resolved) Record {
 		if r.reads(fieldEqAlts, fieldEqIndex) {
 			rec.EqAlts, rec.EqIndex = eqElements(v.Value, inputNumberValue)
 		}
+		if r.reads(fieldEqIDs) {
+			rec.EqIDs = eqIDs(v.Value, inputNumberValue)
+		}
 		if l, ok := v.Value.([]jsonvalue.Value); ok {
 			n := len(l)
 			rec.Length = &n
@@ -547,6 +555,9 @@ func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record)
 func (rec *Record) subset(r *Ref, v jsonvalue.Value) {
 	if r.reads(fieldSubsetIndex) {
 		rec.SubsetIndex = elementIndex(v, inputNumberValue, false)
+	}
+	if r.reads(fieldSubsetIDs) {
+		rec.SubsetIDs = subsetIDs(v, inputNumberValue)
 	}
 }
 
@@ -741,6 +752,12 @@ func (r Record) term() *ast.Term {
 	if r.SubsetIndex != nil {
 		o.Insert(strTerm(fieldSubsetIndex), r.SubsetIndex.term())
 	}
+	if r.EqIDs != nil {
+		o.Insert(strTerm(fieldEqIDs), r.EqIDs.term())
+	}
+	if r.SubsetIDs != nil {
+		o.Insert(strTerm(fieldSubsetIDs), r.SubsetIDs.term())
+	}
 	return ast.NewTerm(o)
 }
 
@@ -836,6 +853,8 @@ const (
 	fieldNumber          = "number"
 	fieldSubsetIndex     = "subset_index"
 	fieldBeyondDouble    = "beyond_double"
+	fieldEqIDs           = "eq_ids"
+	fieldSubsetIDs       = "subset_ids"
 )
 
 // The names of the members of the input besides the maps of [fieldMaps].
@@ -853,7 +872,7 @@ const (
 var recordFields = []string{fieldState, fieldClass, fieldKey, fieldElementKeys, fieldText, fieldSegments,
 	fieldSegmentsFromEnd, fieldSegmentCount, fieldHasNull, fieldTextKey, fieldEqAlts, fieldLength,
 	fieldElementAlts, fieldElementIndex, fieldNumber, fieldSubsetIndex,
-	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldElementOwnKeys, fieldEqIndex}
+	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldElementOwnKeys, fieldEqIndex, fieldEqIDs, fieldSubsetIDs}
 
 // fieldSet holds names of recordFields, one bit each, and fieldsKnown.
 type fieldSet uint32
@@ -1010,6 +1029,12 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	}
 	if rec.SubsetIndex != nil && emit.has(fieldSubsetIndex) {
 		put(fieldSubsetIndex, rec.SubsetIndex.term())
+	}
+	if rec.EqIDs != nil && emit.has(fieldEqIDs) {
+		put(fieldEqIDs, rec.EqIDs.term())
+	}
+	if rec.SubsetIDs != nil && emit.has(fieldSubsetIDs) {
+		put(fieldSubsetIDs, rec.SubsetIDs.term())
 	}
 	if rec.Segments != nil {
 		if emit.has(fieldSegments) {
