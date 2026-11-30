@@ -27,6 +27,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
 )
 
 // bulkCondition reads the subject in a group, resource paths read before the
@@ -353,4 +354,61 @@ func bulkItem(t testing.TB, b *Bulk, body Body) *Input {
 		t.Fatalf("Item: %v", err)
 	}
 	return in
+}
+
+// The items of a bulk request share the subject's roles and groups: a
+// simplified policy a role grants, and a rule whose subject-only part the
+// group index decides, allow each item as they allow its request alone.
+func TestBulkItemReadsTheRolesAndGroupsOfTheSharedSubject(t *testing.T) {
+	sets := `{"policySets": [
+		{"policySetId": "simp", "status": "ACTIVE", "type": "SIMPLIFIED", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "p", "target": "operation == 'read'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY 'r1'",
+					"effect": "ALLOW", "tenantId": "t1"}]}]},
+		{"policySetId": "reg", "status": "ACTIVE", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "q", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "w", "target": "operation == 'write'",
+					"condition": "subject.type == 'USER' AND resource.a == 'x'", "effect": "ALLOW",
+					"tenantId": "t1"}]}]}]}`
+	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	for _, groups := range []bool{false, true} {
+		t.Run(fmt.Sprintf("groups %t", groups), func(t *testing.T) {
+			o := DefaultOptions()
+			o.Groups = groups
+			m, err := Generate(exp.Trees["t1"], table(t), o)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var shared Request
+			SubjectOf(claimsOf(t, userClaims), false, DefaultSubjectRules).Apply(&shared)
+			bodies := []struct {
+				body  string
+				allow bool
+			}{
+				{`{"operation": "read", "type": "doc", "resource": {"a": "y"}}`, true},
+				{`{"operation": "write", "type": "doc", "resource": {"a": "x"}}`, true},
+				{`{"operation": "write", "type": "doc", "resource": {"a": "y"}}`, false},
+				{`{"operation": "read", "type": "other", "resource": {"a": "x"}}`, false},
+			}
+			bulk, err := NewBulk(m, shared)
+			if err != nil {
+				t.Fatalf("NewBulk: %v", err)
+			}
+			for _, b := range bodies {
+				body, err := ReadBody([]byte(b.body))
+				if err != nil {
+					t.Fatalf("ReadBody(%s): %v", b.body, err)
+				}
+				if got := evalInput(t, m, bulkItem(t, bulk, body), "allow"); got != b.allow {
+					t.Errorf("allow of Item(%s) = %v, want %v", b.body, got, b.allow)
+				}
+				checkBulk(t, m, shared, b.body)
+			}
+		})
+	}
 }

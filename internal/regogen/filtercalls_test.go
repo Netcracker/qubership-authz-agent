@@ -334,3 +334,37 @@ func TestAPlaceholderOfASourceThatGivesNoValueDeniesTheFilter(t *testing.T) {
 		})
 	}
 }
+
+// A customPredicate parameter whose source fails denies the filter even where
+// the condition of its rule is false and the rule gives no rows, as a failed
+// placeholder of a text predicate does; a sibling rule's rows come back only
+// where the source answers.
+func TestACustomPredicateParameterOverAFailedSourceDeniesWhereItsRuleIsFalse(t *testing.T) {
+	sets := func(cond string) string {
+		return `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [
+		{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "a==\"y\""},
+		{"ruleId": "r2", "target": "true", "condition": "` + cond + `", "effect": "ALLOW", "tenantId": "t1",
+			"customPredicate": {"predicate": "owner", "params": {"x": "subject.g"}}}]}]}`
+	}
+	failed := fixedAnswer{http.StatusServiceUnavailable, ""}
+	for _, tc := range []struct {
+		name, cond string
+		g          fixedAnswer
+		want, rsql string
+	}{
+		{"a false condition", "subject.id == 'other'", failed, FilterDeny, ""},
+		{"a false condition and a source that answers", "subject.id == 'other'", fixedAnswer{http.StatusOK, `["x"]`},
+			FilterCondition, `a=="y"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa, _ := filterCalls(t, sets(tc.cond), pipsAtHosts("g"), "doc", "read",
+				map[string]fixedAnswer{"g": tc.g})
+			if fa.Result != tc.want || fa.Text[policyir.DialectRSQL] != tc.rsql || fa.Custom != nil {
+				t.Errorf("check/filter(read) = %s %q custom %s, want %s %q custom none", fa.Result,
+					fa.Text[policyir.DialectRSQL], customText(fa), tc.want, tc.rsql)
+			}
+		})
+	}
+}

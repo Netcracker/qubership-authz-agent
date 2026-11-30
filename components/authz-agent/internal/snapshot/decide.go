@@ -98,9 +98,10 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		}
 	}
 	errs := make([]error, len(inputs))
+	unknown := make([]bool, len(inputs))
 	if len(inputs) <= 1 || r.cfg.BulkWorkers <= 1 {
 		for i := range inputs {
-			out[i], errs[i] = r.evalItem(ctx, s, inputs[i], unread)
+			out[i], unknown[i], errs[i] = r.evalItem(ctx, s, inputs[i])
 		}
 	} else {
 		// A panic on a worker would end the process, so the worker keeps it,
@@ -128,7 +129,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 					}
 				}()
 				for i := range next {
-					out[i], errs[i] = r.evalItem(wctx, s, inputs[i], unread)
+					out[i], unknown[i], errs[i] = r.evalItem(wctx, s, inputs[i])
 				}
 			}()
 		}
@@ -146,42 +147,52 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 			return nil, fmt.Errorf("tenant %s: %w", req.Tenant, err)
 		}
 	}
+	// The reasons are written once every item is done, so that each names
+	// every PIP call of the request that failed, whichever order the
+	// workers ran the items in.
+	for i, u := range unknown {
+		if u {
+			out[i].Reason = unknownReason(ctx, s, slices.Concat(unread, inputs[i].FailedSources()))
+		}
+	}
 	return out, nil
 }
 
 // evalItem evaluates the rule allow for one input and, for a denial, the rule
 // maybe, which tells a denial that rests on an unread value from a plain one.
-// maybe is a rule of the decision module.
-func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input, unread []string) (Result, error) {
+// maybe is a rule of the decision module. For such a denial it returns true
+// and a result with no reason, which [Registry.Decide] writes once every item
+// of the request is done.
+func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input) (Result, bool, error) {
 	ictx := in.Context(ctx)
 	v := in.Value()
 	rs, err := s.q.allow.Eval(ictx, rego.EvalParsedInput(v))
 	if err != nil {
-		return Result{}, fmt.Errorf("evaluate allow: %w", err)
+		return Result{}, false, fmt.Errorf("evaluate allow: %w", err)
 	}
 	if len(rs) == 1 && rs[0].Expressions[0].Value == true {
-		return Result{Allowed: true}, nil
+		return Result{Allowed: true}, false, nil
 	}
 	rs, err = s.q.maybe.Eval(ictx, rego.EvalParsedInput(v))
 	if err != nil {
-		return Result{}, fmt.Errorf("evaluate maybe: %w", err)
+		return Result{}, false, fmt.Errorf("evaluate maybe: %w", err)
 	}
 	if len(rs) == 1 && rs[0].Expressions[0].Value == true {
-		return Result{Reason: unknownReason(ctx, s, slices.Concat(unread, in.FailedSources()))}, nil
+		return Result{}, true, nil
 	}
-	return Result{Reason: ReasonDenied}, nil
+	return Result{Reason: ReasonDenied}, false, nil
 }
 
-// unknownReason names the sources a denial may rest on: the PIPs whose call
-// failed in this decision request, the parts of the snapshot that fail
-// permanently but those only check/filter reads, and unread, the sources that failed before evaluation: no
-// entitlements URL, no PERMISSION_SCOPE PIP, a failed read of the scope, and
-// a value of the mapping tables or of the scope too big to compare
-// ([regogen.Input.FailedSources]). The items of a
-// bulk request share their calls, so a PIP that failed for one item is named
-// in the reason of every item denied on an unknown operand. After the names,
-// separated by semicolons, come the causes of the calls that failed with an
-// answer ([regobuiltins.FailureCauses]).
+// unknownReason names the sources a denial may rest on, in three groups: the
+// PIPs whose call failed anywhere in this decision request, the parts of the
+// snapshot that fail on every request, except those only check/filter reads,
+// and unread, the sources that failed before evaluation. unread holds the
+// missing entitlements URL, a missing PERMISSION_SCOPE PIP, a failed read of
+// the scope, and the sources [regogen.Input.FailedSources] names. Called after
+// every item of a bulk request is done, it gives each item denied on an
+// unknown operand the same PIPs, whether or not that item read them. After the
+// names, separated by semicolons, come the causes of the calls that failed with
+// an answer ([regobuiltins.FailureCauses]).
 func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	var names []string
 	names = append(names, regobuiltins.FailedPIPs(ctx)...)
