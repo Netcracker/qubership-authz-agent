@@ -64,8 +64,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
-  open circuit breaker, or without a current agent token to present, or a response that R5, R6, or R15 reads as a
-  failure.
+  open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, or R17 reads as a
+  failure, or a call to a PIP that R16 does not make.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure;
   2. a value of a PIP that the tenant's policy data does not declare;
@@ -147,6 +147,15 @@ it, answer 200, and read each value from its source at most once per request and
   body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
   failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value `null`. A
   response with any other 2xx status, such as 204, is a source failure, whatever its body.
+- **R16** (`client`). The agent puts a value into the URL of a PIP call as the text it substitutes, without
+  percent-encoding. Where the value holds `/`, `?`, `#`, or `&`, the agent makes no call, the PIP has a source failure,
+  and a log record names the PIP and the character. The exception is the `sub` claim of the token, which goes into the
+  URL as is where its only such character is one `#` or one `?` at its end, as in legacy (`r28subj-user-04-url`,
+  `r28subj-user-05-url`). A value that makes a path segment `.`, `..`, or empty, and a value that the URL template puts
+  into the host, is a source failure too.
+- **R17** (`client`). The agent follows a redirect from a PIP only to the same scheme, host, and port, and follows at
+  most 5 redirects for one call. A redirect to another scheme, host, or port, including from `http` to `https` on port
+  443, and a sixth redirect are not followed, and R15 reads their 3xx response as a source failure.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
@@ -209,8 +218,18 @@ the PIP stay silent because a service failed, so the owner decided on 2026-11-26
 failure (R15). Under R2 a failed value allows only what every value allows, `null` included, so the agent never allows
 through a failed value a resource that it would deny with `null`. Where legacy stops at the operand and denies, R12 item
 1 names the departure. A body of zero bytes with status 200 is the usual answer of a service that has nothing to return,
-so it stays `null`. Every other 2xx status is a failure, as in legacy, so a GENERAL PIP has one success status (R15). A
-call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
+so it stays `null`. Every other 2xx status is a failure, as in legacy, so a GENERAL PIP has one success status (R15).
+
+A value with `/`, `?`, `#`, or `&` changes which resource a PIP call reads: it adds a path segment, starts a query or a
+fragment, or adds a parameter. The goldens show what legacy sends only for a `sub` that ends in `#` or `?`, so the agent
+sends that value as legacy does and makes no call for any other such value, a HEADER value above all, where the caller
+chooses the text. The owner decided this on 2026-11-30. A segment `.` or `..` moves the path to another resource, and a
+value in the host sends the call, with the agent token, to a server the policy data did not name; refusing both is new
+behavior that ADR-0097 R6 requires a rule for (R16). A redirect to another host or port would send the call where the
+policy data did not point, and one from `http` to `https` changes the server that answers; limiting the redirects to
+5 ends a loop (R17).
+
+A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
 data, so `/health` shows it rather than only the reason of each denial (R8).
 
