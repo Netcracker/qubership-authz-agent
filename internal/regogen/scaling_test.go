@@ -354,6 +354,87 @@ func TestBulkCostIsLinearInTheItemsAndAPIPList(t *testing.T) {
 	}
 }
 
+// == and IS SUBSET with a PIP list on the left compare each element of the
+// PIP's list with the item's list, so the cost of one bulk item grows with the
+// PIP's list, as it does in the legacy service, which compares each item on
+// its own. With the PIP's list fixed, the bytes and the time grow linearly in
+// the items. The == elements are lists, since == over a PIP's list of several
+// strings fails the request (agent-tables.json, class pip_list).
+func TestBulkCostOfAPIPListEqualToOrASubsetOfTheResourceIsLinearInTheItems(t *testing.T) {
+	for _, op := range []struct{ condition, elem string }{
+		{"subject.g == resource.a", `["%s"]`},
+		{"subject.g IS SUBSET resource.a", `"%s"`},
+	} {
+		// list is the text of a list of the elements of op named names
+		list := func(names ...string) string {
+			elems := make([]string, len(names))
+			for i, name := range names {
+				elems[i] = fmt.Sprintf(op.elem, name)
+			}
+			return "[" + strings.Join(elems, ", ") + "]"
+		}
+		t.Run(op.condition, func(t *testing.T) {
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", op.condition, generalPIPs),
+				table(t), agentOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			pq, _ := prepareModule(t, m)
+			// eval answers allow of the item whose resource.a is a, in a bulk
+			// whose PIP gives the list the bulk was built with
+			eval := func(bulk *Bulk, ctx *context.Context, a string) bool {
+				b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + a + `}}`))
+				if err != nil {
+					t.Fatalf("ReadBody(%s): %v", a, err)
+				}
+				in := bulkItem(t, bulk, b)
+				if *ctx == nil {
+					*ctx = replayContext(t, in)
+				}
+				rs, err := pq.Eval(in.Context(*ctx), rego.EvalParsedInput(in.Value()))
+				if err != nil {
+					t.Fatalf("Eval: %v", err)
+				}
+				return rs.Allowed()
+			}
+			pipOf := func(list string) Request {
+				return Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", list)}}
+			}
+			control, err := NewBulk(m, pipOf(list("g0", "r5")))
+			if err != nil {
+				t.Fatalf("NewBulk: %v", err)
+			}
+			var cctx context.Context
+			if !eval(control, &cctx, list("r5", "g0")) {
+				t.Fatalf("allow of an item whose list holds the PIP's list = false, want true")
+			}
+			names := make([]string, 64)
+			for i := range names {
+				names[i] = fmt.Sprintf("g%d", i)
+			}
+			shared := pipOf(list(names...))
+			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+				items := make([]string, n)
+				for i := range items {
+					items[i] = list("g0", fmt.Sprintf("r%d", i))
+				}
+				return func() {
+					bulk, err := NewBulk(m, shared)
+					if err != nil {
+						t.Fatalf("NewBulk: %v", err)
+					}
+					var ctx context.Context
+					for _, item := range items {
+						if eval(bulk, &ctx, item) {
+							t.Fatalf("allow at size %d = true for resource.a = %s, want false", n, item)
+						}
+					}
+				}
+			})
+		})
+	}
+}
+
 // The negation of a MongoDB $or of n elements makes an edit per element, and
 // allocates in proportion to the text rather than to n times the text.
 func TestTheNegationOfAMongoDBOrGrowsLinearly(t *testing.T) {
