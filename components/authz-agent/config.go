@@ -162,13 +162,14 @@ func (s *settings) optionalURL(key, fallback string) string {
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		// the error is logged: it names the URL with its password masked,
-		// and a value that does not parse, which may hold one, not at all
-		shown := "a value that does not parse as a URL"
-		if err == nil {
-			shown = v
-			if _, ok := u.User.Password(); ok {
-				shown = u.Redacted()
-			}
+		// and a value with an @ that url.Parse finds no user in, which may
+		// hold a password all the same, not at all
+		shown := v
+		switch {
+		case err == nil && u.User != nil:
+			shown = u.Redacted()
+		case err != nil || strings.Contains(v, "@"):
+			shown = "a value not shown, since it may hold a password"
 		}
 		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty")
 	}

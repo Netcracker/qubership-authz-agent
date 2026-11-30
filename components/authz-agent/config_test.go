@@ -156,12 +156,17 @@ func TestLoadConfig_RefusesAValueItsKeyDoesNotAccept(t *testing.T) {
 	}
 }
 
-// A URL that a setting refuses is named with its password masked, and one
-// that does not parse, which may hold a password, is not quoted at all.
+// A URL that a setting refuses is named with its password masked. A value
+// that does not parse, or holds an @ where url.Parse finds no user, may hold
+// a password, and is not quoted at all; a user without a password is quoted.
 func TestLoadConfig_RefusesAURLWithoutNamingItsPassword(t *testing.T) {
+	const hidden = `"a value not shown, since it may hold a password"`
 	for _, tc := range []struct{ value, want string }{
 		{"ftp://reader:s3cret@policy-admin", `"ftp://reader:xxxxx@policy-admin"`},
-		{"http://reader:s3cret@policy-admin:port", `"a value that does not parse as a URL"`},
+		{"ftp://reader@policy-admin", `"ftp://reader@policy-admin"`},
+		{"http://reader:s3cret@policy-admin:port", hidden},
+		{"http:/reader:s3cret@policy-admin", hidden},
+		{"reader:s3cret@policy-admin:8080", hidden},
 	} {
 		_, err := loadConfig(fromMap(map[string]string{"authz.pap.client.source.url": tc.value}))
 		if err == nil || !strings.Contains(err.Error(), "AUTHZ_PAP_CLIENT_SOURCE_URL is "+tc.want) ||

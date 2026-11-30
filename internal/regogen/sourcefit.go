@@ -27,8 +27,8 @@ import (
 )
 
 // pipSource checks decl, the declaration of a PIP that a condition of the
-// set set reads, and the TOKEN PIPs that its requestAttributes put into its
-// request.
+// set set reads, and the TOKEN PIPs that its requestAttributes, and the
+// ${subject.id} of its url, put into its request.
 //
 // A part that fails the PIP on every request that reaches its call is a
 // [Failure] of that PIP under set: a blank claim, which [tokenPIP]
@@ -92,8 +92,8 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	}
 	var exprs []string
 	for _, m := range placeholderRE.FindAllStringSubmatch(decl.URL, -1) {
-		// a url gets a value for ${subject.id} alone, so another placeholder
-		// fails the PIP above and reads no TOKEN PIP
+		// a url gets a value for ${subject.id} alone: [callURL] fails the
+		// PIP for another placeholder, which reads no TOKEN PIP
 		if m[1] == urlPlaceholder {
 			exprs = append(exprs, m[1])
 		}
