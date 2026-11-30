@@ -66,8 +66,8 @@ func StructureText(v jsonvalue.Value) string {
 // of new BigDecimal(Double.toString(d)) when that BigDecimal has a positive
 // scale, and Double.toString(d) otherwise: 1.0 is 1.0, 5.50 is 5.5, 1e3 is
 // 1000.0, 1e-6 is 0.0000010, 1e-7 is 1.0E-7, and 1.2345678912345679E8 is
-// 123456789.12345679, while 1e7 stays 1.0E7. -0.0 is 0.0, a choice no golden
-// confirms.
+// 123456789.12345679, while 1e7 stays 1.0E7. -0.0 is 0.0. No golden confirms
+// the text of a number below 1e-6 or of -0.0; issue #398 tracks it.
 func structureNumberText(n jsonvalue.Number) string {
 	text := NumberText(n)
 	mantissa, exp, _ := strings.Cut(text, "E")
