@@ -24,6 +24,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -62,8 +63,8 @@ type HTTP struct {
 	// Timeout bounds a call whose request names no timeout; zero means
 	// [DefaultTimeout].
 	Timeout time.Duration
-	// Log counts the redirects of the calls and warns about the redirects
-	// and the statuses that fail them, nil for none.
+	// Log counts the calls and their redirects and writes the records of
+	// the log about them, nil for none.
 	Log *PIPLog
 }
 
@@ -261,6 +262,7 @@ const (
 	codeTimeout   = "timeout"
 	codeTransport = "transport"
 	codeRedirect  = "redirect"
+	codeURL       = "url"
 )
 
 // httpSend sends one HTTP request and returns its response as http.send
@@ -273,8 +275,8 @@ const (
 // presents the agent's token on each; the answer at the end of them is the
 // response, which the cache of [WithCalls] keeps under the request the call
 // started with.
-// A failed call (no token, a timeout, a transport error, a redirect the call
-// does not follow, or a body over 8 MiB) is an error of the function, or,
+// A failed call (a url [CheckURL] refuses, no token, a timeout, a transport
+// error, a redirect the call does not follow, or a body over 8 MiB) is an error of the function, or,
 // with raise_error false, a response with status_code 0 and error {code,
 // message}. A status code of any value is a response, not a failure: the
 // caller reads it. A request that is not an object of the documented shape
@@ -465,8 +467,13 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if h == nil {
 		return nil, codeTransport, errors.New("no HTTP client in the query's context")
 	}
+	if err := CheckURL(req.URL); err != nil {
+		h.Log.refusedURL(req.PIP, err.Error())
+		return nil, codeURL, err
+	}
 	token, err := h.Token()
 	if err != nil {
+		h.Log.failed(req.PIP, codeNoToken, "", nil)
 		return nil, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
 	}
 	if timeout == 0 {
@@ -518,13 +525,29 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		c.count()
 		return nil
 	}
+	// fail records a call that failed in outcome, err not naming the url
+	fail := func(outcome string, err error) {
+		h.Log.failed(req.PIP, outcome, outcome+" "+origin(hr.URL), func() string {
+			return fmt.Sprintf("PIP %q: the call of %s failed (%s), so the PIP fails until a call of it answers",
+				req.PIP, withoutQuery(hr.URL), err)
+		})
+	}
 	resp, err := hc.Do(hr)
 	if err != nil {
 		if re, ok := errors.AsType[*RedirectError](err); ok {
+			// CheckRedirect recorded it
 			return nil, codeRedirect, re
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, codeTimeout, fmt.Errorf("no response within %s", timeout)
+			err = fmt.Errorf("no response within %s", timeout)
+			fail(codeTimeout, err)
+			return nil, codeTimeout, err
+		}
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			// the text of a *url.Error holds the url, query included
+			fail(codeTransport, ue.Err)
+		} else {
+			fail(codeTransport, err)
 		}
 		return nil, codeTransport, err
 	}
@@ -538,13 +561,20 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	raw, err := readBody(resp)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, codeTimeout, fmt.Errorf("no complete response within %s", timeout)
+			err = fmt.Errorf("no complete response within %s", timeout)
+			fail(codeTimeout, err)
+			return nil, codeTimeout, err
 		}
-		return nil, codeTransport, fmt.Errorf("read the response: %w", err)
+		err = fmt.Errorf("read the response: %w", err)
+		fail(codeTransport, err)
+		return nil, codeTransport, err
 	}
 	if len(raw) > maxResponseBody {
-		return nil, codeTransport, fmt.Errorf("the response body exceeds %d bytes (8 MiB), the limit of a PIP response", maxResponseBody)
+		err := fmt.Errorf("the response body exceeds %d bytes (8 MiB), the limit of a PIP response", maxResponseBody)
+		fail(outcomeTooBig, err)
+		return nil, codeTransport, err
 	}
+	h.Log.ok(req.PIP)
 	return response(resp, raw), "", nil
 }
 

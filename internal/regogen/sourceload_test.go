@@ -115,12 +115,10 @@ func namesOutsideRule(t *testing.T, msg, rule, source string) bool {
 // placeholder of a filter predicate, a parameter of a customPredicate, and
 // the claim of a TOKEN PIP; the unfitness is a jsonPath outside the subset the
 // agent reads, a blank claim, an undeclared name, subject.permissions without
-// a MAPPING PIP, and a url with a resource placeholder, a placeholder in the
-// host or in a url without a scheme, a placeholder whose source puts no value
-// into a url (a GENERAL, FILTERED, or undeclared PIP, subject.serviceAccount,
-// which the token never gives, and a permission scope key, which only a pass
-// of an iterate holds), or a text that a url refuses or package net/url does
-// not parse whatever value goes in.
+// a MAPPING PIP, and a url with a placeholder other than ${subject.id}, a
+// placeholder in the host or in a url without a scheme, or a text that a url
+// refuses, that package net/url does not parse whatever value goes in, whose
+// scheme is not http or https, or that names no host.
 func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 	const (
 		outside    = "groups[?(!@.off)].n" // a filter the jsonPath subset does not read
@@ -175,6 +173,26 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.serviceAccount}"}`, "subject.g"},
 		{"a condition over a GENERAL PIP whose url path reads a permission scope key", `"condition": "subject.g == 'x'"`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissionScope.k}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads a HEADER PIP", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.b}"},
+			{"name": "subject.b", "pipType": "HEADER", "header": "X-B"}`, "subject.g"},
+		{"a condition over a FILTERED PIP whose url path reads a TOKEN PIP", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "FILTERED", "url": "http://g/u/${subject.b}"},
+			{"name": "subject.b", "pipType": "TOKEN", "claim": "dept"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads the permissions of a tenant with a MAPPING PIP",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissions}"},
+			{"name": "subject.permissions", "pipType": "MAPPING", "subjectKey": "subject.roles", "customMapping": {}}`,
+			"subject.g"},
+		{"a condition over a GENERAL PIP whose url path reads the subject's name beside its id",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${subject.id}/${subject.name}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url has the scheme ftp", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "ftp://g/x"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url names no host", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http:///x"}`, "subject.g"},
+		{"a condition over a FILTERED PIP whose url has the scheme ftp", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "FILTERED", "url": "ftp://g/x"}`, "subject.g"},
 		{"a predicate over the permissions of a tenant with no MAPPING PIP",
 			`"rsqlPredicate": "c=in=(${subject.permissions})"`, ``, "subject.permissions"},
 		{"a predicate over the permissions of a tenant whose only MAPPING PIP is isolated, declared twice differently",
@@ -233,16 +251,8 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "type": "JSON", "jsonPath": "` + inside + `"}`},
 		{"a condition over a TOKEN PIP whose claim is inside the subset", `"condition": "subject.t == 'x'"`,
 			`{"name": "subject.t", "pipType": "TOKEN", "claim": "` + inside + `"}`},
-		{"a condition over a GENERAL PIP whose url path reads a HEADER PIP", `"condition": "subject.g == 'x'"`,
-			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.b}"},
-			{"name": "subject.b", "pipType": "HEADER", "header": "X-B"}`},
-		{"a condition over a FILTERED PIP whose url path reads a TOKEN PIP", `"condition": "subject.g == 'x'"`,
-			`{"name": "subject.g", "pipType": "FILTERED", "url": "http://g/u/${subject.b}"},
-			{"name": "subject.b", "pipType": "TOKEN", "claim": "dept"}`},
-		{"a condition over a GENERAL PIP whose url path reads the permissions of a tenant with a MAPPING PIP",
-			`"condition": "subject.g == 'x'"`,
-			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.permissions}"},
-			{"name": "subject.permissions", "pipType": "MAPPING", "subjectKey": "subject.roles", "customMapping": {}}`},
+		{"a condition over a FILTERED PIP whose url has the scheme https", `"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "FILTERED", "url": "https://g/x/${subject.id}"}`},
 		{"a condition over a GENERAL PIP whose requestAttributes read a resource path inside the subset",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
 			"httpMethod": "POST", "requestAttributes": {"ids": "${resource.items[*].id}"}}`},
@@ -254,9 +264,6 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`},
 		{"a condition over a GENERAL PIP whose url puts the subject id after a percent sign",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/%${subject.id}"}`},
-		{"a condition over a GENERAL PIP whose url path reads the subject's own attributes",
-			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL",
-			"url": "http://g/${subject.id}/${subject.name}/${subject.type}/${subject.roles}/${subject.scopes}?m=${subject.isM2M}"}`},
 		{"a condition over a GENERAL PIP whose url puts the subject id just past the host",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${subject.id}"}`},
 		{"a predicate over resourceType", `"rsqlPredicate": "t==${resourceType}"`, ``},
