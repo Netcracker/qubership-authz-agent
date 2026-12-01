@@ -6,7 +6,7 @@
     "resourceType": "PARITY_SUITE_FULL_FILTER",
     "operation": "LIST",
     "rsqlPredicate": "ownerId==${subject.id}",
-    "mongodbPredicate": "{ \"ownerId\": \"${subject.id}\" }",
+    "mongodbPredicate": "{ { \"ownerId\": \"${subject.id}\" } }",
     "sqlPredicate": "owner_id=${subject.id}",
     "predicate": "PARITY_SUITE_FULL_FILTER.ownerId.eq(\"${subject.id}\")",
     "roles": ["ROLE_PARITY_READER"],
