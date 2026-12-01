@@ -95,17 +95,16 @@ type Subject struct {
 //
 // subject.id reads the claim sub, of a service account the claim
 // rules.ServiceID names, of an anonymous request what rules.AnonymousID
-// names; subject.name reads preferred_username. A list in either claim is
-// its Java text, and an absent claim is NULL. A service account is a subject
-// whose preferred_username starts with service-account- or whose claim level
-// is m2m in any case; subject.type is SERVICE for it, USER for any other
+// names; subject.name reads preferred_username, subject.scopes the claim
+// scope, and subject.roles realm_access.roles. The state each of them gets
+// for every JSON type of its claim, a missing or null claim included, is the
+// table of claim readings: [idClaim], [idOrEmptyClaim], [nameClaim],
+// [scopeClaim], and [rolesClaim]. A service account is a subject whose
+// preferred_username starts with service-account- or whose claim level is
+// m2m in any case; subject.type is SERVICE for it, USER for any other
 // subject, and ANONYMOUS for an anonymous request. subject.serviceAccount is
-// NULL. subject.scopes splits the claim scope at white space, and is PIP_NULL
-// where the claim is not a string or holds no scope. subject.roles reads
-// realm_access.roles: a string there is ERROR, and an empty list, any other
-// value, or no such member is ABSENT.
-// subject.isM2M holds for a subject of type SERVICE and for one whose claim
-// level is m2m in any case.
+// NULL. subject.isM2M holds for a subject of type SERVICE and for one whose
+// claim level is m2m in any case.
 func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Subject {
 	if claims == nil {
 		claims = jsonvalue.NewObject()
@@ -113,7 +112,7 @@ func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Sub
 	t := token{claims: claims}
 	s := Subject{Values: make(map[string]Resolved, 6)}
 	s.Values[keySubjID] = t.id(anonymous, rules)
-	s.Values[keySubjName] = t.scalar("preferred_username")
+	s.Values[keySubjName] = t.read(nameClaim, "preferred_username")
 	typ := "USER"
 	switch {
 	case anonymous:
@@ -123,8 +122,8 @@ func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Sub
 	}
 	s.Values[keySubjType] = Resolved{State: spectables.StateValue, Value: typ}
 	s.Values[keySubjServiceAccount] = Resolved{State: spectables.StateNull}
-	s.Values[keySubjScopes] = t.scopes()
-	roles := t.roles()
+	s.Values[keySubjScopes] = t.read(scopeClaim, "scope")
+	roles := t.read(rolesClaim, "realm_access", "roles")
 	s.Values[keySubjRoles] = roles
 	if l, ok := roles.Value.([]jsonvalue.Value); ok {
 		for _, r := range l {
@@ -148,61 +147,107 @@ func (s Subject) Apply(req *Request) {
 
 type token struct{ claims *jsonvalue.Object }
 
-func (t token) id(anonymous bool, rules SubjectRules) Resolved {
-	if anonymous {
-		switch rules.AnonymousID {
-		case AnonymousIDNull:
-			return Resolved{State: spectables.StateNull}
-		case AnonymousIDSub:
-			return t.scalar("sub")
-		}
-	}
-	if !t.service() {
-		return t.scalar("sub")
-	}
-	switch rules.ServiceID {
-	case ServiceIDClientID, ServiceIDAzp:
-		return t.scalar(string(rules.ServiceID))
-	case ServiceIDClientIDEmpty:
-		if _, ok := t.claims.Get("client_id"); !ok {
-			return Resolved{State: spectables.StateValue, Value: ""}
-		}
-		return t.scalar("client_id")
-	}
-	return t.scalar("sub")
-}
+// claimType is the JSON type of a claim, a missing claim included.
+type claimType int
 
-// scalar reads a claim that subject.id or subject.name reads.
-func (t token) scalar(claim string) Resolved {
-	v, ok := t.claims.Get(claim)
+const (
+	claimMissing claimType = iota
+	claimNull
+	claimString
+	claimNumber
+	claimBool
+	claimList
+	claimObject
+	claimTypes
+)
+
+var claimTypeNames = [claimTypes]string{"missing", "null", "string", "number", "boolean", "list", "object"}
+
+func (c claimType) String() string { return claimTypeNames[c] }
+
+func typeOfClaim(v jsonvalue.Value, ok bool) claimType {
 	if !ok {
-		return Resolved{State: spectables.StateNull}
+		return claimMissing
 	}
-	if l, ok := v.([]jsonvalue.Value); ok {
-		return Resolved{State: spectables.StateValue, Value: legacyvalue.Text(l)}
+	switch v.(type) {
+	case nil:
+		return claimNull
+	case string:
+		return claimString
+	case jsonvalue.Number:
+		return claimNumber
+	case bool:
+		return claimBool
+	case []jsonvalue.Value:
+		return claimList
 	}
-	return Resolved{State: spectables.StateValue, Value: v}
+	return claimObject
 }
 
-func (t token) service() bool {
-	user, _ := t.claims.Get("preferred_username")
-	if s, ok := user.(string); ok && strings.HasPrefix(s, serviceAccountPrefix) {
-		return true
+// claimReading gives a subject attribute its state and value from one claim,
+// by the JSON type of the claim. subject.id, name, scopes, and roles take
+// their value from a claim only through a claim reading ([token.read]), so
+// the state of a claim to which legacy gives no value is set in the readings
+// and nowhere else. subject.type and subject.isM2M only test whether a claim
+// is a given string, and read it with [token.claim].
+type claimReading [claimTypes]func(v jsonvalue.Value) Resolved
+
+// The claim readings of the subject's attributes.
+var (
+	// idClaim is subject.id: a missing or null claim is NULL, a list is its
+	// Java text, and any other value is itself.
+	idClaim = claimReading{
+		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
+		claimString: itself, claimNumber: itself, claimBool: itself, claimList: javaText, claimObject: itself,
 	}
-	return t.levelM2M()
+	// idOrEmptyClaim is subject.id under [ServiceIDClientIDEmpty]: idClaim,
+	// except that a missing claim is the empty string.
+	idOrEmptyClaim = withMissing(idClaim, emptyText)
+	// nameClaim is subject.name: idClaim, except that a number is NULL.
+	nameClaim = claimReading{
+		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
+		claimString: itself, claimNumber: stateOnly(spectables.StateNull), claimBool: itself, claimList: javaText,
+		claimObject: itself,
+	}
+	// scopeClaim is subject.scopes: a string split at white space, and
+	// PIP_NULL for a string that holds no scope and for any other claim.
+	scopeClaim = claimReading{
+		claimMissing: stateOnly(spectables.StatePIPNull), claimNull: stateOnly(spectables.StatePIPNull),
+		claimString: splitScopes, claimNumber: stateOnly(spectables.StatePIPNull),
+		claimBool: stateOnly(spectables.StatePIPNull), claimList: stateOnly(spectables.StatePIPNull),
+		claimObject: stateOnly(spectables.StatePIPNull),
+	}
+	// rolesClaim is subject.roles: a missing or null claim is PIP_NULL, a
+	// null collection; a string is ERROR; a list with an element is itself;
+	// an empty list and any other value is ABSENT, a subject without roles.
+	rolesClaim = claimReading{
+		claimMissing: stateOnly(spectables.StatePIPNull), claimNull: stateOnly(spectables.StatePIPNull),
+		claimString: stateOnly(spectables.StateError), claimNumber: stateOnly(spectables.StateAbsent),
+		claimBool: stateOnly(spectables.StateAbsent), claimList: roleList,
+		claimObject: stateOnly(spectables.StateAbsent),
+	}
+)
+
+// withMissing is r with read for a missing claim.
+func withMissing(r claimReading, read func(jsonvalue.Value) Resolved) claimReading {
+	r[claimMissing] = read
+	return r
 }
 
-// levelM2M reports whether the claim level is the string m2m in any case.
-func (t token) levelM2M() bool {
-	level, _ := t.claims.Get("level")
-	s, ok := level.(string)
-	return ok && strings.ToLower(s) == "m2m"
+func stateOnly(st spectables.State) func(jsonvalue.Value) Resolved {
+	return func(jsonvalue.Value) Resolved { return Resolved{State: st} }
 }
 
-func (t token) scopes() Resolved {
-	v, _ := t.claims.Get("scope")
-	s, _ := v.(string)
-	scopes := strings.FieldsFunc(s, isPySpace)
+func itself(v jsonvalue.Value) Resolved { return Resolved{State: spectables.StateValue, Value: v} }
+
+func emptyText(jsonvalue.Value) Resolved { return Resolved{State: spectables.StateValue, Value: ""} }
+
+func javaText(v jsonvalue.Value) Resolved {
+	return Resolved{State: spectables.StateValue, Value: legacyvalue.Text(v)}
+}
+
+func splitScopes(v jsonvalue.Value) Resolved {
+	scopes := strings.FieldsFunc(v.(string), isPySpace)
 	if len(scopes) == 0 {
 		return Resolved{State: spectables.StatePIPNull}
 	}
@@ -211,6 +256,71 @@ func (t token) scopes() Resolved {
 		l[i] = x
 	}
 	return Resolved{State: spectables.StateValue, Value: l}
+}
+
+func roleList(v jsonvalue.Value) Resolved {
+	if len(v.([]jsonvalue.Value)) == 0 {
+		return Resolved{State: spectables.StateAbsent}
+	}
+	return Resolved{State: spectables.StateValue, Value: v}
+}
+
+// claim is the claim at path: every step but the last names a member of an
+// object, and a step that is not an object leaves the claim missing.
+func (t token) claim(path ...string) (jsonvalue.Value, bool) {
+	var v jsonvalue.Value = t.claims
+	for _, name := range path {
+		o, ok := v.(*jsonvalue.Object)
+		if !ok {
+			return nil, false
+		}
+		if v, ok = o.Get(name); !ok {
+			return nil, false
+		}
+	}
+	return v, true
+}
+
+// read is the attribute r reads from the claim at path.
+func (t token) read(r claimReading, path ...string) Resolved {
+	v, ok := t.claim(path...)
+	return r[typeOfClaim(v, ok)](v)
+}
+
+func (t token) id(anonymous bool, rules SubjectRules) Resolved {
+	if anonymous {
+		switch rules.AnonymousID {
+		case AnonymousIDNull:
+			return Resolved{State: spectables.StateNull}
+		case AnonymousIDSub:
+			return t.read(idClaim, "sub")
+		}
+	}
+	if !t.service() {
+		return t.read(idClaim, "sub")
+	}
+	switch rules.ServiceID {
+	case ServiceIDClientID, ServiceIDAzp:
+		return t.read(idClaim, string(rules.ServiceID))
+	case ServiceIDClientIDEmpty:
+		return t.read(idOrEmptyClaim, "client_id")
+	}
+	return t.read(idClaim, "sub")
+}
+
+func (t token) service() bool {
+	user, _ := t.claim("preferred_username")
+	if s, ok := user.(string); ok && strings.HasPrefix(s, serviceAccountPrefix) {
+		return true
+	}
+	return t.levelM2M()
+}
+
+// levelM2M reports whether the claim level is the string m2m in any case.
+func (t token) levelM2M() bool {
+	level, _ := t.claim("level")
+	s, ok := level.(string)
+	return ok && strings.ToLower(s) == "m2m"
 }
 
 // isPySpace reports the characters at which the specification splits the
@@ -223,23 +333,6 @@ func isPySpace(r rune) bool {
 		return true
 	}
 	return r >= 0x2000 && r <= 0x200a
-}
-
-func (t token) roles() Resolved {
-	ra, _ := t.claims.Get("realm_access")
-	var v jsonvalue.Value
-	if o, ok := ra.(*jsonvalue.Object); ok {
-		v, _ = o.Get("roles")
-	}
-	switch v := v.(type) {
-	case string:
-		return Resolved{State: spectables.StateError}
-	case []jsonvalue.Value:
-		if len(v) > 0 {
-			return Resolved{State: spectables.StateValue, Value: v}
-		}
-	}
-	return Resolved{State: spectables.StateAbsent}
 }
 
 // roleText is the text of a role that a simplified policy matches: a string
