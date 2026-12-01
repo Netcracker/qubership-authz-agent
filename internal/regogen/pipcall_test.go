@@ -830,3 +830,23 @@ func TestURLValueError_AcceptsTheUnreservedCharactersAndNoNeighbour(t *testing.T
 		}
 	}
 }
+
+// A placeholder of requestAttributes that names a subject attribute neither
+// built in nor declared as a PIP gets its value from ResolveSubject alone,
+// and goes into the call as null, at the top of requestAttributes and inside
+// an object they hold.
+func TestResolveSubject_SendsNullForAnAttributeNothingGives(t *testing.T) {
+	const decl = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
+		{"d": "${subject.department}", "o": {"d": "${subject.department}"}}}`
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'acc-7'", decl),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	req := Request{}
+	m.ResolveSubject(&req)
+	checkPIPCases(t, decl, req, []pipCase{{name: "an attribute nothing gives",
+		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
+			"body": {"requestAttributes": {"d": null, "o": {"d": null}}}}`,
+		response: `{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`, state: "VALUE"}})
+}

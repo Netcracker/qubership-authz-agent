@@ -39,34 +39,21 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// placeholderKnown lists the rows of TestAPlaceholderDeniesExactlyWhenItsSourceIsUnread
-// that answer otherwise today, by source, state, and effect. A listed row is
-// logged; a listed row that answers as the rule asks fails the test until its
-// entry is removed, and an unlisted one fails it.
-var placeholderKnown = map[string]string{}
+// placeholderUnasked lists the states the test does not ask about, with
+// the reason: they belong to the resource, which no placeholder of a filter
+// predicate reads.
+var placeholderUnasked = map[spectables.State]string{
+	spectables.StateEmptySel: "a resource state",
+	spectables.StateIndexOOB: "a resource state",
+}
 
-// placeholderStateRule is what the answer of a filter whose predicate names
-// a source must be when the source is in a state: DENY where the agent could
-// not read the source, a text where it read one, and a state outside either
-// is not asked about. ABSENT is a value of a subject attribute (no roles) and
-// the lack of a source (no MAPPING PIP), which render as no value, and, for a
-// GENERAL or FILTERED PIP, an anonymous request the PIP is not called for,
-// which denies; the answer depends on the source, so the state has no rule
-// here, and [TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP] checks
-// the remote one. The other states without a rule belong to the resource.
-var placeholderStateRule = map[spectables.State]string{
-	spectables.StateError:        FilterDeny,
-	spectables.StateValue:        FilterCondition,
-	spectables.StateNull:         FilterCondition,
-	spectables.StateEmptyColl:    FilterCondition,
-	spectables.StatePIPEmpty:     FilterCondition,
-	spectables.StatePIPNull:      FilterCondition,
-	spectables.StateSingleOdd:    FilterCondition,
-	spectables.StateScalarOdd:    FilterCondition,
-	spectables.StateAbsent:       "",
-	spectables.StateScopeOutside: "",
-	spectables.StateEmptySel:     "",
-	spectables.StateIndexOOB:     "",
+// placeholderSourceKind maps each source of placeholderSources to the
+// source [noValue] knows it as.
+var placeholderSourceKind = map[string]nvSource{
+	"subj.id": nvSubjectScalar, "subj.name": nvSubjectScalar, "subj.type": nvSubjectScalar,
+	"subj.roles": nvSubjectRoles, "subj.scopes": nvSubjectScopes, "subj.permissions": nvPermissions,
+	"subj.permissionScope": nvScopeKey, "pip:HEADER": nvHeader, "pip:TOKEN": nvToken,
+	"pip:GENERAL": nvRemote, "pip:FILTERED": nvRemote, "pip:MAPPING": nvUndeclared,
 }
 
 // placeholderSourcesWithoutDomain lists the sources a placeholder may name
@@ -76,7 +63,7 @@ var placeholderSourcesWithoutDomain = map[string]string{
 		"the row of subj.permissionScope",
 }
 
-// placeholderSources returns the sources [substituter.source] reads a
+// placeholderSources returns the sources [substituter.resolve] reads a
 // placeholder ${subject.<name>} from, as the kinds of the table name them:
 // subj.<name> for each name its switch lists or prefix it cuts, and
 // pip:<type> for each [policyir.PIPType].
@@ -90,7 +77,7 @@ func placeholderSources(t *testing.T) []string {
 	var out []string
 	ast.Inspect(f, func(n ast.Node) bool {
 		fn, ok := n.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "source" || fn.Recv == nil {
+		if !ok || fn.Name.Name != "resolve" || fn.Recv == nil {
 			return true
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -187,8 +174,16 @@ func subjectAttribute(name, value string) placeholderProducer {
 	}
 }
 
+// generalPIP puts a GENERAL or FILTERED PIP in a state through the answer
+// of its call, and in ABSENT through an anonymous request, for which the
+// agent calls no such PIP.
 func generalPIP(pipType string) placeholderProducer {
 	return func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
+		pips := `{"name": "subject.g", "pipType": "` + pipType + `", "url": "http://g", "requestAttributes": {}}`
+		if state == spectables.StateAbsent {
+			v := resolved(t, "VALUE", `["x", "q"]`)
+			return placeholderSetup{name: "subject.g", answer: &v, pips: pips, req: Request{Anonymous: true}}, true
+		}
 		v := Resolved{State: state}
 		switch state {
 		case spectables.StateValue:
@@ -198,8 +193,7 @@ func generalPIP(pipType string) placeholderProducer {
 		case spectables.StateScalarOdd:
 			v = resolved(t, "SCALAR_ODD", `1`)
 		}
-		return placeholderSetup{name: "subject.g", answer: &v,
-			pips: `{"name": "subject.g", "pipType": "` + pipType + `", "url": "http://g", "requestAttributes": {}}`}, true
+		return placeholderSetup{name: "subject.g", answer: &v, pips: pips}, true
 	}
 }
 
@@ -211,11 +205,16 @@ var placeholderProducers = map[string]placeholderProducer{
 	"subj.scopes": subjectAttribute("scopes", `["x", "q"]`),
 	"subj.permissions": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
 		claims := map[spectables.State]string{spectables.StateValue: roles(`["admin"]`),
-			spectables.StateEmptyColl: roles(`["other"]`), spectables.StateError: roles(`"admin"`)}[state]
+			spectables.StateEmptyColl: roles(`["other"]`), spectables.StateError: roles(`"admin"`),
+			spectables.StateAbsent: roles(`["admin"]`)}[state]
 		if claims == "" {
 			return placeholderSetup{}, false
 		}
-		pips := mapping(`{"subject.roles": {"admin": ["x", "q"]}}`, `null`)
+		// no MAPPING PIP gives ABSENT
+		pips := ""
+		if state != spectables.StateAbsent {
+			pips = mapping(`{"subject.roles": {"admin": ["x", "q"]}}`, `null`)
+		}
 		if got := permissionsOf(t, pips, claims, nil).State; got != state {
 			t.Fatalf("subject.permissions for claims %s is %s, want %s", claims, got, state)
 		}
@@ -224,14 +223,23 @@ var placeholderProducers = map[string]placeholderProducer{
 		return placeholderSetup{name: "subject.permissions", req: req, pips: pips}, true
 	},
 	"subj.permissionScope": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
-		grant := map[spectables.State][]jsonvalue.Value{spectables.StateValue: {"x", "q"},
-			spectables.StateEmptyColl: {}}
-		vals, ok := grant[state]
+		// ABSENT: the grant lacks the key; SCOPE_OUTSIDE: no iterate
+		grant := map[spectables.State]map[string][]jsonvalue.Value{spectables.StateValue: {"k": {"x", "q"}},
+			spectables.StateEmptyColl: {"k": {}}, spectables.StateAbsent: {"other": {"x"}},
+			spectables.StateScopeOutside: {"k": {"x"}}}
+		g, ok := grant[state]
 		if !ok {
 			return placeholderSetup{}, false
 		}
-		return placeholderSetup{name: "subject.permissionScope.k", iterate: true, req: Request{Scope: &Scope{
-			Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{{"k": vals}}}}}, true
+		iterate, pass := state != spectables.StateScopeOutside, 0
+		if !iterate {
+			pass = -1
+		}
+		scope := &Scope{Passes: []map[string]Resolved{{}}, grants: []map[string][]jsonvalue.Value{g}}
+		if got := scope.key(pass, "k").State; got != state {
+			t.Fatalf("subject.permissionScope.k of grant %v in pass %d is %s, want %s", g, pass, got, state)
+		}
+		return placeholderSetup{name: "subject.permissionScope.k", iterate: iterate, req: Request{Scope: scope}}, true
 	},
 	"pip:TOKEN": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
 		// a blank claim reads as ERROR; a claim outside the jsonPath subset
@@ -262,6 +270,14 @@ var placeholderProducers = map[string]placeholderProducer{
 		}
 		return placeholderSetup{name: "subject.h", req: Request{Headers: headers},
 			pips: `{"name": "subject.h", "pipType": "HEADER", "header": "X-T"}`}, true
+	},
+	"pip:MAPPING": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
+		// a MAPPING PIP named as itself reads as ABSENT
+		if state != spectables.StateAbsent {
+			return placeholderSetup{}, false
+		}
+		return placeholderSetup{name: "subject.m", pips: `{"name": "subject.m", "pipType": "MAPPING",
+			"customMapping": {"subject.roles": {"admin": ["x"]}}, "productMapping": null}`}, true
 	},
 	"pip:GENERAL":  generalPIP("GENERAL"),
 	"pip:FILTERED": generalPIP("FILTERED"),
@@ -375,19 +391,14 @@ func placeholderAnswer(t *testing.T, m *Module, s placeholderSetup) FilterAnswer
 // For every source a placeholder of a filter predicate can name, every state
 // the table lets the source's producer give, and both effects, an
 // unconditional rule whose predicate holds the placeholder answers DENY
-// where the source could not be read, and a text where it could. The
+// where [noValue] fails the source in a filter, and a text otherwise. The
 // sources come from the code and the states from the domain of the source's
-// kind, so a new state, or a new source the switch of [substituter.source]
-// lists, is a new row; a row the test cannot
-// produce fails it until placeholderProducers can.
-func TestAPlaceholderDeniesExactlyWhenItsSourceIsUnread(t *testing.T) {
-	for _, s := range spectables.States {
-		if _, ok := placeholderStateRule[s]; !ok {
-			t.Errorf("state %s has no entry in placeholderStateRule", s)
-		}
-	}
+// kind, so a new state, or a new source the switch of [substituter.resolve]
+// lists, is a new row; a row the test cannot produce fails it until
+// placeholderProducers can. TestNoValueAgreesWithLegacy checks noValue
+// itself.
+func TestAPlaceholderDeniesExactlyWhereNoValueFailsItsSource(t *testing.T) {
 	tab := table(t)
-	rows := map[string]bool{}
 	for _, src := range placeholderSources(t) {
 		dom, ok := tab.Domain(spectables.Kind(src))
 		if !ok {
@@ -396,10 +407,18 @@ func TestAPlaceholderDeniesExactlyWhenItsSourceIsUnread(t *testing.T) {
 			}
 			continue
 		}
+		kind, ok := placeholderSourceKind[src]
+		if !ok {
+			t.Errorf("the placeholder source %s has no entry in placeholderSourceKind", src)
+			continue
+		}
 		for _, state := range dom.States {
-			want := placeholderStateRule[state]
-			if want == "" {
+			if _, unasked := placeholderUnasked[state]; unasked {
 				continue
+			}
+			want := FilterCondition
+			if noValue(kind, state, inFilter) == formFail {
+				want = FilterDeny
 			}
 			produce, ok := placeholderProducers[src]
 			var setup placeholderSetup
@@ -413,9 +432,7 @@ func TestAPlaceholderDeniesExactlyWhenItsSourceIsUnread(t *testing.T) {
 			}
 			for _, effect := range []string{"ALLOW", "DENY"} {
 				short := strings.TrimPrefix(strings.TrimPrefix(src, "subj."), "pip:")
-				key := fmt.Sprintf("%s/%s/%s", short, state, effect)
-				rows[key] = true
-				t.Run(key, func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s/%s/%s", short, state, effect), func(t *testing.T) {
 					tree, err := placeholderTree(t, effect, setup.name, setup.pips, setup.iterate)
 					if err != nil {
 						t.Fatalf("the tenant does not load: %v", err)
@@ -424,27 +441,12 @@ func TestAPlaceholderDeniesExactlyWhenItsSourceIsUnread(t *testing.T) {
 					if err != nil {
 						t.Fatalf("GenerateFilter: %v", err)
 					}
-					fa := placeholderAnswer(t, m, setup)
-					if fa.Result == want {
-						if why, listed := placeholderKnown[key]; listed {
-							t.Errorf("${%s} in %s under %s answers %s as it should; remove its entry %q (%s) "+
-								"from placeholderKnown", setup.name, state, effect, fa.Result, key, why)
-						}
-						return
+					if fa := placeholderAnswer(t, m, setup); fa.Result != want {
+						t.Errorf("${%s} in %s under an unconditional %s rule: %s %v, want %s",
+							setup.name, state, effect, fa.Result, fa.Text, want)
 					}
-					if why, listed := placeholderKnown[key]; listed {
-						t.Logf("known: %s answers %s %v (%s)", key, fa.Result, fa.Text, why)
-						return
-					}
-					t.Errorf("${%s} in %s under an unconditional %s rule: %s %v, want %s",
-						setup.name, state, effect, fa.Result, fa.Text, want)
 				})
 			}
-		}
-	}
-	for key := range placeholderKnown {
-		if !rows[key] {
-			t.Errorf("the table has no row %s any longer; remove its entry from placeholderKnown", key)
 		}
 	}
 }
@@ -592,46 +594,6 @@ func TestAnEscapedPlaceholderIsItsTextInThePredicateAndItsNegation(t *testing.T)
 				}
 			}
 		})
-	}
-}
-
-// Every state a local source can take either renders or fails the filter: a
-// list source in each state renders in RSQL as listed, and DENY means
-// errDenyAll. A new state is a new row.
-func TestFromResolvedRendersAStateOrFailsTheFilter(t *testing.T) {
-	want := map[spectables.State]string{
-		spectables.StateValue:        `"x"`,
-		spectables.StateNull:         "",
-		spectables.StateAbsent:       "",
-		spectables.StateEmptyColl:    "",
-		spectables.StatePIPEmpty:     "",
-		spectables.StatePIPNull:      "",
-		spectables.StateError:        "DENY",
-		spectables.StateEmptySel:     "DENY",
-		spectables.StateIndexOOB:     "DENY",
-		spectables.StateSingleOdd:    "DENY",
-		spectables.StateScalarOdd:    "DENY",
-		spectables.StateScopeOutside: "DENY",
-	}
-	for _, state := range spectables.States {
-		w, ok := want[state]
-		if !ok {
-			t.Errorf("state %s has no row; add what a source in it renders as", state)
-			continue
-		}
-		v := Resolved{State: state}
-		if state == spectables.StateValue {
-			v.Value = []jsonvalue.Value{"x"}
-		}
-		got := "DENY"
-		if sv, err := fromResolved(v, valList); err == nil {
-			got = renderValue(sv, policyir.DialectRSQL)
-		} else if !errors.Is(err, errDenyAll) {
-			got = err.Error()
-		}
-		if got != w {
-			t.Errorf("fromResolved(%s) renders %q in RSQL, want %q", state, got, w)
-		}
 	}
 }
 
@@ -936,5 +898,76 @@ func TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A token without sub leaves subject.id without a value, and one without
+// preferred_username leaves subject.name without one; check/filter then
+// answers DENY wherever a predicate or a customPredicate parameter reads
+// that member (ADR-0099 R6), under an ALLOW rule and under a DENY rule
+// alike. A token that holds both claims writes them into the text.
+func TestASubjectMemberWithoutAValueDeniesTheFilter(t *testing.T) {
+	const sets = `{"policySetId": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": %[1]q, "tenantId": "t1", "policies": [{"policyId": "p1",
+		"target": "true", "combiningAlgorithm": %[1]q, "tenantId": "t1",
+		"rules": [{"ruleId": "r1", "target": "true", "effect": %[2]q, "tenantId": "t1", %[3]s}]}]}`
+	both := mustDecode(t, `{"sub": "u1", "preferred_username": "n1"}`).(*jsonvalue.Object)
+	for _, member := range []string{"id", "name"} {
+		preds := map[string]string{
+			"predicate":       `"rsqlPredicate": "owner==${subject.` + member + `}"`,
+			"customPredicate": `"customPredicate": {"predicate": "own", "params": {"o": "subject.` + member + `"}}`,
+		}
+		for _, form := range []string{"predicate", "customPredicate"} {
+			for _, tc := range []struct{ alg, effect string }{
+				{"DENY_UNLESS_PERMIT", "ALLOW"}, {"PERMIT_UNLESS_DENY", "DENY"},
+			} {
+				t.Run(member+"/"+form+"/"+tc.effect, func(t *testing.T) {
+					tree := fmt.Sprintf(sets, tc.alg, tc.effect, preds[form])
+					none := SubjectOf(jsonvalue.NewObject(), false, DefaultSubjectRules)
+					if got := filterOfRead(t, tree, none.Values); got.Result != FilterDeny {
+						t.Errorf("check/filter(read) without the claim = %s %v %v, want DENY", got.Result, got.Text,
+							got.Custom)
+					}
+					got := filterOfRead(t, tree, SubjectOf(both, false, DefaultSubjectRules).Values)
+					text := got.Text[policyir.DialectRSQL]
+					if got.Custom != nil {
+						text += jsonvalue.Encode(got.Custom)
+					}
+					if want := map[string]string{"id": "u1", "name": "n1"}[member]; got.Result != FilterCondition ||
+						!strings.Contains(text, want) {
+						t.Errorf("check/filter(read) with sub and preferred_username = %s %q, want %s with %q",
+							got.Result, text, FilterCondition, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A GENERAL PIP whose call fails denies the filter wherever a later node
+// reads it again. The first read, under a target over the resource, leaves
+// the failed call in the cache of the filter, and the second, under a target
+// that holds, reads the failure from there. Reading the PIP under a target
+// that holds alone denies the filter too.
+func TestAFailedGeneralPIPDeniesTheFilterWhenAnotherNodeReadsItAgain(t *testing.T) {
+	const sets = `{"policySetId": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [%s
+		{"policyId": "p2", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [{"ruleId": "r2", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+				"rsqlPredicate": "a==${subject.h}"}]}]}`
+	const overResource = `{"policyId": "p1", "target": "resource.c == 'q'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"tenantId": "t1", "rules": [{"ruleId": "r1", "target": "true", "effect": "DENY", "tenantId": "t1",
+			"rsqlPredicate": "b==${subject.h}"}]},`
+	for _, tc := range []struct{ name, first string }{
+		{"read first under a target over the resource", overResource},
+		{"read only under a target that holds", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterOfRead(t, fmt.Sprintf(sets, tc.first), subjectValues(t, `"u1"`))
+			if got.Result != FilterDeny {
+				t.Errorf("check/filter(read) with every call of subject.h failing = %s %v, want DENY", got.Result,
+					got.Text)
+			}
+		})
 	}
 }

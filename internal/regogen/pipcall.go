@@ -199,10 +199,7 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 		// no url, no call: the state of a null body
 		return stateCall(decl.Name, spectables.StatePIPNull)
 	}
-	url, err := callURL(decl.URL, func(expr string) jsonvalue.Value {
-		v, _ := subjectPlaceholder(expr, req)
-		return v
-	})
+	url, err := callURL(decl.URL, func(string) jsonvalue.Value { return urlID(req) })
 	if err != nil {
 		return refusedCall(decl.Name, err.Error())
 	}
@@ -231,6 +228,16 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 			ast.ObjectTerm(ast.Item(ast.StringTerm("requestAttributes"), body))))
 	}
 	return ast.ObjectTerm(items...)
+}
+
+// urlID returns the value ${subject.id} puts into the url of a call for
+// the subject of req, nil where [noValue] gives subject.id no value there.
+func urlID(req *Request) jsonvalue.Value {
+	id := req.Values[keySubjID]
+	if noValue(nvSubjectScalar, id.State, inURL) != formValue {
+		return nil
+	}
+	return id.Value
 }
 
 // urlPlaceholder is the one placeholder a url of a PIP gets a value for.
@@ -398,13 +405,14 @@ func tenantHeaders(req *Request) ast.Object {
 // subjectCall returns the q of the call the agent makes to the service at
 // base for the subject of req, for the source pip: a GET with no body and
 // with [tenantHeaders], of the url that joins base, before, the subject.id
-// of req as one path segment, and after. Without base, or without a
-// subject.id value that can stand as a segment of the path ([pathSegment]),
+// of req as one path segment, and after. Without base, without a subject.id
+// value ([noValue] gives formFail for every state without one, ADR-0098 R18),
+// or with one that cannot stand as a segment of the path ([pathSegment]),
 // it returns the q of a call the agent does not make, of state ERROR
 // ([stateCall]).
 func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 	id := req.Values[keySubjID]
-	if base == "" || id.State != spectables.StateValue {
+	if base == "" || noValue(nvSubjectScalar, id.State, inPath) != formValue {
 		return stateCall(pip, spectables.StateError)
 	}
 	seg, ok := pathSegment(id.Value)
@@ -557,33 +565,36 @@ func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PI
 			if h := req.Headers[strings.ToLower(p.Header)]; h != "" {
 				return h, true
 			}
+			noHeader := bodyValue(nvHeader, Resolved{State: spectables.StatePIPEmpty})
 			if p.DefaultValue == "" {
-				return nil, true
+				return noHeader, true
 			}
 			d, err := jsonvalue.Decode([]byte(p.DefaultValue))
 			if err != nil {
-				return nil, true
+				return noHeader, true
 			}
 			return d, true
 		}
 		// the claim, whether or not a condition reads the PIP; a claim path
-		// that selects no element, without a default, is []
+		// that selects no element, without a default, is an empty selection
 		// (request_attr_token_empty_selection=empty)
 		v := tokenPIP(p, req.Claims)
-		if _, applies := tokenDefault(p); v.State == spectables.StatePIPEmpty && !applies {
+		if _, applies := tokenDefault(p); !applies {
 			if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {
-				return []jsonvalue.Value{}, true
+				if l, _ := sel.Value.([]jsonvalue.Value); len(l) == 0 {
+					v = Resolved{State: spectables.StateEmptySel}
+				}
 			}
 		}
-		return resolvedPlaceholder(v), true
+		return bodyValue(nvToken, v), true
 	case expr == "resourceType":
 		return "${resourceType}", true
 	}
-	v := resourcePlaceholder(strings.TrimPrefix(expr, "resource"), req.Body)
-	if o, ok := v.Value.(*jsonvalue.Object); ok && v.State == spectables.StateValue && o != nil {
+	val := bodyValue(nvResource, resourcePlaceholder(strings.TrimPrefix(expr, "resource"), req.Body))
+	if o, ok := val.(*jsonvalue.Object); ok && o != nil {
 		return nil, true
 	}
-	return resolvedPlaceholder(v), true
+	return val, true
 }
 
 // attrPIP returns the PIP that the placeholder expr of requestAttributes
@@ -610,10 +621,10 @@ func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PI
 }
 
 // subjectPlaceholder returns the value the subject placeholder expr puts into
-// a call, nil for none, read from the subject alone, never from a PIP the
-// tenant declares under that name: the url of a call takes ${subject.id} this
-// way ([callURL]), and requestAttributes every placeholder [attrPIP] does not
-// name. It returns false where req has no value of the subject's operand.
+// the requestAttributes of a call, nil for none, read from the subject alone,
+// never from a PIP the tenant declares under that name: requestAttributes
+// take every placeholder [attrPIP] does not name this way. It returns false
+// where req has no value of the subject's operand.
 func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, bool) {
 	if expr == "subject.isM2M" {
 		return req.M2M, true
@@ -622,20 +633,17 @@ func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, bool) {
 	if !ok {
 		return nil, false
 	}
-	if expr == "subject.roles" && v.State == spectables.StateEmptyColl {
-		return nil, true
-	}
-	return resolvedPlaceholder(v), true
+	return bodyValue(subjectSource(expr), v), true
 }
 
-// resolvedPlaceholder returns the value a placeholder resolved to v puts into
-// a call: the value of VALUE, [] for an empty collection or selection, and nil
-// for any other state.
-func resolvedPlaceholder(v Resolved) jsonvalue.Value {
-	switch v.State {
-	case spectables.StateValue:
+// bodyValue returns the value a placeholder whose source src resolved to v
+// puts into a call: its value, or the form [noValue] gives for a call's
+// body, [] for formEmpty and nil otherwise.
+func bodyValue(src nvSource, v Resolved) jsonvalue.Value {
+	switch noValue(src, v.State, inBody) {
+	case formValue:
 		return v.Value
-	case spectables.StateEmptyColl, spectables.StateEmptySel:
+	case formEmpty:
 		return []jsonvalue.Value{}
 	}
 	return nil

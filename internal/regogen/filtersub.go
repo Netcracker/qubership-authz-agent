@@ -37,9 +37,10 @@ import (
 // items in the dialect's quotes. Only the placeholders written in the
 // template are replaced, in one pass: the text of a value is final and is
 // never read for placeholders, where legacy substitutes it again.
-// $${x} is the text ${x}. A source in ERROR or in another state it cannot
-// render, a placeholder of an undeclared PIP, and one of the resource fail
-// the whole filter with DENY.
+// $${x} is the text ${x}. A source without a value takes the form that
+// [noValue] gives for a filter: the empty form, the placeholder as written,
+// or DENY of the whole filter. A placeholder of an undeclared PIP and one of
+// the resource deny the filter too.
 //
 // The knobs of the agent profile this follows, the template idiom aside:
 // idiom_render_number_text=java, idiom_render_quote=none,
@@ -220,78 +221,74 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 	}
 	name, ok := strings.CutPrefix(expr, "subject.")
 	if !ok {
-		return sourceValue{}, errDenyAll
+		return filterValue(nvUndeclared, Resolved{State: spectables.StateAbsent}, valScalar, expr)
 	}
 	switch name {
 	case "id", "name", "type":
-		return fromResolved(s.req.Values[specKey("subj", name)], valScalar)
-	case "roles", "scopes":
-		return fromResolved(s.req.Values[specKey("subj", name)], valList)
+		return filterValue(nvSubjectScalar, s.req.Values[specKey("subj", name)], valScalar, expr)
+	case "roles":
+		return filterValue(nvSubjectRoles, s.req.Values[specKey("subj", name)], valList, expr)
+	case "scopes":
+		return filterValue(nvSubjectScopes, s.req.Values[specKey("subj", name)], valList, expr)
 	case "permissions":
 		if s.permissions == nil {
 			v := s.m.permissions(s.req)
 			s.permissions = &v
 		}
-		v := *s.permissions
-		if v.State == spectables.StateAbsent {
-			// no MAPPING PIP: the placeholder names a source the tenant lacks
-			return sourceValue{}, errDenyAll
-		}
-		sv, err := fromResolved(v, valUUID)
+		sv, err := filterValue(nvPermissions, *s.permissions, valUUID, expr)
 		sv.items = dedupe(sv.items)
 		return sv, err
 	}
 	if key, ok := strings.CutPrefix(name, "permissionScope."); ok {
-		sc := s.req.Scope
-		if pass < 0 || sc == nil || pass >= len(sc.grants) {
-			return sourceValue{}, errDenyAll
-		}
-		vals, ok := sc.grants[pass][key]
-		if !ok {
-			return sourceValue{}, errDenyAll
-		}
-		return sourceValue{kind: valList, items: dedupe(vals)}, nil
+		sv, err := filterValue(nvScopeKey, s.req.Scope.key(pass, key), valList, expr)
+		sv.items = dedupe(sv.items)
+		return sv, err
 	}
 	decl, ok := s.m.pips(expr)
 	if !ok || decl.Isolated != "" {
-		return sourceValue{}, errDenyAll
+		return filterValue(nvUndeclared, Resolved{State: spectables.StateAbsent}, valScalar, expr)
 	}
 	switch decl.Type {
 	case policyir.PIPHeader:
-		return fromResolved(headerPIP(decl, s.req.Headers), valUUID)
+		return filterValue(nvHeader, headerPIP(decl, s.req.Headers), valUUID, expr)
 	case policyir.PIPToken:
-		return fromResolved(tokenPIP(decl, s.req.Claims), valUUID)
+		return filterValue(nvToken, tokenPIP(decl, s.req.Claims), valUUID, expr)
 	case policyir.PIPGeneral, policyir.PIPFiltered:
 		return s.generalValue(decl, expr)
 	}
 	// a MAPPING PIP by its own name reads as ABSENT, as in a condition
-	return sourceValue{}, errDenyAll
+	return filterValue(nvUndeclared, Resolved{State: spectables.StateAbsent}, valScalar, expr)
 }
 
-// fromResolved is the value of a source the request resolved to v, rendered
-// as kind (valScalar, valList, or valUUID). VALUE renders its value: as its
-// text for valScalar, and otherwise a list as its items and any other value
-// as one item. A state that holds no value (NULL, ABSENT, EMPTY_COLL,
-// PIP_EMPTY, PIP_NULL) renders as None for valScalar and as no items
-// otherwise. Any other state, ERROR among them, fails the filter with
-// errDenyAll.
-func fromResolved(v Resolved, kind valueKind) (sourceValue, error) {
-	switch v.State {
-	case spectables.StateValue:
-		if kind == valScalar {
-			return sourceValue{kind: valScalar, text: legacyvalue.FilterText(v.Value)}, nil
-		}
-		l, ok := v.Value.([]jsonvalue.Value)
-		if !ok {
-			l = []jsonvalue.Value{v.Value}
-		}
-		return sourceValue{kind: kind, items: l}, nil
-	case spectables.StateNull, spectables.StateAbsent, spectables.StateEmptyColl, spectables.StatePIPEmpty,
-		spectables.StatePIPNull:
-		if kind == valScalar {
-			return sourceValue{kind: valScalar, text: legacyvalue.FilterText(nil)}, nil
-		}
+// filterValue is the value of the placeholder expr, whose source src the
+// request resolved to v, rendered as kind (valScalar, valList, or valUUID).
+// A value renders as its text for valScalar, and otherwise a list as its
+// items and any other value as one item. A state without a value takes the
+// form that [noValue] gives for a filter, and fails the filter with
+// errDenyAll where that form is formFail.
+func filterValue(src nvSource, v Resolved, kind valueKind, expr string) (sourceValue, error) {
+	f := noValue(src, v.State, inFilter)
+	if f != formValue {
+		return filterForm(f, expr)
+	}
+	if kind == valScalar {
+		return sourceValue{kind: valScalar, text: legacyvalue.FilterText(v.Value)}, nil
+	}
+	l, ok := v.Value.([]jsonvalue.Value)
+	if !ok {
+		l = []jsonvalue.Value{v.Value}
+	}
+	return sourceValue{kind: kind, items: l}, nil
+}
+
+// filterForm is the value of the placeholder expr in the form f that
+// [noValue] gives a source without a value; errDenyAll for formFail.
+func filterForm(f nvForm, expr string) (sourceValue, error) {
+	switch f {
+	case formEmpty:
 		return sourceValue{kind: valEmpty}, nil
+	case formKeep:
+		return sourceValue{kind: valKeep, text: expr}, nil
 	}
 	return sourceValue{}, errDenyAll
 }
@@ -314,14 +311,13 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 }
 
 // callGeneral calls the GENERAL or FILTERED PIP decl and renders its value.
-// A call the agent does not make renders by the state of its record: no url
-// (PIP_NULL) keeps the placeholder, as a null body does. Any other state
-// denies the filter (ADR-0099 R6) and is noted as a call of the check path
-// notes it ([noteFailedCall]): ABSENT, which an anonymous request gives, and
-// ERROR, which a refused url or a subject the agent does not send to a PIP
-// gives, such as a service account.
+// A call the agent does not make, and an answer without a value, take the
+// form that [noValue] gives the state of the record for a filter. A call the agent
+// does not make that fails the filter is noted as a failed call, as the
+// check path notes one ([noteFailedCall]): an anonymous request, a refused
+// url, and a subject the agent does not send to a PIP, such as a service
+// account.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
-	keep := sourceValue{kind: valKeep, text: expr}
 	kind := valUUID
 	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
 		kind = valList
@@ -330,11 +326,11 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
 	} else if ok {
-		if st == spectables.StatePIPNull {
-			return keep, nil
+		v, err := filterForm(noValue(nvRemote, st, inFilter), expr)
+		if err != nil {
+			noteFailedCall(s.ctx, q)
 		}
-		noteFailedCall(s.ctx, q)
-		return sourceValue{}, errDenyAll
+		return v, err
 	}
 	resp, err := regobuiltins.Send(s.ctx, q)
 	if err != nil {
@@ -348,19 +344,15 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
-	switch r.State {
-	case spectables.StateError:
-		return sourceValue{}, errDenyAll
-	case spectables.StatePIPNull:
-		return keep, nil
-	case spectables.StatePIPEmpty:
-		return sourceValue{kind: valEmpty}, nil
-	case spectables.StateScalarOdd:
+	if f := noValue(nvRemote, r.State, inFilter); f != formValue {
+		return filterForm(f, expr)
+	}
+	if r.State == spectables.StateScalarOdd {
 		if decl.JSONPath == "" && decl.ReturnType != "JSON" {
 			// a number or a boolean as the whole body of a declaration
 			// without jsonPath and of a type other than JSON: the
 			// placeholder stays (scalar_body_placeholder=KEEP)
-			return keep, nil
+			return sourceValue{kind: valKeep, text: expr}, nil
 		}
 		return sourceValue{kind: kind, items: []jsonvalue.Value{r.Value}}, nil
 	}
@@ -380,8 +372,9 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 // param returns the value of a customPredicate parameter written as raw: the
 // placeholder its first word names when that word starts with subject. or
 // is resourceType, the text resource for the bare word resource, and null
-// for any other word. A boolean or null goes in as it is, and a leading
-// space fails the filter.
+// for any other word. A boolean or null goes in as it is. A parameter that
+// is not JSON, is a list or an object, or has an empty first word, such as
+// "" or a text with a leading space, fails the filter.
 func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 	word, v, err := paramWord(raw)
 	if err != nil || word == "" {
