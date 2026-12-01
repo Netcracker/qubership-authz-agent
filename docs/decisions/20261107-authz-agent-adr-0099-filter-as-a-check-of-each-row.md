@@ -124,7 +124,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   `DENY_OVERRIDES` and `PERMIT_UNLESS_DENY`. A subtraction that a dialect cannot write gives that dialect `null`, and
   the answer is `DENY` when no dialect is left.
 - **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, except in or below a
-  rule, a policy, or a set whose target is an unknown target, where R9 gives that node its rows.
+  rule, a policy, or a set whose target is an unknown target, where R9 gives that node its rows. A placeholder of a
+  GENERAL or FILTERED PIP that the agent does not call because the request names an anonymous subject is such a
+  placeholder, although a condition in `check/resource` reads that PIP as absent.
 - **R12** (`translate`). The answer is `DENY` when the filter passes either of two bounds:
   1. Depth: the filter evaluates the children of a set deeper than level 8, where a set at the root of the tree is at
      level 1. A set counts when the filter evaluates its children: its target is true, or it is an unknown target that

@@ -159,7 +159,10 @@ it, answer 200, and read each value from its source at most once per request and
   failures of the load.
 - **R17** (`client`). The agent follows a redirect from a PIP only to the same scheme, host, and port, and follows at
   most 5 redirects for one call. A redirect to another scheme, host, or port, including from `http` to `https` on port
-  443, and a sixth redirect are not followed, and R15 reads their 3xx response as a source failure.
+  443, and a sixth redirect are not followed, and R15 reads their 3xx response as a source failure. For a call whose
+  method is not GET, the agent follows only a 303, which it sends again as a GET within those limits, and does not
+  follow a 301, 302, 307, or 308, as in legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`,
+  `p75s-308-loc`).
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
