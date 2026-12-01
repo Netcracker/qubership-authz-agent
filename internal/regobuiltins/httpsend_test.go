@@ -246,6 +246,67 @@ func TestHTTPSend_FailsWithoutACall(t *testing.T) {
 	}
 }
 
+// The text of a call that fails, an error of the function or the message
+// of its response, names the url without its user information or query,
+// which may carry a credential or a value of the subject.
+func TestHTTPSend_AFailedCallNamesItsURLWithoutUserOrQuery(t *testing.T) {
+	stall := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	closed := strings.TrimPrefix(closedAddress(t), "http://")
+	noToken := func() (string, error) { return "", errors.New("m2m token: no token yet") }
+	tests := []struct {
+		name    string
+		token   func() (string, error)
+		handler http.HandlerFunc
+		// url is the url of the request, with HOST for the host and port of
+		// the PIP server
+		url   string
+		shown string
+	}{
+		{"a refused connection", ownToken, nil,
+			"http://reader:s3cret@" + closed + "/x?key=q5ecret", "http://" + closed + "/x"},
+		{"no response within the timeout", ownToken, stall,
+			"http://reader:s3cret@HOST/x?key=q5ecret", "http://HOST/x"},
+		{"no token", noToken, nil,
+			"http://reader:s3cret@HOST/x?key=q5ecret", "http://HOST/x"},
+		{"a url of the scheme ftp", ownToken, nil,
+			"ftp://reader:s3cret@HOST/x?key=q5ecret", "ftp://HOST/x"},
+		{"a url that does not parse", ownToken, nil,
+			"http://reader:s3cret@HOST:port/x?key=q5ecret", "<hidden: may hold a password>"},
+	}
+	for _, tt := range tests {
+		for _, raise := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, raise_error %v", tt.name, raise), func(t *testing.T) {
+				h := tt.handler
+				if h == nil {
+					h = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`1`)) }
+				}
+				srv, _ := pipServer(t, h)
+				host := strings.TrimPrefix(srv.URL, "http://")
+				url := strings.ReplaceAll(tt.url, "HOST", host)
+				want := "nc.http.send GET " + strings.ReplaceAll(tt.shown, "HOST", host) + " for PIP subject.accounts: "
+				ctx := (&HTTP{Token: tt.token}).Context(context.Background())
+
+				resp, err := sendEval(t, ctx, fmt.Sprintf(`nc.http.send({"url": %q, "pip": "subject.accounts", `+
+					`"timeout": "50ms", "raise_error": %v})`, url, raise))
+
+				text := ""
+				switch {
+				case raise && err != nil:
+					text = err.Error()
+				case !raise && err == nil:
+					text = string(resp.Get(ast.StringTerm("error")).Get(ast.StringTerm("message")).Value.(ast.String))
+				default:
+					t.Fatalf("nc.http.send(%s) with raise_error %v = %v, %v", url, raise, resp, err)
+				}
+				if !strings.Contains(text, want) || strings.Contains(text, "s3cret") || strings.Contains(text, "q5ecret") {
+					t.Errorf("nc.http.send(%s) failed with %s, want a text that holds %q and neither s3cret nor q5ecret",
+						url, text, want)
+				}
+			})
+		}
+	}
+}
+
 // closedAddress returns the url of a port of the local host that refuses a
 // connection.
 func closedAddress(t *testing.T) string {

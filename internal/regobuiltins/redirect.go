@@ -136,6 +136,20 @@ func withoutQuery(u *url.URL) string {
 	return clip(c.String())
 }
 
+// shownURL returns the url s of a request for the text of an error:
+// [withoutQuery] of s, or [hiddenURL] where s does not parse.
+func shownURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil {
+		return hiddenURL
+	}
+	return withoutQuery(u)
+}
+
+// hiddenURL stands for a url that does not parse, whose user information
+// cannot be told from the rest of it.
+const hiddenURL = "<hidden: may hold a password>"
+
 // maxURLText is the most bytes of a url that an error, a warning, or a
 // remembered warning keeps.
 const maxURLText = 256

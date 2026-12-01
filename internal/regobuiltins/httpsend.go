@@ -429,7 +429,7 @@ func send(ctx context.Context, a *ast.Term) (*ast.Term, string, error) {
 	if re, ok := errors.AsType[*RedirectError](err); ok {
 		cause = fmt.Sprintf("PIP %q: redirect not followed: %s", req.PIP, re.Why)
 	}
-	err = fmt.Errorf("nc.http.send %s %s%s: %w", req.method(), req.URL, req.pipText(), err)
+	err = fmt.Errorf("nc.http.send %s %s%s: %w", req.method(), shownURL(req.URL), req.pipText(), err)
 	if raise {
 		return nil, cause, err
 	}
@@ -555,10 +555,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			// the text of a *url.Error holds the url, query included, and
 			// its cause may quote another, such as a Location that does
 			// not parse
-			fail(codeTransport, errors.New(quotedRE.ReplaceAllString(ue.Err.Error(), `"..."`)))
-		} else {
-			fail(codeTransport, err)
+			err = errors.New(quotedRE.ReplaceAllString(ue.Err.Error(), `"..."`))
 		}
+		fail(codeTransport, err)
 		return nil, codeTransport, err
 	}
 	defer func() { _ = resp.Body.Close() }()
