@@ -1386,37 +1386,62 @@ func TestFromRegularListsQuerydslPredicateAsAnUnknownKey(t *testing.T) {
 }
 
 // A set the agent does not evaluate for its blank or refused text keeps the
-// iterate it would evaluate for the sets nested in it: a set with iterate
-// under it is a nested iterate, as under the same set evaluated.
-func TestFromRegularReadsAnIterateUnderAnIsolatedIteratingSetAsNested(t *testing.T) {
+// iterate it would evaluate: a set with iterate inside a set with iterate is
+// a nested iterate whichever of the two is isolated, or both, as with both
+// evaluated, and a set without iterate under an isolated iterating set is
+// none.
+func TestFromRegularReadsTheIterateOfAnIsolatedSetForANestedIterate(t *testing.T) {
 	t.Parallel()
 
-	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
-	// load returns the unsupported forms of tenant t1 whose set s1 has
-	// fields and an iterate, and holds a set s2 with an iterate.
-	load := func(fields string) string {
-		e := fromRegular(t, `[{"policySetId": "s1", "tenantId": "t1", `+fields+`, `+iterate+`, "policySets": [
-			{"policySetId": "s2", "combiningAlgorithm": "DENY_OVERRIDES", `+iterate+`}]}]`, `[]`)
+	const (
+		iterate   = `, "iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
+		evaluated = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
+	)
+	// nested returns the forms and places of the unsupported findings of
+	// tenant t1, whose set s1 with outer and an iterate holds a set s2 with
+	// inner and innerIterate.
+	nested := func(outer, inner, innerIterate string) string {
+		e := fromRegular(t, `[{"policySetId": "s1", "tenantId": "t1", `+outer+iterate+`, "policySets": [
+			{"policySetId": "s2", `+inner+innerIterate+`}]}]`, `[]`)
 		if err, ok := e.Failed["t1"]; ok {
-			t.Fatalf("load of s1 with %s failed: %v", fields, err)
+			t.Fatalf("load of s1 with %s and s2 with %s failed: %v", outer, inner, err)
 		}
-		return fmt.Sprintf("%v", tree(t, e, "t1").Unsupported())
+		var out []string
+		for _, f := range tree(t, e, "t1").Unsupported() {
+			out = append(out, f.Where+" "+string(f.Form))
+		}
+		return strings.Join(out, "; ")
 	}
-	want := load(`"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`)
-	if !strings.Contains(want, string(FormNestedIterate)) {
-		t.Fatalf("Unsupported() of the evaluated sets = %s, want a %s", want, FormNestedIterate)
+	want := nested(evaluated, evaluated, iterate)
+	if want != `set "s1" > set "s2" `+string(FormNestedIterate) {
+		t.Fatalf("Unsupported() of the evaluated sets = %s, want a %s at s2", want, FormNestedIterate)
 	}
-	for _, reason := range []struct{ name, fields string }{
+	reasons := []struct{ name, fields string }{
 		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
 		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
 		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
 		{"a target with an operand that names no subject attribute",
 			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
-	} {
-		t.Run(reason.name, func(t *testing.T) {
+		{"a blank status", evaluated + `, "status": " "`},
+		{"a blank type", evaluated + `, "type": ""`},
+	}
+	for _, reason := range reasons {
+		for _, level := range []struct{ name, outer, inner string }{
+			{"s1", reason.fields, evaluated},
+			{"s2", evaluated, reason.fields},
+			{"s1 and s2", reason.fields, reason.fields},
+		} {
+			t.Run(level.name+" isolated for "+reason.name, func(t *testing.T) {
+				t.Parallel()
+				if got := nested(level.outer, level.inner, iterate); got != want {
+					t.Errorf("Unsupported() = %s\nwant %s, as with both sets evaluated", got, want)
+				}
+			})
+		}
+		t.Run("s2 without iterate under s1 isolated for "+reason.name, func(t *testing.T) {
 			t.Parallel()
-			if got := load(reason.fields); got != want {
-				t.Errorf("Unsupported() with s1 isolated for %s = %s\nwant %s, as with s1 evaluated", reason.name, got, want)
+			if got := nested(reason.fields, evaluated, ""); got != "" {
+				t.Errorf("Unsupported() = %s, want none", got)
 			}
 		})
 	}

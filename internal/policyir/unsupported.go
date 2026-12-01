@@ -121,8 +121,8 @@ func (t *Tree) Unsupported() []Finding {
 			out = append(out, Finding{Where: where.String(), Form: FormNestedSets,
 				Text: fmt.Sprintf("a set at depth %d, deeper than %d", depth, MaxSetDepth)})
 		}
-		if s.Iterate != nil && iterating {
-			out = append(out, Finding{Where: where.String(), Form: FormNestedIterate, Text: "iterate var " + s.Iterate.Var})
+		if v, ok := s.iterates(); ok && iterating {
+			out = append(out, Finding{Where: where.String(), Form: FormNestedIterate, Text: "iterate var " + v})
 		}
 	}, nil)
 	return out
@@ -265,9 +265,10 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 		if hidden && set == nil {
 			return
 		}
+		_, iterates := s.iterates()
 		children := labels(sets, setLabel)
 		for i, c := range sets {
-			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil || s.NestedIterate, hidden)
+			visitSet(here.at(children[i]), c, depth+1, iterating || iterates, hidden)
 		}
 	}
 	top := labels(t.Sets, setLabel)
