@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"authz-agent/components/authz-agent/internal/tenantmanager"
+	"authz-agent/components/authz-agent/internal/urltext"
 )
 
 // defaultTenant is the tenant a check request that names none is decided
@@ -119,7 +120,7 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 				"AUTHZ_TENANT_MANAGER_URL %s: %v; retrying with a pause that doubles from a second up to %s, "+
 				"and warning again only when it fails in a way not reported yet; until it resolves, the service is "+
 				"not ready, and a check request that needs the default tenant is refused with 503",
-				d.name, tenantmanager.Redacted(d.baseURL), err, maxPause)
+				d.name, urltext.Text(d.baseURL), err, maxPause)
 		case state != previous:
 			d.log.Debugf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager, "+
 				"which fails again as warned before: %v", d.name, err)

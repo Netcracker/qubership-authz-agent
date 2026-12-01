@@ -15,6 +15,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/urltext"
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -156,22 +158,46 @@ func TestLoadConfig_RefusesAValueItsKeyDoesNotAccept(t *testing.T) {
 	}
 }
 
-// A URL that a setting refuses is named with its password masked. A value
-// that does not parse, or holds an @ where url.Parse finds no user, may hold
-// a password, and is not quoted at all; a user without a password is quoted.
+// TestLoadConfig_RefusesAURLWithoutNamingItsPassword runs over every URL
+// setting: every variable loadConfig reads that accepts http://host:8080 and
+// refuses a word.
 func TestLoadConfig_RefusesAURLWithoutNamingItsPassword(t *testing.T) {
-	const hidden = `"a value not shown, since it may hold a password"`
-	for _, tc := range []struct{ value, want string }{
-		{"ftp://reader:s3cret@policy-admin", `"ftp://reader:xxxxx@policy-admin"`},
-		{"ftp://reader@policy-admin", `"ftp://reader@policy-admin"`},
-		{"http://reader:s3cret@policy-admin:port", hidden},
-		{"http:/reader:s3cret@policy-admin", hidden},
-		{"reader:s3cret@policy-admin:8080", hidden},
+	var urlSettings []string
+	for name := range readEnvNames() {
+		if _, err := withOne(name, "http://host:8080"); err != nil {
+			continue
+		}
+		if _, err := withOne(name, "soon"); err != nil {
+			urlSettings = append(urlSettings, name)
+		}
+	}
+	if !slices.Contains(urlSettings, "AUTHZ_PAP_CLIENT_SOURCE_URL") {
+		t.Fatalf("URL settings %v, want AUTHZ_PAP_CLIENT_SOURCE_URL among them", urlSettings)
+	}
+	for _, tc := range []struct{ name, value, shown string }{
+		{"a password is masked", "http://reader:s3cret@", `"http://reader:xxxxx@"`},
+		{"a user without a password is quoted", "http://reader@", `"http://reader@"`},
+		{"a user under another scheme is hidden", "ftp://reader:s3cret@policy-admin", urltext.Hidden},
+		{"a value that does not parse is hidden", "http://reader:s3cret@policy-admin:port", urltext.Hidden},
+		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@policy-admin", urltext.Hidden},
+		{"an @ with no scheme is hidden", "reader:s3cret@policy-admin:8080", urltext.Hidden},
+		{"a password that starts with # is hidden", "http://reader:#s3cret@policy-admin:8080", urltext.Hidden},
+		{"a password that starts with / is hidden", "http://reader:/s3cret@policy-admin:8080", urltext.Hidden},
+		{"a password that starts with ? is hidden", "http://reader:?s3cret@policy-admin:8080", urltext.Hidden},
+		{"an @ in the path is hidden", "http://reader:s3cret@policy-admin:8080/a@b", urltext.Hidden},
 	} {
-		_, err := loadConfig(fromMap(map[string]string{"authz.pap.client.source.url": tc.value}))
-		if err == nil || !strings.Contains(err.Error(), "AUTHZ_PAP_CLIENT_SOURCE_URL is "+tc.want) ||
-			strings.Contains(err.Error(), "s3cret") {
-			t.Errorf("loadConfig with AUTHZ_PAP_CLIENT_SOURCE_URL=%q: error %v, want one naming it as %s", tc.value, err, tc.want)
+		for _, name := range urlSettings {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				_, err := withOne(name, tc.value)
+				want := name + " is " + tc.shown + "; expected "
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("loadConfig with %s=%q: error %v, want one containing %q", name, tc.value, err, want)
+				}
+				if err != nil && (strings.Contains(err.Error(), "s3cret") ||
+					tc.shown == urltext.Hidden && strings.Contains(err.Error(), "policy-admin")) {
+					t.Errorf("loadConfig with %s=%q: error %q shows the password or a hidden value", name, tc.value, err)
+				}
+			})
 		}
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/urltext"
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -125,10 +126,33 @@ func (s *settings) text(key, fallback string) string {
 	return strings.TrimSpace(s.get(key, fallback))
 }
 
+// shownValue is the value of a setting as a refusal shows it: quoted, or
+// [urltext.Hidden] in place of a value that may hold a password.
+type shownValue struct {
+	text   string
+	hidden bool
+}
+
+// quoted shows v as it is.
+func quoted(v string) shownValue { return shownValue{text: v} }
+
+// shownURL shows v as [urltext.Shown] does.
+func shownURL(v string) shownValue {
+	text, ok := urltext.Shown(v)
+	return shownValue{text: text, hidden: !ok}
+}
+
+func (v shownValue) String() string {
+	if v.hidden {
+		return v.text
+	}
+	return strconv.Quote(v.text)
+}
+
 // refuse records that key holds value, which is not one of the values
 // described by expected.
-func (s *settings) refuse(key, value, expected string) {
-	s.problems = append(s.problems, fmt.Sprintf("%s is %q; expected %s", envName(key), value, expected))
+func (s *settings) refuse(key string, value shownValue, expected string) {
+	s.problems = append(s.problems, fmt.Sprintf("%s is %s; expected %s", envName(key), value, expected))
 }
 
 // nonEmpty returns the value of key, refusing the empty one; what names the
@@ -136,7 +160,7 @@ func (s *settings) refuse(key, value, expected string) {
 func (s *settings) nonEmpty(key, fallback, what string) string {
 	v := s.text(key, fallback)
 	if v == "" {
-		s.refuse(key, v, what+", not empty")
+		s.refuse(key, quoted(v), what+", not empty")
 	}
 	return v
 }
@@ -147,30 +171,28 @@ func (s *settings) listenAddress(key, fallback string) string {
 	v := s.text(key, fallback)
 	_, port, err := net.SplitHostPort(v)
 	if n, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || n == 0 {
-		s.refuse(key, v, "host:port with a port from 1 to 65535, such as 0.0.0.0:8080")
+		s.refuse(key, quoted(v), "host:port with a port from 1 to 65535, such as 0.0.0.0:8080")
 	}
 	return v
 }
 
 // optionalURL returns the value of key, empty or an absolute http or https
-// URL with a host.
+// URL with a host. It refuses a value [urltext.Shown] hides, so every URL
+// setting the agent accepts is one whose password a log line can mask.
 func (s *settings) optionalURL(key, fallback string) string {
 	v := s.text(key, fallback)
 	if v == "" {
 		return v
 	}
+	shown := shownURL(v)
 	u, err := url.Parse(v)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		// the error is logged: it names the URL with its password masked,
-		// and a value with an @ that url.Parse finds no user in, which may
-		// hold a password all the same, not at all
-		shown := v
-		switch {
-		case err == nil && u.User != nil:
-			shown = u.Redacted()
-		case err != nil || strings.Contains(v, "@"):
-			shown = "a value not shown, since it may hold a password"
-		}
+	switch {
+	case shown.hidden:
+		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty; the value is hidden, since "+
+			"it does not parse, holds an @ outside its user information, or names a user under a scheme other "+
+			"than http and https: percent-encode a #, /, ?, or @ in a "+
+			"user name or a password as %23, %2F, %3F, or %40, and an @ anywhere else as %40")
+	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty")
 	}
 	return v
@@ -185,7 +207,7 @@ func (s *settings) seconds(key string, fallback time.Duration, minimum int64) ti
 	v := s.text(key, strconv.FormatInt(int64(fallback/time.Second), 10))
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < minimum || n > maxSeconds {
-		s.refuse(key, v, fmt.Sprintf("a whole number of seconds from %d to %d", minimum, maxSeconds))
+		s.refuse(key, quoted(v), fmt.Sprintf("a whole number of seconds from %d to %d", minimum, maxSeconds))
 		return fallback
 	}
 	return time.Duration(n) * time.Second
@@ -197,7 +219,7 @@ func (s *settings) count(key string, fallback int) int {
 	v := s.text(key, strconv.Itoa(fallback))
 	n, err := strconv.ParseInt(v, 10, 32)
 	if err != nil || n < 1 {
-		s.refuse(key, v, fmt.Sprintf("a whole number from 1 to %d", math.MaxInt32))
+		s.refuse(key, quoted(v), fmt.Sprintf("a whole number from 1 to %d", math.MaxInt32))
 		return fallback
 	}
 	return int(n)
@@ -213,7 +235,7 @@ func (s *settings) boolean(key string, fallback bool) bool {
 	case "0", "false", "no", "off":
 		return false
 	}
-	s.refuse(key, v, "one of true, false, yes, no, on, off, 1, 0")
+	s.refuse(key, quoted(v), "one of true, false, yes, no, on, off, 1, 0")
 	return fallback
 }
 
@@ -226,5 +248,5 @@ func (s *settings) logLevel(key, fallback string) {
 	case "debug", "info", "warn", "error", "fatal":
 		return
 	}
-	s.refuse(key, v, "one of debug, info, warn, error, fatal")
+	s.refuse(key, quoted(v), "one of debug, info, warn, error, fatal")
 }

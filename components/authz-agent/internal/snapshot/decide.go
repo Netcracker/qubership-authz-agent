@@ -184,9 +184,9 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input)
 }
 
 // unknownReason names the sources a denial may rest on, in three groups: the
-// PIPs whose call failed anywhere in this decision request, the parts of the
-// snapshot that fail on every request, except those only check/filter reads,
-// and unread, the sources that failed before evaluation. unread holds the
+// PIPs whose call failed anywhere in this decision request; the parts of the
+// snapshot that fail on every request, except those only check/filter reads;
+// and the sources in unread, which failed before evaluation. unread holds the
 // missing entitlements URL, a missing PERMISSION_SCOPE PIP, a failed read of
 // the scope, and the sources [regogen.Input.FailedSources] names. Called after
 // every item of a bulk request is done, it gives each item denied on an

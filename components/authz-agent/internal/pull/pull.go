@@ -20,15 +20,17 @@
 package pull
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/urltext"
 )
 
 // Defaults of Config.
@@ -107,8 +109,8 @@ type Status struct {
 // Puller loads the documents into the snapshots.
 type Puller struct {
 	cfg Config
-	// shownURL is cfg.SourceURL with the password of its user info masked,
-	// for log lines and errors.
+	// shownURL is cfg.SourceURL as [urltext.Shown] shows it, for log lines
+	// and errors.
 	shownURL string
 	tokens   Tokens
 	log      Logger
@@ -145,7 +147,7 @@ func New(cfg Config, tokens Tokens, logger Logger) *Puller {
 	}
 	return &Puller{
 		cfg:       cfg,
-		shownURL:  redacted(cfg.SourceURL),
+		shownURL:  urltext.Text(cfg.SourceURL),
 		tokens:    tokens,
 		log:       logger,
 		client:    &http.Client{Timeout: cfg.HTTPTimeout},
@@ -327,14 +329,20 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 	return nil
 }
 
+// maxErrorBody is the most bytes of the body of an answer other than 2xx
+// that an error of [Puller.fetch] quotes.
+const maxErrorBody = 256
+
 // fetch gets path under the source URL. Its errors name the URL as
-// shownURL does, without the password.
+// [urltext.Shown] shows it: an error of the transport names the URL the
+// request failed at, a redirect target included; an answer other than 2xx
+// and a body that cannot be read name the source URL.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
 	shown := p.shownURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
-		// the error quotes the url, password included
-		return nil, fmt.Errorf("get %s from the source: the source url does not parse", path)
+		// the error quotes the URL, password included
+		return nil, fmt.Errorf("get %s from the source: the source URL does not parse", path)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -342,20 +350,22 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		// the error names the url with its password masked as "***", where
-		// the log masks it as "xxxxx"
-		if ue, ok := errors.AsType[*url.Error](err); ok {
-			return nil, fmt.Errorf("%s %s: %w", ue.Op, shown, ue.Err)
-		}
-		return nil, err
+		return nil, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// the body goes into a log line on every failed pull, so it is cut
+		// and quoted: a newline in it cannot start a line of its own
+		head, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+		more := ""
+		if len(head) > maxErrorBody {
+			head, more = head[:maxErrorBody], " and more"
+		}
+		return nil, fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return nil, fmt.Errorf("read response from %s: %w", shown, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s: HTTP %d: %s", shown, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
 }
@@ -378,15 +388,4 @@ func (p *Puller) disabled(reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.status = Status{PoliciesLoaded: true, Reason: reason}
-}
-
-// redacted is raw with the password of its user info masked; raw that is
-// not a URL gives a fixed text, since it may hold a password.
-func redacted(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		// the text may hold a password url.Parse cannot find
-		return "the source url, which does not parse"
-	}
-	return u.Redacted()
 }
