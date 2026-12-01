@@ -15,6 +15,8 @@
 package regogen
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -417,6 +419,97 @@ func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
 				t.Errorf("Project: %v, want no error", err)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 				t.Errorf("Project: %v, want an error that contains %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A list shared by the items of a bulk on the left of == or IS SUBSET is
+// looked up through its idIndex, which returns every id a group holds. A list
+// of n one-element lists that spell 0 each its own way has one group of one
+// leaf, so its deepIndex is looked up in one probe while its idIndex returns
+// n ids: 16 such lists are too big to look up, and 15 are not. From a token
+// claim the list fails the request with errIndexTooBig, and from a GENERAL
+// PIP it reads as the PIP failed, which a DENY rule turns into unknown.
+func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
+	spellings := func(n int) Resolved {
+		elems := make([]string, n)
+		for i := range elems {
+			elems[i] = fmt.Sprintf(`["0e%d"]`, i)
+		}
+		return resolved(t, "VALUE", "["+strings.Join(elems, ", ")+"]")
+	}
+	const pips = `{"name": "subject.t", "pipType": "TOKEN", "claim": "t"},
+		{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	opt := DefaultOptions()
+	opt.Decision = true
+	for _, op := range []string{"==", "IS SUBSET"} {
+		for _, n := range []int{maxLookup - 1, maxLookup} {
+			tooBig := n == maxLookup
+			t.Run(fmt.Sprintf("%s of %d spellings", op, n), func(t *testing.T) {
+				claim, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.t "+op+" resource.a", pips),
+					table(t), opt)
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+					Values: map[string]Resolved{`["subj","t"]`: spellings(n), keyA: resolved(t, "VALUE", `[["z"]]`)}}
+				if _, err := Project(claim, req); errors.Is(err, errIndexTooBig) != tooBig {
+					t.Errorf("Project with subject.t of %d spellings: err = %v, want errIndexTooBig %v", n, err, tooBig)
+				}
+				pip, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.g "+op+" resource.a", pips),
+					table(t), opt)
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				want := "permit"
+				if tooBig {
+					want = "unknown"
+				}
+				req.Values = map[string]Resolved{`["subj","g"]`: spellings(n), keyA: resolved(t, "VALUE", `[["z"]]`)}
+				if got := evalRule(t, pip, req, "decision"); got != want {
+					t.Errorf("decision with subject.g of %d spellings = %v, want %s", n, got, want)
+				}
+			})
+		}
+	}
+}
+
+// The 400 of a value too big to look up names the elements that made it so,
+// the first maxNamedElements of them, each cut to maxElementText bytes, and
+// the count of the rest, and leaves the other elements of the value out:
+// spellings of one number, lists that spell one structure text, and a long
+// spelling.
+func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
+	list := func(format string, n int, more ...string) string {
+		elems := slices.Clone(more)
+		for i := range n {
+			elems = append(elems, fmt.Sprintf(format, i))
+		}
+		return "[" + strings.Join(elems, ", ") + "]"
+	}
+	long := "0." + strings.Repeat("0", 40) + "e%d"
+	for _, tc := range []struct {
+		name, cond, value, want string
+	}{
+		{"spellings of one number", "subject.t == resource.a", list(`["0e%d"]`, maxLookup, `"z"`),
+			`the value of subject.t, whose elements ["0e0"], ["0e1"], ["0e2"], ["0e3"], 12 more compare equal to one value: `},
+		{"lists that spell one text", "subject.t IS SUBSET resource.a", jsonvalue.Encode(append(structureTextPartitions(), "z")),
+			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], 12 more compare equal to one value: `},
+		{"a long spelling", "subject.t == resource.a", list(`"`+long+`"`, maxLookup),
+			`the value of subject.t, whose elements "0.00000000000000000…00000000000000000e0", "0.00000000000000000…00000000000000000e1", `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", tc.cond,
+				`{"name": "subject.t", "pipType": "TOKEN", "claim": "t"}`), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+				Values: map[string]Resolved{`["subj","t"]`: resolved(t, "VALUE", tc.value), keyA: resolved(t, "VALUE", `[["z"]]`)}}
+			_, err = Project(m, req)
+			if !errors.Is(err, errIndexTooBig) || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("Project with subject.t = %s:\nerr  = %v\nwant = %s…", tc.value, err, tc.want)
 			}
 		})
 	}

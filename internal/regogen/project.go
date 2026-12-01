@@ -142,16 +142,23 @@ type Record struct {
 	// left operand with: the ElementIndex of the value without objects.
 	SubsetIndex deepIndex
 	// EqIDs and SubsetIDs are what == and IS SUBSET look the elements of
-	// the item's list up in when the list on the left is shared by the items
-	// of a bulk (eqIDs, subsetIDs).
+	// the item's list up in where the list on the left is shared by the items
+	// of a bulk and the one on the right differs per item ([sharedLeft],
+	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where an index of the value the module reads is too big
 	// to look up in linear time ([deepIndex.tooBig]); the record holds its
-	// state alone, and the request fails ([Record.err]) where the request
+	// state and what [Record.err] names alone, and the request fails ([Record.err]) where the request
 	// carries the value. Any other value comes from a source, which then
 	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
 	// the permission scope).
 	TooBig bool
+	// tooBig names the elements of a TooBig value that made it so, for
+	// [Record.err]: the value and the shape of its index that is too big.
+	tooBig struct {
+		value jsonvalue.Value
+		shape string
+	}
 	// outsideKind is the kind of an operand whose state its domain does not
 	// hold ([record]); the record holds the state alone.
 	outsideKind spectables.Kind
@@ -221,10 +228,33 @@ func class(v jsonvalue.Value, lv legacyvalue.Record) spectables.Class {
 // up in linear time: a request is untrusted input, and its cost has to stay
 // linear in its size. [Record.err] wraps it.
 var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal and written differently, such as "+
-	"the numbers \"1\", \"1.0\", and \"01\" written as strings, or a list and a string with the same text, so "+
-	"looking a value up among its elements would take more than %d steps; the limit keeps the cost of a request "+
-	"linear in its size, and writing equal elements the same way, such as \"1\" everywhere, stays below it",
-	maxLookup)
+	"the numbers \"1\", \"1.0\", and \"01\" written as strings, or a list and the string that spells it, such as "+
+	"[\"a\"] and \"[a]\", so looking a value up among its elements would take more than %d steps; the limit "+
+	"keeps the cost of a request linear in its size, and writing equal elements the same way, such as \"1\" "+
+	"everywhere, stays below it", maxLookup)
+
+// maxNamedElements is how many of the elements that make a value too big
+// [Record.err] names, and maxElementText how many bytes of the JSON text of
+// each.
+const maxNamedElements, maxElementText = 4, 40
+
+// namedElements lists the first maxNamedElements of es as JSON, and the count
+// of the rest. A text over maxElementText bytes keeps its first and last
+// halves of that, since spellings of one number differ at either end.
+func namedElements(es []jsonvalue.Value) string {
+	var names []string
+	for _, e := range es[:min(len(es), maxNamedElements)] {
+		text := jsonvalue.Encode(e)
+		if half := maxElementText / 2; len(text) > maxElementText {
+			text = strings.ToValidUTF8(text[:half], "") + "…" + strings.ToValidUTF8(text[len(text)-half:], "")
+		}
+		names = append(names, text)
+	}
+	if rest := len(es) - len(names); rest > 0 {
+		names = append(names, fmt.Sprintf("%d more", rest))
+	}
+	return strings.Join(names, ", ")
+}
 
 // fromSource reports whether a source gives the value of r: the tenant's
 // mapping tables give subject.permissions, and the module calls a GENERAL or
@@ -275,25 +305,39 @@ func record(r *Ref, v Resolved) Record {
 		return Record{State: string(v.State), outsideKind: r.Kind}
 	}
 	rec := buildRecord(r, v)
-	if r.reads(fieldEqIndex) && rec.EqIndex.tooBig() || r.reads(fieldElementIndex) && rec.ElementIndex.tooBig() ||
-		r.reads(fieldSubsetIndex) && rec.SubsetIndex.tooBig() || r.reads(fieldEqIDs) && rec.EqIDs.tooBig() ||
-		r.reads(fieldSubsetIDs) && rec.SubsetIDs.tooBig() {
-		return Record{State: rec.State, TooBig: true}
+	for _, ix := range []struct {
+		field     string
+		overShape func() (string, bool)
+	}{
+		{fieldEqIndex, rec.EqIndex.overShape}, {fieldElementIndex, rec.ElementIndex.overShape},
+		{fieldSubsetIndex, rec.SubsetIndex.overShape}, {fieldEqIDs, rec.EqIDs.overShape},
+		{fieldSubsetIDs, rec.SubsetIDs.overShape},
+	} {
+		if !r.reads(ix.field) {
+			continue
+		}
+		if shape, over := ix.overShape(); over {
+			big := Record{State: rec.State, TooBig: true}
+			big.tooBig.value, big.tooBig.shape = v.Value, shape
+			return big
+		}
 	}
 	return rec
 }
 
 // err is the error of a request that holds rec, read as name. It is nil for
 // a valid rec. For a TooBig rec, a value the request carries, it is a
-// [badrequest.Error] that wraps errIndexTooBig. For a state outside the
-// domain of its kind it wraps errOutsideDomain.
+// [badrequest.Error] that wraps errIndexTooBig and names the elements that
+// made the value too big. For a state outside the domain of its kind it
+// wraps errOutsideDomain.
 func (rec Record) err(name string) error {
 	if rec.outsideKind != "" {
 		return fmt.Errorf("the value of %s is in state %s, outside the domain of kind %s: %w",
 			name, rec.State, rec.outsideKind, errOutsideDomain)
 	}
 	if rec.TooBig {
-		err := fmt.Errorf("the value of %s: %w", name, errIndexTooBig)
+		err := fmt.Errorf("the value of %s, whose elements %s compare equal to one value: %w",
+			name, namedElements(sharingShape(rec.tooBig.value, rec.tooBig.shape)), errIndexTooBig)
 		return &badrequest.Error{Message: err.Error(), Err: err}
 	}
 	return nil
