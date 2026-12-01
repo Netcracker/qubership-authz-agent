@@ -62,8 +62,7 @@ func (ix *idIndex) add(id int, ds []deep) {
 
 // tooBig reports whether a lookup in ix may read more than maxLookup groups
 // and ids of one shape, which a value of a request that holds ix fails on, as
-// [deepIndex.tooBig] decides for a deepIndex; a record without the index has
-// none to look up. A lookup reads the bare ids of the shape and every group
+// [deepIndex.tooBig] decides for a deepIndex; a record without the index has none to look up. A lookup reads the bare ids of the shape and every group
 // of it, and returns up to every id filed in a group, each of which the
 // entries of all its leaves hold. Deeps of one shape are numerically equal
 // and differ only in how a numeric string spells its number, so a list that
@@ -71,8 +70,14 @@ func (ix *idIndex) add(id int, ds []deep) {
 // elements that differ share a text: a string, a list, and an object with the
 // same structure text, or true and "true".
 func (ix *idIndex) tooBig() bool {
+	_, over := ix.overShape()
+	return over
+}
+
+// overShape returns the least shape of ix that makes it [idIndex.tooBig].
+func (ix *idIndex) overShape() (string, bool) {
 	if ix == nil {
-		return false
+		return "", false
 	}
 	cost := func(shape string) int {
 		read := ix.groups.lookupCost(ix.groups[shape], true)
@@ -81,17 +86,19 @@ func (ix *idIndex) tooBig() bool {
 		}
 		return read
 	}
-	for shape := range ix.groups {
-		if cost(shape) > maxLookup {
-			return true
+	shapes := func(yield func(string) bool) {
+		for shape := range ix.groups {
+			if !yield(shape) {
+				return
+			}
+		}
+		for shape := range ix.bare {
+			if !yield(shape) {
+				return
+			}
 		}
 	}
-	for shape := range ix.bare {
-		if cost(shape) > maxLookup {
-			return true
-		}
-	}
-	return false
+	return leastOver(shapes, cost)
 }
 
 // newIDIndex gives the elements ids by the text of keys, so that elements

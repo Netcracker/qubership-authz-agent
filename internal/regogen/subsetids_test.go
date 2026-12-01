@@ -119,8 +119,21 @@ func TestTheIndexOfASharedListStopsGrowingAShapePastTheLookupLimit(t *testing.T)
 // every number: the index of maxLookup such lists is too big, and of one
 // fewer is not.
 func TestTheIndexOfASharedListCountsTheNumbersAnAliasReturns(t *testing.T) {
-	// the partitions of "a,b,c,d,e": each is a list whose structure text is
-	// [a, b, c, d, e] once its parts are joined with ", "
+	lists := structureTextPartitions()
+	for _, tc := range []struct {
+		n    int
+		want bool
+	}{{maxLookup - 1, false}, {maxLookup, true}} {
+		if got := subsetIDs(lists[:tc.n], inputNumberValue).tooBig(); got != tc.want {
+			t.Errorf("subsetIDs of %d lists sharing a structure text: tooBig() = %v, want %v", tc.n, got, tc.want)
+		}
+	}
+}
+
+// structureTextPartitions returns the 16 lists of strings whose structure
+// text is [a, b, c, d, e]: the partitions of "a,b,c,d,e" into parts, joined
+// within a part with ", ".
+func structureTextPartitions() []jsonvalue.Value {
 	parts := []string{"a", "b", "c", "d", "e"}
 	var lists []jsonvalue.Value
 	for mask := range 1 << (len(parts) - 1) {
@@ -136,14 +149,7 @@ func TestTheIndexOfASharedListCountsTheNumbersAnAliasReturns(t *testing.T) {
 		}
 		lists = append(lists, append(l, cur))
 	}
-	for _, tc := range []struct {
-		n    int
-		want bool
-	}{{maxLookup - 1, false}, {maxLookup, true}} {
-		if got := subsetIDs(lists[:tc.n], inputNumberValue).tooBig(); got != tc.want {
-			t.Errorf("subsetIDs of %d lists sharing a structure text: tooBig() = %v, want %v", tc.n, got, tc.want)
-		}
-	}
+	return lists
 }
 
 // indexElements are elements of every kind a list comparison tells apart:

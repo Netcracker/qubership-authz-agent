@@ -488,7 +488,7 @@ admission := {"tokenPayload": {"sub": "u1", "a": [["z"]], "b": ` + b + `}}
 		t.Run(tc.name+", 16 lists", func(t *testing.T) {
 			a, reported := app(fourTexts(16))
 			code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(fourTexts(16)), admin)
-			prefix := `{"message":"the value of ` + tc.value + `: `
+			prefix := `{"message":"the value of ` + tc.value + `, whose elements `
 			const limit = "so looking a value up among its elements would take more than 16 steps"
 			if code != http.StatusBadRequest || !strings.HasPrefix(got, prefix) || !strings.Contains(got, limit) {
 				t.Errorf("POST %s = %d %s, want 400 with a message that starts with %q and holds %q", tc.path, code,

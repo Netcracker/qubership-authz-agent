@@ -474,3 +474,43 @@ func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
 		}
 	}
 }
+
+// The 400 of a value too big to look up names the elements that made it so,
+// the first maxNamedElements of them, each cut to maxElementText bytes, and
+// the count of the rest, and leaves the other elements of the value out:
+// spellings of one number, lists that spell one structure text, and a long
+// spelling.
+func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
+	list := func(format string, n int, more ...string) string {
+		elems := slices.Clone(more)
+		for i := range n {
+			elems = append(elems, fmt.Sprintf(format, i))
+		}
+		return "[" + strings.Join(elems, ", ") + "]"
+	}
+	long := "0." + strings.Repeat("0", 40) + "e%d"
+	for _, tc := range []struct {
+		name, cond, value, want string
+	}{
+		{"spellings of one number", "subject.t == resource.a", list(`["0e%d"]`, maxLookup, `"z"`),
+			`the value of subject.t, whose elements ["0e0"], ["0e1"], ["0e2"], ["0e3"], 12 more compare equal to one value: `},
+		{"lists that spell one text", "subject.t IS SUBSET resource.a", jsonvalue.Encode(append(structureTextPartitions(), "z")),
+			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], 12 more compare equal to one value: `},
+		{"a long spelling", "subject.t == resource.a", list(`"`+long+`"`, maxLookup),
+			`the value of subject.t, whose elements "0.00000000000000000…00000000000000000e0", "0.00000000000000000…00000000000000000e1", `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", tc.cond,
+				`{"name": "subject.t", "pipType": "TOKEN", "claim": "t"}`), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+				Values: map[string]Resolved{`["subj","t"]`: resolved(t, "VALUE", tc.value), keyA: resolved(t, "VALUE", `[["z"]]`)}}
+			_, err = Project(m, req)
+			if !errors.Is(err, errIndexTooBig) || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("Project with subject.t = %s:\nerr  = %v\nwant = %s…", tc.value, err, tc.want)
+			}
+		})
+	}
+}

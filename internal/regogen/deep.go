@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -290,12 +291,38 @@ func (g *textGroup) find(d deep) []*textEntry {
 // group of more than maxSubsetLeaves leaves. A list whose elements of one
 // shape spell their numbers alike has one group per shape.
 func (ix deepIndex) tooBig() bool {
-	for _, gs := range ix {
-		if ix.lookupCost(gs, false) > maxLookup {
-			return true
+	_, over := ix.overShape()
+	return over
+}
+
+// overShape returns the least shape of ix that makes it [deepIndex.tooBig].
+func (ix deepIndex) overShape() (string, bool) {
+	return leastOver(maps.Keys(ix), func(shape string) int { return ix.lookupCost(ix[shape], false) })
+}
+
+// leastOver returns the least of shapes whose cost is over maxLookup, so
+// that the error that names it does not depend on the order of a map.
+func leastOver(shapes iter.Seq[string], cost func(string) int) (string, bool) {
+	least, over := "", false
+	for shape := range shapes {
+		if (!over || shape < least) && cost(shape) > maxLookup {
+			least, over = shape, true
 		}
 	}
-	return false
+	return least, over
+}
+
+// sharingShape returns the elements of v, read as a list, that an index
+// files under shape ([indexDeeps]): elements equal to one another that are
+// written differently, or that spell one text.
+func sharingShape(v jsonvalue.Value, shape string) []jsonvalue.Value {
+	var out []jsonvalue.Value
+	for _, e := range asList(v) {
+		if slices.ContainsFunc(indexDeeps(e, inputNumberValue), func(d deep) bool { return d.shape == shape }) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // lookupCost is what one lookup in a shape whose groups are gs reads: each
