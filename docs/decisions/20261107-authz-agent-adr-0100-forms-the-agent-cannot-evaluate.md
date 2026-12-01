@@ -131,21 +131,21 @@ a tenant whose policy sets nest deeper than 8 levels.
   3. a pattern that both syntaxes accept matches the strings that the RE2 syntax gives it, where legacy matches the
      strings that `java.util.regex` gives it.
 - **R13** (`translate`, `snapshot`). Text that is empty, or that holds only the characters up to U+0020, in a target, a
-  condition, a `combiningAlgorithm`, or an `effect` isolates one node of the tenant's policy data, as R10 does for a
-  pattern that does not compile, and does not reject the candidate snapshot under R1. The isolated node is:
-  1. the policy, where the text is the target or the `combiningAlgorithm` of the policy, or the target, the condition,
-     or the `effect` of one of its rules;
-  2. the policy set, where the text is the target or the `combiningAlgorithm` of the set;
-  3. the set of simplified policies, where the text is the condition of one of its policies.
+  condition, a `combiningAlgorithm`, an `effect`, a `type`, a `status`, or a `ruleType` isolates one node of the
+  tenant's policy data, as R10 does for a pattern that does not compile, and does not reject the candidate snapshot
+  under R1. The isolated node is:
+  1. the policy, where the text is one of these fields of the policy or of one of its rules;
+  2. the policy set, where the text is one of these fields of the set;
+  3. the set of simplified policies, where the text is one of these fields of the set or of one of its policies.
 
   The `combiningAlgorithm` of `iterate` is not one of these fields. An isolated node keeps its target unless the blank
   text is that target, and a node isolated by its own target matches every request that reaches it. A field that the
-  export leaves out is not blank: an absent `combiningAlgorithm` or `effect` is read as the policy data defines an
-  absent one. The decision of the isolated node is an unknown value of ADR-0098, item 7, and the node is reported as R11
-  reports a node isolated under R10, with the field and the reason `the text at <field> is blank` in place of the
-  pattern and the error. Where legacy answers 400 to every check of the tenant, as it does for a condition it cannot
-  parse, the agent lets the other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2 does. No
-  golden yet records what legacy answers for blank text in any of these fields.
+  export leaves out is not blank: an absent field is read as the policy data defines an absent one. The decision of the
+  isolated node is an unknown value of ADR-0098, item 7, and the node is reported as R11 reports a node isolated under
+  R10, with the field, prefixed by its rule where a rule holds it, and a reason that says the field is blank, in place
+  of the pattern and the error. Where legacy answers 400 to every check of the tenant, as it does for a condition it
+  cannot parse, the agent lets the other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2
+  does. No golden yet records what legacy answers for blank text in any of these fields.
 - **R14** (`translate`, `snapshot`). A candidate snapshot whose policy data holds a policy set nested deeper than level
   8, where a top-level set is at level 1, is rejected whole, as R1 rejects one, and is reported under R2, naming the
   first such set, with the reason `nested-sets` and the text `a set at depth 9, deeper than 8`. The tenant keeps its
