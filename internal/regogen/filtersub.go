@@ -315,11 +315,11 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 
 // callGeneral calls the GENERAL or FILTERED PIP decl and renders its value.
 // A call the agent does not make renders by the state of its record: no url
-// (PIP_NULL) keeps the placeholder, as a null body does; an anonymous request
-// (ABSENT) is one null item, which prints as None; ERROR, which a refused url
-// or a subject the agent does not send to a PIP gives, such as a service
-// account, denies the filter and is noted as a call of the check path notes
-// it ([noteFailedCall]).
+// (PIP_NULL) keeps the placeholder, as a null body does. Any other state
+// denies the filter (ADR-0099 R6) and is noted as a call of the check path
+// notes it ([noteFailedCall]): ABSENT, which an anonymous request gives, and
+// ERROR, which a refused url or a subject the agent does not send to a PIP
+// gives, such as a service account.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	keep := sourceValue{kind: valKeep, text: expr}
 	kind := valUUID
@@ -330,11 +330,8 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
 	} else if ok {
-		switch st {
-		case spectables.StatePIPNull:
+		if st == spectables.StatePIPNull {
 			return keep, nil
-		case spectables.StateAbsent:
-			return sourceValue{kind: kind, items: []jsonvalue.Value{nil}}, nil
 		}
 		noteFailedCall(s.ctx, q)
 		return sourceValue{}, errDenyAll
