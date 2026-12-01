@@ -1,0 +1,4 @@
+# Class C16: the operand resource.null is a path and the bare word null the null literal, and a value
+# the caller sent that is too big to look up is a bad request whichever of them reads it.
+# Each line: the subtest name, a tab, the finding id, what fails, and the wave that fixes it.
+

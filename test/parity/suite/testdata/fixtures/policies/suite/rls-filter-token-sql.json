@@ -1,6 +1,6 @@
 [
   {
-    "_comment": "PSUITE row 06: filter endpoint renders a TOKEN-PIP-backed SQL predicate template by substituting the department JWT claim exposed as subject.parityDepartment. The template wraps the placeholder in single quotes; the SQL formatter produces 'finance', yielding the double-single-quote form department=''finance'' that access-control emits. Covers TestRow06CheckFilterV1TokenScalarIntoSQL.",
+    "_comment": "PSUITE row 06: filter endpoint for PARITY_SUITE_TOKEN_SQL LIST / ROLE_PARITY_READER. Covers TestRow06CheckFilterV1TokenScalarIntoSQL. A simplified policy has no SQL predicate: legacy and the authz-policy-admin export ignore the top-level sqlPredicate, so this policy allows without a filter; legacy 6.1.6 answers ALLOW with no filter text, even beside the policy set in regular/parity-suite-full.json.",
     "component": "PARITY",
     "reason": "TOKEN PIP SQL scalar filter rendering",
     "resourceType": "PARITY_SUITE_TOKEN_SQL",

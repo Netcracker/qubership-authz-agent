@@ -1,0 +1,2 @@
+# Inputs of TestASourceThatCannotGiveAValueIsNamedAtLoad (sourceload_test.go) that the load
+# accepts today without naming the source. The wave that fixes an input deletes its line.

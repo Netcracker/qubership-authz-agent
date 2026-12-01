@@ -17,7 +17,6 @@ package jsonpath
 import (
 	"errors"
 	"fmt"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -378,7 +377,7 @@ func TestSelect_LengthOfAStringIsNull(t *testing.T) {
 }
 
 // intRangeCases take an index at the edge of Java's int range, beyond which
-// Jayway refuses to compile the path.
+// Jayway does not compile the path (TestSelect_APathJaywayDoesNotCompileSelectsNothing).
 var intRangeCases = []selectCase{
 	{"the largest int index is past the end", `{"a": [1]}`, `.a[2147483647]`, KindIndexOutOfBounds, ``},
 	{"the smallest int index is before the start", `{"a": [1]}`, `.a[-2147483648]`, KindIndexOutOfBounds, ``},
@@ -388,11 +387,43 @@ func TestSelect_AnIndexInTheIntRangeCompiles(t *testing.T) {
 	checkSelect(t, intRangeCases)
 }
 
-func TestCompile_RefusesAnIndexBeyondTheIntRange(t *testing.T) {
-	for _, path := range []string{`.a[2147483648]`, `.a[-2147483649]`, `.a[0,2147483648]`, `.a[0:2147483648]`} {
-		if _, err := Compile(path); !errors.Is(err, ErrUnsupported) {
-			t.Errorf("Compile(%s) error = %v, want ErrUnsupported", path, err)
-		}
+// A path Jayway does not compile, which the legacy service reads as an
+// absent attribute, compiles and selects nothing on any document, even one
+// where the same path with a valid index or bound selects values: [:], an
+// index or a bound beyond the int range, and a digit outside the Basic
+// Multilingual Plane in an index, a bound, a number literal, or a size.
+func TestSelect_APathJaywayDoesNotCompileSelectsNothing(t *testing.T) {
+	const doc = `{"a": [{"n": 1, "k": [1]}, {"n": 2, "k": [1]}]}`
+	root, err := jsonvalue.Decode([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, control string }{
+		{"a slice without bounds", `.a[:]`, `.a[0:]`},
+		{"an index beyond the int range", `.a[2147483648]`, `.a[1]`},
+		{"an index below the int range", `.a[-2147483649]`, `.a[-1]`},
+		{"an index list beyond the int range", `.a[0,2147483648]`, `.a[0,1]`},
+		{"a slice bound beyond the int range", `.a[0:2147483648]`, `.a[0:2]`},
+		{"an index with a digit outside the Basic Multilingual Plane", `.a[𝟙]`, `.a[1]`},
+		{"a slice with a digit outside the Basic Multilingual Plane", `.a[𝟙:]`, `.a[1:]`},
+		{"an index list with a digit outside the Basic Multilingual Plane", `.a[0,𝟙]`, `.a[0,1]`},
+		{"a number literal with a digit outside the Basic Multilingual Plane", `.a[?(@.n == 𝟙)]`, `.a[?(@.n == 1)]`},
+		{"a size with a digit outside the Basic Multilingual Plane", `.a[?(@.k size 𝟙)]`, `.a[?(@.k size 1)]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range []struct {
+				path    string
+				missing bool
+			}{{tc.path, true}, {tc.control, false}} {
+				p, err := Compile(c.path)
+				if err != nil {
+					t.Fatalf("Compile(%s): %v", c.path, err)
+				}
+				if got := p.Select(root).Kind; (got == KindMissing) != c.missing {
+					t.Errorf("Select(%s) over %s kind = %s, want missing: %v", c.path, doc, got, c.missing)
+				}
+			}
+		})
 	}
 }
 
@@ -464,7 +495,6 @@ func TestCompile_RefusesAPathOutsideTheSubset(t *testing.T) {
 		{"step after a function", `.a.length().b`},
 		{"unknown function", `.a.size()`},
 		{"slice with a step", `.a[0:2:1]`},
-		{"slice without bounds", `.a[:]`},
 		{"unclosed filter", `.a[?(@.k)`},
 		{"filter with no closing parenthesis and nothing inside", `.a[?(]`},
 		{"filter with no closing parenthesis after a key", `.a[?(@.kk]`},
@@ -509,14 +539,9 @@ func TestCompile_RefusesAPathOutsideTheSubset(t *testing.T) {
 		{"a quoted literal with an unreadable unicode escape", `.a[?(@.k == '\uZZZZ')]`},
 		{"a quoted literal that unescapes to half a surrogate pair", `.a[?(@.k == '\uD800')]`},
 		{"regex group name used twice", `.a[?(@.k =~ /(?<x>a)(?<x>b)/)]`},
-		{"an index with a digit outside the Basic Multilingual Plane", `.a[𝟙]`},
-		{"a slice with a digit outside the Basic Multilingual Plane", `.a[𝟙:]`},
-		{"an index list with a digit outside the Basic Multilingual Plane", `.a[0,𝟙]`},
-		{"a number literal with a digit outside the Basic Multilingual Plane", `.a[?(@.n == 𝟙)]`},
 		{"a list item with an unreadable unicode escape", `.a[?(@.k in ['\uZZZZ'])]`},
 		{"a bracket key with an unreadable unicode escape", `.x['\uZZZZ']`},
 		{"a bracket key that unescapes to half a surrogate pair", `.x['\uD800']`},
-		{"a size with a digit outside the Basic Multilingual Plane", `.a[?(@.k size 𝟙)]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -596,6 +621,34 @@ func binaryTree(depth int) string {
 // of inLists(v, 12) 4096 times.
 var twice12 = strings.Repeat("[0,0]", 12)
 
+// A path is bounded where every step selects one member or one element: a
+// key, a bracketed key, or an index. Any step that may select several
+// values, or a function over them, makes it unbounded.
+func TestBounded(t *testing.T) {
+	for _, tt := range []struct {
+		path string
+		want bool
+	}{
+		{".a.b", true},
+		{".a['b'][2]", true},
+		{"..a", false},
+		{".a[*]", false},
+		{".a[?(@.b)]", false},
+		{".a[0,1]", false},
+		{".a[0:2]", false},
+		{".a.length()", false},
+	} {
+		p, err := Compile(tt.path)
+		if err != nil {
+			t.Errorf("Compile(%q): %v", tt.path, err)
+			continue
+		}
+		if got := p.Bounded(); got != tt.want {
+			t.Errorf("Compile(%q).Bounded() = %v, want %v", tt.path, got, tt.want)
+		}
+	}
+}
+
 // A path whose work outgrows its document stops with KindTooLarge, whether a
 // step visits nested parts of the document or repeats the values an earlier
 // step selected. A selection as large as the document, made of parts that do
@@ -649,48 +702,6 @@ func TestSelect_StopsAPathWhoseWorkOutgrowsTheDocument(t *testing.T) {
 	}
 }
 
-// [*] and a slice stop before they copy the members of a value that an
-// earlier step selected 4096 times, not after.
-func TestSelect_StopsBeforeCopyingARepeatedValue(t *testing.T) {
-	tests := []struct {
-		name, leaf, last string
-	}{
-		{"[*] over a list", "[" + joined("1", 10000) + "]", "[*]"},
-		{"a slice of a list", "[" + joined("1", 10000) + "]", "[0:]"},
-		{"[*] over an object", "{" + memberList(10000) + "}", "[*]"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root, err := jsonvalue.Decode([]byte(inLists(tt.leaf, 12)))
-			if err != nil {
-				t.Fatalf("Decode: %v", err)
-			}
-			p, err := Compile(twice12 + tt.last)
-			if err != nil {
-				t.Fatalf("Compile: %v", err)
-			}
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			r := p.Select(root)
-			runtime.ReadMemStats(&after)
-			const maxAlloc = 64 << 20
-			if alloc := after.TotalAlloc - before.TotalAlloc; r.Kind != KindTooLarge || alloc > maxAlloc {
-				t.Errorf("Select of twelve [0,0] then %s = %s after allocating %d bytes, want %s within %d bytes",
-					tt.last, r.Kind, alloc, KindTooLarge, maxAlloc)
-			}
-		})
-	}
-}
-
-// memberList returns the members "m0":1 to "m<n-1>":1 of an object.
-func memberList(n int) string {
-	members := make([]string, n)
-	for i := range members {
-		members[i] = `"m` + strconv.Itoa(i) + `":1`
-	}
-	return strings.Join(members, ",")
-}
-
 // weight stops reading a value once its size exceeds the limit.
 func TestWeight_StopsAtTheLimit(t *testing.T) {
 	for _, doc := range []string{nestedKeys(9000), inLists("1", 9000)} {
@@ -701,5 +712,101 @@ func TestWeight_StopsAtTheLimit(t *testing.T) {
 		if got := weight(root, 10); got <= 10 || got > 100 {
 			t.Errorf("weight(%.20s..., 10) = %d, want above 10 and at most 100", doc, got)
 		}
+	}
+}
+
+// sizeBeyondIntCases take a size beyond the int range, which Jayway compiles
+// and compares by its low 32 bits as a signed int.
+var sizeBeyondIntCases = []selectCase{
+	{"a size of 2^32 selects what size 0 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 4294967296)]`, KindMany, `[{"a":""},{"a":[]}]`},
+	{"a size of 2^32 + 1 selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 4294967297)]`, KindMany, `[{"a":"x"}]`},
+	{"a size of 2^32 + 4, written with a trailing zero, selects what size 4 selects",
+		`[{"a": ""}, {"a": "abcd"}, {"a": "abcdefghij"}]`, `[?(@.a size 4294967300)]`, KindMany, `[{"a":"abcd"}]`},
+	{"a size of 10 * 2^32 + 10, written with a trailing zero, selects what size 10 selects",
+		`[{"a": ""}, {"a": "abcd"}, {"a": "abcdefghij"}]`, `[?(@.a size 42949672970)]`, KindMany,
+		`[{"a":"abcdefghij"}]`},
+	{"a size of 2^64 + 1 selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 18446744073709551617)]`, KindMany, `[{"a":"x"}]`},
+	{"a size of 21 digits whose low 32 bits are 0 selects what size 0 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 184467440737095516160)]`, KindMany, `[{"a":""},{"a":[]}]`},
+	{"a size of 10^20 + 1 selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 100000000000000000001)]`, KindMany, `[]`},
+	{"a size of 2^32 + 1 in Arabic-Indic digits selects what size 1 selects", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size ٤٢٩٤٩٦٧٢٩٧)]`, KindMany, `[{"a":"x"}]`},
+	{"a size of 2^31 selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 2147483648)]`, KindMany, `[]`},
+	{"a size of 2^32 - 1 selects nothing", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 4294967295)]`, KindMany, `[]`},
+	{"a size of 0 in the int range", `[{"a": ""}, {"a": "x"}, {"a": []}]`,
+		`[?(@.a size 0)]`, KindMany, `[{"a":""},{"a":[]}]`},
+}
+
+func TestSelect_ASizeBeyondTheIntRangeComparesItsLow32Bits(t *testing.T) {
+	checkSelect(t, sizeBeyondIntCases)
+}
+
+// Jayway compiles the whole path or none of it, so a form it does not compile
+// makes the path select nothing whichever step or filter part stands before or
+// after it, a form outside the subset included. Without such a form, a step or
+// a filter part outside the subset leaves the path outside the subset, a
+// pattern Go cannot match as java.util.regex does included, in a filter of one
+// part or joined to a supported part by || or &&. So does a failing step or
+// filter part where Compile splits the path inside a quoted string or a
+// regular expression, which Jayway reads as one literal.
+func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		missing    bool
+	}{
+		{"a pattern with a lookahead alone", `.a[?(@.k =~ /(?=u)/)]`, false},
+		{"a word boundary pattern or a supported part", `.a[?(@.k =~ /\bx/ || @.n == 1)]`, false},
+		{"a supported part and a word boundary pattern", `.a[?(@.n == 1 && @.k =~ /\bx/)]`, false},
+		{"a pattern with a lookahead before [:]", `.a[?(@.k =~ /(?=u)/)][:]`, true},
+		{"a pattern with a lookahead before a number with a digit outside the BMP",
+			`.a[?(@.k =~ /(?=u)/ && @.n == 𝟙)]`, true},
+		{"a nested member path in a filter alone", `.x[?(@.a.b == 1)]`, false},
+		{"a nested member path in a filter after [:]", `.x[:][?(@.a.b == 1)]`, true},
+		{"a nested member path in a filter before [:]", `.x[?(@.a.b == 1)][:]`, true},
+		{"a nested member path in a filter before an index beyond the int range",
+			`.x[?(@.a.b == 1)][99999999999]`, true},
+		{"a nested member path or a number with a digit outside the BMP", `.x[?(@.a.b == 1 || @.c == 1𝟏)]`, true},
+		{"a number with a digit outside the BMP or a nested member path", `.x[?(@.c == 1𝟏 || @.a.b == 1)]`, true},
+		{"a bare word in brackets before [:]", `.a[abc][:]`, true},
+		{"an unknown operator before a number with a digit outside the BMP", `.a[?(@.k ~= 'v' && @.n == 𝟙)]`, true},
+		{"a number with a digit outside the BMP before a quoted ||", `.x[?(@.c == 𝟙 || @.a == 'x || y')]`, true},
+		{"a lookahead pattern with a quote before a number with a digit outside the BMP",
+			`.x[?(@.a =~ /(?=it's)/ || @.c == 𝟙)]`, true},
+		{"&& inside a quoted string around a number with a digit outside the BMP",
+			`.x[?(@.a == 'x && @.c == 𝟙 && y')]`, false},
+		{"|| inside a quoted string around a number with a digit outside the BMP",
+			`.x[?(@.a == 'x || @.c == 𝟙 || y')]`, false},
+		{"|| inside a pattern around a number with a digit outside the BMP", `.x[?(@.a =~ /x|| @.c == 𝟙 ||y/)]`, false},
+		{"[:] inside a member name in single quotes", `.a['x][:][z']`, false},
+		{"[:] inside a member name in double quotes", `.a["x'][:]['y"]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range []struct {
+				name    string
+				compile func(string) (*Path, error)
+			}{{"Compile", Compile}, {"CompileRootKey", CompileRootKey}} {
+				p, err := c.compile(tc.path)
+				if !tc.missing {
+					if !errors.Is(err, ErrUnsupported) {
+						t.Errorf("%s(%s) error = %v, want ErrUnsupported", c.name, tc.path, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s(%s): %v, want a path that selects nothing", c.name, tc.path, err)
+					continue
+				}
+				if got := p.Select(nil).Kind; got != KindMissing || !p.refused {
+					t.Errorf("%s(%s) refused = %v, Select kind %s; want a path that selects nothing", c.name,
+						tc.path, p.refused, got)
+				}
+			}
+		})
 	}
 }

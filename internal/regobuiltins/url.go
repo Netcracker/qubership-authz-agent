@@ -1,0 +1,59 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regobuiltins
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// urlRefused holds the characters java.net.URI refuses in a url, so the
+// legacy service fails a call of such a url before it is made; it refuses a
+// second # too.
+const urlRefused = " \"<>\\^`{|}"
+
+// CheckURL returns why nc.http.send does not call the url s, nil for a url it
+// calls: s holds a character of a space, ", <, >, \, ^, `, {, |, or }, or a
+// second #; package net/url does not parse it; its scheme is other than http
+// and https; or it names no host. A load check of a url calls it too, so a url
+// that no call can reach fails at load. The error names no more of s than its
+// scheme, its port, the character it refuses, or the escape that does not
+// parse.
+func CheckURL(s string) error {
+	if i := strings.IndexAny(s, urlRefused); i >= 0 {
+		return fmt.Errorf("the url holds %q, which a url may not hold", s[i:i+1])
+	}
+	if strings.Count(s, "#") > 1 {
+		return errors.New("the url holds a second #")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err
+		}
+		return fmt.Errorf("the url does not parse: %w", err)
+	}
+	switch {
+	case u.Scheme == "":
+		return errors.New("the url has no scheme; a call is made over http or https")
+	case u.Scheme != "http" && u.Scheme != "https":
+		return fmt.Errorf("the url has the scheme %s; a call is made over http or https", clip(u.Scheme))
+	case u.Hostname() == "":
+		return errors.New("the url names no host")
+	}
+	return nil
+}

@@ -152,15 +152,37 @@ type PolicySet struct {
 	// permanent source failure under its target and holds no policies, no sets,
 	// and no iterate.
 	AlwaysFails string
-	// Isolated is the reason the agent does not evaluate this set,
-	// although the legacy service does: the export shows it damaged, and which
-	// of its elements belong to it cannot be told. Empty for a set the agent
-	// evaluates. Like a set with AlwaysFails, an isolated set is a permanent
+	// Isolated is the reason the agent does not evaluate this set: the export
+	// shows it damaged, and which of its elements belong to it cannot be told,
+	// or its target, or for a set of simplified policies one of their
+	// conditions, is blank or holds a MATCH pattern or a [RefusedSubject]
+	// operand the agent refuses. Empty for a set
+	// the agent evaluates. Like a set with AlwaysFails, an isolated set is a permanent
 	// source failure under its target, holds no policies, no sets, and no
 	// iterate, and fails no other set of the tenant.
 	Isolated string
 	Policies []*Policy
 	Sets     []*PolicySet
+	// Nested holds, for a set with AlwaysFails or Isolated, the sets the
+	// export nests in it, read as any nested set is and never evaluated, so
+	// that [Tree.Unsupported] counts their depth and their iterates as it does
+	// under a set the agent evaluates. A set in Nested holds no policies.
+	// Empty for any other set.
+	Nested []*PolicySet
+	// IsolatedIterate is, for an isolated set whose export gives it an
+	// iterate the agent would evaluate, the var that iterate binds, so that
+	// [Tree.Unsupported] reads the set and the sets in Nested as iterating
+	// (see [PolicySet.iterates]). Empty for any other set.
+	IsolatedIterate string
+}
+
+// iterates returns the var of the iterate of s, or of the iterate an
+// isolated s would evaluate, with ok true; ok is false for a set without one.
+func (s *PolicySet) iterates() (v string, ok bool) {
+	if s.Iterate != nil {
+		return s.Iterate.Var, true
+	}
+	return s.IsolatedIterate, s.IsolatedIterate != ""
 }
 
 // Iterate is the iterate of a set: the set is evaluated once per assignment of
@@ -183,6 +205,13 @@ type Policy struct {
 	// Target is at [PlacePolicyTarget], or nil.
 	Target *Condition
 	Rules  []*Rule
+	// Isolated is the reason the agent does not evaluate this policy: its
+	// target, or a target or condition of one of its rules, is blank or
+	// holds a MATCH pattern or a [RefusedSubject] operand the agent refuses.
+	// Empty for a policy the agent evaluates. An isolated policy holds no
+	// rules and, like an isolated set, is a permanent source failure under its
+	// target that fails no other policy of the tenant.
+	Isolated string
 }
 
 // Rule is a rule of a policy.
@@ -244,7 +273,8 @@ type PIP struct {
 	// Domain is the domain that declares the PIP.
 	Domain string
 	// RequestAttributes maps an attribute name to its JSON value as written,
-	// compacted.
+	// compacted; nil for a declaration without requestAttributes or with null
+	// there, and empty for {}, which a call sends as written.
 	RequestAttributes map[string]string
 
 	// ProductMapping and CustomMapping are the JSON objects of a MAPPING PIP as
@@ -295,7 +325,9 @@ func (t *Tree) PIP(name string) (*PIP, bool) {
 //   - no condition inside an iterate reads [SubjectPermissionScope], which a
 //     [PassValue] reads there;
 //   - a set with [PolicySet.AlwaysFails] or [PolicySet.Isolated] has no
-//     policies, sets, or iterate, and no set has both;
+//     policies, sets, or iterate, and no set has both; only such a set has
+//     [PolicySet.Nested], whose sets are non-nil and checked for nothing else;
+//   - a policy with [Policy.Isolated] has no rules;
 //   - PIP names start with "subject." and are unique, and a declaration with
 //     [PIP.Isolated] has no other field set;
 //   - every field that holds JSON as written holds one compacted JSON value.
@@ -313,26 +345,39 @@ type checker struct {
 	bound map[string]bool
 }
 
-// node is a path from the root of the tree, held as a label and a link to the
-// parent path. Its text is built only when an error or a finding names it, so
-// a check of a deep tree or of a set with a long ID does not copy the
-// ancestors' labels at every node.
+// node is a path from the root of the tree, held as the sibling the path ends
+// at and a link to the parent path. Its text is built only when an error, a
+// finding, or a warning names it, so a check of a deep tree or of a set with a
+// long ID does not copy the ancestors' labels at every node. A path that a
+// warning, a finding, or a note names holds at most [MaxSetDepth]+1 sets, and
+// each label quotes an ID as [quoted] cuts it, so its text has a bound that
+// the export does not move.
 type node struct {
 	parent *node
-	label  string
+	sibling
 }
 
-func (n *node) child(label string) *node { return &node{parent: n, label: label} }
+func (n *node) child(label string) *node { return n.at(sibling{label: label, pos: -1}) }
 
-// String returns the labels from the root to n, joined by " > ", or empty for
-// a nil n.
-func (n *node) String() string {
+func (n *node) at(s sibling) *node { return &node{parent: n, sibling: s} }
+
+// String returns the labels from the root to n, each with its position where
+// it has one, joined by " > ", or empty for a nil n.
+func (n *node) String() string { return n.join(true, " > ") }
+
+// join returns the labels from the root to n joined by sep, each with its
+// position only where positions is true, or empty for a nil n.
+func (n *node) join(positions bool, sep string) string {
 	var labels []string
 	for ; n != nil; n = n.parent {
-		labels = append(labels, n.label)
+		if positions {
+			labels = append(labels, n.sibling.String())
+		} else {
+			labels = append(labels, n.label)
+		}
 	}
 	slices.Reverse(labels)
-	return strings.Join(labels, " > ")
+	return strings.Join(labels, sep)
 }
 
 func (t *Tree) validate() error {
@@ -382,10 +427,10 @@ func (t *Tree) validate() error {
 		if j := slices.Index(g.Policies, nil); j >= 0 {
 			return fmt.Errorf("%s: policy %d: nil", groups[i], j)
 		}
-		group := (*node)(nil).child(groups[i])
+		group := (*node)(nil).at(groups[i])
 		for j, l := range labels(g.Policies, simplifiedPolicyLabel) {
 			p := g.Policies[j]
-			here := group.child(l)
+			here := group.at(l)
 			if err := c.condition(here.child("condition"), p.Condition, PlaceSimplified); err != nil {
 				return err
 			}
@@ -402,7 +447,29 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 		return fmt.Errorf("%s: set %d: nil", parent.child("sets"), i)
 	}
 	for i, l := range labels(sets, setLabel) {
-		if err := c.set(parent.child(l), sets[i]); err != nil {
+		if err := c.set(parent.at(l), sets[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nonNilSets returns an error that names the first nil set in sets, in their
+// [PolicySet.Sets], or in their [PolicySet.Nested], under here.
+func nonNilSets(here *node, sets []*PolicySet) error {
+	for i, l := range labels(sets, func(s *PolicySet) string {
+		if s == nil {
+			return ""
+		}
+		return setLabel(s)
+	}) {
+		if sets[i] == nil {
+			return fmt.Errorf("%s: set %d: nil", here.child("nested"), i)
+		}
+		if err := nonNilSets(here.at(l), sets[i].Sets); err != nil {
+			return err
+		}
+		if err := nonNilSets(here.at(l), sets[i].Nested); err != nil {
 			return err
 		}
 	}
@@ -418,6 +485,15 @@ func (c *checker) set(here *node, s *PolicySet) error {
 	}
 	if s.Isolated != "" && (s.AlwaysFails != "" || s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: an isolated set always fails, has children, or has an iterate", here)
+	}
+	if s.IsolatedIterate != "" && s.Isolated == "" {
+		return fmt.Errorf("%s: a set the agent evaluates has the iterate of an isolated set", here)
+	}
+	if len(s.Nested) > 0 && s.AlwaysFails == "" && s.Isolated == "" {
+		return fmt.Errorf("%s: a set the agent evaluates has nested sets it does not read", here)
+	}
+	if err := nonNilSets(here, s.Nested); err != nil {
+		return err
 	}
 	if err := c.condition(here.child("target"), s.Target, PlaceSetTarget); err != nil {
 		return err
@@ -439,7 +515,7 @@ func (c *checker) set(here *node, s *PolicySet) error {
 		return fmt.Errorf("%s: policy %d: nil", here, i)
 	}
 	for i, l := range labels(s.Policies, policyLabel) {
-		if err := c.policy(here.child(l), s.Policies[i]); err != nil {
+		if err := c.policy(here.at(l), s.Policies[i]); err != nil {
 			return err
 		}
 	}
@@ -453,12 +529,15 @@ func (c *checker) policy(here *node, p *Policy) error {
 	if err := c.condition(here.child("target"), p.Target, PlacePolicyTarget); err != nil {
 		return err
 	}
+	if p.Isolated != "" && len(p.Rules) > 0 {
+		return fmt.Errorf("%s: an isolated policy has rules", here)
+	}
 	if i := slices.Index(p.Rules, nil); i >= 0 {
 		return fmt.Errorf("%s: rule %d: nil", here, i)
 	}
 	for i, l := range labels(p.Rules, ruleLabel) {
 		r := p.Rules[i]
-		rp := here.child(l)
+		rp := here.at(l)
 		if !slices.Contains(effects, r.Effect) {
 			return fmt.Errorf("%s: effect %q unknown", rp, r.Effect)
 		}

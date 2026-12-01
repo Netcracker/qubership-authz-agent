@@ -16,12 +16,16 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func resetState() {
@@ -253,6 +257,35 @@ func TestHandlePIP_DefaultRouteAnswersUnroutedPaths(t *testing.T) {
 				t.Errorf("GET %s = %d %s, want %d %s", tc.path, status, body, tc.wantStatus, tc.wantBody)
 			}
 		})
+	}
+}
+
+// A route that names a method answers another method 405, a method that
+// differs in case included, and keeps its first response for the method it
+// names; a route that names none answers every method.
+func TestHandlePIP_ARouteWithAMethodAnswersOnlyThatMethod(t *testing.T) {
+	resetState()
+	config := `[{"path":"/ent/u1","method":"get","responses":[{"body":"first"},{"body":"second"}]},` +
+		`{"path":"/any","responses":[{"body":"any"}]}]`
+	rr := httptest.NewRecorder()
+	handleConfigure(rr, httptest.NewRequest(http.MethodPut, "/pip-stub/configure", strings.NewReader(config)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /pip-stub/configure %s = %d %s, want 200", config, rr.Code, strings.TrimSpace(rr.Body.String()))
+	}
+
+	var got []string
+	for _, req := range [][2]string{{http.MethodPost, "/ent/u1"}, {"get", "/ent/u1"}, {http.MethodGet, "/ent/u1"}, {http.MethodPost, "/any"}} {
+		status, body := serve(req[0], req[1])
+		got = append(got, fmt.Sprintf("%s %s = %d %s", req[0], req[1], status, body))
+	}
+	want := []string{
+		`POST /ent/u1 = 405 {"error":"route /ent/u1 answers GET, not POST"}`,
+		`get /ent/u1 = 405 {"error":"route /ent/u1 answers GET, not get"}`,
+		`GET /ent/u1 = 200 "first"`,
+		`POST /any = 200 "any"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("answers =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -532,5 +565,41 @@ func TestCallJournal_AddReportsOnlyTheFirstDrop(t *testing.T) {
 	}
 	if want := []bool{false, true, false}; !reflect.DeepEqual(got, want) {
 		t.Errorf("add(/a), add(/b), add(/c) on a journal of 1 = %v, want %v", got, want)
+	}
+}
+
+func TestValuesEqual_MatchesOneTypeAndOneValue(t *testing.T) {
+	var yamlDoc map[string]any
+	if err := yaml.Unmarshal([]byte(`{n: 1, s: "true", b: true, o: {a: [1, x]}, z: null}`), &yamlDoc); err != nil {
+		t.Fatal(err)
+	}
+	var jsonDoc map[string]any
+	if err := json.Unmarshal([]byte(`{"n": 1, "s": "true", "b": true, "o": {"a": [1.0, "x"]}, "z": null}`), &jsonDoc); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		got, want any
+		equal     bool
+	}{
+		{"a JSON number and a YAML int", jsonDoc["n"], yamlDoc["n"], true},
+		{"a JSON number and a YAML int above MaxInt64", 18446744073709551615.0, uint64(18446744073709551615), true},
+		{"two strings", jsonDoc["s"], yamlDoc["s"], true},
+		{"two booleans", jsonDoc["b"], yamlDoc["b"], true},
+		{"nested objects and lists", jsonDoc["o"], yamlDoc["o"], true},
+		{"two nulls", jsonDoc["z"], yamlDoc["z"], true},
+		{"the boolean true and the string true", jsonDoc["b"], yamlDoc["s"], false},
+		{"the string true and the boolean true", jsonDoc["s"], yamlDoc["b"], false},
+		{"a number and its text", jsonDoc["n"], "1", false},
+		{"a text and the number", "1", yamlDoc["n"], false},
+		{"null and the text null", jsonDoc["z"], "<nil>", false},
+		{"lists of different lengths", []any{1.0}, []any{1, 2}, false},
+		{"an object missing a member", map[string]any{"a": 1.0}, map[string]any{"b": 1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := valuesEqual(tc.got, tc.want); got != tc.equal {
+				t.Errorf("valuesEqual(%#v, %#v) = %v, want %v", tc.got, tc.want, got, tc.equal)
+			}
+		})
 	}
 }

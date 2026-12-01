@@ -17,8 +17,9 @@
 //
 //   - Legacy path-routing: register {path -> [responses]} via a JSON
 //     PUT/POST /pip-stub/configure, or the hardcoded defaults. Responses are
-//     served sequentially per path (clamped to the last). This layer keeps
-//     every existing test working unchanged.
+//     served sequentially per path (clamped to the last). A route that names
+//     a method answers any other method 405. This layer keeps every existing
+//     test working unchanged.
 //   - Static rule engine (opt-in via PIP_STUB_CONFIG, a YAML file, usually
 //     bind-mounted read-only): an ordered `rules` list matched against the full
 //     request content (method/path/query/headers/body). The first fully-matching
@@ -75,7 +76,13 @@ type pipResponse struct {
 }
 
 type pipRoute struct {
-	Path      string        `json:"path"`
+	Path string `json:"path"`
+	// Method is the one method the route answers. /pip-stub/configure
+	// upper-cases it, and a request method is compared with it exactly, as
+	// HTTP method names are case-sensitive. A request with another method
+	// gets 405, which takes no response from the route's sequence. Empty
+	// answers every method.
+	Method    string        `json:"method,omitempty"`
 	Responses []pipResponse `json:"responses"`
 }
 
@@ -317,6 +324,13 @@ func handlePIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "no rule or route for "+r.URL.Path)
 		return
 	}
+	if route.Method != "" && route.Method != r.Method {
+		unlock()
+		w.Header().Set("Allow", route.Method)
+		writeJSONError(w, http.StatusMethodNotAllowed, fmt.Sprintf("route %s answers %s, not %s",
+			route.Path, route.Method, r.Method))
+		return
+	}
 	idx := counters[key]
 	if idx >= len(route.Responses) {
 		idx = len(route.Responses) - 1
@@ -496,6 +510,7 @@ func handleConfigure(w http.ResponseWriter, r *http.Request) {
 	}
 	mu.Lock()
 	for i := range cfg {
+		cfg[i].Method = strings.ToUpper(cfg[i].Method)
 		routes[cfg[i].Path] = &cfg[i]
 	}
 	mu.Unlock()
@@ -608,15 +623,44 @@ func parseIndex(seg string) (int, bool) {
 	return 0, false
 }
 
-// valuesEqual compares a parsed-JSON value against a YAML `equals` value,
-// normalizing numeric types (JSON numbers are float64, YAML ints are int).
+// valuesEqual compares a parsed-JSON value against a YAML `equals` value.
+// Two numbers are equal by value, whatever their Go types (JSON numbers are
+// float64, YAML ints are int); objects and lists are equal member by member;
+// any other two values are equal only where they have one type and one value,
+// so the string "true" matches no boolean and the string "1" no number.
 func valuesEqual(got, want any) bool {
-	if gf, ok := toFloat(got); ok {
-		if wf, ok := toFloat(want); ok {
-			return gf == wf
-		}
+	gf, gNum := toFloat(got)
+	wf, wNum := toFloat(want)
+	if gNum || wNum {
+		return gNum && wNum && gf == wf
 	}
-	return fmt.Sprintf("%v", got) == fmt.Sprintf("%v", want)
+	switch g := got.(type) {
+	case map[string]any:
+		w, ok := want.(map[string]any)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for k, gv := range g {
+			if wv, ok := w[k]; !ok || !valuesEqual(gv, wv) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		w, ok := want.([]any)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for i := range g {
+			if !valuesEqual(g[i], w[i]) {
+				return false
+			}
+		}
+		return true
+	case string, bool, nil:
+		return got == want
+	}
+	return false
 }
 
 func toFloat(v any) (float64, bool) {
@@ -628,6 +672,9 @@ func toFloat(v any) (float64, bool) {
 	case int:
 		return float64(n), true
 	case int64:
+		return float64(n), true
+	case uint64:
+		// yaml.v3 decodes an integer above math.MaxInt64 as uint64
 		return float64(n), true
 	}
 	return 0, false

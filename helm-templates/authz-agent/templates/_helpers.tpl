@@ -136,3 +136,25 @@ template: `350m` gives 350, `15` gives 15000.
     {{ mulf $value 1000 }}
   {{- end -}}
 {{- end -}}
+
+{{/*
+A whole number from the values, as decimal digits, for a setting the agent
+reads as seconds or as a count. Takes (list "KEY" value). The schema types each
+such key as an integer; this check holds where the schema is skipped, since
+`int64` alone turns `30s` into 0, which the agent reads as "off" for the pull
+and reload intervals. Helm reads a number in a values file as a float, so a
+float without a fraction passes and prints without an exponent.
+*/}}
+{{- define "authz-agent.wholeNumber" -}}
+{{- $key := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if or (kindIs "int" $value) (kindIs "int64" $value) -}}
+{{- $value -}}
+{{- else if and (kindIs "float64" $value) (eq $value (floor $value)) -}}
+{{- int64 $value -}}
+{{- else if and (kindIs "string" $value) (regexMatch "^-?[0-9]+$" $value) -}}
+{{- $value -}}
+{{- else -}}
+{{- fail (printf "%s must be a whole number, such as 30; got %v" $key ($value | toJson)) -}}
+{{- end -}}
+{{- end -}}

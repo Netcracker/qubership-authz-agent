@@ -1,0 +1,3 @@
+# C20/FAM4: a part of the tree that fails as a source does not reach the failed rail, so a permitting
+# neighbour still allows. Fixed by W1 (gen.go): one decision of whether a part fails as a source.
+# Key, a tab, the finding id and a note.

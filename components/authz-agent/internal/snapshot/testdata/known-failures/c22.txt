@@ -1,0 +1,2 @@
+# Inputs of TestADenialNamesTheSourceThatFailed (failurereason_test.go) whose denial reason does not
+# name the source that failed today. The wave that fixes an input deletes its line.

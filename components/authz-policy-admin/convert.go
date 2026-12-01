@@ -15,50 +15,77 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
-	"strings"
+	"net/url"
+
+	"authz-agent/internal/policyir"
 )
 
 // ── Simplified input types ────────────────────────────────────────────────────
 
-// simplifiedPolicy mirrors internal/simplifiedpolicies.Policy (only the
-// fields the stub uses for v3 export conversion).
-//
-// Predicate is not a field of an access-control simplified policy: it is the
-// querydsl template that access-control keeps in the predicate field of a v3
-// rule. The stub accepts it here and writes it to the v3 rule unchanged, so a
-// test can deliver a querydsl predicate without a regular policy set, which
-// the stub has no endpoint for.
+// simplifiedPolicy is an access-control simplified policy, with the fields
+// the stub uses for v3 export conversion. Its filter predicates are the two
+// access-control reads: rsqlPredicate, and the mongodbPredicate of
+// predicates. A top-level sqlPredicate, mongodbPredicate, predicate, or
+// querydslPredicate is accepted and ignored, as access-control ignores it.
 type simplifiedPolicy struct {
-	Component        string `json:"component"`
-	ResourceType     string `json:"resourceType"`
-	Operation        string `json:"operation"`
-	Condition        any    `json:"condition,omitempty"`
-	RSQLPredicate    string `json:"rsqlPredicate,omitempty"`
-	SQLPredicate     string `json:"sqlPredicate,omitempty"`
-	MongoDBPredicate string `json:"mongodbPredicate,omitempty"`
-	Predicate        string `json:"predicate,omitempty"`
-	Roles            []any  `json:"roles,omitempty"`
+	// Tenant is the tenant that uploaded the policy, from the request.
+	Tenant string `json:"-"`
+	// Domain is the domain the policy was uploaded to, from the request.
+	Domain        string `json:"-"`
+	Component     string `json:"component"`
+	ResourceType  string `json:"resourceType"`
+	Operation     string `json:"operation"`
+	Condition     any    `json:"condition,omitempty"`
+	RSQLPredicate string `json:"rsqlPredicate,omitempty"`
+	// Predicates is the predicates object, whose mongodbPredicate is the
+	// mongodb predicate of the policy, or a text read as that predicate.
+	Predicates json.RawMessage `json:"predicates,omitempty"`
+	Roles      []any           `json:"roles,omitempty"`
 }
 
-// simplifiedPIP mirrors internal/pips.SimplifiedPIP (fields used by
-// the stub for v3 export conversion).
+// mongodbPredicate is the mongodb predicate of p: the mongodbPredicate of its
+// predicates object as the text the upload binds it to, or its predicates
+// text; "" for none.
+func (p simplifiedPolicy) mongodbPredicate() string {
+	var text string
+	if json.Unmarshal(p.Predicates, &text) == nil && text != "" {
+		return text
+	}
+	var nested map[string]any
+	d := json.NewDecoder(bytes.NewReader(p.Predicates))
+	d.UseNumber()
+	if d.Decode(&nested) == nil {
+		return jsonText(nested["mongodbPredicate"])
+	}
+	return ""
+}
+
+// simplifiedPIP is an access-control simplified PIP, with the fields the
+// stub uses for v3 export conversion.
 type simplifiedPIP struct {
-	Name              string            `json:"name"`
-	PipType           string            `json:"pipType,omitempty"`
-	URL               string            `json:"url,omitempty"`
-	HTTPMethod        string            `json:"httpMethod,omitempty"`
-	Header            string            `json:"header,omitempty"`
-	Claim             string            `json:"claim,omitempty"`
-	BeanName          string            `json:"beanName,omitempty"`
-	DefaultValue      json.RawMessage   `json:"defaultValue,omitempty"`
-	Domain            string            `json:"domain,omitempty"`
-	RequestAttributes map[string]string `json:"requestAttributes,omitempty"`
-	Headers           json.RawMessage   `json:"headers,omitempty"`
-	Type              string            `json:"type,omitempty"`
-	JsonPath          string            `json:"jsonPath,omitempty"`
+	// Tenant is the tenant that uploaded the PIP, from the request.
+	Tenant            string                     `json:"-"`
+	Name              string                     `json:"name"`
+	PipType           string                     `json:"pipType,omitempty"`
+	URL               string                     `json:"url,omitempty"`
+	HTTPMethod        string                     `json:"httpMethod,omitempty"`
+	Header            string                     `json:"header,omitempty"`
+	Claim             string                     `json:"claim,omitempty"`
+	BeanName          string                     `json:"beanName,omitempty"`
+	DefaultValue      json.RawMessage            `json:"defaultValue,omitempty"`
+	Domain            string                     `json:"domain,omitempty"`
+	RequestAttributes map[string]json.RawMessage `json:"requestAttributes,omitempty"`
+	Headers           json.RawMessage            `json:"headers,omitempty"`
+	Type              string                     `json:"type,omitempty"`
+	JsonPath          string                     `json:"jsonPath,omitempty"`
+	ResourceType      string                     `json:"resourceType,omitempty"`
+	ProductMapping    json.RawMessage            `json:"productMapping,omitempty"`
+	CustomMapping     json.RawMessage            `json:"customMapping,omitempty"`
+	Cacheable         json.RawMessage            `json:"cacheable,omitempty"`
+	CachePeriod       json.RawMessage            `json:"cachePeriod,omitempty"`
 
 	// ── PDP contract extension (authz-agent-ADR-0066..0069) ──────────────
 	// These four fields do NOT exist in access-control: its authoritative
@@ -95,6 +122,7 @@ type v3PolicySet struct {
 	Name               string     `json:"name"`
 	Type               string     `json:"type"`
 	Domain             string     `json:"domain"`
+	Component          string     `json:"component"`
 	Status             string     `json:"status"`
 	Target             string     `json:"target"`
 	CombiningAlgorithm string     `json:"combiningAlgorithm"`
@@ -128,20 +156,25 @@ type v3PIPsResponse struct {
 }
 
 type v3PIP struct {
-	Name              string            `json:"name"`
-	PipType           string            `json:"pipType"`
-	URL               string            `json:"url,omitempty"`
-	HTTPMethod        string            `json:"httpMethod,omitempty"`
-	Header            string            `json:"header,omitempty"`
-	Claim             string            `json:"claim,omitempty"`
-	BeanName          string            `json:"beanName,omitempty"`
-	DefaultValue      json.RawMessage   `json:"defaultValue,omitempty"`
-	Domain            string            `json:"domain"`
-	TenantID          string            `json:"tenantId"`
-	Type              string            `json:"type,omitempty"`
-	JsonPath          string            `json:"jsonPath,omitempty"`
-	RequestAttributes map[string]string `json:"requestAttributes,omitempty"`
-	Headers           json.RawMessage   `json:"headers,omitempty"`
+	Name              string                     `json:"name"`
+	PipType           string                     `json:"pipType"`
+	URL               string                     `json:"url,omitempty"`
+	HTTPMethod        string                     `json:"httpMethod,omitempty"`
+	Header            string                     `json:"header,omitempty"`
+	Claim             string                     `json:"claim,omitempty"`
+	BeanName          string                     `json:"beanName,omitempty"`
+	DefaultValue      json.RawMessage            `json:"defaultValue,omitempty"`
+	Domain            string                     `json:"domain"`
+	TenantID          string                     `json:"tenantId"`
+	Type              string                     `json:"type,omitempty"`
+	JsonPath          string                     `json:"jsonPath,omitempty"`
+	RequestAttributes map[string]json.RawMessage `json:"requestAttributes,omitempty"`
+	Headers           json.RawMessage            `json:"headers,omitempty"`
+	ResourceType      string                     `json:"resourceType,omitempty"`
+	ProductMapping    json.RawMessage            `json:"productMapping,omitempty"`
+	CustomMapping     json.RawMessage            `json:"customMapping,omitempty"`
+	Cacheable         json.RawMessage            `json:"cacheable,omitempty"`
+	CachePeriod       json.RawMessage            `json:"cachePeriod,omitempty"`
 
 	// Extension fields, mirrored from the northbound shape — see the note on
 	// simplifiedPIP. Real access-control never emits these.
@@ -153,97 +186,81 @@ type v3PIP struct {
 
 // ── Conversion: simplified → v3 ──────────────────────────────────────────────
 
-// toV3PolicySets converts simplified policies into v3 policy sets.
-// Policies are grouped by (component, resourceType) → PolicySet,
-// then by (roles) → Policy, then each (operation, condition, rsqlPredicate)
-// becomes one Rule.  This mirrors what access-control creates when a SIMPLIFIED
-// policy is uploaded via the simplified API.
+// toV3PolicySets converts simplified policies into v3 policy sets, in the
+// shape the PAP exports them and [policyir.FromRegular] reads back as a
+// [policyir.SimplifiedGroup]: a set per (upload domain, component,
+// resourceType), a policy per operation in it, and an ALLOW rule per uploaded
+// policy, in upload order.
 func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
-	// Group by (domain/component, resourceType).
-	type psKey struct{ domain, resourceType string }
-	type pKey struct{ roles string }
-	type ruleVal struct {
-		operation        string
-		condition        string
-		rsqlPredicate    string
-		sqlPredicate     string
-		mongodbPredicate string
-		predicate        string
-	}
-
-	// Collect in insertion order.
+	// legacy keeps the policies of two domains in two sets, and so in two
+	// filter groups
+	type psKey struct{ tenant, upload, domain, resourceType string }
 	var psOrder []psKey
-	psMap := make(map[psKey]map[pKey][]ruleVal)
-
+	// byOperation holds, per set, the operations in first-seen order and the
+	// policies of each
+	type byOperation struct {
+		order    []string
+		policies map[string][]simplifiedPolicy
+	}
+	sets := map[psKey]*byOperation{}
 	for _, p := range items {
-		pk := psKey{domain: p.Component, resourceType: p.ResourceType}
-		if _, seen := psMap[pk]; !seen {
+		pk := psKey{tenant: p.Tenant, upload: p.Domain, domain: p.Component, resourceType: p.ResourceType}
+		ops := sets[pk]
+		if ops == nil {
+			ops = &byOperation{policies: map[string][]simplifiedPolicy{}}
+			sets[pk] = ops
 			psOrder = append(psOrder, pk)
-			psMap[pk] = make(map[pKey][]ruleVal)
 		}
-		rk := pKey{roles: rolesKey(p.Roles)}
-		psMap[pk][rk] = append(psMap[pk][rk], ruleVal{
-			operation:        p.Operation,
-			condition:        conditionString(p.Condition),
-			rsqlPredicate:    p.RSQLPredicate,
-			sqlPredicate:     p.SQLPredicate,
-			mongodbPredicate: p.MongoDBPredicate,
-			predicate:        p.Predicate,
-		})
+		if _, seen := ops.policies[p.Operation]; !seen {
+			ops.order = append(ops.order, p.Operation)
+		}
+		ops.policies[p.Operation] = append(ops.policies[p.Operation], p)
 	}
 
-	var result []v3PolicySet
+	result := make([]v3PolicySet, 0, len(psOrder))
 	for _, pk := range psOrder {
-		policyMap := psMap[pk]
-
-		// Sort policy keys for deterministic output.
-		var pKeys []pKey
-		for k := range policyMap {
-			pKeys = append(pKeys, k)
-		}
-		sort.Slice(pKeys, func(i, j int) bool { return pKeys[i].roles < pKeys[j].roles })
-
-		var v3Policies []v3Policy
-		for pi, prk := range pKeys {
-			rules := policyMap[prk]
+		ops := sets[pk]
+		v3Policies := make([]v3Policy, 0, len(ops.order))
+		for pi, op := range ops.order {
 			var v3Rules []v3Rule
-			for ri, rule := range rules {
-				target := operationTarget(rule.operation)
+			for ri, p := range ops.policies[op] {
+				condition := conditionString(p.Condition)
 				var condPtr *string
-				if rule.condition != "" {
-					c := rule.condition
-					condPtr = &c
+				if condition != "" {
+					condPtr = &condition
 				}
 				v3Rules = append(v3Rules, v3Rule{
 					RuleID:           fmt.Sprintf("rule-%d-%d", pi, ri),
-					Name:             fmt.Sprintf("rule-%s-%s", rule.operation, rule.condition),
-					Target:           target,
+					Name:             fmt.Sprintf("rule-%s-%s", op, condition),
+					Target:           policyir.SimplifiedRuleTarget(roleTexts(p.Roles)),
 					Condition:        condPtr,
 					Effect:           "ALLOW",
-					RSQLPredicate:    rule.rsqlPredicate,
-					SQLPredicate:     rule.sqlPredicate,
-					MongoDBPredicate: rule.mongodbPredicate,
-					Predicate:        rule.predicate,
+					RSQLPredicate:    p.RSQLPredicate,
+					MongoDBPredicate: p.mongodbPredicate(),
 				})
 			}
-			policyTarget := rolesTarget(prk.roles)
 			v3Policies = append(v3Policies, v3Policy{
 				PolicyID:           fmt.Sprintf("policy-%d", pi),
-				Target:             policyTarget,
+				Target:             policyir.SimplifiedPolicyTarget(op),
 				CombiningAlgorithm: "DENY_UNLESS_PERMIT",
 				Rules:              v3Rules,
 			})
 		}
 
+		// each part escaped, so that no two keys of one tenant share an id:
+		// the agent isolates every set whose id another set of the tenant
+		// repeats
+		id := "ps-" + url.PathEscape(pk.upload) + "/" + url.PathEscape(pk.domain) + "/" + url.PathEscape(pk.resourceType)
 		result = append(result, v3PolicySet{
-			PolicySetID:        fmt.Sprintf("ps-%s-%s", pk.domain, pk.resourceType),
+			PolicySetID:        id,
 			Name:               fmt.Sprintf("%s-%s policy set", pk.domain, pk.resourceType),
 			Type:               "SIMPLIFIED",
 			Domain:             pk.domain,
+			Component:          pk.domain,
 			Status:             "ACTIVE",
-			Target:             resourceTypeTarget(pk.resourceType),
+			Target:             policyir.SimplifiedSetTarget(pk.resourceType),
 			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
-			TenantID:           pk.domain,
+			TenantID:           pk.tenant,
 			Policies:           v3Policies,
 		})
 	}
@@ -268,11 +285,16 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 			BeanName:          p.BeanName,
 			DefaultValue:      p.DefaultValue,
 			Domain:            domain,
-			TenantID:          domain,
+			TenantID:          p.Tenant,
 			Type:              p.Type,
 			JsonPath:          p.JsonPath,
 			RequestAttributes: p.RequestAttributes,
 			Headers:           p.Headers,
+			ResourceType:      p.ResourceType,
+			ProductMapping:    p.ProductMapping,
+			CustomMapping:     p.CustomMapping,
+			Cacheable:         p.Cacheable,
+			CachePeriod:       p.CachePeriod,
 			Query:             p.Query,
 			Body:              p.Body,
 			TimeoutSeconds:    p.TimeoutSeconds,
@@ -282,57 +304,14 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 	return result
 }
 
-// resourceTypeTarget converts a simplified resourceType to a v3 target expression.
-func resourceTypeTarget(rt string) string {
-	if strings.EqualFold(rt, "ALL") || rt == "*" {
-		return "true"
+// roleTexts returns each role as its text, the way the PAP writes a role of a
+// simplified policy into the rule target.
+func roleTexts(roles []any) []string {
+	texts := make([]string, len(roles))
+	for i, r := range roles {
+		texts[i] = jsonText(r)
 	}
-	return fmt.Sprintf("resourceType == '%s'", rt)
-}
-
-// operationTarget converts a simplified operation to a v3 target expression.
-func operationTarget(op string) string {
-	if strings.EqualFold(op, "ALL") || op == "*" {
-		return "true"
-	}
-	return fmt.Sprintf("operation == '%s'", op)
-}
-
-// rolesTarget converts a serialised roles key back to a v3 policy target.
-// The PolicySetExportExpressionConverter rewrites subject.isM2M to
-// subject.roles CONTAINS 'ROLE_M2M', so we do the same.
-//
-// Multi-role targets are emitted as a CONTAINS ANY operand list, which is what
-// the access-control export on cloud-platform-security-dev-4 serves: 506 of the
-// 1325 CONTAINS ANY clauses in the captured payload carry a comma-separated
-// list. Until 2026-08-01 this function emitted only the first role, on the
-// stated assumption that access-control never produces multi-role targets — so
-// a multi-role policy loaded into the stub silently lost every role but one and
-// no local test could catch a multi-role defect.
-func rolesTarget(rolesKey string) string {
-	if rolesKey == "" {
-		return "true"
-	}
-	// rolesKey is a comma-separated list (see rolesKey helper below).
-	parts := strings.Split(rolesKey, ",")
-	if len(parts) == 1 {
-		return fmt.Sprintf("subject.roles CONTAINS '%s'", parts[0])
-	}
-	quoted := make([]string, len(parts))
-	for i, p := range parts {
-		quoted[i] = fmt.Sprintf("'%s'", p)
-	}
-	return "subject.roles CONTAINS ANY " + strings.Join(quoted, ",")
-}
-
-// rolesKey serialises a []any roles list to a stable string for use as a map key.
-func rolesKey(roles []any) string {
-	strs := make([]string, 0, len(roles))
-	for _, r := range roles {
-		strs = append(strs, fmt.Sprintf("%v", r))
-	}
-	sort.Strings(strs)
-	return strings.Join(strs, ",")
+	return texts
 }
 
 // conditionString converts a condition value (any) to a string.

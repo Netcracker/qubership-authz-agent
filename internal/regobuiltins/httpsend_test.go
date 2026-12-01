@@ -1,0 +1,1289 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regobuiltins
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/topdown"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+)
+
+// pipServer answers each request with handler and counts the requests.
+func pipServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
+}
+
+func ownToken() (string, error) { return "own-token", nil }
+
+// sendEval evaluates x := <query> in ctx with the built-in functions
+// registered, without strict built-in errors, and returns x, or the errors
+// of the built-in functions the query called.
+func sendEval(t *testing.T, ctx context.Context, query string) (*ast.Term, error) {
+	t.Helper()
+	errs := &[]topdown.Error{}
+	opts := append([]func(*rego.Rego){
+		rego.Query("x := " + query),
+		rego.Capabilities(Capabilities()),
+		rego.BuiltinErrorList(errs),
+	}, Options()...)
+	rs, err := rego.New(opts...).Eval(ctx)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return builtinResult(t, query, rs, *errs)
+}
+
+// cancellableEval is sendEval for a query whose context may end: it returns
+// the error of the evaluation instead of failing the test.
+func cancellableEval(ctx context.Context, query string) error {
+	opts := append([]func(*rego.Rego){
+		rego.Query("x := " + query),
+		rego.Capabilities(Capabilities()),
+		rego.StrictBuiltinErrors(true),
+	}, Options()...)
+	_, err := rego.New(opts...).Eval(ctx)
+	return err
+}
+
+func builtinResult(t *testing.T, query string, rs rego.ResultSet, errs []topdown.Error) (*ast.Term, error) {
+	t.Helper()
+	if len(errs) > 0 {
+		return nil, errors.New(errs[0].Message)
+	}
+	if len(rs) != 1 {
+		t.Fatalf("%s: %d results, want 1", query, len(rs))
+	}
+	v, err := ast.InterfaceToValue(rs[0].Bindings["x"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ast.NewTerm(v), nil
+}
+
+func TestHTTPSend_SendsTheRequestWithTheOwnToken(t *testing.T) {
+	var got struct {
+		method, path, auth, tenant, ctype, body string
+	}
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.method, got.path, got.body = r.Method, r.URL.RequestURI(), string(b)
+		got.auth, got.tenant, got.ctype = r.Header.Get("Authorization"), r.Header.Get("Tenant"), r.Header.Get("Content-Type")
+		w.Header().Set("X-Answer", "a")
+		_, _ = w.Write([]byte(`["acc-7"]`))
+	})
+	ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+	resp, err := sendEval(t, ctx, `nc.http.send({"method": "post", "url": "`+srv.URL+`/pip?u=1",
+		"headers": {"Tenant": "t1", "Authorization": "Bearer caller"}, "body": {"requestAttributes": {"id": "u1"}}})`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantResp := ast.MustParseTerm(`{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`)
+	for _, k := range []string{"status_code", "raw_body", "body"} {
+		if g, w := resp.Get(ast.StringTerm(k)), wantResp.Get(ast.StringTerm(k)); g == nil || !g.Equal(w) {
+			t.Errorf("response %s = %v, want %v", k, g, w)
+		}
+	}
+	if h := resp.Get(ast.StringTerm("headers")).Get(ast.StringTerm("x-answer")); h == nil || !h.Equal(ast.MustParseTerm(`["a"]`)) {
+		t.Errorf("response headers x-answer = %v, want [\"a\"]", h)
+	}
+	want := struct {
+		method, path, auth, tenant, ctype, body string
+	}{"POST", "/pip?u=1", "Bearer own-token", "t1", "application/json", `{"requestAttributes":{"id":"u1"}}`}
+	if got != want {
+		t.Errorf("the PIP received %+v, want %+v", got, want)
+	}
+}
+
+// TestHTTPSend_FailsWithoutACall: a call that fails reaches the PIP at most
+// once and is an error of the function, or, with raise_error false, a
+// response with status_code 0 and the error's code.
+func TestHTTPSend_FailsWithoutACall(t *testing.T) {
+	stall := func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	closed := closedAddress(t)
+	tests := []struct {
+		name    string
+		token   func() (string, error)
+		handler http.HandlerFunc
+		// url replaces the url of the PIP server where set
+		url     string
+		timeout string
+		// httpTimeout is the Timeout of the HTTP of the query
+		httpTimeout time.Duration
+		code        string
+		calls       int32
+		message     string
+	}{
+		{
+			name:    "no token",
+			token:   func() (string, error) { return "", errors.New("m2m token: no token yet") },
+			code:    codeNoToken,
+			message: "no token of the agent to present: m2m token: no token yet",
+		},
+		{
+			name:  "an expired token",
+			token: func() (string, error) { return "", errors.New("m2m token: expired at 2026-11-04T12:00:00Z") },
+			code:  codeNoToken, message: "m2m token: expired",
+		},
+		{
+			name: "no response within the timeout", token: ownToken, handler: stall,
+			timeout: "50ms", code: codeTimeout, calls: 1, message: "no response within 50ms",
+		},
+		{
+			name: "no response within the timeout of the HTTP, where the request names none", token: ownToken,
+			handler: stall, httpTimeout: 50 * time.Millisecond, code: codeTimeout, calls: 1,
+			message: "no response within 50ms",
+		},
+		{
+			name:  "a body that stalls after the status",
+			token: ownToken,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`["acc`))
+				w.(http.Flusher).Flush()
+				stall(w, r)
+			},
+			timeout: "50ms", code: codeTimeout, calls: 1, message: "no complete response within 50ms",
+		},
+		{
+			name: "a refused connection", token: ownToken, url: closed,
+			code: codeTransport, message: "connection refused",
+		},
+		{
+			name: "a url of the scheme ftp", token: ownToken, url: "ftp://127.0.0.1/x",
+			code: codeURL, message: "the url has the scheme ftp; a call is made over http or https",
+		},
+	}
+	for _, tt := range tests {
+		for _, raise := range []bool{true, false} {
+			name := tt.name + ", raise_error true"
+			if !raise {
+				name = tt.name + ", raise_error false"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := tt.handler
+				if h == nil {
+					h = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`1`)) }
+				}
+				srv, calls := pipServer(t, h)
+				url := srv.URL
+				if tt.url != "" {
+					url = tt.url
+				}
+				ctx := (&HTTP{Token: tt.token, Timeout: tt.httpTimeout}).Context(context.Background())
+				req := `{"url": "` + url + `", "pip": "subject.accounts", "timeout": "` + tt.timeout + `"`
+				if !raise {
+					req += `, "raise_error": false`
+				}
+
+				resp, err := sendEval(t, ctx, "nc.http.send("+req+"})")
+
+				if raise {
+					if err == nil || !strings.Contains(err.Error(), tt.message) || !strings.Contains(err.Error(), "for PIP subject.accounts") {
+						t.Errorf("error = %v, want one with %q naming the PIP", err, tt.message)
+					}
+				} else {
+					if err != nil {
+						t.Fatalf("error = %v, want a response", err)
+					}
+					if g := resp.Get(ast.StringTerm("status_code")); !g.Equal(ast.IntNumberTerm(0)) {
+						t.Errorf("status_code = %v, want 0", g)
+					}
+					e := resp.Get(ast.StringTerm("error"))
+					if g := e.Get(ast.StringTerm("code")); !g.Equal(ast.StringTerm(tt.code)) {
+						t.Errorf("error code = %v, want %q", g, tt.code)
+					}
+					if g := e.Get(ast.StringTerm("message")); !strings.Contains(g.String(), tt.message) {
+						t.Errorf("error message = %v, want one with %q", g, tt.message)
+					}
+				}
+				if got := calls.Load(); got != tt.calls {
+					t.Errorf("requests at the PIP = %d, want %d", got, tt.calls)
+				}
+			})
+		}
+	}
+}
+
+// The text of a call that fails, an error of the function or the message
+// of its response, names the url without its user information or query,
+// which may carry a credential or a value of the subject.
+func TestHTTPSend_AFailedCallNamesItsURLWithoutUserOrQuery(t *testing.T) {
+	stall := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	closed := strings.TrimPrefix(closedAddress(t), "http://")
+	noToken := func() (string, error) { return "", errors.New("m2m token: no token yet") }
+	tests := []struct {
+		name    string
+		token   func() (string, error)
+		handler http.HandlerFunc
+		// url is the url of the request, with HOST for the host and port of
+		// the PIP server
+		url   string
+		shown string
+	}{
+		{"a refused connection", ownToken, nil,
+			"http://reader:s3cret@" + closed + "/x?key=q5ecret", "http://" + closed + "/x"},
+		{"no response within the timeout", ownToken, stall,
+			"http://reader:s3cret@HOST/x?key=q5ecret", "http://HOST/x"},
+		{"no token", noToken, nil,
+			"http://reader:s3cret@HOST/x?key=q5ecret", "http://HOST/x"},
+		{"a url of the scheme ftp", ownToken, nil,
+			"ftp://reader:s3cret@HOST/x?key=q5ecret", "ftp://HOST/x"},
+		{"a url that does not parse", ownToken, nil,
+			"http://reader:s3cret@HOST:port/x?key=q5ecret", "<hidden: may hold a password>"},
+	}
+	for _, tt := range tests {
+		for _, raise := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, raise_error %v", tt.name, raise), func(t *testing.T) {
+				h := tt.handler
+				if h == nil {
+					h = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`1`)) }
+				}
+				srv, _ := pipServer(t, h)
+				host := strings.TrimPrefix(srv.URL, "http://")
+				url := strings.ReplaceAll(tt.url, "HOST", host)
+				want := "nc.http.send GET " + strings.ReplaceAll(tt.shown, "HOST", host) + " for PIP subject.accounts: "
+				ctx := (&HTTP{Token: tt.token}).Context(context.Background())
+
+				resp, err := sendEval(t, ctx, fmt.Sprintf(`nc.http.send({"url": %q, "pip": "subject.accounts", `+
+					`"timeout": "50ms", "raise_error": %v})`, url, raise))
+
+				text := ""
+				switch {
+				case raise && err != nil:
+					text = err.Error()
+				case !raise && err == nil:
+					text = string(resp.Get(ast.StringTerm("error")).Get(ast.StringTerm("message")).Value.(ast.String))
+				default:
+					t.Fatalf("nc.http.send(%s) with raise_error %v = %v, %v", url, raise, resp, err)
+				}
+				if !strings.Contains(text, want) || strings.Contains(text, "s3cret") || strings.Contains(text, "q5ecret") {
+					t.Errorf("nc.http.send(%s) failed with %s, want a text that holds %q and neither s3cret nor q5ecret",
+						url, text, want)
+				}
+			})
+		}
+	}
+}
+
+// closedAddress returns the url of a port of the local host that refuses a
+// connection.
+func closedAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return "http://" + addr
+}
+
+// The smallest timeout nc.http.send accepts, 1ns, bounds the call.
+func TestHTTPSend_AcceptsATimeoutOf1ns(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`1`)) })
+	ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+	resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`", "timeout": "1ns", "raise_error": false}).error.code`)
+
+	if err != nil || !resp.Equal(ast.StringTerm(codeTimeout)) {
+		t.Errorf("error.code of a call with the timeout 1ns = %v, %v; want %q", resp, err, codeTimeout)
+	}
+}
+
+// TestHTTPSend_AStatusIsAResponse: a status code of a failure, a body that
+// is not JSON, and an empty body are each a response for the caller to
+// read.
+func TestHTTPSend_AStatusIsAResponse(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"503, whose body is not read", 503, `{"error": "down"}`, `{"status_code": 503, "raw_body": ""}`},
+		{"a text body", 200, `acc-7`, `{"status_code": 200, "raw_body": "acc-7"}`},
+		{"an empty body", 200, ``, `{"status_code": 200, "raw_body": ""}`},
+		{"NaN", 200, `NaN`, `{"status_code": 200, "raw_body": "NaN"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+			resp, err := sendEval(t, ctx, `object.remove(nc.http.send({"url": "`+srv.URL+`"}), ["headers"])`)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := ast.MustParseTerm(tt.want); !resp.Equal(want) {
+				t.Errorf("response = %v, want %v", resp, want)
+			}
+		})
+	}
+}
+
+// TestHTTPSend_OneCallPerRequestOfADecision: within one context of
+// WithCalls, an equal request, whatever the order of its members, is
+// answered from the first call; another request, and the same request
+// under a new context, go to the PIP.
+func TestHTTPSend_OneCallPerRequestOfADecision(t *testing.T) {
+	srv, calls := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`"` + r.URL.Query().Get("u") + `"`))
+	})
+	h := &HTTP{Token: ownToken}
+	ctx := WithCalls(h.Context(context.Background()))
+	a := `{"url": "` + srv.URL + `?u=1", "headers": {"Tenant": "t1", "X": "y"}}`
+	reordered := `{"headers": {"X": "y", "Tenant": "t1"}, "url": "` + srv.URL + `?u=1"}`
+	b := `{"url": "` + srv.URL + `?u=2"}`
+
+	resp, err := sendEval(t, ctx, `[nc.http.send(`+a+`).body, nc.http.send(`+reordered+`).body, nc.http.send(`+b+`).body]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := ast.MustParseTerm(`["1", "1", "2"]`); !resp.Equal(want) {
+		t.Errorf("bodies = %v, want %v", resp, want)
+	}
+	if _, err := sendEval(t, ctx, `nc.http.send(`+a+`).body`); err != nil {
+		t.Fatal(err)
+	}
+	if got, sent := calls.Load(), Sent(ctx); got != 2 || sent != 2 {
+		t.Errorf("requests at the PIP = %d and Sent = %d under one context, want 2 and 2", got, sent)
+	}
+	if _, err := sendEval(t, WithCalls(h.Context(context.Background())), `nc.http.send(`+a+`).body`); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Errorf("requests at the PIP after a new context = %d, want 3", got)
+	}
+}
+
+// A string of the request that Rego prints with an escape JSON does not
+// have, such as \x7f for U+007F, reaches the PIP as JSON. The request used
+// to be read from Rego's text of it, and such a string failed the function
+// before any call.
+func TestHTTPSend_SendsAControlCharacterInTheBody(t *testing.T) {
+	var body string
+	srv, calls := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		_, _ = w.Write([]byte(`[]`))
+	})
+	ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+	if _, err := sendEval(t, ctx, `nc.http.send({"method": "POST", "url": "`+srv.URL+`", "body": {"id": "a\u007fb"}})`); err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\"id\":\"a\x7fb\"}"; calls.Load() != 1 || body != want {
+		t.Errorf("the PIP received %d calls, the last with body %q; want 1 call with %q", calls.Load(), body, want)
+	}
+}
+
+func TestHTTPSend_RefusesARequestOfAnotherShape(t *testing.T) {
+	ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+	tests := []struct{ name, req, want string }{
+		{"no url", `{"method": "GET"}`, "the request has no url"},
+		{"a timeout that is not a duration", `{"url": "http://pip", "timeout": "2"}`, `timeout "2" is not a positive Go duration`},
+		{"a timeout of zero", `{"url": "http://pip", "timeout": "0s"}`, `timeout "0s" is not a positive Go duration`},
+		{"a negative timeout", `{"url": "http://pip", "timeout": "-1s"}`, `timeout "-1s" is not a positive Go duration`},
+		{"headers that are not strings", `{"url": "http://pip", "headers": {"Tenant": 1}}`, "the request is not an object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := sendEval(t, ctx, `nc.http.send(object.union(`+tt.req+`, {"raise_error": false}))`)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want one with %q, also with raise_error false", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestHTTPSend_MergesConcurrentEqualCalls: queries of one decision request
+// that send an equal request while the first call is in flight get its
+// answer, and the PIP sees one request.
+func TestHTTPSend_MergesConcurrentEqualCalls(t *testing.T) {
+	release := make(chan struct{})
+	srv, calls := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		_, _ = w.Write([]byte(`"acc-7"`))
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+	const queries = 8
+	bodies := make(chan string, queries)
+	for range queries {
+		go func() {
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`"}).body`)
+			if err != nil {
+				bodies <- "error: " + err.Error()
+				return
+			}
+			bodies <- resp.String()
+		}()
+	}
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// the other queries reach the cache while the first call waits
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	for range queries {
+		if got := <-bodies; got != `"acc-7"` {
+			t.Errorf("body = %s, want \"acc-7\"", got)
+		}
+	}
+	if got, sent := calls.Load(), Sent(ctx); got != 1 || sent != 1 {
+		t.Errorf("requests at the PIP = %d and Sent = %d for %d concurrent queries, want 1 and 1", got, sent, queries)
+	}
+}
+
+// TestHTTPSend_AFailedCallIsAnAnswer: within a decision request, a request
+// whose call failed fails again without a call.
+func TestHTTPSend_AFailedCallIsAnAnswer(t *testing.T) {
+	srv, calls := pipServer(t, func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+	req := `nc.http.send({"url": "` + srv.URL + `", "timeout": "20ms", "raise_error": false}).error.code`
+
+	for i := range 2 {
+		resp, err := sendEval(t, ctx, req)
+		if err != nil || !resp.Equal(ast.StringTerm(codeTimeout)) {
+			t.Errorf("query %d: error code = %v, %v; want %q", i+1, resp, err, codeTimeout)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("requests at the PIP = %d, want 1: the second query reads the failure", got)
+	}
+}
+
+// gzipped returns b compressed with gzip.
+func gzipped(b []byte) []byte {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write(b)
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+// TestHTTPSend_AResponseOverTheLimitFails: a body of 8 MiB is a response,
+// and one byte more is a transport failure. The limit applies to a gzip body
+// once decompressed.
+func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		// gzip sends the body compressed, with Content-Encoding: gzip, to a
+		// request that names Accept-Encoding: gzip
+		gzip bool
+		want string
+	}{
+		{"a body at the limit", maxResponseBody, false, "200"},
+		{"a body over the limit", maxResponseBody + 1, false, `"transport"`},
+		{"a gzip body at the limit once decompressed", maxResponseBody, true, "200"},
+		{"a gzip body over the limit once decompressed", maxResponseBody + 1, true, `"transport"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				body := bytes.Repeat([]byte("a"), tc.size)
+				if tc.gzip {
+					w.Header().Set("Content-Encoding", "gzip")
+					body = gzipped(body)
+				}
+				_, _ = w.Write(body)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+			headers := `{}`
+			if tc.gzip {
+				headers = `{"Accept-Encoding": "gzip"}`
+			}
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`", "headers": `+headers+`,
+				"raise_error": false})`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := resp.Get(ast.StringTerm("status_code")).String()
+			if e := resp.Get(ast.StringTerm("error")); e != nil {
+				got = e.Get(ast.StringTerm("code")).String()
+			}
+			if got != tc.want {
+				t.Errorf("a body of %d bytes: status_code or error code = %s, want %s", tc.size, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestHTTPSend_ReadsAGzipBodyDecompressed: a response is [status_code,
+// raw_body, content-encoding, content-length], each header null where the
+// response has none, or the code of a failed call. The service answers every
+// request with the body and Content-Encoding of the row, whatever
+// Accept-Encoding the request carries.
+func TestHTTPSend_ReadsAGzipBodyDecompressed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// headers are the headers of the request, as Rego
+		headers  string
+		encoding string
+		body     []byte
+		want     string
+	}{
+		{"gzip to the request's Accept-Encoding", `{"Accept-Encoding": "gzip"}`, "gzip", gzipped([]byte(`["acc-7"]`)),
+			`[200, "[\"acc-7\"]", null, null]`},
+		{"gzip to the transport's own Accept-Encoding", `{}`, "gzip", gzipped([]byte(`["acc-7"]`)),
+			`[200, "[\"acc-7\"]", null, null]`},
+		{"an empty gzip body", `{"Accept-Encoding": "gzip"}`, "gzip", nil, `[200, "", null, null]`},
+		{"a body that is not gzip", `{"Accept-Encoding": "gzip"}`, "gzip", []byte(`["acc-7"]`), `"transport"`},
+		{"an encoding other than gzip", `{"Accept-Encoding": "br"}`, "br", []byte("x"), `[200, "x", ["br"], ["1"]]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Encoding", tc.encoding)
+				_, _ = w.Write(tc.body)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`", "headers": `+tc.headers+`,
+				"raise_error": false})`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			header := func(name string) *ast.Term {
+				if h := resp.Get(ast.StringTerm("headers")).Get(ast.StringTerm(name)); h != nil {
+					return h
+				}
+				return ast.NullTerm()
+			}
+			var got *ast.Term
+			if e := resp.Get(ast.StringTerm("error")); e != nil {
+				got = e.Get(ast.StringTerm("code"))
+			} else {
+				got = ast.ArrayTerm(resp.Get(ast.StringTerm("status_code")), resp.Get(ast.StringTerm("raw_body")),
+					header("content-encoding"), header("content-length"))
+			}
+			if got.String() != tc.want {
+				t.Errorf("response = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// received is what a server received in one request.
+type received struct {
+	method, path, body, auth string
+}
+
+// recording answers each request with 200 and ["acc-7"] and records it.
+func recording(got *[]received) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		*got = append(*got, received{r.Method, r.URL.Path, string(b), r.Header.Get("Authorization")})
+		_, _ = w.Write([]byte(`["acc-7"]`))
+	}
+}
+
+// redirecting answers each request with status and the Location to.
+func redirecting(status int, to string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", to)
+		w.WriteHeader(status)
+	}
+}
+
+// A redirect on the host of the request is followed with the token, as a
+// GET for a GET, and for a POST only on 303, as a GET without a body.
+func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var got []received
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/from" {
+					redirecting(status, "/to")(w, r)
+					return
+				}
+				recording(&got)(w, r)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from"}).status_code`)
+
+			if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
+				t.Errorf("status_code after a %d = %v, %v; want 200", status, resp, err)
+			}
+			if want := (received{"GET", "/to", "", "Bearer own-token"}); len(got) != 1 || got[0] != want {
+				t.Errorf("the target of a %d received %+v, want [%+v]", status, got, want)
+			}
+		})
+	}
+}
+
+// A redirect of a call that is not a GET is followed only on 303, as GET
+// without a body; on 301, 302, 307, and 308 no request goes to the Location
+// and the source fails (ADR-0098 R17). A GET follows every one of them.
+func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
+	type want struct {
+		reached []received
+		status  int64
+	}
+	followed := func(method string) want {
+		return want{[]received{{method, "/to", "", "Bearer own-token"}}, 200}
+	}
+	refused := want{nil, 0}
+	for _, tc := range []struct {
+		method string
+		status int
+		want   want
+	}{
+		// the goldens p75s-<status>-loc of round75 record these
+		{"POST", http.StatusMovedPermanently, refused},
+		{"POST", http.StatusFound, refused},
+		{"POST", http.StatusSeeOther, followed("GET")},
+		{"POST", http.StatusTemporaryRedirect, refused},
+		{"POST", http.StatusPermanentRedirect, refused},
+		// the goldens p75s-<status>-loc-get of round75 record 302, 303, and 307
+		{"GET", http.StatusMovedPermanently, followed("GET")},
+		{"GET", http.StatusFound, followed("GET")},
+		{"GET", http.StatusSeeOther, followed("GET")},
+		{"GET", http.StatusTemporaryRedirect, followed("GET")},
+		{"GET", http.StatusPermanentRedirect, followed("GET")},
+	} {
+		t.Run(tc.method+" "+http.StatusText(tc.status), func(t *testing.T) {
+			var got []received
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/from" {
+					redirecting(tc.status, "/to")(w, r)
+					return
+				}
+				recording(&got)(w, r)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+			body := ""
+			if tc.method == "POST" {
+				body = `, "body": {"id": "u1"}`
+			}
+
+			resp, err := sendEval(t, ctx, `nc.http.send({"method": "`+tc.method+`", "url": "`+srv.URL+`/from"`+body+
+				`, "raise_error": false}).status_code`)
+
+			if err != nil || !resp.Equal(ast.IntNumberTerm(int(tc.want.status))) {
+				t.Errorf("status_code of a %s answered %d = %v, %v; want %d", tc.method, tc.status, resp, err, tc.want.status)
+			}
+			if !slices.Equal(got, tc.want.reached) {
+				t.Errorf("the Location of a %s answered %d received %+v, want %+v", tc.method, tc.status, got, tc.want.reached)
+			}
+		})
+	}
+}
+
+// onPort443 returns a client of srv, an https server, that sends a request
+// for port 443 of its host to srv, so a test can redirect to the standard
+// https port without listening on it.
+func onPort443(srv *httptest.Server) *http.Client {
+	c := srv.Client()
+	tr := c.Transport.(*http.Transport).Clone()
+	addr := srv.Listener.Addr().String()
+	dial := (&net.Dialer{}).DialContext
+	tr.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+		if strings.HasSuffix(to, ":443") {
+			to = addr
+		}
+		return dial(ctx, network, to)
+	}
+	c.Transport = tr
+	return c
+}
+
+// A redirect that leaves the scheme, the host, or the port of the request
+// fails the call with no request to its Location, http to https on port 443
+// included.
+func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
+	var got []received
+	target := httptest.NewServer(recording(&got))
+	t.Cleanup(target.Close)
+	tlsTarget := httptest.NewTLSServer(recording(&got))
+	t.Cleanup(tlsTarget.Close)
+	otherHost := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+	fromHTTPS := httptest.NewTLSServer(redirecting(http.StatusFound, target.URL+"/to"))
+	t.Cleanup(fromHTTPS.Close)
+	fromHTTP, _ := pipServer(t, redirecting(http.StatusFound, otherHost+"/to?u=1"))
+	toAnotherPort, _ := pipServer(t, redirecting(http.StatusFound, target.URL+"/to"))
+	toHTTPSOnItsPort, _ := pipServer(t, redirecting(http.StatusFound, tlsTarget.URL+"/to"))
+	toHTTPS, _ := pipServer(t, redirecting(http.StatusFound, "https://127.0.0.1/to"))
+	for _, tc := range []struct {
+		name, url, want string
+	}{
+		{"another host", fromHTTP.URL, "redirect to " + otherHost + " not followed: another host"},
+		{"another port", toAnotherPort.URL, "redirect to " + target.URL + " not followed: another port"},
+		{"http to https on another port", toHTTPSOnItsPort.URL,
+			"redirect to " + tlsTarget.URL + " not followed: another scheme"},
+		{"http to https on port 443", toHTTPS.URL, "redirect to https://127.0.0.1 not followed: another scheme"},
+		{"https to http", fromHTTPS.URL, "redirect to " + target.URL + " not followed: another scheme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got = nil
+			ctx := (&HTTP{Client: onPort443(tlsTarget), Token: ownToken}).Context(context.Background())
+
+			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
+
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Errorf("nc.http.send(%s) = error %v, want one that ends with %q", tc.url, err, tc.want)
+			}
+			if len(got) != 0 {
+				t.Errorf("the Location received %+v, want no request", got)
+			}
+		})
+	}
+}
+
+// A call follows a chain of 5 redirects and fails on the 6th.
+func TestHTTPSend_FollowsAtMost5Redirects(t *testing.T) {
+	for _, tc := range []struct {
+		redirects int
+		status    string
+		code      string
+		requests  int32
+	}{
+		{5, "200", "null", 6},
+		{6, "0", `"redirect"`, 6},
+	} {
+		t.Run(fmt.Sprintf("%d redirects", tc.redirects), func(t *testing.T) {
+			srv, requests := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/r"))
+				if n == 0 {
+					_, _ = w.Write([]byte(`1`))
+					return
+				}
+				redirecting(http.StatusFound, fmt.Sprintf("/r%d", n-1))(w, r)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+
+			resp, err := sendEval(t, ctx, fmt.Sprintf(`nc.http.send({"url": "%s/r%d", "raise_error": false})`,
+				srv.URL, tc.redirects))
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := ast.NullTerm()
+			if e := resp.Get(ast.StringTerm("error")); e != nil {
+				code = e.Get(ast.StringTerm("code"))
+			}
+			if got := resp.Get(ast.StringTerm("status_code")); got.String() != tc.status || code.String() != tc.code {
+				t.Errorf("status_code, error.code after %d redirects = %v, %v; want %s, %s", tc.redirects, got, code,
+					tc.status, tc.code)
+			}
+			if got := requests.Load(); got != tc.requests {
+				t.Errorf("requests = %d, want %d", got, tc.requests)
+			}
+		})
+	}
+}
+
+// Under WithCalls, the answer at the end of a redirect answers the request
+// that the call sent first, and each request of the call counts as sent.
+func TestHTTPSend_KeepsTheAnswerAtTheEndOfARedirectUnderTheRequest(t *testing.T) {
+	srv, requests := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			redirecting(http.StatusFound, "/to")(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`"at the end"`))
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+	req := `nc.http.send({"url": "` + srv.URL + `/from"}).body`
+
+	for range 2 {
+		if resp, err := sendEval(t, ctx, req); err != nil || !resp.Equal(ast.StringTerm("at the end")) {
+			t.Errorf("body = %v, %v; want \"at the end\"", resp, err)
+		}
+	}
+	if got, sent := requests.Load(), Sent(ctx); got != 2 || sent != 2 {
+		t.Errorf("requests = %d, Sent = %d; want 2 and 2: one redirect and its target, once", got, sent)
+	}
+}
+
+// TestHTTPSend_AQueryThatEndsLeavesNoAnswer: when the query that makes a
+// call is cancelled, another query waiting for the call stops at its own
+// cancellation, and a later query of the decision calls again.
+func TestHTTPSend_AQueryThatEndsLeavesNoAnswer(t *testing.T) {
+	block := make(chan struct{})
+	srv, calls := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-block:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write([]byte(`"acc-7"`))
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+	req := `nc.http.send({"url": "` + srv.URL + `", "raise_error": false}).status_code`
+
+	leader, cancelLeader := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cancellableEval(leader, req)
+	}()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	waiter, cancelWaiter := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancelWaiter()
+	if err := cancellableEval(waiter, req); err == nil {
+		t.Error("a waiting query whose context ended: no error, want its cancellation")
+	}
+	cancelLeader()
+	<-done
+
+	close(block)
+	resp, err := sendEval(t, ctx, req)
+	if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
+		t.Errorf("status_code after the cancelled call = %v, %v; want 200 from a new call", resp, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("requests at the PIP = %d, want 2: the cancelled call is no answer", got)
+	}
+}
+
+// TestFailedPIPs_NamesThePIPsWhoseCallFailed: a call that ends in an error
+// of the function, one without a response, and one answered with a failure
+// status each name their PIP; an answered call does not.
+func TestFailedPIPs_NamesThePIPsWhoseCallFailed(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fail":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/created":
+			w.WriteHeader(http.StatusCreated)
+		case "/found":
+			w.Header().Set("Location", strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1))
+			w.WriteHeader(http.StatusFound)
+		case "/empty":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte(`1`))
+	})
+	noToken := func() (string, error) { return "", errors.New("m2m token: no token yet") }
+	for _, tt := range []struct {
+		name, req string
+		token     func() (string, error)
+		want      []string
+	}{
+		{"an error of the function", `{"url": "` + srv.URL + `", "pip": "subject.a"}`, noToken, []string{"subject.a"}},
+		{"no response", `{"url": "` + srv.URL + `", "pip": "subject.a", "raise_error": false}`, noToken, []string{"subject.a"}},
+		{"a failure status", `{"url": "` + srv.URL + `/fail", "pip": "subject.a", "raise_error": false}`, ownToken, []string{"subject.a"}},
+		{"status 201", `{"url": "` + srv.URL + `/created", "pip": "subject.a", "raise_error": false}`, ownToken, []string{"subject.a"}},
+		{"a redirect to another host", `{"url": "` + srv.URL + `/found", "pip": "subject.a", "raise_error": false}`, ownToken,
+			[]string{"subject.a"}},
+		{"an answer", `{"url": "` + srv.URL + `", "pip": "subject.a", "raise_error": false}`, ownToken, nil},
+		{"status 204", `{"url": "` + srv.URL + `/empty", "pip": "subject.a", "raise_error": false}`, ownToken,
+			[]string{"subject.a"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := WithCalls((&HTTP{Token: tt.token}).Context(context.Background()))
+
+			_, _ = sendEval(t, ctx, "nc.http.send("+tt.req+")")
+
+			if got := FailedPIPs(ctx); strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Errorf("FailedPIPs = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A call that got an answer and failed has a cause that names the PIP and
+// the status or the condition of the redirect, and no url; a call without
+// an answer, and an answer of 200, have none.
+func TestFailureCauses_NamesTheStatusOrTheRedirectAndNoURL(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/empty":
+			w.WriteHeader(http.StatusNoContent)
+		case "/moved":
+			redirecting(http.StatusFound, "/fail?u=2")(w, r)
+		case "/fail":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/bad-gzip":
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusNonAuthoritativeInfo)
+			_, _ = w.Write([]byte("not gzip"))
+		case "/away":
+			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/x?u=3")(w, r)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	for _, tc := range []struct {
+		name, path string
+		token      func() (string, error)
+		want       string
+	}{
+		{"a 204", "/empty?u=1", ownToken, `PIP "subject.a" answered 204; only 200 is read`},
+		{"a 500 after a redirect", "/moved?u=1", ownToken,
+			`PIP "subject.a" answered 500; only 200 is read`},
+		{"a 203 whose body does not decode", "/bad-gzip", ownToken,
+			`PIP "subject.a" answered 203; only 200 is read`},
+		{"a redirect to another host", "/away", ownToken,
+			`PIP "subject.a": redirect not followed: another host`},
+		{"an answer of 200", "/", ownToken, ``},
+		{"no call", "/", func() (string, error) { return "", errors.New("no token yet") }, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithCalls((&HTTP{Token: tc.token}).Context(context.Background()))
+
+			_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+tc.path+`", "pip": "subject.a", "raise_error": false})`)
+
+			if got := strings.Join(FailureCauses(ctx), "|"); got != tc.want {
+				t.Errorf("FailureCauses after %s = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// The items of a bulk request share their calls: a PIP whose calls fail
+// with several statuses keeps the cause of the first, so the reason of a
+// denial grows with the PIPs of the module, not with the items.
+func TestFailureCauses_KeepsTheFirstCauseOfEachPIP(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		code, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		w.WriteHeader(code)
+	})
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+
+	for _, call := range []struct{ pip, path string }{
+		{"subject.a", "/503"}, {"subject.a", "/500"}, {"subject.b", "/502"}, {"subject.a", "/504"},
+	} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+call.path+`", "pip": "`+call.pip+`", "raise_error": false})`)
+	}
+
+	want := []string{
+		`PIP "subject.a" answered 503; only 200 is read`,
+		`PIP "subject.b" answered 502; only 200 is read`,
+	}
+	if got := FailureCauses(ctx); !slices.Equal(got, want) {
+		t.Errorf("FailureCauses = %q, want %q", got, want)
+	}
+}
+
+// A status other than 200 warns when its PIP starts failing with it from
+// an origin, and the warning names the url without its user information,
+// query, and fragment, cut to 256 bytes: the url goes to the log, not to the
+// reason of a denial.
+func TestPIPLog_WarnsWhenAPIPStartsFailingWithAStatusAndNamesTheURL(t *testing.T) {
+	long := "/" + strings.Repeat("a", 1<<16)
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/500" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	withUser := strings.Replace(srv.URL, "http://", "http://user:secret@", 1)
+	var log records
+	ctx := WithCalls((&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background()))
+
+	for _, url := range []string{srv.URL + long + "?u=1", srv.URL + "/other?u=2", withUser + "/500#frag"} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+url+`", "pip": "subject.a", "raise_error": false})`)
+	}
+
+	cut := (srv.URL + long)[:256] + "..."
+	want := records{
+		`warn: PIP "subject.a": ` + cut + ` answered 503, and the agent reads only 200, so the PIP fails; make the ` +
+			`service answer 200, or set the url of the PIP to an address that does`,
+		`warn: PIP "subject.a": ` + srv.URL + `/500 answered 500, and the agent reads only 200, so the PIP fails; ` +
+			`make the service answer 200, or set the url of the PIP to an address that does`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Every call of a PIP is counted by its outcome. A failure warns when the
+// PIP starts failing in its way, and the next call that succeeds writes an
+// informational record, so that the failure after it, a minute later, warns
+// again.
+func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stall":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		case "/500":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	var log records
+	pipLog := NewPIPLog(&log)
+	clock := time.Unix(0, 0)
+	pipLog.now = func() time.Time { return clock }
+	ctx := (&HTTP{Token: ownToken, Log: pipLog, Timeout: 50 * time.Millisecond}).Context(context.Background())
+
+	for _, path := range []string{"/stall", "/500", "/500", "/ok", "/500"} {
+		if path == "/ok" {
+			clock = clock.Add(recordInterval)
+		}
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`?u=1", "pip": "subject.a", "raise_error": false})`)
+	}
+
+	for outcome, want := range map[string]float64{"timeout": 1, "status": 3, "ok": 1, "transport": 0} {
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.a", outcome)); got != want {
+			t.Errorf("authz_agent_pip_calls_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
+		}
+	}
+	status := `warn: PIP "subject.a": ` + srv.URL + `/500 answered 500, and the agent reads only 200, so the PIP ` +
+		`fails; make the service answer 200, or set the url of the PIP to an address that does`
+	want := records{
+		`warn: PIP "subject.a": the call of ` + srv.URL + `/stall failed (no response within 50ms), so the PIP ` +
+			`fails until a call of it answers`,
+		status,
+		`info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure logged earlier`,
+		status,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A url nc.http.send refuses, and one the generated module refuses for a
+// value put into it, fail their PIP without a call, are counted with the
+// outcome url, and warn once for each PIP and kind of reason: two values
+// refused for different characters share a warning.
+func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
+	var log records
+	pipLog := NewPIPLog(&log)
+	ctx := WithCalls((&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background()))
+
+	_, _ = sendEval(t, ctx, `nc.http.send({"url": "ftp://g/x", "pip": "subject.a", "raise_error": false})`)
+	for _, c := range []string{"?", "?", "#"} {
+		NoteRefused(ctx, "subject.b", `the value of ${subject.id} holds "`+c+`", which a value in a url may not hold`)
+	}
+	NoteRefused(ctx, "subject.b", "the value of ${subject.id} is empty")
+
+	if got, want := FailedPIPs(ctx), []string{"subject.a", "subject.b"}; !slices.Equal(got, want) {
+		t.Errorf("FailedPIPs = %q, want %q", got, want)
+	}
+	for pip, want := range map[string]float64{"subject.a": 1, "subject.b": 4} {
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", pip, "url")); got != want {
+			t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"url\"} = %v, want %v", pip, got, want)
+		}
+	}
+	want := records{
+		`warn: PIP "subject.a": call not made (the url has the scheme ftp; a call is made over http or https), ` +
+			`so the PIP fails`,
+		`warn: PIP "subject.b": call not made (the value of ${subject.id} holds "?", which a value in a url may ` +
+			`not hold), so the PIP fails`,
+		`warn: PIP "subject.b": call not made (the value of ${subject.id} is empty), so the PIP fails`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// PIPLog remembers at most maxWarned keys: the maxWarned-th origin of a
+// followed redirect warns, and the next one does not.
+func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
+	var log records
+	pipLog := NewPIPLog(&log)
+	from := mustURL(t, "http://pip.example/a")
+
+	for i := range maxWarned + 1 {
+		pipLog.record(source{pip: "subject.a"}, nil, from, mustURL(t, fmt.Sprintf("http://pip.example:%d/b", 1000+i)))
+	}
+
+	if len(log) != maxWarned {
+		t.Fatalf("warnings for %d origins = %d, want %d", maxWarned+1, len(log), maxWarned)
+	}
+	if last, want := log[len(log)-1], fmt.Sprintf("http://pip.example:%d/b", 1000+maxWarned-1); !strings.Contains(last, want) {
+		t.Errorf("the last warning is %q, want one naming %s, the %dth origin", last, want, maxWarned)
+	}
+}
+
+// records holds each record written to it, prefixed by its level.
+type records []string
+
+func (w *records) Infof(format string, args ...any) {
+	*w = append(*w, "info: "+fmt.Sprintf(format, args...))
+}
+func (w *records) Warnf(format string, args ...any) {
+	*w = append(*w, "warn: "+fmt.Sprintf(format, args...))
+}
+
+// PIPLog counts every redirect by PIP and outcome, and warns once for
+// each pair of a PIP and the origin of a Location, whatever its path and
+// query.
+func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/from":
+			redirecting(http.StatusFound, "/to?"+r.URL.RawQuery)(w, r)
+		case "/from/u2":
+			redirecting(http.StatusFound, "/to/u2")(w, r)
+		case "/away":
+			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/to")(w, r)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	var log records
+	pipLog := NewPIPLog(&log)
+	ctx := (&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background())
+
+	for _, path := range []string{"/from?u=1", "/from?u=2", "/from/u2", "/away", "/away"} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false})`)
+	}
+
+	for outcome, want := range map[string]float64{"followed": 3, "another_host": 2} {
+		if got := testutil.ToFloat64(pipLog.redirects.WithLabelValues("", "subject.a", outcome)); got != want {
+			t.Errorf("authz_agent_pip_redirects_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
+		}
+	}
+	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	want := records{
+		`warn: PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `/to, and the agent follows it; set the url ` +
+			`of the PIP to the address that answers`,
+		`warn: PIP "subject.a": ` + srv.URL + `/away redirects to ` + away + `/to, and the agent does not follow it ` +
+			`(another host), so the PIP fails; set the url of the PIP to the address that answers`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestReadAnswer_ClassifiesEachResponse: each response of nc.http.send, and
+// each a mock may give in its place, reads as a value, an empty body, or a
+// failure.
+func TestReadAnswer_ClassifiesEachResponse(t *testing.T) {
+	for _, c := range []struct {
+		name, resp string
+		want       string
+	}{
+		{"a JSON body", `{"status_code": 200, "raw_body": "[\"a\"]"}`, `value ["a"]`},
+		{"a body of zero bytes", `{"status_code": 200, "raw_body": ""}`, "empty"},
+		{"a 204", `{"status_code": 204, "raw_body": ""}`, "failed"},
+		{"a 203 with a body", `{"status_code": 203, "raw_body": "[\"a\"]"}`, "failed"},
+		{"a body that is not JSON", `{"status_code": 200, "raw_body": "<html>"}`, "failed"},
+		{"a body of white space", `{"status_code": 200, "raw_body": " "}`, "failed"},
+		{"a raw_body that is not a string", `{"status_code": 200, "raw_body": 1}`, "failed"},
+		{"a status not read", `{"status_code": 404, "raw_body": "[1]"}`, "failed"},
+		{"an error", `{"status_code": 0, "error": {"code": "eval_http_send_network_error"}}`, "failed"},
+		{"no status", `{"raw_body": "[1]"}`, "failed"},
+		{"a mock's body", `{"status_code": 200, "body": ["a"]}`, `value ["a"]`},
+		{"a mock without a body", `{"status_code": 200}`, "empty"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ans, err := ReadAnswer(rego.BuiltinContext{}, ast.MustParseTerm(c.resp))
+			if err != nil {
+				t.Fatalf("ReadAnswer(%s): %v", c.resp, err)
+			}
+			got := "value " + ast.NewTerm(ast.MustInterfaceToValue(ans.Body)).String()
+			switch {
+			case ans.Failed:
+				got = "failed"
+			case ans.Empty:
+				got = "empty"
+			}
+			if got != c.want {
+				t.Errorf("ReadAnswer(%s) = %s, want %s", c.resp, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHTTPSend_CarriesTheRequestID: a call carries the decision request's id
+// in X-Request-Id, and no such header without one.
+func TestHTTPSend_CarriesTheRequestID(t *testing.T) {
+	for _, c := range []struct{ name, id string }{
+		{"with an id", "req-7"},
+		{"without an id", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Values("X-Request-Id")
+				_, _ = w.Write([]byte(`[]`))
+			})
+			ctx := WithRequestID((&HTTP{Token: ownToken}).Context(context.Background()), c.id)
+			if _, err := sendEval(t, ctx, `nc.http.send({"method": "get", "url": "`+srv.URL+`"})`); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if c.id != "" {
+				want = []string{c.id}
+			}
+			if strings.Join(got, ",") != strings.Join(want, ",") || len(got) != len(want) {
+				t.Errorf("X-Request-Id = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A transport failure warns with its cause, and a url the cause quotes, such
+// as a Location that does not parse, is left out of the warning with its
+// user information and query; the address of a refused connection stays.
+func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://u:secret@pip/%zz?credential=private")
+		w.WriteHeader(http.StatusFound)
+	})
+	var log records
+	ctx := WithCalls((&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background()))
+
+	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/a", "pip": "subject.a", "raise_error": false})`)
+
+	if len(log) != 1 || !strings.Contains(log[0], `failed to parse Location header "..."`) {
+		t.Fatalf("records = %q, want one warning that names the Location header without its value", log)
+	}
+	for _, leak := range []string{"secret", "credential", "%zz"} {
+		if strings.Contains(log[0], leak) {
+			t.Errorf("warning %q holds %q", log[0], leak)
+		}
+	}
+}

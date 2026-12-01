@@ -81,6 +81,20 @@ AUTHZ_POLICY_ADMIN_PORT: 18090
 # Where the stub keeps policies.json / pips.json. Must stay inside the volume
 # mount — it is the mount path.
 AUTHZ_POLICY_ADMIN_DATA_DIR: /var/lib/authz-policy-admin
+# tenantId the export gives the policies and PIPs uploaded without a tenant.
+# It must equal the ID the agent decides a request that names no tenant in.
+# The default `default` matches an agent whose AUTHZ_TENANT_MANAGER_URL is
+# empty. An agent with tenant-manager (the agent chart's default) resolves its
+# AUTHZ_DEFAULT_TENANT to an ID and logs it at start:
+#   default tenant: AUTHZ_DEFAULT_TENANT "default" resolved to "<ID>" via tenant-manager
+# Set this key to that <ID>. When the two differ, the agent denies every check
+# request that names no tenant, while the same request naming the tenant
+# `default` is decided by the uploaded policies.
+AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID: default
+# Refuse a policy upload whose condition reads a PIP the tenant has not
+# declared, as access-control does. Off by default, so policies can be
+# uploaded before their PIPs.
+AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS: false
 # Volume holding the uploaded policies. It is the only copy: the chart creates
 # no seed ConfigMap.
 AUTHZ_POLICY_ADMIN_STORAGE_SIZE: 1Gi
