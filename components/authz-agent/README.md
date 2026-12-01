@@ -193,9 +193,10 @@ The log tells PIPs apart by their name and tenant. The first failure of a PIP by
 not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
 does a failure of another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure
 writes the warning that section shows. A call of that PIP that answers 200 after a warning writes an informational
-record. A PIP writes at most one warning per minute for each way it fails and one informational record per minute, so a
-PIP that keeps switching between failing and answering writes a bounded number of lines; a change inside that minute is
-written by the first call of the PIP after it, and the counter counts every call.
+record. A PIP writes at most one warning per minute for each way it fails, where the ninth and later ways share one,
+and one informational record per minute, so a PIP that keeps switching between failing and answering writes a bounded
+number of lines; a change inside that minute is written by the first call of the PIP after it, and the counter counts
+every call.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and
