@@ -15,7 +15,9 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -526,26 +528,37 @@ func TestPolicyConditionReadingAnUndeclaredPIPIsRefusedWhenRequired(t *testing.T
 	}
 }
 
-// A key that names a field only when case is ignored binds no field, as
-// access-control binds keys by their exact names: the stored item reads as
-// if the key were absent, so a value no check has read never reaches the
-// export.
-func TestAnUploadKeyThatDiffersFromAFieldInCaseIsIgnored(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
-	do(t, mux, http.MethodPut, policiesPath+"billing",
-		`[{"component":"BILLING","resourceType":"INVOICE","operation":"READ","roles":["R"],"Condition":"resource.x MATCH 'a)'"}]`,
-		http.StatusOK)
-	var policies []map[string]any
-	decode(t, do(t, mux, http.MethodGet, policiesPath+"billing", "", http.StatusOK).Bytes(), &policies)
-	if len(policies) != 1 || policies[0]["condition"] != nil {
-		t.Errorf("stored policies = %v, want one policy without a condition", policies)
-	}
-
-	do(t, mux, http.MethodPut, pipsPath+"billing",
-		`[{"name":"subject.ids","url":"http://h/x","URL":"http://h/${subject.roles}"}]`, http.StatusOK)
-	var pips []map[string]any
-	decode(t, do(t, mux, http.MethodGet, pipsPath+"billing", "", http.StatusOK).Bytes(), &pips)
-	if len(pips) != 1 || pips[0]["url"] != "http://h/x" {
-		t.Errorf("stored PIPs = %v, want one PIP with url http://h/x", pips)
+// No recorded answer of access-control covers such a key, so the stub
+// refuses it rather than store a policy without the condition the caller
+// meant to write.
+func TestAnUploadKeyThatDiffersFromAFieldOnlyInCaseIsRefused(t *testing.T) {
+	for _, kind := range []struct {
+		name, path, item string
+		fields           reflect.Type
+	}{
+		{"policy", policiesPath, `"component":"BILLING","resourceType":"INVOICE","operation":"READ","roles":["R"]`, reflect.TypeFor[simplifiedPolicy]()},
+		{"PIP", pipsPath, `"name":"subject.ids","url":"http://h/x"`, reflect.TypeFor[simplifiedPIP]()},
+	} {
+		t.Run(kind.name+" with every field written exactly", func(t *testing.T) {
+			do(t, newTestServer(t, t.TempDir()), http.MethodPut, kind.path+"billing", "[{"+kind.item+"}]", http.StatusOK)
+		})
+		for f := range kind.fields.Fields() {
+			field, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if field == "" || field == "-" {
+				continue
+			}
+			variant := strings.ToUpper(field[:1]) + field[1:]
+			t.Run(kind.name+" key "+variant, func(t *testing.T) {
+				mux := newTestServer(t, t.TempDir())
+				var refused map[string]string
+				decode(t, do(t, mux, http.MethodPut, kind.path+"billing", "[{"+kind.item+`,"`+variant+`":"x"}]`, http.StatusBadRequest).Bytes(), &refused)
+				if want := fmt.Sprintf("the key %q differs from the field %q only in case", variant, field); !strings.Contains(refused["error"], want) {
+					t.Errorf("error = %q, want it to contain %s", refused["error"], want)
+				}
+				if stored := do(t, mux, http.MethodGet, kind.path+"billing", "", http.StatusOK).String(); strings.TrimSpace(stored) != "[]" {
+					t.Errorf("stored after the refusal = %s, want []", stored)
+				}
+			})
+		}
 	}
 }

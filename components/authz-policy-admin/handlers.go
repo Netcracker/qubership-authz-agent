@@ -91,16 +91,19 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 	defer s.uploads.Unlock()
 	objects, err := decodeUpload(raw)
 	if err == nil {
-		dropped := dropCaseVariants(objects, reflect.TypeFor[simplifiedPolicy]())
 		var declared map[string]bool
 		if s.requireDeclaredPIPs {
 			declared = s.st.TenantPIPNames(tenant)
 		}
-		if why := validatePolicies(objects, declared); why != nil {
+		why := caseVariantRefusal(objects, reflect.TypeFor[simplifiedPolicy](), "policy")
+		if why == nil {
+			why = validatePolicies(objects, declared)
+		}
+		if why != nil {
 			writeJSON(w, why.status, map[string]string{"error": why.reason})
 			return
 		}
-		raw, err = coerceTexts(raw, objects, policyTexts, dropped)
+		raw, err = coerceTexts(raw, objects, policyTexts, false)
 	}
 	var items []simplifiedPolicy
 	if err == nil {
@@ -146,13 +149,16 @@ func (s *server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	defer s.uploads.Unlock()
 	objects, err := decodeUpload(raw)
 	if err == nil {
-		dropped := dropCaseVariants(objects, reflect.TypeFor[simplifiedPIP]())
+		why := caseVariantRefusal(objects, reflect.TypeFor[simplifiedPIP](), "PIP")
 		trimmed := trimPIPEnums(objects)
-		if why := validatePIPs(objects, domain, s.st.TenantPIPs(tenant)); why != nil {
+		if why == nil {
+			why = validatePIPs(objects, domain, s.st.TenantPIPs(tenant))
+		}
+		if why != nil {
 			writeJSON(w, why.status, map[string]string{"error": why.reason})
 			return
 		}
-		raw, err = coerceTexts(raw, objects, pipTexts, dropped || trimmed)
+		raw, err = coerceTexts(raw, objects, pipTexts, trimmed)
 	}
 	var items []simplifiedPIP
 	if err == nil {

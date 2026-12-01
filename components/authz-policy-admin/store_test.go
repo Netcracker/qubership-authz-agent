@@ -34,16 +34,16 @@ const (
 	pipsPath     = "/access/v1/simplifiedPolicies/domainPIPs/"
 )
 
-const bssPolicies = `[
-  {"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}
+const parityAPolicies = `[
+  {"component":"PARITY_A","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}
 ]`
 
 // tenantPIP declares the TOKEN PIP subject.tenant, which the PIP upload
 // accepts.
 const tenantPIP = `[{"name":"subject.tenant","pipType":"TOKEN","claim":"tenant_id"}]`
 
-const ossPolicies = `[
-  {"component":"OSS","resourceType":"Ticket","operation":"UPDATE","roles":["ROLE_ENGINEER"]}
+const parityBPolicies = `[
+  {"component":"PARITY_B","resourceType":"Ticket","operation":"UPDATE","roles":["ROLE_ENGINEER"]}
 ]`
 
 func newTestServer(t *testing.T, dataDir string) *http.ServeMux {
@@ -98,16 +98,16 @@ func serve(mux *http.ServeMux, method, path, body, tenant string) *httptest.Resp
 
 // Uploading one domain must not disturb another. This is the whole reason the
 // store is keyed by the domain from the request path rather than holding one flat
-// list: access-control scopes `PUT .../domainPolicies/BSS` to BSS, and the export
+// list: access-control scopes `PUT .../domainPolicies/PARITY_A` to PARITY_A, and the export
 // the agent pulls is the union.
 func TestDomainsAreIndependentAndExportIsTheUnion(t *testing.T) {
 	mux := newTestServer(t, t.TempDir())
 
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
-	do(t, mux, http.MethodPut, policiesPath+"OSS", ossPolicies, http.StatusOK)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", parityAPolicies, http.StatusOK)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_B", parityBPolicies, http.StatusOK)
 
 	// Each domain still reads back its own content.
-	for domain, want := range map[string]string{"BSS": "Invoice", "OSS": "Ticket"} {
+	for domain, want := range map[string]string{"PARITY_A": "Invoice", "PARITY_B": "Ticket"} {
 		body := do(t, mux, http.MethodGet, policiesPath+domain, "", http.StatusOK)
 		var items []simplifiedPolicy
 		decode(t, body.Bytes(), &items)
@@ -123,8 +123,8 @@ func TestDomainsAreIndependentAndExportIsTheUnion(t *testing.T) {
 	for _, ps := range resp.PolicySets {
 		domains[ps.Domain] = true
 	}
-	if !domains["BSS"] || !domains["OSS"] {
-		t.Errorf("v3 export covers %v, want both BSS and OSS", domains)
+	if !domains["PARITY_A"] || !domains["PARITY_B"] {
+		t.Errorf("v3 export covers %v, want both PARITY_A and PARITY_B", domains)
 	}
 }
 
@@ -199,9 +199,9 @@ func TestStoreReloadsPersistedDomainsWithSameHash(t *testing.T) {
 	dir := t.TempDir()
 
 	first := newTestServer(t, dir)
-	do(t, first, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
-	do(t, first, http.MethodPut, policiesPath+"OSS", ossPolicies, http.StatusOK)
-	do(t, first, http.MethodPut, pipsPath+"BSS", tenantPIP, http.StatusOK)
+	do(t, first, http.MethodPut, policiesPath+"PARITY_A", parityAPolicies, http.StatusOK)
+	do(t, first, http.MethodPut, policiesPath+"PARITY_B", parityBPolicies, http.StatusOK)
+	do(t, first, http.MethodPut, pipsPath+"PARITY_A", tenantPIP, http.StatusOK)
 	before := hashOf(t, first)
 
 	second := newTestServer(t, dir)
@@ -214,11 +214,11 @@ func TestStoreReloadsPersistedDomainsWithSameHash(t *testing.T) {
 		t.Errorf("reloaded %d policy sets, want 2 (one per domain)", len(resp.PolicySets))
 	}
 
-	raw, err := os.ReadFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "BSS")))
+	raw, err := os.ReadFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY_A")))
 	if err != nil {
 		t.Fatalf("read persisted file: %v", err)
 	}
-	if string(raw) != bssPolicies {
+	if string(raw) != parityAPolicies {
 		t.Errorf("persisted file is not the uploaded body verbatim:\n%s", raw)
 	}
 }
@@ -228,17 +228,17 @@ func TestStoreReloadsPersistedDomainsWithSameHash(t *testing.T) {
 func TestHashIsContentBased(t *testing.T) {
 	mux := newTestServer(t, t.TempDir())
 
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", parityAPolicies, http.StatusOK)
 	original := hashOf(t, mux)
 
-	reformatted := `[{"operation":"READ","roles":["ROLE_ADMIN"],"resourceType":"Invoice","component":"BSS"}]`
-	do(t, mux, http.MethodPut, policiesPath+"BSS", reformatted, http.StatusOK)
+	reformatted := `[{"operation":"READ","roles":["ROLE_ADMIN"],"resourceType":"Invoice","component":"PARITY_A"}]`
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", reformatted, http.StatusOK)
 	if got := hashOf(t, mux); got != original {
 		t.Errorf("hash changed on a semantically identical upload: %q → %q", original, got)
 	}
 
-	changed := `[{"component":"BSS","resourceType":"Invoice","operation":"UPDATE","roles":["ROLE_ADMIN"]}]`
-	do(t, mux, http.MethodPut, policiesPath+"BSS", changed, http.StatusOK)
+	changed := `[{"component":"PARITY_A","resourceType":"Invoice","operation":"UPDATE","roles":["ROLE_ADMIN"]}]`
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", changed, http.StatusOK)
 	if got := hashOf(t, mux); got == original {
 		t.Errorf("hash unchanged after the policies changed: %q", got)
 	}
@@ -249,10 +249,10 @@ func TestHashIsContentBased(t *testing.T) {
 func TestPolicyAndPIPHashesAreIndependent(t *testing.T) {
 	mux := newTestServer(t, t.TempDir())
 
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", parityAPolicies, http.StatusOK)
 	policiesHash := hashOf(t, mux)
 
-	do(t, mux, http.MethodPut, pipsPath+"BSS", tenantPIP, http.StatusOK)
+	do(t, mux, http.MethodPut, pipsPath+"PARITY_A", tenantPIP, http.StatusOK)
 	if got := hashOf(t, mux); got != policiesHash {
 		t.Errorf("policy hash moved on a PIP upload: %q → %q", policiesHash, got)
 	}
@@ -273,7 +273,7 @@ func TestFailedPersistKeepsPreviousContent(t *testing.T) {
 	}
 	dir := t.TempDir()
 	mux := newTestServer(t, dir)
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", parityAPolicies, http.StatusOK)
 	before := hashOf(t, mux)
 	beforeSets := exported(t, mux, "policySets")
 
@@ -282,7 +282,7 @@ func TestFailedPersistKeepsPreviousContent(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	do(t, mux, http.MethodPut, policiesPath+"BSS", `[]`, http.StatusInternalServerError)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", `[]`, http.StatusInternalServerError)
 	if got := hashOf(t, mux); got != before {
 		t.Errorf("served hash changed despite the failed write: %q → %q", before, got)
 	}
@@ -290,7 +290,7 @@ func TestFailedPersistKeepsPreviousContent(t *testing.T) {
 		t.Errorf("served policy sets changed despite the failed write:\n%s\nwant\n%s", got, beforeSets)
 	}
 	// A brand-new domain must not linger in memory either.
-	do(t, mux, http.MethodPut, policiesPath+"FRESH", ossPolicies, http.StatusInternalServerError)
+	do(t, mux, http.MethodPut, policiesPath+"FRESH", parityBPolicies, http.StatusInternalServerError)
 	var items []simplifiedPolicy
 	decode(t, do(t, mux, http.MethodGet, policiesPath+"FRESH", "", http.StatusOK).Bytes(), &items)
 	if len(items) != 0 {
@@ -307,7 +307,7 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	}
 	dir := t.TempDir()
 	mux := newTestServer(t, dir)
-	do(t, mux, http.MethodPut, pipsPath+"BSS", tenantPIP, http.StatusOK)
+	do(t, mux, http.MethodPut, pipsPath+"PARITY_A", tenantPIP, http.StatusOK)
 	before := exported(t, mux, "pips")
 
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -315,7 +315,7 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	do(t, mux, http.MethodPut, pipsPath+"BSS", `[]`, http.StatusInternalServerError)
+	do(t, mux, http.MethodPut, pipsPath+"PARITY_A", `[]`, http.StatusInternalServerError)
 	if got := exported(t, mux, "pips"); got != before {
 		t.Errorf("served PIPs changed despite the failed write:\n%s\nwant\n%s", got, before)
 	}
@@ -365,15 +365,15 @@ func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"PARITY_A.json"), []byte(parityAPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 
 	mux := newTestServer(t, dir)
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &resp)
-	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "BSS" {
-		t.Errorf("got %+v, want only the BSS policy set", resp.PolicySets)
+	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "PARITY_A" {
+		t.Errorf("got %+v, want only the PARITY_A policy set", resp.PolicySets)
 	}
 	if _, err := os.Stat(bad); err != nil {
 		t.Errorf("malformed file was removed; it should be kept as evidence: %v", err)
@@ -405,7 +405,7 @@ func seedUnparsable(t *testing.T, dir string) {
 // refuses.
 func seedNotADomain(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"not a domain.json"), []byte(bssPolicies), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"not a domain.json"), []byte(parityAPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 }
@@ -416,8 +416,8 @@ func assertOnlyBSSSurvived(t *testing.T, mux *http.ServeMux) {
 	t.Helper()
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &resp)
-	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "BSS" {
-		t.Errorf("the export holds %+v, want only the BSS policy set the store could read", resp.PolicySets)
+	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "PARITY_A" {
+		t.Errorf("the export holds %+v, want only the PARITY_A policy set the store could read", resp.PolicySets)
 	}
 	var status struct {
 		Revision int      `json:"revision"`
@@ -427,8 +427,8 @@ func assertOnlyBSSSurvived(t *testing.T, mux *http.ServeMux) {
 	if status.Revision != 0 {
 		t.Errorf("revision = %d, want 0: no state the store could read", status.Revision)
 	}
-	if len(status.Domains) != 1 || status.Domains[0] != "BSS" {
-		t.Errorf("domains = %v, want BSS alone", status.Domains)
+	if len(status.Domains) != 1 || status.Domains[0] != "PARITY_A" {
+		t.Errorf("domains = %v, want PARITY_A alone", status.Domains)
 	}
 }
 
@@ -447,7 +447,7 @@ func TestUnusableFilesInTheDataDirectoryAreSkipped(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			seed(t, dir)
-			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"PARITY_A.json"), []byte(parityAPolicies), 0o644); err != nil {
 				t.Fatalf("seed file: %v", err)
 			}
 			assertOnlyBSSSurvived(t, newTestServer(t, dir))
@@ -462,7 +462,7 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 
 	// Reach the handler and fail validation.
 	for _, domain := range []string{"has%20space", "sub%2Fdir", "quote%27", strings.Repeat("x", 65)} {
-		rec := serve(mux, http.MethodPut, policiesPath+domain, bssPolicies, "")
+		rec := serve(mux, http.MethodPut, policiesPath+domain, parityAPolicies, "")
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("domain %q: got %d, want 400", domain, rec.Code)
 		}
@@ -471,7 +471,7 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 	// `.` and `..` never reach the handler: net/http cleans the path first and
 	// answers a redirect. Either way no file is written for them.
 	for _, domain := range []string{".", ".."} {
-		rec := serve(mux, http.MethodPut, policiesPath+domain, bssPolicies, "")
+		rec := serve(mux, http.MethodPut, policiesPath+domain, parityAPolicies, "")
 		if rec.Code == http.StatusOK {
 			t.Errorf("domain %q was accepted (%d)", domain, rec.Code)
 		}
@@ -483,10 +483,10 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 func TestUnsupportedMethodsAnswer405(t *testing.T) {
 	mux := newTestServer(t, t.TempDir())
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodPost, pipsPath + "BSS"},
-		{http.MethodPatch, pipsPath + "BSS"},
-		{http.MethodDelete, pipsPath + "BSS"},
-		{http.MethodPost, policiesPath + "BSS"},
+		{http.MethodPost, pipsPath + "PARITY_A"},
+		{http.MethodPatch, pipsPath + "PARITY_A"},
+		{http.MethodDelete, pipsPath + "PARITY_A"},
+		{http.MethodPost, policiesPath + "PARITY_A"},
 	} {
 		rec := serve(mux, tc.method, tc.path, `[]`, "")
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -515,7 +515,7 @@ func TestV3ExportRequiresAuthorizationHeader(t *testing.T) {
 // uploads must work with no data directory at all.
 func TestInMemoryModeServesUploads(t *testing.T) {
 	mux := newTestServer(t, "")
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies, http.StatusOK)
+	do(t, mux, http.MethodPut, policiesPath+"PARITY_A", parityAPolicies, http.StatusOK)
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &resp)
 	if len(resp.PolicySets) != 1 {
@@ -779,6 +779,74 @@ func TestAFileWithoutATenantBesideTheNamedOneIsKeptAside(t *testing.T) {
 			if got, want := exportedNames(t, newTestServerWithDefaultTenantID(t, dir, "T1"), prefix),
 				[]string{"T1: New", "default: Other"}; fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Errorf("exported after an upload of tenant default and a restart = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A file already kept aside by an earlier start keeps its content when
+// another start keeps a second file aside for the same collection.
+func TestAFileKeptAsideDoesNotReplaceOneKeptAsideBefore(t *testing.T) {
+	dir := t.TempDir()
+	writePolicyFile(t, dir, policiesFilePrefix+"T1@billing.json", "New")
+	writePolicyFile(t, dir, policiesFilePrefix+"billing.json.shadowed", "Older")
+	writePolicyFile(t, dir, policiesFilePrefix+"billing.json", "Old")
+	newTestServerWithDefaultTenantID(t, dir, "T1")
+	for name, want := range map[string]string{"billing.json.shadowed": "Older", "billing.json.shadowed-2": "Old"} {
+		got, err := os.ReadFile(filepath.Join(dir, policiesFilePrefix+name))
+		if want := string(collectionFile(policiesFilePrefix, want)); err != nil || string(got) != want {
+			t.Errorf("read of %s%s = %q, %v; want %q", policiesFilePrefix, name, got, err, want)
+		}
+	}
+}
+
+// A file without a tenant that is still on disk, as one the start could not
+// rename is, goes away once the default tenant uploads its domain, so a later
+// loss of the named file cannot bring the old collection back.
+func TestTheDefaultTenantsUploadRemovesItsFileWithoutATenant(t *testing.T) {
+	for _, prefix := range []string{policiesFilePrefix, pipsFilePrefix} {
+		t.Run(prefix, func(t *testing.T) {
+			dir := t.TempDir()
+			mux := newTestServerWithDefaultTenantID(t, dir, "T1")
+			unnamed := filepath.Join(dir, prefix+"billing.json")
+			if err := os.WriteFile(unnamed, collectionFile(prefix, "Old"), 0o600); err != nil {
+				t.Fatalf("write %s: %v", unnamed, err)
+			}
+			path := policiesPath
+			if prefix == pipsFilePrefix {
+				path = pipsPath
+			}
+			do(t, mux, http.MethodPut, path+"billing", string(collectionFile(prefix, "New")), http.StatusOK)
+			if _, err := os.Stat(unnamed); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("stat of %s after the default tenant's upload: %v, want it removed", unnamed, err)
+			}
+		})
+	}
+}
+
+// globDomainFiles is tested on its own: a file without a tenant beside the
+// named one reaches it only when the start could not rename the file, which
+// no test can arrange without a fault in the file system.
+func TestAFileWithoutATenantIsReadOnlyWhileNoNamedFileExists(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"beside the named file", []string{"T1@billing.json", "billing.json"}, "[T1@billing:policies-T1@billing.json]"},
+		{"alone", []string{"billing.json"}, "[T1@billing:policies-billing.json]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range tc.files {
+				writePolicyFile(t, dir, policiesFilePrefix+f, "X")
+			}
+			var got []string
+			for _, f := range globDomainFiles(dir, policiesFilePrefix, "T1") {
+				got = append(got, f.tenant+"@"+f.domain+":"+filepath.Base(f.path))
+			}
+			if fmt.Sprint(got) != tc.want {
+				t.Errorf("globDomainFiles over %q = %v, want %s", tc.files, got, tc.want)
 			}
 		})
 	}

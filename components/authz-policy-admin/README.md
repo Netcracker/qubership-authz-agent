@@ -55,6 +55,10 @@ The stub checks a subset of access-control's rules:
   global policy, with `component` and `operation` `ALL` and no condition or
   predicate; `all`, `All`, `*`, and ` ALL ` each name one resource type, the
   last one `ALL`;
+- no key of an item differs from a field name only in case, such as
+  `Condition` for `condition`. No recorded answer of access-control shows
+  what it does with such a key; the stub refuses it rather than store the
+  item without the field;
 - a policy `condition` is absent, `null`, a boolean, or a text that is not
   empty once the characters up to U+0020 around it are cut and that the
   agent's condition parser accepts, and each operator in it takes the
@@ -136,7 +140,7 @@ by the Helm chart probes and the Docker Compose health checks.
 | --- | --- | --- |
 | `LOGGING_LEVEL_ROOT` | `info` | Level of the platform logger; the chart sets it from its `LOG_LEVEL` value. Whatever the level, `fatal` included, the service logs one line at the level `error` that says why it exits with status 1 |
 | `AUTHZ_POLICY_ADMIN_PORT` | `18090` | TCP port to listen on |
-| `AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` | `default` | ID of the tenant of an upload that names none, and its `tenantId` in the v3 export. Set it to the ID the agent resolves its default tenant to. An ID other than letters, digits, dot, underscore, and dash stops the start |
+| `AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` | `default` | ID of the tenant of an upload that names none, and its `tenantId` in the v3 export. Set it to the ID the agent logs at start as `AUTHZ_DEFAULT_TENANT "default" resolved to "<ID>" via tenant-manager`; `default` fits an agent without tenant-manager. When they differ, the agent denies every check request that names no tenant. An ID other than letters, digits, dot, underscore, and dash stops the start |
 | `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` | `false` | `true` refuses a policy whose condition reads a PIP the tenant has not declared in any domain, as access-control does. The test suites upload policies before their PIPs and leave it off |
 | `AUTHZ_POLICY_ADMIN_DATA_DIR` | `` (empty) | Directory for persistence. Empty means in-memory only (data lost on restart). The Helm chart always sets this to the PVC mount path. |
 
@@ -153,8 +157,9 @@ An earlier version wrote the default tenant's files as
 `policies-<domain>.json`. At start, such a file is renamed for the default
 tenant the stub starts with. Where a file named for that tenant already
 exists for the domain, the earlier file was written for another default
-tenant: it is renamed to `policies-<domain>.json.shadowed`, which the stub
-does not read, and a warning names both files.
+tenant: it is renamed to `policies-<domain>.json.shadowed`, or to
+`policies-<domain>.json.shadowed-2`, `-3`, and so on where that name is taken,
+which the stub does not read, and a warning names both files.
 
 In the Helm chart:
 

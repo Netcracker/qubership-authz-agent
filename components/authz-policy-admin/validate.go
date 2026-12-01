@@ -69,31 +69,31 @@ func decodeUpload(raw []byte) ([]map[string]any, error) {
 	return items, nil
 }
 
-// dropCaseVariants deletes from each item a key that names a JSON field of
-// the struct type t only when case is ignored, such as Condition for
-// condition, and reports whether it deleted any. access-control binds a key
-// to a field by its exact name and ignores such a key, while json.Unmarshal
-// would bind it to the field and so store a value the checks never read.
-func dropCaseVariants(items []map[string]any, t reflect.Type) bool {
+// caseVariantRefusal refuses an upload whose item holds a key that names a
+// JSON field of the struct type t only when case is ignored, such as
+// Condition for condition. No recorded answer of access-control shows what it
+// does with such a key; refusing keeps a misspelled condition from storing a
+// policy that grants its roles unconditionally.
+func caseVariantRefusal(items []map[string]any, t reflect.Type, kind string) *refusal {
 	var fields []string
 	for f := range t.Fields() {
 		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
 			fields = append(fields, name)
 		}
 	}
-	dropped := false
-	for _, item := range items {
-		for key := range item {
+	for i, item := range items {
+		keys := slices.Sorted(maps.Keys(item))
+		for _, key := range keys {
 			if slices.Contains(fields, key) {
 				continue
 			}
-			if slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(f, key) }) {
-				delete(item, key)
-				dropped = true
+			if j := slices.IndexFunc(fields, func(f string) bool { return strings.EqualFold(f, key) }); j >= 0 {
+				return badRequest("%s %d: the key %q differs from the field %q only in case; write the field name exactly",
+					kind, i, key, fields[j])
 			}
 		}
 	}
-	return dropped
+	return nil
 }
 
 // coerceTexts returns the upload items as JSON, with a number or a boolean in

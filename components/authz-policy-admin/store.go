@@ -32,13 +32,15 @@ import (
 	"time"
 )
 
-// File layout under the data directory. Policies and PIPs are stored per domain,
-// under the domain name taken from the request path, because that is how
-// access-control scopes them: `PUT .../domainPolicies/BSS` must not disturb what
-// was uploaded for OSS. Each file holds the raw bytes of the last successful
-// upload for its domain, so `cat policies-BSS.json` in a running Pod returns
-// exactly what the caller sent, and a restart re-parses it through the same code
-// path as the original request.
+// File layout under the data directory. Policies and PIPs are stored per
+// tenant and domain, under the domain name taken from the request path,
+// because that is how access-control scopes them: `PUT
+// .../domainPolicies/PARITY_A` must not disturb what the same tenant uploaded
+// for PARITY_B. Each collection is the file [scopeFileName] names,
+// <prefix><tenant>@<domain>.json for every tenant, the default one included.
+// It holds the raw bytes of the last successful upload, so `cat` on it in a
+// running Pod returns exactly what the caller sent, and a restart re-parses it
+// through the same code path as the original request.
 // unreadableFile reports a file the store found and could not read, which
 // leaves the domain it holds out of what the stub serves.
 const unreadableFile = "cannot read %s: %v"
@@ -264,9 +266,12 @@ func (s *store) removeShadowedLocked(prefix, tenant, domain string) {
 // earlier version of the stub wrote for the default tenant, the name
 // <prefix><tenant>@<domain>.json of the default tenant the stub now runs
 // with. Where a file of that name exists, it was written for that tenant
-// and is kept; the unnamed file is renamed to <name>.shadowed, out of what
-// the store reads, rather than deleted. A file it cannot rename is read in
-// place by [globDomainFiles].
+// and is kept; the unnamed file is renamed to <name>.shadowed, or to
+// <name>.shadowed-2, -3, and so on where that name is taken, out of what the
+// store reads, rather than deleted. A file it cannot rename stays where it is:
+// [globDomainFiles] reads it while no file named for the tenant exists and
+// skips it otherwise, and [store.removeShadowedLocked] removes it once the
+// default tenant uploads that domain.
 func (s *store) renameUnnamedFiles(prefix string) {
 	matches, err := filepath.Glob(filepath.Join(s.dataDir, prefix+"*.json"))
 	if err != nil {
@@ -279,8 +284,11 @@ func (s *store) renameUnnamedFiles(prefix string) {
 		}
 		named := filepath.Join(s.dataDir, scopeFileName(prefix, s.defaultTenant, domain))
 		target := named
-		if _, err := os.Lstat(named); err == nil {
+		if exists(named) {
 			target = m + ".shadowed"
+			for n := 2; exists(target); n++ {
+				target = fmt.Sprintf("%s.shadowed-%d", m, n)
+			}
 			logger.Warnf(shadowedFile, m, target, s.defaultTenant, domain, named)
 		}
 		if err := os.Rename(m, target); err != nil {
@@ -523,6 +531,12 @@ func globDomainFiles(dir, prefix, defaultTenantID string) []domainFile {
 		out = append(out, domainFile{tenant: tenant, domain: domain, path: m})
 	}
 	return out
+}
+
+// exists reports whether path names a file or a link, whatever it points to.
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 func sortedKeys(m map[string]bool) []string {
