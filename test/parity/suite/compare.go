@@ -131,6 +131,11 @@ func (gc *GoldenComparator) compareAgainstAccepted(
 
 	// Passing quietly would let the suite read as fully equivalent to legacy when
 	// it is not. Say so on every run.
+	if accepted.StandGap != "" {
+		fmt.Printf("STAND GAP %s/%s: differs from %s because of the test stand, tracked in %s — %s\n",
+			Meta(id).GoldenDir, subCase, goldenPath, accepted.StandGap, accepted.Reason)
+		return nil
+	}
 	fmt.Printf("ACCEPTED DIVERGENCE %s/%s: differs from %s as decided in %s — %s\n",
 		Meta(id).GoldenDir, subCase, goldenPath, accepted.Decision, accepted.Reason)
 	return nil

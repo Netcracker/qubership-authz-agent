@@ -26,6 +26,7 @@ reads them. On that stand:
 
 - the three `ALLOW` cases match the goldens, since legacy answers them from the simplified policy alone;
 - `full-use-filter` receives only `rsqlPredicate`, so the agent answers `USE_FILTER_CONDITION` with the RSQL text
-  `ownerId==<subject.id>` and no other text. Both rows record that answer as an accepted divergence in
-  [`accepted_divergences.go`](../../../../accepted_divergences.go). The entry goes once the stub imports regular
+  `ownerId==<subject.id>` and no other text. Both rows record that answer as a stand gap in
+  [`accepted_divergences.go`](../../../../accepted_divergences.go), tracked by
+  [#408](https://github.com/Netcracker/qubership-authz-agent/issues/408). The entry goes once the stub imports regular
   policy sets and the seeder sends them.

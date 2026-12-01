@@ -41,16 +41,23 @@ const acceptedDivergenceRoot = "testdata/accepted-divergences"
 // So a regression that changes the answer a third way is still caught, which is
 // the property a t.Skip would have thrown away.
 type AcceptedDivergence struct {
-	// Reason states why the agent is allowed to differ, in one sentence.
+	// Reason states why the answer differs, in one sentence.
 	Reason string
-	// Decision names where the decision is written down in full.
+	// Decision names the ADR and the rule that allow the agent to depart from
+	// legacy, as "ADR-0097 R5" (ADR-0097 R8). It is empty for a stand gap.
 	Decision string
+	// StandGap is the URL of the issue that tracks a difference of the test
+	// stand rather than of the agent, such as a fixture the stand cannot load.
+	// It is empty for a departure of the agent.
+	StandGap string
 }
 
 // acceptedDivergences is keyed by "<row id>|<subCase>".
 //
-// Every entry needs a decision document. Adding one without it, or adding one to
-// make an unexplained failure go away, defeats the purpose of the suite.
+// Every entry names either the ADR rule of the departure or the issue of the
+// stand gap, never both (TestAnAcceptedDivergenceIsADepartureOrAStandGap).
+// Adding one to make an unexplained failure go away defeats the purpose of
+// the suite.
 var acceptedDivergences = map[string]AcceptedDivergence{
 	key(PSUITE_ROW_2_CHECK_RESOURCE_V1, "general-pip-dict/allow"): {
 		Reason: "The agent resolves the dict aliases returned by a GENERAL PIP, which " +
@@ -71,11 +78,11 @@ var acceptedDivergences = map[string]AcceptedDivergence{
 		Reason: "The test stand differs, not the agent: legacy renders the four predicates of the " +
 			"regular fixture beside the rsqlPredicate of the simplified one, while the authz-agent " +
 			"seeder skips the regular fixtures, so only the simplified rsqlPredicate reaches the agent.",
-		Decision: "test/parity/suite/testdata/fixtures/policies/regular/README.md",
+		StandGap: "https://github.com/Netcracker/qubership-authz-agent/issues/408",
 	},
 	key(PSUITE_ROW_10_CHECK_FILTER_V2, "full-use-filter"): {
 		Reason:   "Same missing regular fixture as row 6, on the v2 endpoint.",
-		Decision: "test/parity/suite/testdata/fixtures/policies/regular/README.md",
+		StandGap: "https://github.com/Netcracker/qubership-authz-agent/issues/408",
 	},
 }
 
