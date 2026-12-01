@@ -182,16 +182,18 @@ func randomLists(t *testing.T, n int) []jsonvalue.Value {
 // the left half of == agree: the walk of the left list in its deep_hit over
 // the index of the right one; the walk of the right list in deep_ids over the
 // idIndex of the left one, which a list shared by the items of a bulk takes;
-// and nc.list.compare, which two shared lists take. A pair whose index is too
-// big fails its request, so it is left out.
+// and nc.list.compare, which two shared lists take. The walk of CONTAINS ANY
+// where a list or an object takes part agrees with nc.list.compare too. A
+// pair whose index is too big fails its request, so it is left out.
 func TestTheLookupsOfAListComparisonAnswerAsItsWalk(t *testing.T) {
 	module := "package p\n\n" +
 		"subset_walk if {\n\tcount(input.la) > 0\n\t" + regoDeepAll("input.la", "input.rb") + "\n}\n\n" +
 		"subset_ids if {\n\tinput.ids[0] > 0\n\t" + regoIDsFound("input.ra", "input.ids", true) + " == input.ids[0]\n}\n\n" +
 		"eq_walk if {\n\t" + regoEqAll("input.lea", "input.ri") + "\n}\n\n" +
-		"eq_ids if {\n\t" + regoIDsFound("input.rea", "input.eids", false) + " == input.eids[0]\n}\n" +
+		"eq_ids if {\n\t" + regoIDsFound("input.rea", "input.eids", false) + " == input.eids[0]\n}\n\n" +
+		"any_walk if {\n\t" + regoDeepAny("input.la", "input.rx") + "\n}\n" +
 		deepFunctions + deepIDFunctions
-	pq, err := rego.New(rego.Query("x := {k | some k in [\"subset_walk\", \"subset_ids\", \"eq_walk\", \"eq_ids\"]; data.p[k]}"),
+	pq, err := rego.New(rego.Query("x := {k | some k in [\"subset_walk\", \"subset_ids\", \"eq_walk\", \"eq_ids\", \"any_walk\"]; data.p[k]}"),
 		rego.Module("p.rego", module)).PrepareForEval(context.Background())
 	if err != nil {
 		t.Fatalf("PrepareForEval: %v\n%s", err, module)
@@ -205,7 +207,8 @@ func TestTheLookupsOfAListComparisonAnswerAsItsWalk(t *testing.T) {
 			lea, _ := eqElements(v, inputNumberValue)
 			rea, ri := eqElements(w, inputNumberValue)
 			eids := eqIDs(v, inputNumberValue)
-			if rb.tooBig() || ids.tooBig() || ri.tooBig() || eids.tooBig() {
+			rx := elementIndex(w, inputNumberValue, true)
+			if rb.tooBig() || ids.tooBig() || ri.tooBig() || eids.tooBig() || rx.tooBig() {
 				continue
 			}
 			checked++
@@ -213,7 +216,8 @@ func TestTheLookupsOfAListComparisonAnswerAsItsWalk(t *testing.T) {
 				ast.Item(ast.StringTerm("la"), altsTerm(la)), ast.Item(ast.StringTerm("rb"), rb.term()),
 				ast.Item(ast.StringTerm("ra"), altsTerm(ra)), ast.Item(ast.StringTerm("ids"), ids.term()),
 				ast.Item(ast.StringTerm("lea"), deepsTerm(lea)), ast.Item(ast.StringTerm("ri"), ri.term()),
-				ast.Item(ast.StringTerm("rea"), deepsTerm(rea)), ast.Item(ast.StringTerm("eids"), eids.term()))
+				ast.Item(ast.StringTerm("rea"), deepsTerm(rea)), ast.Item(ast.StringTerm("eids"), eids.term()),
+				ast.Item(ast.StringTerm("rx"), rx.term()))
 			rs, err := pq.Eval(context.Background(), rego.EvalParsedInput(in))
 			if err != nil {
 				t.Fatalf("Eval: %v", err)
@@ -239,9 +243,38 @@ func TestTheLookupsOfAListComparisonAnswerAsItsWalk(t *testing.T) {
 				t.Errorf("each element of %s equals one of %s: %v through the idIndex, %v through the walk",
 					v, w, holds["eq_ids"], holds["eq_walk"])
 			}
+			for _, c := range []struct {
+				kind, walk string
+				x, y       *ast.Term
+			}{
+				{compareEq, "eq_walk", deepsTerm(lea), ri.term()},
+				{compareDeepAny, "any_walk", altsTerm(la), rx.term()},
+			} {
+				compared, err := listCompare(c.kind, c.x, c.y)
+				if err != nil {
+					t.Fatalf("listCompare(%s, %s, %s): %v", c.kind, v, w, err)
+				}
+				if compared != holds[c.walk] {
+					t.Errorf("nc.list.compare(%q) over %s and %s = %v, while its walk gives %v", c.kind, v, w, compared, holds[c.walk])
+				}
+			}
 		}
 	}
 	if checked < len(lists)*len(lists)/2 {
 		t.Errorf("checked %d pairs of %d lists, want at least half of the pairs", checked, len(lists))
 	}
+}
+
+// tooBig reports whether ix has a shape over the bound of a lookup
+// ([deepIndex.overShape]).
+func (ix deepIndex) tooBig() bool {
+	_, over := ix.overShape()
+	return over
+}
+
+// tooBig reports whether ix has a shape over the bound of a lookup
+// ([idIndex.overShape]).
+func (ix *idIndex) tooBig() bool {
+	_, over := ix.overShape()
+	return over
 }

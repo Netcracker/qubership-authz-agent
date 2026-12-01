@@ -37,9 +37,6 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 	if sharedLeft(L, R) {
 		return subsetByIDs(L, R, b, c, conj(L.bind(), R.bind())), true
 	}
-	if sharedPair(L, R) {
-		return subsetShared(L, R, b, c, conj(L.bind(), R.bind())), true
-	}
 	var la, rb string
 	if L.ref != nil {
 		b.use(L, fieldElementAlts)
@@ -58,18 +55,19 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 		ref = R
 	}
 	bind := conj(L.bind(), R.bind())
-	row := func(kind, text string) clause {
-		return conj(bind, clause{{cls: c, text: text, fact: vfact(ref), test: subsetTest(L, R, kind)}})
+	row := func(kind, text, once string) clause {
+		return conj(bind, clause{{cls: c, text: text, fact: vfact(ref), test: subsetTest(L, R, kind), once: once}})
 	}
 	// every element of the left has a deep in the index of the right; a
 	// comprehension keeps the element variable local, so two such rows can
-	// share a clause
-	t := row("subset", regoDeepAll(la, rb))
-	f := dnf{row("unmatched", regoDeepNotAll(la, rb))}
+	// share a clause. A once form decides the walk alone; the nonempty and
+	// emptyleft rows stay beside it.
+	t := row("subset", regoDeepAll(la, rb), onceText(L, R, regoCompare(compareSubset, la, rb)))
+	f := dnf{row("unmatched", regoDeepNotAll(la, rb), onceText(L, R, regoNotCompare(compareSubset, la, rb)))}
 	if L.ref != nil {
 		// an empty list on the left is a subset of nothing
-		t = conj(row("nonempty", fmt.Sprintf("count(%s) > 0", la)), t)
-		f = append(f, row("emptyleft", fmt.Sprintf("count(%s) == 0", la)))
+		t = conj(row("nonempty", fmt.Sprintf("count(%s) > 0", la), ""), t)
+		f = append(f, row("emptyleft", fmt.Sprintf("count(%s) == 0", la), ""))
 	}
 	return tpl{t: dnf{t}, f: f, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}},
 		true
@@ -93,18 +91,6 @@ func subsetByIDs(L, R *side, b *tb, c int, bind clause) tpl {
 	t = conj(t, clause{{cls: c, text: fmt.Sprintf("%s == %s[0]", found, ids), fact: vfact(L)}})
 	f := dnf{row(fmt.Sprintf("%s != %s[0]", found, ids)), row(fmt.Sprintf("%s[0] == 0", ids))}
 	return tpl{t: dnf{t}, f: f, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}}
-}
-
-// subsetShared is the template of IS SUBSET where the items of a bulk share
-// both lists and one comes from the network ([sharedPair]): nc.list.compare
-// answers it once per request.
-func subsetShared(L, R *side, b *tb, c int, bind clause) tpl {
-	b.use(L, fieldElementAlts)
-	b.use(R, fieldSubsetIndex)
-	la, rb := L.field(fieldElementAlts), R.field(fieldSubsetIndex)
-	t := conj(bind, clause{{cls: c, text: regoCompare(compareSubset, la, rb), fact: vfact(L)}})
-	f := conj(bind, clause{{cls: c, text: regoNotCompare(compareSubset, la, rb), fact: vfact(L)}})
-	return tpl{t: dnf{t}, f: dnf{f}, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}}
 }
 
 // subsetTest is the group test of a row of IS SUBSET: subset and unmatched

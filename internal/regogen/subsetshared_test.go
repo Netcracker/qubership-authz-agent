@@ -15,18 +15,23 @@
 package regogen
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/regobuiltins"
 )
 
-// IS SUBSET and CONTAINS ANY of two GENERAL PIPs that the items of a bulk
-// share go through nc.list.compare, and the same comparison with a PIP whose
-// call reads the item's resource on the left walks that PIP's list. Both PIPs
-// read the same answers, so the two decide alike for every pair of answers:
-// lists of every element kind, and the states of a PIP that failed, answered
-// null, or answered an empty list.
+// IS SUBSET, CONTAINS ANY, and == of two GENERAL PIPs that the items of a
+// bulk share, and IS SUBSET of one such PIP and a literal, go through
+// nc.list.compare, and the same comparison with a PIP whose call reads the
+// item's resource on the left walks that PIP's list. Both PIPs read the same
+// answers, so the two decide alike for every pair of answers: lists of every
+// element kind, and the states of a PIP that failed, answered null, or
+// answered an empty list.
 func TestASharedPairOfPIPListsDecidesAsTheWalk(t *testing.T) {
 	const pips = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 		{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"},
@@ -40,10 +45,11 @@ func TestASharedPairOfPIPListsDecidesAsTheWalk(t *testing.T) {
 	answers = append(answers, resolved(t, "ERROR", ""), resolved(t, "PIP_NULL", ""), resolved(t, "PIP_EMPTY", ""))
 	opt := DefaultOptions()
 	opt.Decision = true
-	for _, op := range []string{"IS SUBSET", "NOT CONTAINS ANY", "CONTAINS ANY", "IS NOT SUBSET"} {
+	for _, op := range []string{"IS SUBSET subject.h", "NOT CONTAINS ANY subject.h", "CONTAINS ANY subject.h",
+		"IS NOT SUBSET subject.h", "== subject.h", "!= subject.h", "IS SUBSET 'a', '1'", "IS NOT SUBSET 'a', '1'"} {
 		t.Run(op, func(t *testing.T) {
 			generate := func(left string) *Module {
-				m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", left+" "+op+" subject.h", pips),
+				m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", left+" "+op, pips),
 					table(t), opt)
 				if err != nil {
 					t.Fatalf("Generate: %v", err)
@@ -65,11 +71,42 @@ func TestASharedPairOfPIPListsDecidesAsTheWalk(t *testing.T) {
 					got := evalRule(t, shared, req(`["subj","g"]`), "decision")
 					want := evalRule(t, walked, req(`["subj","r"]`), "decision")
 					if got != want {
-						t.Errorf("decision(subject.g %s subject.h) with g = %s, h = %s is %v through nc.list.compare, %v through the walk",
+						t.Errorf("decision(subject.g %s) with g = %s, h = %s is %v through nc.list.compare, %v through the walk",
 							op, resolvedText(l), resolvedText(r), got, want)
 					}
 				}
 			}
 		})
+	}
+}
+
+// The items of a bulk request share each result of nc.list.compare by the
+// pair of lists it compares, never by one list alone: of three IS SUBSET
+// comparisons over three GENERAL PIPs, g in h and k in h share the right list
+// and g in h and g in k the left one, and only g in h holds.
+func TestTheItemsOfABulkRequestShareAListComparisonByItsPairOfLists(t *testing.T) {
+	m, pq := bulkAnswerModule(t,
+		"subject.g IS SUBSET subject.h AND subject.g IS NOT SUBSET subject.k AND subject.k IS NOT SUBSET subject.h",
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+		{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"},
+		{"name": "subject.k", "pipType": "GENERAL", "url": "http://k"}`)
+	if c := strings.Count(m.Text, ListCompareDecl.Name+"("); c < 3 {
+		t.Fatalf("the module calls %s %d times, want one call for each comparison at least:\n%s",
+			ListCompareDecl.Name, c, m.Text)
+	}
+	answers := &hostAnswers{answers: map[string]fixedAnswer{
+		"g": {http.StatusOK, `["a"]`}, "h": {http.StatusOK, `["a", "b"]`}, "k": {http.StatusOK, `["c"]`},
+	}, hits: map[string]int{}}
+	b, err := NewBulk(m, Request{Values: map[string]Resolved{}})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	h := &regobuiltins.HTTP{Client: &http.Client{Transport: answers}, Token: own}
+	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+	for i := range 3 {
+		body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i)
+		if !evalBulkItem(t, pq, b, ctx, body) {
+			t.Errorf("allow of item %d with g = [a], h = [a, b], k = [c] is false, want true", i)
+		}
 	}
 }

@@ -46,13 +46,6 @@ var listOperands = []struct {
 	{"subject.r", `["subj","r"]`, false},
 }
 
-// listOperandPIPs declares the PIPs of listOperands.
-const listOperandPIPs = `{"name": "subject.t", "pipType": "TOKEN", "claim": "t"},
-	{"name": "subject.u", "pipType": "TOKEN", "claim": "u"},
-	{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
-	{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"},
-	{"name": "subject.r", "pipType": "GENERAL", "url": "http://r", "requestAttributes": {"id": "${resource.id}"}}`
-
 // The list operators == , IS SUBSET, and CONTAINS ANY cost a bulk request
 // linearly in its items and in a shared list together, whichever operands
 // they compare: a shared list is walked at most once per request, and a

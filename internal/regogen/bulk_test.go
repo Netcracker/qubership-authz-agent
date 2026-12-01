@@ -412,3 +412,46 @@ func TestBulkItemReadsTheRolesAndGroupsOfTheSharedSubject(t *testing.T) {
 		})
 	}
 }
+
+// The items of a bulk request share the request of a PIP whose call reads no
+// part of the item, as one term, and each item builds its own request of a
+// PIP whose call reads the item's resource.
+func TestTheItemsOfABulkRequestShareTheRequestOfAPIPThatReadsNoPartOfThem(t *testing.T) {
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW",
+		"subject.g CONTAINS 'zz' AND subject.r CONTAINS 'zz'", listOperandPIPs), table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	bulk, err := NewBulk(m, Request{})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	var items [2]*Input
+	for i := range items {
+		b, err := ReadBody([]byte(fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i)))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		items[i] = bulkItem(t, bulk, b)
+	}
+	var shared, own int
+	items[0].calls.Foreach(func(k, v *ast.Term) {
+		w := items[1].calls.Get(k)
+		switch key := k.String(); {
+		case strings.Contains(key, "subject.g"):
+			shared++
+			if w != v {
+				t.Errorf("the items hold two requests of %s: %v and %v, want one term", key, v, w)
+			}
+		case strings.Contains(key, "subject.r"):
+			own++
+			if w == v || w.Equal(v) {
+				t.Errorf("the items share the request of %s: %v, want one per resource", key, v)
+			}
+		}
+	})
+	if shared != 1 || own != 1 {
+		t.Errorf("the calls of an item hold %d requests of subject.g and %d of subject.r, want 1 of each: %v",
+			shared, own, items[0].calls)
+	}
+}

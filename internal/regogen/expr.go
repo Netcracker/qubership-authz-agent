@@ -41,6 +41,11 @@ type expr struct {
 	// test is the expression as a subject-group test, or nil when the group
 	// evaluator does not know it.
 	test *test
+	// once is the text that answers the expression once per bulk request
+	// where it walks a list and reads nothing that differs between the items
+	// ([sharedWalk]); a leaf the subject groups do not answer takes it in
+	// place of text ([answerOnce]). It is empty for any other expression.
+	once string
 	// rule names the rule the expression references, or is empty.
 	rule string
 	// src is the leaf the expression came from, for the comments of the

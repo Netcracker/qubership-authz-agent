@@ -102,6 +102,42 @@ type calls struct {
 	// reason of a denial by the PIPs of the module, however many items of a
 	// bulk request call distinct urls of one PIP.
 	causes map[string]string
+	// keys holds the key in m of each request object the queries have
+	// passed ([calls.key]); mu guards it.
+	keys map[ast.Object]string
+}
+
+// key returns the key in m of the request a: its JSON text. The queries of
+// a bulk request pass one object for a request that reads no part of the
+// item, so the text of an object is computed once.
+func (c *calls) key(a *ast.Term) (string, error) {
+	o, isObject := a.Value.(ast.Object)
+	if isObject {
+		c.mu.Lock()
+		k, ok := c.keys[o]
+		c.mu.Unlock()
+		if ok {
+			return k, nil
+		}
+	}
+	doc, err := ast.JSON(a.Value)
+	if err != nil {
+		return "", fmt.Errorf("nc.http.send: %w", err)
+	}
+	// json.Marshal sorts the members of a map, so equal requests share a key
+	text, err := json.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("nc.http.send: %w", err)
+	}
+	if isObject {
+		c.mu.Lock()
+		if c.keys == nil {
+			c.keys = make(map[ast.Object]string)
+		}
+		c.keys[o] = string(text)
+		c.mu.Unlock()
+	}
+	return string(text), nil
 }
 
 type call struct {
@@ -294,16 +330,10 @@ func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 		resp, _, err := send(bctx.Context, a)
 		return resp, err
 	}
-	doc, err := ast.JSON(a.Value)
+	key, err := c.key(a)
 	if err != nil {
-		return nil, fmt.Errorf("nc.http.send: %w", err)
+		return nil, err
 	}
-	// json.Marshal sorts the members of a map, so equal requests share a key
-	text, err := json.Marshal(doc)
-	if err != nil {
-		return nil, fmt.Errorf("nc.http.send: %w", err)
-	}
-	key := string(text)
 	for {
 		c.mu.Lock()
 		e, ok := c.m[key]

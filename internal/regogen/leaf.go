@@ -380,6 +380,13 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 		g.reportLeaf(leafText(), reportCells(L, R, lps, rps, cells, templates))
 	}
 	rails.subjectOnly = sideSubjectOnly(L) && (R == nil || sideSubjectOnly(R))
+	// a walk over values the items of a bulk share is answered once per
+	// request: by the subject groups where they answer the leaf, by its once
+	// form otherwise. The groups never answer the failed rail.
+	if !g.opt.Groups || !rails.grouped() {
+		rails.t, rails.f = answerOnce(rails.t), answerOnce(rails.f)
+	}
+	rails.failed = answerOnce(rails.failed)
 	return rails, nil
 }
 
