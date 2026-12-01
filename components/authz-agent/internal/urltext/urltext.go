@@ -31,7 +31,7 @@ const Hidden = "<hidden: may hold a password>"
 // as it is, or, where [url.Parse] finds user information with a password,
 // with the password masked as xxxxx. It returns [Hidden] and ok false where
 // raw does not parse, holds an @ outside that user information, or has user
-// information and a scheme other than http and https. Such a value may hold
+// information and a scheme, one other than http and https. Such a value may hold
 // a password url.Parse does not read as one: in the host, the path, the
 // query, or the fragment, as in http://reader:#s3cret@host, where the
 // password starts with #, or in the user name, as in reader://s3cret@host,

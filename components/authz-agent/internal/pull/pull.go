@@ -334,8 +334,9 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 const maxErrorBody = 256
 
 // fetch gets path under the source URL. Its errors name the URL as
-// [urltext.Shown] shows it: the source URL, or the URL a redirect led the
-// request to where the request failed there.
+// [urltext.Shown] shows it: an error of the transport names the URL the
+// request failed at, a redirect target included; an answer other than 2xx
+// and a body that cannot be read name the source URL.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
 	shown := p.shownURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)

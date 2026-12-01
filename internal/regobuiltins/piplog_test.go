@@ -18,6 +18,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,5 +182,84 @@ func TestPIPLog_IsACollectorOfBothCounters(t *testing.T) {
 	}
 	if want := []string{"authz_agent_pip_calls_total", "authz_agent_pip_redirects_total"}; !slices.Equal(names, want) {
 		t.Errorf("families gathered from PIPLog = %q, want %q", names, want)
+	}
+}
+
+// A record waits a whole recordInterval: a warning of the same way and the
+// record that the PIP answers again are not written a nanosecond before it,
+// and the first call after it writes the one that is due.
+func TestPIPLog_WritesARecordDueInsideTheIntervalAtTheFirstCallAfterIt(t *testing.T) {
+	var log records
+	r := NewPIPLog(&log)
+	advance := stoppedClock(r)
+	a := source{pip: "subject.a"}
+	at := mustURL(t, "http://pip.example/a")
+
+	r.status(a, http.StatusNotFound, at)
+	r.ok(a)
+	r.failed(a, codeTimeout, "timeout http://pip.example", func() string { return "timeout" })
+	advance(recordInterval - time.Nanosecond)
+	r.ok(a)
+	r.status(a, http.StatusNotFound, at)
+	r.ok(a)
+	if len(log) != 3 {
+		t.Errorf("records a nanosecond before the interval ends =\n%s\nwant the 3 written at its start",
+			strings.Join(log, "\n"))
+	}
+	advance(time.Nanosecond)
+	r.status(a, http.StatusNotFound, at)
+	r.ok(a)
+
+	answers := `info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure logged earlier`
+	notFound := `warn: PIP "subject.a": http://pip.example/a answered 404, and the agent reads only 200, so the PIP ` +
+		`fails; make the service answer 200, or set the url of the PIP to an address that does`
+	if want := (records{notFound, answers, "warn: timeout", notFound, answers}); !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A source that fails in more than maxWays ways inside one interval warns
+// once for each of the first maxWays and once for all the others together.
+func TestPIPLog_SharesOneIntervalAmongTheWaysPastMaxWays(t *testing.T) {
+	var log records
+	r := NewPIPLog(&log)
+	advance := stoppedClock(r)
+	a := source{pip: "subject.a"}
+	fail := func(i int) {
+		way := "transport http://pip" + strconv.Itoa(i) + ".example"
+		r.failed(a, codeTransport, way, func() string { return way })
+	}
+
+	for i := range maxWays + 2 {
+		fail(i)
+	}
+	if got := len(log); got != maxWays+1 {
+		t.Errorf("warnings of %d ways in one interval = %d, want %d:\n%s", maxWays+2, got, maxWays+1,
+			strings.Join(log, "\n"))
+	}
+	advance(recordInterval)
+	fail(maxWays + 1)
+	if got := len(log); got != maxWays+2 {
+		t.Errorf("warnings after the interval = %d, want %d", got, maxWays+2)
+	}
+}
+
+// Past maxWarned sources a new source writes no warning, and its calls are
+// still counted.
+func TestPIPLog_WarnsForNoNewSourcePastMaxWarned(t *testing.T) {
+	var log records
+	r := NewPIPLog(&log)
+	stoppedClock(r)
+	at := mustURL(t, "http://pip.example/a")
+	for i := range maxWarned + 1 {
+		r.status(source{pip: "subject.p" + strconv.Itoa(i)}, http.StatusNotFound, at)
+	}
+
+	if got := len(log); got != maxWarned {
+		t.Errorf("warnings of %d failing sources = %d, want %d", maxWarned+1, got, maxWarned)
+	}
+	last := "subject.p" + strconv.Itoa(maxWarned)
+	if got := testutil.ToFloat64(r.calls.WithLabelValues("", last, outcomeStatus)); got != 1 {
+		t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"status\"} = %v, want 1", last, got)
 	}
 }

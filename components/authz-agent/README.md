@@ -145,11 +145,11 @@ request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz
 The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its value
 goes into the url as written, and it may hold only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and `~`, and
 may not be empty, `.`, or `..`. For any other value the agent makes no call: the source fails, the reason of a denial
-reads `PIP resolution failed: subject.g`, and the agent's log has a warning that names the PIP and the first character
-it refused:
+reads `PIP resolution failed: subject.g`, and the agent's log has a warning that names the PIP, its tenant by ID, and
+the first character it refused:
 
 ```text
-PIP "subject.g": call not made (the value of ${subject.id} holds "?", which a value in a url may not hold), so the PIP fails
+PIP "subject.g" of tenant "default": call not made (the value of ${subject.id} holds "?", which a value in a url may not hold), so the PIP fails
 ```
 
 The warning is written once for each PIP and kind of reason, whatever character it names.

@@ -59,8 +59,8 @@ const maxWarned = 1024
 // fails in the same way, and between two records that it answers again.
 const recordInterval = time.Minute
 
-// maxWays bounds the ways of failing [PIPLog] times apart for one PIP; the
-// ways past it share one time.
+// maxWays bounds how many ways of failing of one source get a rate limit of
+// their own; any further way shares a single one.
 const maxWays = 8
 
 // source is a PIP of a tenant, the key of the state and the records of
@@ -148,8 +148,8 @@ func NewPIPLog(log Logger) *PIPLog {
 		calls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_calls_total",
 			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
-				"outcome, to tell a source that stops answering: ok (status 200), status (any other status), body " +
-				"(status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
+				"outcome, to tell a source that stops answering: ok (status 200 with an empty body or one JSON " +
+				"value), status (any other status), body (status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
 				"too_big (a body over 8 MiB), redirect (a redirect not followed), no_token (the agent has no token " +
 				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
 				"ok fails the source.",
@@ -215,7 +215,8 @@ func origin(u *url.URL) string {
 }
 
 // ok counts a call of src that succeeded, and writes an informational
-// record where the last record of src reported a failure.
+// record where the last record of src reported a failure, at most once per
+// recordInterval.
 func (r *PIPLog) ok(src source) {
 	if r == nil {
 		return
@@ -239,7 +240,8 @@ func (r *PIPLog) ok(src source) {
 
 // failed counts a call of src that ended in outcome, and writes the warning
 // of warn where the last record of src did not report way, the key of the
-// failure. A nil warn only counts the call.
+// failure, at most once per recordInterval for each way. Past maxWarned
+// sources a new one gets no warning. A nil warn only counts the call.
 func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 	if r == nil {
 		return
