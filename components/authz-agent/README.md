@@ -177,11 +177,16 @@ A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when al
 - the request it answers is a GET, or the redirect is a 303;
 - the redirect is at most the 5th of the call.
 
-The agent sends its token on each request it follows. A request that follows a redirect is a GET without a body, so a
-POST is followed only on 303. A redirect that breaks a condition fails the source, with no request to its `Location`,
-and the reason names the condition: `another host`, `another port`, `another scheme`, the method and the status, such as
+The agent sends its token on each request it follows. A request that follows a redirect is a GET with the body and the
+`Content-Type` of the call, so a POST answered 303 sends its `requestAttributes` again to the `Location`. A redirect that
+breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
+`another host`, `another port`, `another scheme`, the method and the status, such as
 `POST answered 307, and only a 303 of a request other than GET is followed`, or `more than 5 redirects`, as in
 `PIP "subject.g": redirect not followed: another host`.
+
+The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
+same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
+default tenant and an info line for a realm, names the url that failed or answered, or the `Location` it refused.
 
 `authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the permission
 scope by `tenant`, `pip`, and `outcome`: `ok` (status 200 with an empty body or one JSON value), `status` (any other

@@ -21,7 +21,6 @@ package main
 import (
 	"context"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -106,7 +105,7 @@ func main() {
 	}
 	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
-		HTTP: &regobuiltins.HTTP{Client: &http.Client{}, Token: ownToken, Timeout: cfg.PIPTimeout,
+		HTTP: &regobuiltins.HTTP{Token: ownToken, Timeout: cfg.PIPTimeout,
 			Log: pipLog},
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)

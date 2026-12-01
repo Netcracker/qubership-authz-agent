@@ -794,3 +794,64 @@ func TestPull_AFailedAnswerQuotesTheStartOfItsBody(t *testing.T) {
 		t.Errorf("fetch of a 500 with a 1 MiB body: %.400v, want %.400q", err, want)
 	}
 }
+
+// A fetch follows a redirect on the origin of the source with the token,
+// and an error of the answer names the redirect target; a redirect to
+// another port of the host gets no request, so the token stays with the
+// source.
+func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere = append(elsewhere, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(other.Close)
+	for _, tc := range []struct {
+		name     string
+		location func(src *httptest.Server) string
+		want     string   // the start of the error
+		wantAuth []string // the Authorization the routes of the source other than /x received
+	}{
+		{"a route of the source that answers 500", func(src *httptest.Server) string { return src.URL + "/moved" },
+			`<src>/moved: HTTP 500: "boom"`, []string{"Bearer agent-token"}},
+		{"a route of the source whose answer breaks off", func(src *httptest.Server) string { return src.URL + "/short" },
+			"read response from <src>/short: unexpected EOF", []string{"Bearer agent-token"}},
+		{"another port of the host", func(*httptest.Server) string { return other.URL + "/moved" },
+			"Get " + other.URL + "/moved: redirect to " + other.URL + " not followed: another port", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var auth []string
+			var src *httptest.Server
+			src = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/x" {
+					http.Redirect(w, r, tc.location(src), http.StatusFound)
+					return
+				}
+				auth = append(auth, r.Header.Get("Authorization"))
+				if r.URL.Path == "/short" {
+					w.Header().Set("Content-Length", "100")
+					_, _ = w.Write([]byte("{"))
+					return
+				}
+				http.Error(w, "boom", http.StatusInternalServerError)
+			}))
+			t.Cleanup(src.Close)
+			want := strings.Replace(tc.want, "<src>", src.URL, 1)
+			p := New(Config{SourceURL: src.URL, Interval: time.Hour, HTTPTimeout: 2 * time.Second}, nil, &recorder{})
+
+			_, err := p.fetch(context.Background(), "/x", "agent-token")
+
+			if err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("fetch redirected to %s: %v, want an error that starts with %q", tc.location(src), err, want)
+			}
+			if len(elsewhere) != 0 {
+				t.Errorf("fetch redirected to %s: the other port received Authorization %q, want no request",
+					tc.location(src), elsewhere)
+			}
+			if !slices.Equal(auth, tc.wantAuth) {
+				t.Errorf("fetch redirected to %s: the source's other routes received Authorization %q, want %q",
+					tc.location(src), auth, tc.wantAuth)
+			}
+		})
+	}
+}

@@ -18,7 +18,9 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,16 +36,69 @@ func TestLookup_ATransportErrorHoldsNoPassword(t *testing.T) {
 	}
 	dead := ln.Addr().String()
 	_ = ln.Close()
-	client := &http.Client{Timeout: 2 * time.Second}
 	for _, tc := range []struct{ name, base, want string }{
 		{"a password is masked", "http://reader:s3cret@" + dead, "Get http://reader:xxxxx@" + dead + LookupPath},
 		{"a password that starts with / is hidden", "http://reader:/s3cret@" + dead, "Get " + urltext.Hidden + ": "},
 		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", "parse " + urltext.Hidden + ": "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Lookup(context.Background(), client, tc.base, "acme")
+			_, err := New(tc.base, 2*time.Second, nil).Lookup(context.Background(), "acme")
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || strings.Contains(err.Error(), "s3cret") {
 				t.Errorf("Lookup(%s): %v, want an error that starts with %q and holds no password", tc.base, err, tc.want)
+			}
+		})
+	}
+}
+
+// A lookup follows a redirect on the origin of the configured url, and its
+// error names the url that answered; a redirect to another host or port
+// gets no request and fails the lookup.
+func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *testing.T) {
+	var other atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		other.Add(1)
+		_, _ = w.Write([]byte("0b9e-acme"))
+	}))
+	t.Cleanup(elsewhere.Close)
+	for _, tc := range []struct {
+		name     string
+		location func(tm *httptest.Server) string
+		want     string // the start of the error
+	}{
+		{"a route of its origin that answers 404", func(tm *httptest.Server) string { return tm.URL + "/moved" },
+			"<tm>/moved: HTTP 404"},
+		{"a route of its origin whose answer breaks off", func(tm *httptest.Server) string { return tm.URL + "/short" },
+			"<tm>/short: read the answer: unexpected EOF"},
+		{"another port", func(*httptest.Server) string { return elsewhere.URL + "/moved" },
+			"Get " + elsewhere.URL + "/moved: redirect to " + elsewhere.URL + " not followed: another port"},
+		{"another host", func(*httptest.Server) string {
+			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
+		}, "Get " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved: redirect to"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tm *httptest.Server
+			tm = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == LookupPath {
+					http.Redirect(w, r, tc.location(tm), http.StatusFound)
+					return
+				}
+				if r.URL.Path == "/short" {
+					w.Header().Set("Content-Length", "100")
+					_, _ = w.Write([]byte("0b9e"))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(tm.Close)
+			want := strings.Replace(tc.want, "<tm>", tm.URL, 1)
+
+			id, err := New(tm.URL, 2*time.Second, nil).Lookup(context.Background(), "acme")
+
+			if err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("Lookup redirected to %s = %q, %v; want an error that starts with %q", tc.location(tm), id, err, want)
+			}
+			if n := other.Load(); n != 0 {
+				t.Errorf("Lookup redirected to %s: the server off the origin received %d requests, want 0", tc.location(tm), n)
 			}
 		})
 	}

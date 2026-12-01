@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"authz-agent/components/authz-agent/internal/tenantmanager"
+	"authz-agent/internal/httpclient"
 )
 
 // tenantManager answers the lookup of the display name acme with answers
@@ -152,13 +153,13 @@ func (l *tenantLines) Warnf(format string, args ...any) {
 // answer(i): a status with the body "0b9e-acme", or an error.
 func scriptedLookups(d *defaultTenant, answer func(i int) (int, error)) {
 	var n atomic.Int32
-	d.client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+	d.lookup = tenantmanager.New(d.baseURL, 0, roundTripper(func(r *http.Request) (*http.Response, error) {
 		status, err := answer(int(n.Add(1)) - 1)
 		if err != nil {
 			return nil, err
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("0b9e-acme")), Request: r}, nil
-	})
+	}))
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
@@ -284,11 +285,21 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 		return &net.DNSError{Err: fmt.Sprintf("read udp 10.0.0.5:%d->10.0.0.10:53: read: connection refused", port),
 			Name: "tenant-manager", Server: "10.0.0.10:53"}
 	}
+	refusedAt := func(location string) error {
+		to := mustParse(t, location)
+		from := &http.Request{Method: http.MethodGet, URL: mustParse(t, "http://tenant-manager:8080/x")}
+		return get(&httpclient.RedirectError{Refusal: *httpclient.Check(to, http.StatusFound, []*http.Request{from}),
+			Location: to})
+	}
 	for _, tc := range []struct {
 		name string
 		a, b error
 		same bool
 	}{
+		{"a redirect to another port at two Locations", refusedAt("http://tenant-manager:9090/a"),
+			refusedAt("http://tenant-manager:9091/b?n=2"), true},
+		{"a redirect to another port and one to another host", refusedAt("http://tenant-manager:9090/a"),
+			refusedAt("http://elsewhere:8080/x"), false},
 		{"a refused connection from two local ports", get(refused(40000)), get(refused(40001)), true},
 		{"an expired certificate at two times", get(expired("2026-11-27T10:00:00Z")), get(expired("2026-11-27T10:00:10Z")), true},
 		{"an unreachable DNS server from two local ports", get(dnsServerDown(51234)), get(dnsServerDown(51235)), true},
@@ -324,10 +335,10 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 // answered is the error of a lookup that tenant-manager answers with status.
 func answered(t *testing.T, status int) error {
 	t.Helper()
-	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+	client := tenantmanager.New("http://tenant-manager:8080", 0, roundTripper(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
-	})}
-	_, err := tenantmanager.Lookup(context.Background(), client, "http://tenant-manager:8080", "acme")
+	}))
+	_, err := client.Lookup(context.Background(), "acme")
 	if err == nil {
 		t.Fatalf("lookup answered %d succeeded", status)
 	}
@@ -363,4 +374,13 @@ func TestDefaultTenant_StoppedDuringALookupLogsNothing(t *testing.T) {
 	if len(log.warns)+len(log.debugs)+len(log.infos) != 0 {
 		t.Errorf("lines after a lookup that ended with ctx = %q %q %q, want none", log.warns, log.debugs, log.infos)
 	}
+}
+
+func mustParse(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

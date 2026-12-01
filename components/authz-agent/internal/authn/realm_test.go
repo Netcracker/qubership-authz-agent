@@ -62,7 +62,7 @@ func TestRealmResolverResolvesOnlyAnIDAnsweredWith200(t *testing.T) {
 			}))
 			defer tm.Close()
 			log := &realmLog{}
-			r := newRealmResolver(tm.URL, tm.Client(), log)
+			r := newRealmResolver(tm.URL, 0, log)
 
 			for range 2 {
 				if got, ok := r.resolve("default"); got != tc.want || ok != (tc.want != "") {
