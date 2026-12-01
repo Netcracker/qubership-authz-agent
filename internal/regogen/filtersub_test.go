@@ -50,9 +50,10 @@ var placeholderKnown = map[string]string{}
 // not read the source, a text where it read one, and a state outside either
 // is not asked about. ABSENT is a value of a subject attribute (no roles),
 // the lack of a source (no MAPPING PIP), and, for a GENERAL or FILTERED PIP,
-// an anonymous request the PIP is not called for, whose text keeps the
-// placeholder as written; no answer is decided for it, so none is required.
-// The other states without a rule belong to the resource.
+// an anonymous request the PIP is not called for, whose text puts in one null
+// item, None; whether that answer is the one to give is an open question to
+// the owner, so none is required yet. The other states without a rule belong
+// to the resource.
 var placeholderStateRule = map[spectables.State]string{
 	spectables.StateError:        FilterDeny,
 	spectables.StateValue:        FilterCondition,
