@@ -59,21 +59,6 @@ type AcceptedDivergence struct {
 // Adding one to make an unexplained failure go away defeats the purpose of
 // the suite.
 var acceptedDivergences = map[string]AcceptedDivergence{
-	key(PSUITE_ROW_2_CHECK_RESOURCE_V1, "general-pip-dict/allow"): {
-		Reason: "The agent resolves the dict aliases returned by a GENERAL PIP, which " +
-			"legacy access-control could not, so it allows where legacy denied by inability " +
-			"rather than by policy.",
-		Decision: "docs/parity/general-pip-dict-divergences.md",
-	},
-	key(PSUITE_ROW_3_CHECK_RESOURCE_BULK_V1, "general-pip-dict"): {
-		Reason: "Same dict-alias resolution as row 2, seen through the bulk endpoint: the " +
-			"agent returns the ids legacy left out because it could not evaluate the condition.",
-		Decision: "docs/parity/general-pip-dict-divergences.md",
-	},
-	key(PSUITE_ROW_7_CHECK_RESOURCE_V2, "general-pip-dict/allow"): {
-		Reason:   "Same dict-alias resolution as row 2, on the v2 response shape.",
-		Decision: "docs/parity/general-pip-dict-divergences.md",
-	},
 	key(PSUITE_ROW_6_CHECK_FILTER_V1, "full-use-filter"): {
 		Reason: "The test stand differs, not the agent: legacy renders the four predicates of the " +
 			"regular fixture beside the rsqlPredicate of the simplified one, while the authz-agent " +
