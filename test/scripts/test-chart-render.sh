@@ -242,16 +242,30 @@ done
 # whole block is compared, so a rollingUpdate left under Recreate would show.
 strategy_of() { deployment_of "$@" | sed -n '/^  strategy:/,/^  selector:/p' | sed '$d'; }
 
-# Renders a chart and returns the value of one environment variable, "" when
-# the chart renders none. The empty string is what the absent case has to
-# produce: an unguarded grep ends the whole run under `set -e`, and a suite
-# that stops says less than one that names the check that failed.
+# Renders a chart and returns the value of one environment variable without
+# the single or double quotes around it, "" when the chart renders none. The
+# empty string is what the absent case has to produce: an unguarded grep ends
+# the whole run under `set -e`, and a suite that stops says less than one that
+# names the check that failed. A render that fails returns the first lines of
+# Helm's error instead, so the check that compares the value reports why.
 env_value_of() {
-  local chart="$1" name="$2"
+  local chart="$1" name="$2" render
   shift 2
-  helm template t "${chart}" -f "${SIZING}" "$@" 2>&1 \
-    | grep -A1 "name: ${name}$" \
-    | awk -F"'" '/value:/ && !seen {print $2; seen=1}' || true
+  if ! render="$(helm template t "${chart}" -f "${SIZING}" "$@" 2>&1)"; then
+    echo "helm template failed: $(head -3 <<<"${render}" | paste -sd ' ' -)"
+    return
+  fi
+  grep -A1 "name: ${name}$" <<<"${render}" \
+    | awk -v q="'" '/value:/ && !seen {
+        v = $0
+        sub(/^[[:space:]]*value:[[:space:]]*/, "", v)
+        first = substr(v, 1, 1)
+        if ((first == q || first == "\"") && substr(v, length(v), 1) == first) {
+          v = substr(v, 2, length(v) - 2)
+        }
+        print v
+        seen = 1
+      }' || true
 }
 
 env_value() {
