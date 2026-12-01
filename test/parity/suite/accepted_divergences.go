@@ -44,7 +44,8 @@ type AcceptedDivergence struct {
 	// Reason states why the answer differs, in one sentence.
 	Reason string
 	// Decision names the ADR and the rule that allow the agent to depart from
-	// legacy, as "ADR-0097 R5" (ADR-0097 R8). It is empty for a stand gap.
+	// legacy, as "ADR-0097 R5"; ADR-0097 R8 asks for this form. It is empty for
+	// a stand gap.
 	Decision string
 	// StandGap is the URL of the issue that tracks a difference of the test
 	// stand rather than of the agent, such as a fixture the stand cannot load.
