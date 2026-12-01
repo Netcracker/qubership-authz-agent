@@ -219,9 +219,21 @@ check/resource and check/filter alike: it keeps its previous snapshot, or is not
 names the first set at level 9 with the form `nested-sets` and the text `a set at depth 9, deeper than 8`. The
 legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 levels or fewer.
 
-A path in a warning or in `/health` names every set from the top-level one down to the node, as in
-`set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. An ID longer than 64 bytes is cut, and `…` follows its closing quote,
-and nothing inside a set deeper than 8 levels is noted.
+A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
+down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot
+translate, or of a PIP that a condition reads, names only the innermost set, the policy, and the rule, as in
+`set "d" > policy "p" > rule "r" > rule_condition`; a form of a PIP declaration names the PIP, as in `pip "subject.g"`. An element under `dropped` names it by
+the same path in its own notation, as in `policy set 0 "a": policy set "b": policy "p"`. Nothing inside a set deeper
+than 8 levels is noted.
+
+An entry under `failures` names only the ID of the node's own set, and of its policy or its PIP where it has one,
+unquoted, as in `{"set": "b", "policy": "p", "reason": "isolated: ..."}`. The warning that such a part fails
+permanently names it the same way: `policy set b: policy p: isolated: ...`.
+
+In all of these, an ID or a name longer than 64 bytes is cut and followed by `…`, after the closing quote where the ID
+is quoted. A condition, a jsonPath, or an error that a reason or a form quotes keeps, where longer than 512 bytes, its
+start and its end, with ` … ` between them. The reason of a failure and the text of a form are at most 4096 bytes in
+all. The `rejected` reason of a candidate is not cut: it names every form the candidate holds.
 
 ## The tenant of a request
 

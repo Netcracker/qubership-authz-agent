@@ -219,7 +219,7 @@ func placementOutcome(t *testing.T, sets string) (*Module, string) {
 	if err != nil {
 		var re *RejectedError
 		if errors.As(err, &re) {
-			return nil, "rejected: " + re.Rejections[0].Text
+			return nil, "rejected: " + string(re.Rejections[0].Text)
 		}
 		return nil, "error: " + err.Error()
 	}

@@ -15,7 +15,7 @@ linters:
         - ruleguard
       settings:
         ruleguard:
-          rules: ${config-path}/../../tools/ruleguard/rules.go
+          rules: ${config-path}/../../tools/ruleguard/rules.go,${config-path}/../../tools/ruleguard/text_rules.go
           failOn: all
     nolintlint:
       allow-unused: false

@@ -72,11 +72,10 @@ func setLabel(id string) string {
 	return fullLabel(id)
 }
 
-// fullLabel returns set_ and the ID with each _ doubled and each character
-// other than a letter or a digit written as _<hex code>_, which reads back to
-// the ID. No short label of a UUID is a full label: in an escaped ID every _
-// is doubled or opens a _<hex code>_ that a _ closes, so it never holds the
-// one lone _ of set_<8 hex digits>_<4 hex digits>.
+// fullLabel returns set_ and the ID as [escapeID] writes it. No short label
+// of a UUID is a full label: in an escaped ID every _ is doubled, opens a
+// _<hex code>_ that a _ closes, or opens the _h of the digest, so it never
+// holds the one lone _ of set_<8 hex digits>_<4 hex digits>.
 func fullLabel(id string) string { return "set_" + escapeID(id) }
 
 // setLabels gives the top-level sets and simplified groups of one tree their
@@ -127,11 +126,20 @@ func (s *setLabels) label(id string) string {
 	return l
 }
 
+// maxEscaped is the most bytes of an escaped ID that [escapeID] keeps.
+const maxEscaped = 64
+
 // escapeID writes id as an identifier: letters and digits as they are, _ as
-// __, and any other character as _ and its hex code and _.
+// __, and any other character as _ and its hex code and _, which reads back
+// to the ID. Where that takes more than 64 bytes, escapeID keeps the
+// characters whose escapes fit in 64 bytes and appends _h and the hex SHA-256
+// of the whole ID, so the identifier stays under 140 bytes and two IDs still
+// get two identifiers. After a whole escape, _h opens neither __ nor a
+// _<hex code>_, so a cut identifier is no escape of another ID.
 func escapeID(id string) string {
 	var b strings.Builder
 	for _, r := range id {
+		n := b.Len()
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 			b.WriteRune(r)
@@ -139,6 +147,10 @@ func escapeID(id string) string {
 			b.WriteString("__")
 		default:
 			fmt.Fprintf(&b, "_%x_", r)
+		}
+		if b.Len() > maxEscaped {
+			sum := sha256.Sum256([]byte(id))
+			return b.String()[:n] + "_h" + hex.EncodeToString(sum[:])
 		}
 	}
 	return b.String()
@@ -297,9 +309,10 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # A node label names a policy set by set_, the first 8 hex digits of its
 # UUID, and 4 hex digits of the SHA-256 of the UUID; an ID that is not a UUID
 # follows set_ with _ doubled and any character but a letter or a digit as
-# _<hex code>_. Then _sK names the K-th nested set, _pK the K-th policy, and
-# _rK the K-th rule in it; _dupK marks the K-th set of a repeated ID, and
-# _each the set an iterate evaluates once per pass. A comment block with the
+# _<hex code>_; past 64 bytes of that, the label ends in _h and the hex
+# SHA-256 of the whole ID. Then _sK names the K-th nested set, _pK the K-th
+# policy, and _rK the K-th rule in it; _dupK marks the K-th set of a repeated
+# ID, and _each the set an iterate evaluates once per pass. A comment block with the
 # IDs, names, targets, and conditions stands above the first clause read from
 # a node, and "# <label>" above each run of clauses from one node.
 #

@@ -17,6 +17,8 @@ package regogen
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -2396,8 +2398,9 @@ func checkFullLabels(t *testing.T, tree *policyir.Tree, full1, short string, ful
 	}
 }
 
-// An ID that is not a UUID is written into the label so that it reads back:
-// _ doubled, any other character but a letter or a digit as _<hex>_.
+// An ID that is not a UUID, up to 64 bytes once escaped, is written into the
+// label so that it reads back: _ doubled, any other character but a letter or
+// a digit as _<hex>_.
 func TestALabelReadsBackToTheSetID(t *testing.T) {
 	for id, want := range map[string]string{
 		"d5f62ec4-1111-4111-8111-111111111111": "set_d5f62ec4_ebc4",
@@ -2416,6 +2419,33 @@ func TestALabelReadsBackToTheSetID(t *testing.T) {
 	if !isBelow("set_a_p1_r2", "set_a_p1") {
 		t.Errorf("set_a_p1_r2 is not below set_a_p1")
 	}
+}
+
+// An ID whose escape takes more than 64 bytes is written as the escapes that
+// fit in 64 bytes, _h, and the SHA-256 of the whole ID, so two IDs that share
+// their first 64 bytes still get two labels of a bounded length.
+func TestALongSetIDGetsABoundedLabelOfItsOwn(t *testing.T) {
+	long := strings.Repeat("-", 2000)
+	for _, tc := range []struct {
+		id, want string
+	}{
+		{strings.Repeat("a", 64), "set_" + strings.Repeat("a", 64)},
+		{strings.Repeat("a", 65), "set_" + strings.Repeat("a", 64) + "_h" + sha256Hex(strings.Repeat("a", 65))},
+		// the escape _2d_ of - would end at byte 66, so the label cuts before it
+		{strings.Repeat("a", 62) + "-x", "set_" + strings.Repeat("a", 62) + "_h" + sha256Hex(strings.Repeat("a", 62)+"-x")},
+		// each - escapes to the 4 bytes _2d_, so 16 fit in 64 bytes
+		{long + "1", "set_" + strings.Repeat("_2d_", 16) + "_h" + sha256Hex(long+"1")},
+		{long + "2", "set_" + strings.Repeat("_2d_", 16) + "_h" + sha256Hex(long+"2")},
+	} {
+		if got := setLabel(tc.id); got != tc.want {
+			t.Errorf("setLabel(%.80q…) = %s, want %s", tc.id, got, tc.want)
+		}
+	}
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // The name of a rule that any node may read is a hash of its clauses, so a
@@ -3044,7 +3074,7 @@ func TestAnIsolatedSetFailsUnderItsTargetOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	reason := "isolated: the tenant has 2 top-level sets with this policySetId"
+	const reason = "isolated: the tenant has 2 top-level sets with this policySetId"
 	if want := []Failure{{Set: "s", Reason: reason}}; !reflect.DeepEqual(m.Failures, want) {
 		t.Errorf("Failures = %+v, want %+v", m.Failures, want)
 	}
@@ -3196,7 +3226,7 @@ func TestARejectionInACopyOfTheTreeNamesTheCopy(t *testing.T) {
 		t.Fatalf("Generate error = %v, want a *RejectedError with one rejection", err)
 	}
 	want := `set "s1" > policy "p1" > rule "r2" > rule_condition > (subject allowed "write")`
-	if r := rej.Rejections[0]; r.Where != want || r.Form != FormGenerator {
+	if r := rej.Rejections[0]; string(r.Where) != want || r.Form != FormGenerator {
 		t.Errorf("rejection = %+v, want one at %s with form %s", r, want, FormGenerator)
 	}
 }

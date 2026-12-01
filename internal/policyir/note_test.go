@@ -15,9 +15,11 @@
 package policyir
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // maxNoteBytes bounds the text of one warning or one dropped element of a
@@ -126,3 +128,87 @@ func TestFromRegularNotesEachNodeInBoundedTextThatNamesItAlone(t *testing.T) {
 		}
 	}
 }
+
+// A cut never splits a rune: Clip ends at the start of the rune that
+// straddles byte 64, and Excerpt keeps whole runes on both sides of its gap.
+func TestACutEndsAtARuneBoundary(t *testing.T) {
+	t.Parallel()
+	a := func(n int) string { return strings.Repeat("a", n) }
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"64 bytes", a(64), a(64)},
+		{"65 bytes", a(65), a(64) + "…"},
+		{"a two-byte rune at byte 63", a(63) + "é" + "tail", a(63) + "…"},
+		{"a four-byte rune at byte 61", a(61) + "😀" + "tail", a(61) + "…"},
+		{"a four-byte rune at byte 60", a(60) + "😀" + "tail", a(60) + "😀" + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Clip(tc.in); string(got) != tc.want {
+				t.Errorf("Clip(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	for _, n := range []int{maxExcerpt, maxExcerpt + 1} {
+		in := a(n)
+		got := string(Excerpt(in))
+		if cut := n > maxExcerpt; cut != (got != in) || len(got) > maxExcerpt {
+			t.Errorf("Excerpt of %d bytes = %q (%d bytes), want it cut: %t, and at most %d bytes",
+				n, got, len(got), cut, maxExcerpt)
+		}
+	}
+	in := strings.Repeat("é", 1000)
+	got := string(Excerpt(in))
+	if !utf8.ValidString(got) || len(got) > maxExcerpt || !strings.HasPrefix(got, "éé") ||
+		!strings.HasSuffix(got, "éé") || !strings.Contains(got, " … ") {
+		t.Errorf("Excerpt of 1000 runes é = %q (%d bytes), want valid UTF-8 of at most %d bytes, "+
+			"its start and end, and \" … \" between them", got, len(got), maxExcerpt)
+	}
+}
+
+// Textf cuts each argument by its kind before it formats them, and Join and
+// Textf cut what they build to MaxText bytes whatever their arguments hold.
+func TestTextfAndJoinCutTheirArguments(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 20000)
+	got := Textf("%s|%s|%s|%d|%v", long, Quote(long), errors.New(long), 20000, true)
+	want := strings.Repeat("x", 64) + `…|"` + strings.Repeat("x", 64) + `"…|` +
+		string(Excerpt(long)) + "|20000|true"
+	if string(got) != want {
+		t.Errorf("Textf(long string, Quote(long), error(long), 20000, true) = %q, want %q", got, want)
+	}
+	other := Textf("%s|%v", stringer{long}, []string{long})
+	if want := string(Excerpt(long)) + "|" + string(Excerpt(fmt.Sprint([]string{long}))); string(other) != want {
+		t.Errorf("Textf(Stringer of long, []string{long}) = %q, want %q", other, want)
+	}
+	if s := Textf("%s", namedString(long)); string(s) != string(Clip(long)) {
+		t.Errorf("Textf of a string type with a String method = %q, want it cut as Clip cuts it", s)
+	}
+	for _, n := range []int{MaxText, MaxText + 1} {
+		j := Join("", Text(strings.Repeat("x", n)))
+		if cut := n > MaxText; cut != (len(j) != n) || len(j) > MaxText {
+			t.Errorf("Join of %d bytes holds %d bytes, want it cut: %t, and at most %d bytes", n, len(j), cut, MaxText)
+		}
+	}
+	parts := make([]Text, 10000)
+	for i := range parts {
+		parts[i] = Clip(long)
+	}
+	if j := Join(" > ", parts...); len(j) > MaxText {
+		t.Errorf("Join of 10000 clipped parts holds %d bytes, want at most %d", len(j), MaxText)
+	}
+	if tf := Textf(strings.Repeat("%s", 1000), make([]any, 1000)...); len(tf) > MaxText {
+		t.Errorf("Textf of 1000 arguments holds %d bytes, want at most %d", len(tf), MaxText)
+	}
+}
+
+// stringer is a value of another kind than string whose String method gives
+// its text.
+type stringer struct{ s string }
+
+func (s stringer) String() string { return s.s }
+
+// namedString is a string type with a String method.
+type namedString string
+
+func (s namedString) String() string { return string(s) }

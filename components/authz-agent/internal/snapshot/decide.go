@@ -201,11 +201,11 @@ func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 		case f.Filter:
 			// only check/filter reads it
 		case f.PIP != "":
-			names = append(names, f.PIP)
+			names = append(names, string(f.PIP))
 		case f.Policy != "":
-			names = append(names, "policy "+f.Policy)
+			names = append(names, "policy "+string(f.Policy))
 		case f.Set != "":
-			names = append(names, "set "+f.Set)
+			names = append(names, "set "+string(f.Set))
 		}
 	}
 	names = append(names, unread...)

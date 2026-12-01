@@ -28,7 +28,7 @@ import (
 // sit under src/authz-agent, the module path of the repository, so the rules
 // that name its packages apply to them.
 func TestRulesReportWhatTestdataMarks(t *testing.T) {
-	if err := analyzer.Analyzer.Flags.Set("rules", "rules.go"); err != nil {
+	if err := analyzer.Analyzer.Flags.Set("rules", "rules.go,text_rules.go"); err != nil {
 		t.Fatal(err)
 	}
 	analysistest.Run(t, analysistest.TestData(), analyzer.Analyzer, "authz-agent/...")

@@ -31,12 +31,12 @@ type Rejection struct {
 	// the innermost set, the policy, the rule, and the place of its condition,
 	// such as `set "s1" > policy "p1" > rule "r1" > rule_condition`, and the
 	// operation of the copy of the tree that subject allowed reads.
-	Where string
+	Where policyir.Text
 	// Form names the kind of form: a [policyir.Form], FormGenerator, or
 	// FormSpecification.
 	Form policyir.Form
 	// Text quotes the form, or says what the generator lacks.
-	Text string
+	Text policyir.Text
 }
 
 // The forms of a [Rejection] for a comparison: FormGenerator for a cell whose
@@ -94,16 +94,19 @@ func (e *RejectedError) Error() string {
 // declaration ([policyir.PIP.Isolated]), or a PERMISSION_SCOPE PIP a condition
 // reads by its name rather than by a key is a failed value: it fails where a
 // rule's condition depends on it.
+//
+// Set, Policy, and PIP are cut as [policyir.Clip] cuts them, so the text a
+// Failure keeps has a bound that no ID, name, or url of the export moves.
 type Failure struct {
 	// Set is the ID of the failing set, of the set that holds the failing
 	// policy, or of the innermost set whose condition reads the failing PIP.
-	Set string
+	Set policyir.Text
 	// Policy is the ID of the failing policy, empty for a failing set or PIP.
-	Policy string
+	Policy policyir.Text
 	// PIP is the name of the failing PIP, empty for a failing set or policy.
-	PIP string
+	PIP policyir.Text
 	// Reason says why the part fails.
-	Reason string
+	Reason policyir.Text
 	// Filter is set where only check/filter reads the part: a filter
 	// predicate, a parameter of a customPredicate, or the PIP one of them
 	// names. Such a part denies the filter where its rule is reached and
@@ -114,35 +117,37 @@ type Failure struct {
 // fail records a failure once. A part that check/resource reads as well as
 // check/filter is one failure, not marked Filter.
 func (g *gen) fail(f Failure) {
-	for i, x := range g.failures {
-		y := x
-		y.Filter = f.Filter
-		if y == f {
-			g.failures[i].Filter = x.Filter && f.Filter
-			return
-		}
+	key := f
+	key.Filter = false
+	if i, ok := g.failureAt[key]; ok {
+		g.failures[i].Filter = g.failures[i].Filter && f.Filter
+		return
 	}
+	if g.failureAt == nil {
+		g.failureAt = map[Failure]int{}
+	}
+	g.failureAt[key] = len(g.failures)
 	g.failures = append(g.failures, f)
 }
 
 // whereText places the condition the generator translates, as
 // [Rejection.Where] describes.
-func (g *gen) whereText() string {
-	var parts []string
+func (g *gen) whereText() policyir.Text {
+	var parts []policyir.Text
 	if g.where.set != "" {
-		parts = append(parts, fmt.Sprintf("set %q", g.where.set))
+		parts = append(parts, policyir.Textf("set %s", policyir.Quote(g.where.set)))
 	}
 	if g.where.policy != "" {
-		parts = append(parts, fmt.Sprintf("policy %q", g.where.policy))
+		parts = append(parts, policyir.Textf("policy %s", policyir.Quote(g.where.policy)))
 	}
 	if g.where.rule != "" {
-		parts = append(parts, fmt.Sprintf("rule %q", g.where.rule))
+		parts = append(parts, policyir.Textf("rule %s", policyir.Quote(g.where.rule)))
 	}
 	if g.where.place != "" {
-		parts = append(parts, string(g.where.place))
+		parts = append(parts, policyir.Clip(string(g.where.place)))
 	}
 	if g.fixedOp != nil {
-		parts = append(parts, fmt.Sprintf("(subject allowed %q)", *g.fixedOp))
+		parts = append(parts, policyir.Textf("(subject allowed %s)", policyir.Quote(*g.fixedOp)))
 	}
-	return strings.Join(parts, " > ")
+	return policyir.Join(" > ", parts...)
 }
