@@ -16,6 +16,19 @@ installation with 100 tenants. This covers cost only: a correctness defect, such
 another, stays in scope. A count that a caller or a PIP controls, such as the items of a bulk request, the bytes of a
 PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound at any size.
 
+authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime (ADR-0101 in
+[#235](https://github.com/Netcracker/qubership-authz-agent/pull/235)) or from the operator's own manifests. Where the
+chart has a default for an agent variable, the agent has the same one, except for the address of a service (ADR-0107 R3
+in [#359](https://github.com/Netcracker/qubership-authz-agent/pull/359)). The agent applies every check and
+normalization that the chart applies to an agent variable, so a value set for it, such as a URL with a trailing slash,
+works the same without the chart (ADR-0107 R1). Anything else Kubernetes or the chart gives the running agent, such as a
+probe or a mounted secret, needs a row in ADR-0101 R33. A review reports a change that leaves to the chart alone a
+default other than a service address, a check, a normalization, or anything else of that kind. Values that only
+Kubernetes reads, such as labels, need nothing. A chart value that has no row in the agent's settings table (ADR-0107
+R4) and from which the chart computes agent variables, such as a parameter the platform's deployer passes to every
+service, is an input of the chart alone: without the chart, the operator sets those variables. A new input of this kind
+says why the agent cannot read the value itself.
+
 Tests: Go `testing` from the standard library, with `testing/synctest` for code that waits on goroutines or timers. testify is used only in `test/integration/testify`, `test/parity/suite`, and `test/suitecheck`, and go-cmp only in `test/parity/suite`; new tests elsewhere use neither. Mutation: mutago, through `make mutation-diff`.
 
 For a branch that changes Go code outside `test/`, run `make mutation-diff` after `git fetch` and act on the report it prints. Do not run mutago with `--update-baseline`.
@@ -47,11 +60,10 @@ where it is rejected.
 
 Fail fast: report a defect in the code, the configuration, or a policy at the earliest point that can detect it. The
 points, from earliest, are compilation, the chart's values schema, the install or the start of the agent, the load of
-the policies, and only last the first request that needs the setting. A check that the chart runs does not replace the
-check at the start, because the agent also runs without the chart. Name the setting or the policy in the error. A defect
-in this sense is one that the text of the code, the configuration, or a policy shows by itself, such as a malformed URL.
-A dependency that does not answer, or answers without the data, such as a JWKS endpoint, an absent realm, or the policy
-source, is not one: the agent keeps running, and its liveness does not depend on that dependency
+the policies, and only last the first request that needs the setting. Name the setting or the policy in the error. A
+defect in this sense is one that the text of the code, the configuration, or a policy shows by itself, such as a
+malformed URL. A dependency that does not answer, or answers without the data, such as a JWKS endpoint, an absent realm,
+or the policy source, is not one: the agent keeps running, and its liveness does not depend on that dependency
 ([ADR-0091 R18](docs/decisions/20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md)).
 
 Prefer one general rule over a list of special cases, so that an operator can predict the behavior from the
