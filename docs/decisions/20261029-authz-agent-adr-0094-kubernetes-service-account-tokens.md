@@ -29,7 +29,8 @@ kichasov
   which token the agent sends, which this record does not decide.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the provider `kubernetes` and the Kubernetes token (ADR-0104 R22), the address of the keys of that provider (ADR-0104
-  R23, R28), and the requests that carry the token for the API server (ADR-0104 R24).
+  R23, R28), the comparison of `aud` (ADR-0104 R26), and the requests that carry the token for the API server (ADR-0104
+  R24).
 
 ## Context
 
@@ -85,16 +86,14 @@ when it passes the checks of this record and its namespace belongs to the instal
 - **R3** (`chart`). The chart mounts the token for `netcracker` when ADR-0096 R2 chooses it.
 - **R32** (`keys`). The provider `kubernetes` reads its keys only over https. A provider `kubernetes` whose `jwksUri`
   is not an https URL stops the start.
-- **R28** (`keys`). The token for the API server never goes to a PIP.
 - **R26** (`chart`). The chart mounts up to two projected tokens in the agent's Pod: the token for the API server and
   the token for `netcracker`.
 
 #### The checks
 
-- **R14** (`verify`). A Kubernetes token passes the check of `aud` only when its `aud` is the string `netcracker` or an
-  array of strings that holds it, compared byte for byte. A Kubernetes token without `aud` is refused with
-  `TOKEN_AUDIENCE_MISSING`, and one with any other `aud` with `TOKEN_AUDIENCE_INVALID`. No provider file changes this
-  check.
+- **R14** (`verify`). A Kubernetes token passes the check of `aud` as ADR-0104 R26 compares it under the mode
+  `matchAny`, with the one value `netcracker`, and fails it with the codes of ADR-0104 R26. No provider file changes
+  this check.
 - **R16** (`verify`). The `sub` of a Kubernetes token starts with `system:serviceaccount:`, or the token gets
   `TOKEN_SUBJECT_INVALID`. Its parts are not parsed: the namespace comes from R18.
 
@@ -132,7 +131,8 @@ ambient mesh does not protect the path to the API server, because the mesh encry
 The API server serves TLS, so R32 refuses no address at which an API server serves its keys.
 
 The token for the API server grants the agent's access to the API server. PIP addresses come from the policy
-configuration, so whoever controls one would get that access if the token went to a PIP (R28).
+configuration, so whoever controls one would get that access if the token went to a PIP, and ADR-0104 R24 sends the
+token only with the requests for the keys of the provider `kubernetes`.
 
 The source of a token decides whether it is a Kubernetes token (ADR-0104 R22), and the claim `kubernetes.io` does not,
 because the claim is whatever the signer puts in the token. The check of `sub` costs nothing, because the API server
@@ -167,9 +167,9 @@ Negative:
   API server. How long that is depends on the lifetime the caller requested.
 - A namespace that joins the composite is accepted only after the kubelet updates the mounted file and the next read
   runs.
-- Where the provider files hold no provider `kubernetes`, as outside Kubernetes, no token is a Kubernetes token, and a
-  token that an API server signed is refused under ADR-0104 R21, unless a provider `identity-provider` names its issuer,
-  which makes it an identity-provider token (ADR-0104 R22).
+- Where the provider files hold no provider `kubernetes`, no token is a Kubernetes token, and a token that an API server
+  signed is refused under ADR-0104 R21, unless a provider `identity-provider` names its issuer, which makes it an
+  identity-provider token (ADR-0104 R22).
 - The chart writes the provider of Kubernetes tokens in every installation, so every Pod that the chart deploys waits
   for the keys of the API server before it becomes ready (R30; ADR-0104 R25; ADR-0091 R14), and a token for the API
   server that the agent cannot read stops it at the start (R2; ADR-0104 R14).

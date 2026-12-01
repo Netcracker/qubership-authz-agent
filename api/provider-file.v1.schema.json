@@ -163,7 +163,7 @@
           "$ref": "#/$defs/issuer"
         },
         "jwksUri": {
-          "description": "The address of the keys, over https only (ADR-0094 R32). With jwksBearerTokenFile it is an in-cluster address (ADR-0104 R28).",
+          "description": "The address of the keys, over https only (ADR-0094 R32). With jwksBearerTokenFile its host is kubernetes.default.svc or kubernetes.default.svc.cluster.local (ADR-0104 R28).",
           "allOf": [
             {
               "$ref": "#/$defs/url"
@@ -195,14 +195,14 @@
       "type": "object",
       "properties": {
         "mode": {
-          "description": "matchAny: aud must hold one of values. ignore: the agent does not check aud, whether the token has one or not.",
+          "description": "matchAny: aud is checked against values (ADR-0104 R26). ignore: the agent does not check aud (ADR-0104 R26).",
           "enum": [
             "matchAny",
             "ignore"
           ]
         },
         "values": {
-          "description": "The values of aud that the mode matchAny accepts, compared byte for byte.",
+          "description": "The values that the mode matchAny checks aud against (ADR-0104 R26).",
           "type": "array",
           "minItems": 1,
           "items": {

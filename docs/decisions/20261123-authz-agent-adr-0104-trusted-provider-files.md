@@ -38,30 +38,32 @@ kichasov
   Kubernetes token). It also deletes ADR-0091 R2 with the member `caFile`. It deletes the terms Trusted providers file,
   Marked provider, File token, and Realm token, points the other terms for providers and tokens at this record, drops
   discovery from the term Load, and restates ADR-0091 R14, R16, R17, R19, R21, R29, R34, R35, R37, R48, R52, R54, R60,
-  A2, A8, and A15 in the terms of this record. It makes ADR-0091 R75 let a log line name the `iss` of an unverified
-  token, not only its realm, and leaves the rendering of that value to the logger. It leaves the chart rules ADR-0091
-  R13, R64, and R72 as they are (Follow-ups).
+  A2, A8, and A15 in the terms of this record. It makes ADR-0091 R75 name the only log lines that may carry the `iss` of
+  an unverified token, or its realm: the line of R30, the warning of R29, and the warning of ADR-0091 R81, and leaves
+  the rendering of that value to the logger. It leaves the chart rules ADR-0091 R13, R64, and R72 as they are
+  (Follow-ups).
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
   the M2M test of an identity-provider token (ADR-0092 R6, R21) and of a Kubernetes token (ADR-0092 R7), the kinds of
-  token that `Authorization` accepts (ADR-0092 R11), and ADR-0092 R15, under which `M2M_AUTH_MODE` changes no token
-  that this record accepts. This request points the terms of ADR-0092 for tokens at this record, makes ADR-0092 R6, R11,
-  R21, and A4 name the kinds of R22, and deletes ADR-0092 R8, which A13 reverses.
+  token that `Authorization` accepts (ADR-0092 R11), and ADR-0092 R15, under which `M2M_AUTH_MODE` changes no token that
+  this record accepts. This request points the terms of ADR-0092 for tokens at this record, makes ADR-0092 R6, R11, R21,
+  and A4 name the kinds of R22, deletes ADR-0092 R8, which A13 reverses, and makes the Negative consequences of ADR-0092
+  state what R28 leaves to a provider `kubernetes` outside Kubernetes.
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   the checks of a Kubernetes token (ADR-0094 R14, R16 to R18, R25), the https rule for the keys of the provider
   `kubernetes` (ADR-0094 R32), and the projected tokens that the chart mounts (ADR-0094 R26). This request deletes from
   ADR-0094 the rules whose place this record takes: R1 (now R16 of this record), R4 and R5 (reversed by A6 and A7 of
   this record, with R6 and R14 of this record in their place), R6, R8, and the token half of R7 (now R23 and R24 of this
   record), the address half of R9 (now R6 and R23 of this record), R10 and R12 (now R24 and R28 of this record), R11
-  (now R6 of this record), and R29 (now R6 of this record). It deletes ADR-0094 R13, which stopped the start for a
-  provider that looked like the API server, with no successor (A19), and ADR-0094 R27 and the CA halves of ADR-0094 R7
-  and R9, which named the CA of the requests that this record replaces, with no successor here. It also deletes ADR-0094
-  A4 to A6, which rejected a fixed address of the keys, an issuer set in the configuration, and discovery without a
-  token: this record configures the address and the issuer and drops discovery (R6, R23). It deletes ADR-0094 A7, which
-  rejected a warning in place of R13. It deletes the term In-cluster address, which this record now defines, and the
-  term Address outside the cluster. It makes the token for the API server the token in the `jwksBearerTokenFile` of the
-  provider `kubernetes`, points the terms of ADR-0094 for providers and tokens at this record, and restates ADR-0094
-  R14, R18, R28, R32, A1, A8, and A9 in the terms of this record. It leaves the chart rules ADR-0094 R2 and R30 as they
-  are (Follow-ups).
+  (now R6 of this record), R28 (now R24 of this record), and R29 (now R6 of this record). It deletes ADR-0094 R13, which
+  stopped the start for a provider that looked like the API server, with no successor (A19), and ADR-0094 R27 and the CA
+  halves of ADR-0094 R7 and R9, which named the CA of the requests that this record replaces, with no successor here. It
+  also deletes ADR-0094 A4 to A6, which rejected a fixed address of the keys, an issuer set in the configuration, and
+  discovery without a token: this record configures the address and the issuer and drops discovery (R6, R23). It deletes
+  ADR-0094 A7, which rejected a warning in place of R13. It deletes the term In-cluster address, which this record now
+  defines, and the term Address outside the cluster. It makes the token for the API server the token in the
+  `jwksBearerTokenFile` of the provider `kubernetes`, points the terms of ADR-0094 for providers and tokens at this
+  record, makes ADR-0094 R14 compare `aud` as R26 of this record does, and restates ADR-0094 R18, R32, A1, A8, and A9 in
+  the terms of this record. It leaves the chart rules ADR-0094 R2 and R30 as they are (Follow-ups).
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   the steps of a check request (ADR-0095 R1), the answer to a request whose `Incoming-Token` fails a check (ADR-0095
   R3), the limit on audit records (ADR-0095 R12), the line that a refusal writes in the application log (ADR-0095 R14),
@@ -169,7 +171,7 @@ the configured `jwksUri`.
   provider directory says that no setting changes its path. An error under R12 names the condition of R20 that the name
   does not meet. An error under R16 or R17 names both providers, each with its provider file. An error under R28 names
   the hosts of an in-cluster address that `jwksUri` may name, and says that where the API server serves its keys without
-  a token, a provider without `jwksBearerTokenFile` is the other way out.
+  a token, the provider can leave out `jwksBearerTokenFile` instead.
 
 #### The source of a token
 
@@ -184,10 +186,10 @@ the configured `jwksUri`.
 - **R21** (`verify`). A token whose `iss` is missing or matches no provider under R19 is refused with
   `TOKEN_ISSUER_UNKNOWN`.
 - **R30** (`handler`). The line that a refusal with `TOKEN_ISSUER_UNKNOWN` writes in the application log (ADR-0095 R14)
-  names the `iss` of the token, or says that the token holds none. A limit per client address and reason code like that
-  of ADR-0095 R12 bounds these lines: past it, the line of a refusal leaves the `iss` out. An `Incoming-Token` that
-  fails with `TOKEN_ISSUER_UNKNOWN` writes such a line within a limit of the same kind, and none past it. The two
-  headers count against limits of their own.
+  names the `iss` of the token, or says that the token holds none, within a limit per client address and reason code
+  like that of ADR-0095 R12. Past that limit the line is still written, without the `iss`. An `Incoming-Token` that
+  fails with `TOKEN_ISSUER_UNKNOWN` writes the same line within a limit of the same kind, and no line past it.
+  `Authorization` and `Incoming-Token` each count against a limit of their own.
 - **R22** (`verify`). A token whose source under R19 is the provider `kubernetes` is a Kubernetes token, and a token
   whose source is the provider `identity-provider` or one of its realms is an identity-provider token. The key of the
   provider alone decides the kind: no other member of the provider, its `type` included, and no claim of the token
@@ -298,9 +300,9 @@ Negative consequences accept that cost (R22).
 The claim `kubernetes.io` is whatever the signer puts in a token, so it decides neither the kind of a token nor which
 checks run on it (R22). A provider `identity-provider` whose `issuer` names an API server therefore makes the tokens of
 that API server identity-provider tokens, with no namespace check. The architect accepted that cost on 2026-11-25, and
-the Negative consequences name it (R22). Where the provider files hold no provider `kubernetes`, as outside Kubernetes,
-a token that an API server signed is refused under R21, unless a provider `identity-provider` names its issuer (R22).
-A token from a Secret has no `exp` (Context), so ADR-0091 R44 refuses it.
+the Negative consequences name it (R22). Where the provider files hold no provider `kubernetes`, a token that an API
+server signed is refused under R21, unless a provider `identity-provider` names its issuer (R22). A token from a Secret
+has no `exp` (Context), so ADR-0091 R44 refuses it.
 
 `iss` names the signer, and RFC 7519, section 2, compares such values as case-sensitive strings with no
 canonicalization. Comparing all of it, the host included, means a token that names another server starts no load, and
@@ -323,7 +325,7 @@ The keys of a provider decide which tokens of that provider pass, so a host on t
 keys of its own could sign tokens that pass. The keys of the provider `kubernetes` come only over https (ADR-0094 R32).
 The schema accepts http for the keys of the provider `identity-provider`, because by default `IDENTITY_PROVIDER_URL`
 gives the platform's Keycloak an http address inside the cluster (Context), and the Negative consequences accept that
-its keys are then protected only by the network of the cluster (R6).
+its keys are then protected only by the networks between the agent and the host of `jwksUri` (R6).
 
 The agent holds nothing specific to Keycloak: the path `/auth/realms/`, the path of the keys, and the realm
 `cloud-common` come from the provider files, so a Keycloak without `/auth` needs another file and no change of the agent
@@ -453,9 +455,10 @@ Negative:
 - No check tells the platform's Keycloak from another identity provider that a provider file describes under the key
   `identity-provider`. The tokens of such a provider are identity-provider tokens, so they pass the M2M test of ADR-0092
   R6 and R21 with whatever claims that provider signs (R22).
-- The keys of a provider `identity-provider` with an http `jwksUri` are protected only by the network of the cluster. A
-  host on the path can answer with keys of its own and sign tokens that pass the M2M test of ADR-0092 R6 and R21 for
-  every tenant (R6, R23).
+- The keys of a provider `identity-provider` with an http `jwksUri` are protected only by the networks between the
+  agent and the host of `jwksUri`: the network of the cluster for the platform's Keycloak, and every network on the
+  path for a host outside the cluster or an agent outside Kubernetes. A host on the path can answer with keys of its own
+  and sign tokens that pass the M2M test of ADR-0092 R6 and R21 for every tenant (R6, R23).
 - An `iss` that differs from `issuer` or `issuerTemplate` in any byte, such as another case of the host, an explicit
   default port, or a trailing slash, gets `TOKEN_ISSUER_UNKNOWN` (R19, R21). A Keycloak whose tokens name it at another
   address than the provider file, such as its public address, needs that address in `issuer` or `issuerTemplate`, and a
@@ -501,8 +504,8 @@ Negative:
   cluster, because R28 limits the address of its keys only when that member is set (R24, R28). The tokens of that
   cluster are then Kubernetes tokens, ADR-0094 R17 compares only the names of their namespaces, which another cluster
   can also use, and R29 has no token to compare the issuer with.
-- An `Incoming-Token` that fails the check of `aud` under R26 or ADR-0094 R14 does not end the request: policy
-  evaluation gets the reason code of the failure rather than the claims of that token (ADR-0095 R3).
+- An `Incoming-Token` that fails the check of `aud` under R26 or ADR-0094 R14 is handled as ADR-0095 R3 handles any
+  `Incoming-Token` that fails a check.
 
 Follow-ups:
 

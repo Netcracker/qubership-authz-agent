@@ -29,7 +29,7 @@ kichasov
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
   ADR-0093 R10 to R14, the default tenant, and ADR-0093 R17, the policy snapshots that readiness waits for.
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
-  ADR-0094 R2, R3, R26, R28, and R30 to R32, the provider `kubernetes` and the tokens that the chart mounts, and
+  ADR-0094 R2, R3, R26, and R30 to R32, the provider `kubernetes` and the tokens that the chart mounts, and
   ADR-0094 R14 to R25, the extra checks of a Kubernetes token.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
     ADR-0095 R16, the index of the reason codes.
@@ -39,7 +39,8 @@ kichasov
   the provider files and the words for providers, realms, sources, issuers, and the two kinds of token (ADR-0104 R22);
   the source of a token (ADR-0104 R19 to R21), the address of its keys (ADR-0104 R23), the required sources (ADR-0104
   R25), the check of the `aud` of an identity-provider token (ADR-0104 R26), and the `iss` in the log line of a token
-  that fails with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R30).
+  that fails with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R30) and in the start warning on the token for the API server
+  (ADR-0104 R29).
 
 ## Context
 
@@ -97,8 +98,8 @@ The word Keycloak names the server.
   1. the policy snapshot of every tenant of the policy source (ADR-0093 R17);
   2. a usable key of every required source (ADR-0104 R25);
   3. the default tenant (ADR-0093 R10 to R14).
-- **R16** (`keys`). A realm whose name is not in the `readinessRealms` of its provider loads on the first token that
-  names it and does not affect readiness.
+- **R16** (`keys`). A realm that is not a required source loads on the first token that names it and does not affect
+  readiness.
 - **R17** (`startup`). The 503 of `/ready` names each unmet condition: the `single` provider by its key, the realm by
   its name, the tenant, or the default tenant.
 - **R18** (`startup`). Liveness reports only that the process serves requests. It does not depend on keys, policy
@@ -152,9 +153,9 @@ The word Keycloak names the server.
 - **R33** (`keys`). An agent process starts at most 10 on-demand loads a minute over all sources. Past that, a token is
   checked against the keys already loaded.
 - **R34** (`keys`). An agent process keeps at most 1000 realms of the provider `identity-provider`.
-- **R35** (`keys`). A realm whose name is not in the `readinessRealms` of its provider, and that never loaded a key, is
-  not asked again for a minute, and then gives up its place, so names that exist on no Keycloak do not fill the list.
-  The hourly reload of R25 may ask it once more within that minute.
+- **R35** (`keys`). A realm that is not a required source, and that never loaded a key, is not asked again for a minute,
+  and then gives up its place, so names that exist on no Keycloak do not fill the list. The hourly reload of R25 may ask
+  it once more within that minute.
 - **R36** (`keys`). A realm that loaded keys keeps its place, and a reload whose result is not an answer leaves its
   keys, as R28 states.
 - **R37** (`keys`). With 1000 realms of the provider `identity-provider` held, a token of another realm of that provider
@@ -209,8 +210,9 @@ The word Keycloak names the server.
   checks is the implementer's choice, within R51 and R69.
 - **R74** (`verify`). The verification result of a failed token names its source only when the signature of the token
   verified.
-- **R75** (`keys`, `handler`). A line in the application log may name the `iss` of an unverified token, or the realm in
-  it.
+- **R75** (`keys`, `handler`). Only these lines of the application log name the `iss` of an unverified token, or the
+  realm in it: the line of ADR-0104 R30, within the limits of that rule; the warning of R81, whose count the limits of
+  loads bound (R25, R31, R33, R34); and the warning of ADR-0104 R29, which the agent logs at most once, at start.
 - **R56** (`verify`). The verification result holds no token in its compact form.
 - **R76** (`handler`). The input of policy evaluation holds no token in its compact form.
 - **R57** (`verify`). The verification selects no claims by what a policy declares.
@@ -281,7 +283,7 @@ A `single` provider has an address of its own, so a 404 for it most likely means
 `jwksUri` of the provider `identity-provider`, or a proxy with no route for it, can give a 404 for every realm. The
 required sources show it at start, because the agent stays not ready until each of them has a usable key, and the 503 of
 `/ready` names them (R14, R17, R19). For a source that is not required, the warning of R81 names the address of the
-request that got the 404, and the limits of loads bound how many such warnings there are (R25, R31, R33, R81).
+request that got the 404, and the limits of loads bound how many such warnings there are (R25, R31, R33, R34, R81).
 
 A source may list several keys under one `kid`, as RFC 7517, section 4.5, allows for keys of different `kty`. The agent
 keeps them all and accepts a token that any of them verifies, so every JWKS that a source publishes loads, and the order
@@ -339,9 +341,9 @@ declares (R57), and a failed token gives its readers a reason code instead of cl
 - **A15. Count only a 404 of the discovery document as a 404, and a 404 of the `jwks_uri` that the document names as a
   failure.** Rejected by R39: R39 decides by a 404 to any request of a load, so the rule read the same when keys were
   found through discovery and reads the same now that a load is one request to a configured JWKS address (ADR-0104 R23).
-  A `jwks_uri` that returns 404 after its discovery document returned 200 then ends the load in a 404, so R23 refuses a
-  token whose `kid` matches no loaded key with `TOKEN_KID_UNKNOWN` rather than `TOKEN_KEYS_UNAVAILABLE`. This reverses
-  the answer that the owner of the policy decision code gave on 2026-11-16.
+  A `jwksUri` that returns 404 ends the load in a 404, so R23 refuses a token whose `kid` matches no loaded key with
+  `TOKEN_KID_UNKNOWN` rather than `TOKEN_KEYS_UNAVAILABLE`. This reverses the answer that the owner of the policy
+  decision code gave on 2026-11-16.
 - **A16. Refuse a response whose JWKS lists two usable entries under one `kid` that differ in key material or `alg`.**
   Rejected by R79: while the source lists such entries, the agent would load none of the keys the source adds and would
   keep the keys the source withdrew (R28), and RFC 7517, section 4.5, allows keys of different `kty` under one `kid`.
