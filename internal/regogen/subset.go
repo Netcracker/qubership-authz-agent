@@ -34,8 +34,11 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 	if L.ref != nil && L.ref.Network || R.ref != nil && R.ref.Network {
 		c = clsAfterBuilt
 	}
-	if L.ref != nil && R.ref != nil && sharedLeft(L, R) {
+	if sharedLeft(L, R) {
 		return subsetByIDs(L, R, b, c, conj(L.bind(), R.bind())), true
+	}
+	if sharedPair(L, R) {
+		return subsetShared(L, R, b, c, conj(L.bind(), R.bind())), true
 	}
 	var la, rb string
 	if L.ref != nil {
@@ -72,18 +75,12 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 		true
 }
 
-// sharedLeft reports whether the left reference is one value for every item
-// of a bulk while the right one reads the item's resource, so that a walk of
-// the left list would cost its length per item.
-func sharedLeft(L, R *side) bool {
-	return !L.readsResource() && R.readsResource()
-}
-
 // subsetByIDs is the template of IS SUBSET where the left list is shared by
-// the items of a bulk ([sharedLeft]): the elements of the item's list are
-// looked up in the left list's subset_ids, and the left list is a subset where
-// they find every element of it. An empty left list is a subset of nothing.
-// The rows read the resource, so they carry no group test.
+// the items of a bulk and the right one differs per item ([sharedLeft]): the
+// elements of the item's list are looked up in the left list's subset_ids,
+// and the left list is a subset where they find every element of it. An
+// empty left list is a subset of nothing. The rows read a value of the item,
+// so they carry no group test.
 func subsetByIDs(L, R *side, b *tb, c int, bind clause) tpl {
 	b.use(L, fieldSubsetIDs)
 	b.use(R, fieldElementAlts)
@@ -96,6 +93,18 @@ func subsetByIDs(L, R *side, b *tb, c int, bind clause) tpl {
 	t = conj(t, clause{{cls: c, text: fmt.Sprintf("%s == %s[0]", found, ids), fact: vfact(L)}})
 	f := dnf{row(fmt.Sprintf("%s != %s[0]", found, ids)), row(fmt.Sprintf("%s[0] == 0", ids))}
 	return tpl{t: dnf{t}, f: f, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}}
+}
+
+// subsetShared is the template of IS SUBSET where the items of a bulk share
+// both lists and one comes from the network ([sharedPair]): nc.list.compare
+// answers it once per request.
+func subsetShared(L, R *side, b *tb, c int, bind clause) tpl {
+	b.use(L, fieldElementAlts)
+	b.use(R, fieldSubsetIndex)
+	la, rb := L.field(fieldElementAlts), R.field(fieldSubsetIndex)
+	t := conj(bind, clause{{cls: c, text: regoCompare(compareSubset, la, rb), fact: vfact(L)}})
+	f := conj(bind, clause{{cls: c, text: regoNotCompare(compareSubset, la, rb), fact: vfact(L)}})
+	return tpl{t: dnf{t}, f: dnf{f}, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}}
 }
 
 // subsetTest is the group test of a row of IS SUBSET: subset and unmatched

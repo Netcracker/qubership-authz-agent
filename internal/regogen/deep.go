@@ -135,15 +135,26 @@ func stringAlias(s string) deep { return deep{shape: "x:" + strconv.Quote(legacy
 // one has no lookup that is linear in general, so what one lookup in a shape
 // reads, its groups and the deeps it may scan, is bounded
 // ([deepIndex.tooBig]).
+//
+// The groups of an [idIndex] carry with each texts the ids of the elements
+// whose deeps have them.
 type deepIndex map[string][]*textGroup
 
 // textGroup holds the deeps that have texts at the same leaves. by maps the
-// join of a subset of the leaves to the texts of the deeps at that subset, by
-// their join: every subset for a group of at most maxSubsetLeaves leaves, the
-// whole set for a larger one.
+// join of a subset of the leaves to the entries of the deeps at that subset,
+// by the join of their texts: every subset for a group of at most
+// maxSubsetLeaves leaves, the whole set for a larger one.
 type textGroup struct {
 	leaves []string
-	by     map[string]map[string][]string
+	by     map[string]map[string]*textEntry
+}
+
+// textEntry is the texts of deeps at a subset of the leaves of their group,
+// and, in an [idIndex], the ids of the elements filed under those deeps in
+// the order filed.
+type textEntry struct {
+	texts []string
+	ids   []int
 }
 
 // The bounds of a deep index of a request's value: the leaves of a group whose
@@ -154,6 +165,7 @@ const (
 	maxLookup       = 16
 )
 
+// add files the deep d.
 func (ix deepIndex) add(d deep) {
 	if len(d.texts) == 0 {
 		// a deep without texts equals any deep of its shape, so the shape
@@ -163,23 +175,32 @@ func (ix deepIndex) add(d deep) {
 		ix[d.shape] = noTextsShape
 		return
 	}
+	if gs := ix[d.shape]; len(gs) == 1 && gs[0] == noTextsGroup {
+		// any deep of the shape is a hit already
+		return
+	}
+	ix.file(d, -1)
+}
+
+// file adds the texts of the deep d to the group of its leaves, with the
+// element id id unless id is negative. d has texts.
+func (ix deepIndex) file(d deep, id int) {
 	gs := ix[d.shape]
-	if len(gs) > maxLookup || len(gs) == 1 && gs[0] == noTextsGroup {
-		// tooBig already holds, and the index is never read, or any deep
-		// of the shape is a hit; looking the group up would cost the
-		// number of groups per deep
+	if len(gs) > maxLookup {
+		// tooBig already holds, and the index is never read; looking the
+		// group up would cost the number of groups per deep
 		return
 	}
 	leaves := slices.Sorted(maps.Keys(d.texts))
 	i := slices.IndexFunc(gs, func(g *textGroup) bool { return slices.Equal(g.leaves, leaves) })
 	if i < 0 {
-		gs = append(gs, &textGroup{leaves: leaves, by: map[string]map[string][]string{}})
+		gs = append(gs, &textGroup{leaves: leaves, by: map[string]map[string]*textEntry{}})
 		ix[d.shape] = gs
 		i = len(gs) - 1
 	}
 	g := gs[i]
 	if len(leaves) > maxSubsetLeaves {
-		g.put(leaves, d)
+		g.put(leaves, d, id)
 		return
 	}
 	for mask := range 1 << len(leaves) {
@@ -189,7 +210,7 @@ func (ix deepIndex) add(d deep) {
 				sub = append(sub, l)
 			}
 		}
-		g.put(sub, d)
+		g.put(sub, d, id)
 	}
 }
 
@@ -197,21 +218,29 @@ func (ix deepIndex) add(d deep) {
 // groups of a shape that holds one. Every such shape shares them, and add
 // never changes them.
 var (
-	noTextsGroup = &textGroup{by: map[string]map[string][]string{"": {"": nil}}}
+	noTextsGroup = &textGroup{by: map[string]map[string]*textEntry{"": {"": {}}}}
 	noTextsShape = []*textGroup{noTextsGroup}
 )
 
-// put adds the texts of d at the leaves sub to g.
-func (g *textGroup) put(sub []string, d deep) {
+// put adds the texts of d at the leaves sub to g, with the element id id
+// unless id is negative.
+func (g *textGroup) put(sub []string, d deep, id int) {
 	texts := make([]string, len(sub))
 	for j, l := range sub {
 		texts[j] = d.texts[l]
 	}
-	k := textsKey(sub)
+	k, tk := textsKey(sub), textsKey(texts)
 	if g.by[k] == nil {
-		g.by[k] = map[string][]string{}
+		g.by[k] = map[string]*textEntry{}
 	}
-	g.by[k][textsKey(texts)] = texts
+	e := g.by[k][tk]
+	if e == nil {
+		e = &textEntry{texts: texts}
+		g.by[k][tk] = e
+	}
+	if id >= 0 && (len(e.ids) == 0 || e.ids[len(e.ids)-1] != id) {
+		e.ids = append(e.ids, id)
+	}
 }
 
 // textsKey joins texts, or leaves, with a separator that no text BigDecimal
@@ -220,37 +249,39 @@ func textsKey(texts []string) string { return strings.Join(texts, "\x00\x01") }
 
 // has reports whether ix holds a deep equal to d.
 func (ix deepIndex) has(d deep) bool {
-	return slices.ContainsFunc(ix[d.shape], func(g *textGroup) bool {
-		var sub, texts []string
-		for _, l := range g.leaves {
-			if x, ok := d.texts[l]; ok {
-				sub, texts = append(sub, l), append(texts, x)
-			}
-		}
-		if at, ok := g.by[textsKey(sub)]; ok {
-			_, hit := at[textsKey(texts)]
-			return hit
-		}
-		return g.scan(d)
-	})
+	return slices.ContainsFunc(ix[d.shape], func(g *textGroup) bool { return len(g.find(d)) > 0 })
 }
 
-// scan reports whether a deep of the large group g agrees with d at the
-// leaves both have texts at.
-func (g *textGroup) scan(d deep) bool {
-	for _, texts := range g.by[textsKey(g.leaves)] {
+// find returns the entries of g whose texts agree with d at the leaves both
+// have texts at: one probe of the texts of d at the leaves of g where d has
+// texts, or, where g holds no such subset, a scan of g.
+func (g *textGroup) find(d deep) []*textEntry {
+	var sub, texts []string
+	for _, l := range g.leaves {
+		if x, ok := d.texts[l]; ok {
+			sub, texts = append(sub, l), append(texts, x)
+		}
+	}
+	if at, ok := g.by[textsKey(sub)]; ok {
+		if e, hit := at[textsKey(texts)]; hit {
+			return []*textEntry{e}
+		}
+		return nil
+	}
+	var out []*textEntry
+	for _, e := range g.by[textsKey(g.leaves)] {
 		agree := true
 		for j, l := range g.leaves {
-			if x, ok := d.texts[l]; ok && x != texts[j] {
+			if x, ok := d.texts[l]; ok && x != e.texts[j] {
 				agree = false
 				break
 			}
 		}
 		if agree {
-			return true
+			out = append(out, e)
 		}
 	}
-	return false
+	return out
 }
 
 // tooBig reports whether a lookup in ix may read more than maxLookup groups
@@ -260,17 +291,31 @@ func (g *textGroup) scan(d deep) bool {
 // shape spell their numbers alike has one group per shape.
 func (ix deepIndex) tooBig() bool {
 	for _, gs := range ix {
-		read := len(gs)
-		for _, g := range gs {
-			if len(g.leaves) > maxSubsetLeaves {
-				read += len(g.by[textsKey(g.leaves)])
-			}
-		}
-		if read > maxLookup {
+		if ix.lookupCost(gs, false) > maxLookup {
 			return true
 		}
 	}
 	return false
+}
+
+// lookupCost is what one lookup in a shape whose groups are gs reads: each
+// group, and the entries of a group of more than maxSubsetLeaves leaves,
+// which it scans, or, where ids is set, every id filed in a group, which it
+// may return.
+func (deepIndex) lookupCost(gs []*textGroup, ids bool) int {
+	read := len(gs)
+	for _, g := range gs {
+		full := g.by[textsKey(g.leaves)]
+		switch {
+		case ids:
+			for _, e := range full {
+				read += len(e.ids)
+			}
+		case len(g.leaves) > maxSubsetLeaves:
+			read += len(full)
+		}
+	}
+	return read
 }
 
 // deepAny reports whether a deep of some element of alts is in ix; deepAll
@@ -303,31 +348,42 @@ func elementAlts(v jsonvalue.Value, num numberValue) [][]deep {
 }
 
 // elementIndex returns the index the elements of v, read as a list, offer to
-// the elementAlts of the other side: each element's deep, a string's
-// stringAlias, and the structure text of a list or an object as the shape of a
-// string. Null equals nothing and is left out, and so is an object unless
-// objects is set.
+// the elementAlts of the other side, each element under its [indexDeeps].
+// Null equals nothing and is left out, and so is an object unless objects is
+// set.
 func elementIndex(v jsonvalue.Value, num numberValue, objects bool) deepIndex {
 	ix := deepIndex{}
 	for _, e := range asList(v) {
-		switch e := e.(type) {
-		case nil:
-		case *jsonvalue.Object:
-			if objects {
-				ix.add(deepOf(e, num))
-				ix.add(deep{shape: textShape(legacyvalue.StructureText(e))})
-			}
-		case []jsonvalue.Value:
-			ix.add(deepOf(e, num))
-			ix.add(deep{shape: textShape(legacyvalue.StructureText(e))})
-		case string:
-			ix.add(deepOf(e, num))
-			ix.add(stringAlias(e))
-		default:
-			ix.add(deepOf(e, num))
+		if _, ok := e.(*jsonvalue.Object); ok && !objects {
+			continue
+		}
+		for _, d := range indexDeeps(e, num) {
+			ix.add(d)
 		}
 	}
 	return ix
+}
+
+// indexDeeps returns the deeps an element e of a list is filed under in the
+// index that the [elementAlts] of the other side's elements look up, one for
+// each way such an element can equal e:
+//   - a number or a boolean: its deep;
+//   - a string: its deep, and its stringAlias, which the structure text of a
+//     list or an object meets, so "[1]" meets [1];
+//   - a list or an object: its deep, and its structure text as the shape of
+//     a string, which a string meets, so [1] meets "[1]" and {"k": "v"}
+//     meets "{k=v}";
+//   - null: none, since null equals nothing.
+func indexDeeps(e jsonvalue.Value, num numberValue) []deep {
+	switch x := e.(type) {
+	case nil:
+		return nil
+	case []jsonvalue.Value, *jsonvalue.Object:
+		return []deep{deepOf(x, num), {shape: textShape(legacyvalue.StructureText(x))}}
+	case string:
+		return []deep{deepOf(x, num), stringAlias(x)}
+	}
+	return []deep{deepOf(e, num)}
 }
 
 // eqElements returns the deeps of the elements of a list, null included, or
@@ -405,7 +461,7 @@ func (ix deepIndex) term() *ast.Term {
 			for _, k := range slices.Sorted(maps.Keys(g.by)) {
 				set := ast.NewSet()
 				for _, tk := range slices.Sorted(maps.Keys(g.by[k])) {
-					set.Add(strsTerm(g.by[k][tk]))
+					set.Add(strsTerm(g.by[k][tk].texts))
 				}
 				var sub []string
 				if k != "" {

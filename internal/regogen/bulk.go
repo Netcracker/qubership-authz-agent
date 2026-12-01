@@ -50,6 +50,9 @@ type Bulk struct {
 	// read, by the call and the options of the record ([answerRecord]); mu
 	// guards it.
 	answers map[string]sharedAnswer
+	// compared holds each result of nc.list.compare that the items have
+	// called for ([Bulk.compare]); mu guards it.
+	compared map[compareKey]bool
 }
 
 // sharedAnswer is the record of an answer of a source as a term, and

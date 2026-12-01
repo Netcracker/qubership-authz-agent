@@ -142,8 +142,9 @@ type Record struct {
 	// left operand with: the ElementIndex of the value without objects.
 	SubsetIndex deepIndex
 	// EqIDs and SubsetIDs are what == and IS SUBSET look the elements of
-	// the item's list up in when the list on the left is shared by the items
-	// of a bulk (eqIDs, subsetIDs).
+	// the item's list up in where the list on the left is shared by the items
+	// of a bulk and the one on the right differs per item ([sharedLeft],
+	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where an index of the value the module reads is too big
 	// to look up in linear time ([deepIndex.tooBig]); the record holds its

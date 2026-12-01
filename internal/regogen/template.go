@@ -572,6 +572,13 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 		}
 		v := "x_" + L.ref.Var + "_" + R.ref.Var
 		bind := conj(L.bind(), R.bind())
+		if sharedPair(L, R) {
+			b.use(L, fieldElementOwnKeys)
+			own, keys := L.field(fieldElementOwnKeys), b.elementKeys(R)
+			t := conj(bind, clause{{cls: c, text: regoCompare(compareAny, own, keys), fact: vfact(L)}})
+			f := conj(bind, clause{{cls: c, text: regoNotCompare(compareAny, own, keys), fact: vfact(L)}})
+			return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
+		}
 		it, other := walkedSide(L, R)
 		b.use(it, fieldElementOwnKeys)
 		own := it.field(fieldElementOwnKeys)
@@ -597,11 +604,10 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 // the loop walks the elements of the side it returns first and looks each up
 // in the other. CONTAINS ANY holds where an element of one side equals one of
 // the other, so either order gives the same outcome. The walked side is R
-// where R alone reads the resource: a bulk item brings its own resource, and
-// the value of a PIP, which the items share, is then looked up by key rather
-// than walked once per item.
+// where R alone differs per bulk item ([sharedLeft]): the value the items
+// share is then looked up by key rather than walked once per item.
 func walkedSide(L, R *side) (it, other *side) {
-	if !L.readsResource() && R.readsResource() {
+	if sharedLeft(L, R) {
 		return R, L
 	}
 	return L, R
@@ -786,9 +792,9 @@ func (b *tb) eqStructures(L, R *side, net bool) (dnf, dnf) {
 	}
 	bind := conj(L.bind(), R.bind())
 	// lt holds where each deep of L has an equal one in R, and lf where one
-	// has none. Where L is shared by the items of a bulk and R reads the
-	// item's resource, the deeps of R are looked up in the eq_ids of L, which
-	// costs the item's list rather than L per item. A list of the subject or
+	// has none. Where L is shared by the items of a bulk and R differs per
+	// item ([sharedLeft]), the deeps of R are looked up in the eq_ids of L,
+	// which costs the item's list rather than L per item. A list of the subject or
 	// a PIP on the right is compared only where it holds at most one value
 	// (right_list_scalar_ops), so walking it costs nothing per item.
 	var lt, lf string
