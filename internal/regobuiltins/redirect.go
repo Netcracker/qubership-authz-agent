@@ -15,6 +15,7 @@
 package regobuiltins
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -30,11 +31,13 @@ const (
 	redirectAnotherPort = "another_port"
 	redirectScheme      = "another_scheme"
 	redirectTooMany     = "too_many"
+	redirectMethod      = "method"
 )
 
 // RedirectError is the failure of a call whose answer redirects where the
 // call does not follow: to another host than the url of the request names,
-// to another port or scheme, or past the 5th redirect of the call.
+// to another port or scheme, a redirect other than 303 of a request that is
+// not a GET, or past the 5th redirect of the call.
 type RedirectError struct {
 	// Origin is the scheme, the host, and the port, where it names one, of
 	// the Location of the redirect.
@@ -51,14 +54,23 @@ func (e *RedirectError) Error() string {
 }
 
 // checkRedirect returns the error of a call that is about to follow a
-// redirect to to after the requests via, the first of which is the request
-// of the call; nil when the call follows it. The call follows a redirect
-// whose Location keeps the scheme, the host, and the port of the first
-// request, and that is at most the 5th of the call. An http url moved to
-// https is another scheme: port 443 of the host may be another service than
-// the port the url names, and the agent's token goes with the redirect.
-func checkRedirect(to *url.URL, via []*http.Request) *RedirectError {
+// redirect with status to to after the requests via, the first of which is
+// the request of the call; nil when the call follows it. The call follows a
+// redirect whose Location keeps the scheme, the host, and the port of the
+// first request, and that is at most the 5th of the call. An http url moved
+// to https is another scheme: port 443 of the host may be another service
+// than the port the url names, and the agent's token goes with the redirect.
+//
+// A redirect of a request that is not a GET is followed only on 303, as a
+// GET without a body (ADR-0098 R17): on 301, 302, 307, and 308 the call
+// fails. The request is the last of via, so
+// a GET that a 303 made follows the redirects a GET follows.
+func checkRedirect(to *url.URL, status int, via []*http.Request) *RedirectError {
 	from := via[0].URL
+	method := via[len(via)-1].Method
+	if method == "" {
+		method = http.MethodGet
+	}
 	refuse := func(why, outcome string) *RedirectError {
 		return &RedirectError{Origin: origin(to), Why: why, outcome: outcome}
 	}
@@ -69,6 +81,9 @@ func checkRedirect(to *url.URL, via []*http.Request) *RedirectError {
 		return refuse("another scheme", redirectScheme)
 	case port(to) != port(from):
 		return refuse("another port", redirectAnotherPort)
+	case method != http.MethodGet && status != http.StatusSeeOther:
+		return refuse(fmt.Sprintf("%s answered %d, and only a 303 of a request other than GET is followed",
+			method, status), redirectMethod)
 	case len(via) > maxRedirects:
 		return refuse("more than 5 redirects", redirectTooMany)
 	}

@@ -158,8 +158,8 @@ func NewPIPLog(log Logger) *PIPLog {
 			Name: "authz_agent_pip_redirects_total",
 			Help: "Redirects in answers of a PIP, the entitlements service, or the permission scope service, by " +
 				"tenant, PIP, and outcome: followed, or refused because the Location names another host " +
-				"(another_host), another port (another_port), or another scheme (another_scheme), or is past the " +
-				"5th redirect of a call (too_many). " +
+				"(another_host), another port (another_port), or another scheme (another_scheme), is not a 303 of a " +
+				"request other than GET (method), or is past the 5th redirect of a call (too_many). " +
 				"A PIP with any such redirect has a url the operator should replace with the address that answers.",
 		}, []string{"tenant", "pip", "outcome"}),
 		log:     log,

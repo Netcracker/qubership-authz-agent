@@ -44,7 +44,7 @@ func TestCheckRedirect_ComparesHostsByteWise(t *testing.T) {
 			from, to := mustURL(t, tc.from), mustURL(t, tc.to)
 
 			got := ""
-			if err := checkRedirect(to, []*http.Request{{URL: from}}); err != nil {
+			if err := checkRedirect(to, http.StatusFound, []*http.Request{{URL: from}}); err != nil {
 				got = err.Why
 				if len(err.Origin) > maxURLText+3 {
 					t.Errorf("the origin is %d bytes, want at most %d", len(err.Origin), maxURLText+3)
@@ -64,23 +64,25 @@ func TestCheckRedirect_LabelsEachRefusalWithItsOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, to string
 		hops           int
+		method         string
 		want           string
 	}{
-		{"another host", "http://pip.example/a", "http://other.example/b", 1, redirectAnotherHost},
-		{"another port", "http://pip.example/a", "http://pip.example:8080/b", 1, redirectAnotherPort},
-		{"http to https on port 443", "http://pip.example/a", "https://pip.example/b", 1, redirectScheme},
-		{"http to https on a port other than 443", "http://pip.example/a", "https://pip.example:8443/b", 1,
+		{"another host", "http://pip.example/a", "http://other.example/b", 1, "", redirectAnotherHost},
+		{"another port", "http://pip.example/a", "http://pip.example:8080/b", 1, "", redirectAnotherPort},
+		{"http to https on port 443", "http://pip.example/a", "https://pip.example/b", 1, "", redirectScheme},
+		{"http to https on a port other than 443", "http://pip.example/a", "https://pip.example:8443/b", 1, "",
 			redirectScheme},
-		{"https to http", "https://pip.example/a", "http://pip.example/b", 1, redirectScheme},
-		{"the 6th redirect", "http://pip.example/a", "http://pip.example/b", 6, redirectTooMany},
+		{"https to http", "https://pip.example/a", "http://pip.example/b", 1, "", redirectScheme},
+		{"the 6th redirect", "http://pip.example/a", "http://pip.example/b", 6, "", redirectTooMany},
+		{"a 302 of a POST", "http://pip.example/a", "http://pip.example/b", 1, http.MethodPost, redirectMethod},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			via := make([]*http.Request, tc.hops)
 			for i := range via {
-				via[i] = &http.Request{URL: mustURL(t, tc.from)}
+				via[i] = &http.Request{Method: tc.method, URL: mustURL(t, tc.from)}
 			}
 
-			err := checkRedirect(mustURL(t, tc.to), via)
+			err := checkRedirect(mustURL(t, tc.to), http.StatusFound, via)
 
 			if err == nil || err.outcome != tc.want {
 				t.Errorf("checkRedirect(%s after %d requests to %s) = %v, want the outcome %s", tc.to, tc.hops,

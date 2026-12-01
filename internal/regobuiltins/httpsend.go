@@ -524,7 +524,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// checkRedirect, not the client's own rule for Authorization, decides
 	// which requests carry the token.
 	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		refused := checkRedirect(next.URL, via)
+		refused := checkRedirect(next.URL, next.Response.StatusCode, via)
 		h.Log.record(src, refused, via[0].URL, next.URL)
 		if refused != nil {
 			return refused

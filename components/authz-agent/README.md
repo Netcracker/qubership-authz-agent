@@ -170,17 +170,17 @@ the source after `PIP resolution failed`, then the status, for example
 names no url: the url, without its user information, query, and fragment and cut to 256 bytes, is in a warning of the
 agent's log.
 
-A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all three hold:
+A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all of these hold:
 
 - the `Location` names the host of the url the call started from;
 - the `Location` keeps the scheme and the port of that url, so a move from `http` to `https` is not followed;
+- the request it answers is a GET, or the redirect is a 303;
 - the redirect is at most the 5th of the call.
 
-The agent sends its token on each request it follows.
-
-301, 302, and 303 turn a POST into a GET without a body; 307 and 308 send the method and the body again. A redirect
-that breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
-`another host`, `another port`, `another scheme`, or `more than 5 redirects`, as in
+The agent sends its token on each request it follows. A request that follows a redirect is a GET without a body, so a
+POST is followed only on 303. A redirect that breaks a condition fails the source, with no request to its `Location`,
+and the reason names the condition: `another host`, `another port`, `another scheme`, the method and the status, such as
+`POST answered 307, and only a 303 of a request other than GET is followed`, or `more than 5 redirects`, as in
 `PIP "subject.g": redirect not followed: another host`.
 
 `authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the permission
@@ -198,8 +198,8 @@ PIP that keeps switching between failing and answering writes a bounded number o
 written by the first call of the PIP after it, and the counter counts every call.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
-`another_port`, `another_scheme`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and port)
-that the call follows writes a warning that names both urls without their queries. The agent remembers up to 1024
+`another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and
+port) that the call follows writes a warning that names both urls without their queries. The agent remembers up to 1024
 warnings of followed redirects and refused urls, and up to 1024 PIPs whose failures it has warned about, and past either
 bound writes no warning for a new one. A PIP that redirects at all should have its url set to the final address, the one
 that answers 200.

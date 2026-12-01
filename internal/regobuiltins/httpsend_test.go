@@ -572,39 +572,29 @@ func redirecting(status int, to string) http.HandlerFunc {
 	}
 }
 
-// The method and the body of a redirected POST are those the standard
-// client of Go sends: 301, 302, and 303 send GET without a body, 307 and 308
-// send the request again.
+// A redirect on the host of the request is followed with the token, as a
+// GET for a GET, and for a POST only on 303, as a GET without a body.
 func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
-	for _, tc := range []struct {
-		status int
-		want   received
-	}{
-		{http.StatusMovedPermanently, received{"GET", "/to", "", "Bearer own-token"}},
-		{http.StatusFound, received{"GET", "/to", "", "Bearer own-token"}},
-		{http.StatusSeeOther, received{"GET", "/to", "", "Bearer own-token"}},
-		{http.StatusTemporaryRedirect, received{"POST", "/to", `{"id":"u1"}`, "Bearer own-token"}},
-		{http.StatusPermanentRedirect, received{"POST", "/to", `{"id":"u1"}`, "Bearer own-token"}},
-	} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			var got []received
 			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/from" {
-					redirecting(tc.status, "/to")(w, r)
+					redirecting(status, "/to")(w, r)
 					return
 				}
 				recording(&got)(w, r)
 			})
 			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
 
-			resp, err := sendEval(t, ctx, `nc.http.send({"method": "post", "url": "`+srv.URL+`/from",
-				"body": {"id": "u1"}}).status_code`)
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from"}).status_code`)
 
 			if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
-				t.Errorf("status_code after a %d = %v, %v; want 200", tc.status, resp, err)
+				t.Errorf("status_code after a %d = %v, %v; want 200", status, resp, err)
 			}
-			if len(got) != 1 || got[0] != tc.want {
-				t.Errorf("the target of a %d received %+v, want [%+v]", tc.status, got, tc.want)
+			if want := (received{"GET", "/to", "", "Bearer own-token"}); len(got) != 1 || got[0] != want {
+				t.Errorf("the target of a %d received %+v, want [%+v]", status, got, want)
 			}
 		})
 	}
@@ -612,9 +602,8 @@ func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
 
 // A redirect of a call that is not a GET is followed only on 303, as GET
 // without a body; on 301, 302, 307, and 308 no request goes to the Location
-// and the source fails. A GET follows every one of them.
+// and the source fails (ADR-0098 R17). A GET follows every one of them.
 func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
-	t.Skip("F262: the method rule waits for the owner's decision on ADR-0098 R17")
 	type want struct {
 		reached []received
 		status  int64
