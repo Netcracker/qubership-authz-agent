@@ -64,10 +64,11 @@ type WriterConfig struct {
 	// Path is the file the token is written to. Its directory has to exist;
 	// the file is replaced whole, so a reader never sees half a token.
 	Path string
-	// Client sends the token requests. Nil means a client with the proxy
-	// settings of the environment and DefaultHTTPTimeout that follows no
-	// redirect, so the client secret goes to TokenURL alone and a redirect
-	// fails the request.
+	// Client sends the token requests, through a copy that follows no
+	// redirect whatever CheckRedirect Client sets, so the client secret
+	// goes to TokenURL alone and a redirect fails the request. Nil means a
+	// client with the proxy settings of the environment and
+	// DefaultHTTPTimeout.
 	Client *http.Client
 	// BasicAuth sends the client id and secret in an HTTP Basic
 	// Authorization header, each form-encoded first, as RFC 6749, section
@@ -83,7 +84,10 @@ type WriterConfig struct {
 // credentials grant and keeps it in a file for a [FileSource] to read.
 type Writer struct {
 	cfg WriterConfig
-	log Logger
+	// tokenURL is TokenURL with the password of its userinfo replaced by
+	// xxxxx. The errors of Refresh name it, and Run logs them.
+	tokenURL string
+	log      Logger
 	// firstBackoff is the pause after the first failed attempt in Run.
 	firstBackoff time.Duration
 	// wait pauses Run for d between two attempts, or until Renew asks for a
@@ -94,18 +98,18 @@ type Writer struct {
 	// requested is when the last token request started, whatever its
 	// outcome, in Unix nanoseconds; zero before the first one.
 	requested atomic.Int64
-	// now is the clock requested, Renew, and the exp claim check of Refresh
-	// read.
+	// now is the clock that Refresh and Renew read.
 	now func() time.Time
 }
 
 // NewWriter returns a writer for cfg, or an error when cfg names no token
 // file, no credential file, or a TokenURL that is not an absolute http or
-// https URL. A nil log discards the diagnostics.
+// https URL. The error does not quote TokenURL, which can hold a password. A
+// nil log discards the diagnostics.
 func NewWriter(cfg WriterConfig, log Logger) (*Writer, error) {
 	u, err := url.Parse(cfg.TokenURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("token URL %q is not an absolute http or https URL", cfg.TokenURL)
+		return nil, errors.New("token URL is not an absolute http or https URL")
 	}
 	switch {
 	case cfg.ClientIDFile == "":
@@ -116,17 +120,12 @@ func NewWriter(cfg WriterConfig, log Logger) (*Writer, error) {
 		return nil, errors.New("no token file")
 	}
 	if cfg.Client == nil {
-		cfg.Client = &http.Client{
-			Timeout: DefaultHTTPTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
+		cfg.Client = &http.Client{Timeout: DefaultHTTPTimeout}
 	}
 	if log == nil {
 		log = discard{}
 	}
-	w := &Writer{cfg: cfg, log: log, firstBackoff: defaultFirstBackoff, renew: make(chan struct{}, 1), now: time.Now}
+	w := &Writer{cfg: cfg, tokenURL: u.Redacted(), log: log, firstBackoff: defaultFirstBackoff, renew: make(chan struct{}, 1), now: time.Now}
 	w.wait = w.sleep
 	return w, nil
 }
@@ -212,10 +211,17 @@ func renewal(lifetime time.Duration) time.Duration {
 // and so does one outside the int64 range. Without an expires_in above 0,
 // the lifetime is the time left until the token's exp claim, and an exp
 // further ahead than a Duration can hold, about 292 years, gives the
-// longest Duration. On an error the file keeps its previous content. When
-// the request fails before a response arrives, as when the connection is
-// refused or ctx ends first, the error unwraps to the *url.Error net/http
-// returned, so errors.Is(err, ctx.Err()) reports true when ctx ended first.
+// longest Duration. Without an expires_in above 0, a token that is not a
+// JWT with an exp claim, or whose exp has passed, fails the request. On an
+// error the file keeps its previous content.
+//
+// The errors of the token request name TokenURL with the password of its
+// userinfo replaced by xxxxx. When the request fails because ctx ended,
+// errors.Is reports true for both ctx.Err() and context.Cause(ctx). When it
+// fails before a response arrives, as when the connection is refused, the
+// error also unwraps to the *url.Error net/http returned. A failure while
+// the response body is read with ctx still alive, such as a Client.Timeout,
+// wraps no error.
 func (w *Writer) Refresh(ctx context.Context) (time.Duration, error) {
 	w.requested.Store(w.now().UnixNano())
 	clientID, err := readSecret(w.cfg.ClientIDFile)
@@ -246,7 +252,10 @@ func (w *Writer) request(ctx context.Context, clientID, clientSecret string) (st
 		style = oauth2.AuthStyleInHeader
 	}
 	grant := clientcredentials.Config{ClientID: clientID, ClientSecret: clientSecret, TokenURL: w.cfg.TokenURL, AuthStyle: style}
+	// net/http sends the body of a POST again to the Location of a 307 or a
+	// 308, on any host, and the body holds the client secret by default.
 	client := *w.cfg.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client.Transport = jsonResponses{next: client.Transport}
 	token, err := grant.Token(context.WithValue(ctx, oauth2.HTTPClient, &client))
 	var retrieveErr *oauth2.RetrieveError
@@ -255,42 +264,48 @@ func (w *Writer) request(ctx context.Context, clientID, clientSecret string) (st
 	case errors.As(err, &retrieveErr):
 		// The message is built from the fields: RetrieveError.Error holds the
 		// whole response body, up to 1 MiB, when the response names no error.
-		return "", 0, fmt.Errorf("POST %s: HTTP %d%s", w.cfg.TokenURL, retrieveErr.Response.StatusCode, oauthError(retrieveErr))
+		return "", 0, fmt.Errorf("POST %s: HTTP %d%s", w.tokenURL, retrieveErr.Response.StatusCode, oauthError(retrieveErr))
 	case errors.As(err, &doErr):
-		// url.Error holds the URL of the last request the client sent, which
-		// is a Location when the client follows redirects. The cause is cut:
-		// net/http parses the Location header of a redirect before
-		// CheckRedirect stops it, quotes an unparsable header twice, and by
-		// default accepts response headers up to 10 MiB.
-		text := fmt.Sprintf("POST %s: %s", w.cfg.TokenURL, quoted(doErr.Err.Error(), 200))
-		return "", 0, &requestError{text: text, err: doErr}
+		// The cause is cut: net/http parses the Location header of a redirect
+		// before CheckRedirect stops it, quotes an unparsable header twice,
+		// and by default accepts response headers up to 10 MiB.
+		text := fmt.Sprintf("POST %s: %s", w.tokenURL, quoted(doErr.Err.Error(), 200))
+		return "", 0, &requestError{text: text, errs: append([]error{doErr}, ended(ctx)...)}
 	case err != nil:
 		// x/oauth2 repeats an expires_in it rejects in its parse error, and
 		// that value can be as long as the body, up to 1 MiB.
-		return "", 0, fmt.Errorf("POST %s: %s", w.cfg.TokenURL, quoted(err.Error(), 200))
+		text := fmt.Sprintf("POST %s: %s", w.tokenURL, quoted(err.Error(), 200))
+		// x/oauth2 formats the error of reading the body with %v, so the
+		// error of a ctx that ended meanwhile is taken from ctx.
+		if errs := ended(ctx); errs != nil {
+			return "", 0, &requestError{text: text, errs: errs}
+		}
+		return "", 0, errors.New(text)
 	}
 	if lifetime := expiresIn(token.Extra("expires_in")); lifetime > 0 {
 		return token.AccessToken, lifetime, nil
 	}
 	exp, err := expiry(token.AccessToken)
 	if err != nil {
-		return "", 0, fmt.Errorf("POST %s: token response has no expires_in above 0, and %w", w.cfg.TokenURL, err)
+		return "", 0, fmt.Errorf("POST %s: token response has no expires_in above 0, and %w", w.tokenURL, err)
 	}
 	left := exp - float64(w.now().UnixNano())/float64(time.Second)
 	if left <= 0 {
 		expired := expiresAt(token.AccessToken).UTC().Format(time.RFC3339)
-		return "", 0, fmt.Errorf("POST %s: the token expired at %s", w.cfg.TokenURL, expired)
+		return "", 0, fmt.Errorf("POST %s: the token expired at %s", w.tokenURL, expired)
 	}
 	return token.AccessToken, fromSeconds(left), nil
 }
 
-// jsonResponses is the transport of the token requests. It sets the
-// Content-Type of every response to application/json before x/oauth2 reads
-// it, so x/oauth2 parses every body as JSON, the type RFC 6749, section
-// 5.1, has the token response sent as. x/oauth2 reads a body sent as
-// text/plain or application/x-www-form-urlencoded as a form and refuses no
-// expires_in in a form, while expiresIn relies on the checks of the JSON
-// path.
+// jsonResponses is the transport of the token requests. It asks for JSON
+// with Accept: application/json and sets the Content-Type of every response
+// to application/json before x/oauth2 reads it, so x/oauth2 parses every
+// body as JSON, the type RFC 6749, section 5.1, has the token response sent
+// as. x/oauth2 reads a body sent as text/plain or
+// application/x-www-form-urlencoded as a form, and accepts any expires_in
+// in a form, such as 1e10. On the JSON path it fails a response whose
+// expires_in is not an integer in the int64 range, and expiresIn relies on
+// that check.
 type jsonResponses struct {
 	// next sends the requests; nil means http.DefaultTransport.
 	next http.RoundTripper
@@ -301,10 +316,17 @@ func (t jsonResponses) RoundTrip(req *http.Request) (*http.Response, error) {
 	if next == nil {
 		next = http.DefaultTransport
 	}
+	req = req.Clone(req.Context())
+	req.Header.Set("Accept", "application/json")
 	resp, err := next.RoundTrip(req)
-	// A transport returns no response with its error, and http.Client
-	// reports one that returns neither.
-	if resp == nil {
+	// http.Client fails the request on a response that comes with an error,
+	// and reports a transport that returns neither. Such a response is
+	// closed and dropped here, because http.Client writes a line to the log
+	// package for it and leaves its body open.
+	if err != nil && resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil || resp == nil {
 		return nil, err
 	}
 	// A RoundTripper a caller supplies may build a response with no header.
@@ -315,17 +337,28 @@ func (t jsonResponses) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// requestError is the error of a token request that net/http failed. Its
-// text names the TokenURL and the cause cut to 200 runes, and it unwraps to
-// the *url.Error net/http returned.
+// requestError is the error of a token request that net/http failed or ctx
+// ended. Its text names the TokenURL and the cause cut to 200 runes, and it
+// unwraps to errs.
 type requestError struct {
 	text string
-	err  *url.Error
+	errs []error
 }
 
 func (e *requestError) Error() string { return e.text }
 
-func (e *requestError) Unwrap() error { return e.err }
+func (e *requestError) Unwrap() []error { return e.errs }
+
+// ended returns ctx.Err() and context.Cause(ctx) once ctx has ended, and nil
+// before. A request that ctx ended unwraps to both: while net/http waits for
+// the response headers, it wraps the cause over HTTP/1.1 and ctx.Err() over
+// HTTP/2.
+func ended(ctx context.Context) []error {
+	if ctx.Err() == nil {
+		return nil
+	}
+	return []error{ctx.Err(), context.Cause(ctx)}
+}
 
 // maxExpiresIn is the longest lifetime an expires_in gives, in seconds:
 // 2147483647, about 68 years.
@@ -336,7 +369,9 @@ const maxExpiresIn = math.MaxInt32
 // x/oauth2 parses a JSON expires_in as an integer in the int64 range and
 // refuses the response otherwise. The integer may be written as a number or
 // as a string, so v is nil, a float64, or a string that holds such an
-// integer.
+// integer. Token.Expiry and Token.ExpiresIn are not used: x/oauth2 converts
+// expires_in to an int32 for Token.Expiry, which turns -4294963696 into
+// 3600, and the clientcredentials token source leaves Token.ExpiresIn at 0.
 func expiresIn(v any) time.Duration {
 	var seconds float64
 	switch v := v.(type) {
