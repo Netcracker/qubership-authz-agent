@@ -154,8 +154,10 @@ it, answer 200, and read each value from its source at most once per request and
   and a log record names the PIP and the placeholder, the first character it refuses, or that the value is empty, `.`,
   or `..`. Legacy calls such a URL, and with a `sub` that
   ends in `#` or `?` it calls another resource (`r28subj-user-04-url`, `r28subj-user-05-url`). A URL whose scheme is
-  not `http` or `https`, or that names no host, is a source failure on every call. Where the URL itself is refused,
-  by its scheme, its host, or a placeholder, the tenant still loads, and the internal `/health` names the PIP among the
+  not `http` or `https`, or that names no host, is a source failure on every call, and so is a URL that holds a space,
+  `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, or `}`, or a second `#`, the characters for which legacy fails a call
+  before it is made. Where the URL itself is refused, by its scheme, its host, its characters, or a placeholder, the
+  tenant still loads, and the internal `/health` names the PIP among the
   failures of the load.
 - **R17** (`client`). The agent follows a redirect from a PIP only to the same scheme, host, and port, and follows at
   most 5 redirects for one call. A redirect to another scheme, host, or port, including from `http` to `https` on port

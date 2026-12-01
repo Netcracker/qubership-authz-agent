@@ -124,6 +124,12 @@ that number alone.
   condition ADR-0098 R1 settles as true without the comparison, such as `resource.amount <= subject.limit OR
   resource.a == 'y'` with `a` equal to `y`, allows a resource that legacy denies, and this departure allows more under
   ADR-0097 R5.
+- **R2** (`translate`). Where a list holds elements that are equal under this record and written differently, such as
+  the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the same text, so that looking
+  a value up among its elements would take more than 16 steps, the agent does not evaluate the request. A list that
+  the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
+  with `a list holds too many elements that are equal and written differently`. A list that a source returns is a
+  source failure of ADR-0098. Legacy evaluates such a list.
 
 ### Justification
 
@@ -147,6 +153,10 @@ that number alone.
   strings therefore keep the legacy gap where `"5.0" <= "5"` and `"5.0" >= "5"` hold and `"5.0" == "5"` does not.
 - Falling back to text for a string `new BigDecimal` refuses was rejected. It differs from the strict rule only for
   `1e400 == 'Infinity'`, which holds in legacy because `Double.toString` prints an overflow as `Infinity`.
+- A request is untrusted input, so the cost of evaluating it has to stay linear in its size. Equal elements written
+  in many ways make one lookup visit each spelling, and a request built of them would cost the square of its size. A
+  list whose equal elements are written the same way stays below the limit, and the owner accepted the 400 for the
+  rest on 2026-12-01 (R2).
 - Reading only ASCII digits in a string was rejected. `new BigDecimal` reads digits of any script, and a second reader
   for `==` would let it disagree with `<` on such a string.
 - Repeating legacy exactly was rejected: `5.50` against `5.5` and `5` against `5.0` would then depend on formatting.
