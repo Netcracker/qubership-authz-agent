@@ -65,7 +65,7 @@ it, answer 200, and read each value from its source at most once per request and
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
   open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, or R17 reads as a
-  failure, or a call to a PIP that R16 does not make.
+  failure, or a call that R16 or R18 does not make.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure;
   2. a value of a PIP that the tenant's policy data does not declare;
@@ -165,6 +165,13 @@ it, answer 200, and read each value from its source at most once per request and
   method is not GET, the agent follows only a 303, which it sends again as a GET within those limits, and does not
   follow a 301, 302, 307, or 308, as in legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`,
   `p75s-308-loc`).
+- **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
+  `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. Where `subject.id`
+  is `null` or absent, the agent makes no call, and the source has a source failure. Legacy puts the string `null` into
+  the path: the permission scope service then fails, and the entitlements service answers with no entitlements, which
+  legacy reads as an empty list. The check is new behavior under ADR-0097 R6. For the entitlements service it is a
+  narrowing departure, which allows nothing more under ADR-0097 R5: the agent denies where a condition over an empty
+  list allows. For the permission scope service legacy fails too, and R12 item 2 states the answer.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
@@ -233,12 +240,16 @@ A value with `/`, `?`, `#`, or `&` changes which resource a PIP call reads: it a
 fragment, or adds a parameter, and the call goes there with the agent token. Legacy substitutes only `${subject.id}`
 into a URL, and the goldens show it calling another resource for a `sub` that ends in `#` or `?`, which is a defect of
 legacy, not a behavior to keep. The owner decided on 2026-11-30 that `${subject.id}` is the only placeholder of a URL,
-and that its value passes an allowlist of the unreserved characters of RFC 3986. For such a value, writing it as is
-and percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. A list of refused
-characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. A
-segment `.` or `..` moves the path to another resource. The refusals are new behavior that ADR-0097 R6 requires a rule
-for (R16). A redirect to another host or port would send the call where the policy data did not point, and one from
-`http` to `https` changes the server that answers; limiting the redirects to 5 ends a loop (R17).
+and that its value passes an allowlist of the unreserved characters of RFC 3986. For such a value, writing it as is and
+percent-encoding it give the same bytes, so the agent sends what legacy sends wherever it calls. A list of refused
+characters would let through `;`, which servers read as the end of a path segment, and `+` and `=` in a query. A segment
+`.` or `..` moves the path to another resource. The refusals are new behavior that ADR-0097 R6 requires a rule for
+(R16). The permission scope service and the entitlements service take the subject in their path, so the same allowlist
+protects them. A subject without an identifier has no scope and no entitlements to read, and the owner decided on
+2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
+of the entitlements service as an empty list would grant what a condition allows to a subject with no entitlements
+(R18). A redirect to another host or port would send the call where the policy data did not point, and one from `http`
+to `https` changes the server that answers; limiting the redirects to 5 ends a loop (R17).
 
 A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
@@ -275,6 +286,8 @@ Negative:
 - Without a cache between requests, a source gets one call per key per decision request, which is more calls than
   legacy sends for a cacheable PIP.
 - A permission scope service that answers 404 makes the agent deny where legacy reads an empty scope.
+- A subject whose `subject.id` is `null` or absent makes the agent deny where legacy reads its entitlements as an empty
+  list (R18).
 - A GENERAL PIP that answers 200 with a body that is not JSON makes the agent deny where legacy reads `null` (R15).
   With the PIP answering the text `v`, `subject.x IS NULL OR resource.a == 'y'` allows a resource with `a` equal to
   `n` in legacy and denies it in the agent; with `a` equal to `y` both allow. The parity case
