@@ -15,6 +15,8 @@
 package regogen
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -419,5 +421,56 @@ func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
 				t.Errorf("Project: %v, want an error that contains %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A list shared by the items of a bulk on the left of == or IS SUBSET is
+// looked up through its idIndex, which returns every id a group holds. A list
+// of n one-element lists that spell 0 each its own way has one group of one
+// leaf, so its deepIndex is looked up in one probe while its idIndex returns
+// n ids: 16 such lists are too big to look up, and 15 are not. From a token
+// claim the list fails the request with errIndexTooBig, and from a GENERAL
+// PIP it reads as the PIP failed, which a DENY rule turns into unknown.
+func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
+	spellings := func(n int) Resolved {
+		elems := make([]string, n)
+		for i := range elems {
+			elems[i] = fmt.Sprintf(`["0e%d"]`, i)
+		}
+		return resolved(t, "VALUE", "["+strings.Join(elems, ", ")+"]")
+	}
+	const pips = `{"name": "subject.t", "pipType": "TOKEN", "claim": "t"},
+		{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	opt := DefaultOptions()
+	opt.Decision = true
+	for _, op := range []string{"==", "IS SUBSET"} {
+		for _, n := range []int{maxLookup - 1, maxLookup} {
+			tooBig := n == maxLookup
+			t.Run(fmt.Sprintf("%s of %d spellings", op, n), func(t *testing.T) {
+				claim, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.t "+op+" resource.a", pips),
+					table(t), opt)
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+					Values: map[string]Resolved{`["subj","t"]`: spellings(n), keyA: resolved(t, "VALUE", `[["z"]]`)}}
+				if _, err := Project(claim, req); errors.Is(err, errIndexTooBig) != tooBig {
+					t.Errorf("Project with subject.t of %d spellings: err = %v, want errIndexTooBig %v", n, err, tooBig)
+				}
+				pip, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.g "+op+" resource.a", pips),
+					table(t), opt)
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				want := "permit"
+				if tooBig {
+					want = "unknown"
+				}
+				req.Values = map[string]Resolved{`["subj","g"]`: spellings(n), keyA: resolved(t, "VALUE", `[["z"]]`)}
+				if got := evalRule(t, pip, req, "decision"); got != want {
+					t.Errorf("decision with subject.g of %d spellings = %v, want %s", n, got, want)
+				}
+			})
+		}
 	}
 }
