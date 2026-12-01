@@ -521,8 +521,8 @@ func TestPIPFunction_PutsTheValuesOfTheURLInAsWritten(t *testing.T) {
 		{"every unreserved character in the query", inQuery, `aZ09-._~`, `http://g/u?id=aZ09-._~`},
 		{"dots inside a segment", inPath, `a..`, `http://g/r28s/a../roles`},
 		{"three dots", inPath, `...`, `http://g/r28s/.../roles`},
-		{"a value after a percent sign of the url", `{"name": "subject.g", "pipType": "GENERAL",
-			"url": "http://g/%${subject.id}"}`, `41`, `http://g/%41`},
+		{"a value after a complete escape of the url", `{"name": "subject.g", "pipType": "GENERAL",
+			"url": "http://g/%41${subject.id}"}`, `2E`, `http://g/%412E`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -651,6 +651,12 @@ func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
 			`the url holds ${subject.id} before its path, where no value is put`},
 		{"a placeholder in the fragment", "http://g/u#${subject.id}", "u1",
 			`the url holds ${subject.id} in its fragment, where no value is put`},
+		{"a percent sign before the placeholder", "http://g/u/%${subject.id}/roles", "2E",
+			`the url holds ${subject.id} right after a % that starts an escape, which the value would complete`},
+		{"a percent sign and a hex digit before the placeholder", "http://g/u/%2${subject.id}", "F",
+			`the url holds ${subject.id} right after a % that starts an escape, which the value would complete`},
+		{"a percent sign before the placeholder in the query", "http://g/u?id=%${subject.id}", "41",
+			`the url holds ${subject.id} right after a % that starts an escape, which the value would complete`},
 		{"a url of the scheme ftp", "ftp://g/${subject.id}", "u1",
 			`the url has the scheme ftp; a call is made over http or https`},
 	} {

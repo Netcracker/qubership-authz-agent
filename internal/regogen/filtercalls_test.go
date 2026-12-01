@@ -368,3 +368,31 @@ func TestACustomPredicateParameterOverAFailedSourceDeniesWhereItsRuleIsFalse(t *
 		})
 	}
 }
+
+// A GENERAL PIP whose whole body is a number or a boolean keeps its
+// placeholder in the predicate only where its declaration has no jsonPath
+// and a type other than JSON; a declaration of type JSON, or one of another
+// type with a jsonPath, which reads the whole body too, writes the value.
+func TestANumberBodyKeepsThePlaceholderOnlyForAnUntypedPIPWithoutJSONPath(t *testing.T) {
+	sets := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [
+		{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "c=in=(${subject.g})"}]}]}`
+	for _, tc := range []struct{ name, fields, body, want string }{
+		{"no type, no jsonPath", ``, `5`, `c=in=(${subject.g})`},
+		{"type REGULAR, no jsonPath", `"type": "REGULAR", `, `5`, `c=in=(${subject.g})`},
+		{"type JSON, no jsonPath", `"type": "JSON", `, `5`, `c=in=("5")`},
+		{"type JSON, no jsonPath, a boolean", `"type": "JSON", `, `true`, `c=in=("true")`},
+		{"type REGULAR with a jsonPath", `"type": "REGULAR", "jsonPath": "$.a", `, `5`, `c=in=("5")`},
+		{"type UUID with a jsonPath", `"type": "UUID", "jsonPath": "$.a", `, `5`, `c=in=("5")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pips := `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", ` + tc.fields +
+				`"url": "http://g", "requestAttributes": {}}]}`
+			fa, _ := filterCalls(t, sets, pips, "doc", "read", map[string]fixedAnswer{"g": {http.StatusOK, tc.body}})
+			if got := fa.Text[policyir.DialectRSQL]; got != tc.want {
+				t.Errorf("rsql = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -23,18 +23,19 @@ import (
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
-	"authz-agent/internal/regogen/spectables"
 )
 
 // pipSource checks decl, the declaration of a PIP that a condition of the
-// set set reads, and the TOKEN PIPs that its requestAttributes, and the
-// ${subject.id} of its url, put into its request.
+// set set reads, and the TOKEN PIPs that its requestAttributes put into its
+// request ([attrPIP]).
 //
 // A part that fails the PIP on every request that reaches its call is a
 // [Failure] of that PIP under set: a blank claim, which [tokenPIP]
 // reads as ERROR, and a url that [pipCall] never calls, because it reads the
-// resource, puts a placeholder before its path, or keeps a text that a url
-// refuses, such as the placeholder of another source. A jsonPath, a claim,
+// resource or [callURL] refuses it whatever the subject's id: it holds
+// another placeholder than ${subject.id}, holds ${subject.id} before its path,
+// in its fragment, or right after a %, or [regobuiltins.CheckURL] refuses
+// it. A jsonPath, a claim,
 // or a resource path of requestAttributes outside the subset package
 // jsonpath reads is a rejection placed at where: legacy reads a value there
 // and the agent cannot.
@@ -76,28 +77,14 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url reads the resource, which a call never puts in",
 			Filter: !resource})
 	default:
-		// a value of the subject can make a url that fails on another value
-		// work, as 41 makes the % before it an escape, so a url fails for
-		// good only where it fails on two
-		_, err := callURL(decl.URL, g.urlValue)
-		if _, err41 := callURL(decl.URL, func(expr string) jsonvalue.Value {
-			v := g.urlValue(expr)
-			if strings.HasPrefix(expr, "subject.") {
-				v = withText(v, "41")
-			}
-			return v
-		}); err != nil && err41 != nil {
+		// only ${subject.id} gets a value, of unreserved characters that
+		// complete no escape, so a url that fails on one value fails on
+		// every value
+		if _, err := callURL(decl.URL, g.urlValue); err != nil {
 			g.fail(Failure{Set: set, PIP: decl.Name, Reason: err.Error(), Filter: !resource})
 		}
 	}
 	var exprs []string
-	for _, m := range placeholderRE.FindAllStringSubmatch(decl.URL, -1) {
-		// a url gets a value for ${subject.id} alone: [callURL] fails the
-		// PIP for another placeholder, which reads no TOKEN PIP
-		if m[1] == urlPlaceholder {
-			exprs = append(exprs, m[1])
-		}
-	}
 	for _, k := range slices.Sorted(maps.Keys(decl.RequestAttributes)) {
 		v, err := jsonvalue.Decode([]byte(decl.RequestAttributes[k]))
 		if err != nil {
@@ -115,7 +102,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 	}
 	seen := map[string]bool{}
 	for _, expr := range exprs {
-		if p, ok := g.tree.PIP(expr); ok && p.Type == policyir.PIPToken && !seen[expr] {
+		if p, ok := attrPIP(expr, g.tree.PIP); ok && p.Type == policyir.PIPToken && !seen[expr] {
 			seen[expr] = true
 			token(p)
 		}
@@ -124,50 +111,15 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 }
 
 // urlValue returns a value that the placeholder expr of a url may put in on
-// some request, as [placeholderValue] gives it, and nil where it puts in none
-// on any. The subject's own attributes are those [SubjectOf] gives a token
-// that holds each claim they read, so subject.serviceAccount, which it leaves
-// NULL, puts in none; a HEADER or TOKEN PIP and the permissions of a tenant
-// with a MAPPING PIP give one, and [Module.ResolveSubject] leaves any other
-// absent, a permission scope key and a GENERAL PIP among them. [callURL]
-// asks it only for ${subject.id}.
+// some request, as [callURL] gets it from [subjectPlaceholder]: the subject's
+// id, read from a token that holds the claim sub, whatever PIP the tenant
+// declares under that name. [callURL] asks it only for ${subject.id}.
 func (g *gen) urlValue(expr string) jsonvalue.Value {
-	if p, ok := g.tree.PIP(expr); ok && p.Isolated == "" && (p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken) {
-		return "v"
-	}
 	req := &Request{}
-	if strings.HasPrefix(expr, "subject.") {
-		realm := jsonvalue.NewObject()
-		realm.Set("roles", []jsonvalue.Value{"v"})
-		claims := jsonvalue.NewObject()
-		for _, c := range []string{"sub", "preferred_username", "scope"} {
-			claims.Set(c, "v")
-		}
-		claims.Set("realm_access", realm)
-		SubjectOf(claims, false, SubjectRules{}).Apply(req)
-		if slices.ContainsFunc(g.tree.PIPs, func(p *policyir.PIP) bool {
-			return p.Type == policyir.PIPMapping && p.Isolated == ""
-		}) {
-			req.Values[keySubjPermissions] = Resolved{State: spectables.StateValue, Value: []jsonvalue.Value{"v"}}
-		}
-	}
-	v, _ := placeholderValue(expr, req, g.tree.PIP)
-	return v
-}
-
-// withText is v with each string in it, v itself or an item of a list, made
-// text.
-func withText(v jsonvalue.Value, text string) jsonvalue.Value {
-	switch x := v.(type) {
-	case string:
-		return text
-	case []jsonvalue.Value:
-		out := make([]jsonvalue.Value, len(x))
-		for i, e := range x {
-			out[i] = withText(e, text)
-		}
-		return out
-	}
+	claims := jsonvalue.NewObject()
+	claims.Set("sub", "v")
+	SubjectOf(claims, false, SubjectRules{}).Apply(req)
+	v, _ := subjectPlaceholder(expr, req)
 	return v
 }
 

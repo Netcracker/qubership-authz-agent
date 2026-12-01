@@ -315,9 +315,11 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 
 // callGeneral calls the GENERAL or FILTERED PIP decl and renders its value.
 // A call the agent does not make renders by the state of its record: no url
-// (PIP_NULL) keeps the placeholder, as a null body does; a refused subject
-// (ABSENT) is one null item, which prints as None; ERROR denies the filter,
-// and is noted as a call of the check path notes it ([noteFailedCall]).
+// (PIP_NULL) keeps the placeholder, as a null body does. Any other state
+// denies the filter (ADR-0099 R6) and is noted as a call of the check path
+// notes it ([noteFailedCall]): ABSENT, which an anonymous request gives, and
+// ERROR, which a refused url or a subject the agent does not send to a PIP
+// gives, such as a service account.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	keep := sourceValue{kind: valKeep, text: expr}
 	kind := valUUID
@@ -328,11 +330,8 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
 	} else if ok {
-		switch st {
-		case spectables.StatePIPNull:
+		if st == spectables.StatePIPNull {
 			return keep, nil
-		case spectables.StateAbsent:
-			return sourceValue{kind: kind, items: []jsonvalue.Value{nil}}, nil
 		}
 		noteFailedCall(s.ctx, q)
 		return sourceValue{}, errDenyAll
@@ -357,8 +356,10 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	case spectables.StatePIPEmpty:
 		return sourceValue{kind: valEmpty}, nil
 	case spectables.StateScalarOdd:
-		if jp == "" {
-			// a number or a boolean as the whole body: the placeholder stays
+		if decl.JSONPath == "" && decl.ReturnType != "JSON" {
+			// a number or a boolean as the whole body of a declaration
+			// without jsonPath and of a type other than JSON: the
+			// placeholder stays (scalar_body_placeholder=KEEP)
 			return keep, nil
 		}
 		return sourceValue{kind: kind, items: []jsonvalue.Value{r.Value}}, nil

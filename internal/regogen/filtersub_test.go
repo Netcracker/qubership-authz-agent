@@ -48,11 +48,12 @@ var placeholderKnown = map[string]string{}
 // placeholderStateRule is what the answer of a filter whose predicate names
 // a source must be when the source is in a state: DENY where the agent could
 // not read the source, a text where it read one, and a state outside either
-// is not asked about. ABSENT is a value of a subject attribute (no roles),
-// the lack of a source (no MAPPING PIP), and, for a GENERAL or FILTERED PIP,
-// an anonymous request the PIP is not called for, whose text keeps the
-// placeholder as written; no answer is decided for it, so none is required.
-// The other states without a rule belong to the resource.
+// is not asked about. ABSENT is a value of a subject attribute (no roles) and
+// the lack of a source (no MAPPING PIP), which render as no value, and, for a
+// GENERAL or FILTERED PIP, an anonymous request the PIP is not called for,
+// which denies; the answer depends on the source, so the state has no rule
+// here, and [TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP] checks
+// the remote one. The other states without a rule belong to the resource.
 var placeholderStateRule = map[spectables.State]string{
 	spectables.StateError:        FilterDeny,
 	spectables.StateValue:        FilterCondition,
@@ -797,8 +798,8 @@ func TestAPermissionScopeKeyMissingFromThePassDeniesTheFilter(t *testing.T) {
 
 // A placeholder of a GENERAL PIP the agent does not call renders by the state
 // of the call: a PIP without a url keeps the placeholder, as a null body does;
-// an anonymous request, for which no remote PIP is called, puts one null item,
-// printed as None; a url the agent cannot build denies the filter.
+// an anonymous request, for which no remote PIP is called, and a url the agent
+// cannot build deny the filter.
 func TestAPlaceholderOfAGeneralPIPTheAgentDoesNotCallRendersByTheStateOfTheCall(t *testing.T) {
 	preds := map[string]string{"sqlPredicate": "c IN (${subject.g})", "rsqlPredicate": "c=in=(${subject.g})"}
 	for _, tc := range []struct {
@@ -806,7 +807,7 @@ func TestAPlaceholderOfAGeneralPIPTheAgentDoesNotCallRendersByTheStateOfTheCall(
 		anonymous       bool
 		want, sql, rsql string
 	}{
-		{"an anonymous request", `"url": "http://g", `, true, FilterCondition, `c IN ('None')`, `c=in=("None")`},
+		{"an anonymous request", `"url": "http://g", `, true, FilterDeny, ``, ``},
 		{"a PIP without a url", ``, false, FilterCondition, `c IN (${subject.g})`, `c=in=(${subject.g})`},
 		{"a url over the resource", `"url": "http://g/${resource.a}", `, false, FilterDeny, ``, ``},
 	} {
@@ -890,5 +891,50 @@ func TestAFilterPlaceholderOverARefusedURLNotesTheRefusal(t *testing.T) {
 				t.Errorf("warnings with ${subject.id} = %s: %q, want %d", tc.id, log, tc.warned)
 			}
 		})
+	}
+}
+
+// An anonymous request calls no GENERAL or FILTERED PIP, and a filter whose
+// predicate reads one answers DENY under either rule effect and either
+// combining algorithm (ADR-0099 R6). The same tenant asked by a subject the
+// PIP answers for gives a filter condition, so the denial comes from the
+// anonymous request alone.
+func TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP(t *testing.T) {
+	answer := resolved(t, "VALUE", `["x", "y"]`)
+	for _, kind := range []string{"GENERAL", "FILTERED"} {
+		for _, effect := range []string{"ALLOW", "DENY"} {
+			for _, alg := range []string{"DENY_UNLESS_PERMIT", "PERMIT_UNLESS_DENY"} {
+				t.Run(kind+"/"+effect+"/"+alg, func(t *testing.T) {
+					rule := `{"ruleId": "r1", "target": "true", "effect": "` + effect + `", "tenantId": "t1",
+						"sqlPredicate": "c IN (${subject.g})", "rsqlPredicate": "c=in=(${subject.g})"}`
+					sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+						"target": "resourceType == 'doc'", "combiningAlgorithm": %[1]q, "tenantId": "t1",
+						"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": %[1]q,
+						"tenantId": "t1", "rules": [%[2]s]}]}]}`, alg, rule)
+					pips := `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "` + kind +
+						`", "url": "http://g", "requestAttributes": {}}]}`
+					exp, err := policyir.FromRegular([]byte(sets), []byte(pips))
+					if err != nil {
+						t.Fatalf("FromRegular: %v", err)
+					}
+					m, err := GenerateFilter(exp.Trees["t1"], table(t), DefaultOptions())
+					if err != nil {
+						t.Fatalf("GenerateFilter: %v", err)
+					}
+					anon := placeholderAnswer(t, m, placeholderSetup{req: Request{Anonymous: true}, answer: &answer})
+					if anon.Result != FilterDeny {
+						t.Errorf("anonymous check/filter(read) = %s %v, want %s", anon.Result, anon.Text, FilterDeny)
+					}
+					user := placeholderAnswer(t, m, placeholderSetup{req: Request{Values: subjectValues(t, `"u1"`)},
+						answer: &answer})
+					if alg == "PERMIT_UNLESS_DENY" && effect == "DENY" || alg == "DENY_UNLESS_PERMIT" && effect == "ALLOW" {
+						if user.Result != FilterCondition {
+							t.Errorf("check/filter(read) of user u1 = %s %v, want %s", user.Result, user.Text,
+								FilterCondition)
+						}
+					}
+				})
+			}
+		}
 	}
 }

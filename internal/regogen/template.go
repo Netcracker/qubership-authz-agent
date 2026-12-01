@@ -173,6 +173,14 @@ var negated = map[spectables.Operator]spectables.Operator{
 	spectables.OpNotMatch: spectables.OpMatch, spectables.OpIsNotSubset: spectables.OpIsSubset,
 }
 
+// elementRule maps each operator that compares the elements of its two
+// sides to the value rule its by_value cells name for that comparison.
+var elementRule = map[spectables.Operator]spectables.ValueRule{
+	spectables.OpIn:          spectables.RuleInAny,
+	spectables.OpContains:    spectables.RuleContainsAny,
+	spectables.OpContainsAny: spectables.RuleContainsAny,
+}
+
 // template returns the rows of a comparison between a value of class cl on the
 // left and one of class cr on the right, and false when no template covers the
 // pair. The cells say where a template applies, and the templates say how
@@ -263,6 +271,20 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 	}
 	lref, rref := L.ref != nil, R.ref != nil
 	net := lref && L.ref.Network || rref && R.ref.Network
+	if op == spectables.OpContains && rref && isRes(R.kind) && isListClass(cr) {
+		// a resource attribute on the right is one value, and no element
+		// equals a list (right_attribute_one_value,
+		// contains_right_attribute_list_false)
+		b.use(L, fieldElementKeys)
+		return out(spectables.RuleContainsRightAttributeList, dnfFalse, dnf{conj(L.bind(), R.bind())})
+	}
+	if rule, ok := elementRule[op]; ok && (cl == spectables.ClassNull && lref || cr == spectables.ClassNull && rref) {
+		// the rule compares the elements of the two sides, and a null holds
+		// no element and equals none, so a null on either side makes the
+		// comparison false; a null element on the side that ends the
+		// comparison fails it first, which the guard of template decides
+		return out(rule, dnfFalse, dnf{conj(L.bind(), R.bind())})
+	}
 	if op == spectables.OpEQ && (isStructureOrList(cl) && cr == spectables.ClassString && lref ||
 		cl == spectables.ClassString && isStructureOrList(cr) && rref) {
 		// a list or an object equals a string by its structure text under
@@ -392,12 +414,6 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 		t, f := b.eqLiteral(ref, lits.lit.keys, rc)
 		return out(spectables.RuleEq, t, dnf{f})
 	case spectables.OpIn:
-		if cl == spectables.ClassNull && lref {
-			// a null on the left is in no list; a null element on the right
-			// fails the comparison before the values are compared, which
-			// the guard of template decides
-			return out(spectables.RuleInAny, dnfFalse, dnf{conj(L.bind(), R.bind())})
-		}
 		if (cl == spectables.ClassList || isStructure(cl)) && lref && rref {
 			// a list or an object on the left is in the right when a string
 			// there equals its structure text
@@ -462,21 +478,6 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class) 
 	case spectables.OpContains, spectables.OpContainsAny:
 		listy := func(c spectables.Class) bool {
 			return isScalar(c) || c == spectables.ClassList || c == spectables.ClassPIPList || isStructure(c)
-		}
-		if op == spectables.OpContains && rref && isRes(R.kind) && isListClass(cr) {
-			// a resource attribute on the right is one value, and no element
-			// equals a list (right_attribute_one_value,
-			// contains_right_attribute_list_false)
-			b.use(L, fieldElementKeys)
-			return out(spectables.RuleContainsRightAttributeList, dnfFalse, dnf{conj(L.bind(), R.bind())})
-		}
-		if op == spectables.OpContains && lref && rref && (cl == spectables.ClassNull && listy(cr) ||
-			listy(cl) && cr == spectables.ClassNull) {
-			// a null holds no element and equals no element, so a null on
-			// either side contains nothing; a null element on the left fails
-			// the comparison before the values are compared, which the guard
-			// of template decides
-			return out(spectables.RuleContainsAny, dnfFalse, dnf{conj(L.bind(), R.bind())})
 		}
 		subjectList := cr == spectables.ClassList || cr == spectables.ClassNullElement ||
 			cr == spectables.ClassNested
