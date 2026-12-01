@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+
+	"authz-agent/test/suitecheck"
 )
 
 type stepResult struct {
@@ -37,7 +39,7 @@ type stepResult struct {
 // RuntimeSuite is the top-level Testify suite for runtime integration tests.
 // It bootstraps Keycloak tokens, uploads policies, and validates step coverage.
 type RuntimeSuite struct {
-	suite.Suite
+	suitecheck.Suite
 
 	cfg                     RuntimeConfig
 	validOrderReaderToken   string
@@ -56,6 +58,14 @@ type RuntimeSuite struct {
 
 func TestRuntimeSuite(t *testing.T) {
 	suite.Run(t, new(RuntimeSuite))
+}
+
+// TestMain fails a run in which no step of TestRuntimeSuite ran without skipping;
+// see [suitecheck.Main]. It lives in the file the integration tag builds, so
+// a run of the package's other tests without that tag is unaffected. A run
+// built with the tag fails when it selects only those tests.
+func TestMain(m *testing.M) {
+	suitecheck.Main(m, suitecheck.Names{Suite: "TestRuntimeSuite", Unit: "step"})
 }
 
 func (s *RuntimeSuite) SetupSuite() {
