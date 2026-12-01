@@ -64,10 +64,6 @@ const listOperandPIPs = `{"name": "subject.t", "pipType": "TOKEN", "claim": "t"}
 // since a list of the subject or a PIP on its right is compared only where
 // it holds one value.
 func TestBulkCostOfAListComparisonIsLinearInTheItemsAndASharedList(t *testing.T) {
-	type operand = struct {
-		name, key string
-		shared    bool
-	}
 	for _, op := range []struct {
 		name, elem string
 		// holds answers the comparison of a shared list with one that
