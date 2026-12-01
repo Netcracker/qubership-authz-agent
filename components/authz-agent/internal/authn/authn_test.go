@@ -456,9 +456,9 @@ func TestResolveIssuer_RefusesAnAnswerOfOnlyDots(t *testing.T) {
 
 // TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure: with
 // no address of tenant-manager, a discovery failure for an issuer whose last
-// path segment has the shape of a realm name says that the segment was not
-// looked up; with an address, or with no such segment, the failure says
-// nothing of it.
+// path segment has the shape of a realm name ends with what to set if the
+// segment is a tenant display name; with an address, or with no such segment,
+// the failure says nothing of it.
 func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing.T) {
 	srv := idp(t)
 	tenantManager := httptest.NewServer(http.NotFoundHandler())
@@ -468,7 +468,7 @@ func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing
 	}{
 		{"no address", srv.URL + "/realms/default", "",
 			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration" +
-				", and 'default' was not looked up as a tenant display name because AUTHZ_TENANT_MANAGER_URL is empty"},
+				"; if 'default' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name"},
 		{"an address", srv.URL + "/realms/default", tenantManager.URL,
 			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration"},
 		{"no address and a last segment that is no realm name", srv.URL + "/realms/de fault", "",
