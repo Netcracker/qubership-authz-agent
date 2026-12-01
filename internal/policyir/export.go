@@ -61,22 +61,26 @@ type Element struct {
 	Reason string
 }
 
-// String names the element by its kind, its position, and its ID, followed
-// by the reason, such as `policy set 3 "s": status INACTIVE`.
+// String names the element by its kind, its position, and its ID as
+// [quoted] cuts it, followed by the reason, such as
+// `policy set 3 "s": status INACTIVE`.
 func (e Element) String() string {
 	s := e.Kind
 	if e.Index >= 0 {
 		s += " " + strconv.Itoa(e.Index)
 	}
 	if e.ID != "" {
-		s += " " + strconv.Quote(e.ID)
+		s += " " + quoted(e.ID)
 	}
 	return s + ": " + e.Reason
 }
 
-// Identity returns e with the Index -1. An element inserted ahead of e in
-// the export changes the position of e and nothing else, so two loads of the
-// export compare their elements by identity.
+// Identity returns e with the Index -1. A top-level element inserted ahead
+// of e in the export changes the position of e and nothing else, so two loads
+// of the export compare their elements by identity. The Reason keeps the
+// position of a node it names whose label a sibling shares, as in
+// `rule "r" #1`, so a sibling of that label inserted ahead of the node changes
+// the identity too.
 func (e Element) Identity() Element {
 	e.Index = -1
 	return e
@@ -233,7 +237,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		}
 		if !topLevelApplies(head.Status) {
 			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "status "+head.Status))
+			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "status "+clip(head.Status)))
 			continue
 		}
 		if _, ok := copyOf[i]; ok {
@@ -655,26 +659,18 @@ func textOf(f *string) string {
 
 // blankText reports whether the export writes the text field f and the cut
 // left nothing of it: f was empty or held only characters up to U+0020. Such
-// a target, condition, combiningAlgorithm, or effect isolates the node that
-// holds it, with the reason [blankReason] gives, rather than reading as the
-// field left out.
+// a target, condition, combiningAlgorithm, or effect isolates the policy or
+// the set that holds it, with the reason [blankReason] gives, rather than
+// reading as the field left out.
 func blankText(f *string) bool {
 	return f != nil && *f == ""
 }
 
-// blankReason is the reason a node is isolated for blank text in field, which
-// is spelled as a [Place] is, such as rule_effect.
+// blankReason is the reason a node is isolated for blank text in field,
+// spelled as the export spells the key, such as combiningAlgorithm.
 func blankReason(field string) string {
-	return fmt.Sprintf("the text at %s is blank", field)
+	return "the " + field + " is blank"
 }
-
-// The fields other than a target or a condition whose blank text isolates its
-// node, spelled for [blankReason].
-const (
-	fieldSetAlgorithm    = "set_combining_algorithm"
-	fieldPolicyAlgorithm = "policy_combining_algorithm"
-	fieldRuleEffect      = "rule_effect"
-)
 
 // algorithmOf reads the name of a combining algorithm.
 func algorithmOf(a string) (Algorithm, error) {
@@ -687,22 +683,28 @@ func algorithmOf(a string) (Algorithm, error) {
 type setBuilder struct {
 	vars *int
 	// notes collects a line per policy or set the builder isolates, starting
-	// with path.
+	// with the path from the top-level set.
 	notes *[]string
 	// at is the path of nested sets from the top-level set to the set being
 	// built, nil at the top-level set, which the note's element names.
 	at *node
+	// nested counts the sets above the set being built, 0 for a top-level
+	// set.
+	nested int
+	// quiet marks a set under an isolated or always-failing one, which the
+	// builder reads for its errors and its depth and notes nothing of.
+	quiet bool
 }
 
-// isolate records that the builder isolates the node named by label, which is
-// empty for the set being built, for the reason why. The note names the
-// nested sets above the node as [shortPath] shortens them.
-func (b setBuilder) isolate(label, why string) {
-	n := b.at
-	if label != "" {
-		n = n.child(label)
+// isolate records that the builder isolates the node at n, nil for the
+// top-level set, for the reason why. Nothing is recorded under an isolated or
+// always-failing set, or inside a set deeper than [MaxSetDepth], which
+// refuses its tenant whole; a note so names at most MaxSetDepth sets.
+func (b setBuilder) isolate(n *node, why string) {
+	if b.quiet || b.nested >= MaxSetDepth {
+		return
 	}
-	where := shortPath(n, false, ": ", false)
+	where := n.join(true, ": ")
 	if where != "" {
 		where += ": "
 	}
@@ -710,11 +712,13 @@ func (b setBuilder) isolate(label, why string) {
 }
 
 // groupRefused returns the reason [conditionRefused] gives for
-// the first condition of g that it refuses, or "" when there is none.
+// the first condition of g that it refuses, after the rule of the export that
+// holds it, or "" when there is none.
 func groupRefused(g *SimplifiedGroup) string {
-	for _, p := range g.Policies {
+	rules := labels(g.Policies, func(p *SimplifiedPolicy) string { return "rule " + quoted(p.ID) })
+	for i, p := range g.Policies {
 		if why := conditionRefused(p.Condition); why != "" {
-			return why
+			return rules[i].String() + ": " + why
 		}
 	}
 	return ""
@@ -728,18 +732,18 @@ func foreignElement(s *exportSet, tenant string) string {
 	for i := range s.Policies {
 		p := &s.Policies[i]
 		if foreign(p.TenantID) {
-			return fmt.Sprintf("policy %q has tenantId %q", p.PolicyID, *p.TenantID)
+			return fmt.Sprintf("policy %s has tenantId %s", quoted(p.PolicyID), quoted(*p.TenantID))
 		}
 		for j := range p.Rules {
 			if r := &p.Rules[j]; foreign(r.TenantID) {
-				return fmt.Sprintf("rule %q has tenantId %q", r.RuleID, *r.TenantID)
+				return fmt.Sprintf("rule %s has tenantId %s", quoted(r.RuleID), quoted(*r.TenantID))
 			}
 		}
 	}
 	for i := range s.PolicySets {
 		k := &s.PolicySets[i]
 		if foreign(k.TenantID) {
-			return fmt.Sprintf("policy set %q has tenantId %q", k.PolicySetID, *k.TenantID)
+			return fmt.Sprintf("policy set %s has tenantId %s", quoted(k.PolicySetID), quoted(*k.TenantID))
 		}
 		if reason := foreignElement(k, tenant); reason != "" {
 			return reason
@@ -749,7 +753,10 @@ func foreignElement(s *exportSet, tenant string) string {
 }
 
 // set builds s. iterVar is the var of the innermost iterate around s, which
-// its own target reads; its children read the var of its own iterate.
+// its own target reads; its children read the var of its own iterate. A set
+// that is isolated or always fails has its policies and nested sets read all
+// the same, so an error in them fails the load as it does under any other
+// set, and keeps its nested sets in [PolicySet.Nested].
 func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	alg, err := algorithmOf(textOf(s.CombiningAlgorithm))
 	if err != nil {
@@ -759,51 +766,67 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID, Algorithm: alg,
 		Target: condition(s.Target, PlaceSetTarget, iterVar),
 	}
-	if why := conditionRefused(ps.Target); why != "" {
-		b.isolate("", why)
-		ps.Target, ps.Isolated = trueCondition(PlaceSetTarget), why
-		return ps, nil
+	why := conditionRefused(ps.Target)
+	if why != "" {
+		ps.Target = trueCondition(PlaceSetTarget)
+	} else if blankText(s.CombiningAlgorithm) {
+		why = blankReason("combiningAlgorithm")
 	}
-	if blankText(s.CombiningAlgorithm) {
-		why := blankReason(fieldSetAlgorithm)
-		b.isolate("", why)
-		ps.Isolated = why
-		return ps, nil
+	// cb builds the children of s. Under a set the agent does not evaluate,
+	// it counts the iterates apart, so the vars of the evaluated iterates
+	// after s are numbered as if s held none.
+	cb := b
+	if why != "" {
+		cb.quiet, cb.vars = true, new(int)
 	}
 	inner := iterVar
 	if it := s.Iterate; it != nil {
 		ia, err := algorithmOf(it.CombiningAlgorithm)
 		switch {
 		case it.Foreach != "subject.permissionScope":
-			ps.AlwaysFails = fmt.Sprintf("iterate foreach %q", it.Foreach)
+			ps.AlwaysFails = fmt.Sprintf("iterate foreach %s", quoted(it.Foreach))
 		case it.CombiningAlgorithm == "":
 			ps.AlwaysFails = "iterate without a combiningAlgorithm"
 		case err != nil:
-			ps.AlwaysFails = "iterate " + err.Error()
+			ps.AlwaysFails = "iterate " + clip(err.Error())
 		default:
-			*b.vars++
-			inner = fmt.Sprintf("iterate%d", *b.vars)
+			*cb.vars++
+			inner = fmt.Sprintf("iterate%d", *cb.vars)
 			ps.Iterate = &Iterate{Var: inner, Algorithm: ia}
 		}
 		if ps.AlwaysFails != "" {
-			return ps, nil
+			cb.quiet, cb.vars = true, new(int)
 		}
 	}
+	policies := labels(s.Policies, func(p exportPolicy) string { return "policy " + quoted(p.PolicyID) })
 	for i := range s.Policies {
-		p, err := b.policy(&s.Policies[i], inner)
+		p, err := cb.policy(cb.at.at(policies[i]), &s.Policies[i], inner)
 		if err != nil {
 			return nil, within(fmt.Sprintf("policy %q", s.Policies[i].PolicyID), err)
 		}
 		ps.Policies = append(ps.Policies, p)
 	}
+	sets := labels(s.PolicySets, func(k exportSet) string { return "policy set " + quoted(k.PolicySetID) })
 	for i := range s.PolicySets {
-		kb := b
-		kb.at = b.at.atSet(sibling{label: fmt.Sprintf("policy set %q", s.PolicySets[i].PolicySetID), pos: -1})
+		kb := cb
+		kb.at, kb.nested = cb.at.at(sets[i]), cb.nested+1
 		k, err := kb.set(&s.PolicySets[i], inner)
 		if err != nil {
 			return nil, within(fmt.Sprintf("policy set %q", s.PolicySets[i].PolicySetID), err)
 		}
 		ps.Sets = append(ps.Sets, k)
+	}
+	if b.quiet {
+		ps.Policies = nil
+	}
+	if why == "" && ps.AlwaysFails == "" {
+		return ps, nil
+	}
+	ps.Nested = ps.Sets
+	ps.Iterate, ps.Policies, ps.Sets = nil, nil, nil
+	if why != "" {
+		b.isolate(b.at, why)
+		ps.Isolated, ps.AlwaysFails = why, ""
 	}
 	return ps, nil
 }
@@ -840,7 +863,8 @@ func within(label string, err error) error {
 	return &nodeError{labels: []string{label}, err: err}
 }
 
-func (b setBuilder) policy(p *exportPolicy, iterVar string) (*Policy, error) {
+// policy builds p, which stands at the node at.
+func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, error) {
 	alg, err := algorithmOf(textOf(p.CombiningAlgorithm))
 	if err != nil {
 		return nil, err
@@ -869,18 +893,23 @@ func (b setBuilder) policy(p *exportPolicy, iterVar string) (*Policy, error) {
 	if why != "" {
 		target = trueCondition(PlacePolicyTarget)
 	} else if blankText(p.CombiningAlgorithm) {
-		why = blankReason(fieldPolicyAlgorithm)
+		why = blankReason("combiningAlgorithm")
 	}
+	rules := labels(out.Rules, ruleLabel)
 	for i := 0; why == "" && i < len(out.Rules); i++ {
-		if why = conditionRefused(out.Rules[i].Target); why == "" {
-			why = conditionRefused(out.Rules[i].Condition)
+		w := conditionRefused(out.Rules[i].Target)
+		if w == "" {
+			w = conditionRefused(out.Rules[i].Condition)
 		}
-		if why == "" && blankText(p.Rules[i].Effect) {
-			why = blankReason(fieldRuleEffect)
+		if w == "" && blankText(p.Rules[i].Effect) {
+			w = blankReason("effect")
+		}
+		if w != "" {
+			why = rules[i].String() + ": " + w
 		}
 	}
 	if why != "" {
-		b.isolate(fmt.Sprintf("policy %q", out.ID), why)
+		b.isolate(at, why)
 		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm, Target: target, Isolated: why}, nil
 	}
 	return out, nil
@@ -1277,10 +1306,30 @@ type keyPath struct {
 	key    string // the member key, for a member
 	index  int    // the element index, for an array element
 	elem   bool   // whether the step is an array element
+	// sets counts the steps of the path that are elements of an array under
+	// the key policySets.
+	sets int
 }
 
-// String returns the path as keys joined by dots, with each array index in
-// brackets: policies[0].rules[1].name.
+// nested returns the sets of p, 0 for the document itself.
+func (p *keyPath) nested() int {
+	if p == nil {
+		return 0
+	}
+	return p.sets
+}
+
+// setsArray returns 1 where p is the array under the key policySets, 0
+// otherwise.
+func (p *keyPath) setsArray() int {
+	if p != nil && !p.elem && p.key == "policySets" {
+		return 1
+	}
+	return 0
+}
+
+// String returns the path as keys, each as [clip] cuts it, joined by dots,
+// with each array index in brackets: policies[0].rules[1].name.
 func (p *keyPath) String() string {
 	var steps []*keyPath
 	for ; p != nil; p = p.parent {
@@ -1292,9 +1341,9 @@ func (p *keyPath) String() string {
 		case s.elem:
 			fmt.Fprintf(&b, "[%d]", s.index)
 		case b.Len() > 0:
-			b.WriteString("." + s.key)
+			b.WriteString("." + clip(s.key))
 		default:
-			b.WriteString(s.key)
+			b.WriteString(clip(s.key))
 		}
 	}
 	return b.String()
@@ -1318,6 +1367,10 @@ type exactFilter struct {
 }
 
 // unknownKey is a key the filter dropped: its offset in data and its path.
+// The filter records a key only where fewer than [MaxSetDepth] elements of
+// policySets arrays hold it: a set deeper than that refuses its tenant whole,
+// and the path of a recorded key so has a bound that the depth of the export
+// does not move.
 type unknownKey struct {
 	at   int
 	path string
@@ -1361,8 +1414,8 @@ func (f *exactFilter) object(i int, t reflect.Type, at *keyPath) {
 		j = skipSpace(f.data, skipSpace(f.data, keyEnd)+1)
 		if k := slices.IndexFunc(fields, func(e exactField) bool { return e.name == name }); k >= 0 {
 			last[k] = j
-		} else if !slices.Contains(ignoredKeysOf(t), name) {
-			f.unknown = append(f.unknown, unknownKey{at: j, path: (&keyPath{parent: at, key: name}).String()})
+		} else if !slices.Contains(ignoredKeysOf(t), name) && at.nested() < MaxSetDepth {
+			f.unknown = append(f.unknown, unknownKey{at: j, path: (&keyPath{parent: at, key: name, sets: at.nested()}).String()})
 		}
 		j = f.next(j)
 	}
@@ -1377,7 +1430,7 @@ func (f *exactFilter) object(i int, t reflect.Type, at *keyPath) {
 		}
 		first = false
 		f.out.WriteString(`"` + fields[k].name + `":`)
-		f.value(j, fields[k].typ, &keyPath{parent: at, key: fields[k].name})
+		f.value(j, fields[k].typ, &keyPath{parent: at, key: fields[k].name, sets: at.nested()})
 	}
 	f.out.WriteByte('}')
 }
@@ -1390,7 +1443,7 @@ func (f *exactFilter) array(i int, elem reflect.Type, at *keyPath) {
 		if j != start {
 			f.out.WriteByte(',')
 		}
-		f.value(j, elem, &keyPath{parent: at, index: n, elem: true})
+		f.value(j, elem, &keyPath{parent: at, index: n, elem: true, sets: at.nested() + at.setsArray()})
 	}
 	f.out.WriteByte(']')
 }

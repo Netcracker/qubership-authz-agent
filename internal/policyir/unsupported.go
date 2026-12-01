@@ -51,15 +51,16 @@ const (
 var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, FormPIPExtension}
 
 // MaxSetDepth is the deepest a set may nest, a top-level set being at depth
-// 1. A tenant with a deeper set is refused whole, for check/resource as for
-// check/filter, where the legacy service executes a set at any depth. The text
-// of a check/filter answer doubles with every two levels whose algorithms
-// alternate between one that writes the denied rows into the allowed ones
-// (DENY_OVERRIDES) and one that writes the allowed rows into the denied ones
-// (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without a bound it grows
-// exponentially with the depth. The bound is the depth past which ADR-0099
-// R12 has check/filter answer DENY, and since the load refuses every deeper
-// set, the filter never reaches that bound of its own.
+// 1. A tenant with a deeper set is refused whole, for check/resource and
+// check/filter alike (ADR-0100 R14), though the legacy service executes a set
+// at any depth; every set counts, a set the agent does not evaluate and the
+// sets under it included. The text of a check/filter answer doubles with every
+// two levels whose algorithms alternate between one that writes the denied
+// rows into the allowed ones (DENY_OVERRIDES) and one that writes the allowed
+// rows into the denied ones (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without
+// a bound it grows exponentially with the depth. ADR-0099 R12 also has
+// check/filter answer DENY past this depth; since the load refuses every
+// deeper set, that DENY fires on no loaded tree.
 const MaxSetDepth = 8
 
 // Unsupported stands for an atom or an operand the agent cannot execute yet.
@@ -150,8 +151,8 @@ type Warning struct {
 	// node is Where without the positions of the siblings that share an ID.
 	node string
 	Kind WarningKind
-	// Atom is the comparison of a WarnIsM2MComparison, empty for the other
-	// kinds.
+	// Atom is the comparison of a WarnIsM2MComparison, as [clip] cuts it,
+	// empty for the other kinds.
 	Atom string
 }
 
@@ -177,7 +178,7 @@ func (w Warning) Identity() Warning {
 }
 
 func warning(where *node, kind WarningKind, atom string) Warning {
-	return Warning{Where: where.String(), node: where.path(false), Kind: kind, Atom: atom}
+	return Warning{Where: where.String(), node: where.join(false, " > "), Kind: kind, Atom: clip(atom)}
 }
 
 // Warnings lists, in tree order, the parts of the tree the agent evaluates
@@ -210,6 +211,12 @@ func (t *Tree) Warnings() []Warning {
 // with its depth, a top-level set being at depth 1, and whether a set above it
 // has iterate; and rule, where rule is not nil, for every rule of a set, after
 // the conditions of the rule.
+//
+// Of a set deeper than [MaxSetDepth], which refuses its tenant whole, walk
+// calls set alone and visits nothing inside it, so no path it passes holds
+// more than MaxSetDepth+1 sets. Under a set with [PolicySet.Isolated] or
+// [PolicySet.AlwaysFails], walk calls set for each set of [PolicySet.Nested]
+// and of the sets in it, and visits no condition or rule.
 func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, s *PolicySet, depth int, iterating bool),
 	rule func(where *node, r *Rule)) {
 	visit := func(where *node, c *Condition) {
@@ -225,34 +232,47 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 			visit(group.at(policies[j]).child("condition"), p.Condition)
 		}
 	}
-	var visitSet func(here *node, s *PolicySet, depth int, iterating bool)
-	visitSet = func(here *node, s *PolicySet, depth int, iterating bool) {
+	// hidden marks a set under an isolated or always-failing one.
+	var visitSet func(here *node, s *PolicySet, depth int, iterating, hidden bool)
+	visitSet = func(here *node, s *PolicySet, depth int, iterating, hidden bool) {
 		if set != nil {
 			set(here, s, depth, iterating)
 		}
-		visit(here.child("target"), s.Target)
-		policies := labels(s.Policies, policyLabel)
-		for i, p := range s.Policies {
-			pp := here.at(policies[i])
-			visit(pp.child("target"), p.Target)
-			rules := labels(p.Rules, ruleLabel)
-			for j, r := range p.Rules {
-				rp := pp.at(rules[j])
-				visit(rp.child("target"), r.Target)
-				visit(rp.child("condition"), r.Condition)
-				if rule != nil {
-					rule(rp, r)
+		if depth > MaxSetDepth {
+			return
+		}
+		if !hidden {
+			visit(here.child("target"), s.Target)
+			policies := labels(s.Policies, policyLabel)
+			for i, p := range s.Policies {
+				pp := here.at(policies[i])
+				visit(pp.child("target"), p.Target)
+				rules := labels(p.Rules, ruleLabel)
+				for j, r := range p.Rules {
+					rp := pp.at(rules[j])
+					visit(rp.child("target"), r.Target)
+					visit(rp.child("condition"), r.Condition)
+					if rule != nil {
+						rule(rp, r)
+					}
 				}
 			}
 		}
-		children := labels(s.Sets, setLabel)
-		for i, c := range s.Sets {
-			visitSet(here.atSet(children[i]), c, depth+1, iterating || s.Iterate != nil)
+		sets := s.Sets
+		if len(s.Nested) > 0 {
+			sets, hidden = s.Nested, true
+		}
+		if hidden && set == nil {
+			return
+		}
+		children := labels(sets, setLabel)
+		for i, c := range sets {
+			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil, hidden)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		visitSet((*node)(nil).atSet(top[i]), s, 1, false)
+		visitSet((*node)(nil).at(top[i]), s, 1, false, false)
 	}
 }
 
@@ -280,12 +300,12 @@ func (t *Tree) EachPredicates(f func(where string, p Predicates)) {
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			set(here.atSet(children[i]), c)
+			set(here.at(children[i]), c)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		set((*node)(nil).atSet(top[i]), s)
+		set((*node)(nil).at(top[i]), s)
 	}
 }
 
@@ -322,11 +342,14 @@ func labels[T any](nodes []T, label func(T) string) []sibling {
 	return out
 }
 
+// The label functions name a node by its kind and its ID, as [quoted] cuts
+// the ID.
+
 func groupLabel(g *SimplifiedGroup) string {
-	return fmt.Sprintf("simplified %q/%q/%q", g.Domain, g.Component, g.ResourceType)
+	return "simplified " + quoted(g.Domain) + "/" + quoted(g.Component) + "/" + quoted(g.ResourceType)
 }
 
-func simplifiedPolicyLabel(p *SimplifiedPolicy) string { return fmt.Sprintf("policy %q", p.ID) }
-func setLabel(s *PolicySet) string                     { return fmt.Sprintf("set %q", s.ID) }
-func policyLabel(p *Policy) string                     { return fmt.Sprintf("policy %q", p.ID) }
-func ruleLabel(r *Rule) string                         { return fmt.Sprintf("rule %q", r.ID) }
+func simplifiedPolicyLabel(p *SimplifiedPolicy) string { return "policy " + quoted(p.ID) }
+func setLabel(s *PolicySet) string                     { return "set " + quoted(s.ID) }
+func policyLabel(p *Policy) string                     { return "policy " + quoted(p.ID) }
+func ruleLabel(r *Rule) string                         { return "rule " + quoted(r.ID) }

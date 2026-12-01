@@ -50,9 +50,10 @@ func repeated(n int, format string) string {
 }
 
 // loadCost loads doc and renders the text of every warning and dropped
-// element of tenant t, as /health lists them. It returns that text's length
-// and the bytes of heap that the export, its tree, and the text keep.
-func loadCost(t *testing.T, doc []byte) (kept uint64, text int) {
+// element of tenant t, as /health lists them. It returns how many they are,
+// that text's length, and the bytes of heap that the export, its tree, and
+// the text keep.
+func loadCost(t *testing.T, doc []byte) (kept uint64, notes, text int) {
 	t.Helper()
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -78,33 +79,56 @@ func loadCost(t *testing.T, doc []byte) (kept uint64, text int) {
 	for _, l := range lines {
 		text += len(l)
 	}
-	return after.HeapAlloc - before.HeapAlloc, text
+	return after.HeapAlloc - before.HeapAlloc, len(lines), text
 }
 
-// The text of the warnings and the isolation notes of a load, and the heap
-// the load keeps, stay within a few times the size of the export however deep
-// its sets nest: a note names a node by the top-level set and the innermost
-// set above it, not by every set between them.
-func TestFromRegularKeepsTextWithinAFewTimesTheExportForADeepChain(t *testing.T) {
+// A load keeps at most maxNoteBytes of text for each noted node, and no more
+// notes than the export has noted nodes, for IDs of 20000 bytes, for unknown
+// keys, and for sets nested 8 and 500 deep. The heap the load keeps stays
+// within twenty times the size of these exports, each of which carries at
+// least 20 bytes per noted node.
+func TestFromRegularKeepsBoundedTextPerNotedNode(t *testing.T) {
 	const depth, n = 500, 10000
+	longID := strings.Repeat("a", 20000)
+	top := func(id, policies string) []byte {
+		return []byte(fmt.Sprintf(`{"policySets": [{"tenantId": "t", "policySetId": %q, "policies": [%s]}]}`, id, policies))
+	}
 	for _, tc := range []struct {
-		name   string
-		policy string
+		name string
+		doc  []byte
+		// nodes counts the noted nodes of doc.
+		nodes int
 	}{
-		{"rules without an effect", `{"policyId": "p", "rules": [` +
-			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true"}`) + `]}`},
-		{"policies with a blank target", repeated(n, `{"policyId": "p%d", "tenantId": "t", "target": " ", "rules": []}`)},
+		{"rules without an effect 500 sets deep", deepExport(depth, `{"policyId": "p", "rules": [`+
+			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true"}`)+`]}`), n},
+		{"policies with a blank target 500 sets deep",
+			deepExport(depth, repeated(n, `{"policyId": "p%d", "tenantId": "t", "target": " ", "rules": []}`)), n},
+		{"rules with an unknown key 500 sets deep", deepExport(depth, `{"policyId": "p", "rules": [`+
+			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "x": 0}`)+`]}`), n},
+		{"rules without an effect 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p", "rules": [`+
+			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true"}`)+`]}`), n},
+		{"rules with an unknown key 8 sets deep", deepExport(MaxSetDepth, `{"policyId": "p", "rules": [`+
+			repeated(n, `{"ruleId": "r%d", "tenantId": "t", "target": "true", "effect": "ALLOW", "x": 0}`)+`]}`), n},
+		{"a policy with 10000 unknown keys 500 sets deep", deepExport(depth, `{"policyId": "p", `+
+			repeated(n, `"x%d": 0`)+`}`), n},
+		{"a set ID of 20000 bytes over policies whose rule has no effect",
+			top(longID, repeated(2000, `{"policyId": "p%d", "rules": [{"ruleId": "r"}]}`)), 2000},
+		{"a set ID of 20000 bytes over policies with a blank target",
+			top(longID, repeated(2000, `{"policyId": "p%d", "target": " ", "rules": [{"ruleId": "r"}]}`)), 2000},
+		{"a policy ID of 20000 bytes over rules without an effect",
+			top("s", fmt.Sprintf(`{"policyId": %q, "rules": [%s]}`, longID, repeated(2000, `{"ruleId": "r%d"}`))), 2000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := deepExport(depth, tc.policy)
-			kept, text := loadCost(t, doc)
-			if limit := 10 * len(doc); text > limit {
-				t.Errorf("the warnings and dropped elements hold %d bytes of text, want at most %d, ten times the %d-byte export",
-					text, limit, len(doc))
+			kept, notes, text := loadCost(t, tc.doc)
+			if notes > tc.nodes {
+				t.Errorf("%d warnings and dropped elements, want at most %d, one per noted node", notes, tc.nodes)
 			}
-			if limit := uint64(20 * len(doc)); kept > limit {
+			if limit := notes * maxNoteBytes; text > limit {
+				t.Errorf("%d warnings and dropped elements hold %d bytes of text, want at most %d", notes, text, limit)
+			}
+			if limit := uint64(20 * len(tc.doc)); kept > limit {
 				t.Errorf("the load keeps %d bytes of heap, want at most %d, twenty times the %d-byte export",
-					kept, limit, len(doc))
+					kept, limit, len(tc.doc))
 			}
 		})
 	}

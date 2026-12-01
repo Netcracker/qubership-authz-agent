@@ -255,10 +255,10 @@ func TestFromRegularReadsAGlobalPolicyAsARegularSet(t *testing.T) {
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`), nil},
 		{"a global policy with a blank policy target", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": " ", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`),
-			[]string{`policy set 0 "s": policy "": isolated: the text at policy_target is blank`}},
+			[]string{`policy set 0 "s": policy "": isolated: the target is blank`}},
 		{"a global policy with a blank rule condition", resourceTypeAllSet("ALL", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
-			"condition": " "}]}]`), []string{`policy set 0 "s": policy "": isolated: the text at rule_condition is blank`}},
+			"condition": " "}]}]`), []string{`policy set 0 "s": policy "": isolated: rule "r1": the condition is blank`}},
 		{"a set of type DEFAULT with the target true", strings.Replace(resourceTypeAllSet("C", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "operation == 'READ'", "rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.a == 'y'"}]}]`),
 			`"type": "SIMPLIFIED"`, `"type": "DEFAULT"`, 1), nil},
@@ -743,38 +743,42 @@ func TestFromRegularIsolatesAPolicyWithAPatternRegexpRefuses(t *testing.T) {
 	const controlDump = "  policy \"p2\" name=\"\" algorithm=absent\n" +
 		"    rule \"r2\" name=\"\" effect=ALLOW\n" +
 		"      condition[rule_condition]: resource.uri MATCH pattern(\"a|b\")\n"
-	isolated := fmt.Sprintf("    isolated: %q\n", refusedPattern)
+	// isolated is the note of a pattern in rule r1, policyIsolated of one in
+	// the policy target.
+	ruleNote := `rule "r1": ` + refusedPattern
+	isolated := fmt.Sprintf("    isolated: %q\n", ruleNote)
+	policyIsolated := fmt.Sprintf("    isolated: %q\n", refusedPattern)
 	cases := []struct {
-		name, policy, wantDump string
+		name, policy, wantDump, note string
 	}{
 		{"a rule condition", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.uri MATCH a)|(b"}]}`,
 			"  policy \"p1\" name=\"\" algorithm=absent\n" + isolated +
-				"    target[policy_target]: resourceType EQ \"R\"\n"},
+				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"a rule target under NOT MATCH", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "resource.uri NOT MATCH a)|(b"}]}`,
 			"  policy \"p1\" name=\"\" algorithm=absent\n" + isolated +
-				"    target[policy_target]: resourceType EQ \"R\"\n"},
+				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"a rule condition after a comparison", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.b == 'x' AND resource.uri MATCH a)|(b"}]}`,
 			"  policy \"p1\" name=\"\" algorithm=absent\n" + isolated +
-				"    target[policy_target]: resourceType EQ \"R\"\n"},
+				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"a rule condition after subject.isM2M", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "subject.isM2M AND resource.uri MATCH a)|(b"}]}`,
 			"  policy \"p1\" name=\"\" algorithm=absent\n" + isolated +
-				"    target[policy_target]: resourceType EQ \"R\"\n"},
+				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"a rule condition after a pattern that compiles", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.v MATCH a|b AND resource.uri MATCH a)|(b"}]}`,
 			"  policy \"p1\" name=\"\" algorithm=absent\n" + isolated +
-				"    target[policy_target]: resourceType EQ \"R\"\n"},
+				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"the second disjunct of a rule condition", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "resource.b == 'x' OR resource.uri MATCH a)|(b"}]}`,
 			"  policy \"p1\" name=\"\" algorithm=absent\n" + isolated +
-				"    target[policy_target]: resourceType EQ \"R\"\n"},
+				"    target[policy_target]: resourceType EQ \"R\"\n", ruleNote},
 		{"the policy target", `{"policyId": "p1", "name": "N1", "combiningAlgorithm": "PERMIT_UNLESS_DENY",
 			"target": "resource.uri MATCH a)|(b", "rules": [{"ruleId": "r1", "effect": "ALLOW"}]}`,
-			"  policy \"p1\" name=\"N1\" algorithm=PERMIT_UNLESS_DENY\n" + isolated +
-				"    target[policy_target]: TRUE\n"},
+			"  policy \"p1\" name=\"N1\" algorithm=PERMIT_UNLESS_DENY\n" + policyIsolated +
+				"    target[policy_target]: TRUE\n", refusedPattern},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -784,7 +788,7 @@ func TestFromRegularIsolatesAPolicyWithAPatternRegexpRefuses(t *testing.T) {
 			if got := tree(t, e, "t").Dump(); got != want {
 				t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
 			}
-			wantDropped := []string{`policy set 0 "s": policy "p1": isolated: ` + refusedPattern}
+			wantDropped := []string{`policy set 0 "s": policy "p1": isolated: ` + tc.note}
 			if got := droppedOf(e, "t"); !slices.Equal(got, wantDropped) {
 				t.Errorf("Dropped[t] = %q, want %q", got, wantDropped)
 			}
@@ -828,12 +832,12 @@ func TestFromRegularIsolatesAPolicyWithASubjectOperandThatNamesNoSubjectAttribut
 				"write resource." + tc.operand + " to read the resource, or test a subject attribute by its name, " +
 				"such as subject.roles CONTAINS 'admin'"
 			want := "set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
-				"  policy \"p1\" name=\"\" algorithm=absent\n" + fmt.Sprintf("    isolated: %q\n", why) +
+				"  policy \"p1\" name=\"\" algorithm=absent\n" + fmt.Sprintf("    isolated: %q\n", `rule "r1": `+why) +
 				"    target[policy_target]: resourceType EQ \"R\"\n" + controlDump
 			if got := tree(t, e, "t").Dump(); got != want {
 				t.Errorf("Dump() =\n%s\nwant\n%s", got, want)
 			}
-			wantDropped := []string{`policy set 0 "s": policy "p1": isolated: ` + why}
+			wantDropped := []string{`policy set 0 "s": policy "p1": isolated: rule "r1": ` + why}
 			if got := droppedOf(e, "t"); !slices.Equal(got, wantDropped) {
 				t.Errorf("Dropped[t] = %q, want %q", got, wantDropped)
 			}
@@ -876,9 +880,9 @@ func TestFromRegularIsolatesASetWithAPatternRegexpRefuses(t *testing.T) {
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "resource.uri MATCH a)|(b"}]}]`), `"domain": "D",`, `"domain": "D", "name": "N", "externalId": "X",`, 1),
 			"set \"s\" name=\"N\" domain=\"D\" algorithm=absent externalId=\"X\"\n" +
-				fmt.Sprintf("  isolated: %q\n", refusedPattern) +
+				fmt.Sprintf("  isolated: %q\n", `rule "r": `+refusedPattern) +
 				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: ` + refusedPattern},
+			`policy set 0 "s": isolated: rule "r": ` + refusedPattern},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -911,32 +915,38 @@ func TestFromRegularIsolatesAPolicyWithBlankText(t *testing.T) {
 	}{
 		{"a rule condition of spaces", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": "   "}]}`,
-			"the text at rule_condition is blank", keptTarget},
+			`rule "r1": the condition is blank`, keptTarget},
 		{"an empty rule condition", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "condition": ""}]}`,
-			"the text at rule_condition is blank", keptTarget},
+			`rule "r1": the condition is blank`, keptTarget},
 		{"a rule target of a tab", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW", "target": "\t"}]}`,
-			"the text at rule_target is blank", keptTarget},
+			`rule "r1": the target is blank`, keptTarget},
 		{"a blank rule condition after a rule that reads", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r0", "effect": "ALLOW", "condition": "resource.a == 'x'"},
 				{"ruleId": "r1", "effect": "ALLOW", "condition": " "}]}`,
-			"the text at rule_condition is blank", keptTarget},
+			`rule "r1": the condition is blank`, keptTarget},
+		{"a blank rule effect after a rule with an effect", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r0", "effect": "ALLOW"}, {"ruleId": "r1", "effect": " "}]}`,
+			`rule "r1": the effect is blank`, keptTarget},
+		{"a blank rule condition in the second of two rules of one ID", `{"policyId": "p1", "target": "resourceType == 'R'",
+			"rules": [{"ruleId": "r", "effect": "ALLOW"}, {"ruleId": "r", "effect": "ALLOW", "condition": " "}]}`,
+			`rule "r" #1: the condition is blank`, keptTarget},
 		{"a policy target of spaces", `{"policyId": "p1", "target": "  ",
 			"rules": [{"ruleId": "r1", "effect": "ALLOW"}]}`,
-			"the text at policy_target is blank", "    target[policy_target]: TRUE\n"},
+			"the target is blank", "    target[policy_target]: TRUE\n"},
 		{"a rule effect of spaces", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": "  "}]}`,
-			"the text at rule_effect is blank", keptTarget},
+			`rule "r1": the effect is blank`, keptTarget},
 		{"an empty rule effect", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"rules": [{"ruleId": "r1", "effect": ""}]}`,
-			"the text at rule_effect is blank", keptTarget},
+			`rule "r1": the effect is blank`, keptTarget},
 		{"a policy combiningAlgorithm of spaces", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"combiningAlgorithm": " \t ", "rules": [{"ruleId": "r1", "effect": "DENY"}]}`,
-			"the text at policy_combining_algorithm is blank", keptTarget},
+			"the combiningAlgorithm is blank", keptTarget},
 		{"an empty policy combiningAlgorithm", `{"policyId": "p1", "target": "resourceType == 'R'",
 			"combiningAlgorithm": "", "rules": [{"ruleId": "r1", "effect": "DENY"}]}`,
-			"the text at policy_combining_algorithm is blank", keptTarget},
+			"the combiningAlgorithm is blank", keptTarget},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -975,39 +985,39 @@ func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 		{"a top-level set target of spaces", `{"tenantId": "t", "policySetId": "s", "target": "  ",
 			"policies": [{"policyId": "p1", "rules": [{"ruleId": "r1", "effect": "ALLOW"}]}]}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
-				"  isolated: \"the text at set_target is blank\"\n" +
+				"  isolated: \"the target is blank\"\n" +
 				"  target[set_target]: TRUE\n",
-			`policy set 0 "s": isolated: the text at set_target is blank`},
+			`policy set 0 "s": isolated: the target is blank`},
 		{"a nested set target of spaces", `{"tenantId": "t", "policySetId": "s", "target": "resourceType == 'R'",
 			"policySets": [{"policySetId": "n", "target": " "}]}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
 				"  target[set_target]: resourceType EQ \"R\"\n" +
 				"  set \"n\" name=\"\" domain=\"\" algorithm=absent\n" +
-				"    isolated: \"the text at set_target is blank\"\n" +
+				"    isolated: \"the target is blank\"\n" +
 				"    target[set_target]: TRUE\n",
-			`policy set 0 "s": policy set "n": isolated: the text at set_target is blank`},
+			`policy set 0 "s": policy set "n": isolated: the target is blank`},
 		{"a top-level set combiningAlgorithm of spaces", `{"tenantId": "t", "policySetId": "s",
 			"target": "resourceType == 'R'", "combiningAlgorithm": "  ",
 			"policies": [{"policyId": "p1", "rules": [{"ruleId": "r1", "effect": "DENY"}]}]}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
-				"  isolated: \"the text at set_combining_algorithm is blank\"\n" +
+				"  isolated: \"the combiningAlgorithm is blank\"\n" +
 				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: the text at set_combining_algorithm is blank`},
+			`policy set 0 "s": isolated: the combiningAlgorithm is blank`},
 		{"an empty nested set combiningAlgorithm", `{"tenantId": "t", "policySetId": "s", "target": "resourceType == 'R'",
 			"policySets": [{"policySetId": "n", "target": "operation == 'read'", "combiningAlgorithm": ""}]}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n" +
 				"  target[set_target]: resourceType EQ \"R\"\n" +
 				"  set \"n\" name=\"\" domain=\"\" algorithm=absent\n" +
-				"    isolated: \"the text at set_combining_algorithm is blank\"\n" +
+				"    isolated: \"the combiningAlgorithm is blank\"\n" +
 				"    target[set_target]: operation EQ \"read\"\n",
-			`policy set 0 "s": policy set "n": isolated: the text at set_combining_algorithm is blank`},
+			`policy set 0 "s": policy set "n": isolated: the combiningAlgorithm is blank`},
 		{"a condition of spaces of a simplified policy", simplifiedSet("t", "R", `[{"combiningAlgorithm": "DENY_UNLESS_PERMIT",
 			"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'",
 			"condition": "   "}]}]`),
 			"set \"s\" name=\"\" domain=\"D\" algorithm=absent\n" +
-				"  isolated: \"the text at simplified is blank\"\n" +
+				"  isolated: \"rule \\\"r\\\": the condition is blank\"\n" +
 				"  target[set_target]: resourceType EQ \"R\"\n",
-			`policy set 0 "s": isolated: the text at simplified is blank`},
+			`policy set 0 "s": isolated: rule "r": the condition is blank`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1018,45 +1028,6 @@ func TestFromRegularIsolatesASetWithBlankText(t *testing.T) {
 			}
 			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.wantDropped}) {
 				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.wantDropped)
-			}
-		})
-	}
-}
-
-// An isolation note names the innermost set above the isolated node and puts
-// in place of more than one nested set above that how many they are; a single
-// one stays named.
-func TestFromRegularNamesTheInnermostNestedSetInAnIsolationNote(t *testing.T) {
-	t.Parallel()
-
-	// nested returns the sets n1 to n<depth>, each nested in the one before,
-	// with policies in n<depth>.
-	nested := func(depth int, policies string) string {
-		var b strings.Builder
-		for i := 1; i <= depth; i++ {
-			fmt.Fprintf(&b, `{"policySetId": "n%d", "policySets": [`, i)
-		}
-		b.WriteString(`], "policies": [` + policies + `]}`)
-		b.WriteString(strings.Repeat(`]}`, depth-1))
-		return b.String()
-	}
-	const blankPolicy = `{"policyId": "p", "target": " ", "rules": []}`
-	for _, tc := range []struct {
-		name  string
-		depth int
-		want  string
-	}{
-		{"one nested set above", 2, `policy set 0 "s": policy set "n1": policy set "n2": policy "p": ` +
-			`isolated: the text at policy_target is blank`},
-		{"two nested sets above", 3, `policy set 0 "s": (2 sets): policy set "n3": policy "p": ` +
-			`isolated: the text at policy_target is blank`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "policySets": [`+
-				nested(tc.depth, blankPolicy)+`]}]`, `[]`)
-			if got := droppedOf(e, "t"); !slices.Equal(got, []string{tc.want}) {
-				t.Errorf("Dropped[t] = %q, want [%q]", got, tc.want)
 			}
 		})
 	}
@@ -1829,4 +1800,73 @@ func droppedOf(e *Export, tenant string) []string {
 		out = append(out, d.String())
 	}
 	return out
+}
+
+// A set the agent does not evaluate, for its blank or refused text or for an
+// iterate the legacy service never runs, has its nested policies and sets
+// read as under a set it evaluates: the load of a chain of sets with an
+// invalid node or a set at depth 9 at its bottom answers the same whichever
+// set above is so isolated, top-level or nested.
+func TestFromRegularReadsTheChildrenOfASetItDoesNotEvaluate(t *testing.T) {
+	t.Parallel()
+
+	const evaluated = `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`
+	reasons := []struct{ name, fields string }{
+		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
+		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
+		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
+		{"a target with an operand that names no subject attribute",
+			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
+		{"an iterate over subject.x", evaluated + `, "iterate": {"foreach": "subject.x", "combiningAlgorithm": "DENY_OVERRIDES"}`},
+		{"an iterate without a combiningAlgorithm", evaluated + `, "iterate": {"foreach": "subject.permissionScope"}`},
+	}
+	bottoms := []struct {
+		name  string
+		depth int
+		// policies are the policies of the set at depth.
+		policies string
+	}{
+		{"a policy whose combiningAlgorithm is FOO", 3, `{"policyId": "p", "combiningAlgorithm": "FOO"}`},
+		{"a rule whose effect is PERMIT", 3, `{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}`},
+		{"a set at depth 9", MaxSetDepth + 1, `{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}`},
+	}
+	// chain returns the sets s1 to s<depth> of tenant t1, each nested in the
+	// one before, with the members fields in the set at level and policies in
+	// the last.
+	chain := func(depth, level int, fields, policies string) string {
+		var b strings.Builder
+		for i := 1; i <= depth; i++ {
+			f := evaluated
+			if i == level {
+				f = fields
+			}
+			fmt.Fprintf(&b, `{"policySetId": "s%d", "tenantId": "t1", %s, "policySets": [`, i, f)
+		}
+		b.WriteString(`], "policies": [` + policies + `]}`)
+		b.WriteString(strings.Repeat(`]}`, depth-1))
+		return `[` + b.String() + `]`
+	}
+	// outcome is the failure of tenant t1, or its unsupported forms.
+	outcome := func(e *Export) string {
+		if err, ok := e.Failed["t1"]; ok {
+			return "failed: " + err.Error()
+		}
+		return fmt.Sprintf("unsupported: %v", tree(t, e, "t1").Unsupported())
+	}
+	for _, bottom := range bottoms {
+		for level := 1; level <= 2; level++ {
+			want := outcome(fromRegular(t, chain(bottom.depth, level, evaluated, bottom.policies), `[]`))
+			if want == "unsupported: []" {
+				t.Fatalf("%s: the load with no set isolated accepts the tenant", bottom.name)
+			}
+			for _, reason := range reasons {
+				t.Run(fmt.Sprintf("%s under %s at depth %d", bottom.name, reason.name, level), func(t *testing.T) {
+					t.Parallel()
+					if got := outcome(fromRegular(t, chain(bottom.depth, level, reason.fields, bottom.policies), `[]`)); got != want {
+						t.Errorf("load = %s\nwant %s, as with no set isolated", got, want)
+					}
+				})
+			}
+		}
+	}
 }

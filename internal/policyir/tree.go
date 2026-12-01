@@ -163,6 +163,12 @@ type PolicySet struct {
 	Isolated string
 	Policies []*Policy
 	Sets     []*PolicySet
+	// Nested holds, for a set with AlwaysFails or Isolated, the sets the
+	// export nests in it, read as any nested set is and never evaluated, so
+	// that [Tree.Unsupported] counts their depth and their iterates as it does
+	// under a set the agent evaluates. A set in Nested holds no policies.
+	// Empty for any other set.
+	Nested []*PolicySet
 }
 
 // Iterate is the iterate of a set: the set is evaluated once per assignment of
@@ -305,7 +311,8 @@ func (t *Tree) PIP(name string) (*PIP, bool) {
 //   - no condition inside an iterate reads [SubjectPermissionScope], which a
 //     [PassValue] reads there;
 //   - a set with [PolicySet.AlwaysFails] or [PolicySet.Isolated] has no
-//     policies, sets, or iterate, and no set has both;
+//     policies, sets, or iterate, and no set has both; only such a set has
+//     [PolicySet.Nested], whose sets are non-nil and checked for nothing else;
 //   - a policy with [Policy.Isolated] has no rules;
 //   - PIP names start with "subject." and are unique, and a declaration with
 //     [PIP.Isolated] has no other field set;
@@ -327,70 +334,33 @@ type checker struct {
 // node is a path from the root of the tree, held as the sibling the path ends
 // at and a link to the parent path. Its text is built only when an error, a
 // finding, or a warning names it, so a check of a deep tree or of a set with a
-// long ID does not copy the ancestors' labels at every node.
+// long ID does not copy the ancestors' labels at every node. A path that a
+// warning, a finding, or a note names holds at most [MaxSetDepth]+1 sets, and
+// each label quotes an ID as [quoted] cuts it, so its text has a bound that
+// the export does not move.
 type node struct {
 	parent *node
 	sibling
-	// set marks a node that is a policy set.
-	set bool
 }
 
 func (n *node) child(label string) *node { return n.at(sibling{label: label, pos: -1}) }
 
 func (n *node) at(s sibling) *node { return &node{parent: n, sibling: s} }
 
-// atSet is [node.at] for a policy set.
-func (n *node) atSet(s sibling) *node { return &node{parent: n, sibling: s, set: true} }
-
 // String returns the labels from the root to n, each with its position where
-// it has one, joined by " > " and shortened as [shortPath] shortens them, or
-// empty for a nil n.
-func (n *node) String() string { return n.path(true) }
+// it has one, joined by " > ", or empty for a nil n.
+func (n *node) String() string { return n.join(true, " > ") }
 
-// path is [node.String] with the positions only where positions is true.
-func (n *node) path(positions bool) string { return shortPath(n, positions, " > ", true) }
-
-// shortPath returns the labels from the root to n joined by sep, each with its
-// position only where positions is true. Of the sets above the innermost set
-// of the path, it keeps the root where keepRoot is true and puts in place of
-// the others how many they are, as in `set "a" > (12 sets) > set "x" > policy
-// "p"`, unless that leaves out just one. The text a warning, a finding, or an
-// isolation note keeps for a node then does not grow with the depth of the
-// tree.
-func shortPath(n *node, positions bool, sep string, keepRoot bool) string {
-	text := func(n *node) string {
-		if positions {
-			return n.sibling.String()
-		}
-		return n.label
-	}
-	var labels []string // innermost first
-	for ; n != nil && !n.set; n = n.parent {
-		labels = append(labels, text(n))
-	}
-	if n != nil {
-		labels = append(labels, text(n))
-		n = n.parent
-	}
-	// above holds the first two sets above the innermost one, and count
-	// counts them all.
-	var above []string
-	count := 0
-	var root *node
+// join returns the labels from the root to n joined by sep, each with its
+// position only where positions is true, or empty for a nil n.
+func (n *node) join(positions bool, sep string) string {
+	var labels []string
 	for ; n != nil; n = n.parent {
-		if count < 2 {
-			above = append(above, text(n))
+		if positions {
+			labels = append(labels, n.sibling.String())
+		} else {
+			labels = append(labels, n.label)
 		}
-		count++
-		root = n
-	}
-	switch {
-	case keepRoot && count > 2:
-		labels = append(labels, fmt.Sprintf("(%d sets)", count-1), text(root))
-	case !keepRoot && count > 1:
-		labels = append(labels, fmt.Sprintf("(%d sets)", count))
-	default:
-		labels = append(labels, above...)
 	}
 	slices.Reverse(labels)
 	return strings.Join(labels, sep)
@@ -463,7 +433,29 @@ func (c *checker) sets(parent *node, sets []*PolicySet) error {
 		return fmt.Errorf("%s: set %d: nil", parent.child("sets"), i)
 	}
 	for i, l := range labels(sets, setLabel) {
-		if err := c.set(parent.atSet(l), sets[i]); err != nil {
+		if err := c.set(parent.at(l), sets[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nonNilSets returns an error that names the first nil set in sets, in their
+// [PolicySet.Sets], or in their [PolicySet.Nested], under here.
+func nonNilSets(here *node, sets []*PolicySet) error {
+	for i, l := range labels(sets, func(s *PolicySet) string {
+		if s == nil {
+			return ""
+		}
+		return setLabel(s)
+	}) {
+		if sets[i] == nil {
+			return fmt.Errorf("%s: set %d: nil", here.child("nested"), i)
+		}
+		if err := nonNilSets(here.at(l), sets[i].Sets); err != nil {
+			return err
+		}
+		if err := nonNilSets(here.at(l), sets[i].Nested); err != nil {
 			return err
 		}
 	}
@@ -479,6 +471,12 @@ func (c *checker) set(here *node, s *PolicySet) error {
 	}
 	if s.Isolated != "" && (s.AlwaysFails != "" || s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: an isolated set always fails, has children, or has an iterate", here)
+	}
+	if len(s.Nested) > 0 && s.AlwaysFails == "" && s.Isolated == "" {
+		return fmt.Errorf("%s: a set the agent evaluates has nested sets it does not read", here)
+	}
+	if err := nonNilSets(here, s.Nested); err != nil {
+		return err
 	}
 	if err := c.condition(here.child("target"), s.Target, PlaceSetTarget); err != nil {
 		return err
