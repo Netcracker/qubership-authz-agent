@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"authz-agent/components/authz-agent/internal/urltext"
 )
 
 // LookupPath resolves one of a tenant's names to its ID. The endpoint
@@ -57,18 +59,18 @@ func (e *AnswerError) Error() string { return e.err.Error() }
 
 // Lookup returns the ID tenant-manager at baseURL gives the display name
 // name. baseURL has no trailing slash. A transport error is returned as
-// client.Do returns it; an answer without an ID is an [*AnswerError]. The
-// error text shows the URL with its password masked.
+// client.Do returns it, with its URL shown as [urltext.Shown] shows it; an
+// answer without an ID is an [*AnswerError], which shows the URL alike.
 func Lookup(ctx context.Context, client *http.Client, baseURL, name string) (string, error) {
 	endpoint := fmt.Sprintf("%s%s?dns=%s", baseURL, LookupPath, url.QueryEscape(name))
-	shown := Redacted(endpoint)
+	shown := urltext.Text(endpoint)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return "", urltext.Error(err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -85,14 +87,4 @@ func Lookup(ctx context.Context, client *http.Client, baseURL, name string) (str
 			err: fmt.Errorf("%s: the answer %.80q is not a tenant ID", shown, answer)}
 	}
 	return answer, nil
-}
-
-// Redacted is raw with the password of its user info masked, for a log
-// line; raw that is not a URL is returned as it is.
-func Redacted(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	return u.Redacted()
 }

@@ -23,11 +23,14 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/urltext"
 )
 
 // policySets is a v3 policy-sets response; the puller hands it on as sent.
@@ -715,8 +718,8 @@ func TestPull_LogsTheSourceURLWithoutItsPassword(t *testing.T) {
 	status.Store(http.StatusOK)
 	p.pull(context.Background())
 
-	if want := "Basic cmVhZGVyOnMzY3JldA=="; authorization.Load() != want {
-		t.Errorf("Authorization sent = %q, want %q (reader:s3cret)", authorization, want)
+	if got, want := authorization.Load(), "Basic cmVhZGVyOnMzY3JldA=="; got != want {
+		t.Errorf("Authorization sent = %q, want %q (reader:s3cret)", got, want)
 	}
 	lines := rec.snapshot()
 	shown := strings.Replace(srv.URL, "http://", "http://reader:xxxxx@", 1)
@@ -735,24 +738,59 @@ func TestPull_LogsTheSourceURLWithoutItsPassword(t *testing.T) {
 	}
 }
 
-// A source that does not answer, and a source url that does not parse, fail
-// the fetch with an error that names the url as the log does, without the
-// password.
-func TestPull_FetchErrorsNameTheSourceURLWithoutItsPassword(t *testing.T) {
+// A fetch that fails names the URL it failed at as the log does, without a
+// password: the source URL, or the target of a redirect from it.
+func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed := "http://reader:s3cret@" + ln.Addr().String()
+	dead := ln.Addr().String()
 	_ = ln.Close()
-	for _, tc := range []struct{ source, want string }{
-		{closed, "Get http://reader:xxxxx@" + strings.TrimPrefix(closed, "http://reader:s3cret@") + "/x: "},
-		{"http://reader:s3cret@h:port/", "get /x from the source: the source url does not parse"},
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://other:pw2@"+dead+"/moved", http.StatusFound)
+	}))
+	t.Cleanup(redirecting.Close)
+	for _, tc := range []struct{ name, source, want string }{
+		{"a source that does not answer", "http://reader:s3cret@" + dead, "Get http://reader:xxxxx@" + dead + "/x: "},
+		{"a redirect target that does not answer",
+			strings.Replace(redirecting.URL, "http://", "http://reader:s3cret@", 1),
+			"Get http://other:xxxxx@" + dead + "/moved: "},
+		{"a source URL that does not parse", "http://reader:s3cret@h:port/",
+			"get /x from the source: the source URL does not parse"},
+		{"a password that starts with #", "http://reader:#s3cret@" + dead, "Get " + urltext.Hidden + ": "},
+		{"a password that starts with /", "http://reader:/s3cret@" + dead, "Get " + urltext.Hidden + ": "},
+		{"a password that starts with ?", "http://reader:?s3cret@" + dead, "Get " + urltext.Hidden + ": "},
 	} {
-		p := New(Config{SourceURL: tc.source, Interval: time.Hour}, nil, &recorder{})
-		_, err := p.fetch(context.Background(), "/x", "")
-		if err == nil || !strings.HasPrefix(err.Error(), tc.want) || strings.Contains(err.Error(), "s3cret") {
-			t.Errorf("fetch from %s: %v, want an error that starts with %q and holds no password", tc.source, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Config{SourceURL: tc.source, Interval: time.Hour, HTTPTimeout: 2 * time.Second}, nil, &recorder{})
+			_, err := p.fetch(context.Background(), "/x", "")
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("fetch from %s: %v, want an error that starts with %q", tc.source, err, tc.want)
+			}
+			if err != nil && (strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "pw2")) {
+				t.Errorf("fetch from %s: %v, which holds a password", tc.source, err)
+			}
+			if strings.Contains(p.shownURL, "s3cret") {
+				t.Errorf("New(%s).shownURL = %q, which holds the password", tc.source, p.shownURL)
+			}
+		})
+	}
+}
+
+// An answer other than 2xx puts the start of its body into the error,
+// quoted, so a long body or a newline in it does not reach the log as it is.
+func TestPull_AFailedAnswerQuotesTheStartOfItsBody(t *testing.T) {
+	body := "line one\nline two\n" + strings.Repeat("x", 1<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour}, nil, &recorder{})
+	_, err := p.fetch(context.Background(), "/x", "")
+	want := srv.URL + "/x: HTTP 500: " + strconv.Quote(body[:maxErrorBody]) + " and more"
+	if err == nil || err.Error() != want {
+		t.Errorf("fetch of a 500 with a 1 MiB body: %.400v, want %.400q", err, want)
 	}
 }

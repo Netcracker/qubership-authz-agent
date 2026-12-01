@@ -1,0 +1,81 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package urltext shows a URL of the agent's configuration in a log line or
+// an error without the password it may hold. Every log line, error, and
+// refused setting that names such a URL takes its text from [Shown].
+package urltext
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// Hidden is the text that stands for a URL [Shown] does not show. It is not
+// quoted where it stands, so a reader does not take it for the value.
+const Hidden = "<hidden: may hold a password>"
+
+// Shown returns raw as a log line or an error may show it, with ok true:
+// as it is, or, where [url.Parse] finds user information with a password,
+// with the password masked as xxxxx. It returns [Hidden] and ok false where raw does not parse, or holds
+// an @ outside that user information. Such a value may hold a password that
+// url.Parse leaves in the host, the path, the query, or the fragment, as in
+// http://reader:#s3cret@host, where the password starts with #.
+func Shown(raw string) (shown string, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil || atOutsideUserinfo(raw, u) {
+		return Hidden, false
+	}
+	if _, ok := u.User.Password(); !ok {
+		return raw, true
+	}
+	return u.Redacted(), true
+}
+
+// Text returns raw as [Shown] shows it.
+func Text(raw string) string {
+	shown, _ := Shown(raw)
+	return shown
+}
+
+// atOutsideUserinfo reports whether raw, which parses as u, holds an @ that
+// does not belong to the user information of u.
+func atOutsideUserinfo(raw string, u *url.URL) bool {
+	if u.User == nil {
+		return strings.Contains(raw, "@")
+	}
+	// url.Parse finds a user only in an authority, which follows the scheme
+	// and // and ends at the first /, ?, or #; the last @ in it ends the user
+	// information
+	rest := raw
+	if u.Scheme != "" {
+		rest = rest[len(u.Scheme)+len(":"):]
+	}
+	rest = strings.TrimPrefix(rest, "//")
+	end := strings.IndexAny(rest, "/?#")
+	return end >= 0 && strings.Contains(rest[end:], "@")
+}
+
+// Error returns the text of err, an error of an [net/http.Client] call, for a
+// log line or an error that wraps it: a [*url.Error] names its URL as
+// [Shown] shows it, without quotes. Any other error is returned as it is.
+func Error(err error) error {
+	ue, ok := err.(*url.Error)
+	if !ok {
+		return err
+	}
+	shown, _ := Shown(ue.URL)
+	return fmt.Errorf("%s %s: %w", ue.Op, shown, ue.Err)
+}
