@@ -88,11 +88,15 @@ func init() {
 
 // loadConfig initializes configloader from sources and returns once
 // configloader has delivered its init event to the handler that loadConfig
-// subscribes for it. Call it before the first [logging.GetLogger] of the
-// process. The platform logger subscribes to configloader when it creates its
-// first logger, and on every init event delivered to it sets every logger to
-// the configured level, which at LOGGING_LEVEL_ROOT=fatal undoes the level
-// that logStop raises.
+// subscribes for it. configloader delivers an event only to the handlers
+// subscribed when it delivers it, and calls them in no fixed order. When no
+// logger exists before loadConfig, a logger created after loadConfig returns
+// therefore never receives this event. Call it before any logger exists,
+// including one that an imported package creates during its initialization:
+// the platform logger subscribes to configloader when it creates its first
+// logger, and on every init event delivered to it sets every logger to the
+// configured level, which at LOGGING_LEVEL_ROOT=fatal undoes the level that
+// logStop raises.
 func loadConfig(sources ...*configloader.PropertySource) {
 	inited := make(chan struct{}, 1)
 	id, err := configloader.Subscribe(func(e configloader.Event) error {
