@@ -1106,6 +1106,8 @@ func TestFromRegularListsEveryUnknownKey(t *testing.T) {
 	}
 }
 
+// A blank status isolates its set, as any blank text field of a node does;
+// TestFromRegularIsolatesANodeForEachBlankTextField covers it.
 func TestFromRegularAppliesTopLevelStatuses(t *testing.T) {
 	t.Parallel()
 
@@ -1116,7 +1118,6 @@ func TestFromRegularAppliesTopLevelStatuses(t *testing.T) {
 	}{
 		{"ACTIVE", `"status": "ACTIVE",`, true},
 		{"absent", ``, true},
-		{"empty", `"status": "",`, true},
 		{"unknown", `"status": "PUBLISHED",`, true},
 		{"INACTIVE", `"status": "INACTIVE",`, false},
 		{"DRAFT", `"status": "DRAFT",`, false},

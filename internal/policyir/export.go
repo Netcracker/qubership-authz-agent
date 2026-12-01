@@ -125,14 +125,16 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // operand, isolate the node they stand in:
 // a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by its
 // target, and a set of simplified policies, by a condition, become
-// [PolicySet.Isolated]. A target, a condition, a combiningAlgorithm, or an
-// effect that is empty, or that holds only characters up to U+0020, isolates
-// its node the same way: such a field of a rule or a policy isolates the
-// policy, and one of a set isolates the set. Legacy fails to parse
-// a blank target or condition and answers 400 to every check of the tenant,
-// where the agent isolates the node and the tenant's other nodes decide. The
-// same field left out of the export is not blank: an absent algorithm or
-// effect is read as [AlgorithmAbsent] or [EffectAbsent]. A node isolated by
+// [PolicySet.Isolated]. A text field of a set, a policy, or a rule (its type,
+// status, ruleType, target, condition, combiningAlgorithm, or effect) that is
+// empty, or that holds only characters up to U+0020, isolates its node the
+// same way: such a field of a rule or a policy isolates the policy, and one of
+// a set isolates the set. Legacy fails to parse a blank target or condition
+// and answers 400 to every check of the tenant, where the agent isolates the
+// node and the tenant's other nodes decide. The same field left out of the
+// export is not blank: an absent algorithm or effect is read as
+// [AlgorithmAbsent] or [EffectAbsent], an absent type or ruleType as neither
+// SIMPLIFIED nor APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by
 // its own target gets the target true. Each isolation is listed in
 // [Export.Dropped].
 //
@@ -277,7 +279,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 			continue
 		}
 		if g, ok := simplifiedGroup(&s); ok {
-			if why := groupRefused(g); why != "" {
+			if why := groupRefused(g, &s); why != "" {
 				id := *head.TenantID
 				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
 				t.sets = append(t.sets, &PolicySet{
@@ -523,16 +525,20 @@ func topLevelApplies(status string) bool {
 	}
 }
 
+// exportSet, exportPolicy, and exportRule are the nodes of the export. A
+// field tagged text is a keyword or an expression that the policy service cuts
+// as [enumText] does: [cutTexts] cuts it, and on a node, the field written
+// blank isolates the node, as [blankField] finds it.
 type exportSet struct {
 	TenantID           *string        `json:"tenantId"`
 	PolicySetID        string         `json:"policySetId"`
 	Name               string         `json:"name"`
-	Type               string         `json:"type"`
+	Type               *string        `json:"type" text:""`
 	Domain             string         `json:"domain"`
 	Component          *string        `json:"component"`
-	Status             string         `json:"status"`
-	Target             *string        `json:"target"`
-	CombiningAlgorithm *string        `json:"combiningAlgorithm"`
+	Status             *string        `json:"status" text:""`
+	Target             *string        `json:"target" text:""`
+	CombiningAlgorithm *string        `json:"combiningAlgorithm" text:""`
 	Iterate            *exportIterate `json:"iterate"`
 	Policies           []exportPolicy `json:"policies"`
 	PolicySets         []exportSet    `json:"policySets"`
@@ -547,17 +553,20 @@ func (exportSet) ignoredKeys() []string {
 	return []string{"description", "deprecated", "uiTarget", "previousStatus"}
 }
 
+// exportIterate is not a node: a blank combiningAlgorithm of an iterate reads
+// as none, and the set always fails, as for an algorithm the legacy service
+// does not know.
 type exportIterate struct {
 	Foreach            string `json:"foreach"`
-	CombiningAlgorithm string `json:"combiningAlgorithm"`
+	CombiningAlgorithm string `json:"combiningAlgorithm" text:""`
 }
 
 type exportPolicy struct {
 	TenantID           *string      `json:"tenantId"`
 	PolicyID           string       `json:"policyId"`
 	Name               string       `json:"name"`
-	Target             *string      `json:"target"`
-	CombiningAlgorithm *string      `json:"combiningAlgorithm"`
+	Target             *string      `json:"target" text:""`
+	CombiningAlgorithm *string      `json:"combiningAlgorithm" text:""`
 	Rules              []exportRule `json:"rules"`
 }
 
@@ -567,10 +576,10 @@ type exportRule struct {
 	TenantID         *string       `json:"tenantId"`
 	RuleID           string        `json:"ruleId"`
 	Name             string        `json:"name"`
-	RuleType         string        `json:"ruleType"`
-	Target           *string       `json:"target"`
-	Condition        *string       `json:"condition"`
-	Effect           *string       `json:"effect"`
+	RuleType         *string       `json:"ruleType" text:""`
+	Target           *string       `json:"target" text:""`
+	Condition        *string       `json:"condition" text:""`
+	Effect           *string       `json:"effect" text:""`
 	RSQLPredicate    string        `json:"rsqlPredicate"`
 	SQLPredicate     string        `json:"sqlPredicate"`
 	MongoDBPredicate string        `json:"mongodbPredicate"`
@@ -615,37 +624,38 @@ func enumText(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
 }
 
-// cutTexts cuts the enum fields, the targets, and the conditions of s and of
-// the policies, rules, and sets it holds, as [enumText] does: the policy
-// service cuts an expression before it parses it.
+// cutTexts cuts every field tagged text of s and of the iterate, policies,
+// rules, and sets it holds, as [enumText] does: the policy service cuts an
+// expression before it parses it.
 func (s *exportSet) cutTexts() {
-	s.Status, s.Type = enumText(s.Status), enumText(s.Type)
-	cutText(s.CombiningAlgorithm)
-	cutText(s.Target)
-	if s.Iterate != nil {
-		s.Iterate.CombiningAlgorithm = enumText(s.Iterate.CombiningAlgorithm)
-	}
-	for i := range s.Policies {
-		p := &s.Policies[i]
-		cutText(p.CombiningAlgorithm)
-		cutText(p.Target)
-		for j := range p.Rules {
-			r := &p.Rules[j]
-			r.RuleType = enumText(r.RuleType)
-			cutText(r.Effect)
-			cutText(r.Target)
-			cutText(r.Condition)
-		}
-	}
-	for i := range s.PolicySets {
-		s.PolicySets[i].cutTexts()
-	}
+	cutTexts(reflect.ValueOf(s).Elem())
 }
 
-// cutText cuts the text field f as [enumText] does, when the export writes it.
-func cutText(f *string) {
-	if f != nil {
-		*f = enumText(*f)
+func cutTexts(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			cutTexts(v.Elem())
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			cutTexts(v.Index(i))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			f := v.Field(i)
+			if _, ok := v.Type().Field(i).Tag.Lookup("text"); !ok {
+				cutTexts(f)
+				continue
+			}
+			if f.Kind() == reflect.Pointer {
+				if f.IsNil() {
+					continue
+				}
+				f = f.Elem()
+			}
+			f.SetString(enumText(f.String()))
+		}
 	}
 }
 
@@ -659,11 +669,37 @@ func textOf(f *string) string {
 
 // blankText reports whether the export writes the text field f and the cut
 // left nothing of it: f was empty or held only characters up to U+0020. Such
-// a target, condition, combiningAlgorithm, or effect isolates the policy or
-// the set that holds it, with the reason [blankReason] gives, rather than
-// reading as the field left out.
+// a field of a node isolates the policy or the set that holds it, with the
+// reason [blankReason] gives, rather than reading as the field left out.
 func blankText(f *string) bool {
 	return f != nil && *f == ""
+}
+
+// blankField returns the key of the first field tagged text of the node n, a
+// *exportSet, *exportPolicy, or *exportRule, that [blankText] finds blank, or
+// "" when there is none. The fields of the nodes n holds are not its own.
+func blankField(n any) string {
+	v := reflect.ValueOf(n).Elem()
+	for i := range v.NumField() {
+		sf := v.Type().Field(i)
+		if _, ok := sf.Tag.Lookup("text"); !ok {
+			continue
+		}
+		if f, ok := v.Field(i).Interface().(*string); ok && blankText(f) {
+			key, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+			return key
+		}
+	}
+	return ""
+}
+
+// blankOf is the reason [blankReason] gives for the field [blankField] finds
+// in n, or "".
+func blankOf(n any) string {
+	if k := blankField(n); k != "" {
+		return blankReason(k)
+	}
+	return ""
 }
 
 // blankReason is the reason a node is isolated for blank text in field,
@@ -711,13 +747,27 @@ func (b setBuilder) isolate(n *node, why string) {
 	*b.notes = append(*b.notes, where+"isolated: "+why)
 }
 
-// groupRefused returns the reason [conditionRefused] gives for
-// the first condition of g that it refuses, after the rule of the export that
-// holds it, or "" when there is none.
-func groupRefused(g *SimplifiedGroup) string {
+// groupRefused returns the reason the set s, read as the group g, is
+// isolated for, or "" when there is none: a blank field of s, or else the
+// reason [conditionRefused] gives for the first condition of g that it
+// refuses or a blank field of the rule that holds it, after that rule.
+func groupRefused(g *SimplifiedGroup, s *exportSet) string {
+	if why := blankOf(s); why != "" {
+		return why
+	}
+	var held []*exportRule
+	for i := range s.Policies {
+		for j := range s.Policies[i].Rules {
+			held = append(held, &s.Policies[i].Rules[j])
+		}
+	}
 	rules := labels(g.Policies, func(p *SimplifiedPolicy) string { return "rule " + quoted(p.ID) })
 	for i, p := range g.Policies {
-		if why := conditionRefused(p.Condition); why != "" {
+		why := conditionRefused(p.Condition)
+		if why == "" {
+			why = blankOf(held[i])
+		}
+		if why != "" {
 			return rules[i].String() + ": " + why
 		}
 	}
@@ -769,8 +819,8 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	why := conditionRefused(ps.Target)
 	if why != "" {
 		ps.Target = trueCondition(PlaceSetTarget)
-	} else if blankText(s.CombiningAlgorithm) {
-		why = blankReason("combiningAlgorithm")
+	} else {
+		why = blankOf(s)
 	}
 	// cb builds the children of s. Under a set the agent does not evaluate,
 	// it counts the iterates apart, so the vars of the evaluated iterates
@@ -882,7 +932,7 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 		preds := predicates(r)
 		out.Rules = append(out.Rules, &Rule{
 			ID: r.RuleID, Name: r.Name, Effect: effect,
-			Frontend:   r.RuleType == ruleTypeFrontend,
+			Frontend:   textOf(r.RuleType) == ruleTypeFrontend,
 			Target:     condition(r.Target, PlaceRuleTarget, iterVar),
 			Condition:  condition(r.Condition, PlaceRuleCondition, iterVar),
 			Predicates: preds,
@@ -892,8 +942,8 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 	target := out.Target
 	if why != "" {
 		target = trueCondition(PlacePolicyTarget)
-	} else if blankText(p.CombiningAlgorithm) {
-		why = blankReason("combiningAlgorithm")
+	} else {
+		why = blankOf(p)
 	}
 	rules := labels(out.Rules, ruleLabel)
 	for i := 0; why == "" && i < len(out.Rules); i++ {
@@ -901,8 +951,8 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 		if w == "" {
 			w = conditionRefused(out.Rules[i].Condition)
 		}
-		if w == "" && blankText(p.Rules[i].Effect) {
-			w = blankReason("effect")
+		if w == "" {
+			w = blankOf(&p.Rules[i])
 		}
 		if w != "" {
 			why = rules[i].String() + ": " + w
@@ -963,7 +1013,7 @@ func compact(raw json.RawMessage) string {
 // the roles, so its operation is ALL, and the rule has no condition and no
 // predicate in any dialect.
 func notGlobal(s *exportSet) string {
-	if s.Type != "SIMPLIFIED" || s.Target == nil || *s.Target != "true" {
+	if textOf(s.Type) != "SIMPLIFIED" || s.Target == nil || *s.Target != "true" {
 		return ""
 	}
 	for i := range s.Policies {
@@ -1025,7 +1075,7 @@ func onlyRoles(text *string) bool {
 // simplifiedGroup returns the simplified policies s holds, and false when s is
 // not a set of type SIMPLIFIED in the shape the PAP writes for them.
 func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
-	if s.Type != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
+	if textOf(s.Type) != "SIMPLIFIED" || s.Iterate != nil || len(s.PolicySets) > 0 || s.Target == nil ||
 		textOf(s.CombiningAlgorithm) != string(AlgorithmDenyUnlessPermit) {
 		return nil, false
 	}
@@ -1061,7 +1111,7 @@ func simplifiedGroup(s *exportSet) (*SimplifiedGroup, bool) {
 			}
 			preds := predicates(r)
 			g.Policies = append(g.Policies, &SimplifiedPolicy{
-				ID: r.RuleID, Frontend: r.RuleType == ruleTypeFrontend, Operation: op, Roles: roles,
+				ID: r.RuleID, Frontend: textOf(r.RuleType) == ruleTypeFrontend, Operation: op, Roles: roles,
 				Condition: condition(r.Condition, PlaceSimplified, ""), Predicates: preds,
 			})
 		}
