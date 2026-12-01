@@ -114,15 +114,18 @@ var (
 //	general_single_list_is_odd=true, pip_set_dedupe=true, idiom_pip_set_key=value,
 //	pip_single_as_scalar=true, pip_one_call_per_request=false
 //
-// The functions depart from the profile four times. A body that is not
+// The functions depart from the profile five times. A body that is not
 // empty and is not one JSON value, such as an HTML page or truncated JSON,
 // fails the PIP, where the profile and the recorded answers read it as a JSON
 // string body, and so a null source. A url gets a value for ${subject.id}
 // alone, and only a value of the characters of [urlValueError] ([callURL]);
 // any other placeholder or value fails the PIP without a call, where the
-// profile calls the url as written, # or ? in the value included. A url that
-// [regobuiltins.CheckURL] refuses, such as one with a % that starts no
-// escape in its path, fails the PIP, where the profile calls it. A
+// profile calls the url as written, # or ? in the value included. That value
+// is the subject's own id, where the profile reads a HEADER PIP the tenant
+// declares as subject.id. A url that [regobuiltins.CheckURL] refuses, such as
+// one with a % that starts no escape in its path, or one that puts
+// ${subject.id} right after a % ([openEscape]), fails the PIP, where the
+// profile calls it. A
 // declaration that names Accept-Encoding or TE does not forward the
 // caller's: the agent reads the answer, so it asks for the codings it
 // decodes.
@@ -134,16 +137,16 @@ var (
 
 // pipPlaceholders returns the keys of the subject's operands that the url or
 // the requestAttributes of decl put into its request, which [Project] needs
-// in [Request.Values]: a HEADER PIP is read from [Request.Headers] instead,
-// and a TOKEN PIP from [Request.Claims]. The url puts in ${subject.id} alone
-// ([callURL]); the placeholders of requestAttributes are those
-// [substituteAttr] replaces.
+// in [Request.Values]. The url puts in the subject's id alone ([callURL]); a
+// placeholder of requestAttributes that [attrPIP] names reads
+// [Request.Headers] or [Request.Claims] instead.
 func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) []string {
 	var exprs []string
-	for _, m := range placeholderRE.FindAllStringSubmatch(decl.URL, -1) {
-		if m[1] == urlPlaceholder {
-			exprs = append(exprs, m[1])
-		}
+	var keys []string
+	if slices.ContainsFunc(placeholderRE.FindAllStringSubmatch(decl.URL, -1), func(m []string) bool {
+		return m[1] == urlPlaceholder
+	}) {
+		keys = append(keys, specKey("subj", strings.TrimPrefix(urlPlaceholder, "subject.")))
 	}
 	for _, k := range slices.Sorted(mapsKeys(decl.RequestAttributes)) {
 		if v, err := jsonvalue.Decode([]byte(decl.RequestAttributes[k])); err == nil {
@@ -153,13 +156,12 @@ func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)
 			})
 		}
 	}
-	var keys []string
 	for _, expr := range exprs {
 		attr, ok := strings.CutPrefix(expr, "subject.")
 		if !ok || attr == "isM2M" {
 			continue
 		}
-		if p, ok := pips(expr); ok && (p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken) {
+		if _, ok := attrPIP(expr, pips); ok {
 			continue
 		}
 		if k := specKey("subj", attr); !slices.Contains(keys, k) {
@@ -198,7 +200,7 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 		return stateCall(decl.Name, spectables.StatePIPNull)
 	}
 	url, err := callURL(decl.URL, func(expr string) jsonvalue.Value {
-		v, _ := placeholderValue(expr, req, pips)
+		v, _ := subjectPlaceholder(expr, req)
 		return v
 	})
 	if err != nil {
@@ -239,9 +241,10 @@ const urlPlaceholder = "subject.id"
 // agent does not call it otherwise: the url holds another placeholder, which
 // the legacy service either refuses at save or leaves as written; holds
 // ${subject.id} before its path, where the value would name the host the
-// agent's token goes to, or in its fragment, which the request does not
-// carry; has no value for it, or a value [urlValueError]
-// refuses; or [regobuiltins.CheckURL] refuses the url built. The error names
+// agent's token goes to, in its fragment, which the request does not carry,
+// or right after an escape the value would complete ([openEscape]); has no
+// value for it, or a value [urlValueError] refuses; or
+// [regobuiltins.CheckURL] refuses the url built. The error names
 // the placeholder, or the first character of the value it refuses, and not
 // the value, which comes from the caller.
 func callURL(url string, value func(expr string) jsonvalue.Value) (string, error) {
@@ -265,6 +268,9 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		if loc[0] > fragment {
 			return "", fmt.Errorf("the url holds %s in its fragment, where no value is put", m)
 		}
+		if openEscape(url[:loc[0]]) {
+			return "", fmt.Errorf("the url holds %s right after a %% that starts an escape, which the value would complete", m)
+		}
 		v := value(urlPlaceholder)
 		if v == nil {
 			return "", fmt.Errorf("%s has no value to put in the url", m)
@@ -281,6 +287,20 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		return "", err
 	}
 	return s, nil
+}
+
+// openEscape reports whether s, the text of a url up to a placeholder, ends
+// in a percent escape that is not complete: % alone, or % and one hex digit.
+// A value put in there would complete it, and an escape such as %2E or %2F
+// can name another segment or path than the one the url writes.
+func openEscape(s string) bool {
+	n := len(s)
+	return n >= 1 && s[n-1] == '%' || n >= 2 && s[n-2] == '%' && isHex(s[n-1])
+}
+
+// isHex reports whether c is a hex digit.
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // urlValueError returns why the text s of a value does not go into a url,
@@ -520,19 +540,21 @@ func mapAttrPlaceholders(v jsonvalue.Value, f func(expr string) jsonvalue.Value)
 }
 
 // placeholderValue returns the value expr, which starts with subject. or
-// resource, puts into a request, nil for none, as the specification's
-// lookup_placeholder and substitute read it; false where req has no value of
-// the subject's operand.
+// resource, puts into the requestAttributes of a call, nil for none, as the
+// specification's lookup_placeholder reads it; false where req has no value
+// of the subject's operand. A PIP that [attrPIP] names gives the value as its
+// declaration reads it; any other subject placeholder reads the subject as a
+// condition does ([subjectPlaceholder]).
 func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PIP, bool)) (jsonvalue.Value, bool) {
-	var v Resolved
 	switch {
-	case expr == "subject.isM2M":
-		return req.M2M, true
 	case strings.HasPrefix(expr, "subject."):
-		if p, ok := pips(expr); ok && p.Type == policyir.PIPHeader {
+		p, ok := attrPIP(expr, pips)
+		if !ok {
+			return subjectPlaceholder(expr, req)
+		}
+		if p.Type == policyir.PIPHeader {
 			// the header as it stands, unsplit, or the default
-			h := req.Headers[strings.ToLower(p.Header)]
-			if h != "" {
+			if h := req.Headers[strings.ToLower(p.Header)]; h != "" {
 				return h, true
 			}
 			if p.DefaultValue == "" {
@@ -544,40 +566,79 @@ func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PI
 			}
 			return d, true
 		}
-		if p, ok := pips(expr); ok && p.Type == policyir.PIPToken {
-			// the claim, whether or not a condition reads the PIP; a
-			// claim path that selects no element, without a default, is []
-			// (request_attr_token_empty_selection=empty)
-			v = tokenPIP(p, req.Claims)
-			if _, applies := tokenDefault(p); v.State == spectables.StatePIPEmpty && !applies {
-				if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {
-					return []jsonvalue.Value{}, true
-				}
+		// the claim, whether or not a condition reads the PIP; a claim path
+		// that selects no element, without a default, is []
+		// (request_attr_token_empty_selection=empty)
+		v := tokenPIP(p, req.Claims)
+		if _, applies := tokenDefault(p); v.State == spectables.StatePIPEmpty && !applies {
+			if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {
+				return []jsonvalue.Value{}, true
 			}
-			break
 		}
-		var ok bool
-		if v, ok = req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))]; !ok {
-			return nil, false
-		}
-		if expr == "subject.roles" && v.State == spectables.StateEmptyColl {
-			return nil, true
-		}
+		return resolvedPlaceholder(v), true
 	case expr == "resourceType":
 		return "${resourceType}", true
-	default:
-		v = resourcePlaceholder(strings.TrimPrefix(expr, "resource"), req.Body)
-		if o, ok := v.Value.(*jsonvalue.Object); ok && v.State == spectables.StateValue && o != nil {
-			return nil, true
-		}
 	}
+	v := resourcePlaceholder(strings.TrimPrefix(expr, "resource"), req.Body)
+	if o, ok := v.Value.(*jsonvalue.Object); ok && v.State == spectables.StateValue && o != nil {
+		return nil, true
+	}
+	return resolvedPlaceholder(v), true
+}
+
+// attrPIP returns the PIP that the placeholder expr of requestAttributes
+// reads as its declaration reads it, and false where expr reads the subject
+// or no such PIP: a HEADER PIP of that name, whatever the name, which puts in
+// the text of its header (request_attr_local_raw=HEADER), and a TOKEN PIP
+// whose name is not a built-in attribute of the subject. A TOKEN PIP named
+// like a built-in attribute, such as subject.id, gives no value: the
+// specification's lookup_placeholder reads that name from the subject
+// (resolve_subject), as a condition does.
+func attrPIP(expr string, pips func(string) (*policyir.PIP, bool)) (*policyir.PIP, bool) {
+	p, ok := pips(expr)
+	if !ok {
+		return nil, false
+	}
+	switch p.Type {
+	case policyir.PIPHeader:
+		return p, true
+	case policyir.PIPToken:
+		_, builtin := policyir.SubjectOperand(expr).(policyir.Subject)
+		return p, !builtin
+	}
+	return nil, false
+}
+
+// subjectPlaceholder returns the value the subject placeholder expr puts into
+// a call, nil for none, read from the subject alone, never from a PIP the
+// tenant declares under that name: the url of a call takes ${subject.id} this
+// way ([callURL]), and requestAttributes every placeholder [attrPIP] does not
+// name. It returns false where req has no value of the subject's operand.
+func subjectPlaceholder(expr string, req *Request) (jsonvalue.Value, bool) {
+	if expr == "subject.isM2M" {
+		return req.M2M, true
+	}
+	v, ok := req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))]
+	if !ok {
+		return nil, false
+	}
+	if expr == "subject.roles" && v.State == spectables.StateEmptyColl {
+		return nil, true
+	}
+	return resolvedPlaceholder(v), true
+}
+
+// resolvedPlaceholder returns the value a placeholder resolved to v puts into
+// a call: the value of VALUE, [] for an empty collection or selection, and nil
+// for any other state.
+func resolvedPlaceholder(v Resolved) jsonvalue.Value {
 	switch v.State {
 	case spectables.StateValue:
-		return v.Value, true
+		return v.Value
 	case spectables.StateEmptyColl, spectables.StateEmptySel:
-		return []jsonvalue.Value{}, true
+		return []jsonvalue.Value{}
 	}
-	return nil, true
+	return nil
 }
 
 // resourcePlaceholder returns the value of the resource path p over the

@@ -116,7 +116,9 @@ func namesOutsideRule(t *testing.T, msg, rule, source string) bool {
 // the claim of a TOKEN PIP; the unfitness is a jsonPath outside the subset the
 // agent reads, a blank claim, an undeclared name, subject.permissions without
 // a MAPPING PIP, and a url with a placeholder other than ${subject.id}, a
-// placeholder in the host or in a url without a scheme, or a text that a url
+// placeholder in the host or in a url without a scheme, ${subject.id} right
+// after a % or a % and a hex digit, where the value would complete the escape,
+// or a text that a url
 // refuses, that package net/url does not parse whatever value goes in, whose
 // scheme is not http or https, or that names no host.
 func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
@@ -196,6 +198,15 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 		{"a condition over a GENERAL PIP whose url has the subject's id in the fragment",
 			`"condition": "subject.g == 'x'"`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/x#${subject.id}"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url puts the subject id after a percent sign in the path",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/%${subject.id}/roles"}`, "subject.g"},
+		{"a condition over a GENERAL PIP whose url puts the subject id after a percent sign and a hex digit",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/%2${subject.id}"}`, "subject.g"},
+		{"a condition over a FILTERED PIP whose url puts the subject id after a percent sign in the query",
+			`"condition": "subject.g == 'x'"`,
+			`{"name": "subject.g", "pipType": "FILTERED", "url": "http://g/u?id=%${subject.id}"}`, "subject.g"},
 		{"a condition over a GENERAL PIP whose url has the scheme ftp", `"condition": "subject.g == 'x'"`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "ftp://g/x"}`, "subject.g"},
 		{"a condition over a GENERAL PIP whose url names no host", `"condition": "subject.g == 'x'"`,
@@ -271,8 +282,6 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 		{"a customPredicate parameter over a declared GENERAL PIP",
 			`"customPredicate": {"predicate": "owner", "params": {"x": "subject.g"}}`,
 			`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`},
-		{"a condition over a GENERAL PIP whose url puts the subject id after a percent sign",
-			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/%${subject.id}"}`},
 		{"a condition over a GENERAL PIP whose url puts the subject id just past the host",
 			`"condition": "subject.g == 'x'"`, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/${subject.id}"}`},
 		{"a predicate over resourceType", `"rsqlPredicate": "t==${resourceType}"`, ``},
