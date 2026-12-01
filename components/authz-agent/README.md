@@ -206,18 +206,21 @@ that answers 200.
 
 ### Policy data the agent isolates or rejects
 
-A target, a condition, a `combiningAlgorithm`, or an `effect` that is empty or white space isolates its policy, or its
-set for a set's target or `combiningAlgorithm`: a check request that reaches it is denied with the decision unknown,
-and `/health` lists it with the reason `the text at <field> is blank`. Leave the field out instead to get the default
-algorithm, or a rule with no effect.
+A `target`, `condition`, `combiningAlgorithm`, `effect`, `status`, `type`, or `ruleType` that is empty or holds only
+characters up to U+0020 isolates its node: a field of a rule or a policy isolates the policy, and a field of a set
+isolates the set. A check request that reaches it is denied with the decision unknown, and `/health` lists it with the
+reason `the <field> is blank`, after the rule that holds it where a rule does, as in
+`isolated: rule "r1": the condition is blank`. Leave the field out instead to get its default. Issue
+[#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
 A tenant whose policy sets nest more than 8 levels deep, a top-level set being at level 1, is rejected whole, for
 check/resource and check/filter alike: it keeps its previous snapshot, or is not ready if it has none, and `/health`
 names the first set at level 9 with the form `nested-sets` and the text `a set at depth 9, deeper than 8`. The
 legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 levels or fewer.
 
-A path in a warning or in `/health` names the top-level set, the innermost set above the node, and the nodes below it,
-and counts the sets between them, as in `set "a" > (2 sets) > set "d" > policy "p" > rule "r"`.
+A path in a warning or in `/health` names every set from the top-level one down to the node, as in
+`set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. An ID longer than 64 bytes is cut, and `…` follows its closing quote,
+and nothing inside a set deeper than 8 levels is noted.
 
 ## The tenant of a request
 

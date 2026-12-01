@@ -3083,7 +3083,7 @@ func TestAPolicyWithAPatternRegexpRefusesFailsUnderItsTargetOnly(t *testing.T) {
 		wantRead bool
 	}{
 		{"a)|(b", []Failure{{Set: "s", Policy: "p1", Reason: "isolated: " +
-			"MATCH pattern \"a)|(b\" is not a valid regular expression: error parsing regexp: unexpected ): `a)|(b`"}},
+			"rule \"r1\": MATCH pattern \"a)|(b\" is not a valid regular expression: error parsing regexp: unexpected ): `a)|(b`"}},
 			false},
 		{"a|b", nil, true},
 		{`\\Qa`, nil, true},

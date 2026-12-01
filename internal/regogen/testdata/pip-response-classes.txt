@@ -52,9 +52,9 @@ status/204                     jsonPath      ERROR
 status/204                     entitlements  ERROR
 status/204                     scope         ERROR
 
-status/302-with-location       GENERAL       VALUE "x"
-status/302-with-location       FILTERED      VALUE "x"
-status/302-with-location       jsonPath      VALUE "x"
+status/302-with-location       GENERAL       ERROR
+status/302-with-location       FILTERED      ERROR
+status/302-with-location       jsonPath      ERROR
 status/302-with-location       entitlements  VALUE ["x"]
 status/302-with-location       scope         PASSES [VALUE ["x"]]
 

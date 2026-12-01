@@ -509,7 +509,7 @@ func TestAPolicyOfResourceTypeAllThatIsNotGlobalKeepsThePreviousSnapshot(t *test
 // serves its other policies, and the load warns that the tree leaves the
 // policy out and that it fails permanently.
 func TestAPolicyWithAPatternRegexpRefusesIsAFailureOfTheTenant(t *testing.T) {
-	const refused = "MATCH pattern \"a)|(b\" is not a valid regular expression: " +
+	const refused = "rule \"r\": MATCH pattern \"a)|(b\" is not a valid regular expression: " +
 		"error parsing regexp: unexpected ): `a)|(b`"
 	for _, tc := range []struct {
 		name, pattern string

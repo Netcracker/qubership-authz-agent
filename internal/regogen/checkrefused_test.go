@@ -45,8 +45,8 @@ func TestACheckOverARefusedURLLogsAndCountsTheRefusal(t *testing.T) {
 		warned  []string
 		refused float64
 	}{
-		{`"bad?"`, false, []string{"subject.g"}, []string{`PIP "subject.g": call not made: the value of ` +
-			`${subject.id} holds "?", which a value in a url may not hold, so the PIP fails`}, 1},
+		{`"bad?"`, false, []string{"subject.g"}, []string{`PIP "subject.g": call not made (the value of ` +
+			`${subject.id} holds "?", which a value in a url may not hold), so the PIP fails`}, 1},
 		{`"u1"`, true, nil, nil, 0},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
