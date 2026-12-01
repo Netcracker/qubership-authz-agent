@@ -17,6 +17,7 @@ package policyir
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -101,7 +102,11 @@ func TestTreeUnsupportedRefusesASetDeeperThanEightLevels(t *testing.T) {
 			c := &PolicySet{ID: fmt.Sprintf("%s%d", id, i)}
 			s.Sets, s = []*PolicySet{c}, c
 		}
-		return top, fmt.Sprintf(`set "%s1" > (7 sets) > set "%s9"`, id, id)
+		where := make([]string, 9)
+		for i := range where {
+			where[i] = fmt.Sprintf(`set "%s%d"`, id, i+1)
+		}
+		return top, strings.Join(where, " > ")
 	}
 	const past = "a set at depth 9, deeper than 8"
 	for _, tc := range []struct {
@@ -172,10 +177,9 @@ func TestTreeWarningsNameEveryComparisonWithSubjectIsM2M(t *testing.T) {
 	}
 }
 
-// A warning names the top-level set, the innermost set, and the nodes below it,
-// and puts in place of more than one set between those two how many they are;
-// a single set between them stays named. Its identity names the node alike.
-func TestTreeWarningsNameADeepNodeByTheTopLevelAndTheInnermostSet(t *testing.T) {
+// A warning names every set above its node down to depth 8; a node inside a
+// set at depth 9, which refuses the tenant, draws no warning.
+func TestTreeWarningsNameEverySetAboveANodeAndNothingPastTheDepthLimit(t *testing.T) {
 	t.Parallel()
 
 	// chain returns a set holding depth-1 sets nested one in another, with
@@ -193,11 +197,13 @@ func TestTreeWarningsNameADeepNodeByTheTopLevelAndTheInnermostSet(t *testing.T) 
 	for _, tc := range []struct {
 		name  string
 		depth int
-		want  string
+		want  []string
 	}{
-		{"one set between", 3, `set "s1" > set "s2" > set "s3" > policy "p" > rule "r"`},
-		{"two sets between", 4, `set "s1" > (2 sets) > set "s4" > policy "p" > rule "r"`},
-		{"498 sets between", 500, `set "s1" > (498 sets) > set "s500" > policy "p" > rule "r"`},
+		{"three sets", 3, []string{`set "s1" > set "s2" > set "s3" > policy "p" > rule "r"`}},
+		{"eight sets", 8, []string{`set "s1" > set "s2" > set "s3" > set "s4" > set "s5" > set "s6" > set "s7" > ` +
+			`set "s8" > policy "p" > rule "r"`}},
+		{"nine sets", 9, nil},
+		{"500 sets", 500, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,9 +211,15 @@ func TestTreeWarningsNameADeepNodeByTheTopLevelAndTheInnermostSet(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			ws := tree.Warnings()
-			if len(ws) != 1 || ws[0].Where != tc.want || ws[0].Identity().Where != tc.want {
-				t.Errorf("Warnings() = %v, want one warning whose Where and identity are %q", ws, tc.want)
+			var got []string
+			for _, w := range tree.Warnings() {
+				if w.Where != w.Identity().Where {
+					t.Errorf("warning %v: identity %q differs from Where without positions", w, w.Identity().Where)
+				}
+				got = append(got, w.Where)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Warnings() name %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -79,7 +79,7 @@ func (p Pattern) Anchored() (string, error) {
 // [Pattern.Anchored] refuses.
 func patternRefused(text string) string {
 	if _, err := (Pattern{Text: text}).Anchored(); err != nil {
-		return fmt.Sprintf("MATCH pattern %q is not a valid regular expression: %v", text, err)
+		return fmt.Sprintf("MATCH pattern %s is not a valid regular expression: %s", quoted(text), clip(err.Error()))
 	}
 	return ""
 }
@@ -94,7 +94,7 @@ func conditionRefused(c *Condition) string {
 		return ""
 	}
 	if len(c.Disjuncts) == 0 {
-		return blankReason(string(c.Place))
+		return blankReason(c.Place.field())
 	}
 	for _, d := range c.Disjuncts {
 		for _, a := range d {

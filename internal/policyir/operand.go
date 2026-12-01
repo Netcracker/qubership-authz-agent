@@ -142,7 +142,7 @@ type RefusedSubject struct {
 func (r RefusedSubject) Reason() string {
 	return fmt.Sprintf("operand %s names no subject attribute, subject.permissionScope.<key>, or PIP; "+
 		"write resource.%s to read the resource, or test a subject attribute by its name, "+
-		"such as subject.roles CONTAINS 'admin'", r.Text, r.Text)
+		"such as subject.roles CONTAINS 'admin'", clip(r.Text), clip(r.Text))
 }
 
 // PassValue reads the value the current pass of an iterate binds:

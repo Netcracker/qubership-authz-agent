@@ -40,6 +40,17 @@ var places = []Place{PlaceSimplified, PlaceRuleCondition, PlaceRuleTarget, Place
 // Places returns every place, in a slice the caller owns.
 func Places() []Place { return slices.Clone(places) }
 
+// field returns the key of the export that holds a condition at p: target
+// for a target, condition for the condition of a rule or of a simplified
+// policy.
+func (p Place) field() string {
+	switch p {
+	case PlaceRuleTarget, PlacePolicyTarget, PlaceSetTarget:
+		return "target"
+	}
+	return "condition"
+}
+
 // Operator is a comparison operator, spelled as the specification spells it:
 // IS_NOT_NULL, not "IS NOT NULL". Every spelling the PAP accepts maps to one
 // of them: EQUALS, == and = are all OpEQ.
