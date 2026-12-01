@@ -70,9 +70,9 @@ type Options struct {
 	// are stored. Only a build with the paritytest tag routes a request to
 	// it.
 	PullNow func(ctx context.Context) error
-	// Snapshots answers check/resource and its bulk routes with the
-	// generated policies of the request's tenant; nil answers them, like
-	// check/filter, with the embedded policies.
+	// Snapshots answers check/resource, its bulk routes, and check/filter
+	// with the generated policies of the request's tenant; nil denies every
+	// item as in a tenant without policies, and check/filter answers DENY.
 	Snapshots *snapshot.Registry
 	// DefaultTenant is the tenant of a request that names none by the
 	// query parameter tenant_id or the header Tenant.

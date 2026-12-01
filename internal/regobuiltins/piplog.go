@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -27,10 +28,14 @@ import (
 // Outcomes of a call of a PIP, the outcome label of the calls counter of
 // [PIPLog]. Each but outcomeOK fails the source the call is made for.
 const (
-	// outcomeOK is an answer of status 200 whose body was read.
+	// outcomeOK is an answer of status 200 whose body [ReadAnswer] reads:
+	// empty, or one JSON value.
 	outcomeOK = "ok"
 	// outcomeStatus is an answer of a status other than 200.
 	outcomeStatus = "status"
+	// outcomeBody is an answer of status 200 whose body is not one JSON
+	// value, such as the page of a proxy.
+	outcomeBody = "body"
 	// outcomeTooBig is an answer whose body exceeds 8 MiB.
 	outcomeTooBig = "too_big"
 	// outcomeURL is a call not made because its url is refused: a value
@@ -44,35 +49,97 @@ type Logger interface {
 	Warnf(format string, args ...any)
 }
 
-// maxWarned bounds the keys [PIPLog] remembers: the PIPs it holds as
-// failing, and the pairs of a PIP and a redirect origin or a refused url it
-// has warned about. Past the bound a key it has not seen gets no record, and
-// the counters still count.
+// maxWarned bounds each of the two sets of keys [PIPLog] remembers: the
+// PIPs whose failures and recoveries it records, and the warnings it writes
+// once for the life of the process. Past either bound a key it has not seen
+// gets no record, and the counters still count.
 const maxWarned = 1024
+
+// recordInterval is the shortest time between two warnings of one PIP that
+// fails in the same way, and between two records that it answers again.
+const recordInterval = time.Minute
+
+// maxWays bounds the ways of failing [PIPLog] times apart for one PIP; the
+// ways past it share one time.
+const maxWays = 8
+
+// source is a PIP of a tenant, the key of the state and the records of
+// [PIPLog]: two tenants may declare PIPs of one name.
+type source struct {
+	tenant, pip string
+}
+
+// String names s in a record.
+func (s source) String() string {
+	if s.tenant == "" {
+		return "PIP " + strconv.Quote(s.pip)
+	}
+	return "PIP " + strconv.Quote(s.pip) + " of tenant " + strconv.Quote(s.tenant)
+}
+
+// sourceOf returns the PIP pip of the tenant ctx carries ([WithTenant]).
+func sourceOf(ctx context.Context, pip string) source {
+	tenant, _ := ctx.Value(tenantKey{}).(string)
+	return source{tenant: tenant, pip: pip}
+}
+
+type tenantKey struct{}
+
+// WithTenant returns a copy of ctx in which the calls of nc.http.send are
+// counted and logged as calls of the PIPs of tenant.
+func WithTenant(ctx context.Context, tenant string) context.Context {
+	return context.WithValue(ctx, tenantKey{}, tenant)
+}
+
+// sourceState is what [PIPLog] remembers of one source.
+type sourceState struct {
+	// reported is the way of failing the last record of the source
+	// reported, "" where the last record was a recovery or there is none.
+	reported string
+	// warned holds when each way of failing was last warned about.
+	warned map[string]time.Time
+	// recovered is when the last record that the source answers again was
+	// written.
+	recovered time.Time
+}
 
 // PIPLog counts the calls of PIPs and their redirects, and writes the
 // records of the agent's log about them. The records carry the urls, which
 // the reason of a denial leaves out since it reaches the caller of the API.
+// Each PIP is told apart by its name and the tenant of the decision request
+// that calls it.
 //
-// A failed call is a state of its PIP: the first failure of a PIP, and each
-// failure in another way than the last (another status or origin, a
-// timeout after a status), is a warning, except a call with no token to
-// present, which writes none; the next call of the PIP that succeeds is an
-// informational record, after which the next failure warns again. A
-// redirect the call follows, and a url refused for the value of a
-// placeholder, warn once per PIP and origin, or per PIP and kind of reason,
-// for the life of the process.
+// A failed call is a state of its PIP. A failure in another way than the
+// one the last record reported (another status or origin, a timeout after a
+// status) is a warning, and a call that succeeds after a warning is an
+// informational record; a call with no token to present writes neither. A
+// PIP writes at most one warning per way of failing and one informational
+// record per [recordInterval], so a PIP that keeps switching between failing
+// and answering writes a bounded number of records. A change of state that
+// falls inside that interval is recorded by the next call of the PIP after
+// it, where the state still differs from the last record. A redirect the
+// call follows, and a url refused for the value of a placeholder, warn once
+// per PIP and origin, or per PIP and kind of reason, for the life of the
+// process.
 //
 // A PIPLog is a [prometheus.Collector]; a nil *PIPLog records nothing.
 type PIPLog struct {
 	calls     *prometheus.CounterVec
 	redirects *prometheus.CounterVec
 	log       Logger
+	// now is [time.Now] outside tests.
+	now func() time.Time
 
-	mu sync.Mutex
-	// failing holds the way each failing PIP last failed in.
-	failing map[string]string
-	warned  map[[3]string]bool
+	mu      sync.Mutex
+	sources map[source]*sourceState
+	warned  map[warnedKey]bool
+}
+
+// warnedKey is a warning [PIPLog] writes once: of src, of a kind, for a
+// detail such as an origin.
+type warnedKey struct {
+	src          source
+	kind, detail string
 }
 
 // NewPIPLog returns a PIPLog that writes its records to log.
@@ -80,23 +147,25 @@ func NewPIPLog(log Logger) *PIPLog {
 	return &PIPLog{
 		calls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_calls_total",
-			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by PIP and outcome, " +
-				"to tell a source that stops answering: ok (status 200), status (any other status), timeout, " +
-				"transport (no connection or a broken response), too_big (a body over 8 MiB), redirect " +
-				"(a redirect not followed), no_token (the agent has no token to present), or url (no call " +
-				"made, for a url or a value in it the agent refuses). Every outcome but ok fails the source.",
-		}, []string{"pip", "outcome"}),
+			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
+				"outcome, to tell a source that stops answering: ok (status 200), status (any other status), body " +
+				"(status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
+				"too_big (a body over 8 MiB), redirect (a redirect not followed), no_token (the agent has no token " +
+				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
+				"ok fails the source.",
+		}, []string{"tenant", "pip", "outcome"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",
 			Help: "Redirects in answers of a PIP, the entitlements service, or the permission scope service, by " +
-				"PIP and outcome: followed, or refused because the Location names another host (another_host), " +
-				"another port (another_port), or another scheme (another_scheme), or is past the 5th redirect " +
-				"of a call (too_many). " +
+				"tenant, PIP, and outcome: followed, or refused because the Location names another host " +
+				"(another_host), another port (another_port), or another scheme (another_scheme), or is past the " +
+				"5th redirect of a call (too_many). " +
 				"A PIP with any such redirect has a url the operator should replace with the address that answers.",
-		}, []string{"pip", "outcome"}),
+		}, []string{"tenant", "pip", "outcome"}),
 		log:     log,
-		failing: map[string]string{},
-		warned:  map[[3]string]bool{},
+		now:     time.Now,
+		sources: map[source]*sourceState{},
+		warned:  map[warnedKey]bool{},
 	}
 }
 
@@ -112,9 +181,14 @@ func (r *PIPLog) Collect(ch chan<- prometheus.Metric) {
 	r.redirects.Collect(ch)
 }
 
+// count counts a call of src that ended in outcome.
+func (r *PIPLog) count(src source, outcome string) {
+	r.calls.WithLabelValues(src.tenant, src.pip, outcome).Inc()
+}
+
 // first reports whether key is new, and remembers it while fewer than
 // maxWarned keys are.
-func (r *PIPLog) first(key [3]string) bool {
+func (r *PIPLog) first(key warnedKey) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.warned[key] || len(r.warned) >= maxWarned {
@@ -124,106 +198,143 @@ func (r *PIPLog) first(key [3]string) bool {
 	return true
 }
 
+// state returns what r remembers of src, nil where it remembers nothing and
+// create is false or maxWarned sources are remembered. r.mu is held.
+func (r *PIPLog) state(src source, create bool) *sourceState {
+	st := r.sources[src]
+	if st == nil && create && len(r.sources) < maxWarned {
+		st = &sourceState{warned: map[string]time.Time{}}
+		r.sources[src] = st
+	}
+	return st
+}
+
 // origin returns the scheme, the host, and the port of u, [clip]ped.
 func origin(u *url.URL) string {
 	return clip(u.Scheme + "://" + u.Host)
 }
 
-// ok counts a call of pip that succeeded, and writes an informational
-// record where pip was failing.
-func (r *PIPLog) ok(pip string) {
+// ok counts a call of src that succeeded, and writes an informational
+// record where the last record of src reported a failure.
+func (r *PIPLog) ok(src source) {
 	if r == nil {
 		return
 	}
-	r.calls.WithLabelValues(pip, outcomeOK).Inc()
+	r.count(src, outcomeOK)
+	if r.log == nil {
+		return
+	}
 	r.mu.Lock()
-	_, failing := r.failing[pip]
-	delete(r.failing, pip)
+	st := r.state(src, false)
+	now := r.now()
+	write := st != nil && st.reported != "" && now.Sub(st.recovered) >= recordInterval
+	if write {
+		st.reported, st.recovered = "", now
+	}
 	r.mu.Unlock()
-	if failing && r.log != nil {
-		r.log.Infof("PIP %q: a call succeeded, so the PIP answers again after the failure warned about before", pip)
+	if write {
+		r.log.Infof("%s: a call succeeded, so the PIP answers again after the failure logged earlier", src)
 	}
 }
 
-// failed counts a call of pip that ended in outcome, and writes the warning
-// of warn where pip was not failing in way, the key of the failure. A nil
-// warn only counts the call.
-func (r *PIPLog) failed(pip, outcome, way string, warn func() string) {
+// failed counts a call of src that ended in outcome, and writes the warning
+// of warn where the last record of src did not report way, the key of the
+// failure. A nil warn only counts the call.
+func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 	if r == nil {
 		return
 	}
-	r.calls.WithLabelValues(pip, outcome).Inc()
+	r.count(src, outcome)
 	if warn == nil || r.log == nil {
 		return
 	}
 	r.mu.Lock()
-	last, failing := r.failing[pip]
-	changed := !failing && len(r.failing) < maxWarned || failing && last != way
-	if changed {
-		r.failing[pip] = way
+	write := false
+	if st := r.state(src, true); st != nil && st.reported != way {
+		timed := way
+		if _, ok := st.warned[way]; !ok && len(st.warned) >= maxWays {
+			timed = ""
+		}
+		now := r.now()
+		if last, ok := st.warned[timed]; !ok || now.Sub(last) >= recordInterval {
+			write = true
+			st.reported, st.warned[timed] = way, now
+		}
 	}
 	r.mu.Unlock()
-	if changed {
+	if write {
 		r.log.Warnf("%s", warn())
 	}
 }
 
-// record counts a redirect of the call of pip from the url from to the
+// record counts a redirect of the call of src from the url from to the
 // Location to, followed where refused is nil. A followed redirect warns
-// the first time pip redirects to the origin of to; a refused one fails
+// the first time src redirects to the origin of to; a refused one fails
 // the call ([PIPLog.failed]).
-func (r *PIPLog) record(pip string, refused *RedirectError, from, to *url.URL) {
+func (r *PIPLog) record(src source, refused *RedirectError, from, to *url.URL) {
 	if r == nil {
 		return
 	}
 	if refused != nil {
-		r.redirects.WithLabelValues(pip, refused.outcome).Inc()
-		r.failed(pip, codeRedirect, "redirect "+origin(to)+" "+refused.Why, func() string {
-			return "PIP " + strconv.Quote(pip) + ": " + withoutQuery(from) + " redirects to " + withoutQuery(to) +
+		r.redirects.WithLabelValues(src.tenant, src.pip, refused.outcome).Inc()
+		r.failed(src, codeRedirect, "redirect "+origin(to)+" "+refused.Why, func() string {
+			return src.String() + ": " + withoutQuery(from) + " redirects to " + withoutQuery(to) +
 				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
 				"of the PIP to the address that answers"
 		})
 		return
 	}
-	r.redirects.WithLabelValues(pip, redirectFollowed).Inc()
-	if r.log == nil || !r.first([3]string{pip, "redirect", origin(to)}) {
+	r.redirects.WithLabelValues(src.tenant, src.pip, redirectFollowed).Inc()
+	if r.log == nil || !r.first(warnedKey{src, "redirect", origin(to)}) {
 		return
 	}
-	r.log.Warnf("PIP %q: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
-		"that answers", pip, withoutQuery(from), withoutQuery(to))
+	r.log.Warnf("%s: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
+		"that answers", src, withoutQuery(from), withoutQuery(to))
 }
 
-// status records a call of pip answered with code by at, a status other
+// status records a call of src answered with code by at, a status other
 // than 200 ([PIPLog.failed]).
-func (r *PIPLog) status(pip string, code int, at *url.URL) {
+func (r *PIPLog) status(src source, code int, at *url.URL) {
 	if r == nil {
 		return
 	}
-	r.failed(pip, outcomeStatus, "status "+strconv.Itoa(code)+" "+origin(at), func() string {
-		return "PIP " + strconv.Quote(pip) + ": " + withoutQuery(at) + " answered " + strconv.Itoa(code) +
+	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+origin(at), func() string {
+		return src.String() + ": " + withoutQuery(at) + " answered " + strconv.Itoa(code) +
 			", and the agent reads only 200, so the PIP fails; make the service answer 200, or set the url of " +
 			"the PIP to an address that does"
 	})
 }
 
-// refusedURL counts a call of pip not made because its url, or a value put
-// into it, is refused for why, and warns the first time it sees pip refused
-// for a reason of that kind, whatever character of the value it quotes. why
-// quotes at most one character of the value, which comes from the caller,
-// or the whole value where it is . or ..
-func (r *PIPLog) refusedURL(pip, why string) {
+// body records a call of src answered by at with status 200 and a body
+// that is not one JSON value ([PIPLog.failed]).
+func (r *PIPLog) body(src source, at *url.URL) {
 	if r == nil {
 		return
 	}
-	r.calls.WithLabelValues(pip, outcomeURL).Inc()
+	r.failed(src, outcomeBody, "body "+origin(at), func() string {
+		return src.String() + ": " + withoutQuery(at) + " answered 200 with a body that is not JSON, so the PIP " +
+			"fails; make the service answer JSON, or set the url of the PIP to an address that does"
+	})
+}
+
+// refusedURL counts a call of src not made because its url, or a value put
+// into it, is refused for why, and warns the first time it sees src refused
+// for a reason of that kind, whatever character of the value it quotes. why
+// quotes at most one character of the value, which comes from the caller,
+// or the whole value where it is . or ..
+func (r *PIPLog) refusedURL(src source, why string) {
+	if r == nil {
+		return
+	}
+	r.count(src, outcomeURL)
 	// the warning is remembered by why up to its first quote: a quoted part
 	// is a character of the caller's value, and remembering each would let
 	// callers fill the bound on remembered warnings
 	class, _, _ := strings.Cut(why, `"`)
-	if r.log == nil || !r.first([3]string{pip, outcomeURL, class}) {
+	if r.log == nil || !r.first(warnedKey{src, outcomeURL, class}) {
 		return
 	}
-	r.log.Warnf("PIP %q: call not made: %s, so the PIP fails", pip, why)
+	r.log.Warnf("%s: call not made (%s), so the PIP fails", src, why)
 }
 
 // NoteRefused records under ctx that the call of pip was not made because
@@ -233,6 +344,6 @@ func (r *PIPLog) refusedURL(pip, why string) {
 func NoteRefused(ctx context.Context, pip, why string) {
 	NoteFailed(ctx, pip)
 	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
-		h.Log.refusedURL(pip, why)
+		h.Log.refusedURL(sourceOf(ctx, pip), why)
 	}
 }

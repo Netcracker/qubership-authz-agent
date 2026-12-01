@@ -173,14 +173,7 @@ func ReadAnswer(bctx rego.BuiltinContext, resp *ast.Term) (Answer, error) {
 		if !ok {
 			return Answer{Failed: true}, nil
 		}
-		if raw == "" {
-			return Answer{Empty: true}, nil
-		}
-		body, err := jsonvalue.Decode([]byte(raw))
-		if err != nil {
-			return Answer{Failed: true}, nil
-		}
-		return Answer{Body: body}, nil
+		return answerOf([]byte(raw)), nil
 	}
 	b := o.Get(ast.InternedTerm("body"))
 	if b == nil {
@@ -191,6 +184,19 @@ func ReadAnswer(bctx rego.BuiltinContext, resp *ast.Term) (Answer, error) {
 		return Answer{}, err
 	}
 	return Answer{Body: body}, nil
+}
+
+// answerOf reads raw, the body of an answer of status 200, as [ReadAnswer]
+// does.
+func answerOf(raw []byte) Answer {
+	if len(raw) == 0 {
+		return Answer{Empty: true}
+	}
+	body, err := jsonvalue.Decode(raw)
+	if err != nil {
+		return Answer{Failed: true}
+	}
+	return Answer{Body: body}
 }
 
 // FailedPIPs returns the PIPs that failed under the cache of ctx, in
@@ -468,13 +474,14 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if h == nil {
 		return nil, codeTransport, errors.New("no HTTP client in the query's context")
 	}
+	src := sourceOf(ctx, req.PIP)
 	if err := CheckURL(req.URL); err != nil {
-		h.Log.refusedURL(req.PIP, err.Error())
+		h.Log.refusedURL(src, err.Error())
 		return nil, codeURL, err
 	}
 	token, err := h.Token()
 	if err != nil {
-		h.Log.failed(req.PIP, codeNoToken, "", nil)
+		h.Log.failed(src, codeNoToken, "", nil)
 		return nil, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
 	}
 	if timeout == 0 {
@@ -518,7 +525,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// which requests carry the token.
 	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		refused := checkRedirect(next.URL, via)
-		h.Log.record(req.PIP, refused, via[0].URL, next.URL)
+		h.Log.record(src, refused, via[0].URL, next.URL)
 		if refused != nil {
 			return refused
 		}
@@ -528,9 +535,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	}
 	// fail records a call that failed in outcome, err not naming the url
 	fail := func(outcome string, err error) {
-		h.Log.failed(req.PIP, outcome, outcome+" "+origin(hr.URL), func() string {
-			return fmt.Sprintf("PIP %q: the call of %s failed (%s), so the PIP fails until a call of it answers",
-				req.PIP, withoutQuery(hr.URL), err)
+		h.Log.failed(src, outcome, outcome+" "+origin(hr.URL), func() string {
+			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
+				src, withoutQuery(hr.URL), err)
 		})
 	}
 	resp, err := hc.Do(hr)
@@ -558,7 +565,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if !StatusRead(resp.StatusCode) {
 		// the status alone fails the source, so a body that stalls or does
 		// not decode cannot hide it behind a timeout or a transport error
-		h.Log.status(req.PIP, resp.StatusCode, resp.Request.URL)
+		h.Log.status(src, resp.StatusCode, resp.Request.URL)
 		return response(resp, nil), "", nil
 	}
 	raw, err := readBody(resp)
@@ -577,7 +584,11 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		fail(outcomeTooBig, err)
 		return nil, codeTransport, err
 	}
-	h.Log.ok(req.PIP)
+	if answerOf(raw).Failed {
+		h.Log.body(src, resp.Request.URL)
+	} else {
+		h.Log.ok(src)
+	}
 	return response(resp, raw), "", nil
 }
 

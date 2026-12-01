@@ -189,7 +189,8 @@ func (s *settings) optionalURL(key, fallback string) string {
 	switch {
 	case shown.hidden:
 		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty; the value is hidden, since "+
-			"it does not parse or holds an @ outside its user information: percent-encode a #, /, ?, or @ in a "+
+			"it does not parse, holds an @ outside its user information, or names a user under a scheme other "+
+			"than http and https: percent-encode a #, /, ?, or @ in a "+
 			"user name or a password as %23, %2F, %3F, or %40, and an @ anywhere else as %40")
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty")

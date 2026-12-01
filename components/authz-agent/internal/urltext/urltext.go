@@ -29,13 +29,17 @@ const Hidden = "<hidden: may hold a password>"
 
 // Shown returns raw as a log line or an error may show it, with ok true:
 // as it is, or, where [url.Parse] finds user information with a password,
-// with the password masked as xxxxx. It returns [Hidden] and ok false where raw does not parse, or holds
-// an @ outside that user information. Such a value may hold a password that
-// url.Parse leaves in the host, the path, the query, or the fragment, as in
-// http://reader:#s3cret@host, where the password starts with #.
+// with the password masked as xxxxx. It returns [Hidden] and ok false where
+// raw does not parse, holds an @ outside that user information, or has user
+// information and a scheme other than http and https. Such a value may hold
+// a password url.Parse does not read as one: in the host, the path, the
+// query, or the fragment, as in http://reader:#s3cret@host, where the
+// password starts with #, or in the user name, as in reader://s3cret@host,
+// where reader: was meant as the user.
 func Shown(raw string) (shown string, ok bool) {
 	u, err := url.Parse(raw)
-	if err != nil || atOutsideUserinfo(raw, u) {
+	if err != nil || atOutsideUserinfo(raw, u) ||
+		u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
 		return Hidden, false
 	}
 	if _, ok := u.User.Password(); !ok {

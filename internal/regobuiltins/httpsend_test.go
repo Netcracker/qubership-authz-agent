@@ -610,6 +610,65 @@ func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
 	}
 }
 
+// A redirect of a call that is not a GET is followed only on 303, as GET
+// without a body; on 301, 302, 307, and 308 no request goes to the Location
+// and the source fails. A GET follows every one of them.
+func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
+	t.Skip("F262: the method rule waits for the owner's decision on ADR-0098 R17")
+	type want struct {
+		reached []received
+		status  int64
+	}
+	followed := func(method string) want {
+		return want{[]received{{method, "/to", "", "Bearer own-token"}}, 200}
+	}
+	refused := want{nil, 0}
+	for _, tc := range []struct {
+		method string
+		status int
+		want   want
+	}{
+		// the goldens p75s-<status>-loc of round75 record these
+		{"POST", http.StatusMovedPermanently, refused},
+		{"POST", http.StatusFound, refused},
+		{"POST", http.StatusSeeOther, followed("GET")},
+		{"POST", http.StatusTemporaryRedirect, refused},
+		{"POST", http.StatusPermanentRedirect, refused},
+		// the goldens p75s-<status>-loc-get of round75 record 302, 303, and 307
+		{"GET", http.StatusMovedPermanently, followed("GET")},
+		{"GET", http.StatusFound, followed("GET")},
+		{"GET", http.StatusSeeOther, followed("GET")},
+		{"GET", http.StatusTemporaryRedirect, followed("GET")},
+		{"GET", http.StatusPermanentRedirect, followed("GET")},
+	} {
+		t.Run(tc.method+" "+http.StatusText(tc.status), func(t *testing.T) {
+			var got []received
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/from" {
+					redirecting(tc.status, "/to")(w, r)
+					return
+				}
+				recording(&got)(w, r)
+			})
+			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+			body := ""
+			if tc.method == "POST" {
+				body = `, "body": {"id": "u1"}`
+			}
+
+			resp, err := sendEval(t, ctx, `nc.http.send({"method": "`+tc.method+`", "url": "`+srv.URL+`/from"`+body+
+				`, "raise_error": false}).status_code`)
+
+			if err != nil || !resp.Equal(ast.IntNumberTerm(int(tc.want.status))) {
+				t.Errorf("status_code of a %s answered %d = %v, %v; want %d", tc.method, tc.status, resp, err, tc.want.status)
+			}
+			if !slices.Equal(got, tc.want.reached) {
+				t.Errorf("the Location of a %s answered %d received %+v, want %+v", tc.method, tc.status, got, tc.want.reached)
+			}
+		})
+	}
+}
+
 // onPort443 returns a client of srv, an https server, that sends a request
 // for port 443 of its host to srv, so a test can redirect to the standard
 // https port without listening on it.
@@ -935,7 +994,8 @@ func TestPIPLog_WarnsWhenAPIPStartsFailingWithAStatusAndNamesTheURL(t *testing.T
 
 // Every call of a PIP is counted by its outcome. A failure warns when the
 // PIP starts failing in its way, and the next call that succeeds writes an
-// informational record, so that the failure after it warns again.
+// informational record, so that the failure after it, a minute later, warns
+// again.
 func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -952,14 +1012,19 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 	})
 	var log records
 	pipLog := NewPIPLog(&log)
+	clock := time.Unix(0, 0)
+	pipLog.now = func() time.Time { return clock }
 	ctx := (&HTTP{Token: ownToken, Log: pipLog, Timeout: 50 * time.Millisecond}).Context(context.Background())
 
 	for _, path := range []string{"/stall", "/500", "/500", "/ok", "/500"} {
+		if path == "/ok" {
+			clock = clock.Add(recordInterval)
+		}
 		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`?u=1", "pip": "subject.a", "raise_error": false})`)
 	}
 
 	for outcome, want := range map[string]float64{"timeout": 1, "status": 3, "ok": 1, "transport": 0} {
-		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("subject.a", outcome)); got != want {
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.a", outcome)); got != want {
 			t.Errorf("authz_agent_pip_calls_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
 		}
 	}
@@ -969,7 +1034,7 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 		`warn: PIP "subject.a": the call of ` + srv.URL + `/stall failed (no response within 50ms), so the PIP ` +
 			`fails until a call of it answers`,
 		status,
-		`info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure warned about before`,
+		`info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure logged earlier`,
 		status,
 	}
 	if !slices.Equal(log, want) {
@@ -996,16 +1061,16 @@ func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
 		t.Errorf("FailedPIPs = %q, want %q", got, want)
 	}
 	for pip, want := range map[string]float64{"subject.a": 1, "subject.b": 4} {
-		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues(pip, "url")); got != want {
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", pip, "url")); got != want {
 			t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"url\"} = %v, want %v", pip, got, want)
 		}
 	}
 	want := records{
-		`warn: PIP "subject.a": call not made: the url has the scheme ftp; a call is made over http or https, ` +
+		`warn: PIP "subject.a": call not made (the url has the scheme ftp; a call is made over http or https), ` +
 			`so the PIP fails`,
-		`warn: PIP "subject.b": call not made: the value of ${subject.id} holds "?", which a value in a url may ` +
-			`not hold, so the PIP fails`,
-		`warn: PIP "subject.b": call not made: the value of ${subject.id} is empty, so the PIP fails`,
+		`warn: PIP "subject.b": call not made (the value of ${subject.id} holds "?", which a value in a url may ` +
+			`not hold), so the PIP fails`,
+		`warn: PIP "subject.b": call not made (the value of ${subject.id} is empty), so the PIP fails`,
 	}
 	if !slices.Equal(log, want) {
 		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
@@ -1020,7 +1085,7 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 	from := mustURL(t, "http://pip.example/a")
 
 	for i := range maxWarned + 1 {
-		pipLog.record("subject.a", nil, from, mustURL(t, fmt.Sprintf("http://pip.example:%d/b", 1000+i)))
+		pipLog.record(source{pip: "subject.a"}, nil, from, mustURL(t, fmt.Sprintf("http://pip.example:%d/b", 1000+i)))
 	}
 
 	if len(log) != maxWarned {
@@ -1034,8 +1099,12 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 // records holds each record written to it, prefixed by its level.
 type records []string
 
-func (w *records) Infof(format string, args ...any) { *w = append(*w, "info: "+fmt.Sprintf(format, args...)) }
-func (w *records) Warnf(format string, args ...any) { *w = append(*w, "warn: "+fmt.Sprintf(format, args...)) }
+func (w *records) Infof(format string, args ...any) {
+	*w = append(*w, "info: "+fmt.Sprintf(format, args...))
+}
+func (w *records) Warnf(format string, args ...any) {
+	*w = append(*w, "warn: "+fmt.Sprintf(format, args...))
+}
 
 // PIPLog counts every redirect by PIP and outcome, and warns once for
 // each pair of a PIP and the origin of a Location, whatever its path and
@@ -1062,7 +1131,7 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	}
 
 	for outcome, want := range map[string]float64{"followed": 3, "another_host": 2} {
-		if got := testutil.ToFloat64(pipLog.redirects.WithLabelValues("subject.a", outcome)); got != want {
+		if got := testutil.ToFloat64(pipLog.redirects.WithLabelValues("", "subject.a", outcome)); got != want {
 			t.Errorf("authz_agent_pip_redirects_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
 		}
 	}

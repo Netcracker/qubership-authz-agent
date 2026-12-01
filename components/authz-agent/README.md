@@ -54,14 +54,20 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_M2M_RENEW_BEFORE_SECONDS` | `60` | Seconds before its expiry that the token is refreshed, at half its lifetime at the earliest. The refresh starts at least a tenth of the lifetime before the expiry, so with a smaller value, `0` included, a token that lives 300 seconds is refreshed 30 seconds before its expiry; a refresh that takes longer than that leaves no token to present until it completes |
 | `AUTHZ_PAP_CLIENT_TOKEN_FILE` | `/var/run/secrets/tokens/netcracker/token` | The token file, read every 15 seconds, when there is no token endpoint; the default is where the platform's charts mount the netcracker-audience projected token. Empty, with no token endpoint either, sends the policy source no token and fails every PIP call |
 
-An unset variable takes its default, and white space around the value of an `AUTHZ_` variable is ignored. A variable set to the empty string
-switches its feature off where the table says so. A URL is an `http` or `https` URL with a host, and seconds and
-counts are whole numbers. Any other value, such as an empty one where the row gives empty no meaning, stops the service
-at start, and the error names every variable at fault:
+An unset variable takes its default, and white space around the value of an `AUTHZ_` variable is ignored. A variable set
+to the empty string switches its feature off where the table says so. A URL is an `http` or `https` URL with a host, and
+seconds and counts are whole numbers. Any other value, such as an empty one where the row gives empty no meaning, stops
+the service at start, and the error names every variable at fault:
 
 ```text
 invalid configuration: AUTHZ_PIP_TIMEOUT is "0"; expected a whole number of seconds from 1 to 9223372036
 ```
+
+A URL may carry a user and a password, which the log and the errors show masked as `xxxxx`. A URL that does not parse,
+holds an `@` outside its user information, or names a user under a scheme other than `http` and `https` stops the
+service at start and is shown as `<hidden: may hold a password>` in place of its value, since its password cannot be
+told apart from the rest: write a `#`, `/`, `?`, or `@` in a user name or a password as `%23`, `%2F`, `%3F`, or `%40`,
+and an `@` anywhere else as `%40`.
 
 The policy source is the only way policies reach the agent.
 
@@ -136,23 +142,23 @@ request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz
 
 ### The url of a PIP
 
-The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its
-value goes into the url as written, and it may hold only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and
-`~`, and may not be empty, `.`, or `..`. For any other value the agent makes no call: the source fails, the reason of
-a denial reads `PIP resolution failed: subject.g`, and the agent's log has a warning that names the PIP and the first
-character it refused:
+The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its value
+goes into the url as written, and it may hold only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and `~`, and
+may not be empty, `.`, or `..`. For any other value the agent makes no call: the source fails, the reason of a denial
+reads `PIP resolution failed: subject.g`, and the agent's log has a warning that names the PIP and the first character
+it refused:
 
 ```text
-PIP "subject.g": call not made: the value of ${subject.id} holds "?", which a value in a url may not hold, so the PIP fails
+PIP "subject.g": call not made (the value of ${subject.id} holds "?", which a value in a url may not hold), so the PIP fails
 ```
 
 The warning is written once for each PIP and kind of reason, whatever character it names.
 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
-gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under `failures` at load and
-never calls it, so every condition that reads it finds the source failed. The same holds for a url whose scheme is not
-`http` or `https`, that names no host, or that does not parse. `requestAttributes` are not limited this way: their
-values go into the JSON body of the request.
+gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under
+`failures` at load and never calls it, so every condition that reads it finds the source failed. The same holds for a
+url whose scheme is not `http` or `https`, that names no host, or that does not parse. `requestAttributes` are not
+limited this way: their values go into the JSON body of the request.
 
 ### Status codes and redirects of a PIP
 
@@ -177,20 +183,26 @@ that breaks a condition fails the source, with no request to its `Location`, and
 `another host`, `another port`, `another scheme`, or `more than 5 redirects`, as in
 `PIP "subject.g": redirect not followed: another host`.
 
-`authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the
-permission scope by `pip` and `outcome`: `ok` (status 200), `status` (any other status), `timeout`, `transport`,
-`too_big` (a body over 8 MiB), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see
-[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source. The first failure of a PIP by a status other than 200, a timeout, a
-transport error, a body over the limit, or a redirect writes a warning that names its url, and so does each failure of
-another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure writes the warning
-that section shows. The next call of that PIP
-that answers 200 writes an informational record, and the failure after it warns again.
+`authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the permission
+scope by `tenant`, `pip`, and `outcome`: `ok` (status 200 with an empty body or one JSON value), `status` (any other
+status), `body` (status 200 with a body that is not JSON), `timeout`, `transport`, `too_big` (a body over 8 MiB),
+`redirect` (a redirect not followed), `no_token`, or `url` (no call made, see [The url of a PIP](#the-url-of-a-pip)).
+Every outcome but `ok` fails the source.
 
-`authz_agent_pip_redirects_total` counts the redirects by `pip` and `outcome`: `followed`, `another_host`,
+The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
+not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
+does a failure of another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure
+writes the warning that section shows. A call of that PIP that answers 200 after a warning writes an informational
+record. A PIP writes at most one warning per minute for each way it fails and one informational record per minute, so a
+PIP that keeps switching between failing and answering writes a bounded number of lines; a change inside that minute is
+written by the first call of the PIP after it, and the counter counts every call.
+
+`authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and port)
-that the call follows writes a warning that names both urls without their queries. The agent keeps 1024 such
-warnings in memory, together with the failing PIPs and the refused urls, and past that bound writes no new one. A PIP
-that redirects at all should have its url set to the final address, the one that answers 200.
+that the call follows writes a warning that names both urls without their queries. The agent remembers up to 1024
+warnings of followed redirects and refused urls, and up to 1024 PIPs whose failures it has warned about, and past either
+bound writes no warning for a new one. A PIP that redirects at all should have its url set to the final address, the one
+that answers 200.
 
 ### Policy data the agent isolates or rejects
 

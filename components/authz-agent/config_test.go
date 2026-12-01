@@ -175,8 +175,9 @@ func TestLoadConfig_RefusesAURLWithoutNamingItsPassword(t *testing.T) {
 		t.Fatalf("URL settings %v, want AUTHZ_PAP_CLIENT_SOURCE_URL among them", urlSettings)
 	}
 	for _, tc := range []struct{ name, value, shown string }{
-		{"a password is masked", "ftp://reader:s3cret@policy-admin", `"ftp://reader:xxxxx@policy-admin"`},
-		{"a user without a password is quoted", "ftp://reader@policy-admin", `"ftp://reader@policy-admin"`},
+		{"a password is masked", "http://reader:s3cret@", `"http://reader:xxxxx@"`},
+		{"a user without a password is quoted", "http://reader@", `"http://reader@"`},
+		{"a user under another scheme is hidden", "ftp://reader:s3cret@policy-admin", urltext.Hidden},
 		{"a value that does not parse is hidden", "http://reader:s3cret@policy-admin:port", urltext.Hidden},
 		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@policy-admin", urltext.Hidden},
 		{"an @ with no scheme is hidden", "reader:s3cret@policy-admin:8080", urltext.Hidden},

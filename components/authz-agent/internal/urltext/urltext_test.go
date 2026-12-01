@@ -42,6 +42,8 @@ func TestShown(t *testing.T) {
 		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@h", Hidden, false},
 		{"an @ with no scheme is hidden", "reader:s3cret@h:8080", Hidden, false},
 		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", Hidden, false},
+		{"a user under another scheme is hidden", "reader://s3cret@h/p", Hidden, false},
+		{"a url under another scheme without a user is kept", "ftp://h/p", "ftp://h/p", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := Shown(tc.raw); got != tc.want || ok != tc.ok {

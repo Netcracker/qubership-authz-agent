@@ -113,7 +113,8 @@ func body(r legacy.Resource) regogen.Body {
 // prepare is the request of module m for sub before any item: the subject's
 // values that m reads, and the permission scope where m iterates over it.
 // unread names the sources of the values prepare could not read. The
-// context carries the calls of the PIPs that the request shares.
+// context carries the calls of the PIPs that the request shares, and the
+// tenant they are counted and logged under.
 func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject) (regogen.Request, []string, context.Context) {
 	req := regogen.Request{Tenant: sub.Tenant, Anonymous: sub.Anonymous, Claims: sub.Claims, Headers: sub.Headers,
 		IncomingToken: sub.IncomingToken, Entitlements: r.cfg.Entitlements}
@@ -124,6 +125,7 @@ func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject) 
 	regogen.SubjectOf(claims, sub.Anonymous, regogen.DefaultSubjectRules).Apply(&req)
 	unread := m.ResolveSubject(&req)
 	ctx = regobuiltins.WithRequestID(regobuiltins.WithCalls(ctx), sub.RequestID)
+	ctx = regobuiltins.WithTenant(ctx, sub.Tenant)
 	if r.cfg.HTTP != nil {
 		ctx = r.cfg.HTTP.Context(ctx)
 	}

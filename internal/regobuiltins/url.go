@@ -31,7 +31,8 @@ const urlRefused = " \"<>\\^`{|}"
 // second #; package net/url does not parse it; its scheme is other than http
 // and https; or it names no host. A load check of a url calls it too, so a url
 // that no call can reach fails at load. The error names no more of s than its
-// scheme, the character it refuses, or the escape that does not parse.
+// scheme, its port, the character it refuses, or the escape that does not
+// parse.
 func CheckURL(s string) error {
 	if i := strings.IndexAny(s, urlRefused); i >= 0 {
 		return fmt.Errorf("the url holds %q, which a url may not hold", s[i:i+1])
