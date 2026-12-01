@@ -18,11 +18,16 @@ because it is not a container of the agent Pod.
 **Pre-1.0.**  Releases before 1.0, v0.1.0 included, carry no stable API or
 configuration commitment.  The access-control-compatible API surface — the legacy
 check endpoints the agent translates — is deliberately partly unimplemented:
-only the paths that the test suites exercise are wired.  The deployment assumes
-a Kubernetes cluster running the Netcracker platform (Keycloak realm structure,
-M2M credential provisioning, optional service-mesh route registration).  A
-team deploying this without the platform will need to supply their own identity
-provider and adjust the Helm values accordingly.
+only the paths that the test suites exercise are wired.  The Helm chart deploys
+the agent into a Kubernetes cluster running the Netcracker platform (Keycloak
+realm structure, M2M credential provisioning, optional service-mesh route
+registration).  The end-to-end suite runs the chart in a cluster without
+the platform; [`test/k8s/README.md`](test/k8s/README.md) lists what it sets
+and supplies there.  A deployment without the chart, in
+Kubernetes or without it, configures the agent as the
+[Configuration section](components/authz-agent/README.md#configuration) of its
+README describes.
+A deployment outside the platform also supplies its own identity provider.
 
 ## Policy source
 
