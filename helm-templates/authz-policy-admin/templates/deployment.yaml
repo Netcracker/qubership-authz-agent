@@ -84,20 +84,20 @@ spec:
               protocol: TCP
           env:
             - name: LOGGING_LEVEL_ROOT
-              value: '{{ .Values.LOG_LEVEL }}'
+              value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_POLICY_ADMIN_PORT
               value: '{{ .Values.AUTHZ_POLICY_ADMIN_PORT }}'
             # Uploaded policies and PIPs are written here as policies.json /
             # pips.json and reloaded at startup.
             - name: AUTHZ_POLICY_ADMIN_DATA_DIR
-              value: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
+              value: {{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR | quote }}
             - name: AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID
               value: {{ .Values.AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID | quote }}
             - name: AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS
               value: {{ .Values.AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS | quote }}
           volumeMounts:
             - name: data
-              mountPath: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
+              mountPath: {{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR | quote }}
           # An unwritable volume makes the process exit at startup. The startup
           # probe turns that into a fast, obvious CrashLoopBackOff instead of a
           # liveness-driven restart storm.

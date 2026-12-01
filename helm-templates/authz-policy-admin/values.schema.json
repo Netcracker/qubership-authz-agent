@@ -197,7 +197,7 @@
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID",
       "type": "string",
       "title": "The AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID schema",
-      "description": "tenantId the export gives the policies and PIPs uploaded without a tenant; set it to the ID the agent resolves its default tenant to",
+      "description": "tenantId the export gives the policies and PIPs uploaded without a tenant. It must equal the ID the agent decides a request that names no tenant in: `default` for an agent without tenant-manager, otherwise the ID in the agent's start log line `default tenant: AUTHZ_DEFAULT_TENANT \"default\" resolved to \"<ID>\" via tenant-manager`. When they differ, the agent denies every check request that names no tenant.",
       "default": "default",
       "examples": [
         "default"

@@ -33,7 +33,7 @@ STUB_CHART_DIR="${ROOT_DIR}/helm-templates/authz-policy-admin"
 # the renders that go without it.
 SIZING="$(mktemp)"
 sentinel="$(mktemp)"
-trap 'rm -f "${SIZING}" "${sentinel}"' EXIT
+trap 'rm -f "${SIZING}" "${sentinel}" "${tricky_values:-}"' EXIT
 printf 'CPU_REQUEST: 350m\nCPU_LIMIT: 400m\nMEMORY_REQUEST: 364Mi\nMEMORY_LIMIT: 700Mi\n' >"${SIZING}"
 
 require_cmd() {
@@ -400,6 +400,20 @@ if [[ "${large_numbers}" != *e+* && "$(grep -o '=1000000 ' <<<"${large_numbers}"
 else
   fail "the value 1000000 renders as ${large_numbers}, expected each of them as 1000000"
 fi
+# Where the schema is skipped, a value that is not a whole number fails the
+# render naming the key, instead of becoming 0, which turns the pull or the
+# provider reload off.
+for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT AUTHZ_JWKS_HTTP_RETRIES \
+  AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
+  for bad in '"30s"' '1.5'; do
+    refused="$(helm template t "${CHART_DIR}" -f "${SIZING}" --skip-schema-validation --set-json "${name}=${bad}" --show-only templates/deployment.yaml 2>&1 || true)"
+    if [[ "${refused}" == *"${name} must be a whole number"* ]]; then
+      pass "without the schema, ${name}=${bad} fails the render naming the key"
+    else
+      fail "without the schema, ${name}=${bad} renders $(env_value_of "${CHART_DIR}" "${name}" --skip-schema-validation --set-json "${name}=${bad}"), expected a render error naming ${name}"
+    fi
+  done
+done
 
 # ── Emptying the realm list means no providers, and says so ──────────────
 
@@ -1046,6 +1060,68 @@ for row in \
     pass "a test-stand pip-stub instance with ${label} renders resources ${want}"
   else
     fail "a test-stand pip-stub instance with ${label} renders resources '${got}', expected '${want}'"
+  fi
+done
+
+# ── Free-text values reach the environment as set ────────────────────────
+#
+# A string key of either chart that the Deployment passes to the service must
+# reach the environment variable exactly as set, or the render must fail
+# naming the key. The keys are not listed by hand: every string key without an
+# enum is rendered once with a plain marker, and the environment variables
+# that then hold the marker are the ones checked. Each is rendered again with
+# a value that holds a single quote, a double quote, `: `, ` #`, and a
+# backslash, which ends a hand-quoted scalar, starts a comment in a bare one,
+# or starts an escape in a double-quoted one.
+
+# Prints `NAME<TAB>value` for every environment variable of a rendered
+# Deployment, with the YAML quoting of the value removed.
+env_pairs() {
+  awk '
+    $1 == "-" && $2 == "name:" { name = $3; next }
+    name != "" && $1 == "value:" {
+      sub(/^[^:]*value: */, ""); printf "%s\t%s\n", name, $0; name = ""; next
+    }
+    { name = "" }
+  ' | while IFS=$'\t' read -r name raw; do
+    case "${raw}" in
+      \"*) value="$(jq -r . <<<"${raw}" 2>/dev/null || printf 'undecodable %s' "${raw}")" ;;
+      \'*) value="${raw:1:${#raw}-2}"; value="${value//\'\'/\'}" ;;
+      *) value="${raw}" ;;
+    esac
+    printf '%s\t%s\n' "${name}" "${value}"
+  done
+}
+
+tricky_value="o'brien: \"x #y\\z"
+tricky_values="$(mktemp)"
+for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
+  checked=0
+  for key in $(jq -r '.properties | to_entries[] | select(.value.type == "string" and .value.enum == null) | .key' "${chart}/values.schema.json"); do
+    marker="zqmarker${key//_/}zq"
+    targets="$(helm template t "${chart}" -f "${SIZING}" --set-string "${key}=${marker}" --show-only templates/deployment.yaml 2>/dev/null \
+      | env_pairs | awk -F'\t' -v m="${marker}" 'index($2, m) {print $1}' | paste -sd' ' - || true)"
+    [[ -n "${targets}" ]] || continue
+    checked=$((checked + 1))
+    # A values file, not --set-string, which reads the backslash as an escape.
+    jq -n --arg k "${key}" --arg v "${tricky_value}" '{($k): $v}' >"${tricky_values}"
+    render="$(helm template t "${chart}" -f "${SIZING}" -f "${tricky_values}" --show-only templates/deployment.yaml 2>&1 || true)"
+    if [[ "${render}" == *"at '/${key}'"* ]]; then
+      pass "$(basename "${chart}"): ${key} with a quote, a colon, and a hash is refused by the schema, naming the key"
+      continue
+    fi
+    pairs="$(env_pairs <<<"${render}")"
+    for target in ${targets}; do
+      got="$(awk -F'\t' -v n="${target}" '$1 == n {print $2; exit}' <<<"${pairs}")"
+      if [[ "${got}" == *"${tricky_value}"* ]]; then
+        pass "$(basename "${chart}"): ${key} reaches ${target} as set when it holds a quote, a colon, and a hash"
+      else
+        fail "$(basename "${chart}"): ${key}=${tricky_value} renders ${target} as '${got}'$(grep -m1 -o 'Error:.*' <<<"${render}" | sed 's/^/; /' || true); expected the value to hold it whole"
+      fi
+    done
+  done
+  if (( checked == 0 )); then
+    fail "$(basename "${chart}"): no string key reaches the environment, so the check above checked nothing"
   fi
 done
 
