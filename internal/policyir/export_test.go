@@ -1385,6 +1385,43 @@ func TestFromRegularListsQuerydslPredicateAsAnUnknownKey(t *testing.T) {
 	}
 }
 
+// A set the agent does not evaluate for its blank or refused text keeps the
+// iterate it would evaluate for the sets nested in it: a set with iterate
+// under it is a nested iterate, as under the same set evaluated.
+func TestFromRegularReadsAnIterateUnderAnIsolatedIteratingSetAsNested(t *testing.T) {
+	t.Parallel()
+
+	const iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`
+	// load returns the unsupported forms of tenant t1 whose set s1 has
+	// fields and an iterate, and holds a set s2 with an iterate.
+	load := func(fields string) string {
+		e := fromRegular(t, `[{"policySetId": "s1", "tenantId": "t1", `+fields+`, `+iterate+`, "policySets": [
+			{"policySetId": "s2", "combiningAlgorithm": "DENY_OVERRIDES", `+iterate+`}]}]`, `[]`)
+		if err, ok := e.Failed["t1"]; ok {
+			t.Fatalf("load of s1 with %s failed: %v", fields, err)
+		}
+		return fmt.Sprintf("%v", tree(t, e, "t1").Unsupported())
+	}
+	want := load(`"combiningAlgorithm": "DENY_OVERRIDES", "target": "resourceType == 'doc'"`)
+	if !strings.Contains(want, string(FormNestedIterate)) {
+		t.Fatalf("Unsupported() of the evaluated sets = %s, want a %s", want, FormNestedIterate)
+	}
+	for _, reason := range []struct{ name, fields string }{
+		{"a blank combiningAlgorithm", `"combiningAlgorithm": " ", "target": "resourceType == 'doc'"`},
+		{"a blank target", `"combiningAlgorithm": "DENY_OVERRIDES", "target": " "`},
+		{"a target a pattern regexp refuses", `"combiningAlgorithm": "DENY_OVERRIDES", "target": "resource.uri MATCH a)|(b"`},
+		{"a target with an operand that names no subject attribute",
+			`"combiningAlgorithm": "DENY_OVERRIDES", "target": "subject.x-y == 'v'"`},
+	} {
+		t.Run(reason.name, func(t *testing.T) {
+			t.Parallel()
+			if got := load(reason.fields); got != want {
+				t.Errorf("Unsupported() with s1 isolated for %s = %s\nwant %s, as with s1 evaluated", reason.name, got, want)
+			}
+		})
+	}
+}
+
 // The target of an iterating set is read outside its pass, and its policies
 // and nested sets inside it.
 func TestFromRegularBindsThePassInsideTheIteratingSet(t *testing.T) {

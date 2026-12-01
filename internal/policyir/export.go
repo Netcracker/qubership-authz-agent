@@ -873,6 +873,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		return ps, nil
 	}
 	ps.Nested = ps.Sets
+	ps.NestedIterate = why != "" && ps.Iterate != nil
 	ps.Iterate, ps.Policies, ps.Sets = nil, nil, nil
 	if why != "" {
 		b.isolate(b.at, why)

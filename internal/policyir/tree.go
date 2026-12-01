@@ -169,6 +169,10 @@ type PolicySet struct {
 	// under a set the agent evaluates. A set in Nested holds no policies.
 	// Empty for any other set.
 	Nested []*PolicySet
+	// NestedIterate reports, for an isolated set, that the export gives it an
+	// iterate the agent would evaluate, so that [Tree.Unsupported] reads the
+	// sets in Nested as under an iterate. False for any other set.
+	NestedIterate bool
 }
 
 // Iterate is the iterate of a set: the set is evaluated once per assignment of
@@ -471,6 +475,9 @@ func (c *checker) set(here *node, s *PolicySet) error {
 	}
 	if s.Isolated != "" && (s.AlwaysFails != "" || s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: an isolated set always fails, has children, or has an iterate", here)
+	}
+	if s.NestedIterate && s.Isolated == "" {
+		return fmt.Errorf("%s: a set the agent evaluates keeps an iterate for its nested sets", here)
 	}
 	if len(s.Nested) > 0 && s.AlwaysFails == "" && s.Isolated == "" {
 		return fmt.Errorf("%s: a set the agent evaluates has nested sets it does not read", here)

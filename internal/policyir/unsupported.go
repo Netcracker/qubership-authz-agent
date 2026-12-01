@@ -267,7 +267,7 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 		}
 		children := labels(sets, setLabel)
 		for i, c := range sets {
-			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil, hidden)
+			visitSet(here.at(children[i]), c, depth+1, iterating || s.Iterate != nil || s.NestedIterate, hidden)
 		}
 	}
 	top := labels(t.Sets, setLabel)
