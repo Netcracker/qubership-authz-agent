@@ -43,7 +43,7 @@ type simplifiedPolicy struct {
 	// Predicates is the predicates object, whose mongodbPredicate is the
 	// mongodb predicate of the policy, or a text read as that predicate.
 	Predicates json.RawMessage `json:"predicates,omitempty"`
-	Roles      []any           `json:"roles,omitempty"`
+	Roles      []string        `json:"roles,omitempty"`
 }
 
 // mongodbPredicate is the mongodb predicate of p: the mongodbPredicate of its
@@ -101,8 +101,10 @@ type simplifiedPIP struct {
 	// stub is knowingly not a faithful double. Anything asserted through these
 	// fields proves the agent works, not that access-control would agree.
 	//
-	// Kept as raw JSON where the shape is polymorphic so the stub neither
-	// validates nor reshapes them: it is a pipe, and the agent owns the contract.
+	// Kept as JSON where the shape is polymorphic, so the stub does not
+	// validate them: it is a pipe, and the agent owns the contract. The stub
+	// keeps their JSON value, not their bytes: binding an upload re-encodes
+	// them, with keys sorted and <, >, and & escaped.
 	Query          map[string]string `json:"query,omitempty"`
 	Body           json.RawMessage   `json:"body,omitempty"`
 	TimeoutSeconds *int              `json:"timeoutSeconds,omitempty"`
@@ -230,9 +232,9 @@ func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
 					condPtr = &condition
 				}
 				v3Rules = append(v3Rules, v3Rule{
-					RuleID:           fmt.Sprintf("rule-%d-%d", pi, ri),
+					RuleID:           ruleID(pi, ri),
 					Name:             fmt.Sprintf("rule-%s-%s", op, condition),
-					Target:           policyir.SimplifiedRuleTarget(roleTexts(p.Roles)),
+					Target:           policyir.SimplifiedRuleTarget(p.Roles),
 					Condition:        condPtr,
 					Effect:           "ALLOW",
 					RSQLPredicate:    p.RSQLPredicate,
@@ -248,8 +250,8 @@ func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
 		}
 
 		// each part escaped, so that no two keys of one tenant share an id:
-		// the agent isolates every set whose id another set of the tenant
-		// repeats
+		// the agent isolates the top-level sets of a tenant that share an id
+		// unless they are all identical
 		id := "ps-" + url.PathEscape(pk.upload) + "/" + url.PathEscape(pk.domain) + "/" + url.PathEscape(pk.resourceType)
 		result = append(result, v3PolicySet{
 			PolicySetID:        id,
@@ -304,14 +306,10 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 	return result
 }
 
-// roleTexts returns each role as its text, the way the PAP writes a role of a
-// simplified policy into the rule target.
-func roleTexts(roles []any) []string {
-	texts := make([]string, len(roles))
-	for i, r := range roles {
-		texts[i] = jsonText(r)
-	}
-	return texts
+// ruleID is the ruleId [toV3PolicySets] gives the ri-th rule of the pi-th
+// policy of a set.
+func ruleID(pi, ri int) string {
+	return fmt.Sprintf("rule-%d-%d", pi, ri)
 }
 
 // conditionString converts a condition value (any) to a string.

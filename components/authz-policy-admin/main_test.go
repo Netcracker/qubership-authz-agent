@@ -270,13 +270,18 @@ func TestEnvOr(t *testing.T) {
 	})
 }
 
-// AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS reaches the policy upload, and a
-// value that is no boolean stops the start.
+// AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS reaches the policy upload in every
+// spelling the agent accepts for a boolean setting, and any other value stops
+// the start with a message that lists those spellings.
 func TestBuild_RequiresDeclaredPIPsWhenAsked(t *testing.T) {
 	records(t)
 	const body = `[{"component":"BILLING","resourceType":"INVOICE","operation":"READ","roles":["R"],` +
 		`"condition":"subject.dept == 'x'"}]`
-	for value, want := range map[string]int{"true": http.StatusBadRequest, "false": http.StatusOK} {
+	for value, want := range map[string]int{
+		"true": http.StatusBadRequest, "TRUE": http.StatusBadRequest, " yes ": http.StatusBadRequest,
+		"on": http.StatusBadRequest, "1": http.StatusBadRequest,
+		"false": http.StatusOK, "No": http.StatusOK, "off": http.StatusOK, "0": http.StatusOK,
+	} {
 		mux, _, err := build("", "18090", defaultTenant, value)
 		if err != nil {
 			t.Fatalf("build(%q) = %v", value, err)
@@ -285,9 +290,22 @@ func TestBuild_RequiresDeclaredPIPsWhenAsked(t *testing.T) {
 			t.Errorf("with %q, PUT of a policy reading an undeclared PIP = %d %s, want %d", value, rec.Code, rec.Body, want)
 		}
 	}
-	const want = `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS "sometimes": want true or false`
-	if _, _, err := build("", "18090", defaultTenant, "sometimes"); err == nil || err.Error() != want {
-		t.Errorf(`build with "sometimes" = %v, want the error %q`, err, want)
+	for _, value := range []string{"sometimes", "t", "F"} {
+		want := fmt.Sprintf("AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS %q: expected one of true, false, yes, no, on, off, 1, 0", value)
+		if _, _, err := build("", "18090", defaultTenant, value); err == nil || err.Error() != want {
+			t.Errorf(`build with %q = %v, want the error %q`, value, err, want)
+		}
+	}
+	const blank = `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS "": expected one of true, false, yes, no, on, off, 1, 0`
+	if _, _, err := build("", "18090", defaultTenant, " "); err == nil || err.Error() != blank {
+		t.Errorf(`build with the boolean " " = %v, want the error %q`, err, blank)
+	}
+	if _, _, err := build("", "18090", " ", "false"); err == nil ||
+		!strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID") {
+		t.Errorf(`build with the default tenant ID " " = %v, want an error naming AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID`, err)
+	}
+	if _, _, err := build("", "18090", " "+defaultTenant+" ", "false"); err != nil {
+		t.Errorf("build with the default tenant ID padded with spaces = %v, want no error", err)
 	}
 }
 

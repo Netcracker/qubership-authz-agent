@@ -107,10 +107,10 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 	}
 	var items []simplifiedPolicy
 	if err == nil {
-		err = json.Unmarshal(raw, &items)
+		items, err = bindPolicies(raw)
 	}
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	if err := s.st.SetDomainPolicies(tenant, domain, items, raw); err != nil {
@@ -118,7 +118,7 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 		// either. Telling the caller beats a 200 that quietly evaporates on
 		// the next restart.
 		logger.Errorf("policy upload of tenant %q for domain %q rejected: %v", tenant, domain, err)
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	policiesHash, _, revision := s.st.Status()
@@ -162,15 +162,15 @@ func (s *server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	}
 	var items []simplifiedPIP
 	if err == nil {
-		err = json.Unmarshal(raw, &items)
+		items, err = bindPIPs(raw)
 	}
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	if err := s.st.SetDomainPIPs(tenant, domain, items, raw); err != nil {
 		logger.Errorf("PIP upload of tenant %q for domain %q rejected: %v", tenant, domain, err)
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	_, pipsHash, revision := s.st.Status()

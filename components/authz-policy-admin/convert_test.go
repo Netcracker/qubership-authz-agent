@@ -17,6 +17,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -29,9 +33,9 @@ import (
 // when the v3 wire shape changes.
 func TestV3RoundTripThroughTheServiceReader(t *testing.T) {
 	input := []simplifiedPolicy{
-		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "READ", Roles: []any{"ROLE_ADMIN"}},
-		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "UPDATE", Roles: []any{"ROLE_ADMIN"}, Condition: "subject.tenantId == resource.tenantId"},
-		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "READ", Roles: []any{"ROLE_USER"}, RSQLPredicate: "ownerId==${subject.id}"},
+		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "READ", Roles: []string{"ROLE_ADMIN"}},
+		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "UPDATE", Roles: []string{"ROLE_ADMIN"}, Condition: "subject.tenantId == resource.tenantId"},
+		{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: "READ", Roles: []string{"ROLE_USER"}, RSQLPredicate: "ownerId==${subject.id}"},
 	}
 	raw, err := json.Marshal(v3PolicySetsResponse{Hash: "deadbeef", PolicySets: toV3PolicySets(input)})
 	if err != nil {
@@ -72,16 +76,16 @@ func TestASimplifiedPolicyReadsBackAsASimplifiedGroup(t *testing.T) {
 		exported int
 		want     []string
 	}{
-		{"one role", []simplifiedPolicy{{Operation: "READ", Roles: []any{"R"}}}, 1, []string{"READ R"}},
-		{"two roles", []simplifiedPolicy{{Operation: "READ", Roles: []any{"R", "S"}}}, 1, []string{"READ R,S"}},
-		{"operation ALL", []simplifiedPolicy{{Operation: "ALL", Roles: []any{"R"}}}, 1, []string{"ALL R"}},
+		{"one role", []simplifiedPolicy{{Operation: "READ", Roles: []string{"R"}}}, 1, []string{"READ R"}},
+		{"two roles", []simplifiedPolicy{{Operation: "READ", Roles: []string{"R", "S"}}}, 1, []string{"READ R,S"}},
+		{"operation ALL", []simplifiedPolicy{{Operation: "ALL", Roles: []string{"R"}}}, 1, []string{"ALL R"}},
 		{"two operations", []simplifiedPolicy{
-			{Operation: "READ", Roles: []any{"R"}, Condition: "resource.a == 'x'"},
-			{Operation: "WRITE", Roles: []any{"R", "S"}},
+			{Operation: "READ", Roles: []string{"R"}, Condition: "resource.a == 'x'"},
+			{Operation: "WRITE", Roles: []string{"R", "S"}},
 		}, 2, []string{"READ R", "WRITE R,S"}},
 		{"two policies of one operation", []simplifiedPolicy{
-			{Operation: "READ", Roles: []any{"S"}},
-			{Operation: "READ", Roles: []any{"R"}},
+			{Operation: "READ", Roles: []string{"S"}},
+			{Operation: "READ", Roles: []string{"R"}},
 		}, 1, []string{"READ S", "READ R"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +123,7 @@ func TestASimplifiedPolicyReadsBackAsASimplifiedGroup(t *testing.T) {
 // the service as a set the reader accepts, so it carries its component.
 func TestAGlobalPolicyRoundTripsThroughTheServiceReader(t *testing.T) {
 	input := []simplifiedPolicy{
-		{Tenant: "tenant-a", Component: "ALL", ResourceType: "ALL", Operation: "ALL", Roles: []any{"ROLE_ADMIN"}},
+		{Tenant: "tenant-a", Component: "ALL", ResourceType: "ALL", Operation: "ALL", Roles: []string{"ROLE_ADMIN"}},
 	}
 	raw, err := json.Marshal(v3PolicySetsResponse{Hash: "deadbeef", PolicySets: toV3PolicySets(input)})
 	if err != nil {
@@ -145,7 +149,7 @@ func TestASimplifiedSetTargetsTheResourceTypeThePAPWrites(t *testing.T) {
 	} {
 		t.Run(tc.resourceType, func(t *testing.T) {
 			sets := toV3PolicySets([]simplifiedPolicy{
-				{Tenant: "tenant-a", Component: "billing", ResourceType: tc.resourceType, Operation: "READ", Roles: []any{"R"}},
+				{Tenant: "tenant-a", Component: "billing", ResourceType: tc.resourceType, Operation: "READ", Roles: []string{"R"}},
 			})
 			if got := sets[0].Target; got != tc.want {
 				t.Errorf("set target of resourceType %q = %q, want %q", tc.resourceType, got, tc.want)
@@ -169,7 +173,7 @@ func TestASimplifiedPolicyTargetsTheOperationThePAPWrites(t *testing.T) {
 	} {
 		t.Run(tc.operation, func(t *testing.T) {
 			sets := toV3PolicySets([]simplifiedPolicy{
-				{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: tc.operation, Roles: []any{"R"}},
+				{Tenant: "tenant-a", Component: "billing", ResourceType: "Invoice", Operation: tc.operation, Roles: []string{"R"}},
 			})
 			if got := sets[0].Policies[0].Target; got != tc.want {
 				t.Errorf("policy target of operation %q = %q, want %q", tc.operation, got, tc.want)
@@ -294,4 +298,49 @@ func readTree(t *testing.T, policySets, pips []byte, tenant string) *policyir.Tr
 		t.Fatalf("FromRegular read tenants %v, want %s", export.Trees, tenant)
 	}
 	return tree
+}
+
+// Only toV3PolicySets writes the target of a set, a policy, or a rule, so that
+// every target the admin exports is one targetRefusal checked at upload: no
+// other function of the admin calls a target writer of policyir or sets the
+// Target field of a composite literal.
+func TestOnlyTheConverterWritesATarget(t *testing.T) {
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writers := map[string]bool{
+		"SimplifiedSetTarget": true, "SimplifiedPolicyTarget": true, "SimplifiedRuleTarget": true,
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Name.Name == "toV3PolicySets" {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					if x, ok := n.X.(*ast.Ident); ok && x.Name == "policyir" && writers[n.Sel.Name] {
+						t.Errorf("%s: %s calls policyir.%s; only toV3PolicySets writes a target",
+							fset.Position(n.Pos()), fn.Name.Name, n.Sel.Name)
+					}
+				case *ast.KeyValueExpr:
+					if k, ok := n.Key.(*ast.Ident); ok && k.Name == "Target" {
+						t.Errorf("%s: %s sets a Target field; only toV3PolicySets writes a target",
+							fset.Position(n.Pos()), fn.Name.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
 }

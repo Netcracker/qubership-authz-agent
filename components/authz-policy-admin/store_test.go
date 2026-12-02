@@ -410,9 +410,9 @@ func seedNotADomain(t *testing.T, dir string) {
 	}
 }
 
-// assertOnlyBSSSurvived fails unless the export and the status name the one
+// assertOnlyTheReadableDomainSurvived fails unless the export and the status name the one
 // domain the store could read.
-func assertOnlyBSSSurvived(t *testing.T, mux *http.ServeMux) {
+func assertOnlyTheReadableDomainSurvived(t *testing.T, mux *http.ServeMux) {
 	t.Helper()
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &resp)
@@ -450,7 +450,7 @@ func TestUnusableFilesInTheDataDirectoryAreSkipped(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"PARITY_A.json"), []byte(parityAPolicies), 0o644); err != nil {
 				t.Fatalf("seed file: %v", err)
 			}
-			assertOnlyBSSSurvived(t, newTestServer(t, dir))
+			assertOnlyTheReadableDomainSurvived(t, newTestServer(t, dir))
 		})
 	}
 }
