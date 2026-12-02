@@ -126,12 +126,20 @@ func trueCondition(place Place) *Condition {
 	return &Condition{Place: place, Disjuncts: [][]Atom{{Const{Value: true}}}}
 }
 
-// isolatedTarget is the target of a set isolated for another reason, whose
-// target c is kept: c, or the condition true when [conditionRefused]
-// refuses c, which the generator could not translate.
-func isolatedTarget(c *Condition) *Condition {
-	if conditionRefused(c) != "" {
-		return trueCondition(PlaceSetTarget)
+// isolatedTarget is the target at place of a set or a policy the agent does
+// not evaluate, whose own target c is kept: c, or the condition true where c
+// holds a form that [conditionRefused] refuses or [Tree.Unsupported] would
+// list. The node's decision is then an unknown value under every target, so
+// the form rejects no tenant. A form the generator rejects only for its
+// place, such as subject allowed in a target under an iterate, is kept and
+// still rejects the tenant.
+func isolatedTarget(c *Condition, place Place) *Condition {
+	untranslated := conditionRefused(c) != ""
+	if c != nil {
+		eachUnsupported(c, func(Unsupported) { untranslated = true })
+	}
+	if untranslated {
+		return trueCondition(place)
 	}
 	return c
 }

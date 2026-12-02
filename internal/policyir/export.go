@@ -138,8 +138,10 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // export is not blank: an absent algorithm or effect is read as
 // [AlgorithmAbsent] or [EffectAbsent], an absent type or ruleType as neither
 // SIMPLIFIED nor APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by
-// its own target gets the target true. Each isolation is listed in
-// [Export.Dropped].
+// its own target gets the target true. So does a set or a policy the agent
+// does not evaluate for another reason, isolated or with [PolicySet.AlwaysFails],
+// whose target holds a form [Tree.Unsupported] lists. Each isolation is
+// listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A set of
@@ -293,7 +295,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
 				t.sets = append(t.sets, &PolicySet{
 					ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, "")), Isolated: why,
+					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: why,
 				})
 				continue
 			}
@@ -863,7 +865,7 @@ func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
 	}
 	return &PolicySet{
 		ID: f.PolicySetID, Name: f.Name, Domain: f.Domain, ExternalID: f.ExternalID,
-		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, "")), Isolated: reason,
+		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
 	}, nil
 }
 
@@ -938,6 +940,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		return ps, nil
 	}
 	ps.Nested = ps.Sets
+	ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
 	if why != "" && ps.Iterate != nil {
 		ps.IsolatedIterate = ps.Iterate.Var
 	}
@@ -1028,7 +1031,8 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 	}
 	if why != "" {
 		b.isolate(at, why)
-		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm, Target: target, Isolated: why}, nil
+		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm,
+			Target: isolatedTarget(target, PlacePolicyTarget), Isolated: why}, nil
 	}
 	return out, nil
 }
