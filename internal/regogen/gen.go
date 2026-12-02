@@ -1309,11 +1309,12 @@ func (g *gen) rowTarget(t *cond) bool {
 // A target that reads subject allowed or denied over a decision that may be
 // unknown is itself an unknown value there, not a failed one (item 4 of
 // ADR-0098), so the hi bound reads it as true for a permit and as false for
-// a denial: the hi bound and flag x J of the hi bound permit where a
-// disjunct of the target is not false and none of its leaves failed on the
-// request ([cond.notFUnfailed]); the hi bound denies only where the target
-// is true or unknown through a failed source (R10), and flag x K of the hi
-// bound only where it is true.
+// a denial: the hi bound and flag x J of the hi bound permit where the
+// target is not false and not unknown through a failed source
+// ([cond.notFKnown]), or where a disjunct is not false and none of its
+// leaves failed on the request ([cond.notFUnfailed]); the hi bound denies
+// only where the target is true or unknown through a failed source (R10),
+// and flag x K of the hi bound only where it is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
@@ -1324,7 +1325,7 @@ func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && undecidedTarget(t) {
 		switch x {
 		case "P", "J":
-			return t.notFUnfailed()
+			return union(t.notFKnown(), t.notFUnfailed())
 		case "D":
 			return union(t.T(), t.failedU())
 		}
@@ -1495,18 +1496,28 @@ func (c *cond) notFKnown() dnf {
 
 // notFUnfailed holds where a disjunct is not false and none of its leaves
 // failed on the request, so that the condition may be true whatever the
-// failed values are. It holds wherever [cond.notFKnown] does: a disjunct that
-// is true has no failed leaf, and where none is true and the condition is not
-// false, a disjunct that is not false and has a failed leaf makes
-// [cond.failedU] hold.
+// failed values are.
 func (c *cond) notFUnfailed() dnf {
+	g := c.g
 	parts := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
-		var out []dnf
-		for _, l := range grp {
-			out = append(out, l.f, l.failed)
+		// the false rail of the disjunct in the form [cond.build] gives it,
+		// so a subject-only leaf is read through its subject group
+		var f dnf
+		if g.opt.Groups {
+			f = g.groupedF(grp)
+		} else {
+			lf := make([]dnf, len(grp))
+			for j, l := range grp {
+				lf[j] = l.f
+			}
+			f = union(lf...)
 		}
-		parts[i] = c.g.refRule(union(out...), prefixRailF, true)
+		out := []dnf{f}
+		for _, l := range grp {
+			out = append(out, l.failed)
+		}
+		parts[i] = g.refRule(union(out...), prefixRailF, true)
 	}
 	return union(parts...)
 }
