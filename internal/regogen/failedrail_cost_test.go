@@ -87,11 +87,21 @@ func TestBulkCostOfATargetOverAnUnknownDecisionIsLinearInTheItemsAndTheLists(t *
 	})
 }
 
-// A decision over a target that reads a failed PIP in every pass of an
+// A decision over a target that reads a failed PIP in the passes of an
 // iterate costs the passes: whether the target is unknown in two passes ends
-// at the second one. All passes are unknown, so reading every pair of them
-// would grow with the square.
+// at the second one, and where only the first pass is unknown, the search for
+// a second one reads each pass once. Reading every pair of passes after the
+// first would grow with the square.
 func TestCostOfATargetUnknownInManyPassesIsLinearInThePasses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		every bool // every pass is unknown, not only the first
+	}{{"every pass unknown", true}, {"only the first pass unknown", false}} {
+		t.Run(c.name, func(t *testing.T) { costOfATargetUnknownInPasses(t, c.every) })
+	}
+}
+
+func costOfATargetUnknownInPasses(t *testing.T, every bool) {
 	table(t)
 	policy := `{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
 		"rules": [{"ruleId": "d", "effect": "DENY", "condition": "subject.permissionScope.domain == 'a'", "tenantId": "t1"},
@@ -122,9 +132,14 @@ func TestCostOfATargetUnknownInManyPassesIsLinearInThePasses(t *testing.T) {
 		req := Request{Body: b, Values: map[string]Resolved{}, Scope: &Scope{}}
 		m.Resolve(b, req.Values)
 		req.Values[`["subj","g"]`] = resolved(t, "ERROR", "")
-		for range n {
+		for i := range n {
+			// a pass in domain c reads no failed value
+			domain := `"a"`
+			if !every && i > 0 {
+				domain = `"c"`
+			}
 			req.Scope.Passes = append(req.Scope.Passes, map[string]Resolved{
-				`["subj","permissionScope.domain"]`: resolved(t, "VALUE", `"a"`)})
+				`["subj","permissionScope.domain"]`: resolved(t, "VALUE", domain)})
 		}
 		in, err := Project(m, req)
 		if err != nil {
@@ -135,9 +150,11 @@ func TestCostOfATargetUnknownInManyPassesIsLinearInThePasses(t *testing.T) {
 			if rs, err := allow.Eval(ctx, rego.EvalParsedInput(v)); err != nil || rs.Allowed() {
 				t.Fatalf("allow over %d passes = %v, %v; want false", n, rs.Allowed(), err)
 			}
-			// one pass is the denial of ADR-0099 R10; two or more are unknown
-			if rs, err := maybe.Eval(ctx, rego.EvalParsedInput(v)); err != nil || rs.Allowed() != (n > 1) {
-				t.Fatalf("maybe over %d passes = %v, %v; want %v", n, rs.Allowed(), err, n > 1)
+			// one unknown pass is the denial of ADR-0099 R10; two or more
+			// are unknown
+			want := every && n > 1
+			if rs, err := maybe.Eval(ctx, rego.EvalParsedInput(v)); err != nil || rs.Allowed() != want {
+				t.Fatalf("maybe over %d passes = %v, %v; want %v", n, rs.Allowed(), err, want)
 			}
 		}
 	})
