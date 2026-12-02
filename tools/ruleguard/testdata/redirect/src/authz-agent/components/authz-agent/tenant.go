@@ -5,16 +5,15 @@ import (
 	"time"
 )
 
-func newDefaultTenant() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second} // want `build the client with httpclient.New`
-}
-
-// A client handed to nc.http.send, whose CheckRedirect it replaced.
+// A net/http.Client that carries a transport and a timeout is no request.
 func pipClient(tr http.RoundTripper) *http.Client {
-	return &http.Client{Transport: tr} // want `build the client with httpclient.New`
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
 }
 
 func defaults(url string) {
-	_, _ = http.Get(url)               // want `build the client with httpclient.New`
-	_, _ = http.DefaultClient.Get(url) // want `build the client with httpclient.New` `build the client with httpclient.New`
+	_, _ = http.Get(url)                           // want `send with httpclient.Do through a client of httpclient.New`
+	_, _ = http.Head(url)                          // want `send with httpclient.Do through a client of httpclient.New`
+	_, _ = http.Post(url, "application/json", nil) // want `send with httpclient.Do through a client of httpclient.New`
+	_, _ = http.PostForm(url, nil)                 // want `send with httpclient.Do through a client of httpclient.New`
+	_, _ = http.DefaultClient.Get(url)             // want `send with httpclient.Do through a client of httpclient.New`
 }

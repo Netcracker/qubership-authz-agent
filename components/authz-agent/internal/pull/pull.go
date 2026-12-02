@@ -115,7 +115,7 @@ type Puller struct {
 	shownURL string
 	tokens   Tokens
 	log      Logger
-	client   *http.Client
+	client   *httpclient.Client
 	// tokenWait is [defaultTokenWait] outside tests.
 	tokenWait time.Duration
 

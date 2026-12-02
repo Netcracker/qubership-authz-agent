@@ -46,7 +46,9 @@ const DefaultTimeout = 2 * time.Second
 
 // maxResponseBody is the largest body of a response nc.http.send reads, in
 // bytes. A PIP answers with attributes, and the body is held in memory
-// twice, as raw_body and as body, for the whole decision request.
+// three times for the whole decision request: as raw_body, which also keys
+// the decoded [Answer] that [ReadAnswer] gives each reader, as body of the
+// response, and as that Answer.
 const maxResponseBody = 8 << 20
 
 // HTTP is how nc.http.send reaches the network: the client, the agent's own
@@ -54,7 +56,9 @@ const maxResponseBody = 8 << 20
 // the HTTP that [HTTP.Context] put into its context; without one, every call
 // fails.
 type HTTP struct {
-	// Client gives the calls its Transport and Timeout, nil for neither.
+	// Client gives the calls its Transport and Timeout, nil for neither. Its
+	// Timeout, where shorter than the timeout of a call, bounds the call in
+	// its place.
 	// Its CheckRedirect is not used: a call follows the redirects
 	// [httpclient.Check] admits and fails on any other.
 	Client *http.Client
@@ -103,6 +107,11 @@ type calls struct {
 	// reason of a denial by the PIPs of the module, however many items of a
 	// bulk request call distinct urls of one PIP.
 	causes map[string]string
+	// refused holds the key of each call noted as refused ([NoteRefused]).
+	refused map[string]bool
+	// answers holds the answer of each body a call got, by its text, for
+	// [ReadAnswer].
+	answers map[string]Answer
 	// keys holds the key in m of each request object the queries have
 	// passed ([calls.key]); mu guards it.
 	keys map[ast.Object]string
@@ -181,7 +190,10 @@ type Answer struct {
 	Failed bool
 	// Empty is set for a body of zero bytes.
 	Empty bool
-	Body  jsonvalue.Value
+	// Body is shared by every reader of the answer within a decision
+	// request, each item of a bulk request included, so a reader must not
+	// change it.
+	Body jsonvalue.Value
 }
 
 // ReadAnswer returns how the call that answered resp, a response of
@@ -210,6 +222,13 @@ func ReadAnswer(bctx rego.BuiltinContext, resp *ast.Term) (Answer, error) {
 		if !ok {
 			return Answer{Failed: true}, nil
 		}
+		if bctx.Context != nil {
+			if c, ok := bctx.Context.Value(callsKey{}).(*calls); ok {
+				if a, ok := c.keptAnswer(string(raw)); ok {
+					return a, nil
+				}
+			}
+		}
 		return answerOf([]byte(raw)), nil
 	}
 	b := o.Get(ast.InternedTerm("body"))
@@ -223,13 +242,16 @@ func ReadAnswer(bctx rego.BuiltinContext, resp *ast.Term) (Answer, error) {
 	return Answer{Body: body}, nil
 }
 
+// decodeBody decodes the body of an answer; a test counts its calls.
+var decodeBody = jsonvalue.Decode
+
 // answerOf reads raw, the body of an answer of status 200, as [ReadAnswer]
 // does.
 func answerOf(raw []byte) Answer {
 	if len(raw) == 0 {
 		return Answer{Empty: true}
 	}
-	body, err := jsonvalue.Decode(raw)
+	body, err := decodeBody(raw)
 	if err != nil {
 		return Answer{Failed: true}
 	}
@@ -328,8 +350,8 @@ const (
 func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 	c, _ := bctx.Context.Value(callsKey{}).(*calls)
 	if c == nil {
-		resp, _, err := send(bctx.Context, a)
-		return resp, err
+		r := send(bctx.Context, a)
+		return r.resp, r.err
 	}
 	key, err := c.key(a)
 	if err != nil {
@@ -344,14 +366,15 @@ func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 		}
 		c.mu.Unlock()
 		if !ok {
-			var cause string
-			e.resp, cause, e.err = send(bctx.Context, a)
-			c.note(a, e.resp, e.err, cause)
-			if bctx.Context.Err() != nil {
+			r := send(bctx.Context, a)
+			e.resp, e.err = r.resp, r.err
+			if r.abandoned {
 				c.mu.Lock()
 				delete(c.m, key)
 				c.mu.Unlock()
 				e.abandoned = true
+			} else {
+				c.note(a, r.failed, r.cause)
 			}
 			close(e.done)
 			return e.resp, e.err
@@ -373,13 +396,37 @@ func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 	return httpSend(rego.BuiltinContext{Context: ctx}, req)
 }
 
-// NoteFailed records under the cache of ctx that pip failed without a call,
-// such as a call the agent refuses to make, so that [FailedPIPs] names it
-// beside the PIPs whose call failed.
+// NoteFailed records under the cache of ctx that pip failed, as the record
+// of a source read it, so that [FailedPIPs] names it beside the PIPs whose
+// call failed. Under a ctx that has ended it records nothing: the record of
+// a call its query abandoned reads as failed, though the PIP did nothing
+// wrong. A call the agent refuses to make is recorded by [NoteRefused].
 func NoteFailed(ctx context.Context, pip string) {
+	if ctx.Err() != nil {
+		return
+	}
 	if c, ok := ctx.Value(callsKey{}).(*calls); ok && pip != "" {
 		c.fail(pip, "")
 	}
+}
+
+// firstRefusal reports whether call is the first refused call of its key
+// under c; a call with no key is.
+func (c *calls) firstRefusal(call *ast.Term) bool {
+	key, err := c.key(call)
+	if err != nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refused[key] {
+		return false
+	}
+	if c.refused == nil {
+		c.refused = map[string]bool{}
+	}
+	c.refused[key] = true
+	return true
 }
 
 func (c *calls) fail(pip, cause string) {
@@ -399,9 +446,12 @@ func (c *calls) fail(pip, cause string) {
 	}
 }
 
-// note records in c a PIP whose call failed or whose answer [ReadAnswer]
-// reads as failed, with cause, the reason send gave for it.
-func (c *calls) note(a, resp *ast.Term, err error, cause string) {
+// note records in c the PIP of the request a where its call failed, as
+// send reports it, with cause, the reason send gave for it.
+func (c *calls) note(a *ast.Term, failed bool, cause string) {
+	if !failed {
+		return
+	}
 	obj, ok := a.Value.(ast.Object)
 	if !ok {
 		return
@@ -414,20 +464,31 @@ func (c *calls) note(a, resp *ast.Term, err error, cause string) {
 	if !ok || pip == "" {
 		return
 	}
-	if err == nil && resp != nil {
-		if ans, err := ReadAnswer(rego.BuiltinContext{}, resp); err == nil && !ans.Failed {
-			return
-		}
-	}
 	c.fail(string(pip), cause)
 }
 
-// send makes the call of the request a, and returns its response, or its
-// error, and the cause of a failure of the call that got an answer, empty
-// for any other call: the condition of a [RedirectError] for a redirect
-// the call does not follow, and the status of an answer whose status
-// [StatusRead] does not read. Neither names a url.
-func send(ctx context.Context, a *ast.Term) (*ast.Term, string, error) {
+// sent is how a call of nc.http.send ended, as send reports it.
+type sent struct {
+	// resp is the response, nil where err is set.
+	resp *ast.Term
+	err  error
+	// failed is set for a call that failed, its answer included, as
+	// [ReadAnswer] reads it.
+	failed bool
+	// abandoned is set for a call its query ended first, cancelled or past
+	// its deadline, before the call's own timeout: the call has no outcome.
+	// Its resp or err is that of a failed call all the same, so a query
+	// that still reads it fails closed.
+	abandoned bool
+	// cause is why a call that got an answer failed, empty for any other
+	// call: the condition of a [RedirectError] for a redirect the call does
+	// not follow, and the status of an answer whose status [StatusRead]
+	// does not read. It names no url.
+	cause string
+}
+
+// send makes the call of the request a.
+func send(ctx context.Context, a *ast.Term) sent {
 	var req sendRequest
 	v, err := ast.JSON(a.Value)
 	var raw []byte
@@ -438,38 +499,62 @@ func send(ctx context.Context, a *ast.Term) (*ast.Term, string, error) {
 		err = util.UnmarshalJSON(raw, &req)
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("nc.http.send: the request is not an object of method, url, headers, body, timeout, "+
-			"raise_error, and pip: %w", err)
+		return sent{failed: true, err: fmt.Errorf("nc.http.send: the request is not an object of method, url, headers, body, timeout, "+
+			"raise_error, and pip: %w", err)}
 	}
 	if req.URL == "" {
-		return nil, "", errors.New("nc.http.send: the request has no url")
+		return sent{failed: true, err: errors.New("nc.http.send: the request has no url")}
 	}
 	var timeout time.Duration
 	if req.Timeout != "" {
 		var err error
 		if timeout, err = time.ParseDuration(req.Timeout); err != nil || timeout <= 0 {
-			return nil, "", fmt.Errorf("nc.http.send: timeout %q is not a positive Go duration such as 500ms", req.Timeout)
+			return sent{failed: true, err: fmt.Errorf("nc.http.send: timeout %q is not a positive Go duration such as 500ms", req.Timeout)}
 		}
 	}
 	raise := req.RaiseError == nil || *req.RaiseError
-	resp, code, err := do(ctx, req, timeout)
+	resp, failed, code, err := do(ctx, req, timeout)
 	if err == nil {
-		return resp, statusCause(req.PIP, resp), nil
+		return sent{resp: resp, failed: failed, cause: statusCause(req.PIP, resp)}
 	}
-	var cause string
+	r := sent{failed: true}
+	_, r.abandoned = errors.AsType[*abandonedError](err)
 	if re, ok := errors.AsType[*RedirectError](err); ok {
-		cause = fmt.Sprintf("PIP %q: redirect not followed: %s", req.PIP, re.Why)
+		r.cause = fmt.Sprintf("PIP %q: redirect not followed: %s", req.PIP, re.Why)
 	}
 	err = fmt.Errorf("nc.http.send %s %s%s: %w", req.method(), shownURL(req.URL), req.pipText(), err)
 	if raise {
-		return nil, cause, err
+		r.err = err
+		return r
 	}
-	return ast.ObjectTerm(
+	r.resp = ast.ObjectTerm(
 		ast.Item(ast.InternedTerm("status_code"), ast.InternedTerm(0)),
 		ast.Item(ast.InternedTerm("error"), ast.ObjectTerm(
 			ast.Item(ast.InternedTerm("code"), ast.StringTerm(code)),
-			ast.Item(ast.InternedTerm("message"), ast.StringTerm(err.Error()))))), cause, nil
+			ast.Item(ast.InternedTerm("message"), ast.StringTerm(err.Error())))))
+	return r
 }
+
+// abandonedCode returns the code of the error member of a call its query
+// ended first, err being its error: timeout for a query past its deadline,
+// transport for one cancelled.
+func abandonedCode(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return codeTimeout
+	}
+	return codeTransport
+}
+
+// errCallTimeout is the cause of the context of a call that its own
+// timeout ended.
+var errCallTimeout = errors.New("the call's own timeout passed")
+
+// abandonedError is the error of a call that its query ended first,
+// cancelled or past its deadline, before the call's own timeout.
+type abandonedError struct{ err error }
+
+func (e *abandonedError) Error() string { return e.err.Error() }
+func (e *abandonedError) Unwrap() error { return e.err }
 
 // statusCause returns why the answer resp of a call of pip fails the
 // source for its status, empty for a status [StatusRead] reads. It names
@@ -498,22 +583,23 @@ func (r *sendRequest) pipText() string {
 }
 
 // do sends req within timeout, or within the timeout of the HTTP in ctx
-// where timeout is zero, and returns its response, or the code and the
-// error of a failed call.
-func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term, string, error) {
+// where timeout is zero, and returns its response and whether
+// [ReadAnswer] reads it as failed, or the code and the error of a failed
+// call.
+func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term, bool, string, error) {
 	h, _ := ctx.Value(httpKey{}).(*HTTP)
 	if h == nil {
-		return nil, codeTransport, errors.New("no HTTP client in the query's context")
+		return nil, true, codeTransport, errors.New("no HTTP client in the query's context")
 	}
 	src := sourceOf(ctx, req.PIP)
 	if err := CheckURL(req.URL); err != nil {
 		h.Log.refusedURL(src, err.Error())
-		return nil, codeURL, err
+		return nil, true, codeURL, err
 	}
 	token, err := h.Token()
 	if err != nil {
 		h.Log.failed(src, codeNoToken, "", nil)
-		return nil, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
+		return nil, true, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
 	}
 	if timeout == 0 {
 		timeout = h.Timeout
@@ -521,19 +607,34 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// a shorter Timeout of the Client is the call's own: one timer ends the
+	// call, so a call that timer ends counts as a timeout of the PIP even
+	// where its query ends right after
+	if h.Client != nil && h.Client.Timeout > 0 && h.Client.Timeout < timeout {
+		timeout = h.Client.Timeout
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errCallTimeout)
 	defer cancel()
+	// abandoned reports whether err, an error of the call, is the end of
+	// its query rather than of the call: the cause the query ended with,
+	// while the call's own timeout has not passed. A call that failed on its
+	// own is not, though its query ends before this is asked, except a
+	// timeout of its transport where the query's deadline passed too: both
+	// are context.DeadlineExceeded.
+	abandoned := func(err error) bool {
+		return ctx.Err() != nil && !errors.Is(context.Cause(ctx), errCallTimeout) && errors.Is(err, context.Cause(ctx))
+	}
 	var body io.Reader
 	if req.Body != nil {
 		b, err := json.Marshal(req.Body)
 		if err != nil {
-			return nil, codeTransport, err
+			return nil, true, codeTransport, err
 		}
 		body = bytes.NewReader(b)
 	}
 	hr, err := http.NewRequestWithContext(ctx, req.method(), req.URL, body)
 	if err != nil {
-		return nil, codeTransport, err
+		return nil, true, codeTransport, err
 	}
 	for k, v := range req.Headers {
 		hr.Header.Set(k, v)
@@ -551,11 +652,10 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// the hook, not net/http's rule for Authorization, decides which
 	// requests carry the token
 	var transport http.RoundTripper
-	var clientTimeout time.Duration
 	if h.Client != nil {
-		transport, clientTimeout = h.Client.Transport, h.Client.Timeout
+		transport = h.Client.Transport
 	}
-	hc := httpclient.New(clientTimeout, transport, func(next *http.Request, via []*http.Request, refused *httpclient.Refusal) {
+	hc := httpclient.New(0, transport, func(next *http.Request, via []*http.Request, refused *httpclient.Refusal) {
 		if refused != nil {
 			h.Log.record(src, redirectError(refused, next.URL), via[0].URL, next.URL)
 			return
@@ -566,7 +666,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	})
 	resp, at, err := httpclient.Do(hc, hr)
 	// fail records a call that failed in outcome at the url at, err not
-	// naming the url
+	// naming the url.
 	fail := func(outcome string, err error) {
 		h.Log.failed(src, outcome, outcome+" "+origin(at), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
@@ -576,12 +676,16 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if err != nil {
 		if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 			// the hook recorded it
-			return nil, codeRedirect, redirectError(&re.Refusal, re.Location)
+			return nil, true, codeRedirect, redirectError(&re.Refusal, re.Location)
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if abandoned(err) {
+			// no outcome: the PIP did nothing wrong
+			return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", context.Cause(ctx))}
+		}
+		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("no response within %s", timeout)
 			fail(codeTimeout, err)
-			return nil, codeTimeout, err
+			return nil, true, codeTimeout, err
 		}
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			// the text of a *url.Error holds the url, query included, and
@@ -590,37 +694,66 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			err = errors.New(quotedRE.ReplaceAllString(ue.Err.Error(), `"..."`))
 		}
 		fail(codeTransport, err)
-		return nil, codeTransport, err
+		return nil, true, codeTransport, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if !StatusRead(resp.StatusCode) {
 		// the status alone fails the source, so a body that stalls or does
 		// not decode cannot hide it behind a timeout or a transport error
 		h.Log.status(src, resp.StatusCode, at)
-		return response(resp, nil), "", nil
+		return response(resp, nil, ""), true, "", nil
 	}
 	raw, err := readBody(resp)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if abandoned(err) {
+			return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", context.Cause(ctx))}
+		}
+		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("no complete response within %s", timeout)
 			fail(codeTimeout, err)
-			return nil, codeTimeout, err
+			return nil, true, codeTimeout, err
 		}
 		err = fmt.Errorf("read the response: %w", err)
 		fail(codeTransport, err)
-		return nil, codeTransport, err
+		return nil, true, codeTransport, err
 	}
 	if len(raw) > maxResponseBody {
 		err := fmt.Errorf("the response body exceeds %d bytes (8 MiB), the limit of a PIP response", maxResponseBody)
 		fail(outcomeTooBig, err)
-		return nil, codeTransport, err
+		return nil, true, codeTransport, err
 	}
-	if answerOf(raw).Failed {
+	ans := answerOf(raw)
+	text := string(raw)
+	c.keepAnswer(text, ans)
+	failed := ans.Failed
+	if failed {
 		h.Log.body(src, at)
 	} else {
 		h.Log.ok(src)
 	}
-	return response(resp, raw), "", nil
+	return response(resp, raw, text), failed, "", nil
+}
+
+// keepAnswer keeps ans, the answer of a call whose body is raw, under c, a
+// nil c included, so that [ReadAnswer] does not decode raw again.
+func (c *calls) keepAnswer(raw string, ans Answer) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answers == nil {
+		c.answers = map[string]Answer{}
+	}
+	c.answers[raw] = ans
+}
+
+// keptAnswer returns the answer [calls.keepAnswer] kept for the body raw.
+func (c *calls) keptAnswer(raw string) (Answer, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.answers[raw]
+	return a, ok
 }
 
 // count counts a request sent to the network under c, a nil c included.
@@ -657,7 +790,9 @@ func readBody(resp *http.Response) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(body, maxResponseBody+1))
 }
 
-func response(resp *http.Response, raw []byte) *ast.Term {
+// response returns the response of nc.http.send for resp, whose body is
+// raw and, as text, text.
+func response(resp *http.Response, raw []byte, text string) *ast.Term {
 	headers := make([][2]*ast.Term, 0, len(resp.Header))
 	for k, vs := range resp.Header {
 		terms := make([]*ast.Term, len(vs))
@@ -669,7 +804,7 @@ func response(resp *http.Response, raw []byte) *ast.Term {
 	items := [][2]*ast.Term{
 		ast.Item(ast.InternedTerm("status_code"), ast.InternedTerm(resp.StatusCode)),
 		ast.Item(ast.InternedTerm("headers"), ast.ObjectTerm(headers...)),
-		ast.Item(ast.InternedTerm("raw_body"), ast.StringTerm(string(raw))),
+		ast.Item(ast.InternedTerm("raw_body"), ast.StringTerm(text)),
 	}
 	var x any
 	if json.Valid(raw) && util.UnmarshalJSON(raw, &x) == nil {
