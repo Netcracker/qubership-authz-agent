@@ -1041,17 +1041,22 @@ func TestTransportClassTellsTheDNSFailuresApart(t *testing.T) {
 
 // Two failures of one cause give one key however the source spells them: a
 // syntax error at another byte of the export, and an origin with another
-// case or with its default port written out.
+// case or with its default port written out. A syntax error in the other
+// document is another cause.
 func TestFailureKeyIgnoresHowTheSourceSpellsOneCause(t *testing.T) {
-	syntax := func(doc string) error {
+	syntaxIn := func(export, doc string) error {
 		var v any
-		return fmt.Errorf("load snapshots: policy sets export: %w", json.Unmarshal([]byte(doc), &v))
+		return fmt.Errorf("load snapshots: %s: %w", export, json.Unmarshal([]byte(doc), &v))
 	}
+	syntax := func(doc string) error { return syntaxIn("policy sets export", doc) }
 	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(syntax(`{"a": y}`)); a != b {
 		t.Errorf("failureKey of two syntax errors = %q and %q, want one key", a, b)
 	}
 	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(errors.New("load snapshots: PIP export: no pips array")); a == b {
 		t.Errorf("failureKey of a syntax error and a missing array = %q for both, want two keys", a)
+	}
+	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(syntaxIn("PIP export", `{"a": x}`)); a == b {
+		t.Errorf("failureKey of syntax errors in the two exports = %q for both, want two keys", a)
 	}
 	for _, raw := range []string{"http://Source.example", "HTTP://source.example:80"} {
 		u, _ := url.Parse(raw)

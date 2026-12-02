@@ -398,9 +398,10 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 }
 
 // array splits a JSON array into its elements, of which it keeps at most
-// limit: an array of more is refused with [errTooManyItems] before the
-// elements past the limit are read. Any other value, including an empty one,
-// is refused as "bad request".
+// limit: an array of more is refused with [errTooManyItems] after reading at
+// most one element past the limit, and a malformed one there is refused as
+// "bad request". Any other value, including an empty one, is refused as
+// "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {

@@ -219,7 +219,7 @@ type failureRun struct {
 // answered, without the text the source sent or the path and query it
 // redirected to, such as a request id in an error body, which differ between
 // two failures of one outage. An error of a pull that carries no key, such
-// as one of the load, is keyed by its text, which the documents fix.
+// as one of the load, is keyed as [failureKey] says.
 type keyedError struct {
 	key string
 	err error
@@ -232,7 +232,8 @@ func (e *keyedError) Unwrap() error { return e.err }
 func keyed(key string, err error) error { return &keyedError{key: key, err: err} }
 
 // failureKey is the key of the cause of err: the key a [keyedError] in it
-// carries, or its text for any other error.
+// carries, or, for any other error, its text, with the message of a JSON
+// syntax error replaced by one constant.
 func failureKey(err error) string {
 	if ke, ok := errors.AsType[*keyedError](err); ok {
 		return ke.key

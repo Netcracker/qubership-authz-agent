@@ -169,7 +169,7 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 	app.Get("/slow", func(c *fiber.Ctx) error {
 		close(handling)
 		// Still in the handler when the shutdown starts, as a bulk check of
-		// 3000 resources or one waiting on a PIP would be.
+		// 1000 resources or one waiting on a PIP would be.
 		time.Sleep(200 * time.Millisecond)
 		finished.Store(true)
 		return c.SendString("ok")

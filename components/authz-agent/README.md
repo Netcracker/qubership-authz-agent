@@ -76,8 +76,8 @@ invalid configuration: AUTHZ_PAP_CLIENT_SOURCE_URL is <hidden: may hold a passwo
 
 The policy source is the only way policies reach the agent. A pull that fails keeps the published snapshots and is
 retried on the next tick. The first failure writes a warning with its cause, a failure with another cause writes
-another, and a failure the same as the previous one is logged at `debug`. The first pull after failures in which the
-source answers and the documents are read writes an info line such as
+another, and a failure the same as the previous one is logged at `debug`. After a run of failed pulls, the first pull
+in which the source answers and both documents parse writes an info line such as
 `policies: pulled from http://policy-admin:8080 again after 3 failed pulls over 1m30s`; it does not say that any
 tenant got a new snapshot, which the warnings of a partial load report. An
 answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB fails the pull with
@@ -102,7 +102,8 @@ failed during the request, the sources that failed before evaluation, such as `s
 entitlements URL is set and no call is made, and every part under `failures` that a check request reads, a policy as
 `policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. The rest of the tenant is
 served. A part marked `"filter": true`, such as a parameter of a customPredicate, is read only by check/filter: a
-filter request that reaches it answers DENY, and a check request neither depends on it nor names it in its reason. A load writes a warning for each
+filter request that reaches it answers DENY, and a check request neither depends on it nor names it in its reason.
+A load writes a warning for each
 element under `orphans` or `dropped`, each part under `failures`, and each tenant whose candidate is rejected, unless
 the previous load had the same one. An element is the same when its kind, its ID, and the reason match, whatever its
 position in the document; the warning and `/health` name a set or a PIP declaration by its position in this load's
