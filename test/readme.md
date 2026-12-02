@@ -203,7 +203,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - The agent pulls the policies and PIPs the suite uploads to the `authz-policy-admin` stub.
 - OIDC discovery bootstrap populates runtime authn data before compatibility checks run.
 - The public surface answers every supported check route with the decision of the tenant's generated policies.
-- `/access/v1/check/resource/bulk` handles large payloads such as 3000 allowed IDs without restrictive RLS predicates.
+- `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses one of 1001 items with `400`.
 
 ## Minimum CI Gate
 

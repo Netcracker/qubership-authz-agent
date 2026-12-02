@@ -23,11 +23,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"syscall"
@@ -235,7 +237,24 @@ func failureKey(err error) string {
 	if ke, ok := errors.AsType[*keyedError](err); ok {
 		return ke.key
 	}
-	return err.Error()
+	text := err.Error()
+	// a syntax error quotes the byte it met, which differs between two
+	// exports broken the same way
+	if se, ok := errors.AsType[*json.SyntaxError](err); ok {
+		text = strings.Replace(text, se.Error(), "JSON syntax error", 1)
+	}
+	return text
+}
+
+// origin is the scheme and the host of u, lowercased, with the port the
+// scheme implies made explicit, so that two spellings of one origin give
+// one key.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[strings.ToLower(u.Scheme)]
+	}
+	return strings.ToLower(u.Scheme) + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 // transportClass names the class of err, an error of a request that got no
@@ -473,7 +492,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		if len(head) > maxErrorBody {
 			head, more = head[:maxErrorBody], " and more"
 		}
-		return nil, keyed(fmt.Sprintf("%s status %d %s://%s", path, resp.StatusCode, at.Scheme, at.Host),
+		return nil, keyed(fmt.Sprintf("%s status %d %s", path, resp.StatusCode, origin(at)),
 			fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))

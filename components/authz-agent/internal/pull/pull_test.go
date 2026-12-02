@@ -16,11 +16,13 @@ package pull
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1033,6 +1035,28 @@ func TestTransportClassTellsTheDNSFailuresApart(t *testing.T) {
 	} {
 		if got := transportClass(fmt.Errorf("get: %w", tc.err)); got != tc.want {
 			t.Errorf("transportClass(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+// Two failures of one cause give one key however the source spells them: a
+// syntax error at another byte of the export, and an origin with another
+// case or with its default port written out.
+func TestFailureKeyIgnoresHowTheSourceSpellsOneCause(t *testing.T) {
+	syntax := func(doc string) error {
+		var v any
+		return fmt.Errorf("load snapshots: policy sets export: %w", json.Unmarshal([]byte(doc), &v))
+	}
+	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(syntax(`{"a": y}`)); a != b {
+		t.Errorf("failureKey of two syntax errors = %q and %q, want one key", a, b)
+	}
+	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(errors.New("load snapshots: PIP export: no pips array")); a == b {
+		t.Errorf("failureKey of a syntax error and a missing array = %q for both, want two keys", a)
+	}
+	for _, raw := range []string{"http://Source.example", "HTTP://source.example:80"} {
+		u, _ := url.Parse(raw)
+		if got, want := origin(u), "http://source.example:80"; got != want {
+			t.Errorf("origin(%s) = %q, want %q", raw, got, want)
 		}
 	}
 }
