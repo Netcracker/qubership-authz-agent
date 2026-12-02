@@ -637,9 +637,10 @@ func TestPolicyConditionReadingAnUndeclaredPIPIsRefusedWhenRequired(t *testing.T
 	}
 }
 
-// No recorded answer of access-control covers such a key, so the stub
-// refuses it rather than store a policy without the condition the caller
-// meant to write.
+// A key of a policy or a PIP upload that matches one of its fields only when
+// case is ignored is refused. No recorded answer of access-control covers
+// such a key, so the stub refuses it rather than store an item without the
+// field the caller meant to write.
 func TestAnUploadKeyThatDiffersFromAFieldOnlyInCaseIsRefused(t *testing.T) {
 	for _, kind := range []struct {
 		name, path, item string

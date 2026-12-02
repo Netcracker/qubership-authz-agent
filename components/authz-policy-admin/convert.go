@@ -248,8 +248,8 @@ func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
 		}
 
 		// each part escaped, so that no two keys of one tenant share an id:
-		// the agent isolates every set whose id another set of the tenant
-		// repeats
+		// the agent isolates the top-level sets of a tenant that share an id
+		// unless they are all identical
 		id := "ps-" + url.PathEscape(pk.upload) + "/" + url.PathEscape(pk.domain) + "/" + url.PathEscape(pk.resourceType)
 		result = append(result, v3PolicySet{
 			PolicySetID:        id,

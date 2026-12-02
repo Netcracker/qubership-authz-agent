@@ -41,6 +41,7 @@ import (
 // It holds the raw bytes of the last successful upload, so `cat` on it in a
 // running Pod returns exactly what the caller sent, and a restart re-parses it
 // through the same code path as the original request.
+
 // unreadableFile reports a file the store found and could not read, which
 // leaves the domain it holds out of what the stub serves.
 const unreadableFile = "cannot read %s: %v"
@@ -266,9 +267,10 @@ func (s *store) removeShadowedLocked(prefix, tenant, domain string) {
 // earlier version of the stub wrote for the default tenant, the name
 // <prefix><tenant>@<domain>.json of the default tenant the stub now runs
 // with. Where a file of that name exists, it was written for that tenant
-// and is kept; the unnamed file is renamed to <name>.shadowed, or to
-// <name>.shadowed-2, -3, and so on where that name is taken, out of what the
-// store reads, rather than deleted. A file it cannot rename stays where it is:
+// and is kept; the unnamed file is renamed to
+// <prefix><domain>.json.shadowed, or to <prefix><domain>.json.shadowed-2, -3,
+// and so on where that name is taken, out of what the store reads, rather
+// than deleted. A file it cannot rename stays where it is:
 // [globDomainFiles] reads it while no file named for the tenant exists and
 // skips it otherwise, and [store.removeShadowedLocked] removes it once the
 // default tenant uploads that domain.
