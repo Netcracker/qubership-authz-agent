@@ -141,12 +141,11 @@ Negative:
   services still call with one, as `k8s` did (R11).
 - Every installation that the chart deploys accepts Kubernetes tokens from the namespaces of the installation in
   `Authorization`, where `legacy`, the default mode, refused them (R11; ADR-0094 R17, R30).
-- ADR-0104 R28 allows `jwksBearerTokenFile` only with a `jwksUri` whose host is an in-cluster address, so outside
-  Kubernetes a provider `kubernetes` sends that token only to an API server that the agent's machine reaches under
-  `kubernetes.default.svc` or `kubernetes.default.svc.cluster.local`, and any other API server must serve its keys
-  without a token. Where the provider files hold no provider `kubernetes`, no token is a Kubernetes token, and a token
-  that an API server signed is refused under ADR-0104 R21, unless a provider `identity-provider` names its issuer, which
-  makes it an identity-provider token (ADR-0104 R22).
+- Outside Kubernetes a provider `kubernetes` sends the token in `jwksBearerTokenFile` only to an API server at an
+  in-cluster address (ADR-0104 R28), and any other API server must serve its keys without a token. Where the provider
+  files hold no provider `kubernetes`, no token is a Kubernetes token, and a token that an API server signed is refused
+  under ADR-0104 R21, unless a provider `identity-provider` names its issuer, which makes it an identity-provider token
+  (ADR-0104 R22).
 - The decisions of a request cannot be downloaded from the agent. Issue #223 tracks how they are read.
 - Comparing with the tenant of the decision changes the answer of two requests that no golden covers:
   - A caller that is not M2M and has no `tenant-id`, such as a client-credentials token without `ROLE_M2M`, forwards the
