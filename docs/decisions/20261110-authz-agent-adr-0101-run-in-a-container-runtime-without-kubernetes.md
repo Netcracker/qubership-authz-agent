@@ -41,7 +41,7 @@ kichasov
   the refusal of a token whose `iss` matches no provider (ADR-0104 R21).
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](https://github.com/Netcracker/qubership-authz-agent/pull/332),
   proposed in #332: ADR-0105 R16, the realm that the chart lists in `readinessRealms` by default.
-- [authz-agent-ADR-0106: Trust a private CA only through the system roots of the base image](https://github.com/Netcracker/qubership-authz-agent/pull/330),
+- [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](https://github.com/Netcracker/qubership-authz-agent/pull/330),
   proposed in #330: the system roots and the cluster CA; ADR-0106 R1, which has every HTTPS request of the agent verify
   against them; and ADR-0106 R6, what the system roots hold.
 - [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](https://github.com/Netcracker/qubership-authz-agent/pull/359),
