@@ -97,7 +97,7 @@ then. On the internal port, its `snapshots` member lists each tenant of the last
 snapshot it answers from, the sets, policies, and PIPs that fail permanently (`failures`), what the load left out
 (`dropped`), and the `rejected` reason of a candidate that was not published; its `orphans` member lists the elements
 that name no tenant. A check request whose decision depends on a part listed under `failures` is denied with a reason
-that starts with `PIP resolution failed: ` and lists, sorted, the sources the denial may rest on: the PIPs whose call
+that starts with `PIP resolution failed:` and lists, sorted, the sources the denial may rest on: the PIPs whose call
 failed during the request, the sources that failed before evaluation, such as `subject.entitledResources` when no
 entitlements URL is set and no call is made, and every part under `failures` that a check request reads, a policy as
 `policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. The rest of the tenant is
