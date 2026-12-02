@@ -287,8 +287,19 @@ func railCases() []railCase {
 // for a read of doc whose resource.p is "a".
 func railAnswer(t *testing.T, sets []string, src railSource) (allow bool, decision any, err error) {
 	t.Helper()
+	return railAnswerWith(t, sets, src, "")
+}
+
+// railAnswerWith is [railAnswer] with a second PIP, subject.h, that answers
+// h; with h "" there is no such PIP.
+func railAnswerWith(t *testing.T, sets []string, src railSource, h string) (allow bool, decision any, err error) {
+	t.Helper()
+	pips := `{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	if h != "" {
+		pips += `, {"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
+	}
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`),
-		[]byte(`{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`))
+		[]byte(`{"pips": [`+pips+`]}`))
 	if err != nil {
 		return false, nil, fmt.Errorf("FromRegular: %w", err)
 	}
@@ -312,6 +323,9 @@ func railAnswer(t *testing.T, sets []string, src railSource) (allow bool, decisi
 		values[`["subj","g"]`] = resolved(t, "VALUE", genJSON(v))
 	default:
 		values[`["subj","g"]`] = resolved(t, "VALUE", `"x"`)
+	}
+	if h != "" {
+		values[`["subj","h"]`] = resolved(t, "VALUE", genJSON(h))
 	}
 	passes := []map[string]Resolved{{}}
 	if src.domain != "" {
@@ -1193,23 +1207,43 @@ func TestSubjectAllowedAndDeniedOverADecisionWithAnUnknownTargetAreUnknown(t *te
 // subject allowed over a decision with a node the agent never evaluates may be
 // true whatever the failed value is: the node may permit. So the decision
 // under such a target is unknown, and subject allowed and subject denied over
-// it are unknown too. Where the decision subject allowed reads permits, the
-// target is true and the operators are known.
+// it are unknown too. The same holds where subject allowed sits beside a
+// comparison over another PIP that answered and holds. Where that comparison
+// does not hold, only the failed disjunct is left, and the set under the
+// target denies (ADR-0099 R10). Where the decision subject allowed reads
+// permits, the target is true and the operators are known.
 func TestATargetWithADisjunctOverAFailedPIPAndOneOverAnUnknownDecisionIsUnknown(t *testing.T) {
 	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
 	unevaluated := railSet("it", "true", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
-	mid := railSet("m", "subject.g == 'x' OR subject allowed 'write' on resource", "DENY_UNLESS_PERMIT", "",
-		[]string{railStrictPolicy("mp", "resourceType == 'doc' AND operation == 'mid'", "")})
+	mid := func(second string) string {
+		return railSet("m", "subject.g == 'x' OR "+second, "DENY_UNLESS_PERMIT", "",
+			[]string{railStrictPolicy("mp", "resourceType == 'doc' AND operation == 'mid'", "")})
+	}
+	const alone, withH = "subject allowed 'write' on resource", "subject.h == 'y' AND subject allowed 'write' on resource"
+	unknownWrite := railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", nil, unevaluated)
+	permitWrite := railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy})
+	type midDecision int
+	const (
+		midUnknown midDecision = iota
+		midPermits
+		midDenies
+	)
 	for _, c := range []struct {
-		name  string
-		write string
-		known bool // subject allowed 'mid' is true and subject denied 'mid' false
+		name   string
+		write  string
+		second string
+		h      string // the answer of subject.h, "" where the tree does not read it
+		want   midDecision
 	}{
-		{"over a decision with a node the agent never evaluates",
-			railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", nil, unevaluated), false},
-		{"control: over a decision that permits",
-			railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy}), true},
+		{"over a decision with a node the agent never evaluates", unknownWrite, alone, "", midUnknown},
+		{"control: over a decision that permits", permitWrite, alone, "", midPermits},
+		{"beside a comparison over another PIP that answered and holds, over a decision with a node the agent " +
+			"never evaluates", unknownWrite, withH, "y", midUnknown},
+		{"control: beside a comparison over another PIP that answered and does not hold, over a decision with a " +
+			"node the agent never evaluates", unknownWrite, withH, "z", midDenies},
+		{"control: beside a comparison over another PIP that answered and holds, over a decision that permits",
+			permitWrite, withH, "y", midPermits},
 	} {
 		for _, r := range []struct {
 			name      string
@@ -1228,14 +1262,16 @@ func TestATargetWithADisjunctOverAFailedPIPAndOneOverAnUnknownDecisionIsUnknown(
 		} {
 			t.Run(c.name+", "+r.name, func(t *testing.T) {
 				wantAllow, wantDecision := false, "unknown"
-				if c.known {
-					wantAllow = !r.denied == r.allowRule
+				if c.want != midUnknown {
+					// subject allowed 'mid' is true where mid permits, and
+					// subject denied 'mid' where it denies
+					wantAllow = (r.denied == (c.want == midDenies)) == r.allowRule
 					wantDecision = "deny"
 					if wantAllow {
 						wantDecision = "permit"
 					}
 				}
-				allow, decision, err := railAnswer(t, []string{c.write, mid, r.set}, railPIPFailed)
+				allow, decision, err := railAnswerWith(t, []string{c.write, mid(c.second), r.set}, railPIPFailed, c.h)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1244,6 +1280,146 @@ func TestATargetWithADisjunctOverAFailedPIPAndOneOverAnUnknownDecisionIsUnknown(
 				}
 			})
 		}
+	}
+}
+
+// A target that reads a failed PIP in each of two passes of an iterate may
+// hold in one pass and not in the other. Under DENY_OVERRIDES the tree below
+// denies in domain a and permits in domain b, so the case where the target
+// holds only in domain b permits, while reading the target in both passes
+// alike gives a denial or not applicable. The decision and subject allowed
+// and denied over it are unknown there. Where the PIP answers, the target
+// holds in one pass and the decision is known. The decision of the request
+// itself is unknown too where the target reads the failed PIP in two passes
+// and one case of them permits.
+func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
+	policy := `{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
+		"rules": [{"ruleId": "d", "effect": "DENY", "condition": "subject.permissionScope.domain == 'a'", "tenantId": "t1"},
+		{"ruleId": "a", "effect": "ALLOW", "condition": "subject.permissionScope.domain == 'b'", "tenantId": "t1"}]}`
+	inner := railSet("inner", "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR "+
+		"subject.permissionScope.domain == 'b' AND subject.g == 'y'", "DENY_OVERRIDES", "", []string{policy})
+	write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES",
+		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil, inner)
+	type readers struct{ denied, allowed bool }
+	for _, c := range []struct {
+		src  railSource
+		want *readers // nil where both are unknown
+	}{
+		{railPIPFailedInDomainsAB, nil},
+		{railSource{"subject.g failed, passes in domains a, c, and b", "ERROR", false, "a,c,b"}, nil},
+		{railSource{"control: subject.g is x, the target holds in domain a", "VALUE x", false, "a,b"},
+			&readers{true, false}},
+		{railSource{"control: subject.g is y, the target holds in domain b", "VALUE y", false, "a,b"},
+			&readers{false, true}},
+	} {
+		for _, r := range []struct {
+			name      string
+			denied    bool // the rule reads subject denied, not subject allowed
+			allowRule bool // the rule permits where the operator is true
+			set       string
+		}{
+			{"an ALLOW rule over subject denied", true, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})},
+			{"a DENY rule over subject allowed", false, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+				[]string{railDenyOver("subject allowed 'write' on resource")})},
+			{"an ALLOW rule over subject allowed", false, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject allowed 'write' on resource")})},
+			{"a DENY rule over subject denied", true, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+				[]string{railDenyOver("subject denied 'write' on resource")})},
+		} {
+			t.Run(c.src.name+", "+r.name, func(t *testing.T) {
+				wantAllow, wantDecision := false, "unknown"
+				if c.want != nil {
+					v := c.want.allowed
+					if r.denied {
+						v = c.want.denied
+					}
+					wantAllow = v == r.allowRule
+					wantDecision = "deny"
+					if wantAllow {
+						wantDecision = "permit"
+					}
+				}
+				allow, decision, err := railAnswer(t, []string{write, r.set}, c.src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if allow != wantAllow || decision != wantDecision {
+					t.Errorf("allow(read) = %v, decision = %v; want %v, %s", allow, decision, wantAllow, wantDecision)
+				}
+			})
+		}
+	}
+	// control: the iterate sits under a target that is false, beside a
+	// policy that denies, so the write decision is a known denial
+	t.Run("control: the iterate under a target that is false, beside a policy that denies", func(t *testing.T) {
+		write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES", "",
+			[]string{railDenyPolicy}, railSet("o", "resourceType == 'other'", "DENY_OVERRIDES",
+				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil, inner))
+		allow, decision, err := railAnswer(t, []string{write, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+			[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})}, railPIPFailedInDomainsAB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !allow || decision != "permit" {
+			t.Errorf("allow(read) = %v, decision = %v; want true, permit", allow, decision)
+		}
+	})
+	// control: a target over the failed PIP that reads no pass has one value
+	// in every pass that reaches it, also under a target that reads the
+	// pass, so the write decision is a denial or not applicable, and subject
+	// denied is true either way
+	const eitherDomain = "subject.permissionScope.domain == 'a' OR subject.permissionScope.domain == 'b'"
+	for _, c := range []struct{ name, inner string }{
+		{"control: a target over the failed PIP that reads no pass",
+			railSet("inner", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{policy})},
+		{"control: a target over the failed PIP that reads no pass, under a set target that reads the pass",
+			railSet("d", eitherDomain, "DENY_OVERRIDES", "", nil,
+				railSet("inner", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{policy}))},
+		{"control: an ALLOW rule target over the failed PIP that reads no pass, under a policy target that " +
+			"reads the pass", railSet("inner", "true", "DENY_OVERRIDES", "", []string{`{"policyId": "rt",
+			"target": ` + genJSON(eitherDomain) + `, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [{"ruleId": "rtr", "target": "subject.g == 'x'",
+			"condition": "subject.permissionScope.domain == 'b'", "effect": "ALLOW", "tenantId": "t1"}]}`})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES",
+				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil, c.inner)
+			allow, decision, err := railAnswer(t, []string{write, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})}, railPIPFailedInDomainsAB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !allow || decision != "permit" {
+				t.Errorf("allow(read) = %v, decision = %v; want true, permit", allow, decision)
+			}
+		})
+	}
+	// the read's own decision, over an iterate under PERMIT_OVERRIDES of a
+	// set that denies where nothing permits: the pass in domain a denies,
+	// and the pass in domain b permits only where the target holds there,
+	// so the read is permitted where the target holds only in domain b. It
+	// is unknown where the target reads the failed PIP in two passes, and
+	// the denial of R10 where it reads it in one
+	read := railSet("w", railReadOnly, "DENY_OVERRIDES",
+		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}`, nil,
+		railSet("s", "true", "DENY_UNLESS_PERMIT", "", nil, inner))
+	for _, c := range []struct {
+		src          railSource
+		wantDecision string
+	}{
+		{railPIPFailedInDomainsAB, "unknown"},
+		{railSource{"control: subject.g failed, one pass in domain a", "ERROR", false, "a"}, "deny"},
+	} {
+		t.Run("the read's own decision, "+c.src.name, func(t *testing.T) {
+			allow, decision, err := railAnswer(t, []string{read}, c.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allow || decision != c.wantDecision {
+				t.Errorf("allow(read) = %v, decision = %v; want false, %s", allow, decision, c.wantDecision)
+			}
+		})
 	}
 }
 

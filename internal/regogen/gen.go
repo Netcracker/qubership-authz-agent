@@ -71,7 +71,9 @@ type Options struct {
 	// root denies depends on a target over a failed source
 	// ([gen.unknownDenial]); where flag x J of the root's hi bound is
 	// permit, so the root may permit once each such target is false; where
-	// two or more such targets are unknown ([gen.manyFailedTargets]); or
+	// two or more such targets are unknown, or one whose value reads the pass
+	// of an iterate is unknown in two or more passes
+	// ([gen.manyFailedTargets]); or
 	// where a node or a rule over a failed value applies ([gen.flag], x E).
 	// decision is permit where allow holds; unknown where it does not but
 	// maybe does, so the denial depends on a value or a source the agent
@@ -295,6 +297,8 @@ type gen struct {
 	failedDenialMemo map[*node]bool
 	// passReads memoizes [gen.exprReadsPass] by the text of an expression.
 	passReads map[string]bool
+	// passRules memoizes [gen.ruleReadsPass]
+	passRules map[string]bool
 
 	// filter is set while the generator translates the tree for
 	// check/filter, where a comparison that reads the resource is unknown.
@@ -1096,9 +1100,10 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	// is permit for sure (lo permit bound); elsewhere it is unknown. A
 	// decision that is a denial in one case and not applicable in the other
 	// gives subject allowed false and subject denied true in both. Where two
-	// or more such targets are unknown, the cases where some of them hold and
-	// others do not are not read, so the leaf is not false there either
-	// ([gen.manyFailedTargets]).
+	// or more such targets are unknown, or one whose value reads the pass of
+	// an iterate is unknown in two or more passes, the cases where some of
+	// them hold and others do not are not read, so the leaf is not false
+	// there either ([gen.manyFailedTargets]).
 	notP := ref(hi, true)
 	if g.failedDenialBelow(g.decRoots[name]) {
 		notP = g.productAll([]dnf{notP, ref(name+"_hiJ", true), ref(name+"_many", true)})
@@ -1147,8 +1152,11 @@ func (g *gen) unknownBelow(n *node) bool {
 
 // manyFailedTargets returns where two or more nodes at or below n have a
 // target unknown through a failed source and sit under targets that are not
-// false. The bounds read each such target in two cases, as ADR-0099 R10
-// reads it and as false, and all of them in the same case; where several are
+// false. Below an iterate, a node whose target's own value reads the pass
+// counts once for each pass where this holds, so that one such node in two
+// passes counts as two. The bounds read each such target in two cases, as
+// ADR-0099 R10 reads it and as false, and all of them in the same case;
+// where several are
 // unknown, the decision of a case where some hold and others do not is not
 // read, so the decision and subject allowed and denied over it are unknown
 // there. A caller reads it only where a node that can deny has such a target
@@ -1159,8 +1167,9 @@ func (g *gen) unknownBelow(n *node) bool {
 // targets before it are unknown, each step a rule that reads the one before
 // it, so the rules grow with the number of targets, not with their pairs.
 func (g *gen) manyFailedTargets(n *node) dnf {
-	one, two := dnfFalse, dnfFalse
-	for i, u := range g.failedTargets(n, dnfTrue) {
+	targets, _, twice := g.failedTargets(n, dnfTrue)
+	one, two := dnfFalse, union(twice...)
+	for i, u := range targets {
 		if !one.isFalse() {
 			two = union(two, g.product(one, u))
 		}
@@ -1175,13 +1184,17 @@ func (g *gen) manyFailedTargets(n *node) dnf {
 
 // failedTargets returns, for each node at or below n whose target reads a
 // failed source, where that target is unknown through the failure and every
-// target above it, starting from reach, is not false. Below an iterate, it is
-// where this holds in some pass of the iterate.
-func (g *gen) failedTargets(n *node, reach dnf) []dnf {
-	var out []dnf
+// target above it, starting from reach, is not false; own is, for each
+// entry of out, where the target alone is unknown through the failure. Below
+// an iterate, an entry of out is where this holds in some pass of the
+// iterate, and twice holds, for each such target whose own value reads the
+// pass, where it holds in two or more passes. A target whose own value reads
+// no pass has one value in every pass that reaches it.
+func (g *gen) failedTargets(n *node, reach dnf) (out, own, twice []dnf) {
 	if n.tgt != nil {
 		if n.tgt.fails {
 			out = append(out, g.product(reach, n.tgt.failedU()))
+			own = append(own, n.tgt.failedU())
 		}
 		reach = g.product(reach, n.tgt.notF())
 		if len(reach) > 1 {
@@ -1190,10 +1203,12 @@ func (g *gen) failedTargets(n *node, reach dnf) []dnf {
 	}
 	if n.kind == kindIterate && !g.pass {
 		g.pass = true
-		inner := g.failedTargets(n.kids[0], dnfTrue)
+		inner, innerOwn, _ := g.failedTargets(n.kids[0], dnfTrue)
 		fns := make([]string, len(inner))
+		perPass := make([]bool, len(inner))
 		for i, d := range inner {
 			fns[i] = g.rule(fmt.Sprintf("%s_failed_%d_pass", n.id, i), d)
+			perPass[i] = g.valueReadsPass(innerOwn[i])
 		}
 		g.pass = false
 		for i, fn := range fns {
@@ -1201,13 +1216,29 @@ func (g *gen) failedTargets(n *node, reach dnf) []dnf {
 				{cls: clsCheck, text: "some p in input." + memberScopePasses},
 				{cls: clsCheck, text: g.call(fn), rule: fn}}})
 			out = append(out, g.product(reach, dnf{{{cls: clsCheck, text: name, rule: name}}}))
+			own = append(own, dnf{{{cls: clsCheck, text: name, rule: name}}})
+			if !perPass[i] {
+				// the target has one value in every pass that reaches it, so
+				// it holds in all of them or in none
+				continue
+			}
+			// a rule stops at its first solution: at the second pass where
+			// the target is unknown, without reading the rest
+			name = g.rule(fmt.Sprintf("%s_failed_%d_twice", n.id, i), dnf{{
+				{cls: clsCheck, text: "some i, p in input." + memberScopePasses},
+				{cls: clsCheck, text: g.call(fn), rule: fn},
+				{cls: clsCheck, text: "some j, q in input." + memberScopePasses},
+				{cls: clsCheck, text: "i < j"},
+				{cls: clsCheck, text: fn + "(q)", rule: fn}}})
+			twice = append(twice, g.product(reach, dnf{{{cls: clsCheck, text: name, rule: name}}}))
 		}
-		return out
+		return out, own, twice
 	}
 	for _, k := range n.kids {
-		out = append(out, g.failedTargets(k, reach)...)
+		o, ow, tw := g.failedTargets(k, reach)
+		out, own, twice = append(out, o...), append(own, ow...), append(twice, tw...)
 	}
-	return out
+	return out, own, twice
 }
 
 // failedDenialBelow reports whether n or a node below it is a set, a policy,
@@ -1278,11 +1309,11 @@ func (g *gen) rowTarget(t *cond) bool {
 // A target that reads subject allowed or denied over a decision that may be
 // unknown is itself an unknown value there, not a failed one (item 4 of
 // ADR-0098), so the hi bound reads it as true for a permit and as false for
-// a denial: the hi bound and flag x J of the hi bound permit where the
-// target is not false and not unknown through a failed source, or where a
-// disjunct that reads no failed source is not false; the hi bound denies
-// only where the target is true or unknown through a failed source (R10),
-// and flag x K of the hi bound only where it is true.
+// a denial: the hi bound and flag x J of the hi bound permit where a
+// disjunct of the target is not false and none of its leaves failed on the
+// request ([cond.notFUnfailed]); the hi bound denies only where the target
+// is true or unknown through a failed source (R10), and flag x K of the hi
+// bound only where it is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
@@ -1293,7 +1324,7 @@ func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && undecidedTarget(t) {
 		switch x {
 		case "P", "J":
-			return union(t.notFKnown(), t.notFUnfailed())
+			return t.notFUnfailed()
 		case "D":
 			return union(t.T(), t.failedU())
 		}
@@ -1462,19 +1493,20 @@ func (c *cond) notFKnown() dnf {
 	return c.g.refRule(union(c.F(), c.failedU()), prefixRailF, true)
 }
 
-// notFUnfailed holds where a disjunct with no failed leaf is not false, so
-// that the condition may be true whatever the failed values are.
+// notFUnfailed holds where a disjunct is not false and none of its leaves
+// failed on the request, so that the condition may be true whatever the
+// failed values are. It holds wherever [cond.notFKnown] does: a disjunct that
+// is true has no failed leaf, and where none is true and the condition is not
+// false, a disjunct that is not false and has a failed leaf makes
+// [cond.failedU] hold.
 func (c *cond) notFUnfailed() dnf {
-	var parts []dnf
-	for _, grp := range c.groups {
-		if slices.ContainsFunc(grp, func(l leafRails) bool { return !l.failed.isFalse() }) {
-			continue
+	parts := make([]dnf, len(c.groups))
+	for i, grp := range c.groups {
+		var out []dnf
+		for _, l := range grp {
+			out = append(out, l.f, l.failed)
 		}
-		lf := make([]dnf, len(grp))
-		for j, l := range grp {
-			lf[j] = l.f
-		}
-		parts = append(parts, c.g.refRule(union(lf...), prefixRailF, true))
+		parts[i] = c.g.refRule(union(out...), prefixRailF, true)
 	}
 	return union(parts...)
 }
@@ -1730,7 +1762,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		switch n.effect {
 		case "ALLOW":
 			switch {
-			case x == "P" && b == "lo", x == "J":
+			case x == "P" && b == "lo":
 				return g.product(t.T(), c.T()), nil
 			case x == "P":
 				return g.product(g.targetRail(t, b, x), c.notF()), nil
@@ -2024,6 +2056,43 @@ func (g *gen) readsPass(d dnf) bool {
 		}
 	}
 	return false
+}
+
+// valueReadsPass reports whether the value of d may differ between passes:
+// whether an expression of d reads p other than as the argument of a call
+// name(p) to a function of the pass, or the body of such a function reads
+// it, through the functions it calls.
+func (g *gen) valueReadsPass(d dnf) bool {
+	for _, c := range d {
+		for _, e := range c {
+			if e.rule != "" && g.params[e.rule] && strings.TrimPrefix(e.text, "not ") == g.call(e.rule) {
+				if g.ruleReadsPass(e.rule) {
+					return true
+				}
+				continue
+			}
+			if g.exprReadsPass(e.text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ruleReadsPass reports whether the body of rule name reads the pass, as
+// [gen.valueReadsPass] reads it.
+func (g *gen) ruleReadsPass(name string) bool {
+	if r, ok := g.passRules[name]; ok {
+		return r
+	}
+	if g.passRules == nil {
+		g.passRules = map[string]bool{}
+	}
+	// a rule does not reach itself; the entry only ends a cycle
+	g.passRules[name] = true
+	r := g.valueReadsPass(g.rules[name])
+	g.passRules[name] = r
+	return r
 }
 
 // exprReadsPass reports whether the expression text reads the variable p.
