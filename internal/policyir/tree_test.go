@@ -228,3 +228,45 @@ func TestTreePIPReportsAMissingDeclaration(t *testing.T) {
 		t.Errorf(`PIP("subject.tier") = %v, true, want nil, false`, got)
 	}
 }
+
+// TestNewTreeCutsTheTextsItQuotes covers the errors that quote a value of
+// the export rather than name an element by its position: each quoted value
+// is cut as [Quote] cuts it, so a reason in /health stays short whatever the
+// export holds.
+func TestNewTreeCutsTheTextsItQuotes(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", 10000)
+	cases := []struct {
+		name   string
+		change func(p *parts)
+	}{
+		{"a long PIP name declared twice", func(p *parts) {
+			p.pips[0].Name = "subject." + long
+			p.pips = append(p.pips, &PIP{Name: "subject." + long, Type: PIPToken})
+		}},
+		{"a long unknown PIP type", func(p *parts) { p.pips[0].Type = PIPType(long) }},
+		{"a long request attribute name and value", func(p *parts) {
+			p.pips[0].RequestAttributes = map[string]string{long: long}
+		}},
+		{"a long unknown set algorithm", func(p *parts) { p.sets[0].Algorithm = Algorithm(long) }},
+		{"a long unknown effect", func(p *parts) { p.rule().Effect = Effect(long) }},
+		{"a long customPredicate param", func(p *parts) {
+			p.rule().Predicates.Custom = &CustomPredicate{Predicate: "own", Params: map[string]string{long: long}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := validParts()
+			tc.change(&p)
+			_, err := NewTree(p.simplified, p.sets, p.pips)
+			if err == nil {
+				t.Fatal("NewTree() error = nil, want an error")
+			}
+			if msg := err.Error(); len(msg) > 512 || !strings.Contains(msg, `"…`) {
+				t.Errorf("NewTree() error has %d bytes, want at most 512 with each long value cut: %.300q", len(msg), msg)
+			}
+		})
+	}
+}

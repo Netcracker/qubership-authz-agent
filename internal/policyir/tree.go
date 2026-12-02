@@ -392,20 +392,20 @@ func (t *Tree) validate() error {
 			return fmt.Errorf("pip %d: nil", i)
 		}
 		if !strings.HasPrefix(p.Name, "subject.") {
-			return fmt.Errorf("pip %q: name lacks the subject. prefix", p.Name)
+			return fmt.Errorf("pip %s: name lacks the subject. prefix", Quote(p.Name))
 		}
 		if names[p.Name] {
-			return fmt.Errorf("pip %q: declared twice", p.Name)
+			return fmt.Errorf("pip %s: declared twice", Quote(p.Name))
 		}
 		names[p.Name] = true
 		if p.Isolated != "" {
 			if !reflect.DeepEqual(*p, PIP{Name: p.Name, Isolated: p.Isolated}) {
-				return fmt.Errorf("pip %q: an isolated declaration has other fields", p.Name)
+				return fmt.Errorf("pip %s: an isolated declaration has other fields", Quote(p.Name))
 			}
 			continue
 		}
 		if !slices.Contains(pipTypes, p.Type) {
-			return fmt.Errorf("pip %q: pipType %q unknown", p.Name, p.Type)
+			return fmt.Errorf("pip %s: pipType %s unknown", Quote(p.Name), Quote(string(p.Type)))
 		}
 		for _, f := range []struct{ name, value string }{
 			{"defaultValue", p.DefaultValue}, {"productMapping", p.ProductMapping}, {"customMapping", p.CustomMapping},
@@ -413,13 +413,13 @@ func (t *Tree) validate() error {
 		} {
 			if f.value != "" {
 				if err := checkJSON(f.value); err != nil {
-					return fmt.Errorf("pip %q: %s: %w", p.Name, f.name, err)
+					return fmt.Errorf("pip %s: %s: %w", Quote(p.Name), f.name, err)
 				}
 			}
 		}
 		for k, v := range p.RequestAttributes {
 			if err := checkJSON(v); err != nil {
-				return fmt.Errorf("pip %q: requestAttributes %q: %w", p.Name, k, err)
+				return fmt.Errorf("pip %s: requestAttributes %s: %w", Quote(p.Name), Quote(k), err)
 			}
 		}
 	}
@@ -483,7 +483,7 @@ func nonNilSets(here *node, sets []*PolicySet) error {
 
 func (c *checker) set(here *node, s *PolicySet) error {
 	if !slices.Contains(algorithms, s.Algorithm) {
-		return fmt.Errorf("%s: algorithm %q unknown", here, s.Algorithm)
+		return fmt.Errorf("%s: algorithm %s unknown", here, Quote(string(s.Algorithm)))
 	}
 	if s.AlwaysFails != "" && (s.Iterate != nil || len(s.Policies) > 0 || len(s.Sets) > 0) {
 		return fmt.Errorf("%s: a set that always fails has children or an iterate", here)
@@ -508,9 +508,9 @@ func (c *checker) set(here *node, s *PolicySet) error {
 		case it.Var == "":
 			return fmt.Errorf("%s: iterate: no var", here)
 		case c.vars[it.Var]:
-			return fmt.Errorf("%s: iterate: var %q bound twice in the tree", here, it.Var)
+			return fmt.Errorf("%s: iterate: var %s bound twice in the tree", here, Quote(it.Var))
 		case it.Algorithm == AlgorithmAbsent || !slices.Contains(algorithms, it.Algorithm):
-			return fmt.Errorf("%s: iterate: algorithm %q is not one of the four", here, it.Algorithm)
+			return fmt.Errorf("%s: iterate: algorithm %s is not one of the four", here, Quote(string(it.Algorithm)))
 		}
 		c.vars[it.Var] = true
 		c.bound[it.Var] = true
@@ -529,7 +529,7 @@ func (c *checker) set(here *node, s *PolicySet) error {
 
 func (c *checker) policy(here *node, p *Policy) error {
 	if !slices.Contains(algorithms, p.Algorithm) {
-		return fmt.Errorf("%s: algorithm %q unknown", here, p.Algorithm)
+		return fmt.Errorf("%s: algorithm %s unknown", here, Quote(string(p.Algorithm)))
 	}
 	if err := c.condition(here.child("target"), p.Target, PlacePolicyTarget); err != nil {
 		return err
@@ -544,7 +544,7 @@ func (c *checker) policy(here *node, p *Policy) error {
 		r := p.Rules[i]
 		rp := here.at(l)
 		if !slices.Contains(effects, r.Effect) {
-			return fmt.Errorf("%s: effect %q unknown", rp, r.Effect)
+			return fmt.Errorf("%s: effect %s unknown", rp, Quote(string(r.Effect)))
 		}
 		if err := c.condition(rp.child("target"), r.Target, PlaceRuleTarget); err != nil {
 			return err
@@ -567,7 +567,7 @@ func (c *checker) condition(where *node, cond *Condition, place Place) error {
 		return fmt.Errorf("%s: %w", where, err)
 	}
 	if cond.Place != place {
-		return fmt.Errorf("%s: place %q, want %q", where, cond.Place, place)
+		return fmt.Errorf("%s: place %s, want %s", where, Quote(string(cond.Place)), Quote(string(place)))
 	}
 	for _, d := range cond.Disjuncts {
 		for _, a := range d {
@@ -577,7 +577,7 @@ func (c *checker) condition(where *node, cond *Condition, place Place) error {
 			}
 			for _, o := range []Operand{cmp.Left, cmp.Right} {
 				if pv, ok := o.(PassValue); ok && !c.bound[pv.Var] {
-					return fmt.Errorf("%s: pass value of var %q outside its iterate", where, pv.Var)
+					return fmt.Errorf("%s: pass value of var %s outside its iterate", where, Quote(pv.Var))
 				}
 				if s, ok := o.(Subject); ok && s.Attr == SubjectPermissionScope && len(c.bound) > 0 {
 					return fmt.Errorf("%s: subject.permissionScope inside an iterate, where a pass value reads it", where)
@@ -591,13 +591,13 @@ func (c *checker) condition(where *node, cond *Condition, place Place) error {
 func checkPredicates(where *node, p Predicates) error {
 	for d := range p.Text {
 		if !slices.Contains(dialects, d) {
-			return fmt.Errorf("%s: predicate dialect %q unknown", where, d)
+			return fmt.Errorf("%s: predicate dialect %s unknown", where, Quote(string(d)))
 		}
 	}
 	if p.Custom != nil {
 		for k, v := range p.Custom.Params {
 			if err := checkJSON(v); err != nil {
-				return fmt.Errorf("%s: customPredicate param %q: %w", where, k, err)
+				return fmt.Errorf("%s: customPredicate param %s: %w", where, Quote(k), err)
 			}
 		}
 	}
@@ -609,10 +609,10 @@ func checkPredicates(where *node, p Predicates) error {
 func checkJSON(value string) error {
 	var b bytes.Buffer
 	if err := json.Compact(&b, []byte(value)); err != nil {
-		return fmt.Errorf("%q is not JSON: %w", value, err)
+		return fmt.Errorf("%s is not JSON: %w", Quote(value), err)
 	}
 	if b.String() != value {
-		return fmt.Errorf("%q is not compact JSON", value)
+		return fmt.Errorf("%s is not compact JSON", Quote(value))
 	}
 	return nil
 }
