@@ -711,16 +711,16 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	// same reports whether the cell's true rows are the same at every point
 	// of s whose record carries the fields they read, with the other side at
 	// its point: the rows [gen.cellTemplate] builds there, value rules
-	// included. A SINGLE_ODD record carries element_keys and
-	// element_own_keys too, so a row that reads them keeps its check where
-	// the domain has that state.
+	// included. A SINGLE_ODD record carries element_keys,
+	// element_own_keys, and element_string_keys too, so a row that reads
+	// them keeps its check where the domain has that state.
 	same := func(s *side, isLeft bool) bool {
 		if s == nil || s.ref == nil {
 			return true
 		}
 		fields := tp.fields[s]
 		if len(fields) == 0 || fields["guard"] ||
-			(fields[fieldElementKeys] || fields[fieldElementOwnKeys]) &&
+			(fields[fieldElementKeys] || fields[fieldElementOwnKeys] || fields[fieldElementStringKeys]) &&
 				slices.Contains(s.ref.domain.States, spectables.StateSingleOdd) {
 			return false
 		}
@@ -813,7 +813,10 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 	stat := func(suffix string) string {
 		return fmt.Sprintf("%s(%s %s, %s %s)%s", op, L.kind, lp.cl, kindOf(R), rp.cl, suffix)
 	}
-	tp, ok := template(op, L, R, lp.cl, rp.cl)
+	// a pip_list may hold a null element where the cell says a null element
+	// ends the comparison
+	pipNulls := slices.Contains(cell.ValueRule, spectables.RuleNullElementEnds)
+	tp, ok := template(op, L, R, lp.cl, rp.cl, pipNulls)
 	if !ok {
 		return tpl{}, stat(""), gap(FormGenerator, fmt.Errorf("%s(%s %s, %s %s): no template for a value-dependent cell", op,
 			L.kind, lp.cl, kindOf(R), rp.cl))
@@ -836,9 +839,11 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 		}
 	}
 	if (op == spectables.OpContainsAny || op == spectables.OpNotContainsAny) && (oddL || oddR) &&
-		lp.cl == spectables.ClassNullElement && rp.cl == spectables.ClassNullElement {
+		(lp.cl == spectables.ClassNullElement || lp.cl == spectables.ClassPIPList && pipNulls) &&
+		rp.cl == spectables.ClassNullElement {
 		// A SINGLE_ODD list of null fails the PIP on the left of CONTAINS
-		// ANY. On the right it is a value, and a list of a boolean or an
+		// ANY, and so does a list of several values with a null against a
+		// SINGLE_ODD body on the right. On the right it is a value, and a list of a boolean or an
 		// object holds no null, so a null element on the left fails the
 		// comparison there as it does against any list without one. NOT
 		// CONTAINS ANY fails where CONTAINS ANY does, and the guard applies

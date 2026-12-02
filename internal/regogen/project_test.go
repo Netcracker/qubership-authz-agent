@@ -514,3 +514,271 @@ func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 		})
 	}
 }
+
+// A GENERAL answer of two or more values is a list of several PIP values
+// whatever its elements are: an operator that reads one value ends the rule
+// (false on both rails) for a list with a null, a list, or an object element
+// as for one of strings, while the collection operators read the elements.
+// The outcomes are the specification's for each operand pair.
+func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) {
+	const g = `["subj","g"]`
+	for _, tc := range []struct {
+		condition, g, a, want string
+	}{
+		{"subject.g == resource.a", `[null, "a"]`, `[null, "a"]`, "F"},
+		{"subject.g == resource.a", `[[1], "x"]`, `[[1], "x"]`, "F"},
+		{"subject.g == resource.a", `[{"k": 1}, "x"]`, `[{"k": 1}, "x"]`, "F"},
+		{"subject.g == resource.a", `["a", "z"]`, `["a", "z"]`, "F"},
+		{"subject.g != resource.a", `[[1], "x"]`, `["y", "z"]`, "F"},
+		{"subject.g != resource.a", `[null, "a"]`, `["y", "z"]`, "F"},
+		{"subject.g IN resource.a", `[null, "a"]`, `["a", "b"]`, "F"},
+		{"subject.g IN resource.a", `[[1], "x"]`, `["x"]`, "F"},
+		{"subject.g CONTAINS 'a'", `[null, "a"]`, `""`, "U"},
+		{"subject.g CONTAINS 'x'", `[[1], "x"]`, `""`, "T"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `["a"]`, "U"},
+		{"subject.g IS SUBSET resource.a", `[null, "a"]`, `["a"]`, "F"},
+		{"subject.g IS EMPTY", `[null, "a"]`, `""`, "F"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"a"`, "U"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"b"`, "U"},
+		{"resource.a IN subject.g", `["a", "z"]`, `"a"`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["a"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["b"]`, "F"},
+	} {
+		t.Run(tc.condition+" with "+tc.g+" and "+tc.a, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), keyA: resolved(t, "VALUE", tc.a)}
+			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
+				t.Errorf("%s with subject.g = %s and resource.a = %s is %s, want %s", tc.condition, tc.g, tc.a, got,
+					tc.want)
+			}
+		})
+	}
+}
+
+// CONTAINS ANY between two GENERAL answers of several values compares the
+// values where both hold a null element, and ends where only the left one
+// does. The outcomes are the specification's.
+func TestContainsAnyOfTwoGeneralListsEndsOnANullOnTheLeftAlone(t *testing.T) {
+	const g, h = `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ g, h, want string }{
+		{`[null, "a"]`, `[null, "a"]`, "T"},
+		{`[null, "a"]`, `[null, "b"]`, "F"},
+		{`[null, "a"]`, `["a", "b"]`, "U"},
+		{`[null, "a"]`, `["b", "c"]`, "U"},
+		{`["a", "z"]`, `[null, "a"]`, "T"},
+		{`["a", "z"]`, `[null, "b"]`, "F"},
+	} {
+		t.Run(tc.g+" and "+tc.h, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), h: asPIPList(resolved(t, "VALUE", tc.h))}
+			got := leafOutcomeWithPIPs(t, "subject.g CONTAINS ANY subject.h", generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("subject.g = %s CONTAINS ANY subject.h = %s is %s, want %s", tc.g, tc.h, got, tc.want)
+			}
+		})
+	}
+}
+
+// A collection operator over a GENERAL or a HEADER answer has a template, so
+// a tenant that compares such an answer is not refused.
+func TestGenerateAcceptsACollectionOperatorOverAPIPList(t *testing.T) {
+	const headerPIPs = `{"name": "subject.hd", "pipType": "HEADER", "header": "x-hd"}`
+	for _, tc := range []struct{ condition, pips string }{
+		{"subject.g CONTAINS 'a'", generalPIPs},
+		{"subject.g NOT CONTAINS 'a'", generalPIPs},
+		{"resource.a IN subject.g", generalPIPs},
+		{"resource.a NOT IN subject.g", generalPIPs},
+		{"subject.g CONTAINS ANY resource.a", generalPIPs},
+		{"subject.g NOT CONTAINS ANY resource.a", generalPIPs},
+		{"subject.g CONTAINS ANY subject.h", generalPIPs},
+		{"resource.a CONTAINS ANY subject.g", generalPIPs},
+		{"subject.g IS SUBSET resource.a", generalPIPs},
+		{"resource.a IS SUBSET subject.g", generalPIPs},
+		{"subject.hd CONTAINS 'a'", headerPIPs},
+		{"resource.a IN subject.hd", headerPIPs},
+		{"subject.hd CONTAINS ANY resource.a", headerPIPs},
+		{"resource.a CONTAINS ANY subject.hd", headerPIPs},
+		{"subject.hd IS SUBSET resource.a", headerPIPs},
+	} {
+		t.Run(tc.condition, func(t *testing.T) {
+			if _, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition, tc.pips), table(t),
+				DefaultOptions()); err != nil {
+				t.Errorf("Generate(%s): %v", tc.condition, err)
+			}
+		})
+	}
+}
+
+// A list or an object on the left of IN matches a string element of the
+// right by its structure text, and no element that is itself a list or an
+// object, whatever its text: a GENERAL list of several values, a SINGLE_ODD
+// body, and a resource list alike. A string on the left still matches a list
+// element by that element's text. The outcomes are the specification's.
+func TestAListOrObjectIsInAListByItsStringElementsAlone(t *testing.T) {
+	const a, b, g = `["res",".a"]`, `["res",".b"]`, `["subj","g"]`
+	for _, tc := range []struct {
+		cond, a, right, state string
+		pipList               bool
+		want                  string
+	}{
+		{"resource.a IN subject.g", `["abc"]`, `[["abc"], "x"]`, "VALUE", true, "F"},
+		{"resource.a NOT IN subject.g", `["abc"]`, `[["abc"], "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `{"k": "v"}`, `[{"k": "v"}, "x"]`, "VALUE", true, "F"},
+		{"resource.a NOT IN subject.g", `{"k": "v"}`, `[{"k": "v"}, "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `["abc", "x"]`, `[["abc", "x"], "y"]`, "VALUE", true, "F"},
+		{"resource.a IN subject.g", `["abc"]`, `["[abc]", "x"]`, "VALUE", true, "T"},
+		{"resource.a NOT IN subject.g", `["abc"]`, `["[abc]", "x"]`, "VALUE", true, "F"},
+		{"resource.a IN subject.g", `["abc"]`, `["[abc]", ["abc"]]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `"[abc]"`, `[["abc"], "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `{"k": "v"}`, `[{"k": "v"}]`, "SINGLE_ODD", false, "F"},
+		{"resource.a NOT IN subject.g", `{"k": "v"}`, `[{"k": "v"}]`, "SINGLE_ODD", false, "T"},
+		{"resource.a IN resource.b", `["abc"]`, `[["abc"], "x"]`, "VALUE", false, "F"},
+		{"resource.a NOT IN resource.b", `["abc"]`, `[["abc"], "x"]`, "VALUE", false, "T"},
+		{"resource.a IN resource.b", `{"k": "v"}`, `[{"k": "v"}, "x"]`, "VALUE", false, "F"},
+		{"resource.a IN resource.b", `["abc"]`, `["[abc]", "x"]`, "VALUE", false, "T"},
+		{"resource.a IN resource.b", `["abc"]`, `"[abc]"`, "VALUE", false, "T"},
+		{"resource.a NOT IN resource.b", `["abc"]`, `"[abc]"`, "VALUE", false, "F"},
+		{"resource.a IN resource.b", `["abc"]`, `"[xyz]"`, "VALUE", false, "F"},
+	} {
+		t.Run(tc.cond+" "+tc.a+" "+tc.state+" "+tc.right, func(t *testing.T) {
+			right := resolved(t, tc.state, tc.right)
+			if tc.pipList {
+				right = asPIPList(right)
+			}
+			key := g
+			if strings.HasSuffix(tc.cond, "resource.b") {
+				key = b
+			}
+			values := map[string]Resolved{a: resolved(t, "VALUE", tc.a), key: right}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with resource.a = %s and the right %s %s is %s, want %s", tc.cond, tc.a, tc.state, tc.right,
+					got, tc.want)
+			}
+		})
+	}
+}
+
+// CONTAINS ANY compares the elements of a GENERAL list of several values by
+// value, as == compares them, where either side may hold a list or an
+// object: against another such list, and against an object read as a list
+// of one. A member name keeps its case, a string in a structure folds, a
+// number in a structure equals the string that reads as it, and a string
+// element equals a structure by its text. An object is a subset of such a
+// list that holds a string equal to its text. The outcomes are the
+// specification's.
+func TestContainsAnyComparesTheElementsOfAGeneralListByValue(t *testing.T) {
+	const a, g, h = `["res",".a"]`, `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ cond, left, right, want string }{
+		{"subject.g CONTAINS ANY subject.h", `[{"K": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "F"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[{"K": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": "V"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "T"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "F"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": [1]}, "x"]`, `[{"k": ["1.0"]}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[["a"], "x"]`, `["[a]", "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `["a", "b"]`, `["A", "c"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `["5", "b"]`, `[5, "c"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `["a", "b"]`, `["c", "d"]`, "F"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "v"}, "y"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "V"}, "x"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"K": "v"}, "x"]`, "F"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "T"},
+		{"resource.a NOT CONTAINS ANY subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "F"},
+		{"resource.a IS SUBSET subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "T"},
+		{"resource.a IS NOT SUBSET subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "F"},
+		{"resource.a IS SUBSET subject.g", `{"k": "v"}`, `["a", "x"]`, "F"},
+	} {
+		t.Run(tc.cond+" "+tc.left+" "+tc.right, func(t *testing.T) {
+			var values map[string]Resolved
+			if strings.HasPrefix(tc.cond, "subject.g") {
+				values = map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.left)),
+					h: asPIPList(resolved(t, "VALUE", tc.right))}
+			} else {
+				values = map[string]Resolved{a: resolved(t, "VALUE", tc.left),
+					g: asPIPList(resolved(t, "VALUE", tc.right))}
+			}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with %s on the left and %s on the right is %s, want %s", tc.cond, tc.left, tc.right, got,
+					tc.want)
+			}
+		})
+	}
+}
+
+// A GENERAL list of several values meets a resource list or a literal: a
+// null on both sides lets the values decide CONTAINS ANY, a null on one side
+// alone ends it, and a list or an object element compares with a string by
+// its structure text. The outcomes are the specification's.
+func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
+	const a, g = `["res",".a"]`, `["subj","g"]`
+	for _, tc := range []struct{ cond, g, a, want string }{
+		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `[null, "a"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "F"},
+		{"resource.a NOT CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `["a", "b"]`, `[null, "a"]`, "U"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "a"]`, "T"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "b"]`, "F"},
+		{"subject.g CONTAINS ANY resource.a", `[{"K": "v"}, "x"]`, `["{k=v}"]`, "T"},
+		{"subject.g CONTAINS ANY resource.a", `[[5], "x"]`, `["[5.0]"]`, "F"},
+		{"subject.g CONTAINS ANY resource.a", `[["A"], "x"]`, `["[a]"]`, "T"},
+		{"subject.g IS SUBSET resource.a", `[{"K": "v"}, "x"]`, `["{k=v}", "x"]`, "T"},
+		{"subject.g CONTAINS '[5]'", `[[5], "x"]`, "", "T"},
+		{"subject.g CONTAINS '[a]'", `[["A"], "x"]`, "", "T"},
+	} {
+		t.Run(tc.cond+" "+tc.g+" "+tc.a, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g))}
+			if tc.a != "" {
+				values[a] = resolved(t, "VALUE", tc.a)
+			}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with subject.g = %s and resource.a = %s is %s, want %s", tc.cond, tc.g, tc.a, got, tc.want)
+			}
+		})
+	}
+}
+
+// A SINGLE_ODD list of null on the left of CONTAINS ANY against a GENERAL
+// list that holds a null is undefined, and NOT CONTAINS ANY is true there:
+// legacy does not answer the negation as the opposite of CONTAINS ANY. The
+// outcomes are the specification's.
+func TestNotContainsAnyOfAnOddNullAndAGeneralListWithANullIsTrue(t *testing.T) {
+	const g, h = `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ cond, want string }{
+		{"subject.h CONTAINS ANY subject.g", "U"},
+		{"subject.h NOT CONTAINS ANY subject.g", "T"},
+	} {
+		t.Run(tc.cond, func(t *testing.T) {
+			values := map[string]Resolved{h: resolved(t, "SINGLE_ODD", `[null]`),
+				g: asPIPList(resolved(t, "VALUE", `[null, "a"]`))}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with subject.h = SINGLE_ODD [null] and subject.g = [null, \"a\"] is %s, want %s", tc.cond,
+					got, tc.want)
+			}
+		})
+	}
+}
+
+// A GENERAL answer of several values with a null element ends CONTAINS ANY
+// against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
+// null, and compares the values against one that does. The outcomes are the
+// specification's.
+func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testing.T) {
+	const g, h = `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ g, h, want string }{
+		{`[null, "a"]`, `[true]`, "U"},
+		{`[null, "a"]`, `[null]`, "F"},
+		{`["true", "z"]`, `[true]`, "T"},
+		{`["a", "z"]`, `[true]`, "F"},
+	} {
+		t.Run(tc.g+" and "+tc.h, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), h: resolved(t, "SINGLE_ODD", tc.h)}
+			got := leafOutcomeWithPIPs(t, "subject.g CONTAINS ANY subject.h", generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("subject.g = %s CONTAINS ANY subject.h = SINGLE_ODD %s is %s, want %s", tc.g, tc.h, got, tc.want)
+			}
+		})
+	}
+}

@@ -37,8 +37,7 @@ type Resolved struct {
 	State spectables.State
 	Value jsonvalue.Value
 	// PIPList marks a list of several values that a HEADER, GENERAL, or
-	// FILTERED PIP builds; it has class pip_list when its elements are
-	// scalars.
+	// FILTERED PIP builds; it has class pip_list whatever its elements are.
 	PIPList bool
 }
 
@@ -91,8 +90,8 @@ type Scope struct {
 }
 
 // Record is the value record of a reference, as the module reads it.
-// ElementKeys, ElementOwnKeys, TextKey, EqAlts, EqIndex, ElementAlts, and
-// ElementIndex are set only where the module reads them ([Ref.read]).
+// ElementKeys, ElementOwnKeys, ElementStringKeys, TextKey, EqAlts, EqIndex,
+// ElementAlts, and ElementIndex are set only where the module reads them ([Ref.read]).
 type Record struct {
 	State string
 	Class string
@@ -109,8 +108,14 @@ type Record struct {
 	// those of a value read as a list of one; ElementOwnKeys holds their own
 	// tokens.
 	ElementKeys, ElementOwnKeys []string
-	Text                        *string
-	Segments                    []string
+	// ElementStringKeys holds the folded text of each string element of a
+	// list or of a value read as a list of one: the keys a list or an object
+	// on the left of IN is matched against by its TextKey. An element that is
+	// a list or an object is not among them, though ElementKeys holds its
+	// text, since legacy matches a structure only by a string's text.
+	ElementStringKeys []string
+	Text              *string
+	Segments          []string
 	// HasNull is set for a list that holds a null element; its keys leave the
 	// null out.
 	HasNull bool
@@ -147,7 +152,7 @@ type Record struct {
 	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where an index of the value the module reads is too big
-	// to look up in linear time ([deepIndex.tooBig]); the record holds its
+	// to look up in linear time ([deepIndex.overShape]); the record holds its
 	// state and what [Record.err] names alone, and the request fails ([Record.err]) where the request
 	// carries the value. Any other value comes from a source, which then
 	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
@@ -482,7 +487,7 @@ func buildRecord(r *Ref, v Resolved) Record {
 	}
 	lv := legacyvalue.OfParts(v.Value, r.parts())
 	cl := class(v.Value, lv)
-	if cl == spectables.ClassList && v.PIPList {
+	if v.PIPList {
 		cl = spectables.ClassPIPList
 	}
 	rec.Class = string(cl)
@@ -513,6 +518,12 @@ func buildRecord(r *Ref, v Resolved) Record {
 		}
 		if r.reads(fieldElementOwnKeys) {
 			rec.ElementOwnKeys = t.own()
+		}
+		if r.reads(fieldElementStringKeys) {
+			rec.ElementStringKeys = []string{}
+			if cl == spectables.ClassString {
+				rec.ElementStringKeys = []string{t.key}
+			}
 		}
 		rec.Number = lv.Number
 	default:
@@ -578,15 +589,19 @@ func literalRecord(l *litVal) Record {
 	return rec
 }
 
-// elementKeys sets ElementKeys and ElementOwnKeys, where the module reads
-// them, for a list, an object, or a SINGLE_ODD value v; lv is its record.
+// elementKeys sets ElementKeys, ElementOwnKeys, and ElementStringKeys,
+// where the module reads them, for a list, an object, or a SINGLE_ODD value
+// v; lv is its record.
 func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record) {
-	if !r.reads(fieldElementKeys, fieldElementOwnKeys) {
+	if !r.reads(fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys) {
 		return
 	}
 	l, ok := v.([]jsonvalue.Value)
 	if !ok {
 		l = []jsonvalue.Value{v}
+	}
+	if r.reads(fieldElementStringKeys) {
+		rec.ElementStringKeys = stringElementKeys(l, lv.Keys)
 	}
 	match, own := listTokens(l, lv.Keys)
 	if r.reads(fieldElementKeys) {
@@ -595,6 +610,24 @@ func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record)
 	if r.reads(fieldElementOwnKeys) {
 		rec.ElementOwnKeys = own
 	}
+}
+
+// stringElementKeys returns the keys of the string elements of l; keys are
+// the [legacyvalue.Record.Keys] of l, one for each element that is not null,
+// in the order of l.
+func stringElementKeys(l []jsonvalue.Value, keys []string) []string {
+	out := []string{}
+	j := 0
+	for _, e := range l {
+		if e == nil {
+			continue
+		}
+		if _, ok := e.(string); ok {
+			out = append(out, keys[j])
+		}
+		j++
+	}
+	return out
 }
 
 // subset sets SubsetIndex, where the module reads it.
@@ -769,6 +802,9 @@ func (r Record) term() *ast.Term {
 	if r.ElementOwnKeys != nil {
 		o.Insert(strTerm(fieldElementOwnKeys), keysTerm(r.ElementOwnKeys))
 	}
+	if r.ElementStringKeys != nil {
+		o.Insert(strTerm(fieldElementStringKeys), keysTerm(r.ElementStringKeys))
+	}
 	if r.Text != nil {
 		o.Insert(strTerm(fieldText), strTerm(*r.Text))
 	}
@@ -878,29 +914,30 @@ func fieldMaps(refs []*Ref, rec func(*Ref) (Record, bool)) ast.Object {
 // [fieldMaps] from a reference ID to that field of its record. A module reads
 // them as input.<field>, p.<field> in a pass, or p_<Var>.<field>.
 const (
-	fieldState           = "state"
-	fieldClass           = "class"
-	fieldKey             = "key"
-	fieldValueKey        = "value_key"
-	fieldMatchKey        = "match_key"
-	fieldElementKeys     = "element_keys"
-	fieldElementOwnKeys  = "element_own_keys"
-	fieldText            = "text"
-	fieldSegments        = "segments"
-	fieldSegmentsFromEnd = "segments_from_end"
-	fieldSegmentCount    = "segment_count"
-	fieldHasNull         = "has_null"
-	fieldTextKey         = "text_key"
-	fieldEqAlts          = "eq_alts"
-	fieldEqIndex         = "eq_index"
-	fieldLength          = "length"
-	fieldElementAlts     = "element_alts"
-	fieldElementIndex    = "element_index"
-	fieldNumber          = "number"
-	fieldSubsetIndex     = "subset_index"
-	fieldBeyondDouble    = "beyond_double"
-	fieldEqIDs           = "eq_ids"
-	fieldSubsetIDs       = "subset_ids"
+	fieldState             = "state"
+	fieldClass             = "class"
+	fieldKey               = "key"
+	fieldValueKey          = "value_key"
+	fieldMatchKey          = "match_key"
+	fieldElementKeys       = "element_keys"
+	fieldElementOwnKeys    = "element_own_keys"
+	fieldElementStringKeys = "element_string_keys"
+	fieldText              = "text"
+	fieldSegments          = "segments"
+	fieldSegmentsFromEnd   = "segments_from_end"
+	fieldSegmentCount      = "segment_count"
+	fieldHasNull           = "has_null"
+	fieldTextKey           = "text_key"
+	fieldEqAlts            = "eq_alts"
+	fieldEqIndex           = "eq_index"
+	fieldLength            = "length"
+	fieldElementAlts       = "element_alts"
+	fieldElementIndex      = "element_index"
+	fieldNumber            = "number"
+	fieldSubsetIndex       = "subset_index"
+	fieldBeyondDouble      = "beyond_double"
+	fieldEqIDs             = "eq_ids"
+	fieldSubsetIDs         = "subset_ids"
 )
 
 // The names of the members of the input besides the maps of [fieldMaps].
@@ -918,7 +955,8 @@ const (
 var recordFields = []string{fieldState, fieldClass, fieldKey, fieldElementKeys, fieldText, fieldSegments,
 	fieldSegmentsFromEnd, fieldSegmentCount, fieldHasNull, fieldTextKey, fieldEqAlts, fieldLength,
 	fieldElementAlts, fieldElementIndex, fieldNumber, fieldSubsetIndex,
-	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldElementOwnKeys, fieldEqIndex, fieldEqIDs, fieldSubsetIDs}
+	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldElementOwnKeys, fieldEqIndex, fieldEqIDs, fieldSubsetIDs,
+	fieldElementStringKeys}
 
 // fieldSet holds names of recordFields, one bit each, and fieldsKnown.
 type fieldSet uint32
@@ -993,7 +1031,7 @@ func (r *Ref) parts() legacyvalue.Parts {
 	if r.reads(fieldTextKey) {
 		p |= legacyvalue.PartKey
 	}
-	if r.reads(fieldElementKeys, fieldElementOwnKeys) {
+	if r.reads(fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys) {
 		p |= legacyvalue.PartKeys
 	}
 	return p
@@ -1038,6 +1076,9 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	}
 	if rec.ElementOwnKeys != nil && emit.has(fieldElementOwnKeys) {
 		put(fieldElementOwnKeys, keysTerm(rec.ElementOwnKeys))
+	}
+	if rec.ElementStringKeys != nil && emit.has(fieldElementStringKeys) {
+		put(fieldElementStringKeys, keysTerm(rec.ElementStringKeys))
 	}
 	if rec.Text != nil && emit.has(fieldText) {
 		put(fieldText, strTerm(*rec.Text))
