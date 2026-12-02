@@ -90,6 +90,9 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: project the bulk request: %w", req.Tenant, err)
 		}
+		if err := bulk.SharePasses(s.q.shared); err != nil {
+			return nil, fmt.Errorf("tenant %s: %w", req.Tenant, err)
+		}
 		inputs = make([]*regogen.Input, len(req.Items))
 		for i, b := range req.Items {
 			if inputs[i], err = bulk.Item(b); err != nil {

@@ -873,7 +873,10 @@ func (r Record) term() *ast.Term {
 // pass values), scope_failed, for a module with a lazily read resource path
 // resource, the document, and for a module with a GENERAL or FILTERED PIP
 // pip_requests, the requests of its calls. A network PIP's record is not in
-// it: its function pip_<Var> returns it.
+// it: its function pip_<Var> returns it. The input of an item of a bulk
+// request also holds shared_passes, true, where the module has rules the
+// items share ([Bulk.SharePasses]). Without the member the module walks the
+// passes itself.
 func (in *Input) Value() ast.Value {
 	if in.bulk != nil {
 		return in.bulk.value(in)
@@ -971,8 +974,15 @@ const (
 	memberSubjectGroups = "subject_groups"
 	memberScopePasses   = "scope_passes"
 	memberScopeFailed   = "scope_failed"
-	memberResource      = "resource"
-	memberPIPRequests   = "pip_requests"
+	// memberSharedPasses is true in the input of an item of a bulk request
+	// whose module has rules the items share ([sharedPasses]): the item reads
+	// each such rule through nc.bulk.pass rather than walking the passes.
+	memberSharedPasses = "shared_passes"
+	// memberSharedPass names, in the input of the query of the passes the
+	// items of a bulk request share, the one rule it decides.
+	memberSharedPass  = "shared_pass"
+	memberResource    = "resource"
+	memberPIPRequests = "pip_requests"
 )
 
 // recordFields names the maps of [fieldMaps].
