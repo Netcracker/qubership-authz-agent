@@ -313,8 +313,9 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 }
 
 // readsPassBelow reports whether the pass of an iterate above n may change
-// what n gives, and sets [fnode.passFree] of n and of every node below it to
-// the opposite.
+// what n gives. It sets [fnode.passFree] of n and of every node below it to
+// the opposite, [fnode.passKids] to the kids for which it reports true, and
+// [fnode.predReadsPass] of each rule with a predicate.
 func readsPassBelow(n *fnode, perPass map[string]bool) bool {
 	own := n.kind == kindRule && hasPredicate(n.preds)
 	if own {

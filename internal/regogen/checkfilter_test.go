@@ -956,8 +956,9 @@ var diffFailing = genPredicate{"failing", `b==${subject.h}`, `b = '${subject.h}'
 	`b.eq("${subject.h}")`}
 
 // A predicate whose PIP call fails at request time denies the filter where
-// its rule is reached, and under a target over the resource denies only its
-// node (ADR-0099 R6, R9), as a predicate no source renders does. Each named
+// its rule is reached, and under a target over the resource gives its rule
+// the rows of ADR-0099 R9, which the algorithms combine with its siblings'
+// (R6, R9), as a predicate no source renders does. Each named
 // tree of that shape is asked again with [diffFailing] in place of [diffBad]
 // and every PIP call answered with an error.
 func TestAPredicateWhosePIPFailsAtRequestTimeDeniesWhereItIsReached(t *testing.T) {

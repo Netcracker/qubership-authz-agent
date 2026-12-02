@@ -40,7 +40,9 @@ import (
 // $${x} is the text ${x}. A source without a value takes the form that
 // [noValue] gives for a filter: the empty form, the placeholder as written,
 // or DENY of the whole filter. A placeholder of an undeclared PIP and one of
-// the resource deny the filter too.
+// the resource deny the filter too, except at or below a target that reads
+// the resource, where the rule gets the rows of ADR-0099 R9 and the
+// algorithms combine them with its siblings' ([filterEval.policy]).
 //
 // The knobs of the agent profile this follows, the template idiom aside:
 // idiom_render_number_text=java, idiom_render_quote=none,
