@@ -1430,7 +1430,9 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 // together with a target of a node that can deny that is unknown on the
 // request. A set that denies under a target over the PIP but is for another
 // resource type adds none, nor does a DENY rule whose condition is false, and
-// the decision stays known.
+// the decision stays known. A policy of ALLOW rules that denies where none
+// applies, or an iterate of ALLOW rules, can deny, and with one under a
+// target over the PIP the decision is unknown.
 func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T) {
 	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
 	const either = "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR " +
@@ -1465,6 +1467,15 @@ func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T)
 			[]string{`{"policyId": "fd", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
 			"rules": [{"ruleId": "fdr", "target": "subject.g == 'z'", "condition": "false", "effect": "DENY",
 			"tenantId": "t1"}]}`})}, &readers{true, false}},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a policy of ALLOW rules that denies " +
+			"where none applies, under a target over it", []string{iterate(allowRule), railSet("d", "true",
+			"DENY_OVERRIDES", "", []string{`{"policyId": "dn", "target": "subject.g == 'z'",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [{"ruleId": "dnr", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}`})}, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside an iterate of ALLOW rules under a " +
+			"target over it", []string{iterate(allowRule), railSet("u", "subject.g == 'z'", "PERMIT_OVERRIDES",
+			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}`,
+			[]string{strings.ReplaceAll(allowOnly, genJSON(either), `"true"`)})}, nil},
 	} {
 		for _, r := range []struct {
 			name      string
