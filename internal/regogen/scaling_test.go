@@ -354,84 +354,77 @@ func TestBulkCostIsLinearInTheItemsAndAPIPList(t *testing.T) {
 	}
 }
 
-// == and IS SUBSET with a PIP list on the left look the elements of each bulk
+// IS SUBSET with a PIP list on the left looks the elements of each bulk
 // item's list up in an index of the PIP's list, so with the items and the
 // PIP's list growing together, the bytes and the time grow linearly in them.
-// The == elements are lists, since == over a PIP's list of several strings
-// fails the request (agent-tables.json, class pip_list).
-func TestBulkCostOfAPIPListEqualToOrASubsetOfTheResourceIsLinearInTheItemsAndTheList(t *testing.T) {
-	for _, op := range []struct{ condition, elem string }{
-		{"subject.g == resource.a", `["%s"]`},
-		{"subject.g IS SUBSET resource.a", `"%s"`},
-	} {
-		// list is the text of a list of the elements of op named names
-		list := func(names ...string) string {
-			elems := make([]string, len(names))
-			for i, name := range names {
-				elems[i] = fmt.Sprintf(op.elem, name)
-			}
-			return "[" + strings.Join(elems, ", ") + "]"
-		}
-		t.Run(op.condition, func(t *testing.T) {
-			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", op.condition, generalPIPs),
-				table(t), agentOptions())
-			if err != nil {
-				t.Fatalf("Generate: %v", err)
-			}
-			pq, _ := prepareModule(t, m)
-			// eval answers allow of the item whose resource.a is a, in a bulk
-			// whose PIP gives the list the bulk was built with
-			eval := func(bulk *Bulk, ctx *context.Context, a string) bool {
-				b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + a + `}}`))
-				if err != nil {
-					t.Fatalf("ReadBody(%s): %v", a, err)
-				}
-				in := bulkItem(t, bulk, b)
-				if *ctx == nil {
-					*ctx = replayContext(t, in)
-				}
-				rs, err := pq.Eval(in.Context(*ctx), rego.EvalParsedInput(in.Value()))
-				if err != nil {
-					t.Fatalf("Eval: %v", err)
-				}
-				return rs.Allowed()
-			}
-			pipOf := func(list string) Request {
-				return Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", list)}}
-			}
-			control, err := NewBulk(m, pipOf(list("g0", "r5")))
-			if err != nil {
-				t.Fatalf("NewBulk: %v", err)
-			}
-			var cctx context.Context
-			if !eval(control, &cctx, list("r5", "g0")) {
-				t.Fatalf("allow of an item whose list holds the PIP's list = false, want true")
-			}
-			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
-				names := make([]string, n+1)
-				for i := range names {
-					names[i] = fmt.Sprintf("g%d", i)
-				}
-				shared := pipOf(list(names...))
-				items := make([]string, n)
-				for i := range items {
-					items[i] = list("g0", fmt.Sprintf("r%d", i))
-				}
-				return func() {
-					bulk, err := NewBulk(m, shared)
-					if err != nil {
-						t.Fatalf("NewBulk: %v", err)
-					}
-					var ctx context.Context
-					for _, item := range items {
-						if eval(bulk, &ctx, item) {
-							t.Fatalf("allow at size %d = true for resource.a = %s, want false", n, item)
-						}
-					}
-				}
-			})
-		})
+// == has no such case: a PIP's list of several values ends the comparison
+// as false whatever its elements (agent-tables.json, class pip_list), so no
+// item reaches the index.
+func TestBulkCostOfAPIPListSubsetOfTheResourceIsLinearInTheItemsAndTheList(t *testing.T) {
+	const condition = "subject.g IS SUBSET resource.a"
+	// list is the text of a list of the strings named names
+	list := func(names ...string) string {
+		return `["` + strings.Join(names, `", "`) + `"]`
 	}
+	t.Run(condition, func(t *testing.T) {
+		m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, generalPIPs),
+			table(t), agentOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		pq, _ := prepareModule(t, m)
+		// eval answers allow of the item whose resource.a is a, in a bulk
+		// whose PIP gives the list the bulk was built with
+		eval := func(bulk *Bulk, ctx *context.Context, a string) bool {
+			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + a + `}}`))
+			if err != nil {
+				t.Fatalf("ReadBody(%s): %v", a, err)
+			}
+			in := bulkItem(t, bulk, b)
+			if *ctx == nil {
+				*ctx = replayContext(t, in)
+			}
+			rs, err := pq.Eval(in.Context(*ctx), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			return rs.Allowed()
+		}
+		pipOf := func(list string) Request {
+			return Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", list)}}
+		}
+		control, err := NewBulk(m, pipOf(list("g0", "r5")))
+		if err != nil {
+			t.Fatalf("NewBulk: %v", err)
+		}
+		var cctx context.Context
+		if !eval(control, &cctx, list("r5", "g0")) {
+			t.Fatalf("allow of an item whose list holds the PIP's list = false, want true")
+		}
+		checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+			names := make([]string, n+1)
+			for i := range names {
+				names[i] = fmt.Sprintf("g%d", i)
+			}
+			shared := pipOf(list(names...))
+			items := make([]string, n)
+			for i := range items {
+				items[i] = list("g0", fmt.Sprintf("r%d", i))
+			}
+			return func() {
+				bulk, err := NewBulk(m, shared)
+				if err != nil {
+					t.Fatalf("NewBulk: %v", err)
+				}
+				var ctx context.Context
+				for _, item := range items {
+					if eval(bulk, &ctx, item) {
+						t.Fatalf("allow at size %d = true for resource.a = %s, want false", n, item)
+					}
+				}
+			}
+		})
+	})
 }
 
 // The negation of a MongoDB $or of n elements makes an edit per element, and
