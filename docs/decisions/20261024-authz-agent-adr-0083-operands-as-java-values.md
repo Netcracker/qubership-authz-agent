@@ -130,6 +130,14 @@ that number alone.
   the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
   with `a list holds too many elements that are equal and written differently`. A list that a source returns is a
   source failure of ADR-0098. Legacy evaluates such a list.
+- **R3** (`translate`). The agent drops the repeats of a list that a GENERAL or FILTERED PIP answers. Two numbers are
+  repeats where `==` between two numbers holds for them, and two other elements where they have the same JSON type and
+  the same text: `[5, 5.0]` is the one value `5`, `["a", "a"]` the one value `"a"`, and `5` and `"5"` are two values. A
+  list left with one value is that value, a number included. A PIP answer that is a list of one number, `[5]`, stays a
+  list of one value, and the PIP fails under every operator other than a collection operator. Legacy keys a number by
+  its text, so `[5, 5.0]` is two values for it. Under `subject.p IS SUBSET '5','v'` legacy denies where the agent
+  allows, and this departure allows more under ADR-0097 R5. Under `subject.p == '5' OR …` legacy ends the rule at `==`
+  over two values, where the agent compares the value `5`.
 
 ### Justification
 
@@ -157,6 +165,9 @@ that number alone.
   in many ways make one lookup visit each spelling, and a request built of them would cost the square of its size. A
   list whose equal elements are written the same way stays below the limit, and the owner accepted the 400 for the
   rest on 2026-12-01 (R2).
+- A list whose repeats differ only in how a number is written holds one value for a policy author, and keying the
+  repeats by value keeps a serializer that prints `5` as `5.0` from changing the decision. The owner chose that key
+  (R3).
 - Reading only ASCII digits in a string was rejected. `new BigDecimal` reads digits of any script, and a second reader
   for `==` would let it disagree with `<` on such a string.
 - Repeating legacy exactly was rejected: `5.50` against `5.5` and `5` against `5.0` would then depend on formatting.
