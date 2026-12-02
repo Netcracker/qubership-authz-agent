@@ -434,7 +434,7 @@ func (g *gen) unknownDenial(lo, known dnf) dnf {
 func (g *gen) decisions() error {
 	for _, name := range g.decOrder {
 		root := g.decRoots[name]
-		for _, f := range []string{"loP", "loD", "hiP", "hiD", "loE", "loK"} {
+		for _, f := range []string{"loP", "loD", "hiP", "hiD", "loE", "hiJ"} {
 			body, err := g.flagBody(root, f[:2], f[2:])
 			if err != nil {
 				return err
@@ -1045,7 +1045,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	if !ok {
 		name = fmt.Sprintf("dec_%s_%d", escapeID(g.fold(a.Operation)), depth)
 		g.decNames[key] = name
-		for _, f := range []string{"loP", "loD", "hiP", "hiD", "loE", "loK"} {
+		for _, f := range []string{"loP", "loD", "hiP", "hiD", "loE", "hiJ"} {
 			g.light[name+"_"+f] = true
 		}
 		g.decOrder = append(g.decOrder, name)
@@ -1081,13 +1081,15 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	if g.fails(g.decRoots[name]) {
 		known, three = ref(name+"_loE", true), true
 	}
-	// the leaf is false where the decision is not permit, except in the
-	// region of [gen.unknownDenial] (lo bound deny, flag x K not), where
-	// whether it denies depends on a target over a failed source and the
-	// leaf is unknown
+	// the leaf is false where the decision cannot be permit, both with each
+	// target over a failed source as ADR-0099 R10 reads it (hi bound) and
+	// with that target false (flag x J of the hi bound); where it may be
+	// permit in one case only, the leaf is unknown. A decision that is a
+	// denial in one case and not applicable in the other gives subject
+	// allowed false and subject denied true in both.
 	notP := ref(hi, true)
 	if g.failedDenialBelow(g.decRoots[name]) {
-		notP = g.product(notP, union(ref(name+"_loD", true), ref(name+"_loK", false)))
+		notP = g.product(notP, ref(name+"_hiJ", true))
 		three = true
 	}
 	if !a.Denied {
@@ -1133,7 +1135,7 @@ func (g *gen) unknownBelow(n *node) bool {
 
 // failedDenialBelow reports whether n or a node below it is a set, a policy,
 // or a DENY rule whose target reads a failed source. Elsewhere flags x J and
-// K of n are its lo permit and deny bounds.
+// K of n are its permit and deny bounds.
 func (g *gen) failedDenialBelow(n *node) bool {
 	if u, ok := g.failedDenialMemo[n]; ok {
 		return u
@@ -1172,20 +1174,21 @@ func (g *gen) rowTarget(t *cond) bool {
 }
 
 // targetRail returns where target t lets bound b (lo, hi) of its node be x
-// (P permit, D deny, or the flags J and K of [gen.flag]). A target that is not false lets the node deny and
-// one that is true lets it permit, so a target undefined over a failed
-// source takes the permit away from both bounds, except from the hi bound of
-// a node at or above a decision unknown by itself and not failed, where
-// [gen.flagBody] adds the permit through it (flag x Q). Such a target lets
-// the lo bound deny (ADR-0099 R10), and not flag x K: the node is not
-// applicable where the target is false, so its denial depends on the failed
-// value ([gen.unknownDenial]). In check/filter a target that reads the
-// resource holds on some rows and not on others: the node's hi bound may
-// permit where the target is not false, and is deny only where the target is
-// true.
+// (P permit, D deny, or the flags J and K of [gen.flag]). A target that is
+// not false lets the node deny and one that is true lets it permit, so a
+// target undefined over a failed source takes the permit away from both
+// bounds and from flag x J, except from the hi bound of a node at or above a
+// decision unknown by itself and not failed, where [gen.flagBody] adds the
+// permit through it (flag x Q). Such a target lets the lo bound deny
+// (ADR-0099 R10), and not flag x K: the node is not applicable where the
+// target is false, so its denial depends on the failed value
+// ([gen.unknownDenial]). In check/filter a target that reads the resource
+// holds on some rows and not on others: the node's hi bound, and its flag x J
+// of the hi bound, may permit where the target is not false, and the hi
+// bound is deny only where the target is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
-		if x == "P" {
+		if x == "P" || x == "J" {
 			return t.notF()
 		}
 		return t.T()
@@ -1545,9 +1548,9 @@ var sequentialFactors = 16
 
 // flag returns the clauses that hold exactly when bound b (lo, hi) of node n
 // is x: P permit, D deny, E a denial over a failure (bound lo), Q a permit
-// of the hi bound through an unknown decision (bound hi), or J and K, the lo
+// of the hi bound through an unknown decision (bound hi), or J and K, the
 // permit and deny bounds with each target over a failed source read as
-// false (bound lo).
+// false.
 //
 // E holds where a node at or below n that applies has a failed value by
 // itself, or where a rule that applies has a condition that is unknown
@@ -1558,11 +1561,13 @@ var sequentialFactors = 16
 // unknown by itself and not failed, under targets down to it that are not
 // false; the hi permit bound includes it.
 //
-// J and K are the lo permit and deny bounds with each target over a failed
+// J and K are the permit and deny bounds with each target over a failed
 // source read as false where it is unknown through the failure: a node
-// combines its children's J and K as the lo bounds combine their permit and
-// deny. Where lo is deny and K is not, whether the node denies depends on
-// that target ([gen.unknownDenial]).
+// combines its children's J and K as the bounds combine their permit and
+// deny. Where lo is deny and K of the lo bound is not, whether the node
+// denies depends on that target ([gen.unknownDenial]). J of the hi bound
+// holds no flag x Q: a node under such a target is not applicable once the
+// target is false, whatever is below it.
 //
 // The hi bound of a node no unknown value reaches (uncertain) is its lo
 // bound, and reads the same clauses.
@@ -1571,10 +1576,10 @@ func (g *gen) flag(n *node, b, x string) (dnf, error) {
 		return dnfFalse, nil
 	}
 	if x == "K" && !g.failedDenialBelow(n) {
-		return g.flag(n, "lo", "D")
+		return g.flag(n, b, "D")
 	}
 	if x == "J" && !g.failedDenialBelow(n) {
-		return g.flag(n, "lo", "P")
+		return g.flag(n, b, "P")
 	}
 	if b == "hi" && x != "Q" && !g.uncertain(n) {
 		return g.flag(n, "lo", x)
@@ -1609,9 +1614,9 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			return dnfFalse, nil
 		case "DENY":
 			switch {
-			case x == "D" && b == "lo", x == "K":
+			case (x == "D" || x == "K") && b == "lo":
 				return g.product(g.targetRail(t, b, x), c.notF()), nil
-			case x == "D":
+			case x == "D" || x == "K":
 				return g.product(g.targetRail(t, b, x), c.T()), nil
 			}
 		}
@@ -1701,7 +1706,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		}
 		in = prod(runs, inner)
 	}
-	if b+x == "loD" || b+x == "loK" || b+x == "hiP" {
+	if b+x == "loD" || b+x == "loK" || b+x == "hiP" || b+x == "hiJ" {
 		in = union(in, own)
 	}
 	out := g.product(g.targetRail(n.tgt, b, x), in)
