@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/httpclient"
 )
 
 // Defaults of Config.
@@ -150,7 +151,7 @@ func New(cfg Config, tokens Tokens, logger Logger) *Puller {
 		shownURL:  urltext.Text(cfg.SourceURL),
 		tokens:    tokens,
 		log:       logger,
-		client:    &http.Client{Timeout: cfg.HTTPTimeout},
+		client:    httpclient.New(cfg.HTTPTimeout, nil, nil),
 		tokenWait: defaultTokenWait,
 	}
 }
@@ -333,12 +334,11 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 // that an error of [Puller.fetch] quotes.
 const maxErrorBody = 256
 
-// fetch gets path under the source URL. Its errors name the URL as
-// [urltext.Shown] shows it: an error of the transport names the URL the
-// request failed at, a redirect target included; an answer other than 2xx
-// and a body that cannot be read name the source URL.
+// fetch gets path under the source URL, following the redirects
+// [httpclient.Check] admits. Its errors name the URL of the request that
+// failed or answered, a redirect target included, as [urltext.Shown] shows
+// it.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
-	shown := p.shownURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
 		// the error quotes the URL, password included
@@ -348,11 +348,12 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := p.client.Do(req)
+	resp, at, err := httpclient.Do(p.client, req)
 	if err != nil {
 		return nil, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	shown := urltext.Text(at.String())
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// the body goes into a log line on every failed pull, so it is cut
 		// and quoted: a newline in it cannot start a line of its own

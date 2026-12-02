@@ -280,7 +280,7 @@ func (r *PIPLog) record(src source, refused *RedirectError, from, to *url.URL) {
 	if refused != nil {
 		r.redirects.WithLabelValues(src.tenant, src.pip, refused.outcome).Inc()
 		r.failed(src, codeRedirect, "redirect "+origin(to)+" "+refused.Why, func() string {
-			return src.String() + ": " + withoutQuery(from) + " redirects to " + withoutQuery(to) +
+			return src.String() + ": " + shownPIPURL(from) + " redirects to " + shownPIPURL(to) +
 				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
 				"of the PIP to the address that answers"
 		})
@@ -291,7 +291,7 @@ func (r *PIPLog) record(src source, refused *RedirectError, from, to *url.URL) {
 		return
 	}
 	r.log.Warnf("%s: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
-		"that answers", src, withoutQuery(from), withoutQuery(to))
+		"that answers", src, shownPIPURL(from), shownPIPURL(to))
 }
 
 // status records a call of src answered with code by at, a status other
@@ -301,7 +301,7 @@ func (r *PIPLog) status(src source, code int, at *url.URL) {
 		return
 	}
 	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+origin(at), func() string {
-		return src.String() + ": " + withoutQuery(at) + " answered " + strconv.Itoa(code) +
+		return src.String() + ": " + shownPIPURL(at) + " answered " + strconv.Itoa(code) +
 			", and the agent reads only 200, so the PIP fails; make the service answer 200, or set the url of " +
 			"the PIP to an address that does"
 	})
@@ -314,7 +314,7 @@ func (r *PIPLog) body(src source, at *url.URL) {
 		return
 	}
 	r.failed(src, outcomeBody, "body "+origin(at), func() string {
-		return src.String() + ": " + withoutQuery(at) + " answered 200 with a body that is not JSON, so the PIP " +
+		return src.String() + ": " + shownPIPURL(at) + " answered 200 with a body that is not JSON, so the PIP " +
 			"fails; make the service answer JSON, or set the url of the PIP to an address that does"
 	})
 }

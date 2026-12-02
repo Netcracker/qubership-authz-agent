@@ -36,6 +36,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/types"
 	"github.com/open-policy-agent/opa/v1/util"
 
+	"authz-agent/internal/httpclient"
 	"authz-agent/internal/jsonvalue"
 )
 
@@ -53,9 +54,9 @@ const maxResponseBody = 8 << 20
 // the HTTP that [HTTP.Context] put into its context; without one, every call
 // fails.
 type HTTP struct {
-	// Client sends the calls, nil for a zero [http.Client]. Its CheckRedirect
-	// is not used: a call follows the redirects [checkRedirect] admits and
-	// fails on any other.
+	// Client gives the calls its Transport and Timeout, nil for neither.
+	// Its CheckRedirect is not used: a call follows the redirects
+	// [httpclient.Check] admits and fails on any other.
 	Client *http.Client
 	// Token returns the agent's own token, which every call presents in
 	// Authorization. When it returns an error, the call is not made and
@@ -278,7 +279,7 @@ const (
 // answer with a status other than 200 is not read: raw_body is empty, since
 // no source reads that body ([StatusRead]).
 //
-// The call follows the redirects [checkRedirect] admits, up to 5, and
+// The call follows the redirects [httpclient.Check] admits, up to 5, and
 // presents the agent's token on each; the answer at the end of them is the
 // response, which the cache of [WithCalls] keeps under the request the call
 // started with.
@@ -515,36 +516,37 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if body != nil {
 		hr.Header.Set("Content-Type", "application/json")
 	}
-	hc := http.Client{}
-	if h.Client != nil {
-		hc = *h.Client
-	}
 	c, _ := ctx.Value(callsKey{}).(*calls)
 	c.count()
-	// checkRedirect, not the client's own rule for Authorization, decides
-	// which requests carry the token.
-	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		refused := checkRedirect(next.URL, next.Response.StatusCode, via)
-		h.Log.record(src, refused, via[0].URL, next.URL)
+	// the hook, not net/http's rule for Authorization, decides which
+	// requests carry the token
+	var transport http.RoundTripper
+	var clientTimeout time.Duration
+	if h.Client != nil {
+		transport, clientTimeout = h.Client.Transport, h.Client.Timeout
+	}
+	hc := httpclient.New(clientTimeout, transport, func(next *http.Request, via []*http.Request, refused *httpclient.Refusal) {
 		if refused != nil {
-			return refused
+			h.Log.record(src, redirectError(refused, next.URL), via[0].URL, next.URL)
+			return
 		}
+		h.Log.record(src, nil, via[0].URL, next.URL)
 		next.Header.Set("Authorization", "Bearer "+token)
 		c.count()
-		return nil
-	}
-	// fail records a call that failed in outcome, err not naming the url
+	})
+	resp, at, err := httpclient.Do(hc, hr)
+	// fail records a call that failed in outcome at the url at, err not
+	// naming the url
 	fail := func(outcome string, err error) {
-		h.Log.failed(src, outcome, outcome+" "+origin(hr.URL), func() string {
+		h.Log.failed(src, outcome, outcome+" "+origin(at), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
-				src, withoutQuery(hr.URL), err)
+				src, shownPIPURL(at), err)
 		})
 	}
-	resp, err := hc.Do(hr)
 	if err != nil {
-		if re, ok := errors.AsType[*RedirectError](err); ok {
-			// CheckRedirect recorded it
-			return nil, codeRedirect, re
+		if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+			// the hook recorded it
+			return nil, codeRedirect, redirectError(&re.Refusal, re.Location)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("no response within %s", timeout)
@@ -564,7 +566,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if !StatusRead(resp.StatusCode) {
 		// the status alone fails the source, so a body that stalls or does
 		// not decode cannot hide it behind a timeout or a transport error
-		h.Log.status(src, resp.StatusCode, resp.Request.URL)
+		h.Log.status(src, resp.StatusCode, at)
 		return response(resp, nil), "", nil
 	}
 	raw, err := readBody(resp)
@@ -584,7 +586,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		return nil, codeTransport, err
 	}
 	if answerOf(raw).Failed {
-		h.Log.body(src, resp.Request.URL)
+		h.Log.body(src, at)
 	} else {
 		h.Log.ok(src)
 	}

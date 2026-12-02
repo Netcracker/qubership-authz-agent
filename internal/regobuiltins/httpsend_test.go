@@ -634,7 +634,8 @@ func redirecting(status int, to string) http.HandlerFunc {
 }
 
 // A redirect on the host of the request is followed with the token, as a
-// GET for a GET, and for a POST only on 303, as a GET without a body.
+// GET for a GET, and for a POST only on 303, as a GET with the body of the
+// POST.
 func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
 	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
 		http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
@@ -661,16 +662,17 @@ func TestHTTPSend_FollowsARedirectOnTheSameHostWithTheToken(t *testing.T) {
 	}
 }
 
-// A redirect of a call that is not a GET is followed only on 303, as GET
-// without a body; on 301, 302, 307, and 308 no request goes to the Location
-// and the source fails (ADR-0098 R17). A GET follows every one of them.
+// A redirect of a call that is not a GET is followed only on 303, as a GET
+// with the body of the call; on 301, 302, 307, and 308 no request goes to
+// the Location and the source fails (ADR-0098 R17). A GET follows every one
+// of them.
 func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
 	type want struct {
 		reached []received
 		status  int64
 	}
-	followed := func(method string) want {
-		return want{[]received{{method, "/to", "", "Bearer own-token"}}, 200}
+	followed := func(body string) want {
+		return want{[]received{{"GET", "/to", body, "Bearer own-token"}}, 200}
 	}
 	refused := want{nil, 0}
 	for _, tc := range []struct {
@@ -681,15 +683,15 @@ func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
 		// the goldens p75s-<status>-loc of round75 record these
 		{"POST", http.StatusMovedPermanently, refused},
 		{"POST", http.StatusFound, refused},
-		{"POST", http.StatusSeeOther, followed("GET")},
+		{"POST", http.StatusSeeOther, followed(`{"id":"u1"}`)},
 		{"POST", http.StatusTemporaryRedirect, refused},
 		{"POST", http.StatusPermanentRedirect, refused},
 		// the goldens p75s-<status>-loc-get of round75 record 302, 303, and 307
-		{"GET", http.StatusMovedPermanently, followed("GET")},
-		{"GET", http.StatusFound, followed("GET")},
-		{"GET", http.StatusSeeOther, followed("GET")},
-		{"GET", http.StatusTemporaryRedirect, followed("GET")},
-		{"GET", http.StatusPermanentRedirect, followed("GET")},
+		{"GET", http.StatusMovedPermanently, followed("")},
+		{"GET", http.StatusFound, followed("")},
+		{"GET", http.StatusSeeOther, followed("")},
+		{"GET", http.StatusTemporaryRedirect, followed("")},
+		{"GET", http.StatusPermanentRedirect, followed("")},
 	} {
 		t.Run(tc.method+" "+http.StatusText(tc.status), func(t *testing.T) {
 			var got []received
@@ -1285,5 +1287,28 @@ func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testi
 		if strings.Contains(log[0], leak) {
 			t.Errorf("warning %q holds %q", log[0], leak)
 		}
+	}
+}
+
+// A warning about a call that failed after a redirect names the Location
+// that failed, not the url of the PIP.
+func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			redirecting(http.StatusFound, "/to")(w, r)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	})
+	var log records
+	ctx := WithCalls((&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background()))
+
+	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from", "pip": "subject.a", "raise_error": false})`)
+
+	if want := "the call of " + srv.URL + "/to failed"; len(log) != 2 || !strings.Contains(log[1], want) {
+		t.Errorf("records = %q, want the warning of the followed redirect and one that holds %q", log, want)
 	}
 }

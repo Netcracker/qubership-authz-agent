@@ -48,6 +48,7 @@ import (
 	"authz-agent/components/authz-agent/internal/corpus"
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/httpclient"
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
@@ -231,7 +232,7 @@ func answerBundle(b bundle, o options) ([]record, timings) {
 	var tm timings
 	tr := &replay{known: o.known}
 	r := snapshot.New(snapshot.Config{Entitlements: "http://entitlements.replay", FilterFirstApproximation: o.approx,
-		HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
+		HTTP: &regobuiltins.HTTP{Client: httpclient.New(0, tr, nil),
 			Token: func() (string, error) { return "own", nil }}}, o.tab, quiet{})
 	decide := o.decide
 	if decide == nil {

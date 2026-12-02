@@ -1,0 +1,366 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package httpclient
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// received is a request a test server got: its method, path, body, and
+// Content-Type.
+type received struct {
+	method, path, body, contentType string
+}
+
+// server starts a server that answers /from with status and a Location of
+// to(srv), where to is not nil, and records every other request, answering
+// it 200. It returns the server and the requests it recorded.
+func server(t *testing.T, status int, to func(srv *httptest.Server) string) (*httptest.Server, func() []received) {
+	t.Helper()
+	var mu sync.Mutex
+	var got []received
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" && to != nil {
+			w.Header().Set("Location", to(srv))
+			w.WriteHeader(status)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, received{r.Method, r.URL.Path, string(b), r.Header.Get("Content-Type")})
+		mu.Unlock()
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []received {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+// send sends method to url with body as JSON, where body is not empty,
+// through a client of New.
+func send(t *testing.T, method, url, body string) (*http.Response, *url.URL, error) {
+	t.Helper()
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, at, err := Do(New(0, nil, nil), req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	return resp, at, err
+}
+
+const attributes = `{"requestAttributes":{"case":"x"}}`
+
+// A redirect to the origin of the request is followed as a GET where the
+// request is a GET or the status is 303, and carries the body of the
+// request; a redirect of a POST on any other status is refused. The
+// goldens of legacy access-control named in the messages record the same
+// for a PIP: a POST answered 303 reaches the Location as a GET with its
+// requestAttributes, and on 301, 302, 307, and 308 the Location is not
+// called.
+func TestNew_FollowsARedirectToTheSameOriginByMethodAndStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		method string
+		status int
+		golden string
+		want   []received // what /to receives; nil where the redirect is refused
+	}{
+		{"a GET answered 301", http.MethodGet, http.StatusMovedPermanently, "",
+			[]received{{"GET", "/to", "", ""}}},
+		{"a GET answered 302", http.MethodGet, http.StatusFound, "p75s-302-loc-get, p75c-302-loc",
+			[]received{{"GET", "/to", "", ""}}},
+		{"a GET answered 303", http.MethodGet, http.StatusSeeOther, "p75s-303-loc-get, p75c-303-loc",
+			[]received{{"GET", "/to", "", ""}}},
+		{"a GET answered 307", http.MethodGet, http.StatusTemporaryRedirect, "p75s-307-loc-get, p75c-307-loc",
+			[]received{{"GET", "/to", "", ""}}},
+		{"a GET answered 308", http.MethodGet, http.StatusPermanentRedirect, "",
+			[]received{{"GET", "/to", "", ""}}},
+		{"a POST answered 301", http.MethodPost, http.StatusMovedPermanently, "p75s-301-loc", nil},
+		{"a POST answered 302", http.MethodPost, http.StatusFound, "p75s-302-loc", nil},
+		{"a POST answered 303", http.MethodPost, http.StatusSeeOther, "p75s-303-loc",
+			[]received{{"GET", "/to", attributes, "application/json"}}},
+		{"a POST answered 307", http.MethodPost, http.StatusTemporaryRedirect, "p75s-307-loc", nil},
+		{"a POST answered 308", http.MethodPost, http.StatusPermanentRedirect, "p75s-308-loc", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, got := server(t, tc.status, func(srv *httptest.Server) string { return srv.URL + "/to" })
+			body := ""
+			if tc.method == http.MethodPost {
+				body = attributes
+			}
+
+			_, at, err := send(t, tc.method, srv.URL+"/from", body)
+
+			if !slices.Equal(got(), tc.want) {
+				t.Errorf("%s /from answered %d to /to: /to received %+v, want %+v (legacy: %s)",
+					tc.method, tc.status, got(), tc.want, tc.golden)
+			}
+			wantAt := "/to"
+			if tc.want == nil {
+				var re *RedirectError
+				if !errors.As(err, &re) || re.Outcome != OutcomeMethod {
+					t.Errorf("%s /from answered %d: error %v, want a RedirectError of outcome %s",
+						tc.method, tc.status, err, OutcomeMethod)
+				}
+			} else if err != nil {
+				t.Errorf("%s /from answered %d: error %v, want none", tc.method, tc.status, err)
+			}
+			if at.Path != wantAt {
+				t.Errorf("%s /from answered %d: at = %s, want the url of /to", tc.method, tc.status, at)
+			}
+		})
+	}
+}
+
+// A redirect to another host, port, or scheme than the request names is
+// refused on every redirect status, for a GET as for a POST, and its
+// Location gets no request. Legacy follows such a redirect of the
+// entitlements service (p75e-302-loc, p75e-303-loc, p75e-307-loc); the
+// agent does not, since the agent's token would go with it.
+func TestNew_RefusesARedirectOffTheOriginOnEveryStatus(t *testing.T) {
+	other, otherGot := server(t, 0, nil)
+	for _, tc := range []struct {
+		name    string
+		to      func(srv *httptest.Server) string
+		outcome string
+	}{
+		{"another host", func(srv *httptest.Server) string {
+			return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) + "/to"
+		}, OutcomeAnotherHost},
+		{"another port", func(*httptest.Server) string { return other.URL + "/to" }, OutcomeAnotherPort},
+		{"another scheme", func(srv *httptest.Server) string {
+			return "https://" + srv.Listener.Addr().String() + "/to"
+		}, OutcomeScheme},
+	} {
+		for _, status := range []int{301, 302, 303, 307, 308} {
+			for _, method := range []string{http.MethodGet, http.MethodPost} {
+				t.Run(tc.name+"/"+method+" answered "+http.StatusText(status), func(t *testing.T) {
+					srv, got := server(t, status, tc.to)
+
+					_, at, err := send(t, method, srv.URL+"/from", "")
+
+					var re *RedirectError
+					if !errors.As(err, &re) || re.Outcome != tc.outcome {
+						t.Errorf("%s /from answered %d to %s: error %v, want a RedirectError of outcome %s",
+							method, status, tc.to(srv), err, tc.outcome)
+					}
+					if at.String() != tc.to(srv) {
+						t.Errorf("%s /from answered %d: at = %s, want the Location %s", method, status, at, tc.to(srv))
+					}
+					if r := append(got(), otherGot()...); len(r) != 0 {
+						t.Errorf("%s /from answered %d to %s: the Location received %+v, want nothing",
+							method, status, tc.to(srv), r)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The method that decides whether a redirect is followed is the method of
+// the last request, so the GET a 303 of a POST made follows a 302, and the
+// body of the POST reaches the last Location.
+func TestNew_AGETThatA303OfAPOSTMadeFollowsA302(t *testing.T) {
+	var mu sync.Mutex
+	var got []received
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/from":
+			http.Redirect(w, r, "/mid", http.StatusSeeOther)
+		case "/mid":
+			http.Redirect(w, r, "/to", http.StatusFound)
+		default:
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			got = append(got, received{r.Method, r.URL.Path, string(b), r.Header.Get("Content-Type")})
+			mu.Unlock()
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, at, err := send(t, http.MethodPost, srv.URL+"/from", attributes)
+
+	if err != nil || at.Path != "/to" {
+		t.Errorf("a POST answered 303 then 302: at = %v, error %v; want /to and no error", at, err)
+	}
+	if want := []received{{"GET", "/to", attributes, "application/json"}}; !slices.Equal(got, want) {
+		t.Errorf("a POST answered 303 then 302: /to received %+v, want %+v", got, want)
+	}
+}
+
+// A request follows its 5th redirect and fails on the 6th.
+func TestNew_FollowsAtMost5Redirects(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		hops    int
+		wantErr bool
+	}{{"5 redirects", 5, false}, {"6 redirects", 6, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := len(r.URL.Path) - 1
+				if n < tc.hops {
+					http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			_, _, err := send(t, http.MethodGet, srv.URL+"/", "")
+
+			var re *RedirectError
+			if got := errors.As(err, &re) && re.Outcome == OutcomeTooMany; got != tc.wantErr {
+				t.Errorf("GET after %d redirects: error %v; a RedirectError of outcome %s wanted: %v", tc.hops, err,
+					OutcomeTooMany, tc.wantErr)
+			}
+		})
+	}
+}
+
+// A status of 300 or 304 is not a redirect: the answer is returned and its
+// Location is not called, as legacy does (p75s-300-loc, p75s-304-loc).
+func TestNew_ReturnsA300Or304WithoutCallingItsLocation(t *testing.T) {
+	for _, status := range []int{http.StatusMultipleChoices, http.StatusNotModified} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv, got := server(t, status, func(srv *httptest.Server) string { return srv.URL + "/to" })
+
+			resp, at, err := send(t, http.MethodGet, srv.URL+"/from", "")
+
+			if err != nil || resp.StatusCode != status || at.Path != "/from" {
+				t.Errorf("GET /from answered %d: %v, at %v, error %v; want the answer of /from", status, resp, at, err)
+			}
+			if len(got()) != 0 {
+				t.Errorf("GET /from answered %d: /to received %+v, want nothing", status, got())
+			}
+		})
+	}
+}
+
+// Check compares host names by their bytes, ASCII letters ignoring case,
+// and a port the url leaves out as the standard port of its scheme.
+func TestCheck_ComparesTheOriginOfTheRequestAndTheLocation(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, to string
+		why            string // the condition, "" for a redirect the request follows
+	}{
+		{"the host in other ASCII case", "http://Pip.Example:8080/a", "http://pip.example:8080/b", ""},
+		{"a host that folds to the declared one in Unicode alone", "http://σ.example/a", "http://ς.example/b",
+			"another host"},
+		{"a host that is a prefix of the declared one", "http://pip.example.com/a", "http://pip.example/b",
+			"another host"},
+		{"a host that extends the declared one", "http://pip.example/a", "http://pip.example.com/b", "another host"},
+		{"the host in capitals up to Z", "http://pip.examplez/a", "http://PIP.EXAMPLEZ/b", ""},
+		{"the declared host in capitals up to Z", "http://PIP.EXAMPLEZ/a", "http://pip.examplez/b", ""},
+		{"the standard https port written out", "https://pip.example/a", "https://pip.example:443/b", ""},
+		{"the standard http port written out", "http://pip.example:80/a", "http://pip.example/b", ""},
+		{"port 80 of an https url", "https://pip.example/a", "https://pip.example:80/b", "another port"},
+		{"a port of 1000 digits", "http://pip.example/a", "http://pip.example:" + strings.Repeat("9", 1000) + "/b",
+			"another port"},
+		{"http to https on port 443", "http://pip.example/a", "https://pip.example/b", "another scheme"},
+		{"https to http", "https://pip.example/a", "http://pip.example/b", "another scheme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ""
+			if r := Check(mustURL(t, tc.to), http.StatusFound, []*http.Request{{URL: mustURL(t, tc.from)}}); r != nil {
+				got = r.Why
+			}
+
+			if got != tc.why {
+				t.Errorf("Check(%.60s after %s) refuses for %q, want %q", tc.to, tc.from, got, tc.why)
+			}
+		})
+	}
+}
+
+// Do names the url that failed: the url of the request where it gets no
+// answer, the Location where a redirect target gets none.
+func TestDo_NamesTheURLAtWhichTheRequestFailed(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL + "/gone"
+	dead.Close()
+	srv, _ := server(t, http.StatusFound, func(*httptest.Server) string { return deadURL })
+	for _, tc := range []struct{ name, url, want string }{
+		{"a request with no answer", deadURL, deadURL},
+		{"a redirect target with no answer", srv.URL + "/from", deadURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, at, err := send(t, http.MethodGet, tc.url, "")
+
+			if err == nil || at.String() != tc.want {
+				t.Errorf("GET %s: at = %v, error %v; want %s and an error", tc.url, at, err, tc.want)
+			}
+		})
+	}
+}
+
+// The error of a refused redirect names the Location resolved against the
+// url that answered, with its password masked, where net/http puts the
+// Location header as it came.
+func TestDo_NamesTheResolvedLocationOfARefusedRedirect(t *testing.T) {
+	// a relative Location, refused as the 6th redirect
+	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/hop", http.StatusFound)
+	}))
+	t.Cleanup(loop.Close)
+	// an absolute Location with a password, on another port
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	withPassword := strings.Replace(other.URL, "http://", "http://reader:s3cret@", 1) + "/to?tenant=a"
+	moved, _ := server(t, http.StatusFound, func(*httptest.Server) string { return withPassword })
+	for _, tc := range []struct{ name, url, want string }{
+		{"a relative Location", loop.URL + "/from", loop.URL + "/hop"},
+		{"a Location with a password", moved.URL + "/from",
+			strings.Replace(other.URL, "http://", "http://reader:xxxxx@", 1) + "/to?tenant=a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, at, err := send(t, http.MethodGet, tc.url, "")
+
+			if err == nil || !strings.Contains(err.Error(), `Get "`+tc.want+`"`) || strings.Contains(err.Error(), "s3cret") {
+				t.Errorf("GET %s: error %v; want it to name %s", tc.url, err, tc.want)
+			}
+			if at.Redacted() != tc.want {
+				t.Errorf("GET %s: at = %s, want %s", tc.url, at.Redacted(), tc.want)
+			}
+		})
+	}
+}
+
+func mustURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}

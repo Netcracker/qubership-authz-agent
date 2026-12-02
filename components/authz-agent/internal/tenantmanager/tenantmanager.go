@@ -24,8 +24,10 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/httpclient"
 )
 
 // LookupPath resolves one of a tenant's names to its ID. The endpoint
@@ -57,25 +59,42 @@ type AnswerError struct {
 
 func (e *AnswerError) Error() string { return e.err.Error() }
 
-// Lookup returns the ID tenant-manager at baseURL gives the display name
-// name. baseURL has no trailing slash. A transport error is returned as
-// client.Do returns it, with its URL shown as [urltext.Shown] shows it; an
-// answer without an ID is an [*AnswerError], which shows the URL alike.
-func Lookup(ctx context.Context, client *http.Client, baseURL, name string) (string, error) {
-	endpoint := fmt.Sprintf("%s%s?dns=%s", baseURL, LookupPath, url.QueryEscape(name))
-	shown := urltext.Text(endpoint)
+// Client looks up tenant IDs at one tenant-manager. A lookup follows the
+// redirects [httpclient.Check] admits, so the ID comes from the origin of
+// the configured url.
+type Client struct {
+	baseURL string
+	http    *http.Client
+}
+
+// New returns the Client of the tenant-manager at baseURL, which has no
+// trailing slash. A lookup gives up after timeout, with no limit where it is zero,
+// and is sent through transport, [http.DefaultTransport] where it is nil.
+func New(baseURL string, timeout time.Duration, transport http.RoundTripper) *Client {
+	return &Client{baseURL: baseURL, http: httpclient.New(timeout, transport, nil)}
+}
+
+// Lookup returns the ID tenant-manager gives the display name name. Its
+// errors name the url of the request that failed or answered, a redirect
+// target included, as [urltext.Shown] shows it: a transport error is the
+// error of [httpclient.Do] with that url, wrapping a
+// [*httpclient.RedirectError] for a redirect it does not follow, and an
+// answer without an ID is an [*AnswerError].
+func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
+	endpoint := fmt.Sprintf("%s%s?dns=%s", c.baseURL, LookupPath, url.QueryEscape(name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", urltext.Error(err)
 	}
-	resp, err := client.Do(req)
+	resp, at, err := httpclient.Do(c.http, req)
 	if err != nil {
 		return "", urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	shown := urltext.Text(at.String())
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s: read the answer: %w", shown, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", &AnswerError{State: fmt.Sprintf("HTTP %d", resp.StatusCode),

@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -29,6 +28,7 @@ import (
 
 	"authz-agent/components/authz-agent/internal/tenantmanager"
 	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/httpclient"
 )
 
 // defaultTenant is the tenant a check request that names none is decided
@@ -39,7 +39,7 @@ import (
 type defaultTenant struct {
 	name     string
 	baseURL  string
-	client   *http.Client
+	lookup   *tenantmanager.Client
 	log      tenantLog
 	id       atomic.Pointer[string]
 	resolved atomic.Bool
@@ -53,8 +53,9 @@ type tenantLog interface {
 }
 
 func newDefaultTenant(name, tenantManagerURL string, log tenantLog) *defaultTenant {
-	d := &defaultTenant{name: name, baseURL: strings.TrimRight(strings.TrimSpace(tenantManagerURL), "/"),
-		client: &http.Client{Timeout: 10 * time.Second}, log: log}
+	baseURL := strings.TrimRight(strings.TrimSpace(tenantManagerURL), "/")
+	d := &defaultTenant{name: name, baseURL: baseURL,
+		lookup: tenantmanager.New(baseURL, 10*time.Second, nil), log: log}
 	d.id.Store(&name)
 	return d
 }
@@ -93,7 +94,7 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 	warned := map[string]bool{}
 	var previous string
 	for attempt := 0; ; attempt++ {
-		id, err := tenantmanager.Lookup(ctx, d.client, d.baseURL, d.name)
+		id, err := d.lookup.Lookup(ctx, d.name)
 		if err == nil {
 			d.id.Store(&id)
 			d.resolved.Store(true)
@@ -143,6 +144,9 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 func lookupState(err error) string {
 	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok {
 		return ae.State
+	}
+	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		return "redirect not followed: " + re.Why
 	}
 	if dns, ok := errors.AsType[*net.DNSError](err); ok {
 		switch {

@@ -17,8 +17,8 @@ package authn
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
+	"time"
 
 	"authz-agent/components/authz-agent/internal/tenantmanager"
 )
@@ -29,20 +29,21 @@ import (
 // issuer that ends in the display name is not addressable until resolved.
 // A nil resolver resolves nothing.
 type realmResolver struct {
-	baseURL string
-	client  *http.Client
+	tenants *tenantmanager.Client
 	log     Logger
 	// cache keeps one answer per name for the life of the process; a
 	// negative answer is cached too, so an unknown name is asked once.
 	cache map[string]string
 }
 
-func newRealmResolver(baseURL string, client *http.Client, log Logger) *realmResolver {
+// newRealmResolver returns the resolver of the tenant-manager at baseURL,
+// whose lookups give up after timeout; nil where baseURL is empty.
+func newRealmResolver(baseURL string, timeout time.Duration, log Logger) *realmResolver {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" {
 		return nil
 	}
-	return &realmResolver{baseURL: trimmed, client: client, log: log, cache: map[string]string{}}
+	return &realmResolver{tenants: tenantmanager.New(trimmed, timeout, nil), log: log, cache: map[string]string{}}
 }
 
 // resolveIssuer rewrites the last path segment of issuer when it is a
@@ -89,7 +90,7 @@ func (r *realmResolver) resolve(displayName string) (string, bool) {
 }
 
 func (r *realmResolver) lookup(displayName string) (string, bool) {
-	resolved, err := tenantmanager.Lookup(context.Background(), r.client, r.baseURL, displayName)
+	resolved, err := r.tenants.Lookup(context.Background(), displayName)
 	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok && ae.State == tenantmanager.NotAnID {
 		r.log.Warnf("trusted providers: realm %q is not resolved via tenant-manager (%v); using it as the realm name", displayName, err)
 		return "", false
