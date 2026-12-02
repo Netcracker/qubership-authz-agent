@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -39,49 +38,90 @@ import (
 // or a resource path of requestAttributes outside the subset package
 // jsonpath reads is a rejection placed at where: legacy reads a value there
 // and the agent cannot.
-func (g *gen) pipSource(decl *policyir.PIP, set, where string) []Rejection {
+func (g *gen) pipSource(decl *policyir.PIP, set string, where policyir.Text) []Rejection {
 	return g.pipSourceOf(decl, set, where, true)
 }
 
 // pipSourceOf is [gen.pipSource] for a request that carries a resource or
 // not. A filter request carries none, so a predicate passes resource false:
 // the agent and legacy both send null for a resource path of
-// requestAttributes, inside the subset or not.
-func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) []Rejection {
-	var out []Rejection
-	reject := func(err error) {
-		out = append(out, Rejection{Where: where, Form: policyir.FormJSONPath, Text: err.Error()})
+// requestAttributes, inside the subset or not. Of a declaration outside the
+// subset it returns one rejection, which names every part outside it.
+//
+// It checks each declaration once for each value of resource, however many
+// conditions read it, and each of those conditions gets a rejection of at
+// most [policyir.MaxText] bytes.
+func (g *gen) pipSourceOf(decl *policyir.PIP, set string, where policyir.Text, resource bool) []Rejection {
+	key := pipFitKey{decl: decl, resource: resource}
+	fit, ok := g.pipFits[key]
+	if !ok {
+		fit = g.fitPIP(decl, resource)
+		if g.pipFits == nil {
+			g.pipFits = map[pipFitKey]pipFit{}
+		}
+		g.pipFits[key] = fit
+	}
+	for _, f := range fit.fails {
+		f.Set = policyir.Clip(set)
+		g.fail(f)
+	}
+	if fit.refused == "" {
+		return nil
+	}
+	return []Rejection{{Where: where, Form: policyir.FormJSONPath, Text: fit.refused}}
+}
+
+type pipFitKey struct {
+	decl     *policyir.PIP
+	resource bool
+}
+
+// pipFit is what [gen.fitPIP] finds in a PIP declaration: the parts outside
+// the subset package jsonpath reads, joined by "; ", and the failures of the
+// PIP and of the TOKEN PIPs its requestAttributes read, with no Set.
+type pipFit struct {
+	refused policyir.Text
+	fails   []Failure
+}
+
+// fitPIP checks decl for [gen.pipSourceOf].
+func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
+	var out pipFit
+	var refused []policyir.Text
+	reject := func(t policyir.Text) { refused = append(refused, t) }
+	fail := func(name string, reason policyir.Text) {
+		out.fails = append(out.fails, Failure{PIP: policyir.Clip(name), Reason: reason, Filter: !resource})
 	}
 	token := func(decl *policyir.PIP) {
 		switch p, err := claimPath(decl); {
 		case err != nil:
-			reject(err)
+			reject(policyir.Excerpt(err.Error()))
 		case p == nil:
-			g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the claim is blank", Filter: !resource})
+			fail(decl.Name, "the claim is blank")
 		}
 	}
 	switch decl.Type {
 	case policyir.PIPToken:
 		token(decl)
+		out.refused = policyir.Join("; ", refused...)
 		return out
 	case policyir.PIPGeneral, policyir.PIPFiltered, "":
 	default:
-		return nil
+		return out
 	}
 	if _, err := pipPath(decl); err != nil {
-		reject(err)
+		reject(policyir.Excerpt(err.Error()))
 	}
 	switch {
 	case decl.URL == "":
 	case urlResourceRE.MatchString(decl.URL):
-		g.fail(Failure{Set: set, PIP: decl.Name, Reason: "the url reads the resource, which a call never puts in",
-			Filter: !resource})
+		fail(decl.Name, "the url reads the resource, which a call never puts in")
 	default:
 		// only ${subject.id} gets a value, of unreserved characters that
 		// complete no escape, so a url that fails on one value fails on
 		// every value
 		if _, err := callURL(decl.URL, g.urlValue); err != nil {
-			g.fail(Failure{Set: set, PIP: decl.Name, Reason: err.Error(), Filter: !resource})
+			fail(decl.Name, policyir.Excerpt(err.Error()))
 		}
 	}
 	var exprs []string
@@ -93,7 +133,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 		mapAttrPlaceholders(v, func(expr string) jsonvalue.Value {
 			if p, ok := strings.CutPrefix(expr, "resource"); resource && ok && p != "" && expr != "resourceType" {
 				if _, err := regobuiltins.CompilePath(readPath(p)); err != nil {
-					reject(fmt.Errorf("requestAttributes %q of PIP %s: ${%s}: %w", k, decl.Name, expr, err))
+					reject(policyir.Textf("requestAttributes %s of PIP %s: ${%s}: %s", policyir.Quote(k), decl.Name, expr, err))
 				}
 			}
 			exprs = append(exprs, expr)
@@ -107,6 +147,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, set, where string, resource bool) 
 			token(p)
 		}
 	}
+	out.refused = policyir.Join("; ", refused...)
 	return out
 }
 
@@ -135,41 +176,10 @@ func (g *gen) urlValue(expr string) jsonvalue.Value {
 // TOKEN PIP goes through [gen.pipSourceOf], whose rejections it returns, placed
 // where [policyir.Tree.EachPredicates] places the predicate.
 func (g *gen) predicateSources() []Rejection {
-	// the set and the iterate of each predicate, in the order of
-	// EachPredicates: the simplified groups, then each set's rules before its
-	// child sets
-	type scope struct {
-		set, policy, rule string
-		iterate           bool
-	}
-	var scopes []scope
-	for _, sg := range g.tree.Simplified {
-		for _, p := range sg.Policies {
-			scopes = append(scopes, scope{set: sg.ID, policy: p.ID})
-		}
-	}
-	var walk func(s *policyir.PolicySet, iterate bool)
-	walk = func(s *policyir.PolicySet, iterate bool) {
-		iterate = iterate || s.Iterate != nil
-		for _, p := range s.Policies {
-			for _, r := range p.Rules {
-				scopes = append(scopes, scope{set: s.ID, policy: p.ID, rule: r.ID, iterate: iterate})
-			}
-		}
-		for _, c := range s.Sets {
-			walk(c, iterate)
-		}
-	}
-	for _, s := range g.tree.Sets {
-		walk(s, false)
-	}
 	var out []Rejection
-	i := 0
-	g.tree.EachPredicates(func(where string, p policyir.Predicates) {
-		sc := scopes[i]
-		i++
-		out = append(out, g.predicateSource(p, sc.set, where, sc.iterate)...)
-		g.customParams(p, sc.set, sc.policy, sc.rule)
+	g.tree.EachPredicates(func(at policyir.PredicateSite, p policyir.Predicates) {
+		out = append(out, g.predicateSource(p, at)...)
+		g.customParams(p, at.Set, at.Policy, at.Rule)
 	})
 	return out
 }
@@ -183,9 +193,9 @@ func (g *gen) customParams(p policyir.Predicates, set, policy, rule string) {
 	if p.Custom == nil {
 		return
 	}
-	of := ""
+	var of policyir.Text
 	if rule != "" {
-		of = fmt.Sprintf(" of rule %s", rule)
+		of = policyir.Textf(" of rule %s", rule)
 	}
 	for _, k := range slices.Sorted(maps.Keys(p.Custom.Params)) {
 		var why string
@@ -204,16 +214,16 @@ func (g *gen) customParams(p policyir.Predicates, set, policy, rule string) {
 			}
 		}
 		if why != "" {
-			g.fail(Failure{Set: set, Policy: policy, Filter: true, Reason: fmt.Sprintf(
+			g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(policy), Filter: true, Reason: policyir.Textf(
 				"the customPredicate parameter %s%s %s, so the filter denies every row", k, of, why)})
 		}
 	}
 }
 
-// predicateSource checks the sources of the predicates p of a rule or a
-// simplified policy of the set set, placed at where, inside an iterate or not,
-// as [gen.predicateSources] describes.
-func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate bool) []Rejection {
+// predicateSource checks the sources of the predicates p of the rule or the
+// simplified policy at, as [gen.predicateSources] describes.
+func (g *gen) predicateSource(p policyir.Predicates, at policyir.PredicateSite) []Rejection {
+	set := at.Set
 	var out []Rejection
 	seen := map[string]bool{}
 	check := func(name string, template bool) {
@@ -221,14 +231,16 @@ func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate 
 			return
 		}
 		seen[name] = true
-		fail := func(reason string) { g.fail(Failure{Set: set, PIP: name, Reason: reason, Filter: true}) }
+		fail := func(reason policyir.Text) {
+			g.fail(Failure{Set: policyir.Clip(set), PIP: policyir.Clip(name), Reason: reason, Filter: true})
+		}
 		attr, ok := strings.CutPrefix(name, "subject.")
 		switch {
 		case name == "resourceType":
 			return
 		case !ok:
 			if template {
-				fail("a placeholder of a predicate reads the subject or resourceType, not " + name)
+				fail(policyir.Textf("a placeholder of a predicate reads the subject or resourceType, not %s", name))
 			}
 			return
 		case attr == "id" || attr == "name" || attr == "type" || attr == "roles" || attr == "scopes":
@@ -241,7 +253,7 @@ func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate 
 			}
 			return
 		case strings.HasPrefix(attr, "permissionScope."):
-			if !iterate {
+			if !at.Iterate {
 				fail("a permission scope key gives a value only inside an iterate")
 			}
 			return
@@ -251,11 +263,11 @@ func (g *gen) predicateSource(p policyir.Predicates, set, where string, iterate 
 		case !ok:
 			fail("not declared")
 		case decl.Isolated != "":
-			fail("isolated: " + decl.Isolated)
+			fail(policyir.Excerpt("isolated: " + decl.Isolated))
 		case decl.Type == policyir.PIPMapping || decl.Type == policyir.PIPPermissionScope:
-			fail(fmt.Sprintf("a predicate reads a %s PIP by its name, which gives no value", decl.Type))
+			fail(policyir.Textf("a predicate reads a %s PIP by its name, which gives no value", decl.Type))
 		default:
-			out = append(out, g.pipSourceOf(decl, set, where, false)...)
+			out = append(out, g.pipSourceOf(decl, set, at.Where(), false)...)
 		}
 	}
 	for _, d := range slices.Sorted(maps.Keys(p.Text)) {

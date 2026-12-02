@@ -549,6 +549,36 @@ func TestAPolicyWithAPatternRegexpRefusesIsAFailureOfTheTenant(t *testing.T) {
 	}
 }
 
+// A failure names the node by the ID of its own set, unquoted and cut at 64
+// bytes, and so does the warning that the part fails permanently; the dropped
+// element names the path from the top-level set down. The README describes
+// both forms.
+func TestAFailureNamesItsOwnSetByACutID(t *testing.T) {
+	const reason = "isolated: MATCH pattern \"a)|(b\" is not a valid regular expression: " +
+		"error parsing regexp: unexpected ): `a)|(b`"
+	n64 := strings.Repeat("n", 64)
+	w := &warnings{}
+	r := New(Config{}, tab(t), w)
+	nested := `{"policySetId": "` + strings.Repeat("n", 100) + `", "status": "ACTIVE", "tenantId": "a",
+		"target": "resource.uri MATCH a)|(b", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "a",
+			"rules": [{"ruleId": "r", "effect": "ALLOW", "tenantId": "a"}]}]}`
+	loadUnchecked(t, r, ``, strings.TrimSuffix(set("a", "true"), "}")+`, "policySets": [`+nested+`]}`)
+
+	th, _ := tenantHealth(r, "a")
+	if want := []Failure{{Set: n64 + "…", Reason: reason}}; !reflect.DeepEqual(th.Failures, want) {
+		t.Errorf("failures of a = %+v, want %+v", th.Failures, want)
+	}
+	want := []string{
+		`policies: tenant a: the tree leaves out an element, listed under dropped in /health: ` +
+			`policy set 0 "s-a": policy set "` + n64 + `"…: ` + reason,
+		failsPermanently + `policy set ` + n64 + `…: ` + reason,
+	}
+	if !slices.Equal(w.lines, want) {
+		t.Errorf("warnings of the load:\n%s\nwant:\n%s", strings.Join(w.lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // warnings records the warnings a registry writes, formatted.
 type warnings struct {
 	quiet

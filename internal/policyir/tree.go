@@ -350,8 +350,8 @@ type checker struct {
 // finding, or a warning names it, so a check of a deep tree or of a set with a
 // long ID does not copy the ancestors' labels at every node. A path that a
 // warning, a finding, or a note names holds at most [MaxSetDepth]+1 sets, and
-// each label quotes an ID as [quoted] cuts it, so its text has a bound that
-// the export does not move.
+// each label quotes an ID as [quoted] cuts it; text cuts a path of any depth
+// to [MaxText] bytes.
 type node struct {
 	parent *node
 	sibling
@@ -361,9 +361,13 @@ func (n *node) child(label string) *node { return n.at(sibling{label: label, pos
 
 func (n *node) at(s sibling) *node { return &node{parent: n, sibling: s} }
 
-// String returns the labels from the root to n, each with its position where
-// it has one, joined by " > ", or empty for a nil n.
-func (n *node) String() string { return n.join(true, " > ") }
+// text returns the labels from the root to n joined by " > ", each with its
+// position where positions is true and it has one, or empty for a nil n.
+func (n *node) text(positions bool) Text { return bound(n.join(positions, " > ")) }
+
+// String returns the text of n with positions, so that the String of the
+// embedded sibling does not stand in for the path.
+func (n *node) String() string { return string(n.text(true)) }
 
 // join returns the labels from the root to n joined by sep, each with its
 // position only where positions is true, or empty for a nil n.

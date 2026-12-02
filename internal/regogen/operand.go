@@ -320,15 +320,17 @@ func (g *gen) operandKind(o policyir.Operand) (kind spectables.Kind, network, de
 		pip, ok := g.tree.PIP(o.Name)
 		switch {
 		case !ok:
-			g.fail(Failure{Set: g.where.set, PIP: o.Name, Reason: "not declared"})
+			g.fail(Failure{Set: policyir.Clip(g.where.set), PIP: policyir.Clip(o.Name), Reason: "not declared"})
 			return "", false, false, nil
 		case pip.Isolated != "":
-			g.fail(Failure{Set: g.where.set, PIP: o.Name, Reason: "isolated: " + pip.Isolated})
+			g.fail(Failure{Set: policyir.Clip(g.where.set), PIP: policyir.Clip(o.Name),
+				Reason: policyir.Excerpt("isolated: " + pip.Isolated)})
 			return "", false, false, nil
 		case pip.Type == policyir.PIPPermissionScope:
 			// a PERMISSION_SCOPE PIP gives its grants to an iterate and no
 			// value to a reference, which reads it as a failed PIP
-			g.fail(Failure{Set: g.where.set, PIP: o.Name, Reason: "a condition reads a PERMISSION_SCOPE PIP only by a key, as subject.permissionScope.<key>"})
+			g.fail(Failure{Set: policyir.Clip(g.where.set), PIP: policyir.Clip(o.Name),
+				Reason: "a condition reads a PERMISSION_SCOPE PIP only by a key, as subject.permissionScope.<key>"})
 			return "", false, false, nil
 		}
 		if rej := g.pipSource(pip, g.where.set, g.whereText()); len(rej) > 0 {

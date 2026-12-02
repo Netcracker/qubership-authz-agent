@@ -81,7 +81,7 @@ func loadNames(t *testing.T, rule, pips, source string) string {
 		return fmt.Sprintf("Generate: %v, which does not name %s", err, source)
 	}
 	for _, f := range m.Failures {
-		if f.PIP == source && f.Set == "s1" {
+		if string(f.PIP) == source && f.Set == "s1" {
 			return ""
 		}
 	}
@@ -351,10 +351,10 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 			}
 			want := []Failure{{Set: "s1", PIP: "subject.nos1", Reason: "not declared", Filter: true},
 				{Set: "s2", PIP: "subject.nos2", Reason: "not declared", Filter: true},
-				{Set: tc.failing, PIP: "subject.permissionScope.k",
+				{Set: policyir.Text(tc.failing), PIP: "subject.permissionScope.k",
 					Reason: "a permission scope key gives a value only inside an iterate", Filter: true}}
 			got := slices.SortedFunc(slices.Values(m.Failures), func(a, b Failure) int {
-				return strings.Compare(a.PIP, b.PIP)
+				return strings.Compare(string(a.PIP), string(b.PIP))
 			})
 			if !slices.Equal(got, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
@@ -395,7 +395,7 @@ func TestACustomPredicateParameterThatDeniesEveryRowFailsItsPolicy(t *testing.T)
 			var want []Failure
 			if tc.why != "" {
 				want = []Failure{{Set: "s1", Policy: "p1", Filter: true,
-					Reason: "the customPredicate parameter x of rule r1 " + tc.why + ", so the filter denies every row"}}
+					Reason: policyir.Text("the customPredicate parameter x of rule r1 " + tc.why + ", so the filter denies every row")}}
 			}
 			if !slices.Equal(m.Failures, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)

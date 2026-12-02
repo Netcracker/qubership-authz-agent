@@ -1408,7 +1408,7 @@ func TestFromRegularReadsTheIterateOfAnIsolatedSetForANestedIterate(t *testing.T
 		}
 		var out []string
 		for _, f := range tree(t, e, "t1").Unsupported() {
-			out = append(out, f.Where+" "+string(f.Form))
+			out = append(out, string(f.Where)+" "+string(f.Form))
 		}
 		return strings.Join(out, "; ")
 	}

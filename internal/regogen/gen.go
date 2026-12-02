@@ -251,6 +251,10 @@ type gen struct {
 	where    whereNow
 	report   []LeafReport
 	failures []Failure
+	// failureAt indexes failures by the Failure with Filter unset.
+	failureAt map[Failure]int
+	// pipFits holds what fitPIP found in each declaration.
+	pipFits map[pipFitKey]pipFit
 
 	uncertainMemo map[*node]bool
 	failsMemo     map[*node]bool
@@ -645,7 +649,7 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		reason = "isolated: " + s.Isolated
 	}
 	if own := failureOf(reason, s.Iterate != nil); own == failsAlways {
-		g.fail(Failure{Set: s.ID, Reason: reason})
+		g.fail(Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)})
 		return &node{kind: kindUnknown, id: id, tgt: tgt, own: own}, nil
 	}
 	n := &node{kind: kindSet, id: id, alg: g.alg(s.Algorithm), tgt: tgt}
@@ -707,7 +711,7 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 		reason = "isolated: " + p.Isolated
 	}
 	if own := failureOf(reason, false); own == failsAlways {
-		g.fail(Failure{Set: set, Policy: p.ID, Reason: reason})
+		g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)})
 		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: own}, nil
 	}
 	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt}
@@ -785,7 +789,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 				}
 				if gp := (*gapError)(nil); errors.As(err, &gp) {
 					return nil, &RejectedError{Rejections: []Rejection{{Where: g.whereText(), Form: gp.form,
-						Text: fmt.Sprintf("%s: %v", policyir.FormatCondition(c), err)}}}
+						Text: policyir.Textf("%s: %s", policyir.Excerpt(policyir.FormatCondition(c)), err)}}}
 				}
 				return nil, fmt.Errorf("%s: %w", policyir.FormatCondition(c), err)
 			}

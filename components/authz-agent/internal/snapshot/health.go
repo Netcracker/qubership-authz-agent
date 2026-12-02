@@ -127,7 +127,8 @@ func (r *Registry) Health() Health {
 func failuresOf(m *regogen.Module) []Failure {
 	var out []Failure
 	for _, f := range m.Failures {
-		out = append(out, Failure{Set: f.Set, Policy: f.Policy, PIP: f.PIP, Reason: f.Reason, Filter: f.Filter})
+		out = append(out, Failure{Set: string(f.Set), Policy: string(f.Policy), PIP: string(f.PIP),
+			Reason: string(f.Reason), Filter: f.Filter})
 	}
 	return out
 }

@@ -116,14 +116,14 @@ func TestTreeUnsupportedRefusesASetDeeperThanEightLevels(t *testing.T) {
 	}{
 		{"a chain 8 deep", []int{8}, func([]string) []Finding { return nil }},
 		{"a chain 9 deep", []int{9}, func(w []string) []Finding {
-			return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}}
+			return []Finding{{Where: Text(w[0]), Form: FormNestedSets, Text: past}}
 		}},
 		{"a chain 11 deep", []int{11}, func(w []string) []Finding {
-			return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}}
+			return []Finding{{Where: Text(w[0]), Form: FormNestedSets, Text: past}}
 		}},
 		{"chains 9, 8, and 10 deep", []int{9, 8, 10},
 			func(w []string) []Finding {
-				return []Finding{{Where: w[0], Form: FormNestedSets, Text: past}, {Where: w[2], Form: FormNestedSets, Text: past}}
+				return []Finding{{Where: Text(w[0]), Form: FormNestedSets, Text: past}, {Where: Text(w[2]), Form: FormNestedSets, Text: past}}
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,6 +141,41 @@ func TestTreeUnsupportedRefusesASetDeeperThanEightLevels(t *testing.T) {
 				t.Errorf("Unsupported() =\n%v\nwant\n%v", got, want)
 			}
 		})
+	}
+}
+
+// EachPredicates visits the rules of a set at depth 8 and nothing inside a set
+// at depth 9, the first depth that refuses the tenant, as Unsupported does.
+func TestEachPredicatesStopsBelowTheDepthThatRefusesTheTenant(t *testing.T) {
+	t.Parallel()
+	var top []*PolicySet
+	for _, n := range []int{8, 9} {
+		var parent *PolicySet
+		for d := 1; d <= n; d++ {
+			s := &PolicySet{ID: fmt.Sprintf("c%d_%d", n, d),
+				Policies: []*Policy{{ID: "p", Rules: []*Rule{{ID: "r"}}}}}
+			if parent == nil {
+				top = append(top, s)
+			} else {
+				parent.Sets = []*PolicySet{s}
+			}
+			parent = s
+		}
+	}
+	tree, err := NewTree(nil, top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	tree.EachPredicates(func(at PredicateSite, _ Predicates) { got = append(got, at.Set) })
+	var want []string
+	for _, n := range []int{8, 9} {
+		for d := 1; d <= min(n, MaxSetDepth); d++ {
+			want = append(want, fmt.Sprintf("c%d_%d", n, d))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("EachPredicates visits the rules of the sets\n%v\nwant\n%v", got, want)
 	}
 }
 
@@ -216,7 +251,7 @@ func TestTreeWarningsNameEverySetAboveANodeAndNothingPastTheDepthLimit(t *testin
 				if w.Where != w.Identity().Where {
 					t.Errorf("warning %v: identity %q differs from Where without positions", w, w.Identity().Where)
 				}
-				got = append(got, w.Where)
+				got = append(got, string(w.Where))
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("Warnings() name %q, want %q", got, tc.want)
@@ -248,7 +283,7 @@ func TestTreeWarningIdentityNamesTheNodeWithoutPositions(t *testing.T) {
 		t.Parallel()
 		got := identities(t, "p1", "p2")
 		want := []string{`set "s" > policy "p1" > rule "r"`, `set "s" > policy "p2" > rule "r"`}
-		if len(got) != 2 || got[0].Where != want[0] || got[1].Where != want[1] {
+		if len(got) != 2 || string(got[0].Where) != want[0] || string(got[1].Where) != want[1] {
 			t.Errorf("identities of the warnings = %v, want the paths %q", got, want)
 		}
 	})

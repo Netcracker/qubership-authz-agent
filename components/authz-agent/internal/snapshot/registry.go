@@ -461,7 +461,7 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 		if errors.As(err, &re) {
 			rej.Stage = "unsupported"
 			for _, x := range re.Rejections {
-				rej.Forms = append(rej.Forms, Form{Where: x.Where, Form: string(x.Form), Text: x.Text})
+				rej.Forms = append(rej.Forms, Form{Where: string(x.Where), Form: string(x.Form), Text: string(x.Text)})
 			}
 		}
 		b.health.Rejected = rej

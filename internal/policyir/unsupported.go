@@ -85,9 +85,9 @@ type Finding struct {
 	// Where is the path of the node in the tree, such as
 	// `set "s1" > policy "p1" > rule "r1" > condition`. A node whose ID a
 	// sibling shares also carries its position: `set "s1" #0`.
-	Where string
+	Where Text
 	Form  Form
-	Text  string
+	Text  Text
 }
 
 // Unsupported lists every form of the tree the agent cannot execute yet: the
@@ -98,7 +98,7 @@ func (t *Tree) Unsupported() []Finding {
 	var out []Finding
 	for _, p := range t.PIPs {
 		if p.Unsupported != "" {
-			out = append(out, Finding{Where: fmt.Sprintf("pip %q", p.Name), Form: FormPIPExtension, Text: p.Unsupported})
+			out = append(out, Finding{Where: Textf("pip %s", Quote(p.Name)), Form: FormPIPExtension, Text: Excerpt(p.Unsupported)})
 		}
 	}
 	t.walk(func(where *node, c *Condition) {
@@ -106,11 +106,11 @@ func (t *Tree) Unsupported() []Finding {
 			for _, a := range d {
 				switch v := a.(type) {
 				case Unsupported:
-					out = append(out, Finding{Where: where.String(), Form: v.Form, Text: v.Text})
+					out = append(out, Finding{Where: where.text(true), Form: v.Form, Text: Excerpt(v.Text)})
 				case Compare:
 					for _, o := range []Operand{v.Left, v.Right} {
 						if u, ok := o.(Unsupported); ok {
-							out = append(out, Finding{Where: where.String(), Form: u.Form, Text: u.Text})
+							out = append(out, Finding{Where: where.text(true), Form: u.Form, Text: Excerpt(u.Text)})
 						}
 					}
 				}
@@ -118,11 +118,11 @@ func (t *Tree) Unsupported() []Finding {
 		}
 	}, func(where *node, s *PolicySet, depth int, iterating bool) {
 		if depth == MaxSetDepth+1 {
-			out = append(out, Finding{Where: where.String(), Form: FormNestedSets,
-				Text: fmt.Sprintf("a set at depth %d, deeper than %d", depth, MaxSetDepth)})
+			out = append(out, Finding{Where: where.text(true), Form: FormNestedSets,
+				Text: Textf("a set at depth %d, deeper than %d", depth, MaxSetDepth)})
 		}
 		if v, ok := s.iterates(); ok && iterating {
-			out = append(out, Finding{Where: where.String(), Form: FormNestedIterate, Text: "iterate var " + v})
+			out = append(out, Finding{Where: where.text(true), Form: FormNestedIterate, Text: Textf("iterate var %s", v)})
 		}
 	}, nil)
 	return out
@@ -147,13 +147,13 @@ const (
 // compare their warnings by [Warning.Identity].
 type Warning struct {
 	// Where is the path of the node, as in [Finding].
-	Where string
+	Where Text
 	// node is Where without the positions of the siblings that share an ID.
-	node string
+	node Text
 	Kind WarningKind
-	// Atom is the comparison of a WarnIsM2MComparison, as [clip] cuts it,
+	// Atom is the comparison of a WarnIsM2MComparison, as [Clip] cuts it,
 	// empty for the other kinds.
-	Atom string
+	Atom Text
 }
 
 // String names the node of w and what the agent does with it.
@@ -163,7 +163,7 @@ func (w Warning) String() string {
 		return fmt.Sprintf("%s: %s reads subject.isM2M as absent whatever the token; "+
 			"the condition subject.isM2M alone tests whether the token is M2M", w.Where, w.Atom)
 	case WarnNoEffect:
-		return w.Where + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
+		return string(w.Where) + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
 	}
 	return fmt.Sprintf("%s: %s", w.Where, w.Kind)
 }
@@ -178,7 +178,7 @@ func (w Warning) Identity() Warning {
 }
 
 func warning(where *node, kind WarningKind, atom string) Warning {
-	return Warning{Where: where.String(), node: where.join(false, " > "), Kind: kind, Atom: clip(atom)}
+	return Warning{Where: where.text(true), node: where.text(false), Kind: kind, Atom: Clip(atom)}
 }
 
 // Warnings lists, in tree order, the parts of the tree the agent evaluates
@@ -277,36 +277,63 @@ func (t *Tree) walk(cond func(where *node, c *Condition), set func(where *node, 
 	}
 }
 
+// PredicateSite places the filter predicates of a simplified policy or of a
+// rule. Set, Policy, and Rule are the whole IDs of the export, as the tree
+// holds them.
+type PredicateSite struct {
+	// Set is the ID of the simplified group, or of the innermost set that
+	// holds the rule.
+	Set string
+	// Policy is the ID of the policy.
+	Policy string
+	// Rule is the ID of the rule, empty for a simplified policy.
+	Rule string
+	// Iterate is set where the set of the rule, or a set above it, has
+	// iterate.
+	Iterate bool
+	at      *node
+}
+
+// Where returns the path [Tree.Unsupported] gives the simplified policy or
+// the rule, followed by "predicate".
+func (s PredicateSite) Where() Text { return s.at.text(true) }
+
 // EachPredicates calls f with the filter predicates of every simplified
-// policy and every rule of the tree, with the path [Tree.Unsupported] gives
-// the node and "predicate" after it, in the order of [Tree.Unsupported].
-func (t *Tree) EachPredicates(f func(where string, p Predicates)) {
+// policy and every rule of the tree and their place, in the order of
+// [Tree.Unsupported]. As [Tree.Unsupported] does, it visits nothing inside a
+// set deeper than [MaxSetDepth], which refuses its tenant whole.
+func (t *Tree) EachPredicates(f func(at PredicateSite, p Predicates)) {
 	groups := labels(t.Simplified, groupLabel)
 	for i, g := range t.Simplified {
 		group := (*node)(nil).at(groups[i])
 		policies := labels(g.Policies, simplifiedPolicyLabel)
 		for j, p := range g.Policies {
-			f(group.at(policies[j]).child("predicate").String(), p.Predicates)
+			f(PredicateSite{Set: g.ID, Policy: p.ID, at: group.at(policies[j]).child("predicate")}, p.Predicates)
 		}
 	}
-	var set func(here *node, s *PolicySet)
-	set = func(here *node, s *PolicySet) {
+	var set func(here *node, s *PolicySet, depth int, iterate bool)
+	set = func(here *node, s *PolicySet, depth int, iterate bool) {
+		if depth > MaxSetDepth {
+			return
+		}
+		iterate = iterate || s.Iterate != nil
 		policies := labels(s.Policies, policyLabel)
 		for i, p := range s.Policies {
 			pp := here.at(policies[i])
 			rules := labels(p.Rules, ruleLabel)
 			for j, r := range p.Rules {
-				f(pp.at(rules[j]).child("predicate").String(), r.Predicates)
+				f(PredicateSite{Set: s.ID, Policy: p.ID, Rule: r.ID, Iterate: iterate,
+					at: pp.at(rules[j]).child("predicate")}, r.Predicates)
 			}
 		}
 		children := labels(s.Sets, setLabel)
 		for i, c := range s.Sets {
-			set(here.at(children[i]), c)
+			set(here.at(children[i]), c, depth+1, iterate)
 		}
 	}
 	top := labels(t.Sets, setLabel)
 	for i, s := range t.Sets {
-		set((*node)(nil).at(top[i]), s)
+		set((*node)(nil).at(top[i]), s, 1, false)
 	}
 }
 
