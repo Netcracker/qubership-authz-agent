@@ -179,6 +179,11 @@ type node struct {
 	// own is where the node's decision is unknown by itself, as [failureOf]
 	// decides; nil for a node whose decision its kids give.
 	own *ownFailure
+	// underFailed is set where the target of the node or of a node above it
+	// may read a failed source. There [gen.unknownBelow] counts subject
+	// allowed or denied that the node's target or condition reads, and flag
+	// x Q carries that unknown value up.
+	underFailed bool
 }
 
 // ownFailure holds where a node's decision is an unknown value by itself, and
@@ -276,6 +281,9 @@ type gen struct {
 	// pass is set while the generator translates the subtree of an iterate
 	// set, whose rules are functions of the pass p.
 	pass bool
+	// underFailed is set while the generator translates the subtree of a
+	// node whose target may read a failed source ([node.underFailed]).
+	underFailed bool
 	// sharedPasses names the rules <n>_any_<b><x> that the items of a bulk
 	// request may share ([gen.anyPass]); [gen.sharedPassesOf] keeps those
 	// the emitted text calls.
@@ -296,6 +304,7 @@ type gen struct {
 	unknownMemo      map[*node]bool
 	failedDenialMemo map[*node]bool
 	denyMemo         map[denyKey]dnf
+	flagItemMemo     map[flagItemKey]bool
 	// passReads memoizes [gen.exprReadsPass] by the text of an expression.
 	passReads map[string]bool
 	// passRules memoizes [gen.ruleReadsPass]
@@ -721,15 +730,18 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
+	savedUnder := g.underFailed
+	g.underFailed = savedUnder || tgt.fails
+	defer func() { g.underFailed = savedUnder }()
 	reason := s.AlwaysFails
 	if s.Isolated != "" {
 		reason = "isolated: " + s.Isolated
 	}
 	if own := failureOf(reason, s.Iterate != nil); own == unknownAlways {
 		g.fail(Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)})
-		return &node{kind: kindUnknown, id: id, tgt: tgt, own: own}, nil
+		return &node{kind: kindUnknown, id: id, tgt: tgt, own: own, underFailed: g.underFailed}, nil
 	}
-	n := &node{kind: kindSet, id: id, alg: g.alg(s.Algorithm), tgt: tgt}
+	n := &node{kind: kindSet, id: id, alg: g.alg(s.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	if s.Iterate != nil {
 		// The set is evaluated once per pass under the set's algorithm, and
 		// the passes combine by the iterate's: the set's node is the one kid
@@ -741,7 +753,7 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		n.tgt = g.constCond(true)
 		n.id = id + "_each"
 		it := &node{kind: kindIterate, id: id, alg: g.alg(s.Iterate.Algorithm), tgt: tgt, kids: []*node{n},
-			own: failureOf("", true)}
+			own: failureOf("", true), underFailed: g.underFailed}
 		if err := g.setKids(n, s, label); err != nil {
 			return nil, err
 		}
@@ -783,15 +795,18 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
+	savedUnder := g.underFailed
+	g.underFailed = savedUnder || tgt.fails
+	defer func() { g.underFailed = savedUnder }()
 	reason := ""
 	if p.Isolated != "" {
 		reason = "isolated: " + p.Isolated
 	}
 	if own := failureOf(reason, false); own == unknownAlways {
 		g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)})
-		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: own}, nil
+		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: own, underFailed: g.underFailed}, nil
 	}
-	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt}
+	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	for j, r := range p.Rules {
 		rl := fmt.Sprintf("%s_r%d", label, j+1)
 		g.where = whereNow{set: set, policy: p.ID, rule: r.ID, label: rl}
@@ -809,7 +824,8 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 		if err != nil {
 			return nil, err
 		}
-		n.kids = append(n.kids, &node{kind: kindRule, id: g.nodeID(rl), tgt: rt, cond: rc, effect: eff})
+		n.kids = append(n.kids, &node{kind: kindRule, id: g.nodeID(rl), tgt: rt, cond: rc, effect: eff,
+			underFailed: g.underFailed || rt.fails})
 	}
 	return n, nil
 }
@@ -1072,11 +1088,11 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 			g.light[name+"_"+f] = true
 		}
 		g.decOrder = append(g.decOrder, name)
-		savedOp, savedDepth, savedCopy := g.fixedOp, g.fixedDepth, g.copyPrefix
+		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
 		op := a.Operation
-		g.fixedOp, g.fixedDepth, g.copyPrefix = &op, depth, name+"_"
+		g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed = &op, depth, name+"_", false
 		tops, err := g.tops()
-		g.fixedOp, g.fixedDepth, g.copyPrefix = savedOp, savedDepth, savedCopy
+		g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed = savedOp, savedDepth, savedCopy, savedUnder
 		if err != nil {
 			return leafRails{}, err
 		}
@@ -1150,13 +1166,18 @@ func (g *gen) fails(n *node) bool {
 	return f
 }
 
-// unknownBelow reports whether n or a set or a policy below it has a
-// decision unknown by itself and not failed, so that flag x Q of n can hold.
+// unknownBelow reports whether n or a node below it has a decision unknown by
+// itself and not failed, or, under a target that may read a failed source
+// ([node.underFailed]), a target or a rule condition that reads subject
+// allowed or denied over a decision that may be unknown, so that flag x Q of
+// n can hold. Where no such target is at or above a node, its hi permit
+// bound already reads that target or condition as not false.
 func (g *gen) unknownBelow(n *node) bool {
 	if u, ok := g.unknownMemo[n]; ok {
 		return u
 	}
-	u := n.own != nil && !n.own.failed || slices.ContainsFunc(n.kids, g.unknownBelow)
+	u := n.own != nil && !n.own.failed || n.underFailed && n.undecided() ||
+		slices.ContainsFunc(n.kids, g.unknownBelow)
 	g.unknownMemo[n] = u
 	return u
 }
@@ -1234,7 +1255,7 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 		item = item || n.tgt.item
 		if n.tgt.fails {
 			out = append(out, failedTarget{at: g.product(reach, n.tgt.failedU()), own: n.tgt.failedU(),
-				deny: g.denyRegion(n), item: item, denyItem: item || n.readsItem()})
+				deny: g.denyRegion(n), item: item, denyItem: item || g.regionItem(n)})
 		}
 		reach = g.product(reach, n.tgt.notF())
 		if len(reach) > 1 {
@@ -1307,21 +1328,18 @@ func (g *gen) passRule(name string, body clause, share bool) dnf {
 	return dnf{{{cls: clsCheck, text: name, rule: name}}}
 }
 
-// denyRegion returns where n may deny on the request, given that its own
-// target holds; the region does not read that target. The region is:
-//   - where its condition is not false, for a DENY rule;
-//   - everywhere, for a node whose decision may be unknown by itself
-//     ([node.own]), such as an iterate whose permission scope may fail;
-//   - everywhere, for a set or a policy whose algorithm gives a denial where
-//     no child applies or a child permits, or whose algorithm the export
-//     does not name;
-//   - where a child's target is not false and the child may deny, for a set
-//     or a policy whose algorithm gives a denial where a child denies;
-//   - nowhere, for an ALLOW rule or a simplified policy.
-//
-// A failed or unknown value is not false, so a node over one may deny there.
-// Under an iterate the region is a function of the pass, and it is built
-// only while the pass is bound.
+// denyRegion returns where n may deny on the request with its own target
+// taken as true (ADR-0099 R10); the region does not read that target. For a
+// rule it is where its condition is not false, for a DENY rule, and nowhere,
+// for an ALLOW rule; a simplified policy never denies. For a set, a policy,
+// or an iterate, or a set or a policy the agent never executes, it is the
+// part of its lo deny bound under its target ([gen.flagIn]). The lo bound
+// reads a child's permit only where it is certain and a child's denial
+// wherever it is possible, and combines them by the node's algorithm, so the
+// region holds where n may deny. A failed or
+// unknown value is not false, so a node over one may deny there. Under an
+// iterate the region is a function of the pass, and it is built only while
+// the pass is bound.
 func (g *gen) denyRegion(n *node) dnf {
 	k := denyKey{n, g.pass}
 	if d, ok := g.denyMemo[k]; ok {
@@ -1340,25 +1358,11 @@ func (g *gen) denyRegion(n *node) dnf {
 	case kindSimplified:
 		d = dnfFalse
 	default:
-		row, ok := g.nodes.Algorithms[string(n.alg)]
-		switch {
-		case n.own != nil || !ok || row.None == spectables.NodeDeny || row.Permit == spectables.NodeDeny:
+		var err error
+		if d, err = g.flagIn(n, "lo", "D"); err != nil {
+			// an algorithm the export does not name; the bounds of n read
+			// the same algorithm and report the error
 			d = dnfTrue
-		case row.Deny == spectables.NodeDeny || row.Both == spectables.NodeDeny:
-			var kids []dnf
-			for _, kid := range n.kids {
-				r := g.denyRegion(kid)
-				if kid.tgt != nil && !r.isFalse() {
-					r = g.product(kid.tgt.notF(), r)
-				}
-				kids = append(kids, r)
-			}
-			d = union(kids...)
-			if len(d) > 1 {
-				d = g.refRule(d, prefixAnd, false)
-			}
-		default:
-			d = dnfFalse
 		}
 	}
 	if g.denyMemo == nil {
@@ -1366,6 +1370,70 @@ func (g *gen) denyRegion(n *node) dnf {
 	}
 	g.denyMemo[k] = d
 	return d
+}
+
+// regionItem reports whether [gen.denyRegion] of n reads an operand that
+// differs between the items of a bulk request, or calls a source.
+func (g *gen) regionItem(n *node) bool {
+	switch n.kind {
+	case kindRule:
+		return n.effect == "DENY" && n.cond != nil && n.cond.item
+	case kindSimplified:
+		return false
+	}
+	return g.innerItem(n, "D")
+}
+
+// flagItem reports whether flag x (P, D) of the lo bound of n reads an
+// operand that differs between the items of a bulk request, or calls a
+// source. A simplified policy counts as one that does where it may permit:
+// its match reads the operation.
+func (g *gen) flagItem(n *node, x string) bool {
+	k := flagItemKey{n, x}
+	if v, ok := g.flagItemMemo[k]; ok {
+		return v
+	}
+	var v bool
+	switch n.kind {
+	case kindRule:
+		if n.effect == "ALLOW" && x == "P" || n.effect == "DENY" && x == "D" {
+			v = n.tgt != nil && n.tgt.item || n.cond != nil && n.cond.item
+		}
+	case kindSimplified:
+		v = x == "P"
+	default:
+		v = n.tgt != nil && n.tgt.item || g.innerItem(n, x)
+	}
+	if g.flagItemMemo == nil {
+		g.flagItemMemo = map[flagItemKey]bool{}
+	}
+	g.flagItemMemo[k] = v
+	return v
+}
+
+// innerItem reports whether [gen.inner] of the lo bound of n for x reads an
+// operand that differs between the items of a bulk request, through the
+// flags of its children it reads; for an iterate, the child is its pass. Its
+// own unknown decision reads none.
+func (g *gen) innerItem(n *node, x string) bool {
+	lits, err := g.innerLits(n, x)
+	if err != nil {
+		return true
+	}
+	for _, d := range lits {
+		for _, l := range d {
+			if slices.ContainsFunc(n.kids, func(k *node) bool { return g.flagItem(k, l.v) }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// flagItemKey is the key of [gen.flagItem]: a node and a flag.
+type flagItemKey struct {
+	n *node
+	x string
 }
 
 // denyKey is the key of [gen.denyRegion]: a node, and whether the pass of an
@@ -1397,7 +1465,7 @@ func (g *gen) uncertain(n *node) bool {
 	if u, ok := g.uncertainMemo[n]; ok {
 		return u
 	}
-	u := n.own != nil || g.rowTarget(n.tgt) || undecidedTarget(n.tgt)
+	u := n.own != nil || g.rowTarget(n.tgt) || readsUndecided(n.tgt)
 	switch n.kind {
 	case kindRule:
 		u = u || n.cond.three
@@ -1410,11 +1478,11 @@ func (g *gen) uncertain(n *node) bool {
 	return u
 }
 
-// undecidedTarget reports whether target t reads subject allowed or denied
-// over a decision that may be unknown, so that t may be an unknown value of
-// item 4 of ADR-0098.
-func undecidedTarget(t *cond) bool {
-	return t != nil && t.isTrue == nil && anyLeaf(t, func(l leafRails) bool { return l.undecided })
+// readsUndecided reports whether condition or target c reads subject allowed
+// or denied over a decision that may be unknown, so that c may be an unknown
+// value of item 4 of ADR-0098.
+func readsUndecided(c *cond) bool {
+	return c != nil && c.isTrue == nil && anyLeaf(c, func(l leafRails) bool { return l.undecided })
 }
 
 // rowTarget reports whether target t reads the resource in check/filter,
@@ -1427,9 +1495,9 @@ func (g *gen) rowTarget(t *cond) bool {
 // (P permit, D deny, or the flags J and K of [gen.flag]). A target that is
 // not false lets the node deny and one that is true lets it permit, so a
 // target undefined over a failed source takes the permit away from both
-// bounds and from flag x J, except from the hi bound of a node at or above a
-// decision unknown by itself and not failed, where [gen.flagBody] adds the
-// permit through it (flag x Q). Such a target lets the lo bound deny
+// bounds and from flag x J, except from the hi bound of a node whose value
+// may depend on an unknown value that did not fail, where [gen.flagBody]
+// adds the permit through it (flag x Q of [gen.flag]). Such a target lets the lo bound deny
 // (ADR-0099 R10), and not flag x K: the node is not applicable where the
 // target is false, so its denial depends on the failed value
 // ([gen.unknownDenial]). In check/filter a target that reads the resource
@@ -1456,7 +1524,7 @@ func (g *gen) targetRail(t *cond, b, x string) dnf {
 		}
 		return t.T()
 	}
-	if b == "hi" && undecidedTarget(t) {
+	if b == "hi" && readsUndecided(t) {
 		switch x {
 		case "P", "J":
 			return union(t.notFKnown(), t.notFUnfailed())
@@ -1857,9 +1925,12 @@ var sequentialFactors = 16
 // because a value it reads failed. A rule applies under a target that is not
 // false: an undefined target makes it a node that can deny.
 //
-// Q holds where the hi bound of n is permit through a set or a policy
-// unknown by itself and not failed, under targets down to it that are not
-// false; the hi permit bound includes it.
+// Q holds where the value of n may depend on an unknown value that did not
+// fail, under targets down to it that are not false. Such a value is the
+// decision of a set or a policy unknown by itself, or subject allowed or
+// denied over a decision that may be unknown, where a target or a rule
+// condition reads it under a target over a failed source. The hi permit
+// bound of a set, a policy, or an ALLOW rule includes it.
 //
 // J and K are the permit and deny bounds with each target over a failed
 // source read as false where it is unknown through the failure: a node
@@ -1904,13 +1975,23 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			// as its condition denies the resource once the target holds
 			return g.product(t.notF(), c.failedU()), nil
 		}
+		if x == "Q" {
+			return g.ruleQ(t, c), nil
+		}
 		switch n.effect {
 		case "ALLOW":
 			switch {
 			case x == "P" && b == "lo":
 				return g.product(t.T(), c.T()), nil
 			case x == "P":
-				return g.product(g.targetRail(t, b, x), c.notF()), nil
+				// as for a set, the hi permit bound includes the permit
+				// through an unknown decision under a target over a failed
+				// source (flag x Q)
+				q, err := g.flag(n, "hi", "Q")
+				if err != nil {
+					return nil, err
+				}
+				return union(g.product(g.targetRail(t, b, x), c.notF()), q), nil
 			}
 			return dnfFalse, nil
 		case "DENY":
@@ -1961,10 +2042,9 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 	// where n is unknown by itself it is [deny, permit] under a target that
 	// is not false; where that unknown value is a failed one it is [deny, not
 	// applicable] under an undefined target instead, and on the failed rail;
-	// elsewhere its kids decide it
-	own := n.failsAt()
+	// elsewhere its kids decide it ([gen.flagIn])
 	if x == "E" {
-		own = n.failedAt()
+		own := n.failedAt()
 		kids := dnfFalse
 		if len(n.kids) > 0 {
 			var err error
@@ -1982,9 +2062,14 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			q = n.own.at
 		}
 		if runs := n.runs(); !runs.isFalse() && len(n.kids) > 0 {
-			// the children permit by the algorithm, and one of them through
-			// such a decision
+			// the children may permit by the algorithm, they do not for
+			// sure, and one of them has such a value: a permit for sure
+			// does not depend on it
 			inner, err := g.inner(n, "hi", "P")
+			if err != nil {
+				return nil, err
+			}
+			sure, err := g.inner(n, "lo", "P")
 			if err != nil {
 				return nil, err
 			}
@@ -1992,23 +2077,23 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			if err != nil {
 				return nil, err
 			}
-			q = union(q, prod(runs, g.product(inner, kid)))
+			q = union(q, prod(runs, g.productAll([]dnf{inner, g.refRule(sure, prefixAnd, true), kid})))
 		}
-		return g.product(n.tgt.notF(), q), nil
+		q = g.product(n.tgt.notF(), q)
+		if n.underFailed && readsUndecided(n.tgt) {
+			// the node's permit under a target that is unknown through
+			// subject allowed or denied
+			in, err := g.flagIn(n, "hi", "P")
+			if err != nil {
+				return nil, err
+			}
+			q = union(q, g.productAll([]dnf{n.tgt.notFUnfailed(), g.refRule(n.tgt.T(), prefixAnd, true), in}))
+		}
+		return q, nil
 	}
-	in := dnfFalse
-	if runs := n.runs(); !runs.isFalse() {
-		inner, err := g.inner(n, b, x)
-		if err != nil {
-			return nil, err
-		}
-		if !g.opt.Flat {
-			inner = g.refRule(inner, n.id+"_in_"+b+x+"_", false)
-		}
-		in = prod(runs, inner)
-	}
-	if b+x == "loD" || b+x == "loK" || b+x == "hiP" || b+x == "hiJ" {
-		in = union(in, own)
+	in, err := g.flagIn(n, b, x)
+	if err != nil {
+		return nil, err
 	}
 	out := g.product(g.targetRail(n.tgt, b, x), in)
 	if b+x == "hiP" {
@@ -2023,6 +2108,56 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		out = union(out, q)
 	}
 	return out, nil
+}
+
+// flagIn returns the part of flag x of bound b of a set, a policy, or an
+// iterate n under its own target: where its children combine to x by its
+// algorithm, and, for the lo deny bound and the hi permit bound and their
+// flags K and J, where n is unknown by itself.
+func (g *gen) flagIn(n *node, b, x string) (dnf, error) {
+	in := dnfFalse
+	if runs := n.runs(); !runs.isFalse() {
+		inner, err := g.inner(n, b, x)
+		if err != nil {
+			return nil, err
+		}
+		if !g.opt.Flat {
+			inner = g.refRule(inner, n.id+"_in_"+b+x+"_", false)
+		}
+		in = prod(runs, inner)
+	}
+	if b+x == "loD" || b+x == "loK" || b+x == "hiP" || b+x == "hiJ" {
+		in = union(in, n.failsAt())
+	}
+	return in, nil
+}
+
+// undecided reports whether the target of n, or the condition of a rule n,
+// reads subject allowed or denied over a decision that may be unknown.
+func (n *node) undecided() bool {
+	return readsUndecided(n.tgt) || n.kind == kindRule && readsUndecided(n.cond)
+}
+
+// ruleQ returns flag x Q of a rule of target t and condition c: where its
+// value may depend on subject allowed or denied over a decision that may be
+// unknown. It holds in two places. The first is where the target is not
+// false, the condition is not true, and a disjunct of the condition with no
+// failed leaf is not false. The second is where the target is not true, a
+// disjunct of the target with no failed leaf is not false, and the condition
+// is not false. Q is read for both effects: a parent whose permit needs no
+// child to deny (DENY_OVERRIDES, PERMIT_UNLESS_DENY) may permit where a DENY
+// rule's condition is unknown. Under a target of the rule that is unknown
+// through a failed source, Q holds too, where ADR-0099 R10 alone would read
+// the rule as not applicable; the answer there is unknown, not permit.
+func (g *gen) ruleQ(t, c *cond) dnf {
+	var q []dnf
+	if readsUndecided(c) {
+		q = append(q, g.productAll([]dnf{t.notF(), c.notFUnfailed(), g.refRule(c.T(), prefixAnd, true)}))
+	}
+	if readsUndecided(t) {
+		q = append(q, g.productAll([]dnf{t.notFUnfailed(), g.refRule(t.T(), prefixAnd, true), c.notF()}))
+	}
+	return union(q...)
 }
 
 // anyKid returns the clauses of "some child of n has bound b equal to x",
@@ -2068,6 +2203,29 @@ func (g *gen) anyKid(n *node, b, x string, negate bool) (dnf, error) {
 // of the children; for x J or K, to permit or deny from the children's J and
 // K.
 func (g *gen) inner(n *node, b, x string) (dnf, error) {
+	lits, err := g.innerLits(n, x)
+	if err != nil {
+		return nil, err
+	}
+	out := dnfFalse
+	for _, d := range lits {
+		c := dnfTrue
+		for _, l := range d {
+			k, err := g.anyKid(n, b, l.v, !l.pos)
+			if err != nil {
+				return nil, err
+			}
+			c = g.product(c, k)
+		}
+		out = union(out, c)
+	}
+	return out, nil
+}
+
+// innerLits returns the disjuncts [gen.inner] reads for x. Each literal of a
+// disjunct names a flag of the children (P or D, or J or K for x J and K)
+// and says whether some child has it or no child has it.
+func (g *gen) innerLits(n *node, x string) ([][]literalVar, error) {
 	row, ok := g.nodes.Algorithms[string(n.alg)]
 	if !ok {
 		return nil, fmt.Errorf("algorithm %q is not in the export's node rules", n.alg)
@@ -2091,18 +2249,11 @@ func (g *gen) inner(n *node, b, x string) (dnf, error) {
 			want[c] = true
 		}
 	}
-	out := dnfFalse
-	for _, lits := range minimize(want) {
-		d := dnfTrue
-		for _, l := range lits {
-			v := map[string]string{"P": kidP, "D": kidD}[l.v]
-			k, err := g.anyKid(n, b, v, !l.pos)
-			if err != nil {
-				return nil, err
-			}
-			d = g.product(d, k)
+	out := minimize(want)
+	for _, d := range out {
+		for i, l := range d {
+			d[i].v = map[string]string{"P": kidP, "D": kidD}[l.v]
 		}
-		out = union(out, d)
 	}
 	return out, nil
 }

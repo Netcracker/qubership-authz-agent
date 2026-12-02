@@ -329,8 +329,9 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 #
 # Rules: <node>_<b><x>_K holds when bound b (lo, hi) of the node equals x (P
 # permit, D deny), <node>_loE_K where failed holds at or below the node, and
-# <node>_hiQ_K where the hi bound is permit through a set or a policy the
-# agent never executes, under targets that are not false;
+# <node>_hiQ_K where the value of the node may depend on a set or a policy
+# the agent never executes, or on subject allowed or denied over a decision
+# that may be unknown, under targets that are not false;
 # <node>_in_<b><x>_K when its children combine to x, and
 # <node>_any_<b><x> when some child of the node has bound b equal to x; for
 # an iterate, <node>_pass_<b><x>(p) is that bound in pass p. Where the set
@@ -346,9 +347,10 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # target of a node that may deny on the request.
 # <node>_failed_one_<i> holds where one or more of the first i+1 such targets
 # at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
-# where its i-th such target is in pass p, <node>_failed_<i> where it is in
-# some pass, <node>_failed_<i>_deny where it is in a pass where its node may
-# deny, and <node>_failed_<i>_twice, for a target whose value reads the pass,
+# where its i-th such target is in pass p, <node>_failed_<i>_deny_pass(p)
+# where it is in pass p and its node may deny in p, <node>_failed_<i> where
+# it is in some pass, <node>_failed_<i>_deny where it is in a pass where its
+# node may deny, and <node>_failed_<i>_twice, for a target whose value reads the pass,
 # where it is in two or more passes. Where such a search reads nothing that
 # differs between the items of a bulk request, it reads nc.bulk.pass(<rule>)
 # where the input holds shared_passes. and_<hash> holds a factor of an

@@ -18,6 +18,7 @@ package regogen
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -156,27 +157,56 @@ func TestBulkCostOfATargetUnknownInPassesIsLinearInTheItemsAndThePasses(t *testi
 	if !strings.Contains(m.DecisionText, "_twice") {
 		t.Fatalf("the decision module reads no rule of a target unknown in two passes")
 	}
+	bulkCostOfATargetUnknownInPasses(t, m)
+}
+
+// A bulk request decides once for its items whether a node under a target
+// unknown in the passes of an iterate may deny in one of them, where the
+// node's DENY rules read nothing that differs between the items, also where
+// an ALLOW rule beside them reads the resource: whether the node may deny
+// reads the ALLOW rule only under an algorithm that lets a permit take the
+// denial away, and under DENY_OVERRIDES it does not. No pass meets the DENY
+// rule's condition, so the search walks every pass, and a search in every
+// item would grow with the square. The test reads that search alone: the
+// bounds of the iterate read the ALLOW rule in each pass, so the items walk
+// the passes for them whatever the search costs.
+func TestBulkCostOfADenialUnderATargetUnknownInPassesIgnoresAnAllowRuleThatReadsTheResource(t *testing.T) {
+	m := passesModuleAllowing(t, `{"pips": []}`, "subject.permissionScope.domain == 'q'",
+		"subject.permissionScope.domain == 'b' AND resource.a == 'v'")
+	deny := regexp.MustCompile(`(?m)^(\S+_failed_0_deny) if`).FindStringSubmatch(m.DecisionText)
+	if deny == nil {
+		t.Fatalf("the decision module has no rule of a pass where a node under a failed target can deny")
+	}
+	search := prepare(t, "data."+agentOptions().Package+"_decision."+deny[1], m.DecisionText)
+	shares := prepareSharedPasses(t, m)
+	checkGrowth(t, 512, 3, requestBudget, true, func(n int) func() {
+		shared := sharedRequestUnknownInTheFirstPass(t, n)
+		bodies := itemBodies(t, n)
+		return func() {
+			bulk, err := NewBulk(m, shared)
+			if err != nil {
+				t.Fatalf("NewBulk: %v", err)
+			}
+			if err := bulk.SharePasses(shares); err != nil {
+				t.Fatalf("SharePasses: %v", err)
+			}
+			for _, b := range bodies {
+				in := bulkItem(t, bulk, b)
+				rs, err := search.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
+				if err != nil || rs.Allowed() {
+					t.Fatalf("%s of an item = %v, %v; want false", deny[1], rs.Allowed(), err)
+				}
+			}
+		}
+	})
+}
+
+func bulkCostOfATargetUnknownInPasses(t *testing.T, m *Module) {
 	allow, maybe := prepareModule(t, m)
 	shares := prepareSharedPasses(t, m)
 	checkGrowth(t, 512, 3, requestBudget, true, func(n int) func() {
-		shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}, Scope: &Scope{}}
-		for i := range n {
-			// a pass in domain c reads no failed value
-			domain := `"c"`
-			if i == 0 {
-				domain = `"a"`
-			}
-			shared.Scope.Passes = append(shared.Scope.Passes, map[string]Resolved{
-				`["subj","permissionScope.domain"]`: resolved(t, "VALUE", domain)})
-		}
-		bodies := make([]Body, n)
-		for i := range bodies {
-			b, err := ReadBody([]byte(fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "v%d"}}`, i)))
-			if err != nil {
-				t.Fatalf("ReadBody: %v", err)
-			}
-			bodies[i] = b
-		}
+		shared := sharedRequestUnknownInTheFirstPass(t, n)
+		bodies := itemBodies(t, n)
 		return func() {
 			bulk, err := NewBulk(m, shared)
 			if err != nil {
@@ -198,4 +228,36 @@ func TestBulkCostOfATargetUnknownInPassesIsLinearInTheItemsAndThePasses(t *testi
 			}
 		}
 	})
+}
+
+// sharedRequestUnknownInTheFirstPass is the shared part of a bulk request
+// whose subject.g failed, over n passes of which the first is in domain a and
+// the rest in domain c, which reads no failed value.
+func sharedRequestUnknownInTheFirstPass(t *testing.T, n int) Request {
+	t.Helper()
+	shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}, Scope: &Scope{}}
+	for i := range n {
+		domain := `"c"`
+		if i == 0 {
+			domain = `"a"`
+		}
+		shared.Scope.Passes = append(shared.Scope.Passes, map[string]Resolved{
+			`["subj","permissionScope.domain"]`: resolved(t, "VALUE", domain)})
+	}
+	return shared
+}
+
+// itemBodies are the bodies of n reads of a doc whose resource.a is v0, v1,
+// and on.
+func itemBodies(t *testing.T, n int) []Body {
+	t.Helper()
+	bodies := make([]Body, n)
+	for i := range bodies {
+		b, err := ReadBody([]byte(fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "v%d"}}`, i)))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		bodies[i] = b
+	}
+	return bodies
 }
