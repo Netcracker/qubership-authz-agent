@@ -70,6 +70,10 @@ type Options struct {
 	// permanent failure of [Module.Failures] included (the root's lo and hi
 	// bounds differ); deny otherwise.
 	Decision bool
+	// negateNotF makes every three-valued condition read where it is not
+	// false as the negation of its false rail ([cond.notF]), so that a test
+	// can compare that rail with the rails of the leaves.
+	negateNotF bool
 }
 
 // DefaultOptions returns flat clauses, a product limit of 16, at most 8
@@ -211,6 +215,8 @@ type gen struct {
 	counters  map[string]int
 	anyBodies map[string]dnf
 	condMemo  map[string]*cond
+	// outsides holds [gen.outside] of each reference, in a pass and out of one.
+	outsides map[outsideKey]dnf
 
 	fixedOp    *string
 	fixedDepth int
@@ -350,7 +356,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
 	g := &gen{tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
-		condMemo: map[string]*cond{}, decNames: map[string]string{}, decRoots: map[string]*node{},
+		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
 		sources: map[string]nodeSource{}, shared: map[string]bool{}, ruleHeads: map[string][]string{}, light: map[string]bool{},
@@ -752,6 +758,18 @@ type cond struct {
 	fails  bool
 	t, f   dnf
 	done   bool
+	// split is set where each leaf is unknown exactly where it is on its
+	// failed rail, so the true, false, and failed rails of the leaf cover
+	// every request whose records lie at points of the leaf's operands, and
+	// no leaf reads a value an iterate's pass binds.
+	split bool
+	// refs holds, for each leaf of each disjunct, the references its
+	// operands read.
+	refs [][][]*Ref
+	// nf is the rail where the condition is not false, once notFDone is set
+	// ([cond.notF]).
+	nf       dnf
+	notFDone bool
 	// text is the condition as its rails' comments name it.
 	text string
 }
@@ -777,10 +795,11 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	if effect == policyir.EffectDeny {
 		ctx.Effect = spectables.EffectDeny
 	}
-	cc := &cond{g: g, text: condText(c)}
+	cc := &cond{g: g, text: condText(c), split: true}
 	g.where.place = place
 	for _, d := range c.Disjuncts {
 		var leaves []leafRails
+		var refs [][]*Ref
 		for _, a := range d {
 			l, err := g.leaf(a, ctx)
 			if err != nil {
@@ -799,11 +818,20 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			l.failed = stamp(l.failed, &exprSrc{node: g.where.label, atom: atom, outcome: spectables.OutcomeU})
 			g.stats.Leaves++
 			cc.three = cc.three || l.threeValued
+			cc.split = cc.split && splits(a, l)
+			if cc.split {
+				// leafRefs reads the operands again, which in check/filter
+				// would register a reference to a resource path the rows read
+				rs, ok := g.leafRefs(a)
+				cc.split = ok
+				refs = append(refs, rs)
+			}
 			cc.failed = union(cc.failed, l.failed)
 			cc.fails = !cc.failed.isFalse()
 			leaves = append(leaves, l)
 		}
 		cc.groups = append(cc.groups, leaves)
+		cc.refs = append(cc.refs, refs)
 	}
 	if targetPlaces[place] && readsScopeOutsideIterate(c) {
 		// a target that reads the permission scope outside an iterate is
@@ -816,6 +844,74 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	g.condMemo[k] = cc
 	return cc, nil
+}
+
+// splits reports whether the leaf l of the atom a is unknown exactly where it
+// is on its failed rail. A comparison in check/filter over the resource has
+// no true or false rail, and a three-valued subject allowed or denied is also
+// unknown where its decision is uncertain, which its failed rail leaves out.
+func splits(a policyir.Atom, l leafRails) bool {
+	switch a.(type) {
+	case policyir.Compare:
+		return !l.row
+	case policyir.Access:
+		return !l.threeValued
+	}
+	return true
+}
+
+// leafRefs returns the references the operands of a comparison read, and
+// false where one is the value an iterate's pass binds.
+func (g *gen) leafRefs(a policyir.Atom) ([]*Ref, bool) {
+	c, ok := a.(policyir.Compare)
+	if !ok {
+		return nil, true
+	}
+	var refs []*Ref
+	for _, o := range []policyir.Operand{c.Left, c.Right} {
+		if o == nil {
+			continue
+		}
+		s, err := g.side(o)
+		if err != nil || s.ref == nil {
+			continue
+		}
+		if s.ref.Pass {
+			return nil, false
+		}
+		refs = append(refs, s.ref)
+	}
+	return refs, true
+}
+
+// outside returns where the record of r lies at no point of its domain, where
+// no rail of a leaf over r holds. It reads the negation of one rule that holds
+// at each point, so a request evaluates it once. It is false for an operand
+// of the request body, whose record outside its domain fails the request
+// ([record]), unless knownOutsideDomain keeps a state of its kind.
+func (g *gen) outside(r *Ref) dnf {
+	if resourceOperand(r) && !keepsOutsideState(r.Kind) {
+		return dnfFalse
+	}
+	k := outsideKey{r.ID, g.pass}
+	if d, ok := g.outsides[k]; ok {
+		return d
+	}
+	s := &side{kind: r.Kind, ref: r}
+	var at dnf
+	for _, p := range s.points() {
+		at = union(at, dnf{s.at(p)})
+	}
+	d := g.refRule(at, prefixAnd, true)
+	g.outsides[k] = d
+	return d
+}
+
+// outsideKey is the key of [gen.outside]: a reference, and whether the rule
+// is read in a pass.
+type outsideKey struct {
+	ref  string
+	pass bool
 }
 
 // targetPlaces are the places of a target.
@@ -1063,11 +1159,69 @@ func (c *cond) build() {
 	c.f = g.productAll(alts)
 }
 
+// notF returns where the condition is not false. A three-valued condition
+// whose leaves split every request between their rails and read no pass's
+// value ([cond.split]) reads
+// it from those rails ([cond.notFRails]), and any other reads the negation of
+// its false rail. The negation of a rule gives the rule index nothing, so a
+// request would evaluate the false rail of every rule its targets admit. The
+// rails of the leaves keep the expressions the index uses, and [gen.product]
+// moves a product past Options.ProductLimit into a helper rule.
 func (c *cond) notF() dnf {
 	if !c.three {
 		return c.T()
 	}
-	return c.railRule(c.F(), spectables.OutcomeF)
+	if !c.notFDone {
+		c.notFDone = true
+		if c.split && !c.g.opt.negateNotF {
+			c.nf = c.notFRails()
+		} else {
+			c.nf = c.railRule(c.F(), spectables.OutcomeF)
+		}
+	}
+	return c.nf
+}
+
+// notFRails returns where the condition is not false, from the rails of its
+// leaves. A leaf is not false where it is true, on its failed rail, or where
+// the record of an operand lies at no point of its domain ([gen.outside]),
+// which no rail holds. A disjunct is not false where each of its leaves is
+// not, and the condition where one of its disjuncts is not. With
+// Options.Groups, a subject-only leaf reads the group of its true rail; the
+// leaves that neither fail nor read a record that may lie outside its domain
+// share one group of their true rails, as [gen.groupedT] does.
+func (c *cond) notFRails() dnf {
+	g := c.g
+	ds := make([]dnf, len(c.groups))
+	for i, grp := range c.groups {
+		var sub, fs []dnf
+		for j, l := range grp {
+			u := l.failed
+			for _, r := range c.refs[i][j] {
+				u = union(u, g.outside(r))
+			}
+			if len(u) > 1 {
+				// a rule, so that the leaf adds one clause to the product of
+				// its disjunct rather than one per clause of u; a request
+				// evaluates it once, and the leaves of other rules whose u is
+				// the same share it
+				u = g.refRule(u, prefixAnd, false)
+			}
+			switch grouped := g.opt.Groups && l.grouped(); {
+			case grouped && u.isFalse():
+				sub = append(sub, l.t)
+			case grouped:
+				fs = append(fs, union(g.group(l.t), u))
+			default:
+				fs = append(fs, union(l.t, u))
+			}
+		}
+		if sub != nil {
+			fs = append(fs, g.group(sub...))
+		}
+		ds[i] = g.productAll(fs)
+	}
+	return union(ds...)
 }
 
 // railRule returns the negation of a rule that holds the rail d of the

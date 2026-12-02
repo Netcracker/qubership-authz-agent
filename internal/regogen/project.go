@@ -165,7 +165,9 @@ type Record struct {
 		shape string
 	}
 	// outsideKind is the kind of an operand whose state its domain does not
-	// hold ([record]); the record holds the state alone.
+	// hold, and then the record holds the state alone, or, for an operand of
+	// the request body, whose class it does not hold, and then the record
+	// holds the state and the class alone ([record]).
 	outsideKind spectables.Kind
 }
 
@@ -272,11 +274,12 @@ func fromSource(r *Ref) bool {
 }
 
 // errOutsideDomain fails a request in which an operand has a state the domain
-// of its kind does not hold. The module has a leaf for each state of the
-// domain alone, so such an operand would make its leaves neither true, false,
-// nor failed; the state comes from a resolver of the agent, not from the
-// request.
-var errOutsideDomain = errors.New("a resolver of the agent gave an operand a state its kind does not hold; report it as a defect of the agent")
+// of its kind does not hold, or an operand of the request body a class it
+// does not hold. The module has a leaf for each point of the domain alone, so
+// such an operand would make its leaves neither true, false, nor failed. A
+// resolver of the agent gives the state, and the class of every value of the
+// request body lies in the domain of its kind.
+var errOutsideDomain = errors.New("a resolver of the agent gave an operand a state or a class its kind does not hold; report it as a defect of the agent")
 
 // kindState is a state of an operand of a kind.
 type kindState struct {
@@ -286,10 +289,21 @@ type kindState struct {
 
 // knownOutsideDomain lists the states outside the domain of a kind that a
 // resolver gives on purpose until the defect named beside each is fixed;
-// record keeps such a state rather than failing the request.
+// record keeps such a state rather than failing the request, and the module
+// reads where such a record lies ([gen.outside]).
 // TestResolvedStatesStayInTheDomainOfTheirKind fails on an entry no resolver
 // gives any more.
 var knownOutsideDomain = map[kindState]string{}
+
+// keepsOutsideState reports whether knownOutsideDomain lists a state of kind.
+func keepsOutsideState(kind spectables.Kind) bool {
+	for ks := range knownOutsideDomain {
+		if ks.kind == kind {
+			return true
+		}
+	}
+	return false
+}
 
 // inDomain reports whether r may hold state s: s is a state of the domain
 // of r's kind, or knownOutsideDomain lists it. A reference that a built-in
@@ -303,13 +317,18 @@ func inDomain(r *Ref, s spectables.State) bool {
 }
 
 // record returns the record of v as r reads it, or a [Record.TooBig] one. A
-// state that r may not hold ([inDomain]) gives a record that holds the state
-// alone and fails the request ([Record.err]).
+// state that r may not hold ([inDomain]), or a class outside the domain of an
+// operand the request body holds ([resourceOperand]), gives a record that
+// holds the state and the class alone and fails the request ([Record.err]).
 func record(r *Ref, v Resolved) Record {
 	if !inDomain(r, v.State) {
 		return Record{State: string(v.State), outsideKind: r.Kind}
 	}
 	rec := buildRecord(r, v)
+	if rec.State == string(spectables.StateValue) && resourceOperand(r) && len(r.domain.Classes) > 0 &&
+		!slices.Contains(r.domain.Classes, spectables.Class(rec.Class)) {
+		return Record{State: rec.State, Class: rec.Class, outsideKind: r.Kind}
+	}
 	for _, ix := range []struct {
 		field     string
 		overShape func() (string, bool)
@@ -333,9 +352,14 @@ func record(r *Ref, v Resolved) Record {
 // err is the error of a request that holds rec, read as name. It is nil for
 // a valid rec. For a TooBig rec, a value the request carries, it is a
 // [badrequest.Error] that wraps errIndexTooBig and names the elements that
-// made the value too big. For a state outside the domain of its kind it
-// wraps errOutsideDomain.
+// made the value too big. For a state outside the domain of its kind, or the
+// class of an operand of the request body outside it, it wraps
+// errOutsideDomain.
 func (rec Record) err(name string) error {
+	if rec.outsideKind != "" && rec.Class != "" {
+		return fmt.Errorf("the value of %s is of class %s, outside the domain of kind %s: %w",
+			name, rec.Class, rec.outsideKind, errOutsideDomain)
+	}
 	if rec.outsideKind != "" {
 		return fmt.Errorf("the value of %s is in state %s, outside the domain of kind %s: %w",
 			name, rec.State, rec.outsideKind, errOutsideDomain)
