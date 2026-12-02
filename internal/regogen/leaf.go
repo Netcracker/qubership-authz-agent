@@ -712,8 +712,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	// of s whose record carries the fields they read, with the other side at
 	// its point: the rows [gen.cellTemplate] builds there, value rules
 	// included. A SINGLE_ODD record carries element_keys,
-	// element_own_keys, and element_string_keys too, so a row that reads them keeps its check where
-	// the domain has that state.
+	// element_own_keys, and element_string_keys too, so a row that reads
+	// them keeps its check where the domain has that state.
 	same := func(s *side, isLeft bool) bool {
 		if s == nil || s.ref == nil {
 			return true

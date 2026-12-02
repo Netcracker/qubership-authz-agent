@@ -602,10 +602,6 @@ func TestGenerateAcceptsACollectionOperatorOverAPIPList(t *testing.T) {
 	}
 }
 
-// A GENERAL answer of several values with a null element ends CONTAINS ANY
-// against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
-// null, and compares the values against one that does. The outcomes are the
-// specification's.
 // A list or an object on the left of IN matches a string element of the
 // right by its structure text, and no element that is itself a list or an
 // object, whatever its text: a GENERAL list of several values, a SINGLE_ODD
@@ -657,6 +653,54 @@ func TestAListOrObjectIsInAListByItsStringElementsAlone(t *testing.T) {
 	}
 }
 
+// CONTAINS ANY compares the elements of a GENERAL list of several values by
+// value, as == compares them, where either side may hold a list or an
+// object: against another such list, and against an object read as a list
+// of one. A member name keeps its case, a string in a structure folds, a
+// number in a structure equals the string that reads as it, and a string
+// element equals a structure by its text. An object is a subset of such a
+// list that holds a string equal to its text. The outcomes are the
+// specification's.
+func TestContainsAnyComparesTheElementsOfAGeneralListByValue(t *testing.T) {
+	const a, g, h = `["res",".a"]`, `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ cond, left, right, want string }{
+		{"subject.g CONTAINS ANY subject.h", `[{"K": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "F"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[{"K": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": "V"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "T"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "F"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": [1]}, "x"]`, `[{"k": ["1.0"]}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[["a"], "x"]`, `["[a]", "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `["a", "b"]`, `["A", "c"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `["5", "b"]`, `[5, "c"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `["a", "b"]`, `["c", "d"]`, "F"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "v"}, "y"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "V"}, "x"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"K": "v"}, "x"]`, "F"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "T"},
+		{"resource.a NOT CONTAINS ANY subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "F"},
+		{"resource.a IS SUBSET subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "T"},
+		{"resource.a IS NOT SUBSET subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "F"},
+		{"resource.a IS SUBSET subject.g", `{"k": "v"}`, `["a", "x"]`, "F"},
+	} {
+		t.Run(tc.cond+" "+tc.left+" "+tc.right, func(t *testing.T) {
+			var values map[string]Resolved
+			if strings.HasPrefix(tc.cond, "subject.g") {
+				values = map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.left)),
+					h: asPIPList(resolved(t, "VALUE", tc.right))}
+			} else {
+				values = map[string]Resolved{a: resolved(t, "VALUE", tc.left),
+					g: asPIPList(resolved(t, "VALUE", tc.right))}
+			}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with %s on the left and %s on the right is %s, want %s", tc.cond, tc.left, tc.right, got,
+					tc.want)
+			}
+		})
+	}
+}
+
 // A SINGLE_ODD list of null on the left of CONTAINS ANY against a GENERAL
 // list that holds a null is undefined, and NOT CONTAINS ANY is true there:
 // legacy does not answer the negation as the opposite of CONTAINS ANY. The
@@ -679,6 +723,10 @@ func TestNotContainsAnyOfAnOddNullAndAGeneralListWithANullIsTrue(t *testing.T) {
 	}
 }
 
+// A GENERAL answer of several values with a null element ends CONTAINS ANY
+// against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
+// null, and compares the values against one that does. The outcomes are the
+// specification's.
 func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ g, h, want string }{
