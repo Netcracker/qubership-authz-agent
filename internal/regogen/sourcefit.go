@@ -152,7 +152,7 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 }
 
 // urlValue returns a value that the placeholder expr of a url may put in on
-// some request, as [callURL] gets it from [subjectPlaceholder]: the subject's
+// some request, as [callURL] gets it from [urlID]: the subject's
 // id, read from a token that holds the claim sub, whatever PIP the tenant
 // declares under that name. [callURL] asks it only for ${subject.id}.
 func (g *gen) urlValue(expr string) jsonvalue.Value {
@@ -160,8 +160,7 @@ func (g *gen) urlValue(expr string) jsonvalue.Value {
 	claims := jsonvalue.NewObject()
 	claims.Set("sub", "v")
 	SubjectOf(claims, false, SubjectRules{}).Apply(req)
-	v, _ := subjectPlaceholder(expr, req)
-	return v
+	return urlID(req)
 }
 
 // predicateSources checks the sources that the filter predicates of the tree
