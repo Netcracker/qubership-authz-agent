@@ -50,17 +50,20 @@ const (
 
 var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, FormPIPExtension}
 
-// MaxSetDepth is the deepest a set may nest, a top-level set being at depth
-// 1. A tenant with a deeper set is refused whole, for check/resource and
+// MaxSetDepth is the deepest a set may nest, a top-level set being at depth 1.
+// A tenant with a deeper set is refused whole, for check/resource and
 // check/filter alike (ADR-0100 R14), though the legacy service executes a set
-// at any depth; every set counts, a set the agent does not evaluate and the
-// sets under it included. The text of a check/filter answer doubles with every
-// two levels whose algorithms alternate between one that writes the denied
-// rows into the allowed ones (DENY_OVERRIDES) and one that writes the allowed
-// rows into the denied ones (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without
-// a bound it grows exponentially with the depth. ADR-0099 R12 also has
-// check/filter answer DENY past this depth; since the load refuses every
-// deeper set, that DENY fires on no loaded tree.
+// at any depth; every set the reader builds counts, a set it does not evaluate
+// and the sets under it included. [FromRegular] reads nothing below a
+// top-level set whose status does not apply or that is isolated for its
+// policySetId or its tenant, so the sets under such a set do not count. The
+// text of a check/filter answer doubles with every two levels whose algorithms
+// alternate between one that writes the denied rows into the allowed ones
+// (DENY_OVERRIDES) and one that writes the allowed rows into the denied ones
+// (PERMIT_OVERRIDES, DENY_UNLESS_PERMIT), so without a bound it grows
+// exponentially with the depth. ADR-0099 R12 also has check/filter answer DENY
+// past this depth; since the load refuses every deeper set, that DENY fires on
+// no loaded tree.
 const MaxSetDepth = 8
 
 // Unsupported stands for an atom or an operand the agent cannot execute yet.

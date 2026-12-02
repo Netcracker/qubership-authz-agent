@@ -163,7 +163,8 @@ type PolicySet struct {
 	Isolated string
 	Policies []*Policy
 	Sets     []*PolicySet
-	// Nested holds, for a set with AlwaysFails or Isolated, the sets the
+	// Nested holds, for a set with AlwaysFails or Isolated other than a
+	// top-level set isolated for its policySetId or its tenant, the sets the
 	// export nests in it, read as any nested set is and never evaluated, so
 	// that [Tree.Unsupported] counts their depth and their iterates as it does
 	// under a set the agent evaluates. A set in Nested holds no policies.

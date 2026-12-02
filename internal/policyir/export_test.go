@@ -692,8 +692,7 @@ func TestFromRegularIsolatesTheSetsOfAPolicySetIdATenantHasTwice(t *testing.T) {
 				"  target[set_target]: resourceType EQ \"R1\"\n" +
 				"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  isolated: \"" + reason + "\"\n" +
 				"  target[set_target]: resourceType EQ \"R1\"\n",
-			[]string{`policy set 0 "s": isolated: ` + reason, `policy set 1 "s": unknown key PARITY_extra`,
-				`policy set 1 "s": isolated: ` + reason}},
+			[]string{`policy set 0 "s": isolated: ` + reason, `policy set 1 "s": isolated: ` + reason}},
 		{"two identical sets and a third that differs", `{"tenantId": "t", "policySetId": "s", "status": "ACTIVE",
 			"target": "resourceType == 'R1'"}, {"tenantId": "t", "policySetId": "s", "target": "resourceType == 'R2'"}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  isolated: \"" + reason3 + "\"\n" +
@@ -1081,6 +1080,100 @@ func TestFromRegularGivesASetIsolatedForAnotherReasonTheTargetTrueForAPatternReg
 			}
 			if got := droppedOf(e, "t"); !slices.Equal(got, tc.wantDropped) {
 				t.Errorf("Dropped[t] = %q, want %q", got, tc.wantDropped)
+			}
+		})
+	}
+}
+
+// A top-level set isolated for its policySetId or its tenant is read only to
+// its policySetId, name, domain, externalId, and target, so a field of the
+// wrong type anywhere else in it, beside those fields or in a policy of
+// another tenant, fails nothing. The same field in a set the agent evaluates
+// fails the tenant.
+func TestFromRegularReadsAnIsolatedSetOnlyToItsOwnFields(t *testing.T) {
+	t.Parallel()
+	const own = `{"tenantId": "t", "policySetId": "s", "status": "ACTIVE", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"target": "true", "policies": [{"tenantId": "t", "policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "true"}]}]}`
+	broken := func(policyTenant string) string {
+		return `{"tenantId": "t", "policySetId": "s", "status": "ACTIVE", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"target": "true", "policies": [{"tenantId": "` + policyTenant + `", "policyId": "p",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+			"rules": [{"ruleId": "r", "ruleType": 5, "effect": "ALLOW", "condition": "true"}]}]}`
+	}
+	for _, tc := range []struct {
+		name, sets  string
+		wantDropped []string
+	}{
+		{"a second set of the policySetId", "[" + own + ", " + broken("u") + "]",
+			[]string{`policy set 0 "s": isolated: the tenant has 2 top-level sets with this policySetId`,
+				`policy set 1 "s": isolated: the tenant has 2 top-level sets with this policySetId`}},
+		{"a set whose only policy names another tenant", "[" + broken("u") + "]",
+			[]string{`policy set 0 "s": isolated: policy "p" has tenantId "u"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, tc.sets, `[]`)
+			if len(e.Failed) != 0 {
+				t.Errorf("Failed = %v, want none", e.Failed)
+			}
+			for _, s := range tree(t, e, "t").Sets {
+				if s.Isolated == "" {
+					t.Errorf("set %q is not isolated", s.ID)
+				}
+			}
+			if got := droppedOf(e, "t"); !slices.Equal(got, tc.wantDropped) {
+				t.Errorf("Dropped[t] = %q, want %q", got, tc.wantDropped)
+			}
+		})
+	}
+	for _, field := range []string{`"combiningAlgorithm": 5`, `"status": 5`, `"iterate": 5`, `"policies": 5`} {
+		t.Run("a second set of the policySetId with "+field, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+own+`, {"tenantId": "t", "policySetId": "s", `+field+`}]`, `[]`)
+			if len(e.Failed) != 0 {
+				t.Errorf("Failed = %v, want none", e.Failed)
+			}
+		})
+	}
+	t.Run("the same field under a set the agent evaluates", func(t *testing.T) {
+		t.Parallel()
+		e := fromRegular(t, "["+broken("t")+"]", `[]`)
+		if _, ok := e.Failed["t"]; !ok {
+			t.Errorf("Failed = %v, want a failure of tenant t", e.Failed)
+		}
+	})
+	// The fields the set keeps are read as those of any set: one of the
+	// wrong type fails the tenant.
+	for _, field := range []string{`"target": 5`, `"name": 5`, `"domain": 5`, `"externalId": 5`} {
+		t.Run("a second set of the policySetId with "+field, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, "["+own+`, {"tenantId": "t", "policySetId": "s", `+field+`}]`, `[]`)
+			if _, ok := e.Failed["t"]; !ok {
+				t.Errorf("Failed = %v, want a failure of tenant t", e.Failed)
+			}
+		})
+	}
+}
+
+// A number of any magnitude elsewhere in a set does not hide a policy of
+// another tenant beside it: the set is isolated, as without the number.
+func TestFromRegularIsolatesASetWithAForeignPolicyBesideANumberPastFloat64(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, policyTenant, wantIsolated string
+	}{
+		{"a policy of another tenant", "u", `policy "p" has tenantId "u"`},
+		{"a policy of the tenant", "t", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s", "description": 1e1000,
+				"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true",
+				"policies": [{"tenantId": "`+tc.policyTenant+`", "policyId": "p", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"target": "true", "rules": [{"ruleId": "r", "effect": "ALLOW"}]}]}]`, `[]`)
+			if got := tree(t, e, "t").Sets[0].Isolated; got != tc.wantIsolated {
+				t.Errorf("Isolated = %q, want %q", got, tc.wantIsolated)
 			}
 		})
 	}
@@ -1863,6 +1956,93 @@ func droppedOf(e *Export, tenant string) []string {
 		out = append(out, d.String())
 	}
 	return out
+}
+
+// The error with which the reader fails a tenant names each node on the way
+// to the element it cannot read by an ID cut as [Clip] cuts it, and quotes
+// the value it refuses the same way, so its length does not grow with the IDs
+// and values of the export.
+func TestFromRegularCutsTheIDsAndValuesTheErrorOfATenantQuotes(t *testing.T) {
+	t.Parallel()
+	long := func(c string) string { return strings.Repeat(c, 1000) }
+	cut := func(c string) string { return `"` + strings.Repeat(c, 64) + `"…` }
+	e := fromRegular(t, `[{"policySetId": "s", "tenantId": "t", "combiningAlgorithm": "DENY_OVERRIDES",
+		"policySets": [{"policySetId": "`+long("n")+`", "combiningAlgorithm": "DENY_OVERRIDES",
+		"policies": [{"policyId": "`+long("p")+`", "combiningAlgorithm": "DENY_OVERRIDES",
+		"rules": [{"ruleId": "`+long("r")+`", "effect": "`+long("E")+`"}]}]}]}]`, `[]`)
+	want := `policy set 0 "s": policy set ` + cut("n") + `: policy ` + cut("p") + `: rule ` + cut("r") +
+		`: effect ` + cut("E") + ` unknown`
+	if err, ok := e.Failed["t"]; !ok || err.Error() != want {
+		t.Errorf("Failed[t] = %v, want %s", err, want)
+	}
+	name := `"subject.` + strings.Repeat("x", 56) + `"…`
+	for _, tc := range []struct {
+		name, sets, pips string
+		want             []string
+	}{
+		{"an unknown combiningAlgorithm",
+			`[{"policySetId": "s", "tenantId": "t", "combiningAlgorithm": "` + long("A") + `"}]`, `[]`,
+			[]string{`combiningAlgorithm ` + cut("A") + ` unknown`}},
+		{"a simplified policy of resourceType ALL that is not global", "[" + resourceTypeAllSet("C",
+			`[{"combiningAlgorithm": "DENY_UNLESS_PERMIT", "target": "true", "rules": [{"ruleId": "`+long("r")+`",
+			"effect": "ALLOW", "target": "subject.roles CONTAINS ANY 'A'"}]}]`) + "]", `[]`,
+			[]string{`simplified policy ` + cut("r") + ` has resourceType ALL`}},
+		{"an unknown pipType", `[]`,
+			`[{"tenantId": "t", "name": "subject.` + long("x") + `", "pipType": "` + long("T") + `"}]`,
+			[]string{name, `pipType ` + cut("T") + ` unknown`}},
+		{"headers that are a number", `[]`,
+			`[{"tenantId": "t", "name": "subject.` + long("x") + `", "headers": ` + long("9") + `}]`,
+			[]string{name, `headers ` + strings.Repeat("9", 64) + `…`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err, ok := fromRegular(t, tc.sets, tc.pips).Failed["t"]
+			if !ok {
+				t.Fatalf("Failed[t] = none, want %q", tc.want)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("Failed[t] = %v, want it to hold %s", err, w)
+				}
+			}
+			if n := len(err.Error()); n > 512 {
+				t.Errorf("Failed[t] has %d bytes, want at most 512: %v", n, err)
+			}
+		})
+	}
+}
+
+// Nothing inside a set the agent does not evaluate is listed as dropped. A
+// policy that a refused pattern isolates and a nested set that a blank
+// combiningAlgorithm isolates are listed under a set the agent evaluates.
+// [Export.Dropped] lists a set isolated for its blank combiningAlgorithm and
+// nothing inside it, and lists nothing for a set whose iterate always fails.
+func TestFromRegularNotesNothingInsideASetItDoesNotEvaluate(t *testing.T) {
+	t.Parallel()
+	const inside = `"policies": [{"policyId": "p", "target": "resource.uri MATCH a)|(b"}],
+		"policySets": [{"policySetId": "n", "combiningAlgorithm": " ", "target": "true"}]`
+	for _, tc := range []struct {
+		name, fields string
+		want         []string
+	}{
+		{"a set the agent evaluates", `"combiningAlgorithm": "DENY_OVERRIDES"`, []string{
+			`policy set 0 "outer": policy "p": isolated: MATCH pattern "a)|(b" is not a valid regular expression: ` +
+				"error parsing regexp: unexpected ): `a)|(b`",
+			`policy set 0 "outer": policy set "n": isolated: the combiningAlgorithm is blank`}},
+		{"a set with a blank combiningAlgorithm", `"combiningAlgorithm": " "`,
+			[]string{`policy set 0 "outer": isolated: the combiningAlgorithm is blank`}},
+		{"a set whose iterate has no combiningAlgorithm", `"combiningAlgorithm": "DENY_OVERRIDES",
+			"iterate": {"foreach": "subject.permissionScope"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := fromRegular(t, `[{"policySetId": "outer", "tenantId": "t", "target": "true", `+tc.fields+`, `+
+				inside+`}]`, `[]`)
+			if got := droppedOf(e, "t"); !slices.Equal(got, tc.want) {
+				t.Errorf("Dropped[t] =\n%q\nwant\n%q", got, tc.want)
+			}
+		})
+	}
 }
 
 // A set the agent does not evaluate, for its blank or refused text or for an
