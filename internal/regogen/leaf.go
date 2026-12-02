@@ -842,7 +842,8 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 		(lp.cl == spectables.ClassNullElement || lp.cl == spectables.ClassPIPList && pipNulls) &&
 		rp.cl == spectables.ClassNullElement {
 		// A SINGLE_ODD list of null fails the PIP on the left of CONTAINS
-		// ANY. On the right it is a value, and a list of a boolean or an
+		// ANY, and so does a list of several values with a null against a
+		// SINGLE_ODD body on the right. On the right it is a value, and a list of a boolean or an
 		// object holds no null, so a null element on the left fails the
 		// comparison there as it does against any list without one. NOT
 		// CONTAINS ANY fails where CONTAINS ANY does, and the guard applies

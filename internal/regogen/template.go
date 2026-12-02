@@ -59,9 +59,9 @@ func (t tpl) fieldClasses(s *side) []spectables.Class {
 
 // fieldOf reports whether [record] writes field f, which the module reads,
 // for a value of class cl: key, match_key, and number for s and n; value_key
-// for s; element_keys and element_own_keys for every class but z; text and
-// the segments for s; text_key, eq_alts, eq_index, and eq_ids for the lists
-// and the object.
+// for s; element_keys, element_own_keys, and element_string_keys for every
+// class but z; text and the segments for s; text_key, eq_alts, eq_index, and
+// eq_ids for the lists and the object.
 // Any other field, such as has_null, keeps the check of the class.
 func fieldOf(f string, cl spectables.Class) bool {
 	switch f {
@@ -224,7 +224,8 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class, pipNu
 			// with a null on both sides the values are compared, and a null
 			// equals nothing, so the keys without it decide
 		case nullable(cr):
-			// a pip_list on the right holds a null only on some requests
+			// the left's null ends the comparison where the right holds
+			// none; where both hold one, the values decide
 			ends, unlessNull = L, R
 		default:
 			ends = L

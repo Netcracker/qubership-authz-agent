@@ -590,8 +590,13 @@ func TestGenerateAcceptsACollectionOperatorOverAPIPList(t *testing.T) {
 		{"subject.g NOT CONTAINS ANY resource.a", generalPIPs},
 		{"subject.g CONTAINS ANY subject.h", generalPIPs},
 		{"resource.a CONTAINS ANY subject.g", generalPIPs},
+		{"subject.g IS SUBSET resource.a", generalPIPs},
+		{"resource.a IS SUBSET subject.g", generalPIPs},
 		{"subject.hd CONTAINS 'a'", headerPIPs},
 		{"resource.a IN subject.hd", headerPIPs},
+		{"subject.hd CONTAINS ANY resource.a", headerPIPs},
+		{"resource.a CONTAINS ANY subject.hd", headerPIPs},
+		{"subject.hd IS SUBSET resource.a", headerPIPs},
 	} {
 		t.Run(tc.condition, func(t *testing.T) {
 			if _, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition, tc.pips), table(t),
@@ -696,6 +701,39 @@ func TestContainsAnyComparesTheElementsOfAGeneralListByValue(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("%s with %s on the left and %s on the right is %s, want %s", tc.cond, tc.left, tc.right, got,
 					tc.want)
+			}
+		})
+	}
+}
+
+// A GENERAL list of several values meets a resource list or a literal: a
+// null on both sides lets the values decide CONTAINS ANY, a null on one side
+// alone ends it, and a list or an object element compares with a string by
+// its structure text. The outcomes are the specification's.
+func TestAGeneralListMeetsAResourceListOrALiteral(t *testing.T) {
+	const a, g = `["res",".a"]`, `["subj","g"]`
+	for _, tc := range []struct{ cond, g, a, want string }{
+		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `[null, "a"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "F"},
+		{"resource.a NOT CONTAINS ANY subject.g", `[null, "b"]`, `[null, "a"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `["a", "b"]`, `[null, "a"]`, "U"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "a"]`, "T"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `[null, "b"]`, "F"},
+		{"subject.g CONTAINS ANY resource.a", `[{"K": "v"}, "x"]`, `["{k=v}"]`, "T"},
+		{"subject.g CONTAINS ANY resource.a", `[[5], "x"]`, `["[5.0]"]`, "F"},
+		{"subject.g CONTAINS ANY resource.a", `[["A"], "x"]`, `["[a]"]`, "T"},
+		{"subject.g IS SUBSET resource.a", `[{"K": "v"}, "x"]`, `["{k=v}", "x"]`, "T"},
+		{"subject.g CONTAINS '[5]'", `[[5], "x"]`, "", "T"},
+		{"subject.g CONTAINS '[a]'", `[["A"], "x"]`, "", "T"},
+	} {
+		t.Run(tc.cond+" "+tc.g+" "+tc.a, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g))}
+			if tc.a != "" {
+				values[a] = resolved(t, "VALUE", tc.a)
+			}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with subject.g = %s and resource.a = %s is %s, want %s", tc.cond, tc.g, tc.a, got, tc.want)
 			}
 		})
 	}
