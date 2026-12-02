@@ -97,7 +97,7 @@ type TenantCounts struct {
 	// Rejected counts the tenants whose latest candidate was rejected.
 	Rejected int `json:"rejected"`
 	// Failing counts the tenants whose published snapshot has a part that
-	// fails permanently, as the internal /health lists under failures.
+	// the agent cannot evaluate, as the internal /health lists under failures.
 	Failing int `json:"failing"`
 }
 

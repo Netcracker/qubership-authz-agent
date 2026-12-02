@@ -507,7 +507,7 @@ func TestAPolicyOfResourceTypeAllThatIsNotGlobalKeepsThePreviousSnapshot(t *test
 // the health check lists with its set and its policy, and the candidate is
 // generated: the policy denies with a reason that names it, the tenant
 // serves its other policies, and the load warns that the tree leaves the
-// policy out and that it fails permanently.
+// policy out and that the agent cannot evaluate it.
 func TestAPolicyWithAPatternRegexpRefusesIsAFailureOfTheTenant(t *testing.T) {
 	const refused = "rule \"r\": MATCH pattern \"a)|(b\" is not a valid regular expression: " +
 		"error parsing regexp: unexpected ): `a)|(b`"
@@ -522,7 +522,7 @@ func TestAPolicyWithAPatternRegexpRefusesIsAFailureOfTheTenant(t *testing.T) {
 			false, "PIP resolution failed: policy p", []string{
 				`policies: tenant a: the tree leaves out an element, listed under dropped in /health: ` +
 					`policy set 0 "s-a": policy "p": isolated: ` + refused,
-				failsPermanently + `policy set s-a: policy p: isolated: ` + refused,
+				cannotEvaluate + `policy set s-a: policy p: isolated: ` + refused,
 			}},
 		{"a pattern that compiles", "y|z", nil, true, "", nil},
 	} {
@@ -550,7 +550,7 @@ func TestAPolicyWithAPatternRegexpRefusesIsAFailureOfTheTenant(t *testing.T) {
 }
 
 // A failure names the node by the ID of its own set, unquoted and cut at 64
-// bytes, and so does the warning that the part fails permanently; the dropped
+// bytes, and so does the warning that the agent cannot evaluate the part; the dropped
 // element names the path from the top-level set down. The README describes
 // both forms.
 func TestAFailureNamesItsOwnSetByACutID(t *testing.T) {
@@ -572,7 +572,7 @@ func TestAFailureNamesItsOwnSetByACutID(t *testing.T) {
 	want := []string{
 		`policies: tenant a: the tree leaves out an element, listed under dropped in /health: ` +
 			`policy set 0 "s-a": policy set "` + n64 + `"…: ` + reason,
-		failsPermanently + `policy set ` + n64 + `…: ` + reason,
+		cannotEvaluate + `policy set ` + n64 + `…: ` + reason,
 	}
 	if !slices.Equal(w.lines, want) {
 		t.Errorf("warnings of the load:\n%s\nwant:\n%s", strings.Join(w.lines, "\n"), strings.Join(want, "\n"))
@@ -589,9 +589,9 @@ func (w *warnings) Warnf(format string, args ...any) {
 	w.lines = append(w.lines, fmt.Sprintf(format, args...))
 }
 
-// failsPermanently opens the warning of a part of a published snapshot of
-// tenant a that fails permanently.
-const failsPermanently = `policies: tenant a: a part fails permanently and is listed under failures in /health; ` +
+// cannotEvaluate opens the warning of a part of a published snapshot of
+// tenant a that the agent cannot evaluate.
+const cannotEvaluate = `policies: tenant a: the agent cannot evaluate a part, listed under failures in /health; ` +
 	`a decision that depends on it denies with a reason that starts with "PIP resolution failed": `
 
 // A load warns of each element the export leaves out, each element that
@@ -608,7 +608,7 @@ func TestALoadWarnsOfWhatItLeavesOutOnce(t *testing.T) {
 
 	want := []string{
 		`policies: tenant a: the tree leaves out an element, listed under dropped in /health: policy set 1 "s-a2": status INACTIVE`,
-		failsPermanently + `policy set s-a: PIP subject.g: not declared`,
+		cannotEvaluate + `policy set s-a: PIP subject.g: not declared`,
 		`policies: an element names no tenant and is listed under orphans in /health: policy set 2 "s-": ` +
 			`tenantId absent, empty, or not a string`,
 	}

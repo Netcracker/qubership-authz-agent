@@ -41,8 +41,8 @@ type TenantHealth struct {
 	Ready       bool   `json:"ready"`
 	Snapshot    string `json:"snapshot,omitempty"`
 	PublishedAt string `json:"publishedAt,omitempty"`
-	// Failures lists the parts of the published snapshot that fail
-	// permanently: a set the legacy service never evaluates, a PIP the
+	// Failures lists the parts of the published snapshot that the agent
+	// cannot evaluate: a set the legacy service never evaluates, a PIP the
 	// tenant does not declare, and the like. A PIP of them fails as a
 	// source: wherever it is reached, the decision denies with a reason
 	// that starts with [ReasonUnknown], whatever the other parts give, and a
@@ -65,7 +65,7 @@ type TenantHealth struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// Failure is a part of a tenant that fails permanently.
+// Failure is a part of a tenant that the agent cannot evaluate.
 type Failure struct {
 	Set    string `json:"set,omitempty"`
 	Policy string `json:"policy,omitempty"`

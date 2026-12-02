@@ -622,7 +622,7 @@ func (r *Registry) LoadSnapshots(ctx context.Context, policySets, pips []byte) e
 // warnNew warns of what next has and prev did not: an element that names no
 // tenant or that a tenant's tree leaves out, each compared by
 // [policyir.Element.Identity]; a rejected candidate; a part of a published
-// snapshot that fails permanently; and a warning of a tenant's tree,
+// snapshot that the agent cannot evaluate; and a warning of a tenant's tree,
 // compared by [policyir.Warning.Identity]. A rule that loses a key or a set
 // that is dropped changes the answers while every tenant stays ready, so
 // /health alone does not reach the operator.
@@ -643,7 +643,7 @@ func (r *Registry) warnNew(prev, next *state) {
 		}
 		for _, f := range th.Failures {
 			if !slices.Contains(old.Failures, f) {
-				r.log.Warnf("policies: tenant %s: a part fails permanently and is listed under failures in /health; "+
+				r.log.Warnf("policies: tenant %s: the agent cannot evaluate a part, listed under failures in /health; "+
 					"a decision that depends on it denies with a reason that starts with %q: %s", t, ReasonUnknown, f)
 			}
 		}
