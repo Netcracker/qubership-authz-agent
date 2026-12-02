@@ -1094,6 +1094,18 @@ func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T)
 	}
 }
 
+// The sources of the request and the failed parts of the snapshot are named
+// in one sorted list, each once, whichever of the two names it.
+func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongTheFailedParts(t *testing.T) {
+	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
+		{Policy: "p", Reason: "a list"}, {PIP: "subject.a", Reason: "not declared"}, {Set: "s", Reason: "isolated"}}}}
+	unread := []string{"subject.z", "subject.a", "entitlements"}
+	want := ReasonUnknown + ": entitlements, policy p, set s, subject.a, subject.z"
+	if got := unknownReason(context.Background(), s, unread); got != want {
+		t.Errorf("unknownReason(%q) = %q, want %q", unread, got, want)
+	}
+}
+
 // /health marks a failure that only check/filter reads with filter, and
 // leaves the mark off a failure a check reads.
 func TestHealthMarksTheFailuresOnlyTheFilterReads(t *testing.T) {

@@ -88,6 +88,35 @@ type Snapshot struct {
 	// unchanged keeps the snapshot without generating it again.
 	treeKey policyir.Key
 	q       *queries
+	// failing names the parts of Module that fail on every check request,
+	// sorted; failingOnce builds it at the first denial that names it.
+	failing     []string
+	failingOnce sync.Once
+}
+
+// failingParts returns the names [unknownReason] gives the parts of
+// s.Module that fail on every check request: a PIP by its name, a policy as
+// "policy <id>", and a set as "set <id>", sorted and without duplicates. A
+// part only check/filter reads is not among them. The slice is shared and
+// must not be changed.
+func (s *Snapshot) failingParts() []string {
+	s.failingOnce.Do(func() {
+		for _, f := range s.Module.Failures {
+			switch {
+			case f.Filter:
+				// only check/filter reads it
+			case f.PIP != "":
+				s.failing = append(s.failing, string(f.PIP))
+			case f.Policy != "":
+				s.failing = append(s.failing, "policy "+string(f.Policy))
+			case f.Set != "":
+				s.failing = append(s.failing, "set "+string(f.Set))
+			}
+		}
+		slices.Sort(s.failing)
+		s.failing = slices.Compact(s.failing)
+	})
+	return s.failing
 }
 
 // queries are the prepared queries of one module text.
