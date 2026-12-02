@@ -18,7 +18,7 @@ vlsi
 
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   the configuration that fails to load because legacy would not store it, and its rule 2, the sets it isolates, which
-  ADR-0098 treats like a policy set that legacy never evaluates.
+  ADR-0098 treats like a policy set that legacy never evaluates, and whose target R15 keeps.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
   ADR-0093 R18, R19, and R21, the tenant rejected at its first pull, readiness, and the snapshot a tenant keeps after
   its candidate is rejected.
@@ -138,20 +138,24 @@ a tenant whose policy sets nest deeper than 8 levels.
   2. the policy set, where the text is one of these fields of the set;
   3. the set of simplified policies, where the text is one of these fields of the set or of one of its policies.
 
-  The `combiningAlgorithm` of `iterate` is not one of these fields. An isolated node keeps its target unless the blank
-  text is that target, and a node isolated by its own target matches every request that reaches it. A field that the
-  export leaves out is not blank: an absent field is read as the policy data defines an absent one. The decision of the
-  isolated node is an unknown value of ADR-0098, item 7, and the node is reported as R11 reports a node isolated under
-  R10, with the field, prefixed by its rule where a rule holds it, and a reason that says the field is blank, in place
-  of the pattern and the error. Where legacy answers 400 to every check of the tenant, as it does for a condition it
-  cannot parse, the agent lets the other nodes decide, and this departure allows more under ADR-0097 R5, as R12 item 2
-  does. No golden yet records what legacy answers for blank text in any of these fields.
+  The `combiningAlgorithm` of `iterate` is not one of these fields. An isolated node keeps its target under R15 unless
+  the blank text is that target, and a node isolated by its own target matches every request that reaches it. A field
+  that the export leaves out is not blank: an absent field is read as the policy data defines an absent one. The
+  decision of the isolated node is an unknown value of ADR-0098, item 7, and the node is reported as R11 reports a node
+  isolated under R10, with the field, prefixed by its rule where a rule holds it, and a reason that says the field is
+  blank, in place of the pattern and the error. Where legacy answers 400 to every check of the tenant, as it does for a
+  condition it cannot parse, the agent lets the other nodes decide, and this departure allows more under ADR-0097 R5, as
+  R12 item 2 does. No golden yet records what legacy answers for blank text in any of these fields.
 - **R14** (`translate`, `snapshot`). A candidate snapshot whose policy data holds a policy set nested deeper than level
   8, where a top-level set is at level 1, is rejected whole, as R1 rejects one, and is reported under R2, naming the
   first such set, with the reason `nested-sets` and the text `a set at depth 9, deeper than 8`. The tenant keeps its
   previous snapshot under ADR-0093 R21, which allows more under R7, or, where it has none, is not served under ADR-0093
   R18 and not ready under ADR-0093 R19. Every set counts, whatever its target, its `status`, or its `iterate`. Legacy
   evaluates a set at any depth. The list of R5 names this bound with the forms the agent cannot evaluate.
+- **R15** (`translate`, `snapshot`). A node isolated for a reason other than blank text in its own target, under R10,
+  R13, or ADR-0090 rule 2, keeps its target, except that a target holding a form the agent does not translate, one that
+  the agent refuses or lists as unsupported, becomes `true` and matches every request that reaches the node. Such a
+  target does not reject the candidate snapshot under R1.
 
 ### Justification
 
@@ -194,6 +198,11 @@ and `PERMIT_OVERRIDES` or `DENY_UNLESS_PERMIT`, so it grows exponentially with t
 2026-11-30 that the load limit and the bound of ADR-0099 R12 item 1 are both 8 levels. Refusing the tenant at load
 refuses `check/resource` with it, so one bound decides both endpoints, and every set counts because the load cannot
 know which targets a request makes true (R14).
+
+The decision of an isolated node is unknown whatever its target is, so a wider target can make the node deny more and
+never makes it allow. The owner decided on 2026-12-02 that a target the agent does not translate becomes `true` rather
+than stopping the tenant, and that every other target stays, so that the node does not answer for requests that its
+target excludes (R15).
 
 A release may evaluate part of the language, provided the part it does not evaluate is published, so that a project can
 check its policies before migration (R5).
