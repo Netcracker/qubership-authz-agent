@@ -676,6 +676,35 @@ func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyW
 	}
 }
 
+// A write decision of a set that denies under a target over a failed PIP,
+// beside a set that permits under a target that holds on a row or reads the
+// same PIP, permits the write on that row, where the read guarded by subject
+// denied is denied in check/resource; check/filter does not admit the read
+// either, though the target's failed part is not known before the row
+// (ADR-0099 R1).
+func TestAPermitUnderATargetOverTheResourceOrAFailedSourceKeepsTheReadOutOfTheFilter(t *testing.T) {
+	const pips = `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`
+	sets := []string{
+		railSet("w", "resourceType == 'doc' AND operation == 'write' AND subject.g == 'x'", "DENY_OVERRIDES", "",
+			[]string{railDenyPolicy}),
+		railSet("wp", "resourceType == 'doc' AND operation == 'write'", "DENY_UNLESS_PERMIT", "", nil,
+			railSet("wq", "resource.p == 'a' OR subject.g == 'y'", "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy})),
+		railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+			[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")}),
+	}
+	allow, decision, err := railAnswer(t, sets, railPIPFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allow || decision != "deny" {
+		t.Errorf("allow(read) of a resource whose p is a = %v, decision = %v; want false, deny", allow, decision)
+	}
+	fa, _ := filterCalls(t, strings.Join(sets, ",\n"), pips, "doc", "read", map[string]fixedAnswer{"g": {}})
+	if fa.Result == FilterAllow {
+		t.Errorf("filter = %s, want the row whose p is a left out", fa.Result)
+	}
+}
+
 // In check/filter a target that reads the resource is known on each row, so
 // a write decision that denies only on the rows its target matches is a
 // denial or not applicable on each row: subject denied over it is true, and

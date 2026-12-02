@@ -69,12 +69,12 @@ type Options struct {
 	// holds where the hi bound of some top-level node is permit; where the
 	// lo bound of the root is deny and its flag x K is not, so whether the
 	// root denies depends on a target over a failed source
-	// ([gen.unknownDenial]); where flag x J of the root's hi bound is permit,
-	// so whether it permits depends on such a target; or where a node or a rule over a failed value
-	// applies ([gen.flag], x E). decision is permit where allow holds;
-	// unknown where it does not but maybe does, so the denial depends on a
-	// value or a source the agent could not read, a part of
-	// [Module.Failures] included; deny otherwise.
+	// ([gen.unknownDenial]); where flag x J of the root's hi bound is
+	// permit, so the root may permit once each such target is false; or
+	// where a node or a rule over a failed value applies ([gen.flag], x E).
+	// decision is permit where allow holds; unknown where it does not but
+	// maybe does, so the denial depends on a value or a source the agent
+	// could not read, a part of [Module.Failures] included; deny otherwise.
 	Decision bool
 	// negateNotF makes every three-valued condition read where it is not
 	// false as the negation of its false rail ([cond.notF]), so that a test
@@ -1190,9 +1190,12 @@ func (g *gen) rowTarget(t *cond) bool {
 // (ADR-0099 R10), and not flag x K: the node is not applicable where the
 // target is false, so its denial depends on the failed value
 // ([gen.unknownDenial]). In check/filter a target that reads the resource
-// holds on some rows and not on others: the node's hi bound, and its flag x J
-// of the hi bound, may permit where the target is not false, and the hi
-// bound is deny only where the target is true.
+// holds on some rows and not on others: the node's hi bound and its flag x J
+// of the hi bound may permit where the target is not false, its failed part
+// included: whether a disjunct that reads the resource makes the target true
+// is not known before the row, so dropping the failed part could drop that
+// row's permit (ADR-0099 R1); the hi bound is deny only where the target is
+// true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
@@ -1572,9 +1575,10 @@ var sequentialFactors = 16
 // source read as false where it is unknown through the failure: a node
 // combines its children's J and K as the bounds combine their permit and
 // deny. Where lo is deny and K of the lo bound is not, whether the node
-// denies depends on that target ([gen.unknownDenial]). J of the hi bound
-// holds no flag x Q: a node under such a target is not applicable once the
-// target is false, whatever is below it.
+// denies depends on that target ([gen.unknownDenial]). J of the hi bound of
+// a node with such a target below it adds no flag x Q of its own: it reads
+// its children's J, and a child with no such target below it reads its hi
+// permit bound, Q included.
 //
 // The hi bound of a node no unknown value reaches (uncertain) is its lo
 // bound, and reads the same clauses.
