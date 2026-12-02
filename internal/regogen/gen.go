@@ -72,8 +72,8 @@ type Options struct {
 	// ([gen.unknownDenial]); where flag x J of the root's hi bound is
 	// permit, so the root may permit once each such target is false; where
 	// two or more such targets are unknown, or one whose value reads the pass
-	// of an iterate is unknown in two or more passes
-	// ([gen.manyFailedTargets]); or
+	// of an iterate is unknown in two or more passes, and one of them is on a
+	// node that can deny ([gen.manyFailedTargets]); or
 	// where a node or a rule over a failed value applies ([gen.flag], x E).
 	// decision is permit where allow holds; unknown where it does not but
 	// maybe does, so the denial depends on a value or a source the agent
@@ -1102,9 +1102,10 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	// decision that is a denial in one case and not applicable in the other
 	// gives subject allowed false and subject denied true in both. Where two
 	// or more such targets are unknown, or one whose value reads the pass of
-	// an iterate is unknown in two or more passes, the cases where some of
-	// them hold and others do not are not read, so the leaf is not false
-	// there either ([gen.manyFailedTargets]).
+	// an iterate is unknown in two or more passes, and one of them is on a
+	// node that can deny, the cases where some of them hold and others do not
+	// are not read, so the leaf is not false there either
+	// ([gen.manyFailedTargets]).
 	notP := ref(hi, true)
 	if g.failedDenialBelow(g.decRoots[name]) {
 		notP = g.productAll([]dnf{notP, ref(name+"_hiJ", true), ref(name+"_many", true)})
@@ -1162,7 +1163,7 @@ func (g *gen) unknownBelow(n *node) bool {
 // and subject allowed and denied over it are unknown there. A node that
 // cannot deny reads the same in both cases, so where no such target of a
 // node that can deny is unknown, the two cases are one. A caller reads it
-// only where a node that can deny has such a target ([gen.failedDenialBelow]).
+// only where [gen.failedDenialBelow] holds.
 //
 // The region is built target by target, as the union of the region before a
 // target and the product of the target's region with where one or more
