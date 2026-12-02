@@ -116,7 +116,10 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // failing the tenant. A top-level set becomes [PolicySet.Isolated] when another
 // top-level set of the tenant has the same policySetId, whatever the status of
 // the other, or when a policy, a rule, or a nested set in it names another
-// tenant. Top-level sets of one tenant and policySetId that are all identical
+// tenant. Such a set is read only to its policySetId, name, domain,
+// externalId, and target; no other key of it fails the tenant or is listed as
+// dropped.
+// Top-level sets of one tenant and policySetId that are all identical
 // are read as the first of them, since whichever is the tenant's own decides
 // alike. A PIP name the tenant declares more than once becomes one
 // declaration with [PIP.Isolated], unless every declaration of it is
@@ -248,6 +251,27 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 				setElement(i, head, "identical to the first top-level set of this policySetId, read once"))
 			continue
 		}
+		// Isolation for the policySetId or the tenant is decided before the
+		// typed decode, and such a set is read only to the fields
+		// isolatedSet keeps, so a set of another tenant can fail none of the
+		// sets of this one.
+		reason := ""
+		if n := t.setCount[head.ID]; n > 1 {
+			reason = fmt.Sprintf("the tenant has %d top-level sets with this policySetId", n)
+		} else {
+			reason = foreignElement(raw, *head.TenantID)
+		}
+		if reason != "" {
+			id := *head.TenantID
+			ps, err := isolatedSet(raw, reason)
+			if err != nil {
+				t.err = elementError("policy set", i, head.ID, err)
+				continue
+			}
+			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+reason))
+			t.sets = append(t.sets, ps)
+			continue
+		}
 		var s exportSet
 		unknown, err := decodeReporting(raw, &s)
 		if err != nil {
@@ -258,21 +282,6 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		for _, key := range unknown {
 			id := *head.TenantID
 			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "unknown key "+key))
-		}
-		reason := ""
-		if n := t.setCount[head.ID]; n > 1 {
-			reason = fmt.Sprintf("the tenant has %d top-level sets with this policySetId", n)
-		} else {
-			reason = foreignElement(&s, *head.TenantID)
-		}
-		if reason != "" {
-			id := *head.TenantID
-			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+reason))
-			t.sets = append(t.sets, &PolicySet{
-				ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-				Target: isolatedTarget(condition(s.Target, PlaceSetTarget, "")), Isolated: reason,
-			})
-			continue
 		}
 		if why := notGlobal(&s); why != "" {
 			t.err = elementError("policy set", i, head.ID, errors.New(why))
@@ -489,9 +498,10 @@ type exportHead struct {
 }
 
 // readHead reads the head of raw, with the status cut as [enumText] cuts it.
-// A field of the wrong type reads as absent,
-// so a set whose status is not a string fails its tenant when the set itself
-// is read.
+// A field of the wrong type reads as absent, so a set whose status is not a
+// string fails its tenant when the set itself is read; a top-level set
+// isolated for its policySetId or its tenant is read only to the fields
+// [FromRegular] names, which leave out status, and fails nothing for it.
 func readHead(raw json.RawMessage) *exportHead {
 	var fields struct {
 		TenantID    json.RawMessage `json:"tenantId"`
@@ -711,7 +721,7 @@ func blankReason(field string) string {
 // algorithmOf reads the name of a combining algorithm.
 func algorithmOf(a string) (Algorithm, error) {
 	if !slices.Contains(algorithms, Algorithm(a)) {
-		return "", fmt.Errorf("combiningAlgorithm %q unknown", a)
+		return "", fmt.Errorf("combiningAlgorithm %s unknown", quoted(a))
 	}
 	return Algorithm(a), nil
 }
@@ -774,32 +784,87 @@ func groupRefused(g *SimplifiedGroup, s *exportSet) string {
 	return ""
 }
 
-// foreignElement names the first policy, rule, or nested set in s whose
-// tenantId names a tenant other than tenant, or returns empty when there is
-// none. An empty tenantId names no tenant.
-func foreignElement(s *exportSet, tenant string) string {
-	foreign := func(id *string) bool { return id != nil && *id != "" && *id != tenant }
-	for i := range s.Policies {
-		p := &s.Policies[i]
-		if foreign(p.TenantID) {
-			return fmt.Sprintf("policy %s has tenantId %s", quoted(p.PolicyID), quoted(*p.TenantID))
+// foreignElement names the first policy, rule, or nested set of the top-level
+// set raw whose tenantId names a tenant other than tenant, or returns empty
+// when there is none: the policies and their rules first, then each nested
+// set and what it holds, in document order. A tenantId that is empty or not a
+// string names no tenant. It reads raw as plain JSON values, so a field of the
+// wrong type anywhere in the set leaves the answer unchanged. Where raw is not
+// one JSON value it returns empty, and reading the set fails its tenant.
+func foreignElement(raw json.RawMessage, tenant string) string {
+	// A number is kept as its text: decoded to float64, one past its range
+	// would fail the decode and hide the elements beside it.
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) != nil {
+		return ""
+	}
+	return foreignIn(v, tenant)
+}
+
+// foreignIn is [foreignElement] for the set v, decoded as plain JSON values.
+func foreignIn(v any, tenant string) string {
+	field := func(m map[string]any, key string) string {
+		s, _ := m[key].(string)
+		return s
+	}
+	list := func(m map[string]any, key string) []map[string]any {
+		var out []map[string]any
+		a, _ := m[key].([]any)
+		for _, e := range a {
+			if o, ok := e.(map[string]any); ok {
+				out = append(out, o)
+			}
 		}
-		for j := range p.Rules {
-			if r := &p.Rules[j]; foreign(r.TenantID) {
-				return fmt.Sprintf("rule %s has tenantId %s", quoted(r.RuleID), quoted(*r.TenantID))
+		return out
+	}
+	foreign := func(m map[string]any) bool { id := field(m, "tenantId"); return id != "" && id != tenant }
+	set, _ := v.(map[string]any)
+	for _, p := range list(set, "policies") {
+		if foreign(p) {
+			return fmt.Sprintf("policy %s has tenantId %s", quoted(field(p, "policyId")), quoted(field(p, "tenantId")))
+		}
+		for _, r := range list(p, "rules") {
+			if foreign(r) {
+				return fmt.Sprintf("rule %s has tenantId %s", quoted(field(r, "ruleId")), quoted(field(r, "tenantId")))
 			}
 		}
 	}
-	for i := range s.PolicySets {
-		k := &s.PolicySets[i]
-		if foreign(k.TenantID) {
-			return fmt.Sprintf("policy set %s has tenantId %s", quoted(k.PolicySetID), quoted(*k.TenantID))
+	for _, k := range list(set, "policySets") {
+		if foreign(k) {
+			return fmt.Sprintf("policy set %s has tenantId %s", quoted(field(k, "policySetId")), quoted(field(k, "tenantId")))
 		}
-		if reason := foreignElement(k, tenant); reason != "" {
+		if reason := foreignIn(k, tenant); reason != "" {
 			return reason
 		}
 	}
 	return ""
+}
+
+// isolatedSet reads the top-level set raw, isolated for reason, only to the
+// fields an isolated set keeps: its policySetId, name, domain, externalId, and
+// target. It reads them as it reads the fields of any set, so a value of the
+// wrong type among them is an error, and it ignores every other key of the
+// set, so none of them can fail the tenant.
+func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
+	var f struct {
+		PolicySetID string  `json:"policySetId"`
+		Name        string  `json:"name"`
+		Domain      string  `json:"domain"`
+		ExternalID  string  `json:"externalId"`
+		Target      *string `json:"target"`
+	}
+	if err := decodeExact(raw, &f); err != nil {
+		return nil, err
+	}
+	if f.Target != nil {
+		*f.Target = enumText(*f.Target)
+	}
+	return &PolicySet{
+		ID: f.PolicySetID, Name: f.Name, Domain: f.Domain, ExternalID: f.ExternalID,
+		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, "")), Isolated: reason,
+	}, nil
 }
 
 // set builds s. iterVar is the var of the innermost iterate around s, which
@@ -852,7 +917,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 	for i := range s.Policies {
 		p, err := cb.policy(cb.at.at(policies[i]), &s.Policies[i], inner)
 		if err != nil {
-			return nil, within(fmt.Sprintf("policy %q", s.Policies[i].PolicyID), err)
+			return nil, within("policy "+quoted(s.Policies[i].PolicyID), err)
 		}
 		ps.Policies = append(ps.Policies, p)
 	}
@@ -862,7 +927,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		kb.at, kb.nested = cb.at.at(sets[i]), cb.nested+1
 		k, err := kb.set(&s.PolicySets[i], inner)
 		if err != nil {
-			return nil, within(fmt.Sprintf("policy set %q", s.PolicySets[i].PolicySetID), err)
+			return nil, within("policy set "+quoted(s.PolicySets[i].PolicySetID), err)
 		}
 		ps.Sets = append(ps.Sets, k)
 	}
@@ -930,7 +995,7 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 		r := &p.Rules[i]
 		effect := Effect(textOf(r.Effect))
 		if !slices.Contains(effects, effect) {
-			return nil, fmt.Errorf("rule %q: effect %q unknown", r.RuleID, effect)
+			return nil, fmt.Errorf("rule %s: effect %s unknown", quoted(r.RuleID), quoted(string(effect)))
 		}
 		preds := predicates(r)
 		out.Rules = append(out.Rules, &Rule{
@@ -1040,7 +1105,7 @@ func notGlobal(s *exportSet) string {
 			}
 			name := fmt.Sprintf("rule %d of policy %d", j, i)
 			if r.RuleID != "" {
-				name = fmt.Sprintf("%q", r.RuleID)
+				name = quoted(r.RuleID)
 			}
 			return fmt.Sprintf("simplified policy %s has resourceType ALL and is not a global policy: %s", name, why)
 		}
@@ -1274,25 +1339,25 @@ func readPIP(raw json.RawMessage) (p *PIP, unknown []string, err error) {
 		p.Type = PIPGeneral
 	}
 	if !slices.Contains(pipTypes, p.Type) {
-		return nil, nil, fmt.Errorf("%q: pipType %q unknown", p.Name, p.Type)
+		return nil, nil, fmt.Errorf("%s: pipType %s unknown", quoted(p.Name), quoted(string(p.Type)))
 	}
 	var unsupported []string
 	switch h := present(e.Headers); {
 	case h == "":
 	case strings.HasPrefix(h, `"`):
 		if err := json.Unmarshal(e.Headers, &p.Headers); err != nil {
-			return nil, nil, fmt.Errorf("%q: headers: %w", p.Name, err)
+			return nil, nil, fmt.Errorf("%s: headers: %w", quoted(p.Name), err)
 		}
 	case strings.HasPrefix(h, "["):
 		var names []string
 		if err := json.Unmarshal(e.Headers, &names); err != nil {
-			return nil, nil, fmt.Errorf("%q: headers: %w", p.Name, err)
+			return nil, nil, fmt.Errorf("%s: headers: %w", quoted(p.Name), err)
 		}
 		p.Headers = strings.Join(names, ",")
 	case strings.HasPrefix(h, "{"):
 		unsupported = append(unsupported, "headers object")
 	default:
-		return nil, nil, fmt.Errorf("%q: headers %s is neither a string, a list, nor an object", p.Name, h)
+		return nil, nil, fmt.Errorf("%s: headers %s is neither a string, a list, nor an object", quoted(p.Name), clip(h))
 	}
 	if e.RequestAttributes != nil {
 		p.RequestAttributes = make(map[string]string, len(e.RequestAttributes))
