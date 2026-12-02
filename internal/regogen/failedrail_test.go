@@ -446,6 +446,8 @@ func TestANodeThatCanDenyUnderATargetOverAFailedSourceGivesTheDecisionUnknown(t 
 				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, []string{railAllowPolicy},
 				railSet("s", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{railDenyPolicy}))}},
 	}
+	unevaluated := railSet("it", "true", "DENY_UNLESS_PERMIT",
+		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
 	type treeCase struct {
 		name     string
 		sets     []string
@@ -464,6 +466,9 @@ func TestANodeThatCanDenyUnderATargetOverAFailedSourceGivesTheDecisionUnknown(t 
 		{"a DENY rule under the target, alone in a DENY_OVERRIDES policy", []string{
 			railSet("s", "true", "DENY_OVERRIDES", "", []string{strings.Replace(denyRuleUnder("subject.g == 'x'"),
 				"PERMIT_UNLESS_DENY", "DENY_OVERRIDES", 1)})}, false, "unknown"},
+		{"a policy that denies under the target, beside an unevaluated set", []string{
+			railSet("s", "true", "DENY_OVERRIDES", "", []string{strings.Replace(railDenyPolicy, `"target": "true"`,
+				`"target": "subject.g == 'x'"`, 1)}, unevaluated)}, false, "unknown"},
 		{"a set that denies under the target, nested in a set that applies", []string{
 			railSet("o", "true", "DENY_OVERRIDES", "", nil,
 				railSet("s", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{railDenyPolicy}))}, false, "unknown"},
@@ -536,6 +541,9 @@ func TestANodeThatCanDenyUnderATargetOverAFailedSourceGivesTheDecisionUnknown(t 
 			[]string{railSet("s", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{railDenyPolicy})}},
 		{"a DENY rule under the target, alone in a DENY_OVERRIDES policy",
 			[]string{railSet("s", "true", "DENY_OVERRIDES", "", []string{denyRuleOf("DENY_OVERRIDES")})}},
+		{"a policy that denies under the target, beside an unevaluated set", []string{
+			railSet("s", "true", "DENY_OVERRIDES", "", []string{strings.Replace(railDenyPolicy, `"target": "true"`,
+				`"target": "subject.g == 'x'"`, 1)}, unevaluated)}},
 	}
 	answered = append(answered, permitsWhereFalse...)
 	for _, c := range answered {

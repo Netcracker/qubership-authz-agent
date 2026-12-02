@@ -69,7 +69,8 @@ type Options struct {
 	// holds where the hi bound of some top-level node is permit; where the
 	// lo bound of the root is deny and its flag x K is not, so whether the
 	// root denies depends on a target over a failed source
-	// ([gen.unknownDenial]); or where a node or a rule over a failed value
+	// ([gen.unknownDenial]); where flag x J of the root's hi bound is permit,
+	// so whether it permits depends on such a target; or where a node or a rule over a failed value
 	// applies ([gen.flag], x E). decision is permit where allow holds;
 	// unknown where it does not but maybe does, so the denial depends on a
 	// value or a source the agent could not read, a part of
@@ -365,7 +366,13 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 			if err != nil {
 				return nil, err
 			}
-			maybes = append(maybes, g.unknownDenial(lo, known))
+			// where the root may permit once each target over a failed
+			// source is false, whether it permits depends on that target
+			permits, err := g.flag(root, "hi", "J")
+			if err != nil {
+				return nil, err
+			}
+			maybes = append(maybes, g.unknownDenial(lo, known), permits)
 		}
 		if !anyFailed.isFalse() {
 			maybes = append(maybes, failedRef)
