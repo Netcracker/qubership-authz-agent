@@ -369,7 +369,7 @@ func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 			switch {
 			case pass:
 				v := "_"
-				if readsPass(dnf{c}) {
+				if g.readsPass(dnf{c}) {
 					v = "p"
 				}
 				b.WriteString("\tsome i, " + v + " in input." + memberScopePasses + "\n")
@@ -578,7 +578,7 @@ func (fg *filterGen) record(key string, d dnf) {
 func (fg *filterGen) passKeys() map[string]bool {
 	out := map[string]bool{}
 	for key := range fg.inIterate {
-		if readsPass(fg.t[key]) || readsPass(fg.f[key]) {
+		if fg.g.readsPass(fg.t[key]) || fg.g.readsPass(fg.f[key]) {
 			out[key] = true
 		}
 	}

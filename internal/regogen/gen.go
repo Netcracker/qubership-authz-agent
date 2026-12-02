@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/open-policy-agent/opa/v1/ast"
+
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -264,6 +266,8 @@ type gen struct {
 
 	uncertainMemo map[*node]bool
 	failsMemo     map[*node]bool
+	// passReads memoizes [gen.exprReadsPass] by the text of an expression.
+	passReads map[string]bool
 
 	// filter is set while the generator translates the tree for
 	// check/filter, where a comparison that reads the resource is unknown.
@@ -1704,17 +1708,46 @@ decision := "permit" if {
 } else := "deny"
 `
 
-// readsPass reports whether a clause of d reads the pass p.
-func readsPass(d dnf) bool {
+// readsPass reports whether a clause of d reads the variable p, the pass of
+// an iterate, as a parse of each expression finds it: a string literal that
+// holds "p." reads no pass.
+func (g *gen) readsPass(d dnf) bool {
 	for _, c := range d {
 		for _, e := range c {
-			if strings.Contains(e.text, "p.") || strings.Contains(e.text, "(p)") {
+			if g.exprReadsPass(e.text) {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+// exprReadsPass reports whether the expression text reads the variable p.
+func (g *gen) exprReadsPass(text string) bool {
+	if r, ok := g.passReads[text]; ok {
+		return r
+	}
+	// every expression the generator writes parses; one that did not would
+	// be read as reading the pass, so its rule would keep the parameter p
+	// and its status would be answered once per pass, as the same answer
+	reads := true
+	if x, err := ast.ParseExpr(text); err == nil {
+		reads = false
+		ast.WalkVars(x, func(v ast.Var) bool {
+			reads = reads || v == passVar
+			return reads
+		})
+	}
+	if g.passReads == nil {
+		g.passReads = map[string]bool{}
+	}
+	g.passReads[text] = reads
+	return reads
+}
+
+// passVar is the variable that holds the pass of an iterate in a rule that
+// reads it.
+const passVar = ast.Var("p")
 
 func clauseText(name string, c clause) string {
 	if len(c) == 0 {
@@ -1787,7 +1820,7 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 		head, any, of := name, name, func(n string) string { return n }
 		if g.params[name] {
 			head, any, of = name+"(p)", name+"(_)", func(n string) string { return n + "(p)" }
-			if !readsPass(body) && len(body) <= g.opt.AliasClauses {
+			if !g.readsPass(body) && len(body) <= g.opt.AliasClauses {
 				// a strict compiler refuses an argument the body never reads;
 				// an alias passes p on, so it keeps it
 				head = any
