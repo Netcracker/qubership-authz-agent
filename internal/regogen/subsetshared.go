@@ -17,6 +17,7 @@ package regogen
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -27,24 +28,25 @@ import (
 	"authz-agent/internal/policyir"
 )
 
-// Where the items of a bulk request share both lists of IS SUBSET or
-// CONTAINS ANY, the comparison has one answer for every item, yet the module
-// evaluates it per item, and a walk of either list per item costs the bulk
-// its items times the list. Where neither list comes from the network, the
-// subject groups decide it once per request. Otherwise the module calls
-// nc.list.compare, whose result the items of a bulk share.
+// A comparison whose operands read nothing that differs between the items
+// of a bulk request has one answer for every item, yet the module evaluates
+// it per item, and a walk of a list per item costs the bulk its items times
+// the list. Every template that walks the list of one side and looks its
+// elements up in the other therefore chooses its form by [perItem] alone:
+//
+//   - where one side differs per item and the other does not, the walk takes
+//     the side that differs ([walkedSide], [sharedLeft]), and the shared one
+//     is looked up by key or through its ids (subsetByIDs, eqAll);
+//   - where neither side differs per item ([sharedWalk]), the walk carries
+//     the call of nc.list.compare, whose result the items share, as its once
+//     form, and the leaf decides: the subject groups answer a leaf whose
+//     every expression has a group test, and any other leaf takes the once
+//     form of each walk ([answerOnce]);
+//   - otherwise each item walks its own value.
 
 // perItem reports whether the value of the side may differ between the items
-// of a bulk: a resource attribute, a lazily read resource path, the value an
-// iterate's pass binds, and a GENERAL or FILTERED PIP whose call reads the
-// item's resource ([pipReadsItem]). A literal, a value of the subject, and
-// any other PIP are one value for every item.
-func (s *side) perItem() bool {
-	if s.ref == nil {
-		return false
-	}
-	return s.readsResource() || s.ref.Path != "" || s.ref.Pass || s.ref.pip != nil && pipReadsItem(s.ref.pip)
-}
+// of a bulk request ([perItem]); a literal is one value for every item.
+func (s *side) perItem() bool { return s.ref != nil && perItem(s.ref) }
 
 // pipReadsItem reports whether the call of the PIP decl carries the item's
 // resource: a requestAttribute that is one placeholder of the resource, as
@@ -69,25 +71,58 @@ func pipReadsItem(decl *policyir.PIP) bool {
 }
 
 // sharedLeft reports whether the left reference is one value for every item
-// of a bulk while the right one differs per item, so that the module walks
-// the right list and looks its elements up in an index of the left one.
+// of a bulk while the right side differs per item, so that the module walks
+// the right side and looks its elements up in the left one.
 func sharedLeft(L, R *side) bool {
-	return L.ref != nil && R.ref != nil && !L.perItem() && R.perItem()
+	return L.ref != nil && !L.perItem() && R.perItem()
 }
 
-// sharedPair reports whether both references are one value for every item of
-// a bulk and one of them comes from the network, which the subject groups do
-// not read, so that the module calls nc.list.compare.
-func sharedPair(L, R *side) bool {
-	return L.ref != nil && R.ref != nil && !L.perItem() && !R.perItem() && (L.ref.Network || R.ref.Network)
+// sharedWalk reports whether the walk of the list of the reference it against
+// the side other reads nothing that differs per item, so that its answer is
+// one for every item of a bulk request. A walk over a literal costs the
+// policy, not the request, and needs no once form.
+func sharedWalk(it, other *side) bool {
+	return it.ref != nil && !it.perItem() && !other.perItem()
 }
 
-// The comparisons nc.list.compare decides: IS SUBSET over the element_alts of
-// the left side and the subset_index of the right one, and CONTAINS ANY over
-// the element_own_keys of one side and the element_keys of the other.
+// onceText returns text, the once form of a walk of it against other, where
+// the walk is shared ([sharedWalk]), and "" otherwise.
+func onceText(it, other *side, text string) string {
+	if sharedWalk(it, other) {
+		return text
+	}
+	return ""
+}
+
+// answerOnce returns d with each expression that has a once form replaced by
+// it, for a leaf the subject groups do not answer. Two expressions of one walk
+// share their once form, so the clause keeps one of them.
+func answerOnce(d dnf) dnf {
+	out := make(dnf, 0, len(d))
+	for _, c := range d {
+		r := make(clause, len(c))
+		for i, e := range c {
+			if e.once != "" {
+				e.text, e.test, e.once = e.once, nil, ""
+			}
+			r[i] = e
+		}
+		out = append(out, conj(r))
+	}
+	return union(out)
+}
+
+// The walks nc.list.compare decides, each over the field of the walked side
+// first and the field of the side it looks up second: IS SUBSET over
+// element_alts and subset_index, CONTAINS ANY over element_own_keys and
+// element_keys, or over element_alts and element_index where a list or an
+// object takes part, and == over eq_alts and eq_index, which holds where each
+// deep of the first has an equal one in the second.
 const (
-	compareSubset = "subset"
-	compareAny    = "any"
+	compareSubset  = "subset"
+	compareAny     = "any"
+	compareDeepAny = "deepany"
+	compareEq      = "eq"
 )
 
 // regoCompare is the Rego text of nc.list.compare of kind over the fields x
@@ -192,6 +227,26 @@ func listCompare(kind string, x, y *ast.Term) (bool, error) {
 			return false, errNotAField
 		}
 		return own.Until(keys.Contains), nil
+	case compareDeepAny:
+		alts, err := altsOf(x)
+		if err != nil {
+			return false, err
+		}
+		ix, err := deepIndexOf(y)
+		if err != nil {
+			return false, err
+		}
+		return deepAny(alts, ix), nil
+	case compareEq:
+		ds, err := deepsOf(x)
+		if err != nil {
+			return false, err
+		}
+		ix, err := deepIndexOf(y)
+		if err != nil {
+			return false, err
+		}
+		return !slices.ContainsFunc(ds, func(d deep) bool { return !ix.has(d) }), nil
 	}
 	return false, fmt.Errorf("nc.list.compare: unknown kind %q", kind)
 }
@@ -205,20 +260,30 @@ func altsOf(t *ast.Term) ([][]deep, error) {
 	out := make([][]deep, 0, a.Len())
 	var err error
 	a.Foreach(func(e *ast.Term) {
-		ds, ok := e.Value.(*ast.Array)
-		if !ok {
-			err = errNotAField
-			return
+		ds, e2 := deepsOf(e)
+		if e2 != nil {
+			err = e2
 		}
-		alt := make([]deep, 0, ds.Len())
-		ds.Foreach(func(d *ast.Term) {
-			x, e := deepFromTerm(d)
-			if e != nil {
-				err = e
-			}
-			alt = append(alt, x)
-		})
-		out = append(out, alt)
+		out = append(out, ds)
+	})
+	return out, err
+}
+
+// deepsOf reads the term of a list of deeps ([deepsTerm]) back: an element of
+// element_alts, or an eq_alts field.
+func deepsOf(t *ast.Term) ([]deep, error) {
+	a, ok := t.Value.(*ast.Array)
+	if !ok {
+		return nil, errNotAField
+	}
+	out := make([]deep, 0, a.Len())
+	var err error
+	a.Foreach(func(d *ast.Term) {
+		x, e := deepFromTerm(d)
+		if e != nil {
+			err = e
+		}
+		out = append(out, x)
 	})
 	return out, err
 }

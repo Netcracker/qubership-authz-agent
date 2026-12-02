@@ -39,9 +39,12 @@ type Bulk struct {
 	fields map[string]*ast.Term
 	top    [][2]*ast.Term
 	// m and req are the module and the shared request, which the calls of
-	// its GENERAL and FILTERED PIPs read with each item's body.
-	m   *Module
-	req Request
+	// its GENERAL and FILTERED PIPs read with each item's body. readers lists
+	// the PIPs whose call reads the item ([pipReadsItem]); in.calls holds
+	// the requests of the others, which every item shares.
+	m       *Module
+	req     Request
+	readers []*Ref
 	// views holds the [resourceView] of each resource an item has carried,
 	// by [identity]; mu guards it.
 	mu    sync.Mutex
@@ -50,9 +53,38 @@ type Bulk struct {
 	// read, by the call and the options of the record ([answerRecord]); mu
 	// guards it.
 	answers map[string]sharedAnswer
+	// keys holds the key of answers for each pair of a call and its options
+	// that the items have passed as objects ([Bulk.callKey]); mu guards it.
+	keys map[[2]ast.Object]string
 	// compared holds each result of nc.list.compare that the items have
 	// called for ([Bulk.compare]); mu guards it.
 	compared map[compareKey]bool
+}
+
+// callKey returns the key of answers for the call q read with opts: the
+// text of both. The items of b pass one object for a call that reads no part
+// of them, so the text of a pair of objects is computed once per request.
+func (b *Bulk) callKey(q, opts *ast.Term) string {
+	qo, ok := q.Value.(ast.Object)
+	oo, ok2 := opts.Value.(ast.Object)
+	if !ok || !ok2 {
+		return q.String() + "\x00" + opts.String()
+	}
+	id := [2]ast.Object{qo, oo}
+	b.mu.Lock()
+	k, ok := b.keys[id]
+	b.mu.Unlock()
+	if ok {
+		return k
+	}
+	k = q.String() + "\x00" + opts.String()
+	b.mu.Lock()
+	if b.keys == nil {
+		b.keys = make(map[[2]ast.Object]string)
+	}
+	b.keys[id] = k
+	b.mu.Unlock()
+	return k
 }
 
 // sharedAnswer is the record of an answer of a source as a term, and
@@ -115,12 +147,11 @@ type resourceView struct {
 	// pathsMu guards it, since the items are evaluated concurrently.
 	pathsMu sync.Mutex
 	paths   map[pathKey]*ast.Term
-	// calls and pipValues are the [Input] members of the same names, which
+	// calls is the [Input] member of the same name, which
 	// [resourceView.setCalls] builds at the first item that carries the
 	// resource.
 	callsOnce sync.Once
 	calls     ast.Object
-	pipValues map[string]Resolved
 }
 
 // listKey identifies a non-empty list by its first element and length.
@@ -222,20 +253,49 @@ func (v *resourceView) path(p string, read fieldSet) (*ast.Term, error) {
 // alone.
 func (v *resourceView) setCalls(b *Bulk, in *Input) {
 	v.callsOnce.Do(func() {
-		req := b.req
-		req.Body = Body{Resource: v.resource, HasResource: true}
-		own := &Input{}
-		// NewBulk checked the values setCalls requires
-		_ = own.setCalls(b.m, &req)
-		v.calls, v.pipValues = own.calls, own.pipValues
+		v.calls = b.itemCalls(Body{Resource: v.resource, HasResource: true})
 	})
-	in.calls, in.pipValues = v.calls, v.pipValues
+	in.calls, in.pipValues = v.calls, b.in.pipValues
+}
+
+// itemCalls returns the requests of the PIPs for an item whose body is body:
+// the shared requests of the PIPs whose call reads no part of the item, which
+// NewBulk built once, and a request of each other PIP built from body.
+func (b *Bulk) itemCalls(body Body) ast.Object {
+	if len(b.readers) == 0 {
+		return b.in.calls
+	}
+	req := b.req
+	req.Body = body
+	own := make(map[string]*ast.Term, len(b.readers))
+	for _, r := range b.readers {
+		own[r.ID] = pipCall(r, &req, b.m.pips)
+	}
+	o := ast.NewObjectWithCapacity(b.in.calls.Len())
+	b.in.calls.Foreach(func(k, v *ast.Term) {
+		if t, ok := own[string(k.Value.(ast.String))]; ok {
+			v = t
+		}
+		o.Insert(k, v)
+	})
+	return o
 }
 
 // itemOperand reports whether each item of a bulk request resolves r from
 // its own body.
 func itemOperand(r *Ref) bool {
 	return r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType || resourceOperand(r)
+}
+
+// perItem reports whether the items of a bulk request may give r different
+// values: an operand each item resolves from its body ([itemOperand]), a
+// lazily read resource path, the value an iterate's pass binds, and a GENERAL
+// or FILTERED PIP whose call reads the item's resource ([pipReadsItem]). Any
+// other reference, the subject's attributes and every other source, is one
+// value for every item. Every template that compares lists chooses its form
+// by it.
+func perItem(r *Ref) bool {
+	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && pipReadsItem(r.pip)
 }
 
 // NewBulk projects the part of a bulk request that its items share. req
@@ -266,6 +326,11 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 		delete(in.Records, r.ID)
 	}
 	b.in, b.m, b.req = in, m, shared
+	for _, r := range m.Refs {
+		if r.pip != nil && pipReadsItem(r.pip) {
+			b.readers = append(b.readers, r)
+		}
+	}
 	b.fields = make(map[string]*ast.Term, len(recordFields))
 	for f, o := range fieldObjects(m.Refs, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
@@ -332,10 +397,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		in.view.setCalls(b, in)
 		return in, nil
 	}
-	req := b.req
-	req.Body = body
-	// NewBulk checked the values setCalls requires
-	_ = in.setCalls(b.m, &req)
+	in.calls, in.pipValues = b.itemCalls(body), b.in.pipValues
 	return in, nil
 }
 

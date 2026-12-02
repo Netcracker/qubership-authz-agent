@@ -60,21 +60,16 @@ func (ix *idIndex) add(id int, ds []deep) {
 	}
 }
 
-// tooBig reports whether a lookup in ix may read more than maxLookup groups
-// and ids of one shape, which a value of a request that holds ix fails on, as
-// [deepIndex.tooBig] decides for a deepIndex; a record without the index has none to look up. A lookup reads the bare ids of the shape and every group
-// of it, and returns up to every id filed in a group, each of which the
-// entries of all its leaves hold. Deeps of one shape are numerically equal
-// and differ only in how a numeric string spells its number, so a list that
-// holds no two spellings of one number has one id per shape, unless
-// elements that differ share a text: a string, a list, and an object with the
-// same structure text, or true and "true".
-func (ix *idIndex) tooBig() bool {
-	_, over := ix.overShape()
-	return over
-}
-
-// overShape returns the least shape of ix that makes it [idIndex.tooBig].
+// overShape returns the least shape of ix whose lookup may read more than
+// maxLookup groups and ids, and whether there is one; a value of a request
+// that holds such an index fails. A nil ix has no shape over the bound. A
+// lookup reads the bare ids of the shape and every group of it, and returns
+// up to every id filed in a group, each of which the entries of all its
+// leaves hold. Deeps of one shape are numerically equal and differ only in
+// how a numeric string spells its number, so a list that holds no two
+// spellings of one number has one id per shape, unless elements that differ
+// share a text: a string, a list, and an object with the same structure
+// text, or true and "true".
 func (ix *idIndex) overShape() (string, bool) {
 	if ix == nil {
 		return "", false
@@ -209,6 +204,11 @@ const deepIDsName = "deep_ids"
 // equality: the bare ids of the shape of a, and those of the groups of the
 // shape, which deep_group_ids finds as deep_group_hit does, by probing the
 // texts at the leaves where a has texts or by scanning a large group.
+// deep_group_ids and deep_group_hit keep their own probes because a Rego
+// function returns one value: a probe both could call would build the set of
+// the entries it finds, and deep_hit, which runs for every element a list
+// comparison looks up and stops at the first entry it finds, would pay for
+// that set.
 const deepIDFunctions = `
 deep_ids(a, ix) := {i | some i in object.get(ix[2], a[0], [])} | {i |
 	some g in object.get(ix[1], a[0], [])

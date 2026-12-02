@@ -135,7 +135,7 @@ func stringAlias(s string) deep { return deep{shape: "x:" + strconv.Quote(legacy
 // at one of them scans the group. Matching texts where either side may lack
 // one has no lookup that is linear in general, so what one lookup in a shape
 // reads, its groups and the deeps it may scan, is bounded
-// ([deepIndex.tooBig]).
+// ([deepIndex.overShape]).
 //
 // The groups of an [idIndex] carry with each texts the ids of the elements
 // whose deeps have them.
@@ -188,8 +188,9 @@ func (ix deepIndex) add(d deep) {
 func (ix deepIndex) file(d deep, id int) {
 	gs := ix[d.shape]
 	if len(gs) > maxLookup {
-		// tooBig already holds, and the index is never read; looking the
-		// group up would cost the number of groups per deep
+		// the index is over the bound of a lookup ([deepIndex.overShape])
+		// and is never read; looking the group up would cost the number of
+		// groups per deep
 		return
 	}
 	leaves := slices.Sorted(maps.Keys(d.texts))
@@ -285,17 +286,12 @@ func (g *textGroup) find(d deep) []*textEntry {
 	return out
 }
 
-// tooBig reports whether a lookup in ix may read more than maxLookup groups
-// and scanned deeps of one shape, which a value of a request that holds ix
-// fails on. A lookup reads every group of the shape, and scans the deeps of a
-// group of more than maxSubsetLeaves leaves. A list whose elements of one
-// shape spell their numbers alike has one group per shape.
-func (ix deepIndex) tooBig() bool {
-	_, over := ix.overShape()
-	return over
-}
-
-// overShape returns the least shape of ix that makes it [deepIndex.tooBig].
+// overShape returns the least shape of ix whose lookup may read more than
+// maxLookup groups and scanned deeps, and whether there is one; a value of a
+// request that holds such an index fails. A lookup reads every group of the
+// shape, and scans the deeps of a group of more than maxSubsetLeaves leaves.
+// A list whose elements of one shape spell their numbers alike has one group
+// per shape.
 func (ix deepIndex) overShape() (string, bool) {
 	return leastOver(maps.Keys(ix), func(shape string) int { return ix.lookupCost(ix[shape], false) })
 }

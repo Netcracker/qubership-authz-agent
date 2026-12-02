@@ -732,7 +732,7 @@ func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
 		}
 		return rec.term(), nil
 	}
-	return in.bulk.answer(q.String()+"\x00"+opts.String(), failed, build)
+	return in.bulk.answer(in.bulk.callKey(q, opts), failed, build)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of
