@@ -81,7 +81,7 @@ func parseFilter(expr string, reads *[]string) (predicate, error) {
 		}
 		// the parts are the operands Jayway reads only where no separator
 		// stands inside a literal
-		operands := cutsOutsideLiterals(expr, cuts)
+		operands := cutsOutsideLiterals(expr, cuts, nil)
 		var first error
 		for i, part := range parts {
 			p, err := parseFilter(part, reads)

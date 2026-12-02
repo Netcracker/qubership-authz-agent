@@ -38,8 +38,9 @@
 // # Steps
 //
 //   - .key and ['key'] select a member. A key after a dot holds letters,
-//     digits, _, -, and any of : $ ~ @ ! & |; after its first character it
-//     may also hold *. A key of digits is a key, not an index: .roles.1 reads
+//     digits, _, -, any of : $ ~ @ ! & | /, and the comma; after its first
+//     character it may also hold *. A / there is part of the key and opens no regular
+//     expression. A key of digits is a key, not an index: .roles.1 reads
 //     the member "1" of an object. A bracket step may follow a dot, as in
 //     .[*] and .a.['k']. A key in brackets is unescaped as Jayway does, so
 //     ['a\nb'] reads the member whose key holds a newline.
@@ -206,10 +207,11 @@ var (
 // cutsOutsideLiterals reports whether s ends outside every quoted string and
 // /…/ regular expression, and every byte offset in the ascending cuts falls
 // outside them too. Inside a quoted string or a regular expression a
-// backslash escapes the next byte, and the other delimiters are text. A cut
-// inside a nested filter counts as outside: the text there is syntax Jayway
-// compiles too.
-func cutsOutsideLiterals(s string, cuts []int) bool {
+// backslash escapes the next byte, and the other delimiters are text. A byte
+// whose text entry is true opens no literal, as a / in the key of a dot step
+// does; a nil text marks no byte. A cut inside a nested filter counts as outside:
+// the text there is syntax Jayway compiles too.
+func cutsOutsideLiterals(s string, cuts []int, text []bool) bool {
 	var open byte // the quote or the slash that opened the current literal
 	next := 0
 	for i := 0; i < len(s); i++ {
@@ -227,11 +229,18 @@ func cutsOutsideLiterals(s string, cuts []int) bool {
 			case open:
 				open = 0
 			}
-		case c == '\'' || c == '"' || c == '/':
+		case (c == '\'' || c == '"' || c == '/') && (text == nil || !text[i]):
 			open = c
 		}
 	}
 	return open == 0 && next == len(cuts)
+}
+
+// opensLiterals reports whether the token t of a path may open a quoted
+// string or a regular expression. A step in brackets and a filter may. A key
+// after one dot or two, which holds a / as text, and a function may not.
+func opensLiterals(t string) bool {
+	return strings.HasPrefix(t, "[") || strings.HasPrefix(t, ".[")
 }
 
 // Compile parses path. It returns an error that wraps [ErrUnsupported] for a
@@ -275,7 +284,15 @@ func compile(path string, rootKey bool) (*Path, error) {
 		off += len(toks[i-1])
 		starts[i] = off
 	}
-	steps := cutsOutsideLiterals(path, starts)
+	text := make([]bool, len(path))
+	for i, t := range toks {
+		if !opensLiterals(t) {
+			for j := range len(t) {
+				text[starts[i]+j] = true
+			}
+		}
+	}
+	steps := cutsOutsideLiterals(path, starts, text)
 	var unsupported error
 	for pos, t := range toks {
 		s, err := parseStep(t, pos == 0 && !rootKey)
