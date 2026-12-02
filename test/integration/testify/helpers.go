@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -395,4 +396,22 @@ func DoHTTPFull(method, rawURL string, headers map[string]string, body interface
 		return resp.StatusCode, nil, bodyBytes, resp.Header.Clone(), err
 	}
 	return resp.StatusCode, respBody, bodyBytes, resp.Header.Clone(), nil
+}
+
+// MetricSeries returns, sorted, the series of the metric family named name in
+// a Prometheus text exposition: each sample line of the family up to its
+// value, such as `name{label="value"}`. A family with no sample gives nil.
+func MetricSeries(exposition []byte, name string) []string {
+	var series []string
+	for _, line := range strings.Split(string(exposition), "\n") {
+		sample, _, found := strings.Cut(line, " ")
+		if !found || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if sample == name || strings.HasPrefix(sample, name+"{") {
+			series = append(series, sample)
+		}
+	}
+	slices.Sort(series)
+	return series
 }

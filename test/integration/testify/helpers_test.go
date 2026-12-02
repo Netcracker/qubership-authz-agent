@@ -17,6 +17,7 @@ package runtimetest
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,30 @@ func TestRequestAgentPull_ReportsAnUnreachableAgent(t *testing.T) {
 
 	if loaded, err := RequestAgentPull(url); loaded || err == nil {
 		t.Errorf("RequestAgentPull(%q) = %v, %v with the server closed; want false and an error", url, loaded, err)
+	}
+}
+
+func TestMetricSeriesListsTheSamplesOfOneFamily(t *testing.T) {
+	exposition := []byte(`# HELP authz_agent_policy_tenants Tenants by the snapshot they answer from.
+# TYPE authz_agent_policy_tenants gauge
+authz_agent_policy_tenants{snapshot="none"} 0
+authz_agent_policy_tenants{snapshot="current"} 2
+authz_agent_policy_tenants_total 7
+go_goroutines 12
+`)
+
+	got := MetricSeries(exposition, "authz_agent_policy_tenants")
+
+	want := []string{`authz_agent_policy_tenants{snapshot="current"}`, `authz_agent_policy_tenants{snapshot="none"}`}
+	if !slices.Equal(got, want) {
+		t.Errorf("MetricSeries(authz_agent_policy_tenants) = %q, want %q", got, want)
+	}
+}
+
+func TestMetricSeriesOfAFamilyWithNoSampleIsEmpty(t *testing.T) {
+	exposition := []byte("# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\ngo_goroutines 12\n")
+
+	if got := MetricSeries(exposition, "authz_agent_policy_tenants"); got != nil {
+		t.Errorf("MetricSeries(authz_agent_policy_tenants) = %q, want nil", got)
 	}
 }
