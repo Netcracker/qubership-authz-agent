@@ -1106,12 +1106,12 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	}
 	if !a.Denied {
 		return leafRails{t: g.product(ref(name+"_loP", false), known), f: g.product(notP, known),
-			threeValued: three}, nil
+			threeValued: three, undecided: three}, nil
 	}
 	// denied: deny is true, permit false, and not applicable is
 	// denied_without_decision, true
 	return leafRails{t: g.product(notP, known), f: g.product(ref(name+"_loP", false), known),
-		threeValued: three}, nil
+		threeValued: three, undecided: three}, nil
 }
 
 // fails reports whether n or a node below it may have a failed value by
@@ -1225,13 +1225,14 @@ func (g *gen) failedDenialBelow(n *node) bool {
 
 // uncertain reports whether the lo and hi bounds of n can differ: n or a node
 // below it may be unknown by itself ([node.own]), a rule condition at or
-// below n is three-valued, or, in check/filter, a target at or below n reads
-// the resource ([gen.targetRail]).
+// below n is three-valued, a target at or below n reads subject allowed or
+// denied over a decision that may be unknown, or, in check/filter, a target
+// at or below n reads the resource ([gen.targetRail]).
 func (g *gen) uncertain(n *node) bool {
 	if u, ok := g.uncertainMemo[n]; ok {
 		return u
 	}
-	u := n.own != nil || g.rowTarget(n.tgt)
+	u := n.own != nil || g.rowTarget(n.tgt) || undecidedTarget(n.tgt)
 	switch n.kind {
 	case kindRule:
 		u = u || n.cond.three
@@ -1242,6 +1243,13 @@ func (g *gen) uncertain(n *node) bool {
 	}
 	g.uncertainMemo[n] = u
 	return u
+}
+
+// undecidedTarget reports whether target t reads subject allowed or denied
+// over a decision that may be unknown, so that t may be an unknown value of
+// item 4 of ADR-0098.
+func undecidedTarget(t *cond) bool {
+	return t != nil && t.isTrue == nil && anyLeaf(t, func(l leafRails) bool { return l.undecided })
 }
 
 // rowTarget reports whether target t reads the resource in check/filter,
@@ -1266,10 +1274,28 @@ func (g *gen) rowTarget(t *cond) bool {
 // filter does not know whether a disjunct over the resource holds, so
 // reading the failed disjunct as false would drop that row's permit
 // (ADR-0099 R1). The hi bound is deny only where the target is true.
+//
+// A target that reads subject allowed or denied over a decision that may be
+// unknown is itself an unknown value there, not a failed one (item 4 of
+// ADR-0098), so the hi bound reads it as true for a permit and as false for
+// a denial: the hi bound and flag x J of the hi bound permit where the
+// target is not false and not unknown through a failed source, or where a
+// disjunct that reads no failed source is not false; the hi bound denies
+// only where the target is true or unknown through a failed source (R10),
+// and flag x K of the hi bound only where it is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
 			return t.notF()
+		}
+		return t.T()
+	}
+	if b == "hi" && undecidedTarget(t) {
+		switch x {
+		case "P", "J":
+			return union(t.notFKnown(), t.notFUnfailed())
+		case "D":
+			return union(t.T(), t.failedU())
 		}
 		return t.T()
 	}
@@ -1434,6 +1460,23 @@ func (c *cond) railRule(d dnf, o spectables.Outcome) dnf {
 // [cond.failedU].
 func (c *cond) notFKnown() dnf {
 	return c.g.refRule(union(c.F(), c.failedU()), prefixRailF, true)
+}
+
+// notFUnfailed holds where a disjunct with no failed leaf is not false, so
+// that the condition may be true whatever the failed values are.
+func (c *cond) notFUnfailed() dnf {
+	var parts []dnf
+	for _, grp := range c.groups {
+		if slices.ContainsFunc(grp, func(l leafRails) bool { return !l.failed.isFalse() }) {
+			continue
+		}
+		lf := make([]dnf, len(grp))
+		for j, l := range grp {
+			lf[j] = l.f
+		}
+		parts = append(parts, c.g.refRule(union(lf...), prefixRailF, true))
+	}
+	return union(parts...)
 }
 
 // failedU holds where the condition is unknown and its value depends on a

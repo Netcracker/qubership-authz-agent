@@ -1184,6 +1184,33 @@ func TestADenialOnAFailedPIPAndAnUnevaluatedSetNamesBoth(t *testing.T) {
 	}
 }
 
+// A set whose target reads subject allowed over a decision that rests on a
+// set the agent does not evaluate may apply and may not: with nothing else
+// applying, the denial depends on that set, and its reason names it.
+func TestADenialUnderATargetOverAnUnknownDecisionNamesTheUnevaluatedSet(t *testing.T) {
+	srv, _ := pipServer(t, http.StatusOK, `"y"`)
+	r := pipRegistry(t)
+	write := `{"policySetId": "s-w", "name": "w", "status": "ACTIVE", "tenantId": "a",
+		"target": "resourceType == 'doc' AND operation == 'write'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policySets": [{"policySetId": "s-it", "name": "it", "status": "ACTIVE", "tenantId": "a", "target": "true",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"iterate": {"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+			"policies": [{"policyId": "pa", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "a", "rules": [{"ruleId": "ra", "target": "true", "effect": "ALLOW", "tenantId": "a"}]}]}]}`
+	read := `{"policySetId": "s-r", "name": "r", "status": "ACTIVE", "tenantId": "a",
+		"target": "resourceType == 'doc' AND operation == 'read' AND subject allowed 'write' on resource",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policies": [{"policyId": "pr", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "a", "rules": [{"ruleId": "rr", "target": "true", "effect": "ALLOW", "tenantId": "a"}]}]}`
+	loadUnchecked(t, r, generalPIP(srv.URL, ""), write, read)
+
+	got := namedSources(decide(t, r, readDoc(t, "a", "y", 1)))
+
+	if want := (Result{Reason: "PIP resolution failed: set s-it"}); got[0] != want {
+		t.Errorf("Decide = %+v, want %+v", got[0], want)
+	}
+}
+
 // A GENERAL PIP whose answer has a status other than 200 failed, whatever
 // its body, so a DENY rule over it denies. The reason names the status and
 // not the url, which the caller of the API is not to see.
