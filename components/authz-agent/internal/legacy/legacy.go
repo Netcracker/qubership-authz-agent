@@ -413,6 +413,12 @@ func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	items := []json.RawMessage{}
 	for dec.More() {
 		if len(items) == limit {
+			// one more element makes the request too big; a comma with no
+			// element after it makes it malformed
+			var extra json.RawMessage
+			if dec.Decode(&extra) != nil {
+				return nil, errBadRequest
+			}
 			return nil, errTooManyItems
 		}
 		var item json.RawMessage

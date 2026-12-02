@@ -1019,3 +1019,20 @@ func TestPull_WarnsForEachLoadCauseAndKeysAnAnswerByItsOrigin(t *testing.T) {
 		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
 	}
 }
+
+// transportClass tells a name that is not found, a lookup that timed out,
+// and another DNS failure apart, so a change between them warns again.
+func TestTransportClassTellsTheDNSFailuresApart(t *testing.T) {
+	for _, tc := range []struct {
+		err  *net.DNSError
+		want string
+	}{
+		{&net.DNSError{Err: "no such host", Name: "a", IsNotFound: true}, "dns not found"},
+		{&net.DNSError{Err: "i/o timeout", Name: "a", IsTimeout: true}, "dns timeout"},
+		{&net.DNSError{Err: "server misbehaving", Name: "a"}, "dns"},
+	} {
+		if got := transportClass(fmt.Errorf("get: %w", tc.err)); got != tc.want {
+			t.Errorf("transportClass(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}

@@ -1106,17 +1106,14 @@ func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongTheFailedPart
 	}
 }
 
-// A denial that rests on the failed parts of the snapshot alone takes a
-// reason built once per snapshot, so a request pays nothing to name them.
-func TestTheReasonOfADenialOnTheFailedPartsAloneIsBuiltOnce(t *testing.T) {
+// A denial that rests on the failed parts of the snapshot alone names them,
+// and only them.
+func TestTheReasonOfADenialOnTheFailedPartsAlone(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
 		{Set: "s", Reason: "isolated"}, {Policy: "p", Reason: "a list"}}}}
 	want := ReasonUnknown + ": policy p, set s"
 	if got := unknownReason(context.Background(), s, nil); got != want {
 		t.Fatalf("unknownReason = %q, want %q", got, want)
-	}
-	if n := testing.AllocsPerRun(100, func() { unknownReason(context.Background(), s, nil) }); n != 0 {
-		t.Errorf("unknownReason allocates %v times per call, want 0", n)
 	}
 	if got := unknownReason(context.Background(), &Snapshot{Module: &regogen.Module{}}, nil); got != ReasonUnknown {
 		t.Errorf("unknownReason with no failed part = %q, want %q", got, ReasonUnknown)

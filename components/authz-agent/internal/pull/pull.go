@@ -239,11 +239,17 @@ func failureKey(err error) string {
 }
 
 // transportClass names the class of err, an error of a request that got no
-// answer: a DNS failure, a timeout, an errno such as ECONNREFUSED, a refused
-// certificate, a refused redirect with its reason, or the type of the
-// innermost error.
+// answer: a DNS failure (a name not found, a lookup that timed out, or
+// another), a timeout, an errno such as ECONNREFUSED, a refused certificate,
+// a refused redirect with its reason, or the type of the innermost error.
 func transportClass(err error) string {
-	if _, ok := errors.AsType[*net.DNSError](err); ok {
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
+		switch {
+		case dns.IsNotFound:
+			return "dns not found"
+		case dns.IsTimeout:
+			return "dns timeout"
+		}
 		return "dns"
 	}
 	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {

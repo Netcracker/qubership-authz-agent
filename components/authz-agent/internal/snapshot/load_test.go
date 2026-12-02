@@ -17,6 +17,7 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -252,6 +253,28 @@ func TestTheSourceKeyReadsOnlyThePolicySetsAndThePIPs(t *testing.T) {
 	}
 	if _, keyed := sourceKey([]byte(`[]`), []byte(pips)); keyed {
 		t.Errorf("sourceKey of a policy sets document that is an array is keyed, want it read in full")
+	}
+}
+
+// A reload whose documents differ from the last only outside the policySets
+// and pips arrays, such as in the response time an export stamps, takes the
+// shortcut: it keeps the state's snapshots map rather than building a new one
+// from the export.
+func TestAReloadThatChangesOnlyTheTimestampSkipsTheExport(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	sets := func(at string) []byte {
+		return []byte(`{"lastModificationTimestamp": "` + at + `", "policySets": [` + set("a", "true") + `]}`)
+	}
+	_, pips := documents(``)
+	if _, err := r.Load(context.Background(), sets("2026-12-01T00:00:00"), pips); err != nil {
+		t.Fatal(err)
+	}
+	before := reflect.ValueOf(r.cur.Load().snapshots).Pointer()
+	if _, err := r.Load(context.Background(), sets("2026-12-01T00:00:30"), pips); err != nil {
+		t.Fatal(err)
+	}
+	if after := reflect.ValueOf(r.cur.Load().snapshots).Pointer(); after != before {
+		t.Errorf("a reload that changes only lastModificationTimestamp built a new snapshots map, want the shortcut")
 	}
 }
 

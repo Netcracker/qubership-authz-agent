@@ -576,9 +576,11 @@ func TestACheckRequestOfMoreThanMaxItemsIsRefused(t *testing.T) {
 }
 
 func TestArrayRefusesATextThatIsNotOneArray(t *testing.T) {
-	for _, body := range []string{`[{"type":"T","operation":"R"}] [1]`, `[{"type":"T","operation":"R"}`, `[1 2]`, `[1,]`} {
+	atLimit := `[` + repeat(`{"type":"T","operation":"R"}`, maxItems)
+	for _, body := range []string{`[{"type":"T","operation":"R"}] [1]`, `[{"type":"T","operation":"R"}`, `[1 2]`, `[1,]`,
+		atLimit + `,]`} {
 		if _, _, err := CheckResourceBulk([]byte(body)); message(err) != "bad request" {
-			t.Errorf("CheckResourceBulk(%s) error = %q, want %q", body, message(err), "bad request")
+			t.Errorf("CheckResourceBulk(%.80s) error = %q, want %q", body, message(err), "bad request")
 		}
 	}
 }
