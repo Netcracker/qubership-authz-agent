@@ -47,7 +47,9 @@ type LeafReport struct {
 	Leaf string
 	// Cells lists the cell of each pair of points of the operands' domains.
 	// It is empty for a comparison that reads a PIP the tenant does not
-	// declare, which is undefined without a cell.
+	// declare, an isolated PIP, or a PERMISSION_SCOPE PIP by its name, each
+	// of which is undefined, and for one over the resource in check/filter,
+	// which the predicate answers row by row.
 	Cells []CellReport
 }
 
