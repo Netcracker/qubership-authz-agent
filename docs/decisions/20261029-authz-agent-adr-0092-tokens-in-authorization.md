@@ -33,6 +33,8 @@ kichasov
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   ADR-0104 R22, which defines the identity-provider token and the Kubernetes token that R6, R7, R11, and R21 name, and
   ADR-0104 R28, which limits where a provider `kubernetes` sends the token for the API server.
+- [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
+  ADR-0105 R2, under which the chart writes the provider `kubernetes` in every installation.
 
 ## Context
 
@@ -140,7 +142,7 @@ Negative:
 - No setting refuses identity-provider tokens in `Authorization`, so the refusals of the agent no longer show which
   services still call with one, as `k8s` did (R11).
 - Every installation that the chart deploys accepts Kubernetes tokens from the namespaces of the installation in
-  `Authorization`, where `legacy`, the default mode, refused them (R11; ADR-0094 R17, R30).
+  `Authorization`, where `legacy`, the default mode, refused them (R11; ADR-0094 R17; ADR-0105 R2).
 - Outside Kubernetes a provider `kubernetes` sends the token in `jwksBearerTokenFile` only to an API server at an
   in-cluster address (ADR-0104 R28), and any other API server must serve its keys without a token. Where the provider
   files hold no provider `kubernetes`, no token is a Kubernetes token, and a token that an API server signed is refused
