@@ -342,7 +342,8 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # nodes are named dec_<operation>_<depth>_<label>;
 # dec_<operation>_<depth>_many holds where two or more targets of that copy
 # are unknown through a failed source, under targets that are not false, or
-# one target below an iterate is in two or more passes.
+# one target below an iterate is in two or more passes, and one of them is a
+# target of a node that can deny.
 # <node>_failed_one_<i> holds where one or more of the first i+1 such targets
 # at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
 # where its i-th such target is in pass p, <node>_failed_<i> where it is in

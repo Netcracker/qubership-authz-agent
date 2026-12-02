@@ -72,8 +72,8 @@ type Options struct {
 	// ([gen.unknownDenial]); where flag x J of the root's hi bound is
 	// permit, so the root may permit once each such target is false; where
 	// two or more such targets are unknown, or one whose value reads the pass
-	// of an iterate is unknown in two or more passes
-	// ([gen.manyFailedTargets]); or
+	// of an iterate is unknown in two or more passes, and one of them is on a
+	// node that can deny ([gen.manyFailedTargets]); or
 	// where a node or a rule over a failed value applies ([gen.flag], x E).
 	// decision is permit where allow holds; unknown where it does not but
 	// maybe does, so the denial depends on a value or a source the agent
@@ -295,6 +295,7 @@ type gen struct {
 	failsMemo        map[*node]bool
 	unknownMemo      map[*node]bool
 	failedDenialMemo map[*node]bool
+	canDenyMemo      map[*node]bool
 	// passReads memoizes [gen.exprReadsPass] by the text of an expression.
 	passReads map[string]bool
 	// passRules memoizes [gen.ruleReadsPass]
@@ -1101,9 +1102,10 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	// decision that is a denial in one case and not applicable in the other
 	// gives subject allowed false and subject denied true in both. Where two
 	// or more such targets are unknown, or one whose value reads the pass of
-	// an iterate is unknown in two or more passes, the cases where some of
-	// them hold and others do not are not read, so the leaf is not false
-	// there either ([gen.manyFailedTargets]).
+	// an iterate is unknown in two or more passes, and one of them is on a
+	// node that can deny, the cases where some of them hold and others do not
+	// are not read, so the leaf is not false there either
+	// ([gen.manyFailedTargets]).
 	notP := ref(hi, true)
 	if g.failedDenialBelow(g.decRoots[name]) {
 		notP = g.productAll([]dnf{notP, ref(name+"_hiJ", true), ref(name+"_many", true)})
@@ -1152,49 +1154,67 @@ func (g *gen) unknownBelow(n *node) bool {
 
 // manyFailedTargets returns where two or more nodes at or below n have a
 // target unknown through a failed source and sit under targets that are not
-// false. Below an iterate, a node whose target's own value reads the pass
-// counts once for each pass where this holds, so that one such node in two
-// passes counts as two. The bounds read each such target in two cases, as
-// ADR-0099 R10 reads it and as false, and all of them in the same case;
-// where several are
-// unknown, the decision of a case where some hold and others do not is not
-// read, so the decision and subject allowed and denied over it are unknown
-// there. A caller reads it only where a node that can deny has such a target
-// ([gen.failedDenialBelow]).
+// false, and one of them can deny ([gen.canDeny]). Below an iterate, a node
+// whose target's own value reads the pass counts once for each pass where
+// this holds, so that one such node in two passes counts as two. The bounds
+// read each such target in two cases, as ADR-0099 R10 reads it and as false,
+// and all of them in the same case; where several are unknown, the decision
+// of a case where some hold and others do not is not read, so the decision
+// and subject allowed and denied over it are unknown there. A node that
+// cannot deny reads the same in both cases, so where no such target of a
+// node that can deny is unknown, the two cases are one. A caller reads it
+// only where [gen.failedDenialBelow] holds.
 //
 // The region is built target by target, as the union of the region before a
 // target and the product of the target's region with where one or more
 // targets before it are unknown, each step a rule that reads the one before
 // it, so the rules grow with the number of targets, not with their pairs.
 func (g *gen) manyFailedTargets(n *node) dnf {
-	targets, _, twice := g.failedTargets(n, dnfTrue)
+	targets, twice := g.failedTargets(n, dnfTrue)
 	one, two := dnfFalse, union(twice...)
+	var denials []dnf
 	for i, u := range targets {
-		if !one.isFalse() {
-			two = union(two, g.product(one, u))
+		if u.denies {
+			denials = append(denials, u.at)
 		}
-		one = union(one, u)
+		if !one.isFalse() {
+			two = union(two, g.product(one, u.at))
+		}
+		one = union(one, u.at)
 		if len(one) > 1 {
 			name := g.rule(fmt.Sprintf("%s_failed_one_%d", n.id, i), one)
 			one = dnf{{{cls: clsCheck, text: g.call(name), rule: name}}}
 		}
 	}
-	return two
+	if two.isFalse() || len(denials) == 0 {
+		return dnfFalse
+	}
+	if len(two) > 1 {
+		two = g.refRule(two, prefixAnd, false)
+	}
+	return g.product(two, g.refRule(union(denials...), prefixAnd, false))
 }
 
-// failedTargets returns, for each node at or below n whose target reads a
-// failed source, where that target is unknown through the failure and every
-// target above it, starting from reach, is not false; own is, for each
-// entry of out, where the target alone is unknown through the failure. Below
-// an iterate, an entry of out is where this holds in some pass of the
-// iterate, and twice holds, for each such target whose own value reads the
-// pass, where it holds in two or more passes. A target whose own value reads
-// no pass has one value in every pass that reaches it.
-func (g *gen) failedTargets(n *node, reach dnf) (out, own, twice []dnf) {
+// failedTarget is a target of a node that reads a failed source. at is where
+// the target is unknown through the failed source and the targets above it
+// are not false. own is where the target is unknown through the failed
+// source, whatever the targets above it are. denies is set where the node can
+// deny ([gen.canDeny]).
+type failedTarget struct {
+	at, own dnf
+	denies  bool
+}
+
+// failedTargets returns a [failedTarget] for each node at or below n whose
+// target reads a failed source; reach is where the targets above n are not
+// false. Below an iterate, at is where the target is unknown in some pass of
+// the iterate, and twice holds, for each such target whose own value reads
+// the pass, where it is unknown in two or more passes. A target whose own
+// value reads no pass has one value in every pass that reaches it.
+func (g *gen) failedTargets(n *node, reach dnf) (out []failedTarget, twice []dnf) {
 	if n.tgt != nil {
 		if n.tgt.fails {
-			out = append(out, g.product(reach, n.tgt.failedU()))
-			own = append(own, n.tgt.failedU())
+			out = append(out, failedTarget{g.product(reach, n.tgt.failedU()), n.tgt.failedU(), g.canDeny(n)})
 		}
 		reach = g.product(reach, n.tgt.notF())
 		if len(reach) > 1 {
@@ -1203,21 +1223,19 @@ func (g *gen) failedTargets(n *node, reach dnf) (out, own, twice []dnf) {
 	}
 	if n.kind == kindIterate && !g.pass {
 		g.pass = true
-		inner, innerOwn, _ := g.failedTargets(n.kids[0], dnfTrue)
+		inner, _ := g.failedTargets(n.kids[0], dnfTrue)
 		fns := make([]string, len(inner))
-		perPass := make([]bool, len(inner))
-		for i, d := range inner {
-			fns[i] = g.rule(fmt.Sprintf("%s_failed_%d_pass", n.id, i), d)
-			perPass[i] = g.valueReadsPass(innerOwn[i])
+		for i, u := range inner {
+			fns[i] = g.rule(fmt.Sprintf("%s_failed_%d_pass", n.id, i), u.at)
 		}
 		g.pass = false
 		for i, fn := range fns {
 			name := g.rule(fmt.Sprintf("%s_failed_%d", n.id, i), dnf{{
 				{cls: clsCheck, text: "some p in input." + memberScopePasses},
 				{cls: clsCheck, text: g.call(fn), rule: fn}}})
-			out = append(out, g.product(reach, dnf{{{cls: clsCheck, text: name, rule: name}}}))
-			own = append(own, dnf{{{cls: clsCheck, text: name, rule: name}}})
-			if !perPass[i] {
+			some := dnf{{{cls: clsCheck, text: name, rule: name}}}
+			out = append(out, failedTarget{g.product(reach, some), some, inner[i].denies})
+			if !g.valueReadsPass(inner[i].own) {
 				// the target has one value in every pass that reaches it, so
 				// it holds in all of them or in none
 				continue
@@ -1232,13 +1250,44 @@ func (g *gen) failedTargets(n *node, reach dnf) (out, own, twice []dnf) {
 				{cls: clsCheck, text: fn + "(q)", rule: fn}}})
 			twice = append(twice, g.product(reach, dnf{{{cls: clsCheck, text: name, rule: name}}}))
 		}
-		return out, own, twice
+		return out, twice
 	}
 	for _, k := range n.kids {
-		o, ow, tw := g.failedTargets(k, reach)
-		out, own, twice = append(out, o...), append(own, ow...), append(twice, tw...)
+		o, tw := g.failedTargets(k, reach)
+		out, twice = append(out, o...), append(twice, tw...)
 	}
-	return out, own, twice
+	return out, twice
+}
+
+// canDeny reports whether n may be a denial: a DENY rule whose condition is
+// not false on every request; a node whose decision may be unknown by itself
+// ([node.own]), such as an iterate whose permission scope may fail, since its
+// bounds there include a denial; or a set or a policy whose algorithm gives a
+// denial where no child applies or a child permits, or where a child denies
+// and a child can. A simplified policy and an ALLOW rule only permit. An
+// algorithm the export does not name counts as one that can deny.
+func (g *gen) canDeny(n *node) bool {
+	if d, ok := g.canDenyMemo[n]; ok {
+		return d
+	}
+	var d bool
+	switch n.kind {
+	case kindRule:
+		// a DENY rule whose condition is false on every request never applies
+		d = n.effect == "DENY" && (n.cond == nil || !n.cond.F().isTrue())
+	case kindSimplified:
+		d = false
+	default:
+		row, ok := g.nodes.Algorithms[string(n.alg)]
+		d = n.own != nil || !ok || row.None == spectables.NodeDeny || row.Permit == spectables.NodeDeny ||
+			(row.Deny == spectables.NodeDeny || row.Both == spectables.NodeDeny) &&
+				slices.ContainsFunc(n.kids, g.canDeny)
+	}
+	if g.canDenyMemo == nil {
+		g.canDenyMemo = map[*node]bool{}
+	}
+	g.canDenyMemo[n] = d
+	return d
 }
 
 // failedDenialBelow reports whether n or a node below it is a set, a policy,
@@ -1309,11 +1358,12 @@ func (g *gen) rowTarget(t *cond) bool {
 // A target that reads subject allowed or denied over a decision that may be
 // unknown is itself an unknown value there, not a failed one (item 4 of
 // ADR-0098), so the hi bound reads it as true for a permit and as false for
-// a denial: the hi bound and flag x J of the hi bound permit where a
-// disjunct of the target is not false and none of its leaves failed on the
-// request ([cond.notFUnfailed]); the hi bound denies only where the target
-// is true or unknown through a failed source (R10), and flag x K of the hi
-// bound only where it is true.
+// a denial: the hi bound and flag x J of the hi bound permit where the
+// target is not false and not unknown through a failed source
+// ([cond.notFKnown]), or where a disjunct is not false and none of its
+// leaves failed on the request ([cond.notFUnfailed]); the hi bound denies
+// only where the target is true or unknown through a failed source (R10),
+// and flag x K of the hi bound only where it is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
@@ -1324,7 +1374,7 @@ func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && undecidedTarget(t) {
 		switch x {
 		case "P", "J":
-			return t.notFUnfailed()
+			return union(t.notFKnown(), t.notFUnfailed())
 		case "D":
 			return union(t.T(), t.failedU())
 		}
@@ -1495,18 +1545,28 @@ func (c *cond) notFKnown() dnf {
 
 // notFUnfailed holds where a disjunct is not false and none of its leaves
 // failed on the request, so that the condition may be true whatever the
-// failed values are. It holds wherever [cond.notFKnown] does: a disjunct that
-// is true has no failed leaf, and where none is true and the condition is not
-// false, a disjunct that is not false and has a failed leaf makes
-// [cond.failedU] hold.
+// failed values are.
 func (c *cond) notFUnfailed() dnf {
+	g := c.g
 	parts := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
-		var out []dnf
-		for _, l := range grp {
-			out = append(out, l.f, l.failed)
+		// the false rail of the disjunct in the form [cond.build] gives it,
+		// so a subject-only leaf is read through its subject group
+		var f dnf
+		if g.opt.Groups {
+			f = g.groupedF(grp)
+		} else {
+			lf := make([]dnf, len(grp))
+			for j, l := range grp {
+				lf[j] = l.f
+			}
+			f = union(lf...)
 		}
-		parts[i] = c.g.refRule(union(out...), prefixRailF, true)
+		out := []dnf{f}
+		for _, l := range grp {
+			out = append(out, l.failed)
+		}
+		parts[i] = g.refRule(union(out...), prefixRailF, true)
 	}
 	return union(parts...)
 }
