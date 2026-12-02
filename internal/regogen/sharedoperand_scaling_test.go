@@ -39,9 +39,12 @@ import (
 // looked up, but for the kinds walkedOnly exempts from the lookup; the test
 // fails on a combination no case runs. A call counts where the bulk decided
 // it, not where the module merely holds it: a call guarded by a length of at
-// most one never runs on a list that grows. The cases over resource.a
-// compare the growing list with a value of the item, which the item looks up
-// in the shared list's index. Each item evaluates the true rail, in allow,
+// most one never runs on a list that grows. The cases over resource.a or a
+// literal compare the growing list with a value the item looks up in the
+// shared list's index, and the module of some case holds each lookup of
+// lookups; the test fails naming a lookup no module holds. A lookup counts
+// where the module text holds it, since an item's lookup leaves no trace in
+// the bulk. Each item evaluates the true rail, in allow,
 // and the false rail, in maybe. The source of a list decides no cost here:
 // TestNoModuleWalksAListTheItemsOfABulkShare checks every source by the text
 // of its module.
@@ -77,14 +80,22 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 		{"subject.g CONTAINS resource.a", "subject.g", `"%s"`, 1, false, true},
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, false, true},
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, true, false},
+		{"subject.g IS SUBSET resource.a", "subject.g", `"%s"`, 1, true, false},
+		{"resource.a IS SUBSET subject.g", "subject.g", `"%s"`, 1, false, true},
+		{"subject.g CONTAINS 'zz'", "subject.g", `"%s"`, 1, false, false},
+		{"'zz' IS SUBSET subject.g", "subject.g", `"%s"`, 1, false, false},
 	}
 	ran := map[comparePath]bool{}
+	looked := map[lookupPair]bool{}
 	done := 0
 	for _, c := range cases {
 		m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", c.cond, listOperandPIPs), table(t),
 			agentOptions())
 		if err != nil {
 			t.Fatalf("Generate(%s): %v", c.cond, err)
+		}
+		for p := range moduleLookups(m.Text + "\n" + m.DecisionText) {
+			looked[p] = true
 		}
 		name := fmt.Sprintf("%s/%s/other of %d", c.elem, c.cond, c.other)
 		if c.resourceList {
@@ -117,6 +128,11 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 					t.Errorf("%s is run by no case", p)
 				}
 			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(lookups)) {
+		if l := lookups[name]; !looked[lookupPair{l.item, l.index}] {
+			t.Errorf("lookup %q is in the module of no case", name)
 		}
 	}
 }
