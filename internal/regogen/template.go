@@ -244,9 +244,9 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class, pipNu
 			text: "not " + unlessNull.field(fieldHasNull), fact: vfact(unlessNull)}})
 		markHasNull(t, unlessNull)
 	}
-	t.t = prod(g, t.t, true)
-	t.f = prod(g, t.f, true)
-	t.u = union(prod(g, t.u, true), dnf{u})
+	t.t = prod(g, t.t)
+	t.f = prod(g, t.f)
+	t.u = union(prod(g, t.u), dnf{u})
 	markHasNull(t, ends)
 	t.rules[spectables.RuleNullElementEnds] = true
 	return t, true

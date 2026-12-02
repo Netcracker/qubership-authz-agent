@@ -1439,7 +1439,7 @@ func (g *gen) product(a, b dnf) dnf {
 		x, y := p[0], p[1]
 		if len(y) > g.opt.RefFanout && g.refsNodeRule(x) {
 			g.stats.Materialized++
-			return prod(x, g.refRule(y, prefixAnd, false), true)
+			return prod(x, g.refRule(y, prefixAnd, false))
 		}
 	}
 	if len(a) > 1 && len(b) > 1 && len(a)*len(b) > g.opt.ProductLimit {
@@ -1451,7 +1451,7 @@ func (g *gen) product(a, b dnf) dnf {
 			a = g.refRule(a, prefixAnd, false)
 		}
 	}
-	return prod(a, b, true)
+	return prod(a, b)
 }
 
 // productAll is the product of the factors. A list longer than
@@ -1605,7 +1605,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			if err != nil {
 				return nil, err
 			}
-			q = union(q, prod(runs, g.product(inner, kid), true))
+			q = union(q, prod(runs, g.product(inner, kid)))
 		}
 		return g.product(n.tgt.notF(), q), nil
 	}
@@ -1618,7 +1618,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		if !g.opt.Flat {
 			inner = g.refRule(inner, n.id+"_in_"+b+x+"_", false)
 		}
-		in = prod(runs, inner, true)
+		in = prod(runs, inner)
 	}
 	if b+x == "loD" || b+x == "hiP" {
 		in = union(in, own)
