@@ -336,7 +336,13 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # an iterate, <node>_pass_<b><x>(p) is that bound in pass p.
 # dec_<operation>_<depth>_<b><x> is that bound of the decision for another
 # operation (subject allowed or denied), read from a copy of the tree whose
-# nodes are named dec_<operation>_<depth>_<label>. and_<hash> holds a factor
+# nodes are named dec_<operation>_<depth>_<label>;
+# dec_<operation>_<depth>_many holds where two or more targets of that copy
+# are unknown through a failed source, under targets that are not false.
+# <node>_failed_one_<i> holds where one or more of the first i+1 such targets
+# at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
+# where its i-th such target is in pass p, and <node>_failed_<i> where it is
+# in some pass. and_<hash> holds a factor
 # of an AND that is not multiplied out into the clauses, rail_t_<hash> and
 # rail_f_<hash> the clauses where a condition is true and where it is false (a
 # rule reads them negated), and g_<hash> in input.subject_groups a subject

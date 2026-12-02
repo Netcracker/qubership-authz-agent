@@ -465,7 +465,9 @@ var moduleSettings = []struct {
 
 // The bytes that reading a tenant's policies, generating its modules, and
 // preparing their queries in OPA allocate grow linearly in the number of
-// policy sets, of policies, regular or simplified, and of rules. Policies are
+// policy sets, of policies, regular or simplified, and of rules, and in the
+// number of sets under a target over a PIP that a rule reads through subject
+// denied, where any two such targets make the decision unknown. Policies are
 // trusted and compile time is no requirement, so this guard keeps a site of a
 // few thousand policies loading rather than bounding a request.
 func TestModuleCostIsLinearInThePolicies(t *testing.T) {
@@ -475,20 +477,37 @@ func TestModuleCostIsLinearInThePolicies(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		axis string
+		max  int // the largest size; each set of the last axis costs more
 		sets func(n int) string
 	}{
-		{"number of policy sets", func(n int) string { return policySets(n, 1, 1, false, rule) }},
-		{"number of policies", func(n int) string { return policySets(1, n, 1, false, rule) }},
-		{"number of rules in a policy", func(n int) string { return policySets(1, 1, n, false, rule) }},
-		{"number of simplified policies", func(n int) string {
+		{"number of policy sets", 1024, func(n int) string { return policySets(n, 1, 1, false, rule) }},
+		{"number of policies", 1024, func(n int) string { return policySets(1, n, 1, false, rule) }},
+		{"number of rules in a policy", 1024, func(n int) string { return policySets(1, 1, n, false, rule) }},
+		{"number of simplified policies", 1024, func(n int) string {
 			return policySets(1, n, 1, true, func(i int) string { return fmt.Sprintf("resource.a == 'v%d'", i) })
+		}},
+		// each set denies under a target over a PIP, and a read rule reads
+		// subject denied over the write decision they make
+		{"number of sets under a target over a PIP, read by subject denied", 256, func(n int) string {
+			sets := make([]string, n, n+1)
+			for i := range sets {
+				sets[i] = railSet(fmt.Sprintf("w%d", i), fmt.Sprintf(
+					"resourceType == 't%d' AND operation == 'write' AND subject.g == 'x%d'", i, i), "DENY_OVERRIDES", "",
+					[]string{railDenyPolicy})
+			}
+			sets = append(sets, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")}))
+			return `{"policySets": [` + strings.Join(sets, ",\n") + `]}`
 		}},
 	} {
 		for _, ms := range moduleSettings {
 			t.Run(tc.axis+"/"+ms.name, func(t *testing.T) {
-				checkGrowth(t, 1024, 1, moduleBudget, false, func(n int) func() {
+				checkGrowth(t, tc.max, 1, moduleBudget, false, func(n int) func() {
 					sets := tc.sets(n)
-					return func() { compileSets(t, sets, ms.filter, ms.groups) }
+					return func() {
+						compileSetsWithPIPs(t, sets, `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL",
+							"url": "http://g"}]}`, ms.filter, ms.groups)
+					}
 				})
 			})
 		}
@@ -746,7 +765,13 @@ func evalRequest(t *testing.T, m *Module, allow, maybe rego.PreparedEvalQuery, r
 // generates and prepares its filter module.
 func compileSets(t *testing.T, sets string, filter, groups bool) {
 	t.Helper()
-	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+	compileSetsWithPIPs(t, sets, `{"pips": []}`, filter, groups)
+}
+
+// compileSetsWithPIPs is compileSets with the PIP configuration pips.
+func compileSetsWithPIPs(t *testing.T, sets, pips string, filter, groups bool) {
+	t.Helper()
+	exp, err := policyir.FromRegular([]byte(sets), []byte(pips))
 	if err != nil {
 		t.Fatalf("FromRegular: %v", err)
 	}

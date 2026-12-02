@@ -1161,6 +1161,29 @@ func TestADenialOnAFailedPIPNamesIt(t *testing.T) {
 	}
 }
 
+// A denial under a target over a failed PIP, beside a set the agent does not
+// evaluate, depends on both, and its reason names both: the PIP and the set.
+func TestADenialOnAFailedPIPAndAnUnevaluatedSetNamesBoth(t *testing.T) {
+	srv, _ := pipServer(t, http.StatusInternalServerError, `oops`)
+	r := pipRegistry(t)
+	tree := `{"policySetId": "s-w", "name": "w", "status": "ACTIVE", "tenantId": "a",
+		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_OVERRIDES",
+		"policies": [{"policyId": "pd", "target": "subject.g == 'x'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "a", "rules": [{"ruleId": "rd", "target": "true", "effect": "DENY", "tenantId": "a"}]}],
+		"policySets": [{"policySetId": "s-it", "name": "it", "status": "ACTIVE", "tenantId": "a", "target": "true",
+			"combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"iterate": {"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+			"policies": [{"policyId": "pa", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "a", "rules": [{"ruleId": "ra", "target": "true", "effect": "ALLOW", "tenantId": "a"}]}]}]}`
+	loadUnchecked(t, r, generalPIP(srv.URL, ""), tree)
+
+	got := namedSources(decide(t, r, readDoc(t, "a", "y", 1)))
+
+	if want := (Result{Reason: "PIP resolution failed: set s-it, subject.g"}); got[0] != want {
+		t.Errorf("Decide = %+v, want %+v", got[0], want)
+	}
+}
+
 // A GENERAL PIP whose answer has a status other than 200 failed, whatever
 // its body, so a DENY rule over it denies. The reason names the status and
 // not the url, which the caller of the API is not to see.
