@@ -1730,7 +1730,7 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		switch n.effect {
 		case "ALLOW":
 			switch {
-			case x == "P" && b == "lo", x == "J":
+			case x == "P" && b == "lo":
 				return g.product(t.T(), c.T()), nil
 			case x == "P":
 				return g.product(g.targetRail(t, b, x), c.notF()), nil
