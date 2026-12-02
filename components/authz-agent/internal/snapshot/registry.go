@@ -136,7 +136,11 @@ func (s *Snapshot) onlyFailingReason() string {
 // queries are the prepared queries of one module text.
 type queries struct {
 	allow, maybe, filter rego.PreparedEvalQuery
-	compile              time.Duration
+	// shared is the query of the rules over iterate passes that the items of
+	// a bulk request share ([regogen.Module.SharedPassesQuery]); nil where the
+	// module has none.
+	shared  *rego.PreparedEvalQuery
+	compile time.Duration
 }
 
 // state is what one load publishes: the snapshots and the health of every
@@ -555,8 +559,9 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 	return b
 }
 
-// compile prepares the queries of the rules allow and maybe of m and the
-// statuses of the filter f.
+// compile prepares the queries of the rules allow and maybe of m, of the
+// rules over iterate passes that the items of a bulk request share in m, and
+// of the statuses of the filter f.
 func (r *Registry) compile(ctx context.Context, m, f *regogen.Module) (*queries, error) {
 	start := time.Now()
 	var q queries
@@ -573,6 +578,13 @@ func (r *Registry) compile(ctx context.Context, m, f *regogen.Module) (*queries,
 			return nil, fmt.Errorf("compile the %s: %w", c.what, err)
 		}
 		*c.dst = p
+	}
+	if query, text := m.SharedPassesQuery(); query != "" {
+		p, err := r.prepareQuery(ctx, query, "shared.rego", text)
+		if err != nil {
+			return nil, fmt.Errorf("compile the shared passes: %w", err)
+		}
+		q.shared = &p
 	}
 	q.compile = time.Since(start)
 	return &q, nil

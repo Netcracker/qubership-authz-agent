@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -430,7 +431,7 @@ type groupEval struct {
 	seen    []bool
 	factors []int8 // 0 not evaluated, 1 holds, 2 does not
 	recs    []Record
-	loaded  []int8 // 0 not read, 1 in recs, 2 absent from the input
+	loaded  []int8 // 0 not read, 1 in recs
 	// sets holds, as a set, each long list a test has looked a key up in,
 	// by listSlot.
 	sets []map[string]struct{}
@@ -483,22 +484,21 @@ func (e *groupEval) release(ix *groupIndex) {
 	ix.pool.Put(e)
 }
 
-// rec returns the record of the reference i, and false where the input has
-// none or i is -1, which numbers no reference.
+// rec returns the record of the reference i, and false where i is -1, which
+// numbers no reference. Project builds the record of every reference of the
+// module, among them every reference a subject group reads, or fails the
+// request, so rec panics where the input holds no record of i.
 func (e *groupEval) rec(i int) (*Record, bool) {
 	if i < 0 {
 		return nil, false
 	}
-	switch e.loaded[i] {
-	case 0:
+	if e.loaded[i] == 0 {
 		r, ok := e.in.Records[e.ix.refs[i]]
 		if !ok {
-			e.loaded[i] = 2
-			return nil, false
+			panic(fmt.Sprintf("regogen: a subject group test reads %s, of which the input holds no record, "+
+				"though Project builds the record of every reference of the module or fails", e.ix.refs[i]))
 		}
 		e.recs[i], e.loaded[i] = r, 1
-	case 2:
-		return nil, false
 	}
 	return &e.recs[i], true
 }

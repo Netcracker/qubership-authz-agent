@@ -47,11 +47,13 @@ var JSONPathDecl = &ast.Builtin{
 // [regobuiltins]; nc.resource_path, which [JSONPathRecord] answers, and which
 // one query calls once per path; nc.pip.record, which reads the response of a
 // GENERAL or FILTERED PIP into its record; nc.ent.record, which reads the
-// answer of the entitlements service; and nc.list.compare, which answers a
-// comparison of two lists the items of a bulk share.
+// answer of the entitlements service; nc.list.compare, which answers a
+// comparison of two lists the items of a bulk share; and nc.bulk.pass, which
+// answers a rule over iterate passes the items of a bulk share
+// ([Bulk.SharePasses]).
 func Builtins() []func(*rego.Rego) {
 	return append(regobuiltins.Options(), pipRecordFunction(), jsonPathFunction(), entRecordFunction(),
-		listCompareFunction())
+		listCompareFunction(), bulkPassFunction())
 }
 
 // pathText returns the rule that holds the record of the lazily read
@@ -130,11 +132,12 @@ type jsonPathKey struct {
 }
 
 // Capabilities returns the capabilities of [regobuiltins] with
-// nc.resource_path, nc.pip.record, nc.ent.record, and nc.list.compare added,
+// nc.resource_path, nc.pip.record, nc.ent.record, nc.list.compare, and
+// nc.bulk.pass added,
 // for a compiler that checks generated modules.
 func Capabilities() *ast.Capabilities {
 	c := regobuiltins.Capabilities()
-	c.Builtins = append(c.Builtins, JSONPathDecl, PIPRecordDecl, EntRecordDecl, ListCompareDecl)
+	c.Builtins = append(c.Builtins, JSONPathDecl, PIPRecordDecl, EntRecordDecl, ListCompareDecl, BulkPassDecl)
 	return c
 }
 

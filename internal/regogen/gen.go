@@ -129,6 +129,9 @@ type Module struct {
 	// filter is the tree a module of [GenerateFilter] answers the statuses
 	// of; nil for a module of [Generate].
 	filter *filterPlan
+	// shared holds the rules over iterate passes that the items of a bulk
+	// request share; nil for none.
+	shared *sharedPasses
 }
 
 // Stats counts what the generator produced. Clauses, AllowClauses,
@@ -251,6 +254,10 @@ type gen struct {
 	// pass is set while the generator translates the subtree of an iterate
 	// set, whose rules are functions of the pass p.
 	pass bool
+	// sharedPasses names the rules <n>_any_<b><x> that the items of a bulk
+	// request may share ([gen.anyPass]); [gen.sharedPassesOf] keeps those
+	// the emitted text calls.
+	sharedPasses []string
 	// params holds the rules that are functions of the pass.
 	params map[string]bool
 
@@ -339,6 +346,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 	}
 	m.Text, g.stats.Clauses = g.module(g.opt.Package, allow, nil, false)
 	markEmitted(g.refList, m.Text, m.DecisionText)
+	m.shared = g.sharedPassesOf(m)
 	g.stats.Bytes = len(m.Text)
 	g.stats.AllowClauses = len(allow)
 	for _, c := range allow {
@@ -772,6 +780,9 @@ type cond struct {
 	notFDone bool
 	// text is the condition as its rails' comments name it.
 	text string
+	// item is set where a leaf reads an operand that differs between the
+	// items of a bulk request or calls a source ([gen.atomReadsItem]).
+	item bool
 }
 
 func (g *gen) constCond(v bool) *cond { return &cond{g: g, isTrue: &v} }
@@ -818,6 +829,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			l.failed = stamp(l.failed, &exprSrc{node: g.where.label, atom: atom, outcome: spectables.OutcomeU})
 			g.stats.Leaves++
 			cc.three = cc.three || l.threeValued
+			cc.item = cc.item || g.atomReadsItem(a)
 			cc.split = cc.split && splits(a, l)
 			if cc.split {
 				// leafRefs reads the operands again, which in check/filter

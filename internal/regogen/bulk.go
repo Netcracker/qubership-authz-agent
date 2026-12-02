@@ -15,10 +15,15 @@
 package regogen
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/types"
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
@@ -28,7 +33,8 @@ import (
 // Bulk is the projection of what the items of a bulk request share: the
 // subject, the PIPs, the permission scope, and the subject groups. Each item
 // adds its operation, its resource type, and the operands of its resource
-// ([Bulk.Item]). A Bulk is safe for concurrent use once built.
+// ([Bulk.Item]). [Bulk.SharePasses] must return before the items of a Bulk
+// are built; after that the Bulk is safe for concurrent use.
 type Bulk struct {
 	in *Input
 	// items holds the references each item resolves from its body.
@@ -59,6 +65,12 @@ type Bulk struct {
 	// compared holds each result of nc.list.compare that the items have
 	// called for ([Bulk.compare]); mu guards it.
 	compared map[compareKey]bool
+	// passQuery decides a shared pass rule over passInput, the input every
+	// item starts from ([Bulk.SharePasses]); passes holds the answer of each
+	// rule an item has read, and mu guards it.
+	passQuery *rego.PreparedEvalQuery
+	passInput ast.Object
+	passes    map[string]*sharedPass
 }
 
 // callKey returns the key of answers for the call q read with opts: the
@@ -340,6 +352,130 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 	}
 	b.top = in.subjectMembers()
 	return b, nil
+}
+
+// sharedValue is the input of the part of the bulk request its items share:
+// the maps of the shared records and the shared members.
+func (b *Bulk) sharedValue() ast.Object {
+	o := ast.NewObjectWithCapacity(len(recordFields) + len(b.top))
+	for _, f := range recordFields {
+		o.Insert(strTerm(f), b.fields[f])
+	}
+	for _, kv := range b.top {
+		o.Insert(kv[0], kv[1])
+	}
+	return o
+}
+
+// sharedPasses are the rules <n>_any_<b><x> of a module whose iterate reads
+// nothing that differs between the items of a bulk request and calls no
+// source ([gen.anyPass]), so that a bulk request decides each once rather
+// than in every item, over every pass.
+type sharedPasses struct {
+	names []string
+	// query binds held to the value of the rule that input.shared_pass
+	// names. text is the module the query reads: the decision module where
+	// there is one, else the module itself.
+	query, text string
+}
+
+// SharedPassesQuery returns the query whose prepared form [Bulk.SharePasses]
+// takes, and the text of the one module it reads; query is empty where the
+// items of a bulk request share no pass of m.
+func (m *Module) SharedPassesQuery() (query, text string) {
+	if m.shared == nil {
+		return "", ""
+	}
+	return m.shared.query, m.shared.text
+}
+
+// SharePasses lets the items of b share the rules over iterate passes that
+// read no part of an item. q is the prepared query of
+// [Module.SharedPassesQuery]. The first item that reads such a rule decides
+// it with q, and the other items read its answer; without SharePasses each
+// item walks the passes itself, with the same outcome. A module that shares
+// no pass needs no q, and a second call fails.
+func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
+	if b.m.shared == nil {
+		return nil
+	}
+	if q == nil {
+		return errors.New("the query of the shared passes is not prepared")
+	}
+	if b.passQuery != nil {
+		return errors.New("the items of the bulk request already share the passes of its iterates")
+	}
+	b.passQuery, b.passInput = q, b.sharedValue()
+	b.top = append(b.top, [2]*ast.Term{strTerm(memberSharedPasses), ast.BooleanTerm(true)})
+	return nil
+}
+
+// sharedPass is the answer of one rule of [sharedPasses] in a bulk request,
+// which once decides.
+type sharedPass struct {
+	once  sync.Once
+	holds bool
+	err   error
+}
+
+// passHolds reports whether the rule name of [sharedPasses] holds for every
+// item of b, deciding it with ctx at the first call.
+func (b *Bulk) passHolds(ctx context.Context, name string) (bool, error) {
+	b.mu.Lock()
+	p := b.passes[name]
+	if p == nil {
+		if b.passes == nil {
+			b.passes = map[string]*sharedPass{}
+		}
+		p = &sharedPass{}
+		b.passes[name] = p
+	}
+	b.mu.Unlock()
+	p.once.Do(func() {
+		v := ast.NewObjectWithCapacity(b.passInput.Len() + 1)
+		b.passInput.Foreach(v.Insert)
+		v.Insert(strTerm(memberSharedPass), strTerm(name))
+		// the query's input has no shared_passes, so the rule walks the
+		// passes; it reads the comparisons of lists the items share through b
+		shared := *b.in
+		shared.bulk = b
+		rs, err := b.passQuery.Eval(shared.Context(ctx), rego.EvalParsedInput(v))
+		if err != nil {
+			p.err = fmt.Errorf("decide the shared pass %s: %w", name, err)
+			return
+		}
+		p.holds = len(rs) == 1 && rs[0].Bindings["held"] == true
+	})
+	return p.holds, p.err
+}
+
+// BulkPassDecl declares nc.bulk.pass as generated modules call it: whether
+// the rule it names, one of [sharedPasses], holds for every item of the bulk
+// request.
+var BulkPassDecl = &ast.Builtin{
+	Name: "nc.bulk.pass",
+	Decl: types.NewFunction(types.Args(types.Named("rule", types.S)), types.Named("holds", types.B)),
+}
+
+// bulkPassFunction is the implementation of nc.bulk.pass, which reads the
+// answer from the [Bulk] of the item. A module calls it only where the input
+// holds shared_passes, which only [Bulk.SharePasses] puts there; a call in an
+// evaluation that has no Bulk halts it.
+func bulkPassFunction() func(*rego.Rego) {
+	return rego.Function1(&rego.Function{Name: BulkPassDecl.Name, Decl: BulkPassDecl.Decl},
+		func(bctx rego.BuiltinContext, rule *ast.Term) (*ast.Term, error) {
+			name, ok := rule.Value.(ast.String)
+			in, _ := bctx.Context.Value(inputKey{}).(*Input)
+			if !ok || in == nil || in.bulk == nil || in.bulk.passQuery == nil {
+				return nil, rego.NewHaltError(fmt.Errorf("%s(%v) outside a bulk request whose items share passes",
+					BulkPassDecl.Name, rule))
+			}
+			holds, err := in.bulk.passHolds(bctx.Context, string(name))
+			if err != nil {
+				return nil, rego.NewHaltError(err)
+			}
+			return ast.BooleanTerm(holds), nil
+		})
 }
 
 // Item returns the input of one item of the bulk request, whose body is
