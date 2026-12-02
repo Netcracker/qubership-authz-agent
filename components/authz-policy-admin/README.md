@@ -145,7 +145,7 @@ by the Helm chart probes and the Docker Compose health checks.
 | `LOGGING_LEVEL_ROOT` | `info` | Level of the platform logger; the chart sets it from its `LOG_LEVEL` value. Whatever the level, `fatal` included, the service logs one line at the level `error` that says why it exits with status 1 |
 | `AUTHZ_POLICY_ADMIN_PORT` | `18090` | TCP port to listen on |
 | `AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` | `default` | ID of the tenant of an upload that names none, and its `tenantId` in the v3 export. Set it to the ID the agent logs at start as `AUTHZ_DEFAULT_TENANT "default" resolved to "<ID>" via tenant-manager`; `default` fits an agent without tenant-manager. When they differ, the agent denies every check request that names no tenant. An ID other than letters, digits, dot, underscore, and dash stops the start |
-| `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` | `false` | `true` refuses a policy whose condition reads a PIP the tenant has not declared in any domain, as access-control does. The test suites upload policies before their PIPs and leave it off |
+| `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` | `false` | `true` refuses a policy whose condition reads a PIP the tenant has not declared in any domain, as access-control does. The test suites upload policies before their PIPs and leave it off. `yes`, `no`, `on`, `off`, `1`, and `0` are accepted too, in any case; any other value stops the start |
 | `AUTHZ_POLICY_ADMIN_DATA_DIR` | `` (empty) | Directory for persistence. Empty means in-memory only (data lost on restart). The Helm chart always sets this to the PVC mount path. |
 
 ## Volumes and persistence

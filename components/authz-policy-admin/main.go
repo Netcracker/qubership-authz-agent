@@ -60,7 +60,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
+	"strings"
 
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
@@ -108,15 +108,24 @@ func main() {
 
 // build opens the store under dataDir, assembles the routes over it, and
 // returns them with the address port makes. defaultTenantID is the tenant of
-// an upload that names none. requireDeclaredPIPs is a boolean text:
-// true refuses a policy upload whose condition reads a PIP the tenant has not
-// declared, and a text other than a boolean is an error. An empty dataDir
+// an upload that names none. requireDeclaredPIPs is a boolean in the
+// spellings the agent accepts for its own settings, matched without regard
+// to case: true refuses a policy upload whose condition reads a PIP the
+// tenant has not declared, and any other text is an error. The white space
+// around both values is ignored. An empty dataDir
 // keeps the policies in memory, which the run reports, as it reports that the
 // upload API is open to whoever can reach it.
 func build(dataDir, port, defaultTenantID, requireDeclaredPIPs string) (*http.ServeMux, string, error) {
-	requireDeclared, err := strconv.ParseBool(requireDeclaredPIPs)
-	if err != nil {
-		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS %q: want true or false", requireDeclaredPIPs)
+	defaultTenantID = strings.TrimSpace(defaultTenantID)
+	requireDeclaredPIPs = strings.TrimSpace(requireDeclaredPIPs)
+	var requireDeclared bool
+	switch strings.ToLower(requireDeclaredPIPs) {
+	case "1", "true", "yes", "on":
+		requireDeclared = true
+	case "0", "false", "no", "off":
+	default:
+		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS %q: "+
+			"expected one of true, false, yes, no, on, off, 1, 0", requireDeclaredPIPs)
 	}
 	if !validDomain(defaultTenantID) {
 		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID %q: "+
