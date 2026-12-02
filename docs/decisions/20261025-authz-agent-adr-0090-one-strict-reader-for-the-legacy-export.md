@@ -89,14 +89,16 @@ follows five rules.
    or whose `policySetId` the tenant has more than once, becomes an isolated set: it fails every request under its
    target and holds nothing else. A PIP name the tenant declares more than once becomes an isolated declaration, which
    a condition reads as a failed PIP. Each isolation is listed in `Export.Dropped`. An element the reader cannot read,
-   such as one with an unknown combining algorithm, fails the tenant's candidate snapshot (`Export.Failed`) and keeps
-   the previous snapshot. The Rego generator and the evaluator rely on these invariants and carry no fallback rule
-   such as "the first declaration wins".
+   such as a policy or a set with an unknown combining algorithm that is not blank, fails the tenant's candidate
+   snapshot (`Export.Failed`) and keeps the previous snapshot. An `iterate` whose `foreach` or combining algorithm
+   legacy cannot evaluate is read, and makes its set one that legacy never evaluates, as ADR-0100 defines it. The Rego
+   generator and the evaluator rely on these invariants and carry no fallback rule such as "the first declaration wins".
 3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
-   the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. Every other
-   condition is parsed into the tree. The Rego generator never reads the text of a condition. The legacy PDP compares
-   the text before trimming it, so trimming is a difference from legacy and is recorded under rule 5: PAP 6.1.6
-   stores the trimmed text, but an older PAP stored it as written.
+   the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. A condition that
+   is blank after that trim isolates its node under ADR-0100 R13; every other condition is parsed into the tree. The
+   Rego generator never reads the text of a condition. The legacy PDP compares the text before trimming it, so
+   trimming is a difference from legacy and is recorded under rule 5: PAP 6.1.6 stores the trimmed text, but an older
+   PAP stored it as written.
 4. **The reader carries no semantics.** It keeps values, paths, and absent fields as written. What they mean belongs to
    ADR-0082 for jsonPath, ADR-0083 for values, and the Rego generator for everything else, such as an absent combining
    algorithm or an effect other than `ALLOW` and `DENY`.

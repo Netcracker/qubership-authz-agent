@@ -20,6 +20,10 @@ is reviewed.
 
 - [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md):
   the same document model, `internal/jsonvalue`, keeps the text of every number, from which this record reads the value.
+- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
+  ADR-0097 R3 and R5, under which R12 departs from legacy.
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
+  the unknown values, which R12 leaves to ADR-0098 R1.
 
 ## Context
 
@@ -43,10 +47,22 @@ needs a rule for what an operand is, and the parity goldens pin most of those ru
   element or a member stays a Jayway list, which compares in order. No golden yet compares two structures that differ
   only in order, repeats, type, or case, and none shows how legacy reads a list from the subject or from a PIP.
 - `MATCH` over a number ends the rule (`vm-match-*`).
+- `<`, `<=`, `>`, and `>=` with a number that a jsonPath of a GENERAL PIP selected, on either side, end the rule. So
+  `resource.amount <= subject.limit OR resource.a == 'y'` denies, while `resource.a == 'y' OR resource.amount <=
+  subject.limit` allows the same resource (`nv-number-amount-at-most-the-pip`, `nv-number-pip-at-least-the-amount`,
+  each with its `-control` case). With a PIP that reads `$.maxAmount` from `{"maxAmount": 1000}`,
+  `resource.amount <= subject.parityMetaMaxAmount` denies a resource with `amount` equal to 500 (`general-pip-dict`).
+  The same selected number ends the rule under `==` with a string and under `IS NOT NULL` too
+  (`nv-number-pip-equals-the-string`, `nv-number-pip-is-not-null`). A boolean that a GENERAL PIP returned does not
+  end the rule under the order operators: `'v' < subject.p OR resource.a == 'y'` allows a resource with `a` equal to
+  `y` (`z26-g-002`). With a PIP whose whole body is the number `5` and a resource attribute that is an empty list,
+  `resource.x <= subject.p OR resource.a == 'y'` allows with `a` equal to `y` (`z26-g-012`); no golden compares such a
+  body with a number.
 
 These goldens are consistent with one assumption: legacy reads the request with Jackson in its default configuration,
 an integer as `Integer`, `Long`, or `BigInteger` and any other number as `Double`, and each operator works on that
-object: on its `String.valueOf` text, except `==` between two lists or two objects. No golden yet tells this reading
+object: on its `String.valueOf` text, except `==` between two lists or two objects, and except a number or a boolean
+that a GENERAL PIP returned. No golden yet tells this reading
 apart from one that orders numbers by the document's text: `0.300000000000000010 > 0.3` and `1e-400 > 0` are asked in
 PDP round 67.
 
@@ -61,8 +77,8 @@ that holds a number reads as one value.
 ## Decision
 
 We will read every operand once into the Java value legacy holds, and define every operator over that value. Equality
-with a number is the one exception: we will compare a number with a number or a string by value, where legacy compares
-their texts.
+with a number is one exception: we will compare a number with a number or a string by value, where legacy compares
+their texts. The order operators over a number or a boolean that a GENERAL PIP returned are the other (R12).
 
 The value of an operand:
 
@@ -90,7 +106,8 @@ The operators:
 - `==` between any other two operands, two strings included, compares their `String.valueOf` texts ignoring case, as
   legacy does: `"5.0"` does not equal `"5"`.
 - `<`, `<=`, `>`, and `>=` compare `new BigDecimal(String.valueOf(v))` of each operand, and are false where either side
-  is not a number `BigDecimal` reads, such as `Infinity`.
+  is not a number `BigDecimal` reads, such as `Infinity`. R12 states the exception for a value that a GENERAL PIP
+  returned.
 - `MATCH` tests a string, and ends the rule for any other operand.
 
 In the record, `ck` is the `String.valueOf` text, `k` is its folded form, the number is the one `new BigDecimal(ck)`
@@ -98,11 +115,42 @@ reads, and the key `o` of a list or an object keys each number inside by its val
 number. A string has a number wherever `new BigDecimal` reads it, so generated code compares a number with a string by
 that number alone.
 
+### Rules
+
+- **R11** (`translate`). The agent drops the repeats of a list that a GENERAL or FILTERED PIP answers. Two numbers are
+  repeats where `==` between two numbers holds for them, and two other elements where they have the same JSON type and
+  the same text: `[5, 5.0]` is the one value `5`, `["a", "a"]` the one value `"a"`, and `5` and `"5"` are two values. A
+  list left with one value is that value, a number included. A PIP answer that is a list of one number, `[5]`, stays a
+  list of one value, and the PIP fails under every operator other than a collection operator. Legacy keys a number by
+  its text, so `[5, 5.0]` is two values for it. Under `subject.p IS SUBSET '5','v'` legacy denies where the agent
+  allows, and this departure allows more under ADR-0097 R5. Under `subject.p == '5' OR …` legacy ends the rule at `==`
+  over two values, where the agent compares the value `5`.
+- **R12** (`translate`). A comparison under `<`, `<=`, `>`, or `>=` is false where either operand is a number or a
+  boolean that a GENERAL PIP returned and the other operand is not a failed value of ADR-0098, and the agent evaluates
+  the rest of the condition. An attribute of the resource during `check/filter` is not a failed value, so the
+  comparison is false there too. Where legacy ends the rule at such a comparison of a number, an ALLOW rule whose
+  condition ADR-0098 R1 settles as true without the comparison, such as `resource.amount <= subject.limit OR
+  resource.a == 'y'` with `a` equal to `y`, allows a resource that legacy denies, and this departure allows more under
+  ADR-0097 R5.
+- **R13** (`translate`). Where a list holds elements that are equal under this record and written differently, such as
+  the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the same text, so that looking
+  a value up among its elements would take more than 16 steps, the agent does not evaluate the request. A list that
+  the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
+  with `a list holds too many elements that are equal and written differently`. A list that a source returns is a
+  source failure of ADR-0098. Legacy evaluates such a list.
+
 ### Justification
 
-- One reading per source, with operators defined over it, leaves no special case per operator. The overflow case
-  needs no rule of its own, because `Infinity` is a text `BigDecimal` refuses, and the key and the number of one record
-  cannot disagree.
+- One reading per source, with operators defined over it, leaves no special case per operator other than R12. The
+  overflow case needs no rule of its own, because `Infinity` is a text `BigDecimal` refuses, and the key and the number
+  of one record cannot disagree.
+- A number that a jsonPath of a GENERAL PIP selected ends the rule in legacy under the order operators, so whether an
+  `OR` allows depends on which operand legacy reads first. ADR-0097 R3 does not let the agent reproduce that point. A
+  false comparison gives the legacy answer wherever the comparison alone decides the rule, and a boolean does not end
+  the rule in legacy either. Comparing by value would open access that legacy never gave, such as `500 <= 1000` with the
+  limit from a PIP. The owner chose a false comparison on 2026-11-29 over a failed value of ADR-0098, which would make a
+  DENY rule over the comparison alone deny where legacy does not apply it. With a failed value on the other side, the
+  comparison stays unknown, so ADR-0098 R11 still denies through the failed source (R12).
 - Two numbers compared by value match what a policy author writes. JSON serializers differ on whether 5 prints as `5`
   or `5.0`, and a decision should not change with the serializer.
 - A string compared with a number by value makes `==` agree with `<` and `>`, which read the string as a number
@@ -113,6 +161,13 @@ that number alone.
   strings therefore keep the legacy gap where `"5.0" <= "5"` and `"5.0" >= "5"` hold and `"5.0" == "5"` does not.
 - Falling back to text for a string `new BigDecimal` refuses was rejected. It differs from the strict rule only for
   `1e400 == 'Infinity'`, which holds in legacy because `Double.toString` prints an overflow as `Infinity`.
+- A request is untrusted input, so the cost of evaluating it has to stay linear in its size. Equal elements written
+  in many ways make one lookup visit each spelling, and a request built of them would cost the square of its size. A
+  list whose equal elements are written the same way stays below the limit, and the owner accepted the 400 for the
+  rest on 2026-12-01 (R13).
+- A list whose repeats differ only in how a number is written holds one value for a policy author, and keying the
+  repeats by value keeps a serializer that prints `5` as `5.0` from changing the decision. The owner chose that key
+  (R11).
 - Reading only ASCII digits in a string was rejected. `new BigDecimal` reads digits of any script, and a second reader
   for `==` would let it disagree with `<` on such a string.
 - Repeating legacy exactly was rejected: `5.50` against `5.5` and `5` against `5.0` would then depend on formatting.
@@ -147,6 +202,12 @@ that number alone.
   `x16-decimal-text-*`, and the `sp46` HEADER and GENERAL string cases. `r28reach-num-infinity-text` and
   `r28reach-num-negative-infinity-text` account for the last 2. The parity suite has to record them as known
   differences.
+- A number that a GENERAL PIP returned gets a different answer under `<`, `<=`, `>`, and `>=` wherever the rest of the
+  condition decides the rule (R12). A DENY rule whose condition is the comparison alone does not apply, as in legacy.
+  With `a` equal to `y`, the DENY rule `resource.amount <= subject.limit OR resource.a == 'y'` applies, where legacy
+  ends the rule, and the ALLOW rule with that condition allows, where legacy denies. The parity cases
+  `nv-number-amount-at-most-the-pip` and `nv-number-pip-at-least-the-amount` record the legacy answer. A boolean gets
+  the legacy answer.
 - The set, type, and case rule for two lists or two objects follows how legacy reads a resource attribute, not a
   golden. A golden that shows legacy comparing them by text or in order revises that rule.
 - The Java text of a list that a structure compares with a string keeps the document's order and repeats, where the
@@ -155,3 +216,13 @@ that number alone.
   record a golden that depends on that text as a known difference.
 - If round 67 shows that legacy orders numbers by the document's text, the reading in this record is revised for every
   operator at once, not patched for `<`.
+
+## Open points
+
+- **O1.** A number that a jsonPath of a GENERAL PIP selected ends the rule in legacy under `==` with a string and under
+  `IS NOT NULL` as well as under the order operators (`nv-number-pip-equals-the-string`, `nv-number-pip-is-not-null`).
+  The answers under consideration for those two operators: compare the value, as the operators of the Decision state;
+  make the result a failed value under ADR-0098 item 8; or make it false, as R12 does for the order operators. The owner
+  of the policy decision code (`vlsi`) decides. No golden compares a whole PIP body that is a
+  number with a number under the order operators; R12 makes that comparison false. The point affects R12 and ADR-0098
+  item 8.
