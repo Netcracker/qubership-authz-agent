@@ -13,8 +13,11 @@
 // limitations under the License.
 
 // Package urltext shows a URL of the agent's configuration in a log line or
-// an error without the password it may hold. Every log line, error, and
-// refused setting that names such a URL takes its text from [Shown].
+// an error without the password it may hold. The settings the agent refuses
+// at start, the pull from the policy source, and the lookups at
+// tenant-manager take their text from [Shown]. The URLs of PIP calls, the
+// entitlements service's included, are shown by internal/regobuiltins under
+// rules of its own.
 package urltext
 
 import (
@@ -27,25 +30,47 @@ import (
 // quoted where it stands, so a reader does not take it for the value.
 const Hidden = "<hidden: may hold a password>"
 
-// Shown returns raw as a log line or an error may show it, with ok true:
-// as it is, or, where [url.Parse] finds user information with a password,
-// with the password masked as xxxxx. It returns [Hidden] and ok false where
-// raw does not parse, holds an @ outside that user information, or has user
-// information and a scheme, one other than http and https. Such a value may hold
-// a password url.Parse does not read as one: in the host, the path, the
-// query, or the fragment, as in http://reader:#s3cret@host, where the
-// password starts with #, or in the user name, as in reader://s3cret@host,
-// where reader: was meant as the user.
-func Shown(raw string) (shown string, ok bool) {
+// Reason says why [Shown] hid a URL; the zero value means it did not.
+type Reason int
+
+// The reasons [Shown] hides a URL for.
+const (
+	// NotHidden is the reason of a URL that Shown shows.
+	NotHidden Reason = iota
+	// DoesNotParse hides a URL that [url.Parse] refuses.
+	DoesNotParse
+	// AtOutsideUserinfo hides a URL that holds an @ outside the user
+	// information url.Parse finds.
+	AtOutsideUserinfo
+	// UserUnderOtherScheme hides a URL with user information and a scheme
+	// other than http and https.
+	UserUnderOtherScheme
+)
+
+// Shown returns raw as a log line or an error may show it, with the reason
+// [NotHidden]: as it is, or, where [url.Parse] finds user information with a
+// password, with the password masked as xxxxx. It returns [Hidden] and the
+// reason it hid raw where raw does not parse, holds an @ outside that user
+// information, or has user information and a scheme, one other than http
+// and https. Such a value may hold a password url.Parse does not read as
+// one: in the host, the path, the query, or the fragment, as in
+// http://reader:#s3cret@host, where the password starts with #, or in the
+// user name, as in reader://s3cret@host, where reader: was meant as the
+// user.
+func Shown(raw string) (shown string, hidden Reason) {
 	u, err := url.Parse(raw)
-	if err != nil || atOutsideUserinfo(raw, u) ||
-		u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
-		return Hidden, false
+	switch {
+	case err != nil:
+		return Hidden, DoesNotParse
+	case atOutsideUserinfo(raw, u):
+		return Hidden, AtOutsideUserinfo
+	case u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https":
+		return Hidden, UserUnderOtherScheme
 	}
 	if _, ok := u.User.Password(); !ok {
-		return raw, true
+		return raw, NotHidden
 	}
-	return u.Redacted(), true
+	return u.Redacted(), NotHidden
 }
 
 // Text returns raw as [Shown] shows it.

@@ -202,6 +202,33 @@ func TestLoadConfig_RefusesAURLWithoutNamingItsPassword(t *testing.T) {
 	}
 }
 
+// A hidden URL setting is refused with the reason it is hidden and the
+// remedy for that reason, and the text holds no part of the value.
+func TestLoadConfig_AHiddenURLSettingNamesWhyItIsHidden(t *testing.T) {
+	const prefix = "AUTHZ_PAP_CLIENT_SOURCE_URL is " + urltext.Hidden +
+		"; expected an http or https URL, such as http://host:8080, or empty; the value is hidden because "
+	for _, tc := range []struct{ name, value, why string }{
+		{"a port that is not a number", "http://policy-admin:80x/",
+			"it does not parse as a URL: check the port and every % escape, and percent-encode a #, /, ?, %, or @ " +
+				"in a user name or a password as %23, %2F, %3F, %25, or %40"},
+		{"an @ in the query", "http://policy-admin/?mail=a@b",
+			"it holds an @ outside its user information: percent-encode a #, /, ?, or @ in a user name or a " +
+				"password as %23, %2F, %3F, or %40, and an @ anywhere else as %40"},
+		{"a user under ftp", "ftp://reader:s3cret@policy-admin/",
+			"it names a user under a scheme other than http and https: write the URL with http:// or https://"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := withOne("AUTHZ_PAP_CLIENT_SOURCE_URL", tc.value)
+			if err == nil || !strings.Contains(err.Error(), prefix+tc.why) {
+				t.Errorf("loadConfig with %q: error %v, want one containing %q", tc.value, err, prefix+tc.why)
+			}
+			if err != nil && strings.Contains(err.Error(), "policy-admin") {
+				t.Errorf("loadConfig with %q: error %q shows the hidden value", tc.value, err)
+			}
+		})
+	}
+}
+
 // TestLoadConfig_AcceptsTheBoundsOfEachKind: the smallest and the largest
 // value each kind of setting accepts, and the empty value where it switches
 // a feature off.
@@ -210,6 +237,7 @@ func TestLoadConfig_AcceptsTheBoundsOfEachKind(t *testing.T) {
 		{"authz.pip.timeout", "1"},
 		{"authz.pip.timeout", "9223372036"},
 		{"authz.pap.client.pull.interval", "0"},
+		{"authz.pap.client.source.url", "https://reader:s3cret@policy-admin:8080"},
 		{"authz.trusted.providers.reload.interval", "0"},
 		{"authz.m2m.renew.before.seconds", "0"},
 		{"authz.jwks.http.retries", "1"},

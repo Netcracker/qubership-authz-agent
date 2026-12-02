@@ -109,8 +109,6 @@ func main() {
 			Log: pipLog},
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)
-	// /prometheus serves the default registry
-	prometheus.MustRegister(snapshot.NewCollector(snapshots), pipLog)
 	cfg.Pull.Snapshots = snapshots
 	tenant := newDefaultTenant(cfg.DefaultTenant, cfg.Authn.TenantManagerURL, logger)
 	puller := pull.New(cfg.Pull, source, logger)
@@ -148,7 +146,8 @@ func main() {
 		os.Exit(1)
 	}
 	srv := server.Register(internal, eng, opts)
-	prometheus.MustRegister(srv.Collector())
+	// /prometheus serves the default registry
+	registerMetrics(prometheus.DefaultRegisterer, snapshots, pipLog, srv)
 	srv.RegisterPublic(public)
 
 	if tokens != nil {
@@ -164,6 +163,13 @@ func main() {
 	if serve(ctx, stop, cfg, len(modules), public, internal) {
 		os.Exit(1)
 	}
+}
+
+// registerMetrics registers on reg the metrics of the snapshots, the PIP
+// calls, and the handler panics of srv.
+func registerMetrics(reg prometheus.Registerer, snapshots *snapshot.Registry, pipLog *regobuiltins.PIPLog,
+	srv *server.Server) {
+	reg.MustRegister(snapshot.NewCollector(snapshots), pipLog, srv.Collector())
 }
 
 // serve binds the sockets of the public and the internal surface, logs the

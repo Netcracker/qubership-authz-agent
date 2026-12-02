@@ -22,12 +22,17 @@ package pull
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
@@ -118,6 +123,11 @@ type Puller struct {
 	client   *http.Client
 	// tokenWait is [defaultTokenWait] outside tests.
 	tokenWait time.Duration
+	// maxBody is [maxSourceBody] outside tests.
+	maxBody int64
+	// failure is the run of failed pulls that [Puller.pull] reports; only
+	// the goroutine of [Puller.Run] touches it.
+	failure failureRun
 
 	// loadMu serializes the loads and, in PullNow, the record of each
 	// outcome, so a load that fetched the documents before a change at the
@@ -153,6 +163,7 @@ func New(cfg Config, tokens Tokens, logger Logger) *Puller {
 		log:       logger,
 		client:    httpclient.New(cfg.HTTPTimeout, nil, nil),
 		tokenWait: defaultTokenWait,
+		maxBody:   maxSourceBody,
 	}
 }
 
@@ -192,11 +203,127 @@ func (p *Puller) Run(ctx context.Context) {
 	}
 }
 
-// pull runs PullNow and reports a load that failed.
-func (p *Puller) pull(ctx context.Context) {
-	if err := p.PullNow(ctx); err != nil {
-		p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
+// failureRun is a run of consecutive failed pulls.
+type failureRun struct {
+	// count is the number of failed pulls in the run, 0 when the last pull
+	// loaded.
+	count int
+	// since is the time of the first failed pull of the run.
+	since time.Time
+	// key is the [failureKey] of the last failed pull.
+	key string
+}
+
+// keyedError is an error of a fetch with the key of its cause: the document,
+// the class of the cause, and, for an answer, its status and the origin that
+// answered, without the text the source sent or the path and query it
+// redirected to, such as a request id in an error body, which differ between
+// two failures of one outage. An error of a pull that carries no key, such
+// as one of the load, is keyed as [failureKey] says.
+type keyedError struct {
+	key string
+	err error
+}
+
+func (e *keyedError) Error() string { return e.err.Error() }
+func (e *keyedError) Unwrap() error { return e.err }
+
+// keyed returns err with key.
+func keyed(key string, err error) error { return &keyedError{key: key, err: err} }
+
+// failureKey is the key of the cause of err: the key a [keyedError] in it
+// carries, or, for any other error, its text, with the message of a JSON
+// syntax error replaced by one constant.
+func failureKey(err error) string {
+	if ke, ok := errors.AsType[*keyedError](err); ok {
+		return ke.key
 	}
+	text := err.Error()
+	// a syntax error quotes the byte it met, which differs between two
+	// exports broken the same way
+	if se, ok := errors.AsType[*json.SyntaxError](err); ok {
+		text = strings.Replace(text, se.Error(), "JSON syntax error", 1)
+	}
+	return text
+}
+
+// origin is the scheme and the host of u, lowercased, with the port the
+// scheme implies made explicit, so that two spellings of one origin give
+// one key.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[strings.ToLower(u.Scheme)]
+	}
+	return strings.ToLower(u.Scheme) + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+// transportClass names the class of err, an error of a request that got no
+// answer: a DNS failure (a name not found, a lookup that timed out, or
+// another), a timeout, an errno such as ECONNREFUSED, a refused certificate,
+// a refused redirect with its reason, or the type of the innermost error.
+func transportClass(err error) string {
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
+		switch {
+		case dns.IsNotFound:
+			return "dns not found"
+		case dns.IsTimeout:
+			return "dns timeout"
+		}
+		return "dns"
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return "timeout"
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return "errno " + errno.Error()
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return "certificate"
+	}
+	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		return "redirect " + re.Why
+	}
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+// pull runs PullNow and reports its outcome as a change of state: a warning
+// when pulls start failing or fail with another cause than the previous
+// pull, a debug line for a pull that fails with the cause of the previous
+// one, and an info line, with the number of failed pulls and how long they
+// lasted, for the first pull that fetches and loads the documents after
+// them. Two failures have one cause when [failureKey] gives them one key.
+// What the load did to each tenant is reported by [Puller.PullNow].
+func (p *Puller) pull(ctx context.Context) {
+	err := p.PullNow(ctx)
+	run := &p.failure
+	if err == nil {
+		if run.count > 0 {
+			pulls := "pulls"
+			if run.count == 1 {
+				pulls = "pull"
+			}
+			p.log.Infof("policies: pulled from %s again after %d failed %s over %s",
+				p.shownURL, run.count, pulls, time.Since(run.since).Round(time.Millisecond))
+		}
+		*run = failureRun{}
+		return
+	}
+	if run.count == 0 {
+		run.since = time.Now()
+	}
+	run.count++
+	key := failureKey(err)
+	if run.count > 1 && key == run.key {
+		p.log.Debugf("policies: pull failed again, %d failed pulls in a row, keeping the previous snapshots: %v",
+			run.count, err)
+		return
+	}
+	run.key = key
+	p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
 }
 
 // partialState is what [Puller.PullNow] reports of a partial load.
@@ -334,10 +461,14 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 // that an error of [Puller.fetch] quotes.
 const maxErrorBody = 256
 
+// maxSourceBody is the largest body of a 2xx answer of the policy source
+// that [Puller.fetch] reads, in bytes; a longer body fails the fetch.
+const maxSourceBody = 32 << 20
+
 // fetch gets path under the source URL, following the redirects
 // [httpclient.Check] admits. Its errors name the URL of the request that
 // failed or answered, a redirect target included, as [urltext.Shown] shows
-// it.
+// it. A 2xx body longer than [maxSourceBody] fails the fetch.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
@@ -350,7 +481,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/json")
 	resp, at, err := httpclient.Do(p.client, req)
 	if err != nil {
-		return nil, urltext.Error(err)
+		return nil, keyed(path+" transport "+transportClass(err), urltext.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	shown := urltext.Text(at.String())
@@ -362,11 +493,16 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		if len(head) > maxErrorBody {
 			head, more = head[:maxErrorBody], " and more"
 		}
-		return nil, fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more)
+		return nil, keyed(fmt.Sprintf("%s status %d %s", path, resp.StatusCode, origin(at)),
+			fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more))
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("read response from %s: %w", shown, err)
+		return nil, keyed(path+" read "+transportClass(err), fmt.Errorf("read response from %s: %w", shown, err))
+	}
+	if int64(len(raw)) > p.maxBody {
+		return nil, keyed(path+" too big",
+			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response", shown, p.maxBody))
 	}
 	return raw, nil
 }

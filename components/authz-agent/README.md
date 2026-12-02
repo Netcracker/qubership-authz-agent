@@ -66,10 +66,22 @@ invalid configuration: AUTHZ_PIP_TIMEOUT is "0"; expected a whole number of seco
 A URL may carry a user and a password, which the log and the errors show masked as `xxxxx`. A URL that does not parse,
 holds an `@` outside its user information, or names a user under a scheme other than `http` and `https` stops the
 service at start and is shown as `<hidden: may hold a password>` in place of its value, since its password cannot be
-told apart from the rest: write a `#`, `/`, `?`, or `@` in a user name or a password as `%23`, `%2F`, `%3F`, or `%40`,
-and an `@` anywhere else as `%40`.
+told apart from the rest. The error names which of the three it is and what to change: the port and every `%` escape
+of a URL that does not parse, a `#`, `/`, `?`, or `@` in a user name or a password written as `%23`, `%2F`, `%3F`, or
+`%40` and an `@` anywhere else as `%40`, or the scheme `http://` or `https://`, as in:
 
-The policy source is the only way policies reach the agent.
+```text
+invalid configuration: AUTHZ_PAP_CLIENT_SOURCE_URL is <hidden: may hold a password>; expected an http or https URL, such as http://host:8080, or empty; the value is hidden because it names a user under a scheme other than http and https: write the URL with http:// or https://
+```
+
+The policy source is the only way policies reach the agent. A pull that fails keeps the published snapshots and is
+retried on the next tick. The first failure writes a warning with its cause, a failure with another cause writes
+another, and a failure the same as the previous one is logged at `debug`. After a run of failed pulls, the first pull
+in which the source answers and both documents parse writes an info line such as
+`policies: pulled from http://policy-admin:8080 again after 3 failed pulls over 1m30s`; it does not say that any
+tenant got a new snapshot, which the warnings of a partial load report. An
+answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB fails the pull with
+`<url>: the response body exceeds 33554432 bytes, the limit of a policy source response`.
 
 At the default level the service reports what it could not do: a policy that failed to evaluate or a document it
 could not store. `debug` adds a line per decision, per rejected legacy request, per unmatched route and per policy
@@ -85,11 +97,15 @@ then. On the internal port, its `snapshots` member lists each tenant of the last
 snapshot it answers from, the sets, policies, and PIPs that fail permanently (`failures`), what the load left out
 (`dropped`), and the `rejected` reason of a candidate that was not published; its `orphans` member lists the elements
 that name no tenant. A check request whose decision depends on a part listed under `failures` is denied with a reason
-that starts with `PIP resolution failed`; the rest of the tenant is served. A part marked `"filter": true`, such as a
-parameter of a customPredicate, is read only by check/filter: a filter request that reaches it answers DENY, and a
-check request neither depends on it nor names it in its reason. A load writes a warning for each element
-under `orphans` or `dropped`, each part under `failures`, and each tenant whose candidate is rejected, unless the
-previous load had the same one. An element is the same when its kind, its ID, and the reason match, whatever its
+that starts with `PIP resolution failed: ` and lists, sorted, the sources the denial may rest on: the PIPs whose call
+failed during the request, the sources that failed before evaluation, such as `subject.entitledResources` when no
+entitlements URL is set and no call is made, and every part under `failures` that a check request reads, a policy as
+`policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. The rest of the tenant is
+served. A part marked `"filter": true`, such as a parameter of a customPredicate, is read only by check/filter: a
+filter request that reaches it answers DENY, and a check request neither depends on it nor names it in its reason.
+A load writes a warning for each
+element under `orphans` or `dropped`, each part under `failures`, and each tenant whose candidate is rejected, unless
+the previous load had the same one. An element is the same when its kind, its ID, and the reason match, whatever its
 position in the document; the warning and `/health` name a set or a PIP declaration by its position in this load's
 document. A tenant keeps its previous snapshot when a new candidate is rejected; a tenant rejected on its first load is
 not ready and denies every check request. The gauge `authz_agent_policy_tenants` on `/prometheus` counts the tenants by
@@ -98,20 +114,21 @@ the snapshot they answer from: `current`, `stale` (an earlier snapshot, after a 
 names a snapshot, then 200 `{"status":"ready"}`. The 503 reason is `no snapshot accepted yet for tenants <tenants>`
 while a tenant rejected on its first load holds readiness back, and `policies not loaded yet` before any load. With
 `AUTHZ_TENANT_MANAGER_URL` set, `/ready` also waits until tenant-manager resolves `AUTHZ_DEFAULT_TENANT` to its tenant
-ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the agent retries the lookup after 1,
-2, 4, 8, and then every 10 seconds. It logs one warning for each way the lookup fails, such as a refused connection
-or an HTTP 404. When the lookup switches back to a way of failing it has already warned of, it logs that at `debug`;
-a failure the same as the previous one logs nothing. Once the name resolves, it logs at info how many attempts failed
-and how long they took. The reason names each unmet condition, separated by semicolons. `GET /health` does not wait
-for tenant-manager. Until tenant-manager resolves the name, every
-check route answers 503 with an empty body and `Retry-After: 60` to a request that needs the ID of the default tenant:
-one that names no tenant by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an M2M token and has
-no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the name is never used
-for such a request. A request that names its tenant, from an M2M caller or from a caller whose `tenant-id` claim names
-that tenant, is decided as usual. Once ready, the service stays ready: a pull that fails later, or a later load that
-rejects a tenant, keeps the published snapshots and both verdicts. An empty `AUTHZ_PAP_CLIENT_SOURCE_URL` or an
-`AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull, and `/ready` then answers 200 as soon as the trusted
-providers meet the bootstrap rules and the default tenant is resolved, with no policies loaded.
+ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the `debug` line of a check request
+refused for want of that ID names the same state by the reason code `DEFAULT_TENANT_NOT_TRANSLATED`. The agent retries
+the lookup after 1, 2, 4, 8, and then every 10 seconds. It logs one warning for each way the lookup fails, such as a
+refused connection or an HTTP 404. When the lookup switches back to a way of failing it has already warned of, it logs
+that at `debug`; a failure the same as the previous one logs nothing. Once the name resolves, it logs at info how many
+attempts failed and how long they took. The reason names each unmet condition, separated by semicolons. `GET /health`
+does not wait for tenant-manager. Until tenant-manager resolves the name, every check route answers 503 with an empty
+body and `Retry-After: 60` to a request that needs the ID of the default tenant: one that names no tenant by `tenant_id`
+or `Tenant`, and one whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id` claim,
+whichever tenant the request names. The policy data held under the name is never used for such a request. A request that
+names its tenant, from an M2M caller or from a caller whose `tenant-id` claim names that tenant, is decided as usual.
+Once ready, the service stays ready: a pull that fails later, or a later load that rejects a tenant, keeps the published
+snapshots and both verdicts. An empty `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0`
+disables the pull, and `/ready` then answers 200 as soon as the trusted providers meet the bootstrap rules and the
+default tenant is resolved, with no policies loaded.
 
 `GET /health` on the public port gives the same status, 200 `healthy` or 503 `unhealthy`, and counts the tenants
 instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
@@ -178,8 +195,8 @@ A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when al
 - the redirect is at most the 5th of the call.
 
 The agent sends its token on each request it follows. A request that follows a redirect is a GET with the body and the
-`Content-Type` of the call, so a POST answered 303 sends its `requestAttributes` again to the `Location`. A redirect that
-breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
+`Content-Type` of the call, so a POST answered 303 sends its `requestAttributes` again to the `Location`. A redirect
+that breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
 `another host`, `another port`, `another scheme`, the method and the status, such as
 `POST answered 307, and only a 303 of a request other than GET is followed`, or `more than 5 redirects`, as in
 `PIP "subject.g": redirect not followed: another host`.
@@ -198,10 +215,12 @@ The log tells PIPs apart by their name and tenant. The first failure of a PIP by
 not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
 does a failure of another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure
 writes the warning that section shows. A call of that PIP that answers 200 after a warning writes an informational
-record. A PIP writes at most one warning per minute for each way it fails, where the ninth and later ways share one,
-and one informational record per minute, so a PIP that keeps switching between failing and answering writes a bounded
-number of lines; a change inside that minute is written by the first call of the PIP after it, and the counter counts
-every call.
+record. A way of failing is the outcome, with the status code of a `status` failure and the reason of a `redirect`
+one, and the origin (scheme, host, and port) of the url that failed or, for a redirect, of its target: a 500 and a 503
+from one origin are two ways. A PIP writes at most one warning per minute for each way it fails, where the ninth and
+later ways share one, and one informational record per minute, so a PIP that keeps switching between failing and
+answering writes a bounded number of lines; a change inside that minute is written by the first call of the PIP after
+it, and the counter counts every call.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and
@@ -227,9 +246,9 @@ legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 le
 A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
 down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot
 translate, or of a PIP that a condition reads, names only the innermost set, the policy, and the rule, as in
-`set "d" > policy "p" > rule "r" > rule_condition`; a form of a PIP declaration names the PIP, as in `pip "subject.g"`. An element under `dropped` names it by
-the same path in its own notation, as in `policy set 0 "a": policy set "b": policy "p"`. Nothing inside a set deeper
-than 8 levels is noted.
+`set "d" > policy "p" > rule "r" > rule_condition`; a form of a PIP declaration names the PIP, as in
+`pip "subject.g"`. An element under `dropped` names it by the same path in its own notation, as in
+`policy set 0 "a": policy set "b": policy "p"`. Nothing inside a set deeper than 8 levels is noted.
 
 An entry under `failures` names only the ID of the node's own set, and of its policy or its PIP where it has one,
 unquoted, as in `{"set": "b", "policy": "p", "reason": "isolated: ..."}`. The warning that such a part fails
@@ -324,6 +343,16 @@ answer of a GENERAL or FILTERED PIP, of the entitlements service, or of the perm
 limit does not fail the request. The condition reads its source as failed, as it reads a call that failed: a resource
 whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
 resources of a bulk request are decided as usual.
+
+### The limit on the items of a request
+
+A check request asks about at most 1000 items: the elements of a `check/resource/bulk` body, or the operations of every
+item of a `bulk/operations` body together, each operation counted as one item. The agent answers a request over the
+limit with 400 before it decides any item, and its `message` reads:
+
+```text
+the request asks about more than 1000 items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time one request takes, so split the request into requests of at most 1000 items
+```
 
 ## Running it
 

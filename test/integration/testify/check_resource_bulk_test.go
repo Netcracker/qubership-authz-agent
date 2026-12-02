@@ -67,21 +67,36 @@ func (s *RuntimeSuite) TestCheckResourceBulk() {
 		s.Assert().NotNil(arr, "response must be a JSON array")
 	})
 
-	s.Step("check_resource_bulk.large_3000", func() {
-		h := incomingTokenHeader(s.validAdminToken)
-		items := make([]map[string]interface{}, 3000)
-		for i := 1; i <= 3000; i++ {
+	// bulkOpen is a bulk request of n items of a type every caller may read.
+	bulkOpen := func(n int) []map[string]interface{} {
+		items := make([]map[string]interface{}, n)
+		for i := 1; i <= n; i++ {
 			items[i-1] = map[string]interface{}{
 				"id": fmt.Sprintf("bulk-%d", i), "type": "BULK_OPEN", "operation": "READ",
 				"resource": map[string]interface{}{"id": fmt.Sprintf("bulk-open-%d", i)},
 			}
 		}
-		code, b := s.post("/access/v1/check/resource/bulk", h, items)
+		return items
+	}
+
+	s.Step("check_resource_bulk.large_1000", func() {
+		h := incomingTokenHeader(s.validAdminToken)
+		code, b := s.post("/access/v1/check/resource/bulk", h, bulkOpen(1000))
 		s.Require().Equal(200, code)
 		result := jsonStrArr(b)
-		s.Require().Len(result, 3000)
+		s.Require().Len(result, 1000)
 		s.Assert().Equal("bulk-1", result[0])
-		s.Assert().Equal("bulk-3000", result[2999])
+		s.Assert().Equal("bulk-1000", result[999])
+	})
+
+	// The agent refuses a check request of more than 1000 items, a limit
+	// legacy does not have.
+	s.Step("check_resource_bulk.over_1000.400", func() {
+		h := incomingTokenHeader(s.validAdminToken)
+		code, b := s.postRaw("/access/v1/check/resource/bulk", h, bulkOpen(1001))
+		s.Require().Equal(400, code)
+		msg, _ := jsonObj(b)["message"].(string)
+		s.Assert().Contains(msg, "more than 1000 items", "got: %s", msg)
 	})
 
 	s.Step("check_resource_bulk.no_token.401", func() {

@@ -27,6 +27,9 @@ package legacy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"strconv"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/util"
@@ -44,6 +47,18 @@ var (
 	errBadRequest  = &RequestError{Message: "bad request"}
 	errDuplicateID = &RequestError{Message: "Duplicate resource id in bulk request: resource ids must be unique"}
 )
+
+// maxItems is the most items one check request may ask about: the elements
+// of a check/resource/bulk body, or the operations of every item of a
+// bulk/operations body together. A production bulk request carries 20 to 50
+// items, and the agent holds every item of a request in memory until it
+// answers.
+const maxItems = 1000
+
+// errTooManyItems refuses a request of more than [maxItems] items.
+var errTooManyItems = &RequestError{Message: "the request asks about more than " + strconv.Itoa(maxItems) +
+	" items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time " +
+	"one request takes, so split the request into requests of at most " + strconv.Itoa(maxItems) + " items"}
 
 // errEmpty is the refusal of a required field that carries no value, in the
 // words legacy uses for it.
@@ -146,7 +161,7 @@ func CheckResource(body []byte) ([]Resource, *RequestError) {
 // the order of the resources, "" for an entry without one, for
 // [CheckResourceBulkResponse]. Two entries with the same id are refused.
 func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
-	items, err := array(body)
+	items, err := array(body, maxItems)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -176,16 +191,21 @@ func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
 // routes: an array of objects with type, a non-empty operations array, and
 // an optional id and resource. Every operation of an item becomes one
 // Resource, paired with an Entry for [CheckResourceBulkOperationsResponse];
-// an operation that is null contributes none, an empty string is decided like
-// any other operation, and an id that is null counts as absent. Two items with
-// the same id are refused.
+// an empty string is decided like any other operation, and an id that is null
+// counts as absent. Two items with the same id are refused. An operation that
+// is null refuses the whole request as "bad request", as legacy does, after
+// every other refusal of the body.
 func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestError) {
-	items, err := array(body)
+	items, err := array(body, maxItems)
 	if err != nil {
 		return nil, nil, err
 	}
 	var resources []Resource
 	var entries []Entry
+	var nullOperation bool
+	// seen counts the operations read so far, null ones included, against
+	// maxItems
+	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it operationsItem
@@ -195,18 +215,24 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 		if err := required("type", it.Type); err != nil {
 			return nil, nil, err
 		}
-		ops, err := operations(it.Operations)
+		ops, err := operations(it.Operations, maxItems-seen)
 		if err != nil {
 			return nil, nil, err
 		}
-		resources, entries, err = expand(resources, entries, it.Type, ops, it.Resource, text(it.ID))
+		seen += len(ops)
+		var null bool
+		resources, entries, null, err = expand(resources, entries, it.Type, ops, it.Resource, text(it.ID))
 		if err != nil {
 			return nil, nil, err
 		}
+		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, it.ID)
 	}
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
+	}
+	if nullOperation {
+		return nil, nil, errBadRequest
 	}
 	return resources, entries, nil
 }
@@ -227,33 +253,46 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	if err := required("type", b.Type); err != nil {
 		return nil, nil, err
 	}
+	if _, err := scalar(b.Type); err != nil {
+		return nil, nil, err
+	}
 	if err := required("entries", b.Entries); err != nil {
 		return nil, nil, err
 	}
-	items, err := array(b.Entries)
+	items, err := array(b.Entries, maxItems)
 	if err != nil {
 		return nil, nil, err
 	}
 	var resources []Resource
 	var entries []Entry
+	var nullOperation bool
+	// seen counts the operations read so far, null ones included, against
+	// maxItems
+	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var e v2Entry
 		if json.Unmarshal(raw, &e) != nil {
 			return nil, nil, errBadRequest
 		}
-		ops, err := operations(e.Operations)
+		ops, err := operations(e.Operations, maxItems-seen)
 		if err != nil {
 			return nil, nil, err
 		}
-		resources, entries, err = expand(resources, entries, b.Type, ops, e.Resource, text(e.ID))
+		seen += len(ops)
+		var null bool
+		resources, entries, null, err = expand(resources, entries, b.Type, ops, e.Resource, text(e.ID))
 		if err != nil {
 			return nil, nil, err
 		}
+		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, e.ID)
 	}
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
+	}
+	if nullOperation {
+		return nil, nil, errBadRequest
 	}
 	return resources, entries, nil
 }
@@ -324,24 +363,28 @@ func structure(v any) bool {
 }
 
 // expand appends one Resource and Entry per operation of a bulk/operations
-// item, skipping operations that are null. An empty operation is decided like
-// any other, so the answer lists it, with the ids it allows. An operation
-// that is a list or an object is a bad request, as in [newResource]. The type
-// and the resource are decoded once, at the first operation that is not
-// null, and the Resources of the item share them.
-func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []json.RawMessage, res json.RawMessage, id string) ([]Resource, []Entry, *RequestError) {
+// item, and reports whether an operation of the item is null, which it skips:
+// the caller refuses the request for it once the rest of the body is checked.
+// An empty operation is decided like any other, so the answer lists it, with
+// the ids it allows. An operation that is a list or an object is a bad
+// request, as in [newResource]. The type and the resource are decoded once,
+// at the first operation that is not null, and the Resources of the item
+// share them.
+func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []json.RawMessage, res json.RawMessage, id string) ([]Resource, []Entry, bool, *RequestError) {
 	var item *Resource
+	var null bool
 	for _, op := range ops {
-		if s := string(bytes.TrimSpace(op)); s == "" || s == "null" {
+		if string(bytes.TrimSpace(op)) == "null" {
+			null = true
 			continue
 		}
 		if _, err := scalar(op); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		if item == nil {
 			r, err := newResource(typ, nil, res)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 			item = &r
 		}
@@ -351,31 +394,57 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 		resources = append(resources, r)
 		entries = append(entries, Entry{ID: id, Operation: name})
 	}
-	return resources, entries, nil
+	return resources, entries, null, nil
 }
 
-// array splits a JSON array body into its elements. Any other body,
-// including an empty one, is refused as "bad request".
-func array(body []byte) ([]json.RawMessage, *RequestError) {
-	trimmed := bytes.TrimSpace(body)
+// array splits a JSON array into its elements, of which it keeps at most
+// limit: an array of more is refused with [errTooManyItems] after reading at
+// most one element past the limit, and a malformed one there is refused as
+// "bad request". Any other value, including an empty one, is refused as
+// "bad request".
+func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
+	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil, errBadRequest
 	}
-	var items []json.RawMessage
-	if json.Unmarshal(trimmed, &items) != nil {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	if _, err := dec.Token(); err != nil {
+		return nil, errBadRequest
+	}
+	items := []json.RawMessage{}
+	for dec.More() {
+		if len(items) == limit {
+			// one more element makes the request too big; a comma with no
+			// element after it makes it malformed
+			var extra json.RawMessage
+			if dec.Decode(&extra) != nil {
+				return nil, errBadRequest
+			}
+			return nil, errTooManyItems
+		}
+		var item json.RawMessage
+		if dec.Decode(&item) != nil {
+			return nil, errBadRequest
+		}
+		items = append(items, item)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, errBadRequest
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errBadRequest
 	}
 	return items, nil
 }
 
-// operations splits the operations field of a bulk/operations item. The
-// field is required, and an empty array counts as no value; a value that is
-// not an array is a bad request.
-func operations(raw json.RawMessage) ([]json.RawMessage, *RequestError) {
+// operations splits the operations field of a bulk/operations item, of
+// which [array] keeps at most limit. The field is required, and an empty
+// array counts as no value; a value that is not an array is a bad request.
+func operations(raw json.RawMessage, limit int) ([]json.RawMessage, *RequestError) {
 	if err := required("operations", raw); err != nil {
 		return nil, err
 	}
-	ops, err := array(raw)
+	ops, err := array(raw, limit)
 	if err != nil {
 		return nil, err
 	}

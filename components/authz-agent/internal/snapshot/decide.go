@@ -149,11 +149,21 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	}
 	// The reasons are written once every item is done, so that each names
 	// every PIP call of the request that failed, whichever order the
-	// workers ran the items in.
+	// workers ran the items in. Items whose own sources failed alike share
+	// one reason, built once.
+	reasons := map[string]string{}
 	for i, u := range unknown {
-		if u {
-			out[i].Reason = unknownReason(ctx, s, slices.Concat(unread, inputs[i].FailedSources()))
+		if !u {
+			continue
 		}
+		sources := slices.Concat(unread, inputs[i].FailedSources())
+		key := strings.Join(sources, "\x00")
+		reason, ok := reasons[key]
+		if !ok {
+			reason = unknownReason(ctx, s, sources)
+			reasons[key] = reason
+		}
+		out[i].Reason = reason
 	}
 	return out, nil
 }
@@ -194,29 +204,38 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input)
 // names, separated by semicolons, come the causes of the calls that failed with
 // an answer ([regobuiltins.FailureCauses]).
 func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
-	var names []string
-	names = append(names, regobuiltins.FailedPIPs(ctx)...)
-	for _, f := range s.Module.Failures {
-		switch {
-		case f.Filter:
-			// only check/filter reads it
-		case f.PIP != "":
-			names = append(names, string(f.PIP))
-		case f.Policy != "":
-			names = append(names, "policy "+string(f.Policy))
-		case f.Set != "":
-			names = append(names, "set "+string(f.Set))
-		}
+	names := slices.Concat(regobuiltins.FailedPIPs(ctx), unread)
+	causes := regobuiltins.FailureCauses(ctx)
+	if len(names) == 0 && len(causes) == 0 {
+		return s.onlyFailingReason()
 	}
-	names = append(names, unread...)
 	slices.Sort(names)
-	names = slices.Compact(names)
+	names = mergeSorted(slices.Compact(names), s.failingParts())
 	if len(names) == 0 {
 		return ReasonUnknown
 	}
-	reason := ReasonUnknown + ": " + strings.Join(names, ", ")
-	for _, c := range regobuiltins.FailureCauses(ctx) {
-		reason += "; " + c
+	var reason strings.Builder
+	reason.WriteString(ReasonUnknown + ": ")
+	reason.WriteString(strings.Join(names, ", "))
+	for _, c := range causes {
+		reason.WriteString("; " + c)
 	}
-	return reason
+	return reason.String()
+}
+
+// mergeSorted returns the sorted names of a and b, two sorted lists without
+// duplicates, with a name in both listed once.
+func mergeSorted(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	for len(a) > 0 && len(b) > 0 {
+		switch {
+		case a[0] < b[0]:
+			out, a = append(out, a[0]), a[1:]
+		case b[0] < a[0]:
+			out, b = append(out, b[0]), b[1:]
+		default:
+			out, a, b = append(out, a[0]), a[1:], b[1:]
+		}
+	}
+	return append(append(out, a...), b...)
 }

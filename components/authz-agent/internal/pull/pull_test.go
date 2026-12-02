@@ -16,11 +16,13 @@ package pull
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -638,7 +640,8 @@ func TestPull_ReportsARefusalWhenItChanges(t *testing.T) {
 
 	var got []string
 	for _, line := range rec.lines {
-		if !strings.Contains(line, "policies: updated") && !strings.Contains(line, "pull failed") {
+		if !strings.Contains(line, "policies: updated") && !strings.Contains(line, "pull failed") &&
+			!strings.Contains(line, "again after") {
 			got = append(got, line)
 		}
 	}
@@ -781,17 +784,110 @@ func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 // An answer other than 2xx puts the start of its body into the error,
 // quoted, so a long body or a newline in it does not reach the log as it is.
 func TestPull_AFailedAnswerQuotesTheStartOfItsBody(t *testing.T) {
-	body := "line one\nline two\n" + strings.Repeat("x", 1<<20)
+	long := "line one\nline two\n" + strings.Repeat("x", 1<<20)
+	exact := strings.Repeat("x", maxErrorBody)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"a body of 1 MiB", long, strconv.Quote(long[:maxErrorBody]) + " and more"},
+		{"a body of exactly the quoted length", exact, strconv.Quote(exact)},
+		{"a body one byte longer", exact + "y", strconv.Quote(exact) + " and more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			p := New(Config{SourceURL: srv.URL, Interval: time.Hour}, nil, &recorder{})
+			_, err := p.fetch(context.Background(), "/x", "")
+			want := srv.URL + "/x: HTTP 500: " + tc.want
+			if err == nil || err.Error() != want {
+				t.Errorf("fetch of a 500: %.400v, want %.400q", err, want)
+			}
+		})
+	}
+}
+
+// A 2xx answer longer than the limit fails the fetch with an error that
+// names the limit, rather than a cut document that fails to parse; an answer
+// of exactly the limit is read whole.
+func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
+	const limit = 64
+	for _, path := range []string{"/access/v3/config/policySets", "/access/v3/config/pips"} {
+		for _, tc := range []struct {
+			size    int
+			wantErr bool
+		}{{limit, false}, {limit + 1, true}} {
+			t.Run(fmt.Sprintf("%s of %d bytes", path, tc.size), func(t *testing.T) {
+				body := strings.Repeat("x", tc.size)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == path {
+						_, _ = w.Write([]byte(body))
+						return
+					}
+					_, _ = w.Write([]byte("{}"))
+				}))
+				t.Cleanup(srv.Close)
+				snaps := &loader{}
+				p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: snaps}, nil, quiet{})
+				p.maxBody = limit
+				err := p.PullOnce(context.Background())
+				name := strings.TrimPrefix(path, "/access/v3/config/")
+				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds %d bytes, the limit of a policy source response",
+					name, srv.URL, path, limit)
+				if tc.wantErr {
+					if err == nil || err.Error() != want || snaps.count() != 0 {
+						t.Errorf("PullOnce() = %v, %d loads; want %q and no load", err, snaps.count(), want)
+					}
+					return
+				}
+				if err != nil || snaps.count() != 1 {
+					t.Errorf("PullOnce() = %v, %d loads; want nil and one load", err, snaps.count())
+				}
+			})
+		}
+	}
+}
+
+// A run of failed pulls writes a warning when it starts and when its cause
+// changes, a debug line for each repeat, and an info line with its length
+// for the pull that ends it.
+func TestPull_ReportsARunOfFailuresWhenItStartsChangesAndEnds(t *testing.T) {
+	var status atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(body))
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte("{}"))
 	}))
 	t.Cleanup(srv.Close)
-	p := New(Config{SourceURL: srv.URL, Interval: time.Hour}, nil, &recorder{})
-	_, err := p.fetch(context.Background(), "/x", "")
-	want := srv.URL + "/x: HTTP 500: " + strconv.Quote(body[:maxErrorBody]) + " and more"
-	if err == nil || err.Error() != want {
-		t.Errorf("fetch of a 500 with a 1 MiB body: %.400v, want %.400q", err, want)
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, code := range []int{200, 500, 500, 500, 503, 200, 200} {
+		status.Store(int32(code))
+		p.pull(context.Background())
+	}
+
+	failed := func(code int) string {
+		return fmt.Sprintf("fetch policySets: %s/access/v3/config/policySets: HTTP %d: \"{}\"", srv.URL, code)
+	}
+	want := []string{
+		"info: policies: updated from " + srv.URL,
+		"warn: policies: pull failed, keeping the previous snapshots: " + failed(500),
+		"debug: policies: pull failed again, 2 failed pulls in a row, keeping the previous snapshots: " + failed(500),
+		"debug: policies: pull failed again, 3 failed pulls in a row, keeping the previous snapshots: " + failed(500),
+		"warn: policies: pull failed, keeping the previous snapshots: " + failed(503),
+		"debug: policies: updated from " + srv.URL,
+		"info: policies: pulled from " + srv.URL + " again after 4 failed pulls over <duration>",
+		"debug: policies: updated from " + srv.URL,
+	}
+	got := rec.snapshot()
+	for i, line := range got {
+		if before, _, ok := strings.Cut(line, " after 4 failed pulls over "); ok {
+			got[i] = before + " after 4 failed pulls over <duration>"
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -853,5 +949,119 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 					tc.location(src), auth, tc.wantAuth)
 			}
 		})
+	}
+}
+
+// Two failures have one cause when they fail at one step for one class of
+// cause, whatever the source wrote in its body: a 503 whose body carries a
+// fresh request id is one cause, a 503 after a refused connection another.
+func TestPull_ComparesFailuresByTheirCauseNotTheirText(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprintf(w, `{"requestId": "%d"}`, requests.Add(1))
+	}))
+	t.Cleanup(srv.Close)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, source := range []string{srv.URL, srv.URL, srv.URL, closed.URL, closed.URL, srv.URL} {
+		p.cfg.SourceURL = source
+		p.pull(context.Background())
+	}
+
+	var levels []string
+	for _, line := range rec.snapshot() {
+		level, _, _ := strings.Cut(line, ":")
+		levels = append(levels, level)
+	}
+	want := []string{"warn", "debug", "debug", "warn", "debug", "warn"}
+	if !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
+	}
+}
+
+// A load that fails for another reason than the previous one warns again,
+// and a redirect to a fresh query on the origin of the source is one cause.
+func TestPull_WarnsForEachLoadCauseAndKeysAnAnswerByItsOrigin(t *testing.T) {
+	srv, _ := source(t, http.StatusOK)
+	snaps := &loader{}
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: snaps}, nil, rec)
+	for _, err := range []error{errors.New("no policySets array"), errors.New("no pips array"), errors.New("no pips array")} {
+		snaps.mu.Lock()
+		snaps.err = err
+		snaps.mu.Unlock()
+		p.pull(context.Background())
+	}
+
+	var requests atomic.Int32
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/answer" {
+			http.Redirect(w, r, fmt.Sprintf("/answer?request=%d", requests.Add(1)), http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(redirecting.Close)
+	p.cfg.SourceURL = redirecting.URL
+	for range 3 {
+		p.pull(context.Background())
+	}
+
+	var levels []string
+	for _, line := range rec.snapshot() {
+		level, _, _ := strings.Cut(line, ":")
+		levels = append(levels, level)
+	}
+	want := []string{"warn", "warn", "debug", "warn", "debug", "debug"}
+	if !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
+	}
+}
+
+// transportClass tells a name that is not found, a lookup that timed out,
+// and another DNS failure apart, so a change between them warns again.
+func TestTransportClassTellsTheDNSFailuresApart(t *testing.T) {
+	for _, tc := range []struct {
+		err  *net.DNSError
+		want string
+	}{
+		{&net.DNSError{Err: "no such host", Name: "a", IsNotFound: true}, "dns not found"},
+		{&net.DNSError{Err: "i/o timeout", Name: "a", IsTimeout: true}, "dns timeout"},
+		{&net.DNSError{Err: "server misbehaving", Name: "a"}, "dns"},
+	} {
+		if got := transportClass(fmt.Errorf("get: %w", tc.err)); got != tc.want {
+			t.Errorf("transportClass(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+// Two failures of one cause give one key however the source spells them: a
+// syntax error at another byte of the export, and an origin with another
+// case or with its default port written out. A syntax error in the other
+// document is another cause.
+func TestFailureKeyIgnoresHowTheSourceSpellsOneCause(t *testing.T) {
+	syntaxIn := func(export, doc string) error {
+		var v any
+		return fmt.Errorf("load snapshots: %s: %w", export, json.Unmarshal([]byte(doc), &v))
+	}
+	syntax := func(doc string) error { return syntaxIn("policy sets export", doc) }
+	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(syntax(`{"a": y}`)); a != b {
+		t.Errorf("failureKey of two syntax errors = %q and %q, want one key", a, b)
+	}
+	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(errors.New("load snapshots: PIP export: no pips array")); a == b {
+		t.Errorf("failureKey of a syntax error and a missing array = %q for both, want two keys", a)
+	}
+	if a, b := failureKey(syntax(`{"a": x}`)), failureKey(syntaxIn("PIP export", `{"a": x}`)); a == b {
+		t.Errorf("failureKey of syntax errors in the two exports = %q for both, want two keys", a)
+	}
+	for _, raw := range []string{"http://Source.example", "HTTP://source.example:80"} {
+		u, _ := url.Parse(raw)
+		if got, want := origin(u), "http://source.example:80"; got != want {
+			t.Errorf("origin(%s) = %q, want %q", raw, got, want)
+		}
 	}
 }

@@ -15,13 +15,19 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+
+	"authz-agent/internal/badrequest"
+	"authz-agent/internal/jsonvalue"
 )
 
 // admissionStub stands in for the caller and token checks of the embedded
@@ -466,6 +472,10 @@ func TestDecide_AValueTooBigToLookUpIsRefusedAsABadRequest(t *testing.T) {
 			}},
 		{"check/resource, a claim of the token", inClaims, "/access/v1/check/resource?tenant_id=a", "subject.b",
 			func(string) string { return `{"type":"doc","operation":"read","resource":{}}` }},
+		{"bulk, a claim of the token", inClaims, "/access/v1/check/resource/bulk?tenant_id=a", "subject.b",
+			func(string) string {
+				return `[{"id":"x","type":"doc","operation":"read","resource":{}},{"id":"y","type":"doc","operation":"read","resource":{}}]`
+			}},
 		{"check/filter, a claim of the token", inClaims,
 			"/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "subject.b",
 			func(string) string { return "" }},
@@ -560,6 +570,66 @@ admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": ["r"]}}}
 			}
 			if lines := reported.at("error"); len(lines) != 0 {
 				t.Errorf("POST %s logged at error: %q, want no line", path, lines)
+			}
+		})
+	}
+}
+
+func TestDecide_ClaimsThatCannotBeReadAreABadRequest(t *testing.T) {
+	deep := strings.Repeat("[", jsonvalue.MaxDepth+1) + strings.Repeat("]", jsonvalue.MaxDepth+1)
+	stub := "package authorize_internals\n\nimport rego.v1\n\nadmission := {\"tokenPayload\": {\"sub\": \"u1\", \"a\": " +
+		deep + "}}\n"
+	reported := &levels{}
+	app := newPublicAppOver(t, map[string]string{"internals.rego": stub},
+		Options{Log: reported, Snapshots: registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`),
+			DefaultTenant: func() string { return "a" }})
+	for _, tc := range []struct{ name, path, body string }{
+		{"check/resource", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read"}`},
+		{"check/filter", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, got, _ := call(t, app, http.MethodPost, tc.path, tc.body, admin)
+			if want := `{"message":"bad request"}`; code != http.StatusBadRequest || got != want {
+				t.Errorf("POST %s = %d %s, want 400 %s", tc.path, code, got, want)
+			}
+		})
+	}
+}
+
+// failed is the one place a decision or a filter error becomes a response, so
+// it is driven directly: no input of the routes makes the registry fail
+// other than with a value that is too big.
+func TestFailed_AnErrorOfTheAgentIsAnInternalErrorLoggedAsAnError(t *testing.T) {
+	reported := &levels{}
+	srv := Register(fiber.New(), nil, Options{Log: reported})
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app.Get("/agent", func(c *fiber.Ctx) error {
+		return srv.failed(c, "decision", "a", errors.New("tenant a: evaluate allow: boom"))
+	})
+	app.Get("/caller", func(c *fiber.Ctx) error {
+		return srv.failed(c, "decision", "a", fmt.Errorf("tenant a: %w", &badrequest.Error{Message: "too big"}))
+	})
+	for _, tc := range []struct {
+		path   string
+		status int
+		body   string
+		errors int
+	}{
+		{"/agent", http.StatusInternalServerError, `{"code":"internal_error","message":"tenant a: evaluate allow: boom"}`, 1},
+		{"/caller", http.StatusBadRequest, `{"message":"too big"}`, 0},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			reported.lines = nil
+			resp, err := app.Test(httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != tc.status || string(body) != tc.body {
+				t.Errorf("GET %s = %d %s, want %d %s", tc.path, resp.StatusCode, body, tc.status, tc.body)
+			}
+			if got := len(reported.at("error")); got != tc.errors {
+				t.Errorf("GET %s logged %d errors, want %d: %q", tc.path, got, tc.errors, reported.lines)
 			}
 		})
 	}

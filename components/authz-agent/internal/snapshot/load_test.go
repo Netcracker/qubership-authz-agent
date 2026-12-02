@@ -17,6 +17,7 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -219,5 +220,77 @@ func TestHealthListsWhatTheLoadWarnsOf(t *testing.T) {
 	if th.Snapshot != snap.Hash[:16] || th.PublishedAt != snap.PublishedAt.UTC().Format(time.RFC3339) {
 		t.Errorf("Snapshot, PublishedAt of a = %q, %q; want %q, %q", th.Snapshot, th.PublishedAt,
 			snap.Hash[:16], snap.PublishedAt.UTC().Format(time.RFC3339))
+	}
+}
+
+func TestTheSourceKeyReadsOnlyThePolicySetsAndThePIPs(t *testing.T) {
+	const pips = `{"pips": [{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "http://pip"}]}`
+	sets := `{"lastModificationTimestamp": "2026-12-01T00:00:00.000000", "hash": "h1", "policySets": [` + set("a", "true") + `]}`
+	base, keyed := sourceKey([]byte(sets), []byte(pips))
+	if !keyed {
+		t.Fatalf("sourceKey(%s, %s) is not keyed", sets, pips)
+	}
+	for _, tc := range []struct {
+		name, sets, pips string
+		same             bool
+	}{
+		{"another response time", strings.Replace(sets, "00:00:00", "00:00:30", 1), pips, true},
+		{"another hash", strings.Replace(sets, `"h1"`, `"h2"`, 1), pips, true},
+		{"another set", strings.Replace(sets, `"true"`, `"false"`, 1), pips, false},
+		{"another PIP", sets, strings.Replace(pips, "http://pip", "http://pip2", 1), false},
+		{"a key PolicySets after the array", strings.TrimSuffix(sets, "}") + `, "PolicySets": []}`, pips, true},
+		{"a key PolicySets before the array", `{"PolicySets": [], ` + strings.TrimPrefix(sets, "{"), pips, true},
+		{"a key Pips after the array", sets, strings.TrimSuffix(pips, "}") + `, "Pips": []}`, true},
+		{"a second policySets key, which counts", strings.TrimSuffix(sets, "}") + `, "policySets": []}`, pips, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, keyed := sourceKey([]byte(tc.sets), []byte(tc.pips))
+			if !keyed || (key == base) != tc.same {
+				t.Errorf("sourceKey(%s, %s) = %s, %v; same key as before: %v, want %v", tc.sets, tc.pips, key, keyed,
+					key == base, tc.same)
+			}
+		})
+	}
+	if _, keyed := sourceKey([]byte(`[]`), []byte(pips)); keyed {
+		t.Errorf("sourceKey of a policy sets document that is an array is keyed, want it read in full")
+	}
+}
+
+// A reload whose documents differ from the last only outside the policySets
+// and pips arrays, such as in the response time an export stamps, takes the
+// shortcut: it keeps the state's snapshots map rather than building a new one
+// from the export.
+func TestAReloadThatChangesOnlyTheTimestampSkipsTheExport(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	sets := func(at string) []byte {
+		return []byte(`{"lastModificationTimestamp": "` + at + `", "policySets": [` + set("a", "true") + `]}`)
+	}
+	_, pips := documents(``)
+	if _, err := r.Load(context.Background(), sets("2026-12-01T00:00:00"), pips); err != nil {
+		t.Fatal(err)
+	}
+	before := reflect.ValueOf(r.cur.Load().snapshots).Pointer()
+	if _, err := r.Load(context.Background(), sets("2026-12-01T00:00:30"), pips); err != nil {
+		t.Fatal(err)
+	}
+	if after := reflect.ValueOf(r.cur.Load().snapshots).Pointer(); after != before {
+		t.Errorf("a reload that changes only lastModificationTimestamp built a new snapshots map, want the shortcut")
+	}
+}
+
+func TestAReloadOfAnUnchangedSourceMovesLoadedAt(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	policySets, pips := documents(``, set("a", "true"))
+	if _, err := r.Load(context.Background(), policySets, pips); err != nil {
+		t.Fatal(err)
+	}
+	r.cur.Load().loadedAt = time.Unix(0, 0)
+	before := time.Now().UTC().Truncate(time.Second)
+	if _, err := r.Load(context.Background(), policySets, pips); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := time.Parse(time.RFC3339, r.Health().LoadedAt); err != nil || at.Before(before) {
+		t.Errorf("LoadedAt after a reload of the same documents = %q (%v), want a time not before %s",
+			r.Health().LoadedAt, err, before.Format(time.RFC3339))
 	}
 }

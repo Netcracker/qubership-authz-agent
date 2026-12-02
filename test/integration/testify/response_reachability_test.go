@@ -51,7 +51,7 @@ const defaultTenantUnresolved = "check-route 503 needs tenant-manager not to res
 // previewBulkOperationsUnexercised justifies the fully-unexercised /preview
 // bulk/operations routes. They share their handler with the /access siblings,
 // which route_security.{v1,v2}_bulk_operations.implemented exercise, so the
-// suite sends none of the /preview requests and all three declared statuses
+// suite sends none of the /preview requests and the declared statuses
 // (200/400/401/403) stay unexercised.
 const previewBulkOperationsUnexercised = "preview bulk/operations shares its handler with the /access sibling, which the suite exercises; the /preview variant is not exercised."
 

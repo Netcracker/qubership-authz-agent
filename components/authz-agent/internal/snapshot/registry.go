@@ -28,6 +28,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -88,6 +89,48 @@ type Snapshot struct {
 	// unchanged keeps the snapshot without generating it again.
 	treeKey policyir.Key
 	q       *queries
+	// failing names the parts of Module that fail on every check request,
+	// sorted, and failingReason is the reason of a denial that rests on them
+	// alone; failingOnce builds both at the first denial that needs them.
+	failing       []string
+	failingReason string
+	failingOnce   sync.Once
+}
+
+// failingParts returns the names [unknownReason] gives the parts of
+// s.Module that fail on every check request: a PIP by its name, a policy as
+// "policy <id>", and a set as "set <id>", sorted and without duplicates. A
+// part only check/filter reads is not among them. The slice is shared and
+// must not be changed.
+func (s *Snapshot) failingParts() []string {
+	s.failingOnce.Do(func() {
+		for _, f := range s.Module.Failures {
+			switch {
+			case f.Filter:
+				// only check/filter reads it
+			case f.PIP != "":
+				s.failing = append(s.failing, string(f.PIP))
+			case f.Policy != "":
+				s.failing = append(s.failing, "policy "+string(f.Policy))
+			case f.Set != "":
+				s.failing = append(s.failing, "set "+string(f.Set))
+			}
+		}
+		slices.Sort(s.failing)
+		s.failing = slices.Compact(s.failing)
+		s.failingReason = ReasonUnknown
+		if len(s.failing) > 0 {
+			s.failingReason += ": " + strings.Join(s.failing, ", ")
+		}
+	})
+	return s.failing
+}
+
+// onlyFailingReason returns the reason [unknownReason] gives a denial whose
+// request adds no source of its own to [Snapshot.failingParts].
+func (s *Snapshot) onlyFailingReason() string {
+	s.failingParts()
+	return s.failingReason
 }
 
 // queries are the prepared queries of one module text.
@@ -225,6 +268,26 @@ func (e *RejectedTenantsError) Unserved() []string {
 	return out
 }
 
+// sourceKey identifies what [Registry.Load] reads of its two documents: the
+// policySets array and the pips array, whatever else the documents carry,
+// such as the time of the response that an export stamps in
+// lastModificationTimestamp. It reads each array under its key spelled
+// exactly so, the last one where the key repeats, as the strict reader of
+// the export does. keyed is false where a document is not an object with its
+// array; Load then reads it in full and reports why.
+func sourceKey(policySets, pips []byte) (key string, keyed bool) {
+	var sets, p map[string]json.RawMessage
+	if json.Unmarshal(policySets, &sets) != nil || json.Unmarshal(pips, &p) != nil ||
+		sets["policySets"] == nil || p["pips"] == nil {
+		return "", false
+	}
+	h := sha256.New()
+	h.Write(sets["policySets"])
+	h.Write([]byte{0})
+	h.Write(p["pips"])
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
 // Load builds a candidate snapshot of every tenant in the documents of
 // GET /access/v3/config/policySets and GET /access/v3/config/pips, and
 // publishes each tenant whose candidate compiles. A tenant whose tree is
@@ -241,12 +304,8 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 	defer r.load.Unlock()
 	start := time.Now()
 	prev := r.cur.Load()
-	h := sha256.New()
-	h.Write(policySets)
-	h.Write([]byte{0})
-	h.Write(pips)
-	sourceKey := hex.EncodeToString(h.Sum(nil))
-	if sourceKey == prev.sourceKey {
+	key, keyed := sourceKey(policySets, pips)
+	if keyed && key == prev.sourceKey {
 		next := *prev
 		next.loadedAt = time.Now()
 		r.cur.Store(&next)
@@ -265,7 +324,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 		warnings:  map[string][]policyir.Warning{},
 		orphans:   exp.Orphans,
 		loadedAt:  time.Now(),
-		sourceKey: sourceKey,
+		sourceKey: key,
 	}
 	names := slices.Sorted(maps.Keys(exp.Trees))
 	for t := range exp.Failed {

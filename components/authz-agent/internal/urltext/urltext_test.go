@@ -26,28 +26,29 @@ import (
 func TestShown(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw, want string
-		ok              bool
+		hidden          Reason
 	}{
-		{"a password is masked", "http://reader:s3cret@h:8080/p?q=1", "http://reader:xxxxx@h:8080/p?q=1", true},
-		{"a user without a password is kept", "http://reader@h/p", "http://reader@h/p", true},
-		{"a url without a user is kept as written", "http://h:8080/p#f", "http://h:8080/p#f", true},
-		{"a url with no host is kept as written", "http://", "http://", true},
-		{"a password in a url with no scheme is masked", "//reader:s3cret@h/p", "//reader:xxxxx@h/p", true},
+		{"a password is masked", "http://reader:s3cret@h:8080/p?q=1", "http://reader:xxxxx@h:8080/p?q=1", NotHidden},
+		{"a password under https is masked", "https://reader:s3cret@h/p", "https://reader:xxxxx@h/p", NotHidden},
+		{"a user without a password is kept", "http://reader@h/p", "http://reader@h/p", NotHidden},
+		{"a url without a user is kept as written", "http://h:8080/p#f", "http://h:8080/p#f", NotHidden},
+		{"a url with no host is kept as written", "http://", "http://", NotHidden},
+		{"a password in a url with no scheme is masked", "//reader:s3cret@h/p", "//reader:xxxxx@h/p", NotHidden},
 		{"an @ in the user information is masked with the password", "http://reader:s3@cret@h/p",
-			"http://reader:xxxxx@h/p", true},
-		{"a password that starts with # is hidden", "http://reader:#s3cret@h:8080", Hidden, false},
-		{"a password that starts with / is hidden", "http://reader:/s3cret@h:8080", Hidden, false},
-		{"a password that starts with ? is hidden", "http://reader:?s3cret@h:8080", Hidden, false},
-		{"an @ in the path after a user is hidden", "HTTP://reader:s3cret@h/a@b", Hidden, false},
-		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@h", Hidden, false},
-		{"an @ with no scheme is hidden", "reader:s3cret@h:8080", Hidden, false},
-		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", Hidden, false},
-		{"a user under another scheme is hidden", "reader://s3cret@h/p", Hidden, false},
-		{"a url under another scheme without a user is kept", "ftp://h/p", "ftp://h/p", true},
+			"http://reader:xxxxx@h/p", NotHidden},
+		{"a password that starts with # is hidden", "http://reader:#s3cret@h:8080", Hidden, AtOutsideUserinfo},
+		{"a password that starts with / is hidden", "http://reader:/s3cret@h:8080", Hidden, AtOutsideUserinfo},
+		{"a password that starts with ? is hidden", "http://reader:?s3cret@h:8080", Hidden, AtOutsideUserinfo},
+		{"an @ in the path after a user is hidden", "HTTP://reader:s3cret@h/a@b", Hidden, AtOutsideUserinfo},
+		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@h", Hidden, AtOutsideUserinfo},
+		{"an @ with no scheme is hidden", "reader:s3cret@h:8080", Hidden, AtOutsideUserinfo},
+		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", Hidden, DoesNotParse},
+		{"a user under another scheme is hidden", "reader://s3cret@h/p", Hidden, UserUnderOtherScheme},
+		{"a url under another scheme without a user is kept", "ftp://h/p", "ftp://h/p", NotHidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, ok := Shown(tc.raw); got != tc.want || ok != tc.ok {
-				t.Errorf("Shown(%q) = %q, %v; want %q, %v", tc.raw, got, ok, tc.want, tc.ok)
+			if got, hidden := Shown(tc.raw); got != tc.want || hidden != tc.hidden {
+				t.Errorf("Shown(%q) = %q, %v; want %q, %v", tc.raw, got, hidden, tc.want, tc.hidden)
 			}
 		})
 	}

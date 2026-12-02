@@ -81,7 +81,7 @@ paths:
                   summary: Reject.
                   value: false
         '400':
-          description: Malformed body, missing required field, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -114,6 +114,7 @@ paths:
         Returns a JSON array of allowed resource ids in the same input
         order. Items missing an `id` are silently dropped. Duplicate ids
         within the request yield `400 { "message": "Duplicate resource id ..." }`.
+        A request of more than 1000 items is refused with 400.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
@@ -125,6 +126,7 @@ paths:
           application/json:
             schema:
               type: array
+              maxItems: 1000
               items:
                 $ref: '#/components/schemas/CheckResourceBulkItem'
             examples:
@@ -151,7 +153,7 @@ paths:
                   summary: No entry permitted.
                   value: []
         '400':
-          description: Malformed body, missing required field, duplicate id, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field, duplicate id, more than 1000 items, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -181,8 +183,10 @@ paths:
         Each entry carries an explicit list of `operations`. The response
         is a map keyed by operation name; each value is the list of ids
         whose decision was `ALLOW` for that operation. Keys are
-        lexicographically sorted in the emitted JSON. An empty request
-        body produces `{}`.
+        lexicographically sorted in the emitted JSON. An empty array
+        produces `{}`. An operation that is `null` refuses the whole
+        request with 400, and so do more than 1000 operations in all
+        entries together.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
@@ -218,7 +222,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -283,7 +287,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -357,15 +361,15 @@ paths:
               examples:
                 allow:
                   summary: Unconditional ALLOW (no filter needed).
-                  value: { "calculationResult": "ALLOW", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "ALLOW", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 deny:
                   summary: Unconditional DENY.
-                  value: { "calculationResult": "DENY", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
-                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
         '400':
-          description: The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -430,7 +434,7 @@ paths:
                   summary: Reject.
                   value: { "decision": false }
         '400':
-          description: Malformed body, missing required field, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -463,6 +467,8 @@ paths:
         The v2 request groups the shared resource type at the top level
         (`type`) and carries per-id entries in `entries`. The response
         wraps the per-operation map in `{ "decision": { ... } }`.
+        An operation that is `null` refuses the whole request with 400,
+        and so do more than 1000 operations in all entries together.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
@@ -494,7 +500,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -555,7 +561,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: Malformed body, missing required field on any entry, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -625,15 +631,15 @@ paths:
               examples:
                 allow:
                   summary: Unconditional ALLOW (no filter needed).
-                  value: { "calculationResult": "ALLOW", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "ALLOW", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 deny:
                   summary: Unconditional DENY.
-                  value: { "calculationResult": "DENY", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
-                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
         '400':
-          description: The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up (a list of nested values that writes the same numbers as strings in too many ways).
+          description: 'The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
@@ -724,7 +730,9 @@ components:
         needs that ID: it names no tenant by `tenant_id` or `Tenant`, or the
         token in `Authorization` is not an M2M token and has no non-empty
         `tenant-id` claim. `GET /ready` answers 503 in this state too. The
-        response has no body; repeat the request after `Retry-After`.
+        response has no body; repeat the request after `Retry-After`. A
+        debug line of the refusal carries the reason code
+        `DEFAULT_TENANT_NOT_TRANSLATED`: the name is not resolved yet.
       headers:
         Retry-After:
           description: Seconds to wait before repeating the request.

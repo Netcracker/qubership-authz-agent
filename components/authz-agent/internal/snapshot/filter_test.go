@@ -330,13 +330,19 @@ func TestADenyPredicateWithoutANegationDenies(t *testing.T) {
 // A filter that names no operation filters read; the operation ALL is never
 // filtered.
 func TestTheOperationOfAFilter(t *testing.T) {
-	set := pairSet("s", "DENY_OVERRIDES", `"rsqlPredicate": "a==1"`, `"rsqlPredicate": "b==2"`)
-	for _, tc := range []struct{ op, want string }{
-		{"", condition("rsqlFilterCondition", `(a==1);b!=2`)},
-		{"ALL", deny},
+	readOnly := pairSet("s", "DENY_OVERRIDES", `"rsqlPredicate": "a==1"`, `"rsqlPredicate": "b==2"`)
+	anyOperation := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "t",
+		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_OVERRIDES",
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t",
+			"rules": [{"ruleId": "allow", "target": "true", "effect": "ALLOW", "tenantId": "t", "rsqlPredicate": "a==1"}]}]}`
+	for _, tc := range []struct{ name, op, set, want string }{
+		{"no operation is read", "", readOnly, condition("rsqlFilterCondition", `(a==1);b!=2`)},
+		{"ALL is denied where a rule allows every operation", "ALL", anyOperation, deny},
+		{"another operation takes the rule that allows every operation", "write", anyOperation,
+			condition("rsqlFilterCondition", `a==1`)},
 	} {
-		t.Run(fmt.Sprintf("%q", tc.op), func(t *testing.T) {
-			if got := filter(t, false, tc.op, set); got != tc.want {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := filter(t, false, tc.op, tc.set); got != tc.want {
 				t.Errorf("Filter(doc, %q) = %s, want %s", tc.op, got, tc.want)
 			}
 		})
@@ -889,10 +895,11 @@ func TestAFailedConditionDeniesEveryRowUnlessAKnownOperandSettlesIt(t *testing.T
 // A comparison over the resource that the check finds unknown on every row
 // where the path holds a value, though no source failed, denies every row, as
 // a failed source does: a path that ends in a dot, permissionScope outside an
-// iterate, and a PIP that answers a list of one number. A PIP that answers a
-// number is unknown against some classes of the row value only; the filter
-// has no leaf for those rows and leaves them to the rule. A PIP that answers a
-// list of strings leaves no row unknown.
+// iterate, a PIP that answers a list of one number, and a PIP that answers a
+// number on the left of the comparison. On the right, a number is unknown
+// against some classes of the row value only; the filter has no leaf for
+// those rows and leaves them to the rule. A PIP that answers a list of strings
+// leaves no row unknown.
 func TestAComparisonUnknownOnEveryRowDeniesEveryRow(t *testing.T) {
 	open := answerOf("doc.allowed.eq(1)", `{"allowed": 1}`, "allowed==1", "allowed=1")
 	for _, tc := range []struct {
