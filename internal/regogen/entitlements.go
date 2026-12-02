@@ -56,6 +56,8 @@ const entitlementsPIP = "subject.entitledResources"
 
 // entCall returns the q of an entitlements operand on req: the
 // [subjectCall] of <req.Entitlements>/api/v3/user-entitlements/user/<subject.id>.
+// Without a subject.id value the agent makes no call, and the operand fails
+// (ADR-0098 R18).
 func entCall(req *Request) *ast.Term {
 	return subjectCall(req, entitlementsPIP, req.Entitlements, "/api/v3/user-entitlements/user/", "")
 }

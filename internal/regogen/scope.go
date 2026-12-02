@@ -39,11 +39,11 @@ const ScopePIP = "subject.permissionScope"
 // is one pass, which reads the ids under each key of its scopeItems.
 //
 // The scope is read from an answer of status 200 alone. It fails without a
-// PERMISSION_SCOPE PIP, without a subject.id value, on a failed call, on any
-// other status, 204 and 404 included, and on a body the specification cannot
-// walk, such as no body or one without permissionScope; it is empty on the
-// body null. Read as the
-// specification's _scope_call reads it under the agent profile:
+// PERMISSION_SCOPE PIP; without a subject.id value, for which the agent
+// makes no call (ADR-0098 R18); on a failed call; on any other status, 204
+// and 404 included; and on a body the specification cannot walk, such as no
+// body or one without permissionScope. It is empty on the body null. Read
+// as the specification's _scope_call reads it under the agent profile:
 // scope_without_pip=http500, scope_error_empty=none,
 // scope_blank_body=json_null, scope_empty_list=empty,
 // scope_scalar_values=http500, scope_value_trim=false, scope_cache=request,
@@ -88,6 +88,28 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		s.Passes = append(s.Passes, pass)
 	}
 	return s
+}
+
+// key returns the values of the permission scope key in pass of s, which a
+// placeholder of a filter predicate reads: SCOPE_OUTSIDE outside an iterate
+// (pass -1), whether or not the scope failed; inside one, ERROR where the
+// scope failed or has no such pass, ABSENT where the grant of the pass lacks
+// the key, and EMPTY_COLL where it lists no value for it.
+func (s *Scope) key(pass int, key string) Resolved {
+	switch {
+	case pass < 0:
+		return Resolved{State: spectables.StateScopeOutside}
+	case s == nil || pass >= len(s.grants):
+		return Resolved{State: spectables.StateError}
+	}
+	vals, ok := s.grants[pass][key]
+	switch {
+	case !ok:
+		return Resolved{State: spectables.StateAbsent}
+	case len(vals) == 0:
+		return Resolved{State: spectables.StateEmptyColl}
+	}
+	return Resolved{State: spectables.StateValue, Value: vals}
 }
 
 // scopeKey returns the key of the permission scope a pass value with the
