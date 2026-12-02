@@ -295,6 +295,8 @@ type gen struct {
 	failedDenialMemo map[*node]bool
 	// passReads memoizes [gen.exprReadsPass] by the text of an expression.
 	passReads map[string]bool
+	// passRules memoizes [gen.ruleReadsPass]
+	passRules map[string]bool
 
 	// filter is set while the generator translates the tree for
 	// check/filter, where a comparison that reads the resource is unknown.
@@ -1147,8 +1149,8 @@ func (g *gen) unknownBelow(n *node) bool {
 
 // manyFailedTargets returns where two or more nodes at or below n have a
 // target unknown through a failed source and sit under targets that are not
-// false, a node below an iterate counting once for each pass where this
-// holds. The bounds read each such target in two cases, as ADR-0099 R10
+// false, a node below an iterate whose target reads the pass counting once
+// for each pass where this holds. The bounds read each such target in two cases, as ADR-0099 R10
 // reads it and as false, and all of them in the same case; where several are
 // unknown, the decision of a case where some hold and others do not is not
 // read, so the decision and subject allowed and denied over it are unknown
@@ -1179,7 +1181,8 @@ func (g *gen) manyFailedTargets(n *node) dnf {
 // failed source, where that target is unknown through the failure and every
 // target above it, starting from reach, is not false. Below an iterate, it is
 // where this holds in some pass of the iterate, and twice holds, for each
-// such target, where it holds in two or more passes.
+// such target whose value differs between passes, where it holds in two or
+// more passes.
 func (g *gen) failedTargets(n *node, reach dnf) (out, twice []dnf) {
 	if n.tgt != nil {
 		if n.tgt.fails {
@@ -1194,8 +1197,10 @@ func (g *gen) failedTargets(n *node, reach dnf) (out, twice []dnf) {
 		g.pass = true
 		inner, _ := g.failedTargets(n.kids[0], dnfTrue)
 		fns := make([]string, len(inner))
+		perPass := make([]bool, len(inner))
 		for i, d := range inner {
 			fns[i] = g.rule(fmt.Sprintf("%s_failed_%d_pass", n.id, i), d)
+			perPass[i] = g.valueReadsPass(d)
 		}
 		g.pass = false
 		for i, fn := range fns {
@@ -1203,9 +1208,19 @@ func (g *gen) failedTargets(n *node, reach dnf) (out, twice []dnf) {
 				{cls: clsCheck, text: "some p in input." + memberScopePasses},
 				{cls: clsCheck, text: g.call(fn), rule: fn}}})
 			out = append(out, g.product(reach, dnf{{{cls: clsCheck, text: name, rule: name}}}))
-			name = g.rule(fmt.Sprintf("%s_failed_%d_twice", n.id, i), dnf{{{cls: clsCheck,
-				text: fmt.Sprintf("count([p | some p in input.%s; %s]) > 1", memberScopePasses, g.call(fn)),
-				rule: fn}}})
+			if !perPass[i] {
+				// the target has one value in every pass, so it holds in all
+				// of them or in none
+				continue
+			}
+			// a rule stops at its first solution: at the second pass where
+			// the target is unknown, without reading the rest
+			name = g.rule(fmt.Sprintf("%s_failed_%d_twice", n.id, i), dnf{{
+				{cls: clsCheck, text: "some i, p in input." + memberScopePasses},
+				{cls: clsCheck, text: g.call(fn), rule: fn},
+				{cls: clsCheck, text: "some j, q in input." + memberScopePasses},
+				{cls: clsCheck, text: "i < j"},
+				{cls: clsCheck, text: fn + "(q)", rule: fn}}})
 			twice = append(twice, g.product(reach, dnf{{{cls: clsCheck, text: name, rule: name}}}))
 		}
 		return out, twice
@@ -2032,6 +2047,42 @@ func (g *gen) readsPass(d dnf) bool {
 		}
 	}
 	return false
+}
+
+// valueReadsPass reports whether d reads the variable p other than by passing
+// it to a function of the pass whose body, through the functions it calls,
+// does not read it, so that the value of d may differ between passes.
+func (g *gen) valueReadsPass(d dnf) bool {
+	for _, c := range d {
+		for _, e := range c {
+			if e.rule != "" && g.params[e.rule] && strings.TrimPrefix(e.text, "not ") == g.call(e.rule) {
+				if g.ruleReadsPass(e.rule) {
+					return true
+				}
+				continue
+			}
+			if g.exprReadsPass(e.text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ruleReadsPass reports whether the body of rule name reads the pass, as
+// [gen.valueReadsPass] reads it.
+func (g *gen) ruleReadsPass(name string) bool {
+	if r, ok := g.passRules[name]; ok {
+		return r
+	}
+	if g.passRules == nil {
+		g.passRules = map[string]bool{}
+	}
+	// a rule does not reach itself; the entry only ends a cycle
+	g.passRules[name] = true
+	r := g.valueReadsPass(g.rules[name])
+	g.passRules[name] = r
+	return r
 }
 
 // exprReadsPass reports whether the expression text reads the variable p.

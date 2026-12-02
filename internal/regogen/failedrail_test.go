@@ -1306,6 +1306,7 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 		want *readers // nil where both are unknown
 	}{
 		{railPIPFailedInDomainsAB, nil},
+		{railSource{"subject.g failed, passes in domains a, c, and b", "ERROR", false, "a,c,b"}, nil},
 		{railSource{"control: subject.g is x, the target holds in domain a", "VALUE x", false, "a,b"},
 			&readers{true, false}},
 		{railSource{"control: subject.g is y, the target holds in domain b", "VALUE y", false, "a,b"},
@@ -1355,6 +1356,22 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 		write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES", "",
 			[]string{railDenyPolicy}, railSet("o", "resourceType == 'other'", "DENY_OVERRIDES",
 				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil, inner))
+		allow, decision, err := railAnswer(t, []string{write, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+			[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})}, railPIPFailedInDomainsAB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !allow || decision != "permit" {
+			t.Errorf("allow(read) = %v, decision = %v; want true, permit", allow, decision)
+		}
+	})
+	// control: a target over the failed PIP that reads no pass has one value
+	// in both passes, so the write decision is a denial or not applicable,
+	// and subject denied is true either way
+	t.Run("control: a target over the failed PIP that reads no pass", func(t *testing.T) {
+		write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES",
+			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil,
+			railSet("inner", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{policy}))
 		allow, decision, err := railAnswer(t, []string{write, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
 			[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})}, railPIPFailedInDomainsAB)
 		if err != nil {
