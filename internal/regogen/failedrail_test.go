@@ -1423,6 +1423,80 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 	}
 }
 
+// A target over a failed PIP on a node that cannot deny reads the same in
+// both cases of the bounds: the node is not applicable whether the target is
+// read as ADR-0099 R10 reads it or as false. So such a target, also one
+// unknown in two passes of an iterate, makes the decision unknown only
+// together with a target of a node that can deny that is unknown on the
+// request. A set that denies under a target over the PIP but is for another
+// resource type adds none, and the decision stays known.
+func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T) {
+	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
+	const either = "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR " +
+		"subject.permissionScope.domain == 'b' AND subject.g == 'y'"
+	allowRule := `{"policyId": "ar", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [{"ruleId": "arr", "target": ` + genJSON(either) + `, "effect": "ALLOW", "tenantId": "t1"}]}`
+	allowOnly := `{"policyId": "ao", "target": ` + genJSON(either) + `, "combiningAlgorithm": "PERMIT_OVERRIDES",
+		"tenantId": "t1", "rules": [{"ruleId": "aor", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}`
+	iterate := func(policy string) string {
+		return railSet("it", "true", "DENY_OVERRIDES",
+			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, []string{policy})
+	}
+	denyFor := func(resourceType string) string {
+		return railSet("d", "resourceType == '"+resourceType+"' AND subject.g == 'z'", "DENY_OVERRIDES", "",
+			[]string{railDenyPolicy})
+	}
+	type readers struct{ denied, allowed bool }
+	for _, c := range []struct {
+		name string
+		kids []string
+		want *readers // nil where both are unknown
+	}{
+		{"an ALLOW rule under a target over the PIP in two passes, beside a set for another resource type that " +
+			"denies under a target over it", []string{iterate(allowRule), denyFor("other")}, &readers{true, false}},
+		{"a policy of ALLOW rules under a target over the PIP in two passes, beside a set for another resource " +
+			"type that denies under a target over it", []string{iterate(allowOnly), denyFor("other")},
+			&readers{true, false}},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a set that denies under a target over it",
+			[]string{iterate(allowRule), denyFor("doc")}, nil},
+	} {
+		for _, r := range []struct {
+			name      string
+			denied    bool // the rule reads subject denied, not subject allowed
+			allowRule bool // the rule permits where the operator is true
+			set       string
+		}{
+			{"an ALLOW rule over subject denied", true, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})},
+			{"a DENY rule over subject allowed", false, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+				[]string{railDenyOver("subject allowed 'write' on resource")})},
+		} {
+			t.Run(c.name+", "+r.name, func(t *testing.T) {
+				wantAllow, wantDecision := false, "unknown"
+				if c.want != nil {
+					v := c.want.allowed
+					if r.denied {
+						v = c.want.denied
+					}
+					wantAllow = v == r.allowRule
+					wantDecision = "deny"
+					if wantAllow {
+						wantDecision = "permit"
+					}
+				}
+				write := railSet("w", knownWrite, "DENY_OVERRIDES", "", nil, c.kids...)
+				allow, decision, err := railAnswer(t, []string{write, r.set}, railPIPFailedInDomainsAB)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if allow != wantAllow || decision != wantDecision {
+					t.Errorf("allow(read) = %v, decision = %v; want %v, %s", allow, decision, wantAllow, wantDecision)
+				}
+			})
+		}
+	}
+}
+
 // railDenyOver is a policy under PERMIT_UNLESS_DENY with one DENY rule of the
 // condition given.
 func railDenyOver(condition string) string {
