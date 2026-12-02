@@ -17,6 +17,7 @@ package legacy
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
@@ -144,10 +145,10 @@ func TestCheckResourceBulk(t *testing.T) {
 
 // One resource per operation, with the operation as a string whatever the
 // caller sent, the item's type and resource repeated, and an Entry per
-// resource carrying the item's id. An empty operation is one more resource, a
-// null operation adds nothing, and a null id is no id.
+// resource carrying the item's id. An empty operation is one more resource,
+// and a null id is no id.
 func TestCheckResourceBulkOperations_ExpandsOperations(t *testing.T) {
-	body := `[{"id":"a","type":"ORDER","operations":["READ",5,"",null],"resource":{"k":"v"}},{"id":null,"type":"DOC","operations":["WRITE"]}]`
+	body := `[{"id":"a","type":"ORDER","operations":["READ",5,""],"resource":{"k":"v"}},{"id":null,"type":"DOC","operations":["WRITE"]}]`
 	resources, entries, err := CheckResourceBulkOperations([]byte(body))
 	if err != nil {
 		t.Fatalf("CheckResourceBulkOperations(%s) error = %q", body, err.Message)
@@ -177,7 +178,14 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 		err  string
 	}{
 		{"an empty operation is checked", `[{"type":"ORDER","operations":[""]}]`, 1, ""},
-		{"only null operations leave nothing to check", `[{"type":"ORDER","operations":[null]}]`, 0, ""},
+		{"a null operation is a bad request for the whole request",
+			`[{"id":"odd","type":"ORDER","operations":[null,"READ"]},{"id":"plain","type":"ORDER","operations":["READ"]}]`, 0, "bad request"},
+		{"an item whose only operation is null is a bad request", `[{"type":"ORDER","operations":[null]}]`, 0, "bad request"},
+		{"a duplicate id is reported before a null operation",
+			`[{"id":"a","type":"ORDER","operations":[null]},{"id":"a","type":"ORDER","operations":["READ"]}]`,
+			0, "Duplicate resource id in bulk request: resource ids must be unique"},
+		{"a type that is a list is a bad request", `[{"type":["ORDER"],"operations":["READ"]}]`, 0, "bad request"},
+		{"a type that is an object is a bad request", `[{"type":{"a":1},"operations":["READ"]}]`, 0, "bad request"},
 		{"an empty array has nothing to check", `[]`, 0, ""},
 		{"absent operations are missing", `[{"type":"ORDER"}]`, 0, "The request 'operations' cannot be empty"},
 		{"operations that are not an array are a bad request", `[{"type":"ORDER","operations":"READ"}]`, 0, "bad request"},
@@ -206,10 +214,10 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 	}
 }
 
-// The one type of the body is repeated on every resource of every entry;
-// a null operation adds nothing, and a null id is no id.
+// The one type of the body is repeated on every resource of every entry,
+// and a null id is no id.
 func TestCheckResourceBulkOperationsV2_SharesTheType(t *testing.T) {
-	body := `{"type":"ORDER","entries":[{"id":"a","operations":["READ",null,"WRITE"]},{"id":null,"operations":["READ"],"resource":{"o":1}}]}`
+	body := `{"type":"ORDER","entries":[{"id":"a","operations":["READ","WRITE"]},{"id":null,"operations":["READ"],"resource":{"o":1}}]}`
 	resources, entries, err := CheckResourceBulkOperationsV2([]byte(body))
 	if err != nil {
 		t.Fatalf("CheckResourceBulkOperationsV2(%s) error = %q", body, err.Message)
@@ -256,6 +264,11 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 		{"an operation that is an object is a bad request", `{"type":"ORDER","entries":[{"operations":[{"a":1}]}]}`, "bad request"},
 		{"the same id twice is refused", `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]},{"id":"a","operations":["READ"]}]}`,
 			"Duplicate resource id in bulk request: resource ids must be unique"},
+		{"a null operation is a bad request for the whole request",
+			`{"type":"ORDER","entries":[{"id":"odd","operations":["READ",null]},{"id":"plain","operations":["READ"]}]}`, "bad request"},
+		{"an entry whose only operation is null is a bad request", `{"type":"ORDER","entries":[{"operations":[null]}]}`, "bad request"},
+		{"a type that is a list is a bad request", `{"type":["ORDER"],"entries":[{"operations":["READ"]}]}`, "bad request"},
+		{"a type that is an object is a bad request", `{"type":{"a":1},"entries":[{"operations":["READ"]}]}`, "bad request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -497,5 +510,68 @@ func TestTheRawResourceKeepsTheTextOfTheRequest(t *testing.T) {
 	}
 	if want := []string{"READ", "5", "true"}; !reflect.DeepEqual(ops, want) {
 		t.Errorf("CheckResourceBulkOperations operations = %q, want %q", ops, want)
+	}
+}
+
+// repeat is n copies of elem separated by commas, the elements of a JSON
+// array.
+func repeat(elem string, n int) string {
+	return strings.TrimSuffix(strings.Repeat(elem+",", n), ",")
+}
+
+func TestACheckRequestOfMoreThanMaxItemsIsRefused(t *testing.T) {
+	bulk := func(body string) (int, *RequestError) {
+		r, _, err := CheckResourceBulk([]byte(body))
+		return len(r), err
+	}
+	v1 := func(body string) (int, *RequestError) {
+		r, _, err := CheckResourceBulkOperations([]byte(body))
+		return len(r), err
+	}
+	v2 := func(body string) (int, *RequestError) {
+		r, _, err := CheckResourceBulkOperationsV2([]byte(body))
+		return len(r), err
+	}
+	tooMany := errTooManyItems.Message
+	cases := []struct {
+		name  string
+		parse func(string) (int, *RequestError)
+		body  string
+		n     int
+		err   string
+	}{
+		{"bulk of 1000 elements", bulk, `[` + repeat(`{"type":"T","operation":"R"}`, 1000) + `]`, 1000, ""},
+		{"bulk of 1001 elements", bulk, `[` + repeat(`{"type":"T","operation":"R"}`, 1001) + `]`, 0, tooMany},
+		{"bulk/operations, one item of 1000 operations", v1, `[{"type":"T","operations":[` + repeat(`"R"`, 1000) + `]}]`, 1000, ""},
+		{"bulk/operations, one item of 1001 operations", v1, `[{"type":"T","operations":[` + repeat(`"R"`, 1001) + `]}]`, 0, tooMany},
+		{"bulk/operations, items of 600 and 400 operations", v1,
+			`[{"id":1,"type":"T","operations":[` + repeat(`"R"`, 600) + `]},{"id":2,"type":"T","operations":[` + repeat(`"R"`, 400) + `]}]`, 1000, ""},
+		{"bulk/operations, items of 600 and 401 operations", v1,
+			`[{"id":1,"type":"T","operations":[` + repeat(`"R"`, 600) + `]},{"id":2,"type":"T","operations":[` + repeat(`"R"`, 401) + `]}]`, 0, tooMany},
+		{"bulk/operations, 1001 items", v1, `[` + repeat(`{"type":"T","operations":["R"]}`, 1001) + `]`, 0, tooMany},
+		{"v2 bulk/operations, one entry of 1000 operations", v2, `{"type":"T","entries":[{"operations":[` + repeat(`"R"`, 1000) + `]}]}`, 1000, ""},
+		{"v2 bulk/operations, one entry of 1001 operations", v2, `{"type":"T","entries":[{"operations":[` + repeat(`"R"`, 1001) + `]}]}`, 0, tooMany},
+		{"v2 bulk/operations, entries of 600 and 401 operations", v2,
+			`{"type":"T","entries":[{"id":1,"operations":[` + repeat(`"R"`, 600) + `]},{"id":2,"operations":[` + repeat(`"R"`, 401) + `]}]}`, 0, tooMany},
+		{"v2 bulk/operations, 1001 entries", v2, `{"type":"T","entries":[` + repeat(`{"operations":["R"]}`, 1001) + `]}`, 0, tooMany},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := tc.parse(tc.body)
+			if message(err) != tc.err {
+				t.Fatalf("error = %q, want %q", message(err), tc.err)
+			}
+			if n != tc.n {
+				t.Errorf("%d resources, want %d", n, tc.n)
+			}
+		})
+	}
+}
+
+func TestArrayRefusesATextThatIsNotOneArray(t *testing.T) {
+	for _, body := range []string{`[{"type":"T","operation":"R"}] [1]`, `[{"type":"T","operation":"R"}`, `[1 2]`, `[1,]`} {
+		if _, _, err := CheckResourceBulk([]byte(body)); message(err) != "bad request" {
+			t.Errorf("CheckResourceBulk(%s) error = %q, want %q", body, message(err), "bad request")
+		}
 	}
 }

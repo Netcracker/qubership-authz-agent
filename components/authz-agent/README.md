@@ -325,6 +325,16 @@ limit does not fail the request. The condition reads its source as failed, as it
 whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
 resources of a bulk request are decided as usual.
 
+### The limit on the items of a request
+
+A check request asks about at most 1000 items: the elements of a `check/resource/bulk` body, or the operations of every
+item of a `bulk/operations` body together, each operation counted as one item. The agent answers a request over the
+limit with 400 before it decides any item, and its `message` reads:
+
+```text
+the request asks about more than 1000 items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time one request takes, so split the request into requests of at most 1000 items
+```
+
 ## Running it
 
 On a kind cluster:
