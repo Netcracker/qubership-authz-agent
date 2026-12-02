@@ -46,6 +46,10 @@ type leafRails struct {
 	// row is set on a leaf over the resource in check/filter, which is true
 	// on the rows it matches.
 	row bool
+	// undecided is set on subject allowed or denied over a decision that
+	// may be unknown (item 4 of ADR-0098): where the leaf is neither true
+	// nor false, it is an unknown value, not a failed one.
+	undecided bool
 }
 
 type point struct {

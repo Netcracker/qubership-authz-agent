@@ -942,6 +942,99 @@ func TestAWriteDecisionThatDeniesUnderAResourceTargetLeavesSubjectAllowedAndDeni
 	}
 }
 
+// A target that reads subject allowed or denied over a decision with a node
+// the agent never evaluates is an unknown value (item 4 of ADR-0098), not a
+// false one: the node under it may permit and may deny. So a write decision
+// with such a target is unknown, and subject allowed and subject denied over
+// it are unknown too, whether the node under the target permits or denies.
+// Where the decision the target reads is known, so is the target, and the
+// operators keep their values. A DENY rule whose condition is such an unknown
+// value, in a DENY_OVERRIDES policy, makes the write decision a denial in
+// one case and not applicable in the other, so both operators stay known.
+func TestSubjectAllowedAndDeniedOverADecisionWithAnUnknownTargetAreUnknown(t *testing.T) {
+	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
+	unevaluated := railSet("it", "true", "DENY_UNLESS_PERMIT",
+		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
+	otherUnknown := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT", "", nil,
+		unevaluated)
+	otherDenies := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_OVERRIDES", "",
+		[]string{railDenyPolicy})
+	denyUnder := func(target string) string {
+		return strings.Replace(railDenyPolicy, `"target": "true"`, `"target": `+genJSON(target), 1)
+	}
+	type readers struct{ denied, allowed bool }
+	for _, c := range []struct {
+		name  string
+		write []string
+		want  *readers // nil where both are unknown
+	}{
+		{"a policy that permits under subject allowed", []string{railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "",
+			[]string{railPolicy("ap", "subject allowed 'other' on resource", "")}), otherUnknown}, nil},
+		{"a policy that permits under subject denied", []string{railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "",
+			[]string{railPolicy("ap", "subject denied 'other' on resource", "")}), otherUnknown}, nil},
+		{"a set that permits under subject allowed", []string{railSet("w",
+			knownWrite+" AND subject allowed 'other' on resource", "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy}),
+			otherUnknown}, nil},
+		{"a policy that denies under subject allowed, in a PERMIT_UNLESS_DENY set", []string{railSet("w", knownWrite,
+			"PERMIT_UNLESS_DENY", "", []string{denyUnder("subject allowed 'other' on resource")}), otherUnknown}, nil},
+		{"a set that denies under subject allowed, beside a policy that permits under DENY_OVERRIDES", []string{
+			railSet("w", knownWrite, "DENY_OVERRIDES", "", []string{railAllowPolicy}, railSet("d",
+				"subject allowed 'other' on resource", "DENY_OVERRIDES", "", []string{railDenyPolicy})), otherUnknown}, nil},
+		{"a DENY rule over subject allowed in a DENY_OVERRIDES policy", []string{railSet("w", knownWrite,
+			"DENY_OVERRIDES", "", []string{`{"policyId": "drp", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES",
+			"tenantId": "t1", "rules": [{"ruleId": "drr", "target": "true",
+			"condition": "subject allowed 'other' on resource", "effect": "DENY", "tenantId": "t1"}]}`}), otherUnknown},
+			&readers{true, false}},
+		{"control: a policy that permits under subject allowed, over a decision that denies", []string{railSet("w",
+			knownWrite, "DENY_UNLESS_PERMIT", "", []string{railPolicy("ap", "subject allowed 'other' on resource", "")}),
+			otherDenies}, &readers{true, false}},
+		{"control: a policy that permits under subject denied, over a decision that denies", []string{railSet("w",
+			knownWrite, "DENY_UNLESS_PERMIT", "", []string{railPolicy("ap", "subject denied 'other' on resource", "")}),
+			otherDenies}, &readers{false, true}},
+		{"control: a policy that denies under subject allowed in a PERMIT_UNLESS_DENY set, over a decision that " +
+			"denies", []string{railSet("w", knownWrite, "PERMIT_UNLESS_DENY", "",
+			[]string{denyUnder("subject allowed 'other' on resource")}), otherDenies}, &readers{false, true}},
+	} {
+		for _, r := range []struct {
+			name      string
+			denied    bool // the rule reads subject denied, not subject allowed
+			allowRule bool // the rule permits where the operator is true
+			set       string
+		}{
+			{"an ALLOW rule over subject denied", true, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})},
+			{"a DENY rule over subject allowed", false, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+				[]string{railDenyOver("subject allowed 'write' on resource")})},
+			{"an ALLOW rule over subject allowed", false, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject allowed 'write' on resource")})},
+			{"a DENY rule over subject denied", true, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+				[]string{railDenyOver("subject denied 'write' on resource")})},
+		} {
+			t.Run(c.name+", "+r.name, func(t *testing.T) {
+				wantAllow, wantDecision := false, "unknown"
+				if c.want != nil {
+					v := c.want.allowed
+					if r.denied {
+						v = c.want.denied
+					}
+					wantAllow = v == r.allowRule
+					wantDecision = "deny"
+					if wantAllow {
+						wantDecision = "permit"
+					}
+				}
+				allow, decision, err := railAnswer(t, append(slices.Clone(c.write), r.set), railAnswered)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if allow != wantAllow || decision != wantDecision {
+					t.Errorf("allow(read) = %v, decision = %v; want %v, %s", allow, decision, wantAllow, wantDecision)
+				}
+			})
+		}
+	}
+}
+
 // railDenyOver is a policy under PERMIT_UNLESS_DENY with one DENY rule of the
 // condition given.
 func railDenyOver(condition string) string {
