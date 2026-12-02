@@ -142,5 +142,4 @@ We considered four alternatives:
   elements isolated.
 - New questions about legacy input go to rule 1 or rule 2 first. A question gets a local rule only if legacy really
   stores the input.
-- The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
-  Until then, the runtime reader follows rule 1 for predicate fields.
+- `internal/policyir` is the one reader of the export at runtime: the Rego generator reads its tree.

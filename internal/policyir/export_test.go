@@ -546,6 +546,28 @@ func TestFromRegularReadsThePIPsOfANameOnceOnlyWhenTheyAreEqual(t *testing.T) {
 	}
 }
 
+// Texts that are not one JSON value compare as text: two such texts are the
+// same value only where they are the same text, and such a text never equals
+// a JSON value.
+func TestSameJSONComparesTextsThatAreNotJSONAsText(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"{x", "{y", false},
+		{"{x", "{x", true},
+		{"", "", true},
+		{"", "null", false},
+		{"{x", `{"x": 1}`, false},
+	} {
+		if got := sameJSON(c.a, c.b); got != c.want {
+			t.Errorf("sameJSON(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
 // Two top-level sets of one policySetId read as identical when they list the
 // same unknown keys in any order, since no decision reads them, and stay
 // isolated when a custom predicate's parameter, in the set or in a set it
