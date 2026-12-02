@@ -50,7 +50,8 @@ import (
 // A set the agent cannot write as a predicate shrinks A and never grows it,
 // so the filter never returns a row the check would deny. D may grow for the
 // same reason: a D the agent cannot write is unknown, and subtracting it
-// leaves A empty.
+// leaves of A only the rows of its exception ([rows]), none where it has no
+// exception.
 
 // rowKind is what a set of rows is.
 type rowKind int
@@ -91,67 +92,157 @@ var errDenyAll = errors.New("filter: deny all")
 // unionRows is the union of xs. Every row but those of g, joined with the
 // rows of h or with every row but those of h, stays every row but some:
 // (all ∖ g) ∪ h = all ∖ (g ∖ h) and (all ∖ g) ∪ (all ∖ h) = all ∖ (g ∩ h).
+// Rows that are unknown but for those of an exception E, joined with the rows
+// of G, with every row but those of G, or with rows unknown but for those of
+// F, are unknown but for E ∖ G, E ∩ G, or E ∩ F; where E or F is empty, the
+// union has no exception. Its cost follows the groups of xs: each group is
+// added once, and the AND of a result is built once.
 func unionRows(xs ...rows) rows {
-	out := none
+	var u rowsUnion
 	for _, x := range xs {
-		switch {
-		case x.kind == rowsNone:
-		case out.kind == rowsAll || x.kind == rowsAll:
-			out = allRows
-		case out.kind == rowsNone:
-			out = rows{kind: x.kind, groups: slices.Clone(x.groups), except: x.except}
-		case out.kind == rowsUnknown && x.kind == rowsUnknown && groupsKey(out.except) == groupsKey(x.except):
-			// unknown but for the same rows, twice
-		case out.kind == rowsUnknown || x.kind == rowsUnknown:
-			out = unionUnknown(out, x)
-		case out.kind == x.kind && out.kind == rowsSome:
-			out.groups = distinct(append(out.groups, x.groups...))
-		case out.kind == x.kind && groupsKey(out.groups) == groupsKey(x.groups):
-			// every row but g, twice
-		case out.kind == x.kind:
-			out = rows{kind: rowsNot, groups: []*fexpr{andOf([]*fexpr{groupOf(out.groups), groupOf(x.groups)})}}
-		default:
-			not, some := out, x
-			if not.kind != rowsNot {
-				not, some = x, out
-			}
-			parts := []*fexpr{groupOf(not.groups)}
-			for _, g := range some.groups {
-				parts = append(parts, negate(g))
-			}
-			out = rows{kind: rowsNot, groups: []*fexpr{andOf(parts)}}
+		if x.kind == rowsAll {
+			return allRows
 		}
+		u.add(x)
 	}
-	return out
+	return u.rows()
 }
 
-// unionUnknown is the union of u, a set of rows that are unknown, with x,
-// any set but none or every row. Its exception is the rows of the exception
-// E of u that x does not hold either: E ∖ G where x holds the rows of G,
-// E ∩ G where x holds every row but those of G, and E ∩ F where x is unknown
-// but for the rows of F. Where E or F is empty, the union has no exception.
-func unionUnknown(u, x rows) rows {
-	if u.kind != rowsUnknown {
-		u, x = x, u
-	}
-	var others []*fexpr
+// rowsUnion is the union [unionRows] builds, of kind rowsNone, rowsSome,
+// rowsNot, or rowsUnknown. groups are the distinct groups of rowsSome. A
+// union of rowsNot or rowsUnknown is first the one operand that made it so,
+// in first; once another operand joins, it is the operands of an AND in
+// parts: the rows rowsNot leaves out, or the exception of rowsUnknown.
+// noExcept marks rowsUnknown without an exception, which no later operand
+// but every row changes.
+type rowsUnion struct {
+	kind     rowKind
+	groups   []*fexpr
+	seen     map[string]bool
+	first    *rows
+	firstKey string
+	parts    []*fexpr
+	noExcept bool
+}
+
+func (u *rowsUnion) add(x rows) {
 	switch x.kind {
+	case rowsNone:
 	case rowsSome:
-		for _, g := range x.groups {
-			others = append(others, negate(g))
+		switch u.kind {
+		case rowsNone, rowsSome:
+			u.kind = rowsSome
+			for _, g := range x.groups {
+				if u.seen == nil {
+					u.seen = map[string]bool{}
+				}
+				if k := g.key(); !u.seen[k] {
+					u.seen[k] = true
+					u.groups = append(u.groups, g)
+				}
+			}
+		default:
+			u.addParts(negations(x.groups)...)
 		}
 	case rowsNot:
-		others = []*fexpr{groupOf(x.groups)}
+		switch u.kind {
+		case rowsNone:
+			u.kind, u.first = rowsNot, &x
+		case rowsSome:
+			u.kind, u.parts = rowsNot, append([]*fexpr{groupOf(x.groups)}, negations(u.groups)...)
+			u.groups, u.seen = nil, nil
+		case rowsNot:
+			if !u.sameAsFirst(x.groups) {
+				u.addParts(groupOf(x.groups))
+			}
+		default:
+			u.addParts(groupOf(x.groups))
+		}
 	case rowsUnknown:
 		if len(x.except) == 0 {
-			return rows{kind: rowsUnknown}
+			*u = rowsUnion{kind: rowsUnknown, noExcept: true}
+			return
 		}
-		others = []*fexpr{groupOf(x.except)}
+		switch u.kind {
+		case rowsNone:
+			u.kind, u.first = rowsUnknown, &x
+		case rowsSome:
+			u.kind, u.parts = rowsUnknown, append([]*fexpr{groupOf(x.except)}, negations(u.groups)...)
+			u.groups, u.seen = nil, nil
+		case rowsNot:
+			// the rows the union of every row but some leaves out, which
+			// [rowsUnion.rows] would write as one AND, are its parts
+			u.toParts()
+			u.kind, u.parts = rowsUnknown, append([]*fexpr{groupOf(x.except)}, u.parts...)
+		default:
+			if !u.sameAsFirst(x.except) {
+				u.addParts(groupOf(x.except))
+			}
+		}
 	}
-	if len(u.except) == 0 {
+}
+
+// addParts adds ps to the AND of a union of rowsNot or rowsUnknown.
+func (u *rowsUnion) addParts(ps ...*fexpr) {
+	if u.noExcept {
+		return
+	}
+	u.toParts()
+	u.parts = append(u.parts, ps...)
+}
+
+// toParts turns the first operand of a union of rowsNot or rowsUnknown into
+// the first part of its AND.
+func (u *rowsUnion) toParts() {
+	if u.first == nil {
+		return
+	}
+	gs := u.first.groups
+	if u.kind == rowsUnknown {
+		gs = u.first.except
+	}
+	u.parts, u.first = []*fexpr{groupOf(gs)}, nil
+}
+
+// sameAsFirst reports whether gs are the groups of the first operand, or of
+// its exception, while that operand is still the whole union.
+func (u *rowsUnion) sameAsFirst(gs []*fexpr) bool {
+	if u.first == nil {
+		return false
+	}
+	if u.firstKey == "" {
+		own := u.first.groups
+		if u.kind == rowsUnknown {
+			own = u.first.except
+		}
+		u.firstKey = groupsKey(own)
+	}
+	return u.firstKey == groupsKey(gs)
+}
+
+func (u *rowsUnion) rows() rows {
+	switch {
+	case u.kind == rowsSome:
+		return rows{kind: rowsSome, groups: u.groups}
+	case u.noExcept:
 		return rows{kind: rowsUnknown}
+	case u.first != nil:
+		return rows{kind: u.first.kind, groups: slices.Clone(u.first.groups), except: u.first.except}
+	case u.kind == rowsNot:
+		return rows{kind: rowsNot, groups: []*fexpr{andOf(u.parts)}}
+	case u.kind == rowsUnknown:
+		return rows{kind: rowsUnknown, except: []*fexpr{andOf(u.parts)}}
 	}
-	return rows{kind: rowsUnknown, except: []*fexpr{andOf(append([]*fexpr{groupOf(u.except)}, others...))}}
+	return none
+}
+
+// negations are the negations of gs.
+func negations(gs []*fexpr) []*fexpr {
+	out := make([]*fexpr, len(gs))
+	for i, g := range gs {
+		out[i] = negate(g)
+	}
+	return out
 }
 
 // filterEval holds what one evaluation of the filter reads.
