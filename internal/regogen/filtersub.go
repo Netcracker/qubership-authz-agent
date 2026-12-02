@@ -525,10 +525,19 @@ func renderValue(v sourceValue, d policyir.Dialect) string {
 
 // sortedItems returns vals without repeats, ordered by their text.
 func sortedItems(vals []jsonvalue.Value) []jsonvalue.Value {
-	out := dedupe(vals)
-	slices.SortStableFunc(out, func(a, b jsonvalue.Value) int {
-		return strings.Compare(legacyvalue.FilterText(a), legacyvalue.FilterText(b))
-	})
+	type item struct {
+		v    jsonvalue.Value
+		text string
+	}
+	items := make([]item, 0, len(vals))
+	for _, v := range dedupe(vals) {
+		items = append(items, item{v, legacyvalue.FilterText(v)})
+	}
+	slices.SortStableFunc(items, func(a, b item) int { return strings.Compare(a.text, b.text) })
+	out := make([]jsonvalue.Value, len(items))
+	for i, it := range items {
+		out[i] = it.v
+	}
 	return out
 }
 

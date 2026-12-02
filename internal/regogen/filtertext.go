@@ -758,7 +758,7 @@ func filterAnswer(a rows) FilterAnswer {
 	}
 	var logic []jsonvalue.Value
 	data := jsonvalue.NewObject()
-	paths := map[string]string{}
+	paths := &pathNames{paths: map[string]string{}}
 	for _, g := range a.groups {
 		namePaths(g, paths)
 	}
@@ -851,12 +851,64 @@ func (c *customTerm) object() *jsonvalue.Object {
 	return o
 }
 
+// pathNames are the paths of the customPredicates of one answer in the data
+// of customFilterCondition.
+type pathNames struct {
+	// paths maps each path to the predicate there, as JSON.
+	paths map[string]string
+	// filled holds, for each key of a rule, how many of its paths, the key
+	// followed by nothing, #2, #3, and so on, are all taken, and first, for
+	// each predicate among them, the earliest that holds it; paths only
+	// grows, so neither changes but by extending it.
+	filled map[string]int
+	first  map[string]map[string]int
+}
+
+// at is the n-th path of key: key itself for 1, key#n after it.
+func (pn *pathNames) at(key string, n int) string {
+	if n == 1 {
+		return key
+	}
+	return fmt.Sprintf("%s#%d", key, n)
+}
+
+// name returns the path of the predicate body under key: the first of the
+// paths of key that holds body or is free. It costs in proportion to the
+// paths it takes, not to those taken before.
+func (pn *pathNames) name(key, body string) string {
+	if pn.filled == nil {
+		pn.filled, pn.first = map[string]int{}, map[string]map[string]int{}
+	}
+	first := pn.first[key]
+	if first == nil {
+		first = map[string]int{}
+		pn.first[key] = first
+	}
+	// the paths 1..filled are taken: extend them by those other keys took
+	for pn.paths[pn.at(key, pn.filled[key]+1)] != "" {
+		n := pn.filled[key] + 1
+		if _, ok := first[pn.paths[pn.at(key, n)]]; !ok {
+			first[pn.paths[pn.at(key, n)]] = n
+		}
+		pn.filled[key] = n
+	}
+	n, ok := first[body]
+	if !ok {
+		n = pn.filled[key] + 1
+		first[body] = n
+		pn.filled[key] = n
+	}
+	path := pn.at(key, n)
+	pn.paths[path] = body
+	return path
+}
+
 // namePaths gives each customPredicate under x a path of its own in the
 // data of customFilterCondition: the key of its rule, followed by #2, #3,
 // and so on where a different predicate already holds that path. Rule IDs
 // are unique within a policy only, so two rules of one tenant may share
-// one. paths maps each path to the predicate there, as JSON.
-func namePaths(x *fexpr, paths map[string]string) {
+// one.
+func namePaths(x *fexpr, paths *pathNames) {
 	if x.kind != "leaf" {
 		for _, p := range x.parts {
 			namePaths(p, paths)
@@ -866,13 +918,7 @@ func namePaths(x *fexpr, paths map[string]string) {
 	if x.term.custom == nil {
 		return
 	}
-	body := jsonvalue.Encode(x.term.custom.object())
-	path := x.term.key
-	for n := 2; paths[path] != "" && paths[path] != body; n++ {
-		path = fmt.Sprintf("%s#%d", x.term.key, n)
-	}
-	paths[path] = body
-	x.term.key = path
+	x.term.key = paths.name(x.term.key, jsonvalue.Encode(x.term.custom.object()))
 }
 
 func collectCustom(x *fexpr, data *jsonvalue.Object) {

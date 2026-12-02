@@ -228,3 +228,18 @@ func TestAPredicateThatReadsNoPassIsReadOnceForAllThePasses(t *testing.T) {
 			[]string{onePolicy("p", "DENY_UNLESS_PERMIT", rule)}))(n)
 	})
 }
+
+// Rule IDs are unique within a policy only, so the customPredicates of n
+// policies can share the key of their rule; each gets its own path of the
+// key at a cost that does not grow with the paths taken before it.
+func TestCustomPredicatesUnderOneKeyCostInProportionToThem(t *testing.T) {
+	checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+		var policies []string
+		for j := range n {
+			policies = append(policies, onePolicy(fmt.Sprintf("p%d", j), "DENY_UNLESS_PERMIT", fmt.Sprintf(
+				`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+				"customPredicate": {"predicate": "owner", "params": {"x%d": true}}}`, j)))
+		}
+		return goFilterOf(t, docSet("s", "DENY_UNLESS_PERMIT", "", policies))(0)
+	})
+}
