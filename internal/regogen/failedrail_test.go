@@ -1429,7 +1429,8 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 // unknown in two passes of an iterate, makes the decision unknown only
 // together with a target of a node that can deny that is unknown on the
 // request. A set that denies under a target over the PIP but is for another
-// resource type adds none, and the decision stays known.
+// resource type adds none, nor does a DENY rule whose condition is false, and
+// the decision stays known.
 func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T) {
 	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
 	const either = "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR " +
@@ -1459,6 +1460,11 @@ func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T)
 			&readers{true, false}},
 		{"an ALLOW rule under a target over the PIP in two passes, beside a set that denies under a target over it",
 			[]string{iterate(allowRule), denyFor("doc")}, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a DENY rule whose condition is false " +
+			"under a target over it", []string{iterate(allowRule), railSet("d", "true", "DENY_OVERRIDES", "",
+			[]string{`{"policyId": "fd", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
+			"rules": [{"ruleId": "fdr", "target": "subject.g == 'z'", "condition": "false", "effect": "DENY",
+			"tenantId": "t1"}]}`})}, &readers{true, false}},
 	} {
 		for _, r := range []struct {
 			name      string

@@ -1256,11 +1256,12 @@ func (g *gen) failedTargets(n *node, reach dnf) (out []failedTarget, twice []dnf
 	return out, twice
 }
 
-// canDeny reports whether n may be a denial: a DENY rule; a set or a policy
-// unknown by itself; or one whose algorithm gives a denial where no child
-// applies or a child permits, or where a child denies and a child can. A
-// simplified policy and an ALLOW rule only permit. An algorithm the export
-// does not name counts as one that can deny.
+// canDeny reports whether n may be a denial: a DENY rule whose condition is
+// not false on every request; a set or a policy unknown by itself; or one
+// whose algorithm gives a denial where no child applies or a child permits,
+// or where a child denies and a child can. A simplified policy and an ALLOW
+// rule only permit. An algorithm the export does not name counts as one that
+// can deny.
 func (g *gen) canDeny(n *node) bool {
 	if d, ok := g.canDenyMemo[n]; ok {
 		return d
@@ -1268,7 +1269,8 @@ func (g *gen) canDeny(n *node) bool {
 	var d bool
 	switch n.kind {
 	case kindRule:
-		d = n.effect == "DENY"
+		// a DENY rule whose condition is false on every request never applies
+		d = n.effect == "DENY" && (n.cond == nil || !n.cond.F().isTrue())
 	case kindSimplified:
 		d = false
 	default:
