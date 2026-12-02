@@ -119,6 +119,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `lockdown.m2m_read_absent.404` | n/a | `GET /v1/data/m2m (internal port)` | - | - | none |
 | `lockdown.store_write_absent.404` | n/a | `PUT /v1/data/lockdown-probe (internal port)` | - | - | none |
 | `lockdown.check_explain_ignored.200` | admin | `POST /access/v1/check/resource (plain and with ?explain=full)` | ORDER | READ | ROLE_ADMINISTRATOR |
+| `metrics.policy_tenants_exported` | n/a | `GET /prometheus (internal port)` | - | - | none |
 | `tenant_realm.resolved_realm_token_accepted` | admin (tenant default) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `tenant_realm.unregistered_realm_token.401` | admin (tenant unregistered) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `route_security.authorize_hidden.404` | admin | `POST /authorize` | ORDER | READ | ROLE_ADMINISTRATOR |
@@ -203,7 +204,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - The agent pulls the policies and PIPs the suite uploads to the `authz-policy-admin` stub.
 - OIDC discovery bootstrap populates runtime authn data before compatibility checks run.
 - The public surface answers every supported check route with the decision of the tenant's generated policies.
-- `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses one of 1001 items with `400`.
+- `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses a payload of 1001 items with `400`.
 
 ## Minimum CI Gate
 

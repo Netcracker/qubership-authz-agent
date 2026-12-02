@@ -177,6 +177,10 @@ var Catalog = []StepEntry{
 	{"lockdown.store_write_absent.404", "n/a", "PUT /v1/data/lockdown-probe (internal port)", "-", "-", "none"},
 	{"lockdown.check_explain_ignored.200", "admin", "POST /access/v1/check/resource (plain and with ?explain=full)", "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 
+	// ── metrics ─────────────────────────────────────────────────────────
+	// /prometheus on the internal port serves the agent's own metrics.
+	{"metrics.policy_tenants_exported", "n/a", "GET /prometheus (internal port)", "-", "-", "none"},
+
 	// ── tenant_realm ────────────────────────────────────────────────────
 	// A tenant realm is named by an identifier; the agent learns it from the
 	// tenant-manager emulator, which knows default and not unregistered.

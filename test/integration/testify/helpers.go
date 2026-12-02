@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -395,4 +396,42 @@ func DoHTTPFull(method, rawURL string, headers map[string]string, body interface
 		return resp.StatusCode, nil, bodyBytes, resp.Header.Clone(), err
 	}
 	return resp.StatusCode, respBody, bodyBytes, resp.Header.Clone(), nil
+}
+
+// MetricSeries returns, sorted, the series of the counter or gauge family
+// named name in a Prometheus text exposition: each sample line of the family
+// up to the blank before its value, such as `name{label="value"}`. A blank
+// inside a quoted label value is part of the series. A family with no sample
+// gives nil.
+func MetricSeries(exposition []byte, name string) []string {
+	var series []string
+	for _, line := range strings.Split(string(exposition), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		sample, found := seriesOf(line)
+		if found && (sample == name || strings.HasPrefix(sample, name+"{")) {
+			series = append(series, sample)
+		}
+	}
+	slices.Sort(series)
+	return series
+}
+
+// seriesOf returns the series of a sample line: the text before the first
+// space or tab outside a quoted label value, where a backslash escapes the
+// byte after it. It reports false for a line with no such blank.
+func seriesOf(line string) (string, bool) {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ' ' || c == '\t'):
+			return line[:i], true
+		}
+	}
+	return "", false
 }
