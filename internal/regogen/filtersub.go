@@ -40,7 +40,10 @@ import (
 // $${x} is the text ${x}. A source without a value takes the form that
 // [noValue] gives for a filter: the empty form, the placeholder as written,
 // or DENY of the whole filter. A placeholder of an undeclared PIP and one of
-// the resource deny the filter too.
+// the resource deny the filter too, except at or below a target whose
+// status is unknown. There the rule gets the rows of ADR-0099 R9, and the
+// algorithms combine them with the rows of its siblings
+// ([filterEval.policy]).
 //
 // The knobs of the agent profile this follows, the template idiom aside:
 // idiom_render_number_text=java, idiom_render_quote=none,
@@ -91,6 +94,58 @@ type substituter struct {
 	// scope key, which every pass gives alike: [substituter.source] reads
 	// the pass only for such a key.
 	values map[string]sourceValue
+	// rendered holds the term or the error of each rule whose predicate
+	// reads no pass ([fnode.predReadsPass]), from the first pass that
+	// rendered it. The other passes reuse it.
+	rendered map[*fnode]renderedTerm
+	// checked holds the result of [substituter.check] for each such rule,
+	// from the first pass that checked it. The other passes reuse it.
+	checked map[*fnode]error
+}
+
+type renderedTerm struct {
+	x   *fexpr
+	err error
+}
+
+// ruleTerm is [substituter.term] of the predicate of rule r under key. A
+// predicate that reads no pass renders alike in every pass, so in an iterate
+// it is rendered once and each pass gets a copy under its own key.
+func (s *substituter) ruleTerm(r *fnode, key string, pass int) (*fexpr, error) {
+	if pass < 0 || r.predReadsPass {
+		return s.term(r.preds, key, pass)
+	}
+	rt, ok := s.rendered[r]
+	if !ok {
+		rt.x, rt.err = s.term(r.preds, key, pass)
+		if s.rendered == nil {
+			s.rendered = map[*fnode]renderedTerm{}
+		}
+		s.rendered[r] = rt
+	}
+	if rt.err != nil {
+		return nil, rt.err
+	}
+	t := *rt.x.term
+	t.key = key
+	return &fexpr{kind: "leaf", term: &t}, nil
+}
+
+// ruleCheck is [substituter.check] of the predicate of rule r, done once in
+// an iterate where the predicate reads no pass, as ruleTerm renders it.
+func (s *substituter) ruleCheck(r *fnode, pass int) error {
+	if pass < 0 || r.predReadsPass {
+		return s.check(r.preds, pass)
+	}
+	err, ok := s.checked[r]
+	if !ok {
+		err = s.check(r.preds, pass)
+		if s.checked == nil {
+			s.checked = map[*fnode]error{}
+		}
+		s.checked[r] = err
+	}
+	return err
 }
 
 // term returns the predicates preds of the rule key with their
@@ -125,7 +180,8 @@ func (s *substituter) term(preds policyir.Predicates, key string, pass int) (*fe
 // check resolves the sources that the predicates preds read in pass, as
 // [substituter.term] does, and renders none of them: a rule whose condition
 // is false gives no rows, and a source of its predicate that fails still
-// denies the filter.
+// denies the filter, except at or below a target whose status is unknown,
+// where the rule gets the rows of ADR-0099 R9 ([filterEval.policy]).
 func (s *substituter) check(preds policyir.Predicates, pass int) error {
 	for _, text := range preds.Text {
 		if _, err := fillTemplate(text, func(name string) (string, error) {
@@ -205,7 +261,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		return v, nil
 	}
 	v, err := s.resolve(expr, pass)
-	if err == nil && !strings.HasPrefix(expr, "subject.permissionScope.") {
+	if err == nil && !readsScopeKey(expr) {
 		if s.values == nil {
 			s.values = map[string]sourceValue{}
 		}
@@ -474,10 +530,19 @@ func renderValue(v sourceValue, d policyir.Dialect) string {
 
 // sortedItems returns vals without repeats, ordered by their text.
 func sortedItems(vals []jsonvalue.Value) []jsonvalue.Value {
-	out := dedupe(vals)
-	slices.SortStableFunc(out, func(a, b jsonvalue.Value) int {
-		return strings.Compare(legacyvalue.FilterText(a), legacyvalue.FilterText(b))
-	})
+	type item struct {
+		v    jsonvalue.Value
+		text string
+	}
+	items := make([]item, 0, len(vals))
+	for _, v := range dedupe(vals) {
+		items = append(items, item{v, legacyvalue.FilterText(v)})
+	}
+	slices.SortStableFunc(items, func(a, b item) int { return strings.Compare(a.text, b.text) })
+	out := make([]jsonvalue.Value, len(items))
+	for i, it := range items {
+		out[i] = it.v
+	}
 	return out
 }
 
