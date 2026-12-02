@@ -287,8 +287,19 @@ func railCases() []railCase {
 // for a read of doc whose resource.p is "a".
 func railAnswer(t *testing.T, sets []string, src railSource) (allow bool, decision any, err error) {
 	t.Helper()
+	return railAnswerWith(t, sets, src, "")
+}
+
+// railAnswerWith is [railAnswer] with a second PIP, subject.h, that answers
+// h; with h "" there is no such PIP.
+func railAnswerWith(t *testing.T, sets []string, src railSource, h string) (allow bool, decision any, err error) {
+	t.Helper()
+	pips := `{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	if h != "" {
+		pips += `, {"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
+	}
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`),
-		[]byte(`{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`))
+		[]byte(`{"pips": [`+pips+`]}`))
 	if err != nil {
 		return false, nil, fmt.Errorf("FromRegular: %w", err)
 	}
@@ -312,6 +323,9 @@ func railAnswer(t *testing.T, sets []string, src railSource) (allow bool, decisi
 		values[`["subj","g"]`] = resolved(t, "VALUE", genJSON(v))
 	default:
 		values[`["subj","g"]`] = resolved(t, "VALUE", `"x"`)
+	}
+	if h != "" {
+		values[`["subj","h"]`] = resolved(t, "VALUE", genJSON(h))
 	}
 	passes := []map[string]Resolved{{}}
 	if src.domain != "" {
@@ -1193,23 +1207,43 @@ func TestSubjectAllowedAndDeniedOverADecisionWithAnUnknownTargetAreUnknown(t *te
 // subject allowed over a decision with a node the agent never evaluates may be
 // true whatever the failed value is: the node may permit. So the decision
 // under such a target is unknown, and subject allowed and subject denied over
-// it are unknown too. Where the decision subject allowed reads permits, the
-// target is true and the operators are known.
+// it are unknown too. The same holds where subject allowed sits beside a
+// comparison over another PIP that answered and holds. Where that comparison
+// does not hold, only the failed disjunct is left, and the set under the
+// target denies (ADR-0099 R10). Where the decision subject allowed reads
+// permits, the target is true and the operators are known.
 func TestATargetWithADisjunctOverAFailedPIPAndOneOverAnUnknownDecisionIsUnknown(t *testing.T) {
 	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
 	unevaluated := railSet("it", "true", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
-	mid := railSet("m", "subject.g == 'x' OR subject allowed 'write' on resource", "DENY_UNLESS_PERMIT", "",
-		[]string{railStrictPolicy("mp", "resourceType == 'doc' AND operation == 'mid'", "")})
+	mid := func(second string) string {
+		return railSet("m", "subject.g == 'x' OR "+second, "DENY_UNLESS_PERMIT", "",
+			[]string{railStrictPolicy("mp", "resourceType == 'doc' AND operation == 'mid'", "")})
+	}
+	const alone, withH = "subject allowed 'write' on resource", "subject.h == 'y' AND subject allowed 'write' on resource"
+	unknownWrite := railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", nil, unevaluated)
+	permitWrite := railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy})
+	type midDecision int
+	const (
+		midUnknown midDecision = iota
+		midPermits
+		midDenies
+	)
 	for _, c := range []struct {
-		name  string
-		write string
-		known bool // subject allowed 'mid' is true and subject denied 'mid' false
+		name   string
+		write  string
+		second string
+		h      string // the answer of subject.h, "" where the tree does not read it
+		want   midDecision
 	}{
-		{"over a decision with a node the agent never evaluates",
-			railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", nil, unevaluated), false},
-		{"control: over a decision that permits",
-			railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy}), true},
+		{"over a decision with a node the agent never evaluates", unknownWrite, alone, "", midUnknown},
+		{"control: over a decision that permits", permitWrite, alone, "", midPermits},
+		{"beside a comparison over another PIP that answered and holds, over a decision with a node the agent " +
+			"never evaluates", unknownWrite, withH, "y", midUnknown},
+		{"control: beside a comparison over another PIP that answered and does not hold, over a decision with a " +
+			"node the agent never evaluates", unknownWrite, withH, "z", midDenies},
+		{"control: beside a comparison over another PIP that answered and holds, over a decision that permits",
+			permitWrite, withH, "y", midPermits},
 	} {
 		for _, r := range []struct {
 			name      string
@@ -1228,14 +1262,16 @@ func TestATargetWithADisjunctOverAFailedPIPAndOneOverAnUnknownDecisionIsUnknown(
 		} {
 			t.Run(c.name+", "+r.name, func(t *testing.T) {
 				wantAllow, wantDecision := false, "unknown"
-				if c.known {
-					wantAllow = !r.denied == r.allowRule
+				if c.want != midUnknown {
+					// subject allowed 'mid' is true where mid permits, and
+					// subject denied 'mid' where it denies
+					wantAllow = (r.denied == (c.want == midDenies)) == r.allowRule
 					wantDecision = "deny"
 					if wantAllow {
 						wantDecision = "permit"
 					}
 				}
-				allow, decision, err := railAnswer(t, []string{c.write, mid, r.set}, railPIPFailed)
+				allow, decision, err := railAnswerWith(t, []string{c.write, mid(c.second), r.set}, railPIPFailed, c.h)
 				if err != nil {
 					t.Fatal(err)
 				}
