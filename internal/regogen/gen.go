@@ -1278,10 +1278,11 @@ func (g *gen) rowTarget(t *cond) bool {
 // A target that reads subject allowed or denied over a decision that may be
 // unknown is itself an unknown value there, not a failed one (item 4 of
 // ADR-0098), so the hi bound reads it as true for a permit and as false for
-// a denial: the hi bound and flag x J permit where the target is not false
-// and not unknown through a failed source, the hi bound denies only where
-// the target is true or unknown through a failed source (R10), and flag x K
-// of the hi bound only where it is true.
+// a denial: the hi bound and flag x J of the hi bound permit where the
+// target is not false and not unknown through a failed source, or where a
+// disjunct that reads no failed source is not false; the hi bound denies
+// only where the target is true or unknown through a failed source (R10),
+// and flag x K of the hi bound only where it is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
@@ -1292,7 +1293,7 @@ func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && undecidedTarget(t) {
 		switch x {
 		case "P", "J":
-			return t.notFKnown()
+			return union(t.notFKnown(), t.notFUnfailed())
 		case "D":
 			return union(t.T(), t.failedU())
 		}
@@ -1459,6 +1460,23 @@ func (c *cond) railRule(d dnf, o spectables.Outcome) dnf {
 // [cond.failedU].
 func (c *cond) notFKnown() dnf {
 	return c.g.refRule(union(c.F(), c.failedU()), prefixRailF, true)
+}
+
+// notFUnfailed holds where a disjunct with no failed leaf is not false, so
+// that the condition may be true whatever the failed values are.
+func (c *cond) notFUnfailed() dnf {
+	var parts []dnf
+	for _, grp := range c.groups {
+		if slices.ContainsFunc(grp, func(l leafRails) bool { return !l.failed.isFalse() }) {
+			continue
+		}
+		lf := make([]dnf, len(grp))
+		for j, l := range grp {
+			lf[j] = l.f
+		}
+		parts = append(parts, c.g.refRule(union(lf...), prefixRailF, true))
+	}
+	return union(parts...)
 }
 
 // failedU holds where the condition is unknown and its value depends on a
