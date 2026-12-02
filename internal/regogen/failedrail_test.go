@@ -94,7 +94,7 @@ func railPolicyOf(id, target, alg, condition string) string {
 // railSource is how the request answers the sources the tree reads.
 type railSource struct {
 	name   string
-	g      string // the state of subject.g, VALUE "x" or ERROR
+	g      string // the state of subject.g: VALUE "x", "VALUE <value>", or ERROR
 	failed bool   // the permission scope failed
 	domain string // the domains of the passes of the permission scope, comma-separated, if any
 }
@@ -305,9 +305,12 @@ func railAnswer(t *testing.T, sets []string, src railSource) (allow bool, decisi
 	body := Body{Operation: "read", ResourceType: "doc", Resource: mustDecode(t, `{"p": "a"}`), HasResource: true}
 	values := map[string]Resolved{}
 	m.Resolve(body, values)
-	if src.g == "ERROR" {
+	switch v, ok := strings.CutPrefix(src.g, "VALUE "); {
+	case src.g == "ERROR":
 		values[`["subj","g"]`] = resolved(t, "ERROR", "")
-	} else {
+	case ok:
+		values[`["subj","g"]`] = resolved(t, "VALUE", genJSON(v))
+	default:
 		values[`["subj","g"]`] = resolved(t, "VALUE", `"x"`)
 	}
 	passes := []map[string]Resolved{{}}
@@ -850,6 +853,88 @@ func TestTheDecisionAndSubjectAllowedAndDeniedReadADenialOrAPermitAlike(t *testi
 					wantDecision = map[bool]string{true: "permit", false: "deny"}[wantAllow]
 				}
 				allow, decision, err := railAnswer(t, []string{write, r.set}, railPIPFailed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if allow != wantAllow || decision != wantDecision {
+					t.Errorf("%s: allow(read) = %v, decision = %v; want %v, %s", r.name, allow, decision, wantAllow,
+						wantDecision)
+				}
+			}
+		})
+	}
+}
+
+// Where the source answers a value that a target over it rejects, the
+// decision and subject allowed and denied over it are known, and they are
+// what the tree gives on that value: the trees that make them unknown where
+// the source failed decide here as the answered value says.
+func TestWhereTheSourceAnswersAValueATargetRejectsTheDecisionAndTheOperatorsAreKnown(t *testing.T) {
+	denyUnder := func(target string) string {
+		return strings.Replace(railDenyPolicy, `"target": "true"`, `"target": `+genJSON(target), 1)
+	}
+	for _, c := range []struct {
+		name   string
+		tree   func(target string) string // the set under target, the resource type and the operation
+		g      string                     // the value subject.g answers
+		permit bool                       // the tree permits; it denies or is not applicable otherwise
+	}{
+		{"a policy that denies under subject.g == 'x', beside a policy that permits under subject.g == 'y'",
+			func(target string) string {
+				return railSet("w", target, "DENY_UNLESS_PERMIT", "",
+					[]string{denyUnder("subject.g == 'x'"), railPolicy("ap", "subject.g == 'y'", "")})
+			}, "y", true},
+		{"a PERMIT_UNLESS_DENY set under subject.g != 'z', holding a policy that denies under subject.g == 'x'",
+			func(target string) string {
+				return railSet("w", target+" AND subject.g != 'z'", "PERMIT_UNLESS_DENY", "",
+					[]string{denyUnder("subject.g == 'x'")})
+			}, "y", true},
+		{"a PERMIT_UNLESS_DENY set under subject.g != 'z', holding a policy that denies under subject.g == 'x', " +
+			"the source answering z", func(target string) string {
+			return railSet("w", target+" AND subject.g != 'z'", "PERMIT_UNLESS_DENY", "",
+				[]string{denyUnder("subject.g == 'x'")})
+		}, "z", false},
+		{"a set that denies under subject.g == 'x'", func(target string) string {
+			return railSet("w", target+" AND subject.g == 'x'", "DENY_OVERRIDES", "", []string{railDenyPolicy})
+		}, "y", false},
+		{"a PERMIT_UNLESS_DENY set under subject.g != 'z', holding a policy that denies under subject.g != 'x', " +
+			"both targets holding", func(target string) string {
+			return railSet("w", target+" AND subject.g != 'z'", "PERMIT_UNLESS_DENY", "",
+				[]string{denyUnder("subject.g != 'x'")})
+		}, "y", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := railSource{"sources answered " + c.g, "VALUE " + c.g, false, ""}
+			wantDecision := map[bool]string{true: "permit", false: "deny"}[c.permit]
+			allow, decision, err := railAnswer(t, []string{c.tree(railReadOnly)}, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allow != c.permit || decision != wantDecision {
+				t.Errorf("allow(read) = %v, decision = %v; want %v, %s", allow, decision, c.permit, wantDecision)
+			}
+			// subject allowed is true where the write is permitted, and
+			// subject denied where it is not
+			write := c.tree("resourceType == 'doc' AND operation == 'write'")
+			for _, r := range []struct {
+				name      string
+				denied    bool // the rule reads subject denied, not subject allowed
+				allowRule bool // the rule permits where the operator is true
+				set       string
+			}{
+				{"an ALLOW rule over subject denied", true, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+					[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})},
+				{"a DENY rule over subject allowed", false, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+					[]string{railDenyOver("subject allowed 'write' on resource")})},
+				{"an ALLOW rule over subject allowed", false, true, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+					[]string{railStrictPolicy("rp", "true", "subject allowed 'write' on resource")})},
+				{"a DENY rule over subject denied", true, false, railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+					[]string{railDenyOver("subject denied 'write' on resource")})},
+			} {
+				operator := c.permit != r.denied
+				wantAllow := operator == r.allowRule
+				wantDecision := map[bool]string{true: "permit", false: "deny"}[wantAllow]
+				allow, decision, err := railAnswer(t, []string{write, r.set}, src)
 				if err != nil {
 					t.Fatal(err)
 				}
