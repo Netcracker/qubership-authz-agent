@@ -108,6 +108,16 @@ meaning and only toward less access, and record every other departure in an ADR 
   allows a resource or a row that the golden denies fails the suite whatever the list holds. An entry whose cases the
   agent all answers as their goldens fails the suite, so the change that fixes the defect removes the entry.
 
+#### The size of a request
+
+- **R12** (`handler`). A check request asks about at most 1000 items. Each element of the request array of
+  `check/resource/bulk` counts as one item. In `check/resource/bulk/operations`, v1 and v2, each element of the
+  `operations` array of every item or entry counts as one item, a `null` operation included, summed over all items of
+  the request. A request that asks about more is refused with 400 and the message `the request asks about more than 1000
+  items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time one request
+  takes, so split the request into requests of at most 1000 items`, before any decision is made. Legacy sets no such
+  limit and answers 200 to a bulk request of 3000 items; the limit is new behavior under R6.
+
 ### Justification
 
 A project that tuned its policies against legacy relies on today's denials as much as on its permissions, so the
@@ -139,6 +149,10 @@ as an accepted departure, and keeps a profile that runs every case in CI from fa
 already filed. A defect that allows more could open data, so a list of defects never accepts it, and an entry that the
 fix makes stale fails the suite until it is removed (R11).
 
+One request of the agent has to fit the memory and the time of one decision, and a bulk request in production holds
+20 to 50 items, so a limit of 1000 items refuses no request a project sends today. The owner approved the limit on
+2026-12-02 (R12).
+
 ### Alternatives considered
 
 - **A1. Fix every legacy defect the team finds, including those that allow less than intended.** Rejected by R1 and
@@ -156,6 +170,7 @@ fix makes stale fails the suite until it is removed (R11).
 Negative:
 
 - Legacy defects that allow access stay in the agent until an ADR names each of them.
+- A check request that asks about more than 1000 items gets 400, where legacy answers it (R12).
 - A predicate value with special characters can still change the structure of the predicate, as it does in legacy
   (ADR-0099 R13).
 - A parity case whose legacy answer depends on the order of operands or on which source failed gets a different answer
