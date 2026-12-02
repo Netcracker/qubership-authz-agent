@@ -1464,7 +1464,11 @@ func TestANullResourceIsInNoList(t *testing.T) {
 
 // leafOutcome evaluates condition as the only leaf of two modules, one where
 // an ALLOW rule permits on its true rail and one where a DENY rule permits on
-// its false rail, and returns T, F, or U for neither.
+// its false rail, and returns T, F, or U for neither. The DENY module is
+// generated twice: once reading where the condition is not false as the
+// negation of its false rail, which gives the outcome, and once from the rails
+// of the leaves ([cond.notFRails]). The test fails where the two decide
+// differently, which shows a leaf whose rails leave some request uncovered.
 func leafOutcome(t *testing.T, condition string, opt Options, values map[string]Resolved) string {
 	t.Helper()
 	return leafOutcomeWithPIPs(t, condition, "", opt, values)
@@ -1475,7 +1479,14 @@ func leafOutcome(t *testing.T, condition string, opt Options, values map[string]
 func leafOutcomeWithPIPs(t *testing.T, condition, pips string, opt Options, values map[string]Resolved) string {
 	t.Helper()
 	isTrue := decideValues(t, tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pips), opt, values)
-	isFalse := decideValues(t, tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", condition, pips), opt, values)
+	deny := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", condition, pips)
+	negated := opt
+	negated.negateNotF = true
+	isFalse := decideValues(t, deny, negated, values)
+	if fromLeaves := decideValues(t, deny, opt, values); fromLeaves != isFalse {
+		t.Fatalf("%s: a DENY rule permits = %t where it reads its leaves' rails, %t where it reads the negation of "+
+			"its false rail", condition, fromLeaves, isFalse)
+	}
 	switch {
 	case isTrue && isFalse:
 		t.Fatalf("%s is on both rails", condition)
@@ -2450,8 +2461,9 @@ func sha256Hex(s string) string {
 
 // The name of a rule that any node may read is a hash of its clauses, so a
 // set added before the one that reads it, with a shared rule of its own, does
-// not rename it. A condition over a PIP may be unknown, and a DENY rule reads
-// its false rail through such a rule.
+// not rename it. A disjunction over two PIPs is unknown where one of them
+// failed and no disjunct is true, and a DENY rule reads that through the
+// negation of the condition's true rail, which a shared rule holds.
 func TestASharedRuleKeepsItsNameWhenAnotherSetIsAdded(t *testing.T) {
 	set := func(id, condition string) string {
 		return fmt.Sprintf(`{"policySetId": %q, "status": "ACTIVE", "target": "resourceType == 'doc'",
@@ -2464,7 +2476,8 @@ func TestASharedRuleKeepsItsNameWhenAnotherSetIsAdded(t *testing.T) {
 	names := func(sets ...string) []string {
 		t.Helper()
 		exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ", ")+`]}`),
-			[]byte(`{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`))
+			[]byte(`{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+				{"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}]}`))
 		if err != nil {
 			t.Fatalf("FromRegular: %v", err)
 		}
@@ -2479,7 +2492,7 @@ func TestASharedRuleKeepsItsNameWhenAnotherSetIsAdded(t *testing.T) {
 		slices.Sort(got)
 		return slices.Compact(got)
 	}
-	s1, s2 := set("s1", "subject.g == 'x'"), set("s2", "subject.g == 'y'")
+	s1, s2 := set("s1", "subject.g == 'x' OR subject.h == 'x'"), set("s2", "subject.g == 'y' OR subject.h == 'y'")
 	want := append(names(s1), names(s2)...)
 	slices.Sort(want)
 	if got := names(s1, s2); len(want) != 2 || !slices.Equal(got, want) {
@@ -2662,6 +2675,68 @@ func TestARepeatedIDAndAnIterateSetHaveLabelsOfTheirOwn(t *testing.T) {
 	}
 }
 
+// A DENY rule over a subject list applies where the record of either operand
+// lies at no point of its domain, such as a list with a null element or a
+// scalar that a mapping table may grant, as it applies where the list failed,
+// whether the rule reads where its condition is not false from the rails of
+// the leaf or as the negation of the false rail, and with the subject groups
+// or without.
+func TestADenyRuleAppliesWhereItsRecordLiesOutsideTheDomain(t *testing.T) {
+	for _, tc := range []struct {
+		name, condition, state, perms, roles string
+	}{
+		{"a null element", "subject.permissions IS SUBSET 'x', 'y'", "VALUE", `["x", null]`, `[]`},
+		{"a nested list", "subject.permissions CONTAINS 'x'", "VALUE", `[["x"]]`, `[]`},
+		{"a scalar", "subject.permissions == 'x'", "VALUE", `"x"`, `[]`},
+		{"an object", "subject.permissions IN 'x', 'y'", "VALUE", `{"a": 1}`, `[]`},
+		{"a failed list", "subject.permissions IS SUBSET 'x', 'y'", "ERROR", `null`, `[]`},
+		{"a scalar on the right of ==", "subject.permissions == subject.roles", "VALUE", `["x"]`, `5`},
+		{"an object on the right of CONTAINS ANY", "subject.permissions CONTAINS ANY subject.roles", "VALUE",
+			`["x"]`, `{"a": 1}`},
+		{"a string on the right of IS SUBSET", "subject.permissions IS SUBSET subject.roles", "VALUE", `["x"]`,
+			`"x"`},
+	} {
+		values := map[string]Resolved{`["subj","permissions"]`: resolved(t, tc.state, tc.perms),
+			`["subj","roles"]`: resolved(t, "VALUE", tc.roles)}
+		tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition, "")
+		for _, groups := range []bool{false, true} {
+			for _, negate := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/groups=%t/negateNotF=%t", tc.name, groups, negate), func(t *testing.T) {
+					opt := DefaultOptions()
+					opt.Groups, opt.negateNotF = groups, negate
+					if decideValues(t, tree, opt, values) {
+						t.Errorf("%s with subject.permissions %s %s and subject.roles %s permits, "+
+							"want the DENY rule to apply", tc.condition, tc.state, tc.perms, tc.roles)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A leaf joins a subject group only where the group can answer every test of
+// its rails in Go; a test of another kind leaves the leaf to its rails.
+func TestALeafWithATestTheGroupsDoNotAnswerJoinsNoGroup(t *testing.T) {
+	rail := func(kind string) dnf { return dnf{{{cls: clsCheck, text: kind, test: &test{kind: kind}}}} }
+	for _, tc := range []struct {
+		name string
+		t, f string
+		want bool
+	}{
+		{"has and nothas", "has", "nothas", true},
+		{"a null guard on the true rail", "non0", "nothas", false},
+		{"a negated equality of two references on the false rail", "eqref", "noteqref", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := leafRails{t: rail(tc.t), f: rail(tc.f), subjectOnly: true}
+			if got := l.grouped(); got != tc.want {
+				t.Errorf("grouped() of a leaf with %s on the true rail and %s on the false = %t, want %t",
+					tc.t, tc.f, got, tc.want)
+			}
+		})
+	}
+}
+
 // A subject group is named by a hash of its factors, and its membership names
 // the comparisons it holds.
 func TestASubjectGroupIsNamedByItsContent(t *testing.T) {
@@ -2747,15 +2822,19 @@ func TestTheModuleWritesASourceOnceAndALabelOncePerRun(t *testing.T) {
 // A rule that holds a rail of a condition names the condition above it, and
 // its prefix, rail_t_ or rail_f_, says whether it holds where the condition is
 // true or false, so a reader of "not rail_f_<hash>" in a DENY rule learns which
-// outcome the negation leaves. The false rail of pip("subject.g") EQ "x" holds
-// where the PIP's key is not "x".
+// outcome the negation leaves. The DENY rule reads the negation because
+// subject allowed is unknown where the decision it reads is uncertain, which
+// no rail of the leaf holds. The false rail holds, among others, where the key
+// of subject.g is not "x".
 func TestAConditionRailNamesTheConditionAndTheOutcomeItHoldsAt(t *testing.T) {
-	m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.g == 'x'",
+	m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY",
+		"subject.g == 'x' AND subject allowed 'read' on resource",
 		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`), table(t), DefaultOptions())
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	head := regexp.MustCompile(`(?m)^# (rail_f_[0-9a-f]{12}): holds where pip\("subject\.g"\) EQ "x" is false\n`).
+	head := regexp.MustCompile(`(?m)^# (rail_f_[0-9a-f]{12}): holds where pip\("subject\.g"\) EQ "x" ` +
+		`AND subject allowed "read" on resource is false\n`).
 		FindStringSubmatchIndex(m.Text)
 	if head == nil {
 		t.Fatalf("the module names no false rail of the condition; module:\n%s", m.Text)
@@ -2773,15 +2852,18 @@ func TestAConditionRailNamesTheConditionAndTheOutcomeItHoldsAt(t *testing.T) {
 // A product that a rule moves out into and_<hash> names the nodes it came from,
 // and each of its clauses names its node and the outcome it requires of each
 // comparison, which the clause itself does not show: T where the clause comes
-// from the comparison's true rail, F where it comes from the false one.
+// from the comparison's true rail, F where it comes from the false one. A DENY
+// rule reads a comparison's false rail only where another leaf of its
+// disjunct may fail too, so the DENY condition carries a second PIP.
 func TestAClauseOfASharedProductNamesItsNodeAndTheOutcomesItRequires(t *testing.T) {
-	const pip = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	const pip = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+		{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
 	cases := []struct {
 		name, effect, condition, pips, want string
 	}{
 		{"the true rail of an ALLOW condition", "ALLOW", "resource.a == 'x' AND resource.b IN 'y', 'z'", "",
 			`# set_s1_p1_r1: resource\.a EQ "x" -> T\n`},
-		{"the false rail of a DENY condition", "DENY", "subject.g == 'x' OR resource.b IN 'y', 'z'", pip,
+		{"the false rail of a DENY condition", "DENY", "subject.g == 'x' AND subject.h == 'w' OR resource.b IN 'y', 'z'", pip,
 			`# set_s1_p1_r1: pip\("subject\.g"\) EQ "x" -> F\n`},
 	}
 	for _, tc := range cases {
@@ -2804,9 +2886,12 @@ func TestAClauseOfASharedProductNamesItsNodeAndTheOutcomesItRequires(t *testing.
 
 // A comparison of a number with a literal reads the number's order key, a
 // list a reader cannot read as the literal, so the line ends with the
-// literal's number and the operator, on the literal's side of it.
+// literal's number and the operator, on the literal's side of it. A DENY rule
+// reads a comparison's false rail only where another leaf of its disjunct may
+// fail too, so the false-rail case carries a second PIP.
 func TestAComparisonWithANumberNamesTheLiteral(t *testing.T) {
-	const pip = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	const pip = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+		{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
 	cases := []struct {
 		name, effect, condition, pips, want string
 	}{
@@ -2814,7 +2899,7 @@ func TestAComparisonWithANumberNamesTheLiteral(t *testing.T) {
 			`(?m)^\tinput\.number\["resource\.a"\] < \[[^\]]*\] # < 5$`},
 		{"a literal on the left", "ALLOW", "5 < resource.a", "",
 			`(?m)^\t\[[^\]]*\] < input\.number\["resource\.a"\] # 5 <$`},
-		{"the false rail", "DENY", "subject.g < 5", pip,
+		{"the false rail", "DENY", "subject.g < 5 AND subject.h == 'y'", pip,
 			`(?m)^\tp_subject_g\.number >= \[[^\]]*\] # >= 5$`},
 	}
 	for _, tc := range cases {

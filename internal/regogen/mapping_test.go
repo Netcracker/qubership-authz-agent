@@ -203,7 +203,7 @@ func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
 	}
 	decl := &policyir.PIP{Name: "subject.permissions", Type: policyir.PIPMapping,
 		CustomMapping: `{"subject.roles": {` + strings.Join(fields, ", ") + `}}`}
-	k := newMappingIndex([]*policyir.PIP{decl}).tables[0][0]
+	ix := newMappingIndex([]*policyir.PIP{decl})
 	for _, tc := range []struct {
 		val  string
 		want []string
@@ -227,9 +227,11 @@ func TestTheIndexOfAMappingTableMatchesByText(t *testing.T) {
 		{`"X"`, []string{"x"}},
 		{`0`, nil},
 	} {
+		hits := ix.match("subject.roles", []jsonvalue.Value{mustDecode(t, tc.val)})
+		slices.SortFunc(hits, compareHits)
 		var got []string
-		for _, at := range k.match([]jsonvalue.Value{mustDecode(t, tc.val)}) {
-			got = append(got, keys[at])
+		for _, h := range hits {
+			got = append(got, keys[h.pos])
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("match(%s) = %q, want %q", tc.val, got, tc.want)
