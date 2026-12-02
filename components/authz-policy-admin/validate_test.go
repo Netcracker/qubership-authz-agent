@@ -15,8 +15,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -82,6 +85,9 @@ func TestPIPNameIsRefusedUnlessItIsASubjectAttribute(t *testing.T) {
 	for _, tc := range []uploadCase{
 		{"without the subject prefix", `[{"name":"department","pipType":"TOKEN","claim":"dept"}]`, `"department"`},
 		{"absent", `[{"pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
+		{"U+001C", `[{"name":"\u001c","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
+		{"U+001D", `[{"name":"\u001d","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
+		{"U+001E", `[{"name":"\u001e","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
 		{"U+001F", `[{"name":"\u001f","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
 		{"a figure space", `[{"name":"\u2007","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
 		{"an attribute starting with a digit", `[{"name":"subject.1dept","pipType":"TOKEN","claim":"dept"}]`, `"subject.1dept"`},
@@ -254,6 +260,9 @@ func TestPIPHTTPMethodAndHeadersAreRefusedUnlessAllowed(t *testing.T) {
 			`headers forwards "Authorization", which is reserved`},
 		{"headers with an empty name", `[{` + general + `,"headers":"X-Trace,,X-Org"}]`, "holds a blank name"},
 		{"headers with a name of spaces", `[{` + general + `,"headers":"X-Trace, ,X-Org"}]`, "holds a blank name"},
+		{"headers with a name of U+001C", `[{` + general + `,"headers":"X-Trace,\u001c"}]`, "holds a blank name"},
+		{"headers with a name of U+001D", `[{` + general + `,"headers":"X-Trace,\u001d"}]`, "holds a blank name"},
+		{"headers with a name of U+001E", `[{` + general + `,"headers":"X-Trace,\u001e"}]`, "holds a blank name"},
 		{"headers with a name of U+001F", `[{` + general + `,"headers":"X-Trace,\u001f"}]`, "holds a blank name"},
 		{"a HEADER PIP reading Authorization", `[{"name":"subject.org","pipType":"HEADER","header":"Authorization"}]`,
 			`header "Authorization" is reserved`},
@@ -375,11 +384,22 @@ func TestAScalarAmongTheRolesIsStoredAsItsText(t *testing.T) {
 	assertAcceptedOn(t, mux, policiesPath+"PARITY", uploadCase{
 		body: `[{"component":"C","resourceType":"Doc","operation":"READ","roles":[1.0,12345678901234567890,true]}]`,
 	})
+	// An earlier build stored the upload as sent, with the roles as JSON
+	// scalars; a restart binds them the way an upload is bound.
+	oldDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(oldDir, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY")),
+		[]byte(`[{"component":"C","resourceType":"Doc","operation":"READ","roles":[1.0,12345678901234567890,true]}]`),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
 	const want = `subject.roles CONTAINS ANY '1.0','12345678901234567890','true'`
 	for _, run := range []struct {
 		name string
 		mux  *http.ServeMux
-	}{{"after the upload", mux}, {"after a restart", newTestServer(t, dir)}} {
+	}{
+		{"after the upload", mux}, {"after a restart", newTestServer(t, dir)},
+		{"after a restart over a file of an earlier build", newTestServer(t, oldDir)},
+	} {
 		var exp v3PolicySetsResponse
 		decode(t, do(t, run.mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &exp)
 		if len(exp.PolicySets) != 1 {
@@ -388,6 +408,86 @@ func TestAScalarAmongTheRolesIsStoredAsItsText(t *testing.T) {
 		if got := exp.PolicySets[0].Policies[0].Rules[0].Target; got != want {
 			t.Errorf("%s the rule target = %q, want %q", run.name, got, want)
 		}
+	}
+}
+
+// An upload is one JSON value: data after it is refused, whether or not the
+// stub rewrites a field of the items before it stores them.
+func TestDataAfterTheUploadedValueIsRefused(t *testing.T) {
+	const after = "after top-level value"
+	for _, tc := range []struct {
+		path string
+		uploadCase
+	}{
+		{policiesPath, uploadCase{"policies with text roles",
+			`[{"component":"C","resourceType":"Doc","operation":"READ","roles":["R"]}] []`, after}},
+		{policiesPath, uploadCase{"policies with a number among the roles",
+			`[{"component":"C","resourceType":"Doc","operation":"READ","roles":[1]}] []`, after}},
+		{policiesPath, uploadCase{"policies with a number among the roles and a text after them",
+			`[{"component":"C","resourceType":"Doc","operation":"READ","roles":[1]}] "x"`, after}},
+		{pipsPath, uploadCase{"PIPs with a padded pipType",
+			`[{"name":"subject.dept","pipType":" TOKEN ","claim":"dept"}] []`, after}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertRefused(t, tc.path+"PARITY", tc.uploadCase) })
+	}
+	t.Run("white space after the value", func(t *testing.T) {
+		assertAcceptedOn(t, newTestServer(t, t.TempDir()), policiesPath+"PARITY", uploadCase{
+			body: "[{\"component\":\"C\",\"resourceType\":\"Doc\",\"operation\":\"READ\",\"roles\":[1]}] \n",
+		})
+	})
+}
+
+// A key repeated in an item counts once, with its last value, for the checks
+// and for what the store keeps, after the upload and after a restart.
+func TestARepeatedKeyIsStoredAsTheChecksReadIt(t *testing.T) {
+	dir := t.TempDir()
+	mux := newTestServer(t, dir)
+	assertAcceptedOn(t, mux, policiesPath+"PARITY", uploadCase{body: `[{"component":"ALL","resourceType":"ALL",` +
+		`"operation":"ALL","roles":["R"],"rsqlPredicate":"a==1","rsqlPredicate":null}]`})
+	assertAcceptedOn(t, mux, pipsPath+"PARITY", uploadCase{body: `[{"name":"subject.dept","pipType":"TOKEN",` +
+		`"claim":"dept","jsonPath":" ","jsonPath":null}]`})
+	for name, run := range map[string]*http.ServeMux{"after the upload": mux, "after a restart": newTestServer(t, dir)} {
+		var exp v3PolicySetsResponse
+		decode(t, do(t, run, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &exp)
+		if len(exp.PolicySets) != 1 {
+			t.Errorf("%s the export holds %d sets, want the global policy's one", name, len(exp.PolicySets))
+		}
+		if pips := do(t, run, http.MethodGet, pipsPath+"PARITY", "", http.StatusOK).String(); !strings.Contains(pips, `"name":"subject.dept"`) {
+			t.Errorf("%s the PIPs %s lack subject.dept", name, pips)
+		}
+		if export := do(t, run, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).String(); strings.Contains(export, "a==1") {
+			t.Errorf("%s the export carries the predicate a==1 the checks never saw: %s", name, export)
+		}
+		if pips := do(t, run, http.MethodGet, pipsPath+"PARITY", "", http.StatusOK).String(); strings.Contains(pips, "jsonPath") {
+			t.Errorf("%s the PIPs carry the blank jsonPath the checks never saw: %s", name, pips)
+		}
+	}
+}
+
+// A file that holds a key differing from a field only in case, which an
+// earlier build could store, is skipped at a restart like an upload that
+// holds one is refused.
+func TestAFileWithACaseVariantKeyIsSkippedAtARestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY")),
+		[]byte(`[{"component":"C","resourceType":"Doc","operation":"READ","roles":["R"],"condition":true,"Condition":false}]`),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+	var exp v3PolicySetsResponse
+	decode(t, do(t, newTestServer(t, dir), http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &exp)
+	if len(exp.PolicySets) != 0 {
+		t.Errorf("the export holds %+v, want nothing from a file with both condition and Condition", exp.PolicySets)
+	}
+}
+
+// The agent's refusal of a policy of resourceType ALL reaches the uploader
+// without the rule id the stub gives the policy in the export.
+func TestAgentReasonDropsTheRuleIDOfAGlobalPolicy(t *testing.T) {
+	err := errors.New(`isolated: simplified policy "rule-0-0" has resourceType ALL and is not a global policy: it has a condition`)
+	const want = "the policy has resourceType ALL and is not a global policy: it has a condition"
+	if got := agentReason(err); got != want {
+		t.Errorf("agentReason(%q) = %q, want %q", err, got, want)
 	}
 }
 
@@ -470,6 +570,21 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"resourceType ALL with an rsqlPredicate",
 			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"rsqlPredicate":"a==1"}]`,
 			"a policy of resourceType ALL has component and operation ALL"},
+		{"resourceType ALL with a condition of false",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"condition":false}]`,
+			"a policy of resourceType ALL has component and operation ALL"},
+		{"resourceType ALL with a condition of 0",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"condition":0}]`,
+			"a policy of resourceType ALL has component and operation ALL"},
+		{"resourceType ALL with an rsqlPredicate of 0",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"rsqlPredicate":0}]`,
+			"a policy of resourceType ALL has component and operation ALL"},
+		{"resourceType ALL with an rsqlPredicate of false",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"rsqlPredicate":false}]`,
+			"a policy of resourceType ALL has component and operation ALL"},
+		{"resourceType ALL with an empty condition",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"condition":""}]`,
+			"condition is empty"},
 		{"resourceType ALL in one component",
 			`[{"component":"BILLING","resourceType":"ALL","operation":"ALL","roles":["R"]}]`,
 			"a policy of resourceType ALL has component and operation ALL"},
@@ -477,9 +592,9 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"applicableForFrontend as a word", policy(`,"applicableForFrontend":"yes"`),
 			"field applicableForFrontend is yes, want a boolean"},
 		{"a null item", `[null]`, "component is absent"},
-		{"a role that is null", policy(`,"roles":[null]`), "role 0 is null, want a text"},
-		{"a role that is an object", policy(`,"roles":["R",{"a":1}]`), `role 1 is {"a":1}, want a text`},
-		{"a role that is a list", policy(`,"roles":[["R"]]`), `role 0 is ["R"], want a text`},
+		{"a role that is null", policy(`,"roles":[null]`), "role 0 is null, want a text, a number, or a boolean"},
+		{"a role that is an object", policy(`,"roles":["R",{"a":1}]`), `role 1 is {"a":1}, want a text, a number, or a boolean`},
+		{"a role that is a list", policy(`,"roles":[["R"]]`), `role 0 is ["R"], want a text, a number, or a boolean`},
 		{"a role with a single quote", policy(`,"roles":["O'Brien"]`),
 			`roles ["O'Brien"]: the agent does not read it back from the target subject.roles CONTAINS ANY 'O'Brien'`},
 		{"a role with a quoted comma", policy(`,"roles":["R','S"]`),
@@ -498,6 +613,8 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"a top-level mongodbPredicate", policy(`,"mongodbPredicate":5`), ""},
 		{"a UUID id", policy(`,"id":"0b5e6f3a-1c2d-4e5f-8a9b-0c1d2e3f4a5b"`), ""},
 		{"the global policy", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"]}]`, ""},
+		{"the global policy with an empty rsqlPredicate",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"rsqlPredicate":""}]`, ""},
 		{"resourceType all in one component", `[{"component":"BILLING","resourceType":"all","operation":"READ","roles":["R"]}]`, ""},
 		{"resourceType * in one component", `[{"component":"BILLING","resourceType":"*","operation":"READ","roles":["R"]}]`, ""},
 		{"applicableForFrontend as TRUE", policy(`,"applicableForFrontend":"TRUE"`), ""},

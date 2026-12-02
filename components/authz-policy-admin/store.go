@@ -173,8 +173,8 @@ func (s *store) loadFromDisk() {
 			logger.Errorf(unreadableFile, f.path, err)
 			continue
 		}
-		var items []simplifiedPolicy
-		if err := json.Unmarshal(raw, &items); err != nil {
+		items, err := bindPolicies(raw)
+		if err != nil {
 			logger.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
 			continue
 		}
@@ -187,8 +187,8 @@ func (s *store) loadFromDisk() {
 			logger.Errorf(unreadableFile, f.path, err)
 			continue
 		}
-		var items []simplifiedPIP
-		if err := json.Unmarshal(raw, &items); err != nil {
+		items, err := bindPIPs(raw)
+		if err != nil {
 			logger.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
 			continue
 		}

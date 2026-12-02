@@ -148,6 +148,11 @@ by the Helm chart probes and the Docker Compose health checks.
 | `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` | `false` | `true` refuses a policy whose condition reads a PIP the tenant has not declared in any domain, as access-control does. The test suites upload policies before their PIPs and leave it off. `yes`, `no`, `on`, `off`, `1`, and `0` are accepted too, in any case; any other value stops the start |
 | `AUTHZ_POLICY_ADMIN_DATA_DIR` | `` (empty) | Directory for persistence. Empty means in-memory only (data lost on restart). The Helm chart always sets this to the PVC mount path. |
 
+An unset or empty variable takes its default. White space around the value
+of `AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` or
+`AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS` is ignored, so a value of only
+white space stops the start.
+
 ## Volumes and persistence
 
 When `AUTHZ_POLICY_ADMIN_DATA_DIR` is set, policies and PIPs are persisted to

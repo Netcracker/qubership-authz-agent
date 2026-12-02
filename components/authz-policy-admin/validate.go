@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -55,6 +56,11 @@ func conflict(format string, args ...any) *refusal {
 // objects, with each number kept as a [json.Number]. A null item reads as an
 // empty object.
 func decodeUpload(raw []byte) ([]map[string]any, error) {
+	// The decoder below stops after the first value, and a caller that
+	// re-marshals the items would drop whatever follows it.
+	if err := json.Unmarshal(raw, new(json.RawMessage)); err != nil {
+		return nil, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var items []map[string]any
@@ -110,6 +116,44 @@ func coerceTexts(raw []byte, items []map[string]any, texts []string, changed boo
 		return raw, nil
 	}
 	return json.Marshal(items)
+}
+
+// bindPolicies decodes raw, a policy upload or a file the store wrote, into
+// policies, the way the checks read it: a key repeated in an item counts
+// with its last value, and a number or a boolean in a text field is replaced
+// by its text as [coerceTexts] replaces it.
+func bindPolicies(raw []byte) ([]simplifiedPolicy, error) {
+	return bindItems[simplifiedPolicy](raw, policyTexts, "policy")
+}
+
+// bindPIPs is [bindPolicies] for PIPs.
+func bindPIPs(raw []byte) ([]simplifiedPIP, error) {
+	return bindItems[simplifiedPIP](raw, pipTexts, "PIP")
+}
+
+func bindItems[T any](raw []byte, texts []string, kind string) ([]T, error) {
+	objects, err := decodeUpload(raw)
+	if err != nil {
+		return nil, err
+	}
+	// An earlier build stored keys such as Condition beside condition, and
+	// which of the two a struct decode keeps depends on their order.
+	if why := caseVariantRefusal(objects, reflect.TypeFor[T](), kind); why != nil {
+		return nil, errors.New(why.reason)
+	}
+	for _, item := range objects {
+		coerceItem(item, texts)
+	}
+	// Decoding raw itself into T would keep the first of two values of a
+	// repeated key where the second is null, which the checks never saw.
+	if raw, err = json.Marshal(objects); err != nil {
+		return nil, err
+	}
+	var items []T
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // coerceItem replaces, in place, a number or a boolean in the fields of item
@@ -600,7 +644,7 @@ func policyRefusal(p map[string]any, declared map[string]bool) string {
 		p["predicates"] = predicates
 	}
 	if rt, _ := p["resourceType"].(string); policyir.GlobalResourceType(rt) && (p["component"] != "ALL" || p["operation"] != "ALL" ||
-		!falsy(p["condition"]) || !falsy(p["rsqlPredicate"]) || predicates != nil) {
+		kept(p["condition"]) || kept(p["rsqlPredicate"]) || predicates != nil) {
 		return "a policy of resourceType ALL has component and operation ALL, " +
 			"and no condition, rsqlPredicate, or predicates"
 	}
@@ -634,7 +678,7 @@ func policyRefusal(p map[string]any, declared map[string]bool) string {
 		switch r.(type) {
 		case string, json.Number, bool:
 		default:
-			return fmt.Sprintf("role %d is %s, want a text", i, cmp.Or(jsonText(r), "null"))
+			return fmt.Sprintf("role %d is %s, want a text, a number, or a boolean", i, cmp.Or(jsonText(r), "null"))
 		}
 	}
 	if why := conditionRefusal(p["condition"], declared); why != "" {
@@ -727,6 +771,17 @@ func jsonText(v any) string {
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// kept reports whether the check of a policy of resourceType ALL counts v,
+// the policy's condition or rsqlPredicate, as present: v is not [falsy], or
+// it is a boolean or a number, false and 0 included.
+func kept(v any) bool {
+	switch v.(type) {
+	case bool, json.Number:
+		return true
+	}
+	return !falsy(v)
 }
 
 // falsy reports whether v is absent, null, false, zero, or an empty text,
