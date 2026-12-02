@@ -156,19 +156,18 @@ func checkPIPCases(t *testing.T, decl string, req Request, cases []pipCase) {
 	}
 }
 
-// subjectValues gives the subject's attribute id the value u1, which the
-// requests below put into the url and the body.
+// subjectValues gives the subject's attribute id the JSON value id.
 func subjectValues(t *testing.T, id string) map[string]Resolved {
 	return map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", id)}
 }
 
 // TestPIPFunction_ReadsTheResponse: the function of a GENERAL PIP reads the
-// response of its call as the agent profile does: a failed call and a
-// status other than 200 are ERROR, and so is a body that is not
-// JSON, which the recorded answers read as a null body; an empty body or a
-// JSON body that is no list is PIP_NULL, a scalar
-// or a list of one value other than a string is odd, and a list of strings
-// is the value, its duplicates dropped.
+// response of its call as the agent profile does. A failed call, a status
+// other than 200, and a body that is not JSON, which the recorded answers
+// read as a null body, are ERROR. An empty body, null, an object, and a
+// string are PIP_NULL; a number and a boolean are SCALAR_ODD; a list of one
+// value other than a string is SINGLE_ODD. An empty list is PIP_EMPTY, and a
+// list of strings is the value, its duplicates dropped.
 func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 	ok := func(raw string) string {
 		r := fmt.Sprintf(`{"status_code": 200, "raw_body": %q`, raw)
@@ -182,6 +181,9 @@ func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 			{name: "a list of one string", response: ok(`["acc-7"]`), state: "VALUE", allow: "true"},
 			{name: "a list of one string twice", response: ok(`["acc-7", "acc-7"]`), state: "VALUE", allow: "true"},
 			{name: "a list of two strings", response: ok(`["acc-7", "acc-8"]`), state: "VALUE", allow: "false"},
+			// one number written two ways is one value, where an answer of
+			// that number alone, [7], is SINGLE_ODD
+			{name: "a list of one number written two ways", response: ok(`[5, 5.0]`), state: "VALUE"},
 			{name: "an empty list", response: ok(`[]`), state: "PIP_EMPTY"},
 			{name: "a null body", response: ok(`null`), state: "PIP_NULL"},
 			{name: "an object", response: ok(`{"id": "acc-7"}`), state: "PIP_NULL"},
@@ -267,7 +269,7 @@ const answer = `{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"
 func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 	req := Request{Values: subjectValues(t, `"u1"`), Tenant: "t1",
 		Headers: map[string]string{"x-corr": "c1", "authorization": "Bearer caller", "tenant": "t2"},
-		Body:    Body{Resource: mustDecode(t, `{"a": "r1", "b": {"x": "y"}, "c": ["z"]}`), HasResource: true}}
+		Body:    Body{Resource: mustDecode(t, `{"a": "r1", "b": {"x": "y"}, "c": ["z"], "n": 7}`), HasResource: true}}
 	tests := []struct {
 		name, decl, want string
 	}{
@@ -296,13 +298,20 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 				"pip": "subject.g", "body": {"requestAttributes": {"object": null, "resource": null, "list": ["z"]}}}`,
 		},
 		{
+			name: "a number, written or selected from the resource, goes as a number",
+			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
+				{"lit": 5, "r": "${resource.n}", "l": [1.5]}}`,
+			want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1"}, "raise_error": false,
+				"pip": "subject.g", "body": {"requestAttributes": {"lit": 5, "r": 7, "l": [1.5]}}}`,
+		},
+		{
 			name: "empty requestAttributes go as written",
 			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes": {}}`,
 			want: `{"method": "POST", "url": "http://g", "headers": {"Tenant": "t1"}, "raise_error": false,
 				"pip": "subject.g", "body": {"requestAttributes": {}}}`,
 		},
 		{
-			// LI-22: the agent puts in what the subject is, where legacy fails the tenant
+			// the agent puts in what the subject is, where legacy fails the tenant
 			name: "subject.isM2M in requestAttributes",
 			decl: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
 				{"m": "${subject.isM2M}"}}`,

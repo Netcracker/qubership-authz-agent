@@ -114,26 +114,29 @@ var (
 //	general_single_list_is_odd=true, pip_set_dedupe=true, idiom_pip_set_key=value,
 //	pip_single_as_scalar=true, pip_one_call_per_request=false
 //
-// The functions depart from the profile five times. A body that is not
-// empty and is not one JSON value, such as an HTML page or truncated JSON,
-// fails the PIP, where the profile and the recorded answers read it as a JSON
-// string body, and so a null source. A url gets a value for ${subject.id}
-// alone, and only a value of the characters of [urlValueError] ([callURL]);
-// any other placeholder or value fails the PIP without a call, where the
-// profile calls the url as written, # or ? in the value included. That value
-// is the subject's own id, where the profile reads a HEADER PIP the tenant
-// declares as subject.id. A url that [regobuiltins.CheckURL] refuses, such as
-// one with a % that starts no escape in its path, or one that puts
-// ${subject.id} right after a % ([openEscape]), fails the PIP, where the
-// profile calls it. A
-// declaration that names Accept-Encoding or TE does not forward the
-// caller's: the agent reads the answer, so it asks for the codings it
-// decodes.
+// The functions depart from the profile six times:
 //
-// The functions do not follow pip_one_call_per_request=false: nc.http.send
-// answers an equal request of one decision request from its cache, so a PIP
-// that two operands read is called once. No answer is reused across
-// decision requests, whatever the declaration's cacheable says.
+//   - A body that is not empty and is not one JSON value, such as an HTML
+//     page or truncated JSON, fails the PIP, where the profile and the
+//     recorded answers read it as a JSON string body, and so a null source.
+//   - A url gets a value for ${subject.id} alone, and only a value of the
+//     characters of [urlValueError] ([callURL]); any other placeholder or
+//     value fails the PIP without a call, where the profile calls the url as
+//     written, # or ? in the value included.
+//   - That value is the subject's own id, where the profile reads a HEADER
+//     PIP the tenant declares as subject.id.
+//   - A url that [regobuiltins.CheckURL] refuses, such as one with a % that
+//     starts no escape in its path, fails the PIP, where the profile calls
+//     it. So does a url that puts ${subject.id} right after a %, or after a %
+//     and one hex digit ([openEscape]), which [callURL] refuses before it
+//     puts the value in.
+//   - A declaration that names Accept-Encoding or TE does not forward the
+//     caller's: the agent reads the answer, so it asks for the codings it
+//     decodes.
+//   - Against pip_one_call_per_request=false, nc.http.send answers an equal
+//     request of one decision request from its cache, so a PIP that two
+//     operands read is called once. No answer is reused across decision
+//     requests, whatever the declaration's cacheable says.
 
 // pipPlaceholders returns the keys of the subject's operands that the url or
 // the requestAttributes of decl put into its request, which [Project] needs
@@ -243,17 +246,26 @@ func urlID(req *Request) jsonvalue.Value {
 // urlPlaceholder is the one placeholder a url of a PIP gets a value for.
 const urlPlaceholder = "subject.id"
 
-// callURL returns the url a call of a PIP whose url is written as url
-// calls, value giving the value of ${subject.id}, nil for none, and why the
-// agent does not call it otherwise: the url holds another placeholder, which
-// the legacy service either refuses at save or leaves as written; holds
-// ${subject.id} before its path, where the value would name the host the
-// agent's token goes to, in its fragment, which the request does not carry,
-// or right after an escape the value would complete ([openEscape]); has no
-// value for it, or a value [urlValueError] refuses; or
-// [regobuiltins.CheckURL] refuses the url built. The error names
-// the placeholder, or the first character of the value it refuses, and not
-// the value, which comes from the caller.
+// callURL returns the url to call for a PIP declared with url, with
+// ${subject.id} replaced by what value returns for it. value returns nil
+// where the subject has no value.
+//
+// callURL returns an error, and the agent makes no call, where:
+//
+//   - the url holds another placeholder, which the legacy service either
+//     refuses at save or leaves as written;
+//   - the url holds ${subject.id} before its path, where the value would
+//     name the host the agent's token goes to;
+//   - the url holds ${subject.id} in its fragment, which the request does
+//     not carry;
+//   - the url holds ${subject.id} right after a %, or after a % and one hex
+//     digit, where a value put in could complete an escape; the position
+//     alone refuses the url, whatever the value ([openEscape]);
+//   - ${subject.id} has no value, or a value [urlValueError] refuses;
+//   - [regobuiltins.CheckURL] refuses the url built.
+//
+// The error names the placeholder, or the first character of the value it
+// refuses, and not the value, which comes from the caller.
 func callURL(url string, value func(expr string) jsonvalue.Value) (string, error) {
 	path := urlPathStart(url)
 	fragment := len(url)
@@ -830,7 +842,10 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 
 // dedupe returns l without the repeats of an element, the first of each
 // kept: a number is one element by its value, so 5 and 5.0 are one, and any
-// other element is one by [typedKey].
+// other element is one by [typedKey]. Legacy keys every element, a number
+// included, by its JSON type and text, so for it a GENERAL answer [5, 5.0]
+// is two values, where for the agent it is the one value 5. The value kept
+// is the first spelling as written, not a normalized number.
 func dedupe(l []jsonvalue.Value) []jsonvalue.Value {
 	seen := make(map[string]bool, len(l))
 	out := make([]jsonvalue.Value, 0, len(l))
