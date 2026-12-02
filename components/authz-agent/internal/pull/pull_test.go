@@ -781,17 +781,110 @@ func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 // An answer other than 2xx puts the start of its body into the error,
 // quoted, so a long body or a newline in it does not reach the log as it is.
 func TestPull_AFailedAnswerQuotesTheStartOfItsBody(t *testing.T) {
-	body := "line one\nline two\n" + strings.Repeat("x", 1<<20)
+	long := "line one\nline two\n" + strings.Repeat("x", 1<<20)
+	exact := strings.Repeat("x", maxErrorBody)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"a body of 1 MiB", long, strconv.Quote(long[:maxErrorBody]) + " and more"},
+		{"a body of exactly the quoted length", exact, strconv.Quote(exact)},
+		{"a body one byte longer", exact + "y", strconv.Quote(exact) + " and more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			p := New(Config{SourceURL: srv.URL, Interval: time.Hour}, nil, &recorder{})
+			_, err := p.fetch(context.Background(), "/x", "")
+			want := srv.URL + "/x: HTTP 500: " + tc.want
+			if err == nil || err.Error() != want {
+				t.Errorf("fetch of a 500: %.400v, want %.400q", err, want)
+			}
+		})
+	}
+}
+
+// A 2xx answer longer than the limit fails the fetch with an error that
+// names the limit, rather than a cut document that fails to parse; an answer
+// of exactly the limit is read whole.
+func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
+	const limit = 64
+	for _, path := range []string{"/access/v3/config/policySets", "/access/v3/config/pips"} {
+		for _, tc := range []struct {
+			size    int
+			wantErr bool
+		}{{limit, false}, {limit + 1, true}} {
+			t.Run(fmt.Sprintf("%s of %d bytes", path, tc.size), func(t *testing.T) {
+				body := strings.Repeat("x", tc.size)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == path {
+						_, _ = w.Write([]byte(body))
+						return
+					}
+					_, _ = w.Write([]byte("{}"))
+				}))
+				t.Cleanup(srv.Close)
+				snaps := &loader{}
+				p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: snaps}, nil, quiet{})
+				p.maxBody = limit
+				err := p.PullOnce(context.Background())
+				name := strings.TrimPrefix(path, "/access/v3/config/")
+				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds %d bytes, the limit of a policy source response",
+					name, srv.URL, path, limit)
+				if tc.wantErr {
+					if err == nil || err.Error() != want || snaps.count() != 0 {
+						t.Errorf("PullOnce() = %v, %d loads; want %q and no load", err, snaps.count(), want)
+					}
+					return
+				}
+				if err != nil || snaps.count() != 1 {
+					t.Errorf("PullOnce() = %v, %d loads; want nil and one load", err, snaps.count())
+				}
+			})
+		}
+	}
+}
+
+// A run of failed pulls writes a warning when it starts and when its error
+// changes, a debug line for each repeat, and an info line with its length
+// for the pull that ends it.
+func TestPull_ReportsARunOfFailuresWhenItStartsChangesAndEnds(t *testing.T) {
+	var status atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(body))
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte("{}"))
 	}))
 	t.Cleanup(srv.Close)
-	p := New(Config{SourceURL: srv.URL, Interval: time.Hour}, nil, &recorder{})
-	_, err := p.fetch(context.Background(), "/x", "")
-	want := srv.URL + "/x: HTTP 500: " + strconv.Quote(body[:maxErrorBody]) + " and more"
-	if err == nil || err.Error() != want {
-		t.Errorf("fetch of a 500 with a 1 MiB body: %.400v, want %.400q", err, want)
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, code := range []int{200, 500, 500, 500, 503, 200, 200} {
+		status.Store(int32(code))
+		p.pull(context.Background())
+	}
+
+	failed := func(code int) string {
+		return fmt.Sprintf("fetch policySets: %s/access/v3/config/policySets: HTTP %d: \"{}\"", srv.URL, code)
+	}
+	want := []string{
+		"info: policies: updated from " + srv.URL,
+		"warn: policies: pull failed, keeping the previous snapshots: " + failed(500),
+		"debug: policies: pull failed again, 2 failed pulls in a row, keeping the previous snapshots: " + failed(500),
+		"debug: policies: pull failed again, 3 failed pulls in a row, keeping the previous snapshots: " + failed(500),
+		"warn: policies: pull failed, keeping the previous snapshots: " + failed(503),
+		"debug: policies: updated from " + srv.URL,
+		"info: policies: updated from " + srv.URL + " after 4 failed pulls over <duration>",
+		"debug: policies: updated from " + srv.URL,
+	}
+	got := rec.snapshot()
+	for i, line := range got {
+		if before, _, ok := strings.Cut(line, " after 4 failed pulls over "); ok {
+			got[i] = before + " after 4 failed pulls over <duration>"
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

@@ -118,6 +118,11 @@ type Puller struct {
 	client   *http.Client
 	// tokenWait is [defaultTokenWait] outside tests.
 	tokenWait time.Duration
+	// maxBody is [maxSourceBody] outside tests.
+	maxBody int64
+	// failure is the run of failed pulls that [Puller.pull] reports; only
+	// the goroutine of [Puller.Run] touches it.
+	failure failureRun
 
 	// loadMu serializes the loads and, in PullNow, the record of each
 	// outcome, so a load that fetched the documents before a change at the
@@ -153,6 +158,7 @@ func New(cfg Config, tokens Tokens, logger Logger) *Puller {
 		log:       logger,
 		client:    httpclient.New(cfg.HTTPTimeout, nil, nil),
 		tokenWait: defaultTokenWait,
+		maxBody:   maxSourceBody,
 	}
 }
 
@@ -192,11 +198,45 @@ func (p *Puller) Run(ctx context.Context) {
 	}
 }
 
-// pull runs PullNow and reports a load that failed.
+// failureRun is a run of consecutive failed pulls.
+type failureRun struct {
+	// count is the number of failed pulls in the run, 0 when the last pull
+	// loaded.
+	count int
+	// since is the time of the first failed pull of the run.
+	since time.Time
+	// text is the error of the last failed pull.
+	text string
+}
+
+// pull runs PullNow and reports its outcome as a change of state: a warning
+// when pulls start failing or fail with another error than the previous
+// pull, a debug line for a pull that fails as the previous one did, and an
+// info line, with the number of failed pulls and how long they lasted, for
+// the first pull that loads after them.
 func (p *Puller) pull(ctx context.Context) {
-	if err := p.PullNow(ctx); err != nil {
-		p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
+	err := p.PullNow(ctx)
+	run := &p.failure
+	if err == nil {
+		if run.count > 0 {
+			p.log.Infof("policies: updated from %s after %d failed pulls over %s",
+				p.shownURL, run.count, time.Since(run.since).Round(time.Millisecond))
+		}
+		*run = failureRun{}
+		return
 	}
+	if run.count == 0 {
+		run.since = time.Now()
+	}
+	run.count++
+	text := err.Error()
+	if run.count > 1 && text == run.text {
+		p.log.Debugf("policies: pull failed again, %d failed pulls in a row, keeping the previous snapshots: %v",
+			run.count, err)
+		return
+	}
+	run.text = text
+	p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
 }
 
 // partialState is what [Puller.PullNow] reports of a partial load.
@@ -334,10 +374,14 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 // that an error of [Puller.fetch] quotes.
 const maxErrorBody = 256
 
+// maxSourceBody is the largest body of a 2xx answer of the policy source
+// that [Puller.fetch] reads, in bytes; a longer body fails the fetch.
+const maxSourceBody = 32 << 20
+
 // fetch gets path under the source URL, following the redirects
 // [httpclient.Check] admits. Its errors name the URL of the request that
 // failed or answered, a redirect target included, as [urltext.Shown] shows
-// it.
+// it. A 2xx body longer than [maxSourceBody] fails the fetch.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
@@ -364,9 +408,12 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		}
 		return nil, fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response from %s: %w", shown, err)
+	}
+	if int64(len(raw)) > p.maxBody {
+		return nil, fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response", shown, p.maxBody)
 	}
 	return raw, nil
 }
