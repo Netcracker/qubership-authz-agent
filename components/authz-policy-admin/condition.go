@@ -303,7 +303,7 @@ func operandKindRefusal(cmp policyir.Compare) string {
 	case policyir.OpContainsAny, policyir.OpNotContainsAny, policyir.OpIsSubset, policyir.OpIsNotSubset:
 		ok = in(multiKinds, l) && (in(listKinds, r) || in(multiKinds, r))
 	case policyir.OpMatch, policyir.OpNotMatch:
-		ok = in(eqLeftKinds, l) && (r == "pattern" || r == "attribute")
+		ok = in(eqLeftKinds, l) && r == "pattern"
 	case policyir.OpIn, policyir.OpNotIn:
 		ok = in(singleKinds, l) && (in(listKinds, r) || in(multiKinds, r))
 	default:

@@ -82,6 +82,8 @@ func TestPIPNameIsRefusedUnlessItIsASubjectAttribute(t *testing.T) {
 	for _, tc := range []uploadCase{
 		{"without the subject prefix", `[{"name":"department","pipType":"TOKEN","claim":"dept"}]`, `"department"`},
 		{"absent", `[{"pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
+		{"U+001F", `[{"name":"\u001f","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
+		{"a figure space", `[{"name":"\u2007","pipType":"TOKEN","claim":"dept"}]`, "name is absent or blank"},
 		{"an attribute starting with a digit", `[{"name":"subject.1dept","pipType":"TOKEN","claim":"dept"}]`, `"subject.1dept"`},
 		{"a dash", `[{"name":"subject.my-dept","pipType":"TOKEN","claim":"dept"}]`, `"subject.my-dept"`},
 	} {
@@ -96,8 +98,10 @@ func TestPIPNameIsRefusedUnlessItIsASubjectAttribute(t *testing.T) {
 }
 
 // headers is one text of comma-separated header names, a mapping field is a
-// JSON object, a flag field is a boolean or its text, and an integer field is
-// a number or a text of digits that fits 64 bits.
+// JSON object, a flag field is a boolean, a number, or the text of a boolean,
+// and an integer field is a number or a text of digits with an optional sign
+// that fits 64 bits; a text blank up to U+0020 binds to a flag or an integer
+// as null.
 func TestPIPFieldOfTheWrongJSONShapeIsRefused(t *testing.T) {
 	const url = `"url":"http://pip/allowed"`
 	for _, tc := range []uploadCase{
@@ -129,6 +133,8 @@ func TestPIPFieldOfTheWrongJSONShapeIsRefused(t *testing.T) {
 		{"cachePeriod as digits", `[{"name":"subject.ids",` + url + `,"cachePeriod":"60"}]`, ""},
 		{"cachePeriod at the 64-bit maximum", `[{"name":"subject.ids",` + url + `,"cachePeriod":"9223372036854775807"}]`, ""},
 		{"cachePeriod blank", `[{"name":"subject.ids",` + url + `,"cachePeriod":" "}]`, ""},
+		{"cacheable as a number", `[{"name":"subject.ids",` + url + `,"cacheable":1}]`, ""},
+		{"cachePeriod as digits with a plus sign", `[{"name":"subject.ids",` + url + `,"cachePeriod":"+5"}]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, pipsPath+"billing", tc) })
 	}
@@ -196,6 +202,8 @@ func TestPIPIsRefusedWithoutTheFieldsItsTypeReads(t *testing.T) {
 		{"type JSON without jsonPath", `[{"name":"subject.ids","url":"http://pip/ids","type":"JSON"}]`,
 			"type JSON needs a jsonPath"},
 		{"a blank jsonPath", `[{"name":"subject.ids","url":"http://pip/ids","jsonPath":" "}]`, "jsonPath is blank"},
+		{"PERMISSION_SCOPE without url", `[{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE"}]`,
+			"url is absent or empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, pipsPath+"billing", tc) })
 	}
@@ -204,6 +212,7 @@ func TestPIPIsRefusedWithoutTheFieldsItsTypeReads(t *testing.T) {
 		{"FILTERED with url and resourceType",
 			`[{"name":"subject.ids","pipType":"FILTERED","url":"http://pip/ids","resourceType":"Customer"}]`, ""},
 		{"TOKEN with a claim", `[{"name":"subject.dept","pipType":"TOKEN","claim":"dept"}]`, ""},
+		{"an empty jsonPath", `[{"name":"subject.ids","url":"http://pip/ids","jsonPath":""}]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, pipsPath+"billing", tc) })
 	}
@@ -239,7 +248,15 @@ func TestPIPHTTPMethodAndHeadersAreRefusedUnlessAllowed(t *testing.T) {
 		{"httpMethod in lower case", `[{` + general + `,"httpMethod":"get"}]`, `httpMethod "get" is not GET or POST`},
 		{"headers forwarding Authorization", `[{` + general + `,"headers":"X-Trace,Authorization"}]`,
 			`headers forwards "Authorization", which is reserved`},
+		{"httpMethod empty", `[{` + general + `,"httpMethod":""}]`, `httpMethod "" is not GET or POST`},
+		{"FILTERED headers forwarding Authorization",
+			`[{"name":"subject.ids","pipType":"FILTERED","url":"http://pip/ids","resourceType":"C","headers":"X-Trace,Authorization"}]`,
+			`headers forwards "Authorization", which is reserved`},
 		{"headers with an empty name", `[{` + general + `,"headers":"X-Trace,,X-Org"}]`, "holds a blank name"},
+		{"headers with a name of spaces", `[{` + general + `,"headers":"X-Trace, ,X-Org"}]`, "holds a blank name"},
+		{"headers with a name of U+001F", `[{` + general + `,"headers":"X-Trace,\u001f"}]`, "holds a blank name"},
+		{"a HEADER PIP reading Authorization", `[{"name":"subject.org","pipType":"HEADER","header":"Authorization"}]`,
+			`header "Authorization" is reserved`},
 		{"a HEADER PIP reading Tenant", `[{"name":"subject.tenant","pipType":"HEADER","header":"tenant"}]`,
 			`header "tenant" is reserved`},
 		{"a HEADER PIP without header", `[{"name":"subject.org","pipType":"HEADER"}]`, "header is absent or blank"},
@@ -252,6 +269,9 @@ func TestPIPHTTPMethodAndHeadersAreRefusedUnlessAllowed(t *testing.T) {
 		{"headers of separators only", `[{` + general + `,"headers":",,"}]`, ""},
 		{"headers with a separator at the end", `[{` + general + `,"headers":"X-Trace,"}]`, ""},
 		{"a HEADER PIP reading X-Org", `[{"name":"subject.org","pipType":"HEADER","header":"X-Org"}]`, ""},
+		{"an empty httpMethod on a TOKEN PIP", `[{"name":"subject.dept","pipType":"TOKEN","claim":"dept","httpMethod":""}]`, ""},
+		{"headers with a name of a figure space", `[{` + general + `,"headers":"X-Trace,\u2007"}]`, ""},
+		{"headers with a name of a narrow no-break space", `[{` + general + `,"headers":"X-Trace,\u202f"}]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, pipsPath+"billing", tc) })
 	}
@@ -262,6 +282,7 @@ func TestPIPHTTPMethodAndHeadersAreRefusedUnlessAllowed(t *testing.T) {
 // or HEADER PIP.
 func TestPIPSubjectReferenceIsRefusedUnlessResolvable(t *testing.T) {
 	const token = `{"name":"subject.dept","pipType":"TOKEN","claim":"dept"}`
+	const header = `{"name":"subject.org","pipType":"HEADER","header":"X-Org"}`
 	attrs := func(value string) string {
 		return `{"name":"subject.ids","url":"http://pip/ids","requestAttributes":{"org":` + value + `}}`
 	}
@@ -278,6 +299,7 @@ func TestPIPSubjectReferenceIsRefusedUnlessResolvable(t *testing.T) {
 		{"a url referencing subject.id", `[{"name":"subject.ids","url":"http://pip/${subject.id}"}]`, ""},
 		{"a built-in attribute", `[` + attrs(`"${subject.name}"`) + `]`, ""},
 		{"a TOKEN PIP of the upload", `[` + token + `,` + attrs(`"${subject.dept}"`) + `]`, ""},
+		{"a HEADER PIP of the upload", `[` + header + `,` + attrs(`"${subject.org}"`) + `]`, ""},
 		{"a reference inside a longer text", `[` + attrs(`"org-${subject.dept}"`) + `]`, ""},
 		{"a list", `[` + attrs(`["a","b"]`) + `]`, ""},
 	} {
@@ -290,6 +312,7 @@ func TestPIPSubjectReferenceIsRefusedUnlessResolvable(t *testing.T) {
 func TestMappingTableIsRefusedUnlessKeyedByASubjectAttribute(t *testing.T) {
 	const token = `{"name":"subject.dept","pipType":"TOKEN","claim":"dept"}`
 	const general = `{"name":"subject.dept","url":"http://pip/dept"}`
+	const header = `{"name":"subject.org","pipType":"HEADER","header":"X-Org"}`
 	mapping := func(tables string) string {
 		return `{"name":"subject.permissions","pipType":"MAPPING","customMapping":` + tables + `}`
 	}
@@ -307,6 +330,7 @@ func TestMappingTableIsRefusedUnlessKeyedByASubjectAttribute(t *testing.T) {
 		{"subject.roles", `[` + mapping(`{"subject.roles":{"R":["read"]}}`) + `]`, ""},
 		{"a built-in attribute", `[` + mapping(`{"subject.id":{}}`) + `]`, ""},
 		{"a TOKEN PIP of the upload", `[` + token + `,` + mapping(`{"subject.dept":{}}`) + `]`, ""},
+		{"a HEADER PIP of the upload", `[` + header + `,` + mapping(`{"subject.org":{}}`) + `]`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertAccepted(t, pipsPath+"billing", tc) })
 	}
@@ -443,6 +467,9 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"a mongodbPredicate object", policy(`,"predicates":{"mongodbPredicate":{"a":1}}`),
 			"predicates: field mongodbPredicate is a JSON array or object, want a text"},
 		{"an id that is no UUID", policy(`,"id":"42"`), `id "42" is not a UUID`},
+		{"resourceType ALL with an rsqlPredicate",
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["R"],"rsqlPredicate":"a==1"}]`,
+			"a policy of resourceType ALL has component and operation ALL"},
 		{"resourceType ALL in one component",
 			`[{"component":"BILLING","resourceType":"ALL","operation":"ALL","roles":["R"]}]`,
 			"a policy of resourceType ALL has component and operation ALL"},
@@ -551,6 +578,11 @@ func TestPolicyConditionIsRefusedForAFormAccessControlDoesNotStore(t *testing.T)
 	}
 	for _, tc := range []uploadCase{
 		{"a literal IN a list attribute", policyWith(`"'R' IN subject.roles"`), ""},
+		{"a literal compared with an attribute", policyWith(`"'x' == resource.a"`), ""},
+		{"a single subject attribute under <", policyWith(`"subject.id < 'x'"`), ""},
+		{"a list attribute CONTAINS ANY a list attribute", policyWith(`"subject.roles CONTAINS ANY subject.scopes"`), ""},
+		{"an attribute MATCH an attribute", policyWith(`"resource.a MATCH resource.b"`), ""},
+		{"an operator spelling inside a quoted string", policyWith(`"resource.a == 'IS\tNULL'"`), ""},
 		{"a list attribute under CONTAINS", policyWith(`"subject.roles CONTAINS 'R'"`), ""},
 		{"an attribute under IS NULL", policyWith(`"resource.a IS NULL"`), ""},
 		{"one boolean under IN", policyWith(`"resource.a IN true"`), ""},
