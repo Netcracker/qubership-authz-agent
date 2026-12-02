@@ -1145,57 +1145,86 @@ func (g *gen) unknownBelow(n *node) bool {
 	return u
 }
 
-// manyFailedTargets returns where two or more nodes at or below n have a
-// target that is unknown through a failed source. The bounds read each such
-// target in two cases, as ADR-0099 R10 reads it and as false, and all of them
-// in the same case; where several are unknown, the decision of a case where
-// some hold and others do not is not read, so the decision and subject
+// manyFailedTargets returns where two or more nodes at or below n apply and
+// have a target that is unknown through a failed source. The bounds read each
+// such target in two cases, as ADR-0099 R10 reads it and as false, and all of
+// them in the same case; where several are unknown, the decision of a case
+// where some hold and others do not is not read, so the decision and subject
 // allowed and denied over it are unknown there. A caller reads it only where
-// a node that can deny has such a target ([gen.failedDenialBelow]). A target
-// that reads the pass of an iterate counts as unknown on every request.
+// a node that can deny has such a target ([gen.failedDenialBelow]).
 func (g *gen) manyFailedTargets(n *node) dnf {
-	var targets []dnf
-	var walk func(n *node)
-	walk = func(n *node) {
-		if n.tgt != nil && n.tgt.fails {
-			u := n.tgt.failedU()
-			if g.readsPassBelow(u, map[string]bool{}) {
-				u = dnfTrue
-			}
-			targets = append(targets, u)
-		}
-		for _, k := range n.kids {
-			walk(k)
-		}
-	}
-	walk(n)
-	var pairs []dnf
-	for i := range targets {
-		for _, t := range targets[i+1:] {
-			pairs = append(pairs, g.product(targets[i], t))
-		}
-	}
-	return union(pairs...)
+	_, two := g.failedTargets(n, dnfTrue)
+	return two
 }
 
-// readsPassBelow reports whether a clause of d, or of a rule it reads, reads
-// the pass of an iterate; seen holds the rules already looked at.
-func (g *gen) readsPassBelow(d dnf, seen map[string]bool) bool {
-	if g.readsPass(d) {
-		return true
-	}
-	for _, c := range d {
-		for _, e := range c {
-			if e.rule == "" || seen[e.rule] {
-				continue
-			}
-			seen[e.rule] = true
-			if body, ok := g.rules[e.rule]; ok && g.readsPassBelow(body, seen) {
-				return true
-			}
+// failedTargets returns where one or more and where two or more nodes at or
+// below n have a target unknown through a failed source, each under reach,
+// where no target above n is false. The two-or-more region is built child by
+// child, as the union of the region of a child and the product of the
+// one-or-more region of the children before it with that of the child, so it
+// grows with the number of such targets, not with their pairs. Below an
+// iterate, a target counts where it is unknown in some pass; two targets in
+// different passes count as two, so where the iterate holds two or more such
+// targets, one unknown in some pass already counts as two.
+func (g *gen) failedTargets(n *node, reach dnf) (one, two dnf) {
+	one, two = dnfFalse, dnfFalse
+	if n.tgt != nil {
+		if n.tgt.fails {
+			one = g.product(reach, n.tgt.failedU())
+		}
+		reach = g.product(reach, n.tgt.notF())
+		if len(reach) > 1 {
+			reach = g.refRule(reach, prefixAnd, false)
 		}
 	}
-	return false
+	if n.kind == kindIterate && !g.pass {
+		g.pass = true
+		o, t := g.failedTargets(n.kids[0], dnfTrue)
+		g.pass = false
+		if g.countFailedTargets(n.kids[0]) > 1 {
+			t = union(t, o)
+		}
+		some := func(name string, d dnf) dnf {
+			if d.isFalse() {
+				return dnfFalse
+			}
+			g.pass = true
+			fn := g.rule(name+"_pass", d)
+			g.pass = false
+			return dnf{{{cls: clsCheck, text: g.rule(name, dnf{{
+				{cls: clsCheck, text: "some p in input." + memberScopePasses},
+				{cls: clsCheck, text: g.call(fn), rule: fn}}}), rule: name}}}
+		}
+		o, t = some(n.id+"_failed_one", o), some(n.id+"_failed_two", t)
+		return union(one, g.product(reach, o)), union(g.product(one, o), g.product(reach, t))
+	}
+	for i, k := range n.kids {
+		o, t := g.failedTargets(k, reach)
+		if !one.isFalse() && !o.isFalse() {
+			t = union(t, g.product(one, o))
+		}
+		// one stays a single reference, each rule reading the one before it,
+		// so the rules hold as many clauses as the targets
+		one, two = union(one, o), union(two, t)
+		if len(one) > 1 {
+			name := g.rule(fmt.Sprintf("%s_failed_one_%d", n.id, i), one)
+			one = dnf{{{cls: clsCheck, text: g.call(name), rule: name}}}
+		}
+	}
+	return one, two
+}
+
+// countFailedTargets is the number of nodes at or below n whose target reads
+// a failed source.
+func (g *gen) countFailedTargets(n *node) int {
+	c := 0
+	if n.tgt != nil && n.tgt.fails {
+		c = 1
+	}
+	for _, k := range n.kids {
+		c += g.countFailedTargets(k)
+	}
+	return c
 }
 
 // failedDenialBelow reports whether n or a node below it is a set, a policy,
