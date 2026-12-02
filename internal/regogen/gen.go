@@ -2092,7 +2092,10 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 		heads := g.ruleHeads[name]
 		if g.shared[name] {
 			if heads == nil {
-				heads = []string{name + ": clauses of " + strings.Join(dnfNodes(body), ", ")}
+				heads = []string{name}
+				if nodes := dnfNodes(body); len(nodes) > 0 {
+					heads[0] += ": clauses of " + strings.Join(nodes, ", ")
+				}
 			}
 			for _, h := range heads {
 				b.WriteString("# " + commentLine(h) + "\n")

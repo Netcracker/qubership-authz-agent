@@ -153,11 +153,11 @@ type Record struct {
 	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where an index of the value the module reads is too big
-	// to look up in linear time ([deepIndex.overShape]); the record holds its
-	// state and what [Record.err] names alone, and the request fails ([Record.err]) where the request
-	// carries the value. Any other value comes from a source, which then
-	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
-	// the permission scope).
+	// to look up in linear time ([deepIndex.overShape]). The record then
+	// holds only its state and what [Record.err] names. Where the request
+	// carries the value, the request fails with [Record.err]; any other value
+	// comes from a source, which then reads as failed ([sourceRecord], and
+	// [Input.ScopeFailed] for a pass of the permission scope).
 	TooBig bool
 	// tooBig names the elements of a TooBig value that made it so, for
 	// [Record.err]: the value and the shape of its index that is too big.

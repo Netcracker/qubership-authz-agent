@@ -333,7 +333,10 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # agent never executes, under targets that are not false;
 # <node>_in_<b><x>_K when its children combine to x, and
 # <node>_any_<b><x> when some child of the node has bound b equal to x; for
-# an iterate, <node>_pass_<b><x>(p) is that bound in pass p.
+# an iterate, <node>_pass_<b><x>(p) is that bound in pass p. Where the set
+# below an iterate reads nothing that differs between the items of a bulk
+# request, <node>_any_<b><x> reads nc.bulk.pass(<rule>) once the input holds
+# shared_passes: the bulk request decides the rule once for all its items.
 # dec_<operation>_<depth>_<b><x> is that bound of the decision for another
 # operation (subject allowed or denied), read from a copy of the tree whose
 # nodes are named dec_<operation>_<depth>_<label>;
