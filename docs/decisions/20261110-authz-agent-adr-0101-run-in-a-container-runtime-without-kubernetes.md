@@ -34,15 +34,15 @@ kichasov
   [#338](https://github.com/Netcracker/qubership-authz-agent/pull/338) defines them; ADR-0096 R2, the token that each
   value of `M2M_AUTH_MODE` has the agent send; ADR-0096 R20, the inputs that stop the start in each mode; and
   ADR-0096 R24, how whoever writes the agent's token file replaces and renews it.
-- [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](https://github.com/Netcracker/qubership-authz-agent/pull/329),
-  proposed in #329: the provider directory and the provider files (ADR-0104 R1, R2), the reading of the provider files
+- [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
+  the provider directory and the provider files (ADR-0104 R1, R2), the reading of the provider files
   at start alone (ADR-0104 R5), the two providers and their types (ADR-0104 R6), `readinessRealms`, to which the agent
   adds no realm of its own (ADR-0104 R13), the required sources (ADR-0104 R25), the Kubernetes token (ADR-0104 R22), and
   the refusal of a token whose `iss` matches no provider (ADR-0104 R21).
-- [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](https://github.com/Netcracker/qubership-authz-agent/pull/332),
-  proposed in #332: ADR-0105 R16, the realm that the chart lists in `readinessRealms` by default.
-- [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](https://github.com/Netcracker/qubership-authz-agent/pull/330),
-  proposed in #330: the system roots and the cluster CA; ADR-0106 R1, which has every HTTPS request of the agent verify
+- [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
+  ADR-0105 R16, the realm that the chart lists in `readinessRealms` by default.
+- [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md):
+  the system roots and the cluster CA; ADR-0106 R1, which has every HTTPS request of the agent verify
   against them; and ADR-0106 R6, what the system roots hold.
 - [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](https://github.com/Netcracker/qubership-authz-agent/pull/359),
   proposed in #359: the checks of the agent's settings, which hold on this target as on any other, and ADR-0107 R3, the
