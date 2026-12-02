@@ -24,17 +24,22 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/server"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 )
 
@@ -314,4 +319,51 @@ func waitForBody(t *testing.T, url string) string {
 	}
 	t.Fatalf("GET %s did not answer 200 within five seconds; last: %v", url, last)
 	return ""
+}
+
+// recordingRegisterer keeps the collectors registered on it.
+type recordingRegisterer struct {
+	collectors []prometheus.Collector
+}
+
+func (r *recordingRegisterer) Register(c prometheus.Collector) error {
+	r.collectors = append(r.collectors, c)
+	return nil
+}
+
+func (r *recordingRegisterer) MustRegister(cs ...prometheus.Collector) {
+	r.collectors = append(r.collectors, cs...)
+}
+
+func (r *recordingRegisterer) Unregister(prometheus.Collector) bool { return false }
+
+// The metrics the README promises on /prometheus are registered by the
+// wiring main runs, not only defined by their packages.
+func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
+	reg := &recordingRegisterer{}
+	srv := server.Register(fiber.New(), newEngine(t), server.Options{Log: logger})
+	registerMetrics(reg, snapshot.New(snapshot.Config{}, nil, quiet{}), regobuiltins.NewPIPLog(quiet{}), srv)
+
+	descs := make(chan *prometheus.Desc, 64)
+	for _, c := range reg.collectors {
+		c.Describe(descs)
+	}
+	close(descs)
+	var got []string
+	for d := range descs {
+		// a Desc shows its name only in its String form: Desc{fqName: "x", ...}
+		_, rest, _ := strings.Cut(d.String(), `fqName: "`)
+		name, _, _ := strings.Cut(rest, `"`)
+		got = append(got, name)
+	}
+	slices.Sort(got)
+	want := []string{
+		"authz_agent_handler_panics_total",
+		"authz_agent_pip_calls_total",
+		"authz_agent_pip_redirects_total",
+		"authz_agent_policy_tenants",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("registered families = %q, want %q", got, want)
+	}
 }
