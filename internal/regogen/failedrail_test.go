@@ -410,10 +410,11 @@ func TestAnUnevaluatedSetUnderATargetOverAFailedSourceDeniesWithTheDecisionUnkno
 // the decision is a denial in one case and not applicable in the other, the
 // resource is denied with the decision unknown (ADR-0098 R4); subject allowed
 // over that decision is false and subject denied true in both cases, so a
-// rule that reads either leaf decides by it. So the decision is unknown where
-// it is permit with the target false, through a parent or a sibling that
-// permits once the node does not deny, and there subject allowed and subject
-// denied are unknown too (ADR-0098 item 4). The decision stays deny
+// rule that reads either leaf decides by it. The decision is also unknown
+// where it may be permit with the target false, through a parent or a
+// sibling that permits once the node does not deny or through an unevaluated
+// set, and there subject allowed and subject denied are unknown too
+// (ADR-0098 item 4). The decision stays deny
 // where the target reads no failed source or is false for another resource
 // type, where the node cannot deny, where a node above it, or beside it
 // under DENY_OVERRIDES, denies in both cases, and where the source answers.
@@ -566,9 +567,10 @@ func TestANodeThatCanDenyUnderATargetOverAFailedSourceGivesTheDecisionUnknown(t 
 // unevaluated set, or an unevaluated set under the target that is not
 // applicable with it false. Where the decision is a denial in one case and
 // not applicable in the other, subject allowed is false and subject denied
-// true, as in legacy, since denied_without_decision is true; so they are
-// where the node cannot deny under the target and is not applicable
-// (ADR-0099 R10), and where the source answers. Each operator
+// true, as in legacy, since denied_without_decision is true. They are also
+// false and true where the node cannot deny under the target and is not
+// applicable (ADR-0099 R10), where two nested targets read the failed source,
+// and where the source answers. Each operator
 // is read by an ALLOW rule, which permits where it is true, and by a DENY
 // rule of a PERMIT_UNLESS_DENY policy, which permits where it is false.
 func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyWhereItDeniesOrPermits(t *testing.T) {
@@ -620,6 +622,17 @@ func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyW
 			&readers{true, false}},
 		{"an unevaluated set under the target", []string{
 			railSet("w", failedWrite, "DENY_UNLESS_PERMIT", "", nil, unevaluated)}, railPIPFailed, nil},
+		{"a DENY rule under the target in a PERMIT_UNLESS_DENY policy, beside a policy that denies under " +
+			"PERMIT_OVERRIDES", []string{railSet("w", knownWrite, "PERMIT_OVERRIDES", "",
+			[]string{denyRuleIn("PERMIT_UNLESS_DENY"), railDenyPolicy})}, railPIPFailed, nil},
+		{"an iterate under DENY_OVERRIDES over a set that denies under the target, beside a policy that permits",
+			[]string{railSet("w", knownWrite, "DENY_OVERRIDES",
+				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, []string{railAllowPolicy},
+				railSet("s", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{railDenyPolicy}))}, railPIPFailed, nil},
+		{"a DENY rule under the target in a PERMIT_UNLESS_DENY policy, nested in a PERMIT_UNLESS_DENY set under " +
+			"the target", []string{railSet("w", knownWrite, "DENY_OVERRIDES", "", nil,
+			railSet("s", "subject.g == 'x'", "PERMIT_UNLESS_DENY", "", []string{denyRuleIn("PERMIT_UNLESS_DENY")}))},
+			railPIPFailed, &readers{true, false}},
 		{"a set that permits under the target", []string{
 			railSet("w", failedWrite, "PERMIT_UNLESS_DENY", "", []string{railAllowPolicy})}, railPIPFailed,
 			&readers{true, false}},
@@ -677,12 +690,12 @@ func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyW
 }
 
 // A write decision of a set that denies under a target over a failed PIP,
-// beside a set that permits under a target that holds on a row or reads the
-// same PIP, permits the write on that row, where the read guarded by subject
-// denied is denied in check/resource; check/filter does not admit the read
-// either, though the target's failed part is not known before the row
-// (ADR-0099 R1).
-func TestAPermitUnderATargetOverTheResourceOrAFailedSourceKeepsTheReadOutOfTheFilter(t *testing.T) {
+// beside a set whose target is a resource predicate OR a predicate over the
+// same PIP, permits the write on the rows the resource predicate matches, and
+// the read guarded by subject denied is denied there in check/resource.
+// check/filter admits no row of that read (ADR-0099 R1), though which
+// disjunct of the target holds is not known before the row.
+func TestAPermitUnderATargetThatOrsAResourcePredicateWithAFailedSourceKeepsTheReadOutOfTheFilter(t *testing.T) {
 	const pips = `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`
 	sets := []string{
 		railSet("w", "resourceType == 'doc' AND operation == 'write' AND subject.g == 'x'", "DENY_OVERRIDES", "",
@@ -700,8 +713,8 @@ func TestAPermitUnderATargetOverTheResourceOrAFailedSourceKeepsTheReadOutOfTheFi
 		t.Errorf("allow(read) of a resource whose p is a = %v, decision = %v; want false, deny", allow, decision)
 	}
 	fa, _ := filterCalls(t, strings.Join(sets, ",\n"), pips, "doc", "read", map[string]fixedAnswer{"g": {}})
-	if fa.Result == FilterAllow {
-		t.Errorf("filter = %s, want the row whose p is a left out", fa.Result)
+	if fa.Result != FilterDeny {
+		t.Errorf("filter = %s %v, want %s", fa.Result, fa.Text, FilterDeny)
 	}
 }
 

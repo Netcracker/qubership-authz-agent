@@ -1090,10 +1090,10 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	}
 	// the leaf is false where the decision cannot be permit, both with each
 	// target over a failed source as ADR-0099 R10 reads it (hi bound) and
-	// with that target false (flag x J of the hi bound); where it may be
-	// permit in one case only, the leaf is unknown. A decision that is a
-	// denial in one case and not applicable in the other gives subject
-	// allowed false and subject denied true in both.
+	// with that target false (flag x J of the hi bound), and true where it
+	// is permit for sure (lo permit bound); elsewhere it is unknown. A
+	// decision that is a denial in one case and not applicable in the other
+	// gives subject allowed false and subject denied true in both.
 	notP := ref(hi, true)
 	if g.failedDenialBelow(g.decRoots[name]) {
 		notP = g.product(notP, ref(name+"_hiJ", true))
@@ -1190,12 +1190,12 @@ func (g *gen) rowTarget(t *cond) bool {
 // (ADR-0099 R10), and not flag x K: the node is not applicable where the
 // target is false, so its denial depends on the failed value
 // ([gen.unknownDenial]). In check/filter a target that reads the resource
-// holds on some rows and not on others: the node's hi bound and its flag x J
-// of the hi bound may permit where the target is not false, its failed part
-// included: whether a disjunct that reads the resource makes the target true
-// is not known before the row, so dropping the failed part could drop that
-// row's permit (ADR-0099 R1); the hi bound is deny only where the target is
-// true.
+// holds on some rows and not on others. There the hi bound and flag x J of
+// the hi bound permit where the target is not false, also where a disjunct
+// over the failed source is the only one that may hold. Before the row the
+// filter does not know whether a disjunct over the resource holds, so
+// reading the failed disjunct as false would drop that row's permit
+// (ADR-0099 R1). The hi bound is deny only where the target is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
