@@ -38,15 +38,15 @@ kichasov
 
 ## Context
 
-In Kubernetes the chart renders the agent variables. Its values schema checks their types and ranges, and its template
-removes a trailing slash from `AUTHZ_PAP_CLIENT_SOURCE_URL`. The chart also changes two values that it does not
-normalize. It renders `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` as `false` where `AUTHZ_TRUSTED_PROVIDERS` is empty, whatever the
-value given, and ADR-0091 R64 removes that variable. Helm prints an integer of 1000000 or more from a values file in
-exponent form, such as `1e+06` for 1000000. Without the chart an operator sets the same variables directly, on the
-target of ADR-0101 or in a cluster with manifests of their own. The chart also builds two inputs of the agent from
-`IDENTITY_PROVIDER_URL`, which the agent does not read (ADR-0091 R78): the token endpoint in
-`AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` (ADR-0096 R19) and the provider `identity-provider` in the provider files (ADR-0105
-R3). At 5a351ef5 the agent took the default for a value it could not read, and logged nothing.
+In Kubernetes the chart deploys one component, the agent, and renders the agent variables. Its values schema checks
+their types and ranges, and its template removes a trailing slash from `AUTHZ_PAP_CLIENT_SOURCE_URL`. The chart also
+changes two values that it does not normalize. It renders `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` as `false` where
+`AUTHZ_TRUSTED_PROVIDERS` is empty, whatever the value given, and ADR-0091 R64 removes that variable. Helm prints an
+integer of 1000000 or more from a values file in exponent form, such as `1e+06` for 1000000. Without the chart an
+operator sets the same variables directly, on the target of ADR-0101 or in a cluster with manifests of their own. The
+chart also builds two inputs of the agent from `IDENTITY_PROVIDER_URL`, which the agent does not read (ADR-0091 R78):
+the token endpoint in `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` (ADR-0096 R19) and the provider `identity-provider` in the
+provider files (ADR-0105 R3). At 5a351ef5 the agent took the default for a value it could not read, and logged nothing.
 
 The platform logger reads an environment variable by its name folded to lower case, with each `_` read as `.`. It takes
 its root level from `logging.level.root`, which `LOGGING_LEVEL_ROOT` and `logging_level_root` both set, and where that
@@ -145,10 +145,11 @@ chart and without it.
 - **R8** (`chart`). A top-level key of the chart's values file that the chart passes to the agent as one agent variable
   has the name of that agent variable, and the chart passes it under that name. A key from which the chart builds an
   agent variable (R7), such as `IDENTITY_PROVIDER_URL`, is not such a key. Every top-level key whose name begins with
-  `AUTHZ_` is an agent variable, and the settings table has a row for it, so a key that only the chart reads takes a
-  name outside that prefix, such as `ephemeralStorage`.
+  `AUTHZ_` is a variable of a component that the chart deploys, and the settings table of that component has a row for
+  it. For the agent, such a key is an agent variable, and the settings table has a row for it. A key that only the chart
+  reads takes a name outside that prefix, such as `ephemeralStorage`.
 - **R9** (`chart`). The values schema of the chart refuses a top-level key whose name begins with `AUTHZ_` and that is
-  neither an agent variable nor a policy-admin variable, such as the old name of a key that R8 takes out of the prefix,
+  not a variable of a component that the chart deploys, such as the old name of a key that R8 takes out of the prefix,
   `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST` among them, or a misspelled name.
 
 ### Implementation notes
@@ -229,11 +230,12 @@ its default.
 An operator who moves an installation off the chart copies into the environment the keys of its values file that the
 agent reads. A key in the prefix `AUTHZ_` that only the chart reads, such as `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`,
 would stop the start once copied (R6), and nothing in its name tells it from an agent variable. So a values key that
-reaches the agent has the name of its environment variable, and the prefix `AUTHZ_` names agent variables alone (R8). A
-key in that prefix that the values schema let through, an old name or a misspelling, would leave its setting at the
-default with no message, the outcome that R6 refuses in the environment, so the schema refuses it (R9). The values of
-one installation can reach the charts of both programs of this repository, as an environment file can reach both
-containers, so the schema accepts the keys of authz-policy-admin, as R6 accepts its variables (R9).
+reaches the agent has the name of its environment variable, and the prefix `AUTHZ_` names the variables of the
+components that the chart deploys (R8). A key in that prefix that the values schema let through, an old name or a
+misspelling, would leave its setting at the default with no message, the outcome that R6 refuses in the environment, so
+the schema refuses it (R9). A key that another chart reads, such as one of authz-policy-admin, is then refused like a
+misspelling, If the chart deploys another component, a key in the prefix `AUTHZ_` is a variable of one of its components
+under the same rules, with no exception per component (R8, R9).
 
 ### Alternatives considered
 
@@ -271,6 +273,8 @@ Negative:
   (R5).
 - A values file of an earlier installation that sets a key in the prefix `AUTHZ_` that only the chart reads, such as
   `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`, fails to render until it uses the new name (R8, R9).
+- A values file that the charts of the agent and of authz-policy-admin share, and that holds a key in the prefix
+  `AUTHZ_POLICY_ADMIN_`, no longer renders the chart of the agent; each chart takes a values file of its own (R9).
 - An installation without the chart that sets `IDENTITY_PROVIDER_URL` and writes no provider `identity-provider` into
   its provider files gets no message that names `IDENTITY_PROVIDER_URL`: the agent refuses the tokens of its Keycloak
   with `TOKEN_ISSUER_UNKNOWN` (R7, ADR-0104 R21).
@@ -293,4 +297,5 @@ Negative:
   R3, R5, R6, R8, and R9 stand as written. If it covers v0.1.0, three things hold for the deprecation period that the
   platform requires. A value or a name that R2, R5, or R6 refuses and that v0.1.0 accepted gets a warning that names it
   instead of stopping the start. The default that R3 changes stays. The chart also reads the old name of each values key
-  that R8 renames, instead of refusing it (R9). O1 affects R2, R3, R5, R6, R8, and R9.
+  that R8 renames, and accepts a key whose name begins with `AUTHZ_POLICY_ADMIN_`, instead of refusing them (R9). O1
+  affects R2, R3, R5, R6, R8, and R9.
