@@ -102,24 +102,8 @@ func TestCostOfATargetUnknownInManyPassesIsLinearInThePasses(t *testing.T) {
 }
 
 func costOfATargetUnknownInPasses(t *testing.T, every bool) {
-	table(t)
-	policy := `{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
-		"rules": [{"ruleId": "d", "effect": "DENY", "condition": "subject.permissionScope.domain == 'a'", "tenantId": "t1"},
-		{"ruleId": "a", "effect": "ALLOW", "condition": "subject.permissionScope.domain == 'b'", "tenantId": "t1"}]}`
-	inner := railSet("inner", "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR "+
-		"subject.permissionScope.domain == 'b' AND subject.g == 'y'", "DENY_OVERRIDES", "", []string{policy})
-	read := railSet("w", railReadOnly, "DENY_OVERRIDES",
-		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}`, nil,
-		railSet("s", "true", "DENY_UNLESS_PERMIT", "", nil, inner))
-	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+read+`]}`),
-		[]byte(`{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`))
-	if err != nil {
-		t.Fatalf("FromRegular: %v", err)
-	}
-	m, err := Generate(exp.Trees["t1"], table(t), agentOptions())
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
+	m := failedInPassesModule(t,
+		`{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`)
 	if !strings.Contains(m.DecisionText, "_twice") {
 		t.Fatalf("the decision module reads no rule of a target unknown in two passes")
 	}
@@ -155,6 +139,62 @@ func costOfATargetUnknownInPasses(t *testing.T, every bool) {
 			want := every && n > 1
 			if rs, err := maybe.Eval(ctx, rego.EvalParsedInput(v)); err != nil || rs.Allowed() != want {
 				t.Fatalf("maybe over %d passes = %v, %v; want %v", n, rs.Allowed(), err, want)
+			}
+		}
+	})
+}
+
+// A bulk request whose items read a target unknown in the passes of an
+// iterate, where the target reads nothing that differs between the items,
+// costs its items plus its passes: the bulk request searches the passes for
+// one and for two passes where the target is unknown once, and its items read
+// the answers. The items and the passes grow together, and only the first
+// pass is unknown, so a search in every item would walk the passes once per
+// item and grow with the square.
+func TestBulkCostOfATargetUnknownInPassesIsLinearInTheItemsAndThePasses(t *testing.T) {
+	m := failedInPassesModule(t, `{"pips": []}`)
+	if !strings.Contains(m.DecisionText, "_twice") {
+		t.Fatalf("the decision module reads no rule of a target unknown in two passes")
+	}
+	allow, maybe := prepareModule(t, m)
+	shares := prepareSharedPasses(t, m)
+	checkGrowth(t, 512, 3, requestBudget, true, func(n int) func() {
+		shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}, Scope: &Scope{}}
+		for i := range n {
+			// a pass in domain c reads no failed value
+			domain := `"c"`
+			if i == 0 {
+				domain = `"a"`
+			}
+			shared.Scope.Passes = append(shared.Scope.Passes, map[string]Resolved{
+				`["subj","permissionScope.domain"]`: resolved(t, "VALUE", domain)})
+		}
+		bodies := make([]Body, n)
+		for i := range bodies {
+			b, err := ReadBody([]byte(fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "v%d"}}`, i)))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			bodies[i] = b
+		}
+		return func() {
+			bulk, err := NewBulk(m, shared)
+			if err != nil {
+				t.Fatalf("NewBulk: %v", err)
+			}
+			if err := bulk.SharePasses(shares); err != nil {
+				t.Fatalf("SharePasses: %v", err)
+			}
+			for _, b := range bodies {
+				in := bulkItem(t, bulk, b)
+				ctx, v := in.Context(context.Background()), in.Value()
+				if rs, err := allow.Eval(ctx, rego.EvalParsedInput(v)); err != nil || rs.Allowed() {
+					t.Fatalf("allow of an item = %v, %v; want false", rs.Allowed(), err)
+				}
+				// one unknown pass is the denial of ADR-0099 R10
+				if rs, err := maybe.Eval(ctx, rego.EvalParsedInput(v)); err != nil || rs.Allowed() {
+					t.Fatalf("maybe of an item = %v, %v; want false", rs.Allowed(), err)
+				}
 			}
 		}
 	})

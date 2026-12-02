@@ -343,12 +343,15 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # dec_<operation>_<depth>_many holds where two or more targets of that copy
 # are unknown through a failed source, under targets that are not false, or
 # one target below an iterate is in two or more passes, and one of them is a
-# target of a node that can deny.
+# target of a node that may deny on the request.
 # <node>_failed_one_<i> holds where one or more of the first i+1 such targets
 # at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
 # where its i-th such target is in pass p, <node>_failed_<i> where it is in
-# some pass, and <node>_failed_<i>_twice, for a target whose value reads the
-# pass, where it is in two or more passes. and_<hash> holds a factor of an
+# some pass, <node>_failed_<i>_deny where it is in a pass where its node may
+# deny, and <node>_failed_<i>_twice, for a target whose value reads the pass,
+# where it is in two or more passes. Where such a search reads nothing that
+# differs between the items of a bulk request, it reads nc.bulk.pass(<rule>)
+# where the input holds shared_passes. and_<hash> holds a factor of an
 # AND that is not multiplied out into the clauses, rail_t_<hash> and
 # rail_f_<hash> the clauses where a condition is true and where it is false (a
 # rule reads them negated), and g_<hash> in input.subject_groups a subject

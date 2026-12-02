@@ -1454,28 +1454,58 @@ func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T)
 		name string
 		kids []string
 		want *readers // nil where both are unknown
+		tops []string // sets beside the write set
 	}{
 		{"an ALLOW rule under a target over the PIP in two passes, beside a set for another resource type that " +
-			"denies under a target over it", []string{iterate(allowRule), denyFor("other")}, &readers{true, false}},
+			"denies under a target over it", []string{iterate(allowRule), denyFor("other")}, &readers{true, false}, nil},
 		{"a policy of ALLOW rules under a target over the PIP in two passes, beside a set for another resource " +
 			"type that denies under a target over it", []string{iterate(allowOnly), denyFor("other")},
-			&readers{true, false}},
+			&readers{true, false}, nil},
 		{"an ALLOW rule under a target over the PIP in two passes, beside a set that denies under a target over it",
-			[]string{iterate(allowRule), denyFor("doc")}, nil},
+			[]string{iterate(allowRule), denyFor("doc")}, nil, nil},
 		{"an ALLOW rule under a target over the PIP in two passes, beside a DENY rule whose condition is false " +
 			"under a target over it", []string{iterate(allowRule), railSet("d", "true", "DENY_OVERRIDES", "",
 			[]string{`{"policyId": "fd", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
 			"rules": [{"ruleId": "fdr", "target": "subject.g == 'z'", "condition": "false", "effect": "DENY",
-			"tenantId": "t1"}]}`})}, &readers{true, false}},
+			"tenantId": "t1"}]}`})}, &readers{true, false}, nil},
 		{"an ALLOW rule under a target over the PIP in two passes, beside a policy of ALLOW rules that denies " +
 			"where none applies, under a target over it", []string{iterate(allowRule), railSet("d", "true",
 			"DENY_OVERRIDES", "", []string{`{"policyId": "dn", "target": "subject.g == 'z'",
 			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
-			"rules": [{"ruleId": "dnr", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}`})}, nil},
+			"rules": [{"ruleId": "dnr", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}`})}, nil, nil},
 		{"an ALLOW rule under a target over the PIP in two passes, beside an iterate of ALLOW rules under a " +
 			"target over it", []string{iterate(allowRule), railSet("u", "subject.g == 'z'", "PERMIT_OVERRIDES",
 			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}`,
-			[]string{strings.ReplaceAll(allowOnly, genJSON(either), `"true"`)})}, nil},
+			[]string{strings.ReplaceAll(allowOnly, genJSON(either), `"true"`)})}, nil, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a DENY rule under a target over it " +
+			"whose condition is false on the request", []string{iterate(allowRule), denyRuleSet("resource.p == 'b'")},
+			&readers{true, false}, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a DENY rule under a target over it " +
+			"whose condition is true on the request", []string{iterate(allowRule), denyRuleSet("resource.p == 'a'")},
+			nil, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a DENY rule under a target over it " +
+			"whose condition reads the failed PIP", []string{iterate(allowRule), denyRuleSet("subject.g == 'q'")}, nil, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside DENY rules under a target over it in " +
+			"the passes whose condition is false in every pass", []string{iterate(allowRule),
+			railSet("di", "true", "DENY_OVERRIDES",
+				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, []string{
+					denyRulePolicy("subject.permissionScope.domain == 'c'")})}, &readers{true, false}, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside DENY rules under a target over it in " +
+			"the passes whose condition is true in one pass", []string{iterate(allowRule),
+			railSet("di", "true", "DENY_OVERRIDES",
+				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, []string{
+					denyRulePolicy("subject.permissionScope.domain == 'a'")})}, nil, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a set under a target over it whose " +
+			"policy of a DENY rule is under a target false on the request", []string{iterate(allowRule),
+			denyPolicyUnder("resource.p == 'b'")}, &readers{true, false}, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a set under a target over it whose " +
+			"policy of a DENY rule is under a target true on the request", []string{iterate(allowRule),
+			denyPolicyUnder("resource.p == 'a'")}, nil, nil},
+		{"an ALLOW rule under a target over the PIP in two passes, beside a DENY rule under a target over it " +
+			"whose condition reads a decision that is unknown without a failed value", []string{iterate(allowRule),
+			denyRuleSet("subject allowed 'other' on resource")}, nil, []string{railSet("o",
+			"resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT",
+			`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})}},
 	} {
 		for _, r := range []struct {
 			name      string
@@ -1502,7 +1532,8 @@ func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T)
 					}
 				}
 				write := railSet("w", knownWrite, "DENY_OVERRIDES", "", nil, c.kids...)
-				allow, decision, err := railAnswer(t, []string{write, r.set}, railPIPFailedInDomainsAB)
+				allow, decision, err := railAnswer(t, append([]string{write, r.set}, c.tops...),
+					railPIPFailedInDomainsAB)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1512,6 +1543,27 @@ func TestATargetOfANodeThatCannotDenyCountsOnlyBesideAFailedDenial(t *testing.T)
 			})
 		}
 	}
+}
+
+// denyRulePolicy is a policy under DENY_OVERRIDES with one DENY rule under a
+// target over subject.g and of the condition given.
+func denyRulePolicy(condition string) string {
+	return `{"policyId": "fc", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
+		"rules": [{"ruleId": "fcr", "target": "subject.g == 'z'", "condition": ` + genJSON(condition) +
+		`, "effect": "DENY", "tenantId": "t1"}]}`
+}
+
+// denyRuleSet is a set under DENY_OVERRIDES of [denyRulePolicy].
+func denyRuleSet(condition string) string {
+	return railSet("d", "true", "DENY_OVERRIDES", "", []string{denyRulePolicy(condition)})
+}
+
+// denyPolicyUnder is a set under DENY_OVERRIDES and a target over subject.g
+// of a policy under the target given with one DENY rule.
+func denyPolicyUnder(target string) string {
+	return railSet("d", "subject.g == 'z'", "DENY_OVERRIDES", "", []string{`{"policyId": "fp", "target": ` +
+		genJSON(target) + `, "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
+		"rules": [{"ruleId": "fpr", "target": "true", "effect": "DENY", "tenantId": "t1"}]}`})
 }
 
 // railDenyOver is a policy under PERMIT_UNLESS_DENY with one DENY rule of the
@@ -1540,6 +1592,65 @@ func TestTheFilterVetoesOnlyForAnIterateWhoseScopeFailed(t *testing.T) {
 			fa, _ := filterCallsIn(t, railAllowSet+",\n"+it, `{"pips": []}`, "doc", "read", nil, &Scope{Failed: true})
 			if fa.Result != c.want {
 				t.Errorf("filter = %s %v, want %s", fa.Result, fa.Text, c.want)
+			}
+		})
+	}
+}
+
+// failedInPassesModule is the module of a read under an iterate over the
+// permission scope whose set reads subject.g in a target that also reads the
+// pass, with the PIPs of pips.
+func failedInPassesModule(t *testing.T, pips string) *Module {
+	t.Helper()
+	return passesModule(t, pips, "")
+}
+
+// passesModule is [failedInPassesModule] whose DENY rule under the target
+// over subject.g has the condition deny, where deny is not empty.
+func passesModule(t *testing.T, pips, deny string) *Module {
+	t.Helper()
+	if deny == "" {
+		deny = "subject.permissionScope.domain == 'a'"
+	}
+	policy := `{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
+		"rules": [{"ruleId": "d", "effect": "DENY", "condition": ` + genJSON(deny) + `, "tenantId": "t1"},
+		{"ruleId": "a", "effect": "ALLOW", "condition": "subject.permissionScope.domain == 'b'", "tenantId": "t1"}]}`
+	inner := railSet("inner", "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR "+
+		"subject.permissionScope.domain == 'b' AND subject.g == 'y'", "DENY_OVERRIDES", "", []string{policy})
+	read := railSet("w", railReadOnly, "DENY_OVERRIDES",
+		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}`, nil,
+		railSet("s", "true", "DENY_UNLESS_PERMIT", "", nil, inner))
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+read+`]}`), []byte(pips))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	m, err := Generate(exp.Trees["t1"], table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	return m
+}
+
+// A bulk request whose items read a target over a failed value in the passes
+// of an iterate answers each item as its request alone, where the bulk
+// request decides the searches of the passes once and where the DENY rule
+// under the target reads the resource, so that the search for a pass where
+// it may deny is read in every item.
+func TestABulkItemOverATargetUnknownInPassesAnswersAsItsRequestAlone(t *testing.T) {
+	for _, c := range []struct{ name, deny string }{
+		{"no rule reads the resource", ""},
+		{"the DENY rule under the target reads the resource", "resource.a == 'v1'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, domains := range [][]string{{"a"}, {"a", "c"}, {"a", "a", "c"}, {"c", "c"}} {
+				m := passesModule(t, `{"pips": []}`, c.deny)
+				shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}, Scope: &Scope{}}
+				for _, d := range domains {
+					shared.Scope.Passes = append(shared.Scope.Passes, map[string]Resolved{
+						`["subj","permissionScope.domain"]`: resolved(t, "VALUE", genJSON(d))})
+				}
+				checkBulk(t, m, shared, `{"operation": "read", "type": "doc", "resource": {"a": "v0"}}`,
+					`{"operation": "read", "type": "doc", "resource": {"a": "v1"}}`)
 			}
 		})
 	}

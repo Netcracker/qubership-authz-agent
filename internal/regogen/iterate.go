@@ -33,7 +33,9 @@ package regogen
 // whether some pass gives the set an outcome is the same for every item, so
 // a bulk request decides it once ([Bulk.SharePasses]), at the first item
 // that reads it, and its items read the answer through nc.bulk.pass instead
-// of walking the passes.
+// of walking the passes. So does a search of the passes for a target unknown
+// through a failed source that reads nothing that differs between the items
+// ([gen.passRule]).
 
 import (
 	"strings"

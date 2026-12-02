@@ -367,10 +367,11 @@ func (b *Bulk) sharedValue() ast.Object {
 	return o
 }
 
-// sharedPasses are the rules <n>_any_<b><x> of a module whose iterate reads
-// nothing that differs between the items of a bulk request and calls no
-// source ([gen.anyPass]), so that a bulk request decides each once rather
-// than in every item, over every pass.
+// sharedPasses are the rules of a module that search the passes of an
+// iterate and read nothing that differs between the items of a bulk request
+// and call no source: <n>_any_<b><x> ([gen.anyPass]) and the searches for a
+// target unknown through a failed source ([gen.passRule]), so that a bulk
+// request decides each once rather than in every item, over every pass.
 type sharedPasses struct {
 	names []string
 	// query binds held to the value of the rule that input.shared_pass
