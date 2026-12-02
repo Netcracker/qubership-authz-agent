@@ -86,6 +86,31 @@ func TestSQLMayBeOr(t *testing.T) {
 	}
 }
 
+// Insertions at one offset of a MongoDB text land in the reverse of the
+// order its negation lists them, as the specification gives them by applying
+// the edits from the right. Two elements of $and or $or with no comma between
+// them, which the parser accepts, share such an offset: the insertion that
+// opens the second element lands before the one that closes the first. So do
+// the two insertions that wrap an empty text, whose closing one lands first.
+// With a comma between the elements, no two insertions share an offset.
+func TestInsertionsAtOneOffsetOfAMongoDBTextLandInTheSpecificationsOrder(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"$and with no comma", `{"$and": [{"a": "x"}{"b": "y"}]}`,
+			`{"$or": [{ "$nor": [ {"a": "x"}{ "$nor": [  ] }{"b": "y"} ] }]}`},
+		{"$or with no comma", `{"$or": [{"a": "x"}{"b": "y"}]}`,
+			`{"$and": [{ "$nor": [ {"a": "x"}{ "$nor": [  ] }{"b": "y"} ] }]}`},
+		{"an empty text", ``, ` ] }{ "$nor": [ `},
+		{"$and with a comma", `{"$and": [{"a": "x"}, {"b": "y"}]}`,
+			`{"$or": [{ "$nor": [ {"a": "x"} ] }, { "$nor": [ {"b": "y"} ] }]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := negateMongoText(tc.text); got != tc.want {
+				t.Errorf("negateMongoText(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
 // A MongoDB text nested deeper than a JSON document may be is negated whole,
 // as text whose brackets do not pair, rather than by a walk as deep as the
 // text. At the limit the walk reaches the innermost object, and a scalar in

@@ -1072,9 +1072,10 @@ func TestASingleOddListUnderContainsAny(t *testing.T) {
 }
 
 // A null on the left of CONTAINS contains nothing, so NOT CONTAINS holds for
-// it, and a subject list of two or more values on the right ends the rule
-// (right_list_scalar_ops). Under PERMIT_UNLESS_DENY a DENY rule permits only
-// when its condition is false, which tells false from undefined.
+// it, and with a subject list of two or more values on the right the
+// condition is false (right_list_scalar_ops). Under PERMIT_UNLESS_DENY a
+// DENY rule permits only when its condition is false, which tells false
+// from undefined.
 func TestNotContainsWithANullOnTheLeft(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.id NOT CONTAINS subject.roles", "")
 	for _, tc := range []struct {
@@ -1083,7 +1084,7 @@ func TestNotContainsWithANullOnTheLeft(t *testing.T) {
 	}{
 		{"a null contains no role of one", `null`, `["a"]`, false},
 		{"an id equal to the one role contains it", `"a"`, `["a"]`, true},
-		{"two roles on the right end the rule", `null`, `["a", "b"]`, true},
+		{"two roles on the right make the condition false", `null`, `["a", "b"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", tc.id),

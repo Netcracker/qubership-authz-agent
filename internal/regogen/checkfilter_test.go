@@ -36,8 +36,7 @@ import (
 // on generated trees and on named ones. The rows that a filter answer admits
 // are those check/resource allows when the predicate of each rule is its
 // condition on the row (ADR-0099 R1), so the comparison folds every predicate
-// into its rule's condition and asks the folded tree about each row. It is the
-// check of F138.
+// into its rule's condition and asks the folded tree about each row.
 
 // diffBad is a predicate whose placeholder no source renders: the tenant
 // declares no PIP nosuch.
@@ -114,8 +113,8 @@ type diffSubject struct {
 	mmSubject
 }
 
-// failedSource names a source the subject's call failed for, by the
-// prefix a condition reads it with.
+// failed names the sources the subject's call failed for, by the
+// prefix a condition reads them with.
 func (s diffSubject) failed() []string {
 	var out []string
 	for name, st := range map[string]string{"subject.g": s.g, "subject.h": s.h, "subject.roles": s.roles} {

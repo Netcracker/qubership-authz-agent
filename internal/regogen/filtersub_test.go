@@ -857,46 +857,46 @@ func TestAFilterPlaceholderOverARefusedURLNotesTheRefusal(t *testing.T) {
 }
 
 // An anonymous request calls no GENERAL or FILTERED PIP, and a filter whose
-// predicate reads one answers DENY under either rule effect and either
-// combining algorithm (ADR-0099 R6). The same tenant asked by a subject the
-// PIP answers for gives a filter condition, so the denial comes from the
-// anonymous request alone.
+// predicate reads one answers DENY (ADR-0099 R6). Each case also asks the
+// same tenant for a subject the PIP answers for, and that answer differs from
+// DENY, so the denial comes from the anonymous request alone. A DENY rule
+// under DENY_UNLESS_PERMIT denies every request whatever its predicate gives,
+// so it has no case.
 func TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP(t *testing.T) {
 	answer := resolved(t, "VALUE", `["x", "y"]`)
 	for _, kind := range []string{"GENERAL", "FILTERED"} {
-		for _, effect := range []string{"ALLOW", "DENY"} {
-			for _, alg := range []string{"DENY_UNLESS_PERMIT", "PERMIT_UNLESS_DENY"} {
-				t.Run(kind+"/"+effect+"/"+alg, func(t *testing.T) {
-					rule := `{"ruleId": "r1", "target": "true", "effect": "` + effect + `", "tenantId": "t1",
-						"sqlPredicate": "c IN (${subject.g})", "rsqlPredicate": "c=in=(${subject.g})"}`
-					sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
-						"target": "resourceType == 'doc'", "combiningAlgorithm": %[1]q, "tenantId": "t1",
-						"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": %[1]q,
-						"tenantId": "t1", "rules": [%[2]s]}]}]}`, alg, rule)
-					pips := `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "` + kind +
-						`", "url": "http://g", "requestAttributes": {}}]}`
-					exp, err := policyir.FromRegular([]byte(sets), []byte(pips))
-					if err != nil {
-						t.Fatalf("FromRegular: %v", err)
-					}
-					m, err := GenerateFilter(exp.Trees["t1"], table(t), DefaultOptions())
-					if err != nil {
-						t.Fatalf("GenerateFilter: %v", err)
-					}
-					anon := placeholderAnswer(t, m, placeholderSetup{req: Request{Anonymous: true}, answer: &answer})
-					if anon.Result != FilterDeny {
-						t.Errorf("anonymous check/filter(read) = %s %v, want %s", anon.Result, anon.Text, FilterDeny)
-					}
-					user := placeholderAnswer(t, m, placeholderSetup{req: Request{Values: subjectValues(t, `"u1"`)},
-						answer: &answer})
-					if alg == "PERMIT_UNLESS_DENY" && effect == "DENY" || alg == "DENY_UNLESS_PERMIT" && effect == "ALLOW" {
-						if user.Result != FilterCondition {
-							t.Errorf("check/filter(read) of user u1 = %s %v, want %s", user.Result, user.Text,
-								FilterCondition)
-						}
-					}
-				})
-			}
+		for _, tc := range []struct{ effect, alg, user string }{
+			{"ALLOW", "DENY_UNLESS_PERMIT", FilterCondition},
+			{"ALLOW", "PERMIT_UNLESS_DENY", FilterAllow},
+			{"DENY", "PERMIT_UNLESS_DENY", FilterCondition},
+		} {
+			t.Run(kind+"/"+tc.effect+"/"+tc.alg, func(t *testing.T) {
+				rule := `{"ruleId": "r1", "target": "true", "effect": "` + tc.effect + `", "tenantId": "t1",
+					"sqlPredicate": "c IN (${subject.g})", "rsqlPredicate": "c=in=(${subject.g})"}`
+				sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+					"target": "resourceType == 'doc'", "combiningAlgorithm": %[1]q, "tenantId": "t1",
+					"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": %[1]q,
+					"tenantId": "t1", "rules": [%[2]s]}]}]}`, tc.alg, rule)
+				pips := `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "` + kind +
+					`", "url": "http://g", "requestAttributes": {}}]}`
+				exp, err := policyir.FromRegular([]byte(sets), []byte(pips))
+				if err != nil {
+					t.Fatalf("FromRegular: %v", err)
+				}
+				m, err := GenerateFilter(exp.Trees["t1"], table(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("GenerateFilter: %v", err)
+				}
+				anon := placeholderAnswer(t, m, placeholderSetup{req: Request{Anonymous: true}, answer: &answer})
+				if anon.Result != FilterDeny {
+					t.Errorf("anonymous check/filter(read) = %s %v, want %s", anon.Result, anon.Text, FilterDeny)
+				}
+				user := placeholderAnswer(t, m, placeholderSetup{req: Request{Values: subjectValues(t, `"u1"`)},
+					answer: &answer})
+				if user.Result != tc.user {
+					t.Errorf("check/filter(read) of user u1 = %s %v, want %s", user.Result, user.Text, tc.user)
+				}
+			})
 		}
 	}
 }
