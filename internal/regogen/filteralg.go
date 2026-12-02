@@ -84,9 +84,9 @@ var (
 )
 
 // errDenyAll ends the evaluation: the whole filter is DENY, as where a
-// predicate's placeholder reads a source that failed. Below a target that is
-// unknown, [filterEval.node] turns it into denied rows that are unknown
-// instead.
+// predicate's placeholder reads a source that failed. [filterEval.policy]
+// does not pass it on at or below a target that is unknown, where a rule
+// whose predicate it cannot write gets the rows of ADR-0099 R9 instead.
 var errDenyAll = errors.New("filter: deny all")
 
 // unionRows is the union of xs. Every row but those of g, joined with the
@@ -257,6 +257,8 @@ type filterEval struct {
 	// any of its children denies a row it can name.
 	approx bool
 	sub    *substituter
+	// belowUnknown is set while a node whose target is unknown is evaluated.
+	belowUnknown bool
 }
 
 // tri is a three-valued status: true, false, or unknown. veto, of a
@@ -523,12 +525,14 @@ func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
 	if t.v == 0 {
 		return pair{}, nil
 	}
-	p, err := e.body(n, pass, prefix)
 	if t.v == 1 {
-		return p, err
+		return e.body(n, pass, prefix)
 	}
+	saved := e.belowUnknown
+	e.belowUnknown = true
+	p, err := e.body(n, pass, prefix)
+	e.belowUnknown = saved
 	switch {
-	case errors.Is(err, errDenyAll):
 	case err != nil:
 		return pair{}, err
 	case p.d.kind == rowsNone:
@@ -617,10 +621,15 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 				continue
 			}
 			term, err := e.sub.term(r.preds, prefix+r.ruleID, pass)
-			if err != nil {
+			switch {
+			case errors.Is(err, errDenyAll):
+				// the rule's own target is unknown (ADR-0099 R6)
+				denyUnknown = true
+			case err != nil:
 				return pair{}, err
+			default:
+				deny = append(deny, term)
 			}
-			deny = append(deny, term)
 			continue
 		}
 		if r.effect != "ALLOW" && r.effect != "DENY" {
@@ -630,6 +639,7 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 		// read before its condition decides whether the rule gives rows, and
 		// the predicate is written only where it does
 		var term *fexpr
+		unwritten := false
 		if hasPredicate(r.preds) {
 			var err error
 			if c.unknown == rowsFalse && c.v != 0 {
@@ -637,7 +647,11 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 			} else {
 				err = e.sub.check(r.preds, pass)
 			}
-			if err != nil {
+			switch {
+			case errors.Is(err, errDenyAll) && e.belowUnknown:
+				// a target above the rule is unknown (ADR-0099 R6)
+				unwritten = true
+			case err != nil:
 				return pair{}, err
 			}
 		}
@@ -650,6 +664,14 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 			case c.unknown == rowsTrue:
 				denyAll = true
 			default:
+				denyUnknown = true
+			}
+			continue
+		}
+		if unwritten {
+			// the rule's rows are unknown: a DENY rule denies them, an ALLOW
+			// rule allows none
+			if r.effect == "DENY" && c.v != 0 {
 				denyUnknown = true
 			}
 			continue

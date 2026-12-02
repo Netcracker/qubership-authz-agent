@@ -162,3 +162,28 @@ func TestALeafUnknownOnEveryRowKeepsTheFilterWithinTheCheck(t *testing.T) {
 		})
 	}
 }
+
+// Kleene's OR is true where one operand is true, whatever the other holds,
+// so an operand that reads a failed source and the resource vetoes no row
+// beside an operand that holds on every row, in either order; beside one
+// that is false, it vetoes every row.
+func TestAnOROperandThatHoldsKeepsAFailedOperandFromVetoing(t *testing.T) {
+	const sets = `{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [{"ruleId": "r", "target": "true", "condition": "%s", "effect": "ALLOW", "tenantId": "t1"}]}]}`
+	failed := map[string]Resolved{`["subj","h"]`: resolved(t, "ERROR", ""),
+		`["subj","roles"]`: resolved(t, "VALUE", `["R"]`)}
+	for _, tt := range []struct{ condition, want string }{
+		{"subject.roles CONTAINS 'R' OR subject.h == 'x' AND resource.a == 'y'", FilterAllow},
+		{"subject.h == 'x' AND resource.a == 'y' OR subject.roles CONTAINS 'R'", FilterAllow},
+		{"subject.roles CONTAINS 'Q' OR subject.h == 'x' AND resource.a == 'y'", FilterDeny},
+	} {
+		t.Run(tt.condition, func(t *testing.T) {
+			if got := filterOfRead(t, fmt.Sprintf(sets, tt.condition), failed); got.Result != tt.want {
+				t.Errorf("check/filter(read) for roles [R], subject.h failed = %s %v, want %s",
+					got.Result, got.Text, tt.want)
+			}
+		})
+	}
+}
