@@ -259,6 +259,11 @@ type filterEval struct {
 	sub    *substituter
 	// belowUnknown is set while a node whose target is unknown is evaluated.
 	belowUnknown bool
+	// once holds what each node marked [fnode.passFree] gave in the first
+	// pass that evaluated it, and vetoed the nodes whose vetoes are
+	// collected, so that later passes reuse them.
+	once   map[*fnode]pair
+	vetoed map[*fnode]bool
 }
 
 // tri is a three-valued status: true, false, or unknown. veto, of a
@@ -281,12 +286,7 @@ func (e *filterEval) status(s status, pass int) tri {
 		}
 		return tri{}
 	}
-	var t, f bool
-	if s.pass {
-		t, f = e.st.tp[passKey{s.key, pass}], e.st.fp[passKey{s.key, pass}]
-	} else {
-		t, f = e.st.t[s.key], e.st.f[s.key]
-	}
+	t, f := e.inT(s.key, pass), e.inF(s.key, pass)
 	switch {
 	case t:
 		return tri{v: 1}
@@ -305,7 +305,7 @@ func (e *filterEval) cond(s status, pass int) tri {
 	}
 	if s.leaves == nil || s.leaves[0][0].whole {
 		// no leaf of the condition is read row by row
-		if s.leaves != nil && e.holds(s, s.leaves[0][0].key+"e", pass) {
+		if s.leaves != nil && e.inT(s.leaves[0][0].key+"e", pass) {
 			c.v, c.veto = 0, rowsTrue
 			return c
 		}
@@ -328,38 +328,42 @@ func (e *filterEval) cond(s status, pass int) tri {
 	return c
 }
 
-// holds reports whether key of status s is in the set t of the module.
-func (e *filterEval) holds(s status, key string, pass int) bool {
-	if s.pass {
+// inT reports whether key is true in pass, as [Statuses] holds it: in tp for
+// a key the module answers per pass, in t for any other.
+func (e *filterEval) inT(key string, pass int) bool {
+	if e.m.filter.perPass[key] {
 		return e.st.tp[passKey{key, pass}]
 	}
 	return e.st.t[key]
 }
 
+// inF reports whether key is false in pass, as inT does for true.
+func (e *filterEval) inF(key string, pass int) bool {
+	if e.m.filter.perPass[key] {
+		return e.st.fp[passKey{key, pass}]
+	}
+	return e.st.f[key]
+}
+
 // rows is the condition s on the rows by Kleene's logic: a leaf over the
 // resource is true on the rows it matches, a leaf a failed source leaves
 // unknown is failed on every row, and any other leaf has its status on every
-// row: true, false, or unknown. opaque reports a leaf of the last kind, which
-// the check reads as unknown on any resource of the row.
+// row: true, false, or unknown. opaque reports a leaf unknown on the request
+// though no source failed, which the check reads as unknown on any resource
+// of the row.
 func (e *filterEval) rows(s status, pass int) (acc rowsVal, opaque bool) {
-	isF := func(key string) bool {
-		if s.pass {
-			return e.st.fp[passKey{key, pass}]
-		}
-		return e.st.f[key]
-	}
 	for i, grp := range s.leaves {
 		var g rowsVal
 		for j, l := range grp {
 			v := rowsVal{t: rowsFalse, u: rowsFalse, e: rowsFalse}
 			switch {
-			case l.fails && e.holds(s, l.key+"e", pass):
+			case l.fails && e.inT(l.key+"e", pass):
 				v.u, v.e = rowsTrue, rowsTrue
 			case l.row:
 				v.t = rowsDepend
-			case e.holds(s, l.key, pass):
+			case e.inT(l.key, pass):
 				v.t = rowsTrue
-			case l.three && !isF(l.key):
+			case l.three && !e.inF(l.key, pass):
 				v.u, opaque = rowsTrue, true
 			}
 			if j == 0 {
@@ -448,6 +452,15 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 		e.vetoAll = true
 		return
 	}
+	if n.passFree && pass >= 0 {
+		if e.vetoed[n] {
+			return
+		}
+		if e.vetoed == nil {
+			e.vetoed = map[*fnode]bool{}
+		}
+		e.vetoed[n] = true
+	}
 	if n.kind == kindIterate {
 		for i := range e.req.Scope.Passes {
 			e.collectVetoes(n.kids[0], i)
@@ -521,6 +534,27 @@ func (e *filterEval) simplified(n *fnode) (pair, error) {
 // denies rows the filter cannot name; otherwise it does not apply. On each
 // row, the check gives such a node either its answer or not applicable.
 func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
+	if !n.passFree || pass < 0 {
+		return e.nodeIn(n, pass, prefix)
+	}
+	if p, ok := e.once[n]; ok {
+		return p, nil
+	}
+	// no predicate at or below n, so nothing below it substitutes a
+	// placeholder or fails
+	p, err := e.nodeIn(n, pass, prefix)
+	if err != nil {
+		return pair{}, err
+	}
+	if e.once == nil {
+		e.once = map[*fnode]pair{}
+	}
+	e.once[n] = p
+	return p, nil
+}
+
+// nodeIn evaluates n in pass as node describes, without reusing a pass.
+func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
 	t := e.status(n.tgt, pass)
 	if t.v == 0 {
 		return pair{}, nil

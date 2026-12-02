@@ -1,0 +1,102 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regogen
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/open-policy-agent/opa/v1/rego"
+
+	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
+)
+
+// iterateStatuses answers check/filter for read of doc over an iterate of
+// subject.permissionScope whose one ALLOW rule has the condition condition,
+// for subject u whose passes give k the values v0, v1, and v2.
+func iterateStatuses(t *testing.T, condition string) (*Statuses, FilterAnswer) {
+	t.Helper()
+	sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [{"ruleId": "r", "target": "subject.id == 'u'", "condition": %q, "effect": "ALLOW",
+		"tenantId": "t1"}]}]}]}`, condition)
+	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	tree, ok := exp.Trees["t1"]
+	if !ok {
+		t.Fatalf("FromRegular: no tree of t1; failed %v, dropped %v", exp.Failed, exp.Dropped)
+	}
+	m, err := GenerateFilter(tree, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("GenerateFilter: %v", err)
+	}
+	sc := &Scope{}
+	for i := range 3 {
+		sc.Passes = append(sc.Passes, map[string]Resolved{
+			`["subj","permissionScope.k"]`: resolved(t, "VALUE", fmt.Sprintf(`"v%d"`, i))})
+		sc.grants = append(sc.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
+	}
+	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: sc,
+		Values: map[string]Resolved{keySubjID: {State: "VALUE", Value: "u"}}}
+	in, err := Project(m, req)
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	rs, err := prepareFilter(t, m).Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	st, err := ReadStatuses(rs[0].Expressions[0].Value)
+	if err != nil {
+		t.Fatalf("ReadStatuses: %v", err)
+	}
+	fa, err := m.Filter(context.Background(), st, &req)
+	if err != nil {
+		t.Fatalf("Filter: %v", err)
+	}
+	return st, fa
+}
+
+// The module answers a target or a condition under an iterate once per pass
+// only where its clauses read the pass; one that reads only the subject has
+// the same status in every pass and is answered once.
+func TestTheModuleAnswersAStatusPerPassOnlyWhereItReadsThePass(t *testing.T) {
+	for _, tt := range []struct {
+		condition string
+		perPass   bool
+		want      string
+	}{
+		{"subject.id != 'x'", false, FilterAllow},
+		{"subject.id == 'x'", false, FilterDeny},
+		{"subject.permissionScope.k == 'v1'", true, FilterAllow},
+		{"subject.permissionScope.k == 'v9'", true, FilterDeny},
+	} {
+		t.Run(tt.condition, func(t *testing.T) {
+			st, fa := iterateStatuses(t, tt.condition)
+			if fa.Result != tt.want {
+				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tt.want)
+			}
+			if got := len(st.tp)+len(st.fp) > 0; got != tt.perPass {
+				t.Errorf("statuses answered per pass: tp %v, fp %v; want some: %v", st.tp, st.fp, tt.perPass)
+			}
+		})
+	}
+}

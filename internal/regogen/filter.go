@@ -19,24 +19,9 @@ package regogen
 // comparison that reads the resource is unknown, and the rest of a target or
 // a condition is computed as for check/resource. The module of the filter
 // computes only that: for each target and condition the tree holds, whether it
-// is true, false, or unknown on this request. Go then walks the tree with
-// those statuses, combines the rules' predicates by the algorithms
+// is true, false, or unknown on this request ([Statuses]). Go then walks the
+// tree with those statuses, combines the rules' predicates by the algorithms
 // (filteralg.go), and renders the answer in the dialects (filtertext.go).
-//
-// A status is a key in one of the sets the module returns:
-//
-//	t    the keys of the targets and conditions that are true
-//	f    the keys of the three-valued ones that are false
-//	tp   [key, i]: true in pass i of an iterate
-//	fp   [key, i]: false in pass i
-//
-// A key is in t only where no target of its ancestors is false, which lets
-// the rule index of OPA skip the subtrees of other resource types. Below a
-// target that is unknown the keys are still answered, so Go can tell whether
-// the node denies some row where its target holds. Go reads a status only
-// below ancestors whose targets are not false. A two-valued
-// status that is not in t is false; a three-valued one in neither set is
-// unknown.
 
 import (
 	"context"
@@ -58,9 +43,6 @@ type status struct {
 	konst bool
 	// three is set when the status may be unknown.
 	three bool
-	// pass is set for a status inside an iterate, which the module answers
-	// per pass.
-	pass bool
 	// resource is set when a leaf reads the resource, so that the status may
 	// be unknown because of the row alone.
 	resource bool
@@ -95,6 +77,10 @@ type fnode struct {
 	// setID names the set of an iterate, which prefixes the keys of the
 	// custom predicates of its passes.
 	setID string
+	// passFree is set where no pass of an iterate above the node changes what
+	// it gives: no status of the node or below it is answered per pass, and
+	// no rule at or below it has a predicate, whose custom key names its pass.
+	passFree bool
 }
 
 // fsimp is a simplified policy: match is its resource type, operation, and
@@ -111,11 +97,13 @@ type filterPlan struct {
 	tops []*fnode
 	// approx is [Options.FirstApproximation].
 	approx bool
+	// perPass holds the keys the module answers per pass, in tp and fp.
+	perPass map[string]bool
 }
 
 // GenerateFilter translates the policy tree of a tenant into the module that
 // check/filter evaluates, as [Generate] does for check/resource. Its package
-// is opt.Package; its rule st holds the statuses this file describes.
+// is opt.Package; its rule st holds the statuses that [ReadStatuses] reads.
 // [Options.Groups] and [Options.Decision] do not apply to it.
 func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module, error) {
 	opt.Groups, opt.Decision = false, false
@@ -147,8 +135,12 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	if g.collision != nil {
 		return &Module{Stats: g.stats}, g.collision
 	}
+	plan.perPass = fg.passKeys()
+	for _, n := range plan.tops {
+		readsPassBelow(n, plan.perPass)
+	}
 	m := g.newModule()
-	m.Text = fg.module(opt.Package)
+	m.Text = fg.module(opt.Package, plan.perPass)
 	markEmitted(g.refList, m.Text)
 	g.stats.Bytes = len(m.Text)
 	m.Stats = g.stats
@@ -161,8 +153,8 @@ type filterGen struct {
 	g     *gen
 	t, f  map[string]dnf
 	order []string
-	// pass marks the keys answered per pass.
-	pass map[string]bool
+	// inIterate marks the keys recorded inside an iterate.
+	inIterate map[string]bool
 }
 
 // status records the clauses where condition c, under the ancestors' targets
@@ -172,17 +164,10 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 		return status{konst: *c.isTrue && !prefix.isFalse()}
 	}
 	g := fg.g
-	s := status{key: key, three: c.three, pass: g.pass, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
-	fg.order = append(fg.order, key)
-	fg.t[key] = g.product(prefix, c.T())
+	s := status{key: key, three: c.three, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
+	fg.record(key, g.product(prefix, c.T()))
 	if c.three {
 		fg.f[key] = g.product(prefix, c.F())
-	}
-	if g.pass {
-		if fg.pass == nil {
-			fg.pass = map[string]bool{}
-		}
-		fg.pass[key] = true
 	}
 	return s
 }
@@ -215,8 +200,7 @@ func (fg *filterGen) dnfStatus(key string, d dnf) status {
 	case d.isFalse():
 		return status{}
 	}
-	fg.order = append(fg.order, key)
-	fg.t[key] = d
+	fg.record(key, d)
 	return status{key: key}
 }
 
@@ -321,8 +305,36 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 	return f
 }
 
-// module writes the text of the module of the filter in package pkg.
-func (fg *filterGen) module(pkg string) string {
+// readsPassBelow reports whether the pass of an iterate above n may change
+// what n gives, and sets [fnode.passFree] of n and of every node below it to
+// the opposite.
+func readsPassBelow(n *fnode, perPass map[string]bool) bool {
+	own := n.kind == kindRule && hasPredicate(n.preds)
+	for _, s := range []status{n.tgt, n.cond} {
+		own = own || perPass[s.key]
+		for _, grp := range s.leaves {
+			for _, l := range grp {
+				own = own || perPass[l.key] || perPass[l.key+"e"]
+			}
+		}
+	}
+	below := false
+	for _, k := range n.kids {
+		below = readsPassBelow(k, perPass) || below
+	}
+	reads := own || below
+	if n.kind == kindIterate {
+		// the nodes below an iterate read its own passes, never those of an
+		// iterate above it
+		reads = own
+	}
+	n.passFree = !reads
+	return reads
+}
+
+// module writes the text of the module of the filter in package pkg, with
+// the keys of perPass answered per pass.
+func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 	g := fg.g
 	var b strings.Builder
 	b.WriteString("package " + pkg + "\n\n")
@@ -358,9 +370,9 @@ func (fg *filterGen) module(pkg string) string {
 		}
 	}
 	for _, key := range fg.order {
-		write("t", key, fg.t[key], fg.pass[key])
+		write("t", key, fg.t[key], perPass[key])
 		if d, ok := fg.f[key]; ok {
-			write("f", key, d, fg.pass[key])
+			write("f", key, d, perPass[key])
 		}
 	}
 	all := union(clauses)
@@ -375,7 +387,22 @@ func (fg *filterGen) module(pkg string) string {
 // whose one value [ReadStatuses] reads.
 func FilterQuery(pkg string) string { return "data." + pkg + ".st" }
 
-// Statuses are the statuses the module of the filter answered.
+// Statuses are the statuses the module of the filter answered, each a key in
+// one of four sets:
+//
+//	t    the keys of the targets and conditions that are true
+//	f    the keys of the three-valued ones that are false
+//	tp   [key, i]: true in pass i of an iterate
+//	fp   [key, i]: false in pass i
+//
+// tp and fp hold only the keys whose clauses read the pass; a key inside an
+// iterate that reads none has one value in every pass and is in t or f. A
+// key is in t only where no target of its ancestors is false, which lets the
+// rule index of OPA skip the subtrees of other resource types. Below a target
+// that is unknown the keys are still answered, so Go can tell whether the
+// node denies some row where its target holds. Go reads a status only below
+// ancestors whose targets are not false. A two-valued status that is not in t
+// is false; a three-valued one in neither set is unknown.
 type Statuses struct {
 	t, f   map[string]bool
 	tp, fp map[passKey]bool
@@ -518,9 +545,22 @@ func (fg *filterGen) record(key string, d dnf) {
 	fg.order = append(fg.order, key)
 	fg.t[key] = d
 	if fg.g.pass {
-		if fg.pass == nil {
-			fg.pass = map[string]bool{}
+		if fg.inIterate == nil {
+			fg.inIterate = map[string]bool{}
 		}
-		fg.pass[key] = true
+		fg.inIterate[key] = true
 	}
+}
+
+// passKeys returns the keys that the module answers per pass: those inside
+// an iterate whose true or false clauses read the pass. Any other key has one
+// value in every pass, so the module answers it once.
+func (fg *filterGen) passKeys() map[string]bool {
+	out := map[string]bool{}
+	for key := range fg.inIterate {
+		if readsPass(fg.t[key]) || readsPass(fg.f[key]) {
+			out[key] = true
+		}
+	}
+	return out
 }

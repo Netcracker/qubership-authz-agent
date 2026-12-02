@@ -134,3 +134,20 @@ func TestAFilterOverManyPoliciesOrSetsThatWritePredicatesCostsInProportionToThem
 		})
 	})
 }
+
+// A target or a condition under an iterate that reads nothing of the pass has
+// the same status in every pass, so the module answers it once and the filter
+// evaluates a node that reads no pass once: n rules over n passes cost in
+// proportion to n, not to the n² pairs of a rule and a pass.
+func TestAnIterateWhoseRulesReadNoPassCostsInProportionToItsRulesAndPasses(t *testing.T) {
+	checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+		var rules []string
+		for j := range n {
+			rules = append(rules, fmt.Sprintf(`{"ruleId": "r%d", "target": "subject.id == 'u'", "effect": "ALLOW",
+				"tenantId": "t1", "condition": "subject.id != 'x%d'"}`, j, j))
+		}
+		return filterOf(t, docSet("s", "DENY_UNLESS_PERMIT",
+			`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},`,
+			[]string{onePolicy("p", "DENY_UNLESS_PERMIT", rules...)}))(n)
+	})
+}
