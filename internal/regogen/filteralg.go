@@ -264,6 +264,15 @@ type filterEval struct {
 	// collected, so that later passes reuse them.
 	once   map[*fnode]pair
 	vetoed map[*fnode]bool
+	// kidsVetoed holds the nodes whose kids have had their vetoes collected
+	// in some pass, after which a pass visits only their passKids.
+	kidsVetoed map[*fnode]bool
+	// passFreeRules holds, for each policy evaluated in a pass, what its
+	// rules marked [fnode.passFree] give, which the other passes reuse.
+	passFreeRules map[*fnode]ruleRows
+	// fixedKids holds, for each set evaluated in a pass, the union of what
+	// its kids marked passFree give ([filterEval.passFreeKids]).
+	fixedKids map[*fnode]pair
 }
 
 // tri is a three-valued status: true, false, or unknown. veto, of a
@@ -423,6 +432,16 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 // operation, and roles match. A node under such targets that fails as a
 // source by itself on the request vetoes every row.
 func (e *filterEval) collectVetoes(n *fnode, pass int) {
+	if n.passFree && pass >= 0 {
+		// registers the same vetoes in every pass
+		if e.vetoed[n] {
+			return
+		}
+		if e.vetoed == nil {
+			e.vetoed = map[*fnode]bool{}
+		}
+		e.vetoed[n] = true
+	}
 	switch n.kind {
 	case kindSimplified:
 		for _, s := range n.simp {
@@ -452,23 +471,24 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 		e.vetoAll = true
 		return
 	}
-	if n.passFree && pass >= 0 {
-		if e.vetoed[n] {
-			return
-		}
-		if e.vetoed == nil {
-			e.vetoed = map[*fnode]bool{}
-		}
-		e.vetoed[n] = true
-	}
 	if n.kind == kindIterate {
 		for i := range e.req.Scope.Passes {
 			e.collectVetoes(n.kids[0], i)
 		}
-	} else {
-		for _, k := range n.kids {
-			e.collectVetoes(k, pass)
+		return
+	}
+	kids := n.kids
+	if pass >= 0 && e.kidsVetoed[n] {
+		// a later pass: the kids marked passFree registered theirs
+		kids = n.passKids
+	} else if pass >= 0 {
+		if e.kidsVetoed == nil {
+			e.kidsVetoed = map[*fnode]bool{}
 		}
+		e.kidsVetoed[n] = true
+	}
+	for _, k := range kids {
+		e.collectVetoes(k, pass)
 	}
 }
 
@@ -587,8 +607,20 @@ func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 	case kindIterate:
 		return e.iterate(n)
 	}
-	kids := make([]pair, 0, len(n.kids))
-	for _, k := range n.kids {
+	all := n.kids
+	var fixed []pair
+	if pass >= 0 {
+		// the kids marked passFree give the same pair in every pass, and the
+		// algorithms read only the union of the kids' rows
+		p, err := e.passFreeKids(n, pass, prefix)
+		if err != nil {
+			return pair{}, err
+		}
+		all, fixed = n.passKids, []pair{p}
+	}
+	kids := make([]pair, 0, len(fixed)+len(all))
+	kids = append(kids, fixed...)
+	for _, k := range all {
 		kp := ""
 		if k.kind == kindPolicy {
 			kp = prefix
@@ -630,123 +662,190 @@ func (e *filterEval) iterate(n *fnode) (pair, error) {
 // policy evaluates the rules of policy n. The allowed predicates of a policy
 // form one group of the answer.
 func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
-	var allow, deny []*fexpr
-	allowAll, denyAll, denyUnknown := false, false, false
-	for _, r := range n.kids {
-		t := e.status(r.tgt, pass)
-		if t.v == 0 {
-			continue
+	var acc ruleRows
+	if pass >= 0 {
+		// a rule marked passFree has no predicate, so it gives only flags,
+		// the same in every pass
+		fixed, ok := e.passFreeRules[n]
+		if !ok {
+			for _, r := range n.kids {
+				if r.passFree {
+					if err := e.rule(r, pass, prefix, &fixed); err != nil {
+						return pair{}, err
+					}
+				}
+			}
+			if e.passFreeRules == nil {
+				e.passFreeRules = map[*fnode]ruleRows{}
+			}
+			e.passFreeRules[n] = fixed
 		}
-		c := e.cond(r.cond, pass)
-		if t.v == -1 {
-			// the filter cannot name the rows where the target holds, so an
-			// ALLOW rule allows none, and a DENY rule whose condition is not
-			// false denies by its predicate, which may deny rows the check
-			// allows, or denies rows the filter cannot name
-			if r.effect != "DENY" || c.v == 0 && c.unknown == rowsFalse {
-				continue
-			}
-			if c.unknown != rowsFalse {
-				denyUnknown = true
-				continue
-			}
-			if !hasPredicate(r.preds) {
-				denyUnknown = true
-				continue
-			}
-			term, err := e.sub.term(r.preds, prefix+r.ruleID, pass)
-			switch {
-			case errors.Is(err, errDenyAll):
-				// the rule's own target is unknown (ADR-0099 R6)
-				denyUnknown = true
-			case err != nil:
-				return pair{}, err
-			default:
-				deny = append(deny, term)
-			}
-			continue
-		}
-		if r.effect != "ALLOW" && r.effect != "DENY" {
-			continue
-		}
-		// the sources of the predicate of a rule whose target holds are
-		// read before its condition decides whether the rule gives rows, and
-		// the predicate is written only where it does
-		var term *fexpr
-		unwritten := false
-		if hasPredicate(r.preds) {
-			var err error
-			if c.unknown == rowsFalse && c.v != 0 {
-				term, err = e.sub.term(r.preds, prefix+r.ruleID, pass)
-			} else {
-				err = e.sub.check(r.preds, pass)
-			}
-			switch {
-			case errors.Is(err, errDenyAll) && e.belowUnknown:
-				// a target above the rule is unknown (ADR-0099 R6)
-				unwritten = true
-			case err != nil:
-				return pair{}, err
-			}
-		}
-		if c.unknown != rowsFalse {
-			// the filter cannot write the rows apart from those where the
-			// condition is unknown whatever the resource: an ALLOW rule allows
-			// no row, and a DENY rule denies every row where it may hold
-			switch {
-			case r.effect == "ALLOW":
-			case c.unknown == rowsTrue:
-				denyAll = true
-			default:
-				denyUnknown = true
-			}
-			continue
-		}
-		if unwritten {
-			// the rule's rows are unknown: a DENY rule denies them, an ALLOW
-			// rule allows none
-			if r.effect == "DENY" && c.v != 0 {
-				denyUnknown = true
-			}
-			continue
-		}
-		if term != nil {
-			if c.v == 0 {
-				continue
-			}
-			if r.effect == "ALLOW" {
-				allow = append(allow, term)
-			} else {
-				deny = append(deny, term)
-			}
-			continue
-		}
-		switch {
-		case c.v == 1 && r.effect == "ALLOW":
-			allowAll = true
-		case c.v == 1:
-			denyAll = true
-		case c.v == -1 && r.effect == "DENY":
-			denyUnknown = true
+		acc = fixed
+	}
+	rules := n.kids
+	if pass >= 0 {
+		rules = n.passKids
+	}
+	for _, r := range rules {
+		if err := e.rule(r, pass, prefix, &acc); err != nil {
+			return pair{}, err
 		}
 	}
 	a := none
 	switch {
-	case allowAll:
+	case acc.allowAll:
 		a = allRows
-	case len(allow) > 0:
-		a = rows{kind: rowsSome, groups: []*fexpr{orOf(allow)}}
+	case len(acc.allow) > 0:
+		a = rows{kind: rowsSome, groups: []*fexpr{orOf(acc.allow)}}
 	}
 	d := none
 	switch {
-	case denyAll:
+	case acc.denyAll:
 		d = allRows
-	case denyUnknown:
+	case acc.denyUnknown:
 		d = rows{kind: rowsUnknown}
-	case len(deny) > 0:
-		d = rows{kind: rowsSome, groups: deny}
+	case len(acc.deny) > 0:
+		d = rows{kind: rowsSome, groups: acc.deny}
 	}
 	return e.combine(n.alg, []pair{{a: a}, {d: d}}), nil
+}
+
+// passFreeKids is the union of the pairs that the kids of n marked
+// [fnode.passFree] give, computed in the first pass that asks for it.
+func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, error) {
+	if p, ok := e.fixedKids[n]; ok {
+		return p, nil
+	}
+	var as, ds []rows
+	for _, k := range n.kids {
+		if !k.passFree {
+			continue
+		}
+		kp := ""
+		if k.kind == kindPolicy {
+			kp = prefix
+		}
+		p, err := e.node(k, pass, kp)
+		if err != nil {
+			return pair{}, err
+		}
+		as, ds = append(as, p.a), append(ds, p.d)
+	}
+	p := pair{a: unionRows(as...), d: unionRows(ds...)}
+	if e.fixedKids == nil {
+		e.fixedKids = map[*fnode]pair{}
+	}
+	e.fixedKids[n] = p
+	return p, nil
+}
+
+// ruleRows gathers what the rules of a policy give: the predicates of the
+// rows they allow and deny, and whether they allow every row, deny every
+// row, or deny rows the filter cannot name.
+type ruleRows struct {
+	allow, deny                    []*fexpr
+	allowAll, denyAll, denyUnknown bool
+}
+
+// rule adds to acc what rule r gives in pass.
+func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) error {
+	t := e.status(r.tgt, pass)
+	if t.v == 0 {
+		return nil
+	}
+	c := e.cond(r.cond, pass)
+	if t.v == -1 {
+		// the filter cannot name the rows where the target holds, so an
+		// ALLOW rule allows none, and a DENY rule whose condition is not
+		// false denies by its predicate, which may deny rows the check
+		// allows, or denies rows the filter cannot name
+		if r.effect != "DENY" || c.v == 0 && c.unknown == rowsFalse {
+			return nil
+		}
+		if c.unknown != rowsFalse {
+			acc.denyUnknown = true
+			return nil
+		}
+		if !hasPredicate(r.preds) {
+			acc.denyUnknown = true
+			return nil
+		}
+		term, err := e.sub.ruleTerm(r, prefix+r.ruleID, pass)
+		switch {
+		case errors.Is(err, errDenyAll):
+			// the rule's own target is unknown (ADR-0099 R6)
+			acc.denyUnknown = true
+		case err != nil:
+			return err
+		default:
+			acc.deny = append(acc.deny, term)
+		}
+		return nil
+	}
+	if r.effect != "ALLOW" && r.effect != "DENY" {
+		return nil
+	}
+	// the sources of the predicate of a rule whose target holds are
+	// read before its condition decides whether the rule gives rows, and
+	// the predicate is written only where it does
+	var term *fexpr
+	unwritten := false
+	if hasPredicate(r.preds) {
+		var err error
+		if c.unknown == rowsFalse && c.v != 0 {
+			term, err = e.sub.ruleTerm(r, prefix+r.ruleID, pass)
+		} else {
+			err = e.sub.ruleCheck(r, pass)
+		}
+		switch {
+		case errors.Is(err, errDenyAll) && e.belowUnknown:
+			// a target above the rule is unknown (ADR-0099 R6)
+			unwritten = true
+		case err != nil:
+			return err
+		}
+	}
+	if c.unknown != rowsFalse {
+		// the filter cannot write the rows apart from those where the
+		// condition is unknown whatever the resource: an ALLOW rule allows
+		// no row, and a DENY rule denies every row where it may hold
+		switch {
+		case r.effect == "ALLOW":
+		case c.unknown == rowsTrue:
+			acc.denyAll = true
+		default:
+			acc.denyUnknown = true
+		}
+		return nil
+	}
+	if unwritten {
+		// the rule's rows are unknown: a DENY rule denies them, an ALLOW
+		// rule allows none
+		if r.effect == "DENY" && c.v != 0 {
+			acc.denyUnknown = true
+		}
+		return nil
+	}
+	if term != nil {
+		if c.v == 0 {
+			return nil
+		}
+		if r.effect == "ALLOW" {
+			acc.allow = append(acc.allow, term)
+		} else {
+			acc.deny = append(acc.deny, term)
+		}
+		return nil
+	}
+	switch {
+	case c.v == 1 && r.effect == "ALLOW":
+		acc.allowAll = true
+	case c.v == 1:
+		acc.denyAll = true
+	case c.v == -1 && r.effect == "DENY":
+		acc.denyUnknown = true
+	}
+	return nil
 }
 
 // combine applies algorithm alg to the pairs of the children.

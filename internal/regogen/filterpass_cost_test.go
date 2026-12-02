@@ -33,6 +33,16 @@ import (
 // number of passes and, as checkGrowth measures, its act: the evaluation of
 // the module, the reading of its statuses, and [Module.Filter].
 func filterOf(t *testing.T, sets string) func(passes int) func() {
+	return filterActOf(t, sets, false)
+}
+
+// goFilterOf is filterOf whose act is [Module.Filter] alone, on statuses the
+// module answered before the act.
+func goFilterOf(t *testing.T, sets string) func(passes int) func() {
+	return filterActOf(t, sets, true)
+}
+
+func filterActOf(t *testing.T, sets string, goOnly bool) func(passes int) func() {
 	t.Helper()
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+sets+`]}`), []byte(`{"pips": []}`))
 	if err != nil {
@@ -50,7 +60,8 @@ func filterOf(t *testing.T, sets string) func(passes int) func() {
 	return func(passes int) func() {
 		sc := &Scope{}
 		for i := range passes {
-			sc.Passes = append(sc.Passes, map[string]Resolved{})
+			sc.Passes = append(sc.Passes, map[string]Resolved{
+				`["subj","permissionScope.k"]`: resolved(t, "VALUE", fmt.Sprintf(`"v%d"`, i))})
 			sc.grants = append(sc.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
 		}
 		req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: sc,
@@ -59,7 +70,7 @@ func filterOf(t *testing.T, sets string) func(passes int) func() {
 		if err != nil {
 			t.Fatalf("Project: %v", err)
 		}
-		return func() {
+		statuses := func() *Statuses {
 			rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
 			if err != nil {
 				t.Fatalf("Eval: %v", err)
@@ -67,6 +78,17 @@ func filterOf(t *testing.T, sets string) func(passes int) func() {
 			st, err := ReadStatuses(rs[0].Expressions[0].Value)
 			if err != nil {
 				t.Fatalf("ReadStatuses: %v", err)
+			}
+			return st
+		}
+		var answered *Statuses
+		if goOnly {
+			answered = statuses()
+		}
+		return func() {
+			st := answered
+			if st == nil {
+				st = statuses()
 			}
 			if _, err := m.Filter(context.Background(), st, &req); err != nil {
 				t.Fatalf("Filter: %v", err)
@@ -149,5 +171,60 @@ func TestAnIterateWhoseRulesReadNoPassCostsInProportionToItsRulesAndPasses(t *te
 		return filterOf(t, docSet("s", "DENY_UNLESS_PERMIT",
 			`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},`,
 			[]string{onePolicy("p", "DENY_UNLESS_PERMIT", rules...)}))(n)
+	})
+}
+
+// Under an iterate, the rules of a policy or the policies of a set that read
+// no pass give the same rows and vetoes in every pass, so the filter reads
+// them once even where a sibling reads the pass: n of them over n passes
+// cost in proportion to n in [Module.Filter], which the test measures alone.
+// A condition over subject.id is evaluated; one over subject.h, which no
+// source of the table answers, fails, and the filter collects its veto.
+func TestSiblingsThatReadNoPassCostInProportionToThemAndThePasses(t *testing.T) {
+	readsPass := `{"ruleId": "k", "target": "subject.id == 'u'", "effect": "ALLOW", "tenantId": "t1",
+		"condition": "subject.permissionScope.k == 'v0'"}`
+	iterate := `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},`
+	for _, attr := range []string{"id", "h"} {
+		fixed := func(j int) string {
+			return fmt.Sprintf(`{"ruleId": "r%d", "target": "subject.id == 'u'", "effect": "DENY", "tenantId": "t1",
+				"condition": "subject.%s == 'x%d'"}`, j, attr, j)
+		}
+		t.Run("rules of one policy over subject."+attr, func(t *testing.T) {
+			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+				rules := []string{readsPass}
+				for j := range n {
+					rules = append(rules, fixed(j))
+				}
+				return goFilterOf(t, docSet("s", "DENY_UNLESS_PERMIT", iterate,
+					[]string{onePolicy("p", "PERMIT_OVERRIDES", rules...)}))(n)
+			})
+		})
+		t.Run("policies of one set over subject."+attr, func(t *testing.T) {
+			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+				policies := []string{onePolicy("pk", "PERMIT_OVERRIDES", readsPass)}
+				for j := range n {
+					policies = append(policies, onePolicy(fmt.Sprintf("p%d", j), "PERMIT_OVERRIDES", fixed(j)))
+				}
+				return goFilterOf(t, docSet("s", "PERMIT_OVERRIDES", iterate, policies))(n)
+			})
+		})
+	}
+}
+
+// A rule whose condition is false writes no predicate, but the filter still
+// reads the sources of its predicate. Where the predicate reads nothing of
+// the pass, it reads them once for all the passes: a predicate of n
+// placeholders over n passes costs in proportion to n.
+func TestAPredicateThatReadsNoPassIsReadOnceForAllThePasses(t *testing.T) {
+	checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
+		var parts []string
+		for j := range n {
+			parts = append(parts, fmt.Sprintf("c%d==${subject.id}", j))
+		}
+		rule := fmt.Sprintf(`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+			"condition": "subject.id == 'x'", "rsqlPredicate": %q}`, strings.Join(parts, ";"))
+		return goFilterOf(t, docSet("s", "DENY_UNLESS_PERMIT",
+			`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},`,
+			[]string{onePolicy("p", "DENY_UNLESS_PERMIT", rule)}))(n)
 	})
 }

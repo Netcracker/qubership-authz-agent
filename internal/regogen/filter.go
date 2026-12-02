@@ -81,6 +81,13 @@ type fnode struct {
 	// it gives: no status of the node or below it is answered per pass, and
 	// no rule at or below it has a predicate, whose custom key names its pass.
 	passFree bool
+	// passKids are the kids not marked passFree, the only ones whose result
+	// differs from one pass to the next.
+	passKids []*fnode
+	// predReadsPass, of a rule with a predicate, is set where a placeholder
+	// of the predicate reads the pass; where it is not, the predicate renders
+	// alike in every pass but for the custom key of the rule.
+	predReadsPass bool
 }
 
 // fsimp is a simplified policy: match is its resource type, operation, and
@@ -310,6 +317,9 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 // the opposite.
 func readsPassBelow(n *fnode, perPass map[string]bool) bool {
 	own := n.kind == kindRule && hasPredicate(n.preds)
+	if own {
+		n.predReadsPass = predicateReadsPass(n.preds)
+	}
 	for _, s := range []status{n.tgt, n.cond} {
 		own = own || perPass[s.key]
 		for _, grp := range s.leaves {
@@ -319,8 +329,12 @@ func readsPassBelow(n *fnode, perPass map[string]bool) bool {
 		}
 	}
 	below := false
+	n.passKids = nil
 	for _, k := range n.kids {
-		below = readsPassBelow(k, perPass) || below
+		if readsPassBelow(k, perPass) {
+			below = true
+			n.passKids = append(n.passKids, k)
+		}
 	}
 	reads := own || below
 	if n.kind == kindIterate {
@@ -351,19 +365,24 @@ func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 		for _, c := range d {
 			clauses = append(clauses, c)
 			b.WriteString("\n" + head + " if {\n")
-			if pass {
+			switch {
+			case pass:
 				v := "_"
 				if readsPass(dnf{c}) {
 					v = "p"
 				}
 				b.WriteString("\tsome i, " + v + " in input." + memberScopePasses + "\n")
+			case fg.inIterate[key]:
+				// answered once for every pass, and only where there is one,
+				// so that a subject with no pass reads no source of the iterate
+				b.WriteString("\tcount(input." + memberScopePasses + ") > 0\n")
 			}
 			es := slices.Clone(c)
 			slices.SortStableFunc(es, func(a, b expr) int { return a.cls - b.cls })
 			for _, e := range es {
 				b.WriteString("\t" + e.text + "\n")
 			}
-			if len(es) == 0 && !pass {
+			if len(es) == 0 && !pass && !fg.inIterate[key] {
 				b.WriteString("\ttrue\n")
 			}
 			b.WriteString("}\n")
@@ -563,4 +582,28 @@ func (fg *filterGen) passKeys() map[string]bool {
 		}
 	}
 	return out
+}
+
+// readsScopeKey reports whether the placeholder name reads a key of the
+// permission scope, whose value differs from one pass to the next.
+func readsScopeKey(name string) bool { return strings.HasPrefix(name, "subject.permissionScope.") }
+
+// predicateReadsPass reports whether a placeholder of preds, in a text or a
+// parameter of the custom predicate, reads a key of the permission scope.
+func predicateReadsPass(preds policyir.Predicates) bool {
+	reads := false
+	for _, text := range preds.Text {
+		_, _ = fillTemplate(text, func(name string) (string, error) {
+			reads = reads || readsScopeKey(name)
+			return "", nil
+		})
+	}
+	if c := preds.Custom; c != nil {
+		for _, raw := range c.Params {
+			if word, _, err := paramWord(raw); err == nil && readsScopeKey(word) {
+				reads = true
+			}
+		}
+	}
+	return reads
 }

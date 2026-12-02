@@ -17,6 +17,7 @@ package regogen
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -27,8 +28,9 @@ import (
 
 // iterateStatuses answers check/filter for read of doc over an iterate of
 // subject.permissionScope whose one ALLOW rule has the condition condition,
-// for subject u whose passes give k the values v0, v1, and v2.
-func iterateStatuses(t *testing.T, condition string) (*Statuses, FilterAnswer) {
+// for subject u whose passes give k the values v0, v1, and so on, one per
+// pass.
+func iterateStatuses(t *testing.T, condition string, passes int) (*Statuses, FilterAnswer) {
 	t.Helper()
 	sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
@@ -49,7 +51,7 @@ func iterateStatuses(t *testing.T, condition string) (*Statuses, FilterAnswer) {
 		t.Fatalf("GenerateFilter: %v", err)
 	}
 	sc := &Scope{}
-	for i := range 3 {
+	for i := range passes {
 		sc.Passes = append(sc.Passes, map[string]Resolved{
 			`["subj","permissionScope.k"]`: resolved(t, "VALUE", fmt.Sprintf(`"v%d"`, i))})
 		sc.grants = append(sc.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
@@ -90,12 +92,30 @@ func TestTheModuleAnswersAStatusPerPassOnlyWhereItReadsThePass(t *testing.T) {
 		{"subject.permissionScope.k == 'v9'", true, FilterDeny},
 	} {
 		t.Run(tt.condition, func(t *testing.T) {
-			st, fa := iterateStatuses(t, tt.condition)
+			st, fa := iterateStatuses(t, tt.condition, 3)
 			if fa.Result != tt.want {
 				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tt.want)
 			}
 			if got := len(st.tp)+len(st.fp) > 0; got != tt.perPass {
 				t.Errorf("statuses answered per pass: tp %v, fp %v; want some: %v", st.tp, st.fp, tt.perPass)
+			}
+		})
+	}
+}
+
+// A status under an iterate that reads no pass is answered once for all the
+// passes, and not at all for a subject with no pass, so a source it reads,
+// such as a PIP call, is not read for such a subject.
+func TestTheModuleAnswersNoStatusUnderAnIterateForASubjectWithNoPass(t *testing.T) {
+	for _, passes := range []int{0, 3} {
+		t.Run(fmt.Sprintf("%d passes", passes), func(t *testing.T) {
+			st, _ := iterateStatuses(t, "subject.id != 'x'", passes)
+			want := map[string]bool{"set_s.t": true}
+			if passes > 0 {
+				want = map[string]bool{"set_s.t": true, "set_s_p1.t": true, "set_s_p1_r1.t": true, "set_s_p1_r1.c": true}
+			}
+			if !maps.Equal(st.t, want) || len(st.f) > 0 {
+				t.Errorf("statuses: t %v, f %v; want t %v, f empty", st.t, st.f, want)
 			}
 		})
 	}

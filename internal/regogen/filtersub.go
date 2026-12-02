@@ -91,6 +91,57 @@ type substituter struct {
 	// scope key, which every pass gives alike: [substituter.source] reads
 	// the pass only for such a key.
 	values map[string]sourceValue
+	// rendered holds, for each rule whose predicate reads no pass
+	// ([fnode.predReadsPass]), its term or error from the first pass that
+	// rendered it, and checked what [substituter.check] gave it; the other
+	// passes reuse them.
+	rendered map[*fnode]renderedTerm
+	checked  map[*fnode]error
+}
+
+type renderedTerm struct {
+	x   *fexpr
+	err error
+}
+
+// ruleTerm is [substituter.term] of the predicate of rule r under key. A
+// predicate that reads no pass renders alike in every pass, so in an iterate
+// it is rendered once and each pass gets a copy under its own key.
+func (s *substituter) ruleTerm(r *fnode, key string, pass int) (*fexpr, error) {
+	if pass < 0 || r.predReadsPass {
+		return s.term(r.preds, key, pass)
+	}
+	rt, ok := s.rendered[r]
+	if !ok {
+		rt.x, rt.err = s.term(r.preds, key, pass)
+		if s.rendered == nil {
+			s.rendered = map[*fnode]renderedTerm{}
+		}
+		s.rendered[r] = rt
+	}
+	if rt.err != nil {
+		return nil, rt.err
+	}
+	t := *rt.x.term
+	t.key = key
+	return &fexpr{kind: "leaf", term: &t}, nil
+}
+
+// ruleCheck is [substituter.check] of the predicate of rule r, done once in
+// an iterate where the predicate reads no pass, as ruleTerm renders it.
+func (s *substituter) ruleCheck(r *fnode, pass int) error {
+	if pass < 0 || r.predReadsPass {
+		return s.check(r.preds, pass)
+	}
+	err, ok := s.checked[r]
+	if !ok {
+		err = s.check(r.preds, pass)
+		if s.checked == nil {
+			s.checked = map[*fnode]error{}
+		}
+		s.checked[r] = err
+	}
+	return err
 }
 
 // term returns the predicates preds of the rule key with their
@@ -205,7 +256,7 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 		return v, nil
 	}
 	v, err := s.resolve(expr, pass)
-	if err == nil && !strings.HasPrefix(expr, "subject.permissionScope.") {
+	if err == nil && !readsScopeKey(expr) {
 		if s.values == nil {
 			s.values = map[string]sourceValue{}
 		}
