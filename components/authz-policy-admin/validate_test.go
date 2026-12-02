@@ -19,9 +19,12 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"authz-agent/internal/policyir"
 )
 
 // uploadCase is one upload and, for a refused one, the text its error has to
@@ -141,6 +144,8 @@ func TestPolicyConditionIsRefusedUnlessItParses(t *testing.T) {
 		{"a tab", policyWith(`"\t"`), "condition is blank"},
 		{"a line break", policyWith(`"\n "`), "condition is blank"},
 		{"a no-break space", policyWith(`"\u00a0"`), "does not parse"},
+		{"a boolean in a list", policyWith(`"resource.a IN ('x', true)"`),
+			`condition "resource.a IN ('x', true)": does not parse: operand: ('x', true)`},
 		{"a number", policyWith(`5`), "want a text"},
 		{"an array", policyWith(`["resource.a == 'y'"]`), "want a text"},
 		{"an object", policyWith(`{"text":"resource.a == 'y'"}`), "want a text"},
@@ -337,6 +342,31 @@ func TestAScalarInATextFieldIsStoredAsItsText(t *testing.T) {
 	}
 }
 
+// A number or a boolean among the roles is stored as its text, a number with
+// its digits as written, so the export grants the role the upload names, also
+// after a restart that reloads the data file.
+func TestAScalarAmongTheRolesIsStoredAsItsText(t *testing.T) {
+	dir := t.TempDir()
+	mux := newTestServer(t, dir)
+	assertAcceptedOn(t, mux, policiesPath+"PARITY", uploadCase{
+		body: `[{"component":"C","resourceType":"Doc","operation":"READ","roles":[1.0,12345678901234567890,true]}]`,
+	})
+	const want = `subject.roles CONTAINS ANY '1.0','12345678901234567890','true'`
+	for _, run := range []struct {
+		name string
+		mux  *http.ServeMux
+	}{{"after the upload", mux}, {"after a restart", newTestServer(t, dir)}} {
+		var exp v3PolicySetsResponse
+		decode(t, do(t, run.mux, http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &exp)
+		if len(exp.PolicySets) != 1 {
+			t.Fatalf("%s the export holds %d sets, want 1", run.name, len(exp.PolicySets))
+		}
+		if got := exp.PolicySets[0].Policies[0].Rules[0].Target; got != want {
+			t.Errorf("%s the rule target = %q, want %q", run.name, got, want)
+		}
+	}
+}
+
 // A null PIP is an empty object, so the name it lacks is what the admin
 // refuses.
 func TestANullPIPIsRefusedAsAnEmptyObject(t *testing.T) {
@@ -420,6 +450,17 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"applicableForFrontend as a word", policy(`,"applicableForFrontend":"yes"`),
 			"field applicableForFrontend is yes, want a boolean"},
 		{"a null item", `[null]`, "component is absent"},
+		{"a role that is null", policy(`,"roles":[null]`), "role 0 is null, want a text"},
+		{"a role that is an object", policy(`,"roles":["R",{"a":1}]`), `role 1 is {"a":1}, want a text`},
+		{"a role that is a list", policy(`,"roles":[["R"]]`), `role 0 is ["R"], want a text`},
+		{"a role with a single quote", policy(`,"roles":["O'Brien"]`),
+			`roles ["O'Brien"]: the agent does not read it back from the target subject.roles CONTAINS ANY 'O'Brien'`},
+		{"a role with a quoted comma", policy(`,"roles":["R','S"]`),
+			`roles ["R','S"]: the agent does not read it back from the target subject.roles CONTAINS ANY 'R','S'`},
+		{"a resourceType with a single quote", policy(`,"resourceType":"D'x"`),
+			`resourceType "D'x": the agent does not read it back from the target resourceType == 'D'x'`},
+		{"an operation with a single quote", policy(`,"operation":"RE'AD"`),
+			`operation "RE'AD": the agent does not read it back from the target operation == 'RE'AD'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, policiesPath+"billing", tc) })
 	}
@@ -438,37 +479,73 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 	}
 }
 
+// A refusal of the operands of an operator writes the operator as a condition
+// does, never as the name the agent's parser gives it.
+func TestAnOperandRefusalSpellsTheOperatorAsAConditionDoes(t *testing.T) {
+	spellings := map[policyir.Operator]string{
+		policyir.OpEQ: "==", policyir.OpNE: "!=", policyir.OpLT: "<", policyir.OpLE: "<=", policyir.OpGT: ">",
+		policyir.OpGE: ">=", policyir.OpIsNull: "IS NULL", policyir.OpIsNotNull: "IS NOT NULL",
+		policyir.OpIsEmpty: "IS EMPTY", policyir.OpIsNotEmpty: "IS NOT EMPTY", policyir.OpIn: "IN",
+		policyir.OpNotIn: "NOT IN", policyir.OpContains: "CONTAINS", policyir.OpNotContains: "NOT CONTAINS",
+		policyir.OpContainsAny: "CONTAINS ANY", policyir.OpNotContainsAny: "NOT CONTAINS ANY",
+		policyir.OpIsSubset: "IS SUBSET", policyir.OpIsNotSubset: "IS NOT SUBSET", policyir.OpMatch: "MATCH",
+		policyir.OpNotMatch: "NOT MATCH",
+	}
+	for _, op := range policyir.Operators() {
+		spelling, ok := spellings[op]
+		if !ok {
+			t.Errorf("operator %s has no spelling in this test; add the one a condition writes", op)
+			continue
+		}
+		condition := "subject.isM2M " + spelling
+		switch {
+		case op == policyir.OpMatch || op == policyir.OpNotMatch:
+			condition += " x"
+		case !op.Unary():
+			condition += " 'x'"
+		}
+		t.Run(spelling, func(t *testing.T) {
+			assertRefused(t, policiesPath+"billing", uploadCase{
+				body:      policyWith(strconv.Quote(condition)),
+				wantError: fmt.Sprintf("condition %q: %s does not take subject.isM2M", condition, spelling),
+			})
+		})
+	}
+}
+
 // Each operator takes the operands access-control pairs with it, a boolean
 // stands in a list only under IN, TRUE and FALSE stand alone, and a
 // multi-word operator is written with spaces.
 func TestPolicyConditionIsRefusedForAFormAccessControlDoesNotStore(t *testing.T) {
 	for _, tc := range []uploadCase{
-		{"a list attribute compared with ==", policyWith(`"subject.roles == 'R'"`), "EQ does not take subject.roles"},
+		{"a list attribute compared with ==", policyWith(`"subject.roles == 'R'"`), "== does not take subject.roles"},
 		{"a single attribute under CONTAINS", policyWith(`"subject.id CONTAINS 'a'"`), "CONTAINS does not take subject.id"},
-		{"a list attribute under IS NULL", policyWith(`"subject.roles IS NULL"`), "IS_NULL does not take subject.roles"},
-		{"a boolean under NOT IN", policyWith(`"resource.a NOT IN true"`), "NOT_IN does not take a boolean in its list"},
+		{"a list attribute under IS NULL", policyWith(`"subject.roles IS NULL"`), "IS NULL does not take subject.roles"},
+		{"a boolean under NOT IN", policyWith(`"resource.a NOT IN true"`), "NOT IN does not take a boolean in its list"},
 		{"a boolean under CONTAINS ANY", policyWith(`"subject.roles CONTAINS ANY true"`),
-			"CONTAINS_ANY does not take a boolean in its list"},
+			"CONTAINS ANY does not take a boolean in its list"},
 		{"TRUE beside AND", policyWith(`"TRUE AND resource.a == 'y'"`), "true or false stands only as the whole condition"},
 		{"True in mixed case", policyWith(`"True"`), "a whole-condition boolean is written"},
 		{"a tab inside IS NULL", policyWith(`"resource.a IS \tNULL"`), "holds a tab or a line break between its words"},
 		{"a line feed after a list comma", policyWith(`"resource.a IN 'x', \n'y'"`), "a list holds a tab or a line break"},
 		{"the operation", policyWith(`"operation == 'READ'"`), "a simplified policy does not read the operation"},
-		{"subject.isM2M as an operand", policyWith(`"subject.isM2M == true"`), "EQ does not take subject.isM2M"},
+		{"subject.isM2M as an operand", policyWith(`"subject.isM2M == true"`), "== does not take subject.isM2M"},
 		{"an index of the roles", policyWith(`"subject.roles[0] == 'admin'"`),
-			"operand subject.roles[0] names no subject attribute"},
+			`condition "subject.roles[0] == 'admin'": operand subject.roles[0] names no subject attribute`},
+		{"a MATCH pattern that is no regular expression", policyWith(`"resource.x MATCH a)"`),
+			`condition "resource.x MATCH a)": MATCH pattern "a)" is not a valid regular expression`},
 		{"a resource path written after subject.", policyWith(`"resource.a == subject.x-y"`),
 			"operand subject.x-y names no subject attribute"},
 		{"a permission under subject.permissions.", policyWith(`"subject.permissions.billing CONTAINS 'read'"`),
 			"reads subject.permissions only as a whole"},
 		{"a list attribute under <", policyWith(`"subject.roles < 5"`),
-			"LT does not take subject.roles on the left and a number on the right"},
+			"< does not take subject.roles on the left and a number on the right"},
 		{"a list attribute under >=", policyWith(`"subject.roles >= 5"`),
-			"GE does not take subject.roles on the left and a number on the right"},
+			">= does not take subject.roles on the left and a number on the right"},
 		{"a list attribute under <=", policyWith(`"subject.roles <= 5"`),
-			"LE does not take subject.roles on the left and a number on the right"},
+			"<= does not take subject.roles on the left and a number on the right"},
 		{"a list attribute under >", policyWith(`"subject.roles > 5"`),
-			"GT does not take subject.roles on the left and a number on the right"},
+			"> does not take subject.roles on the left and a number on the right"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, policiesPath+"billing", tc) })
 	}

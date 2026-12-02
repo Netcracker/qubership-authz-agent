@@ -73,6 +73,7 @@ var (
 			{class: "*", value: `"*"`},
 			{class: "ALL padded with spaces", value: `" ALL "`},
 			{class: "a number", value: `5`},
+			{class: "a single quote", value: `"D'x"`},
 		},
 		"component": {
 			{class: "a component", value: `"C"`},
@@ -81,6 +82,7 @@ var (
 		"operation": {
 			{class: "an operation", value: `"READ"`},
 			{class: "ALL", value: `"ALL"`},
+			{class: "a single quote", value: `"RE'AD"`},
 		},
 		"predicates": {
 			{class: "absent"},
@@ -110,6 +112,15 @@ var (
 		"roles": {
 			{class: "one role", value: `["R"]`},
 			{class: "two roles", value: `["R", "S"]`},
+			{class: "a single quote", value: `["O'Brien"]`},
+			{class: "a quoted comma", value: `["R','S"]`},
+			{class: "padded with spaces", value: `[" R "]`},
+			{class: "a number with a fraction", value: `[1.0]`},
+			{class: "a number beyond 64 bits", value: `[12345678901234567890]`},
+			{class: "a boolean", value: `[true]`},
+			{class: "null", value: `[null]`},
+			{class: "an object", value: `[{"a": 1}]`},
+			{class: "a list", value: `[["R"]]`},
 		},
 		"reason": {
 			{class: "absent"},
@@ -201,8 +212,9 @@ var (
 	// a spelling lands here only where the admin refuses it on purpose.
 	refusedSpellings = []string{
 		"condition=a no-break space", "condition=a tab", "condition=empty", "condition=reads an index of the roles",
-		"condition=spaces", "id=a text that is not a UUID", "predicates=mongodbPredicate list",
-		"predicates=mongodbPredicate object",
+		"condition=spaces", "id=a text that is not a UUID", "operation=a single quote",
+		"predicates=mongodbPredicate list", "predicates=mongodbPredicate object", "resourceType=a single quote",
+		"roles=a list", "roles=a quoted comma", "roles=a single quote", "roles=an object", "roles=null",
 	}
 	// crossedPolicyFields are the policy fields whose spellings the corpus
 	// takes in every combination, because whether a policy is global turns
@@ -532,12 +544,13 @@ func fieldText(raw string) string {
 }
 
 // lostPolicyFields returns the policy fields of u whose value the tree does
-// not hold, each as field=value. A resourceType, component, or operation is
-// looked for as a quoted operand of a set, policy, or rule target, and in the
-// slots of a simplified policy; a role as an operand of a policy target or in
-// the roles of a simplified policy. A value of exactly ALL is skipped, since
-// the target true it gets holds no such operand. The
-// id is not looked for: the converter gives each rule an ID of its own.
+// not hold, each as field=value. A resourceType, component, operation, or role
+// is looked for as a quoted operand of a set, policy, or rule target, and in
+// the slots of a simplified policy; a role is held as the text the PAP binds
+// it to, a number with its digits as written. A resourceType, component, or
+// operation of exactly ALL is skipped, since the target true it gets holds no
+// such operand. The id is not looked for: the converter gives each rule an ID
+// of its own.
 func lostPolicyFields(u upload, tree *policyir.Tree) []string {
 	held := map[string]bool{}
 	hold := func(texts ...string) {
@@ -587,12 +600,12 @@ func lostPolicyFields(u upload, tree *policyir.Tree) []string {
 			}
 		}
 	}
-	var roles []string
+	var roles []json.RawMessage
 	if err := json.Unmarshal([]byte(fields["roles"]), &roles); err != nil {
 		panic(err)
 	}
-	for _, r := range roles {
-		if !found(r) {
+	for _, raw := range roles {
+		if r := fieldTextRaw(string(raw)); !found(r) {
 			lost = append(lost, "roles="+r)
 		}
 	}

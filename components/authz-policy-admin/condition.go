@@ -16,9 +16,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"authz-agent/internal/policyir"
@@ -26,12 +28,13 @@ import (
 
 // conditionRefusal returns why the admin refuses the condition of a
 // simplified policy, or "": access-control refuses it, or the agent would
-// leave the policy out at load ([conditionTextRefusal]). declared holds the names of the PIPs the tenant
-// declared; a nil declared skips the checks that read it. An absent or null
-// condition and a boolean are accepted; a boolean binds as its text. The text
-// is cut of the characters up to U+0020 around it, as access-control trims
-// it; a text with nothing left is refused, since access-control does not
-// store it, and the rest has to pass every check of [conditionTextRefusal].
+// leave the policy out at load ([conditionTextRefusal]). declared holds the
+// names of the PIPs the tenant declared; a nil declared skips the checks that
+// read it. An absent or null condition and a boolean are accepted; a boolean
+// binds as its text. The text is cut of the characters up to U+0020 around
+// it, as access-control trims it; a text with nothing left is refused, since
+// access-control does not store it, and the rest has to pass every check of
+// [conditionTextRefusal].
 func conditionRefusal(condition any, declared map[string]bool) string {
 	var text string
 	switch c := condition.(type) {
@@ -61,7 +64,7 @@ func conditionRefusal(condition any, declared map[string]bool) string {
 // checks after the parse refuse the operands an operator may not take, true
 // or false beside a connective, a boolean in a list, and the subject
 // attributes a simplified policy may not read. It also refuses what
-// [loadRefusal] refuses, such as the operand subject.roles[0] or the MATCH
+// [exportRefusal] refuses, such as the operand subject.roles[0] or the MATCH
 // pattern a), which access-control stores and the agent leaves out at load.
 func conditionTextRefusal(text string, declared map[string]bool) string {
 	switch strings.ToLower(text) {
@@ -72,12 +75,12 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 	}
 	c, err := policyir.ParseCondition(text, policyir.PlaceSimplified, "")
 	if err != nil {
-		return "does not parse: " + err.Error()
+		return "does not parse: " + agentReason(err)
 	}
 	if why := splitTokenRefusal(text); why != "" {
 		return why
 	}
-	if why := loadRefusal(text); why != "" {
+	if why := exportRefusal(probePolicy(func(p *simplifiedPolicy) { p.Condition = text })); why != "" {
 		return why
 	}
 	var atoms []policyir.Atom
@@ -115,28 +118,114 @@ func conditionTextRefusal(text string, declared map[string]bool) string {
 	return ""
 }
 
-// loadRefusal returns why the agent leaves out a simplified policy of the
-// condition text at load, or "": the reason [policyir.FromRegular] gives for
-// failing or dropping the export of that one policy.
-func loadRefusal(text string) string {
-	const tenant = "t"
-	raw, err := json.Marshal(v3PolicySetsResponse{PolicySets: toV3PolicySets([]simplifiedPolicy{{
-		Tenant: tenant, Component: "c", ResourceType: "r", Operation: "READ", Roles: []any{"r"}, Condition: text,
-	}})})
-	if err != nil {
-		return err.Error()
+// probeTenant is the tenant of the exports [targetRefusal] and
+// [exportRefusal] read back.
+const probeTenant = "t"
+
+// probePolicy returns a simplified policy of fixed fields the agent loads,
+// changed by set. A check puts one field of an upload into it, so that a
+// refusal names that field alone.
+func probePolicy(set func(p *simplifiedPolicy)) simplifiedPolicy {
+	p := simplifiedPolicy{Tenant: probeTenant, Component: "c", ResourceType: "r", Operation: "READ", Roles: []string{"r"}}
+	set(&p)
+	return p
+}
+
+// targetRefusal returns why the agent cannot read back the resourceType, the
+// operation, or the roles of p from the targets [toV3PolicySets] writes them
+// into, or "". Each field is exported alone, beside the fields of
+// [probePolicy], and read back by [policyir.FromRegular]; a field is read back
+// when the export holds one simplified policy with the same value, the roles
+// in the same order and the resourceType cut as [policyir.SimplifiedSetTarget]
+// cuts it. A resourceType of exactly ALL is not probed: its set target is true.
+func targetRefusal(p simplifiedPolicy) string {
+	type field struct {
+		name, value string
+		set         func(q *simplifiedPolicy)
+		same        func(g *policyir.SimplifiedGroup) bool
 	}
-	exp, err := policyir.FromRegular(raw, []byte(`{"pips": []}`))
-	if err != nil {
-		return err.Error()
-	}
-	if err := exp.Failed[tenant]; err != nil {
-		return err.Error()
-	}
-	if dropped := exp.Dropped[tenant]; len(dropped) > 0 {
-		return dropped[0].Reason
+	fields := []field{{
+		name: "resourceType", value: strconv.Quote(p.ResourceType),
+		set:  func(q *simplifiedPolicy) { q.ResourceType = p.ResourceType },
+		same: func(g *policyir.SimplifiedGroup) bool { return g.ResourceType == javaTrim(p.ResourceType) },
+	}, {
+		name: "operation", value: strconv.Quote(p.Operation),
+		set:  func(q *simplifiedPolicy) { q.Operation = p.Operation },
+		same: func(g *policyir.SimplifiedGroup) bool { return g.Policies[0].Operation == p.Operation },
+	}, {
+		name: "roles", value: fmt.Sprintf("%q", p.Roles),
+		set:  func(q *simplifiedPolicy) { q.Roles = p.Roles },
+		same: func(g *policyir.SimplifiedGroup) bool { return slices.Equal(g.Policies[0].Roles, p.Roles) },
+	}}
+	for _, f := range fields {
+		if f.name == "resourceType" && policyir.GlobalResourceType(p.ResourceType) {
+			continue
+		}
+		probe := probePolicy(f.set)
+		sets := toV3PolicySets([]simplifiedPolicy{probe})
+		target := sets[0].Target
+		switch f.name {
+		case "operation":
+			target = sets[0].Policies[0].Target
+		case "roles":
+			target = sets[0].Policies[0].Rules[0].Target
+		}
+		exp, err := readExport(sets)
+		if err != nil {
+			return err.Error()
+		}
+		tree := exp.Trees[probeTenant]
+		if tree == nil || len(exp.Dropped[probeTenant]) > 0 || len(tree.Simplified) != 1 ||
+			len(tree.Simplified[0].Policies) != 1 || !f.same(tree.Simplified[0]) {
+			return fmt.Sprintf("%s %s: the agent does not read it back from the target %s", f.name, f.value, target)
+		}
 	}
 	return ""
+}
+
+// exportRefusal returns why the agent leaves out the simplified policy p as
+// [toV3PolicySets] exports it, or "": the reason [policyir.FromRegular] gives
+// for failing the tenant of p or for leaving a part of it out, as
+// [agentReason] words it for the uploader.
+func exportRefusal(p simplifiedPolicy) string {
+	exp, err := readExport(toV3PolicySets([]simplifiedPolicy{p}))
+	if err != nil {
+		return err.Error()
+	}
+	if err := exp.Failed[p.Tenant]; err != nil {
+		return agentReason(err)
+	}
+	if dropped := exp.Dropped[p.Tenant]; len(dropped) > 0 {
+		return agentReason(errors.New(dropped[0].Reason))
+	}
+	return ""
+}
+
+// readExport reads the policy sets as the agent reads an export without PIPs.
+func readExport(sets []v3PolicySet) (*policyir.Export, error) {
+	raw, err := json.Marshal(v3PolicySetsResponse{PolicySets: sets})
+	if err != nil {
+		return nil, err
+	}
+	return policyir.FromRegular(raw, []byte(`{"pips": []}`))
+}
+
+// agentReason returns the reason the agent gives in err for refusing one
+// uploaded policy, worded for the uploader, who names the policy and its
+// condition already and wrote no set, policy, or rule of the export: the
+// reason a condition does not parse without the condition, and the reason
+// the agent leaves out a probe export without the element, the isolation,
+// and the rule [toV3PolicySets] made up for the policy.
+func agentReason(err error) string {
+	if e, ok := errors.AsType[*policyir.SyntaxError](err); ok {
+		return e.Reason
+	}
+	reason := err.Error()
+	if e, ok := errors.AsType[*policyir.ElementError](err); ok {
+		reason = e.Element.Reason
+	}
+	reason = strings.TrimPrefix(reason, "isolated: ")
+	return strings.TrimPrefix(reason, "rule "+string(policyir.Quote(ruleID(0, 0)))+": ")
 }
 
 // splitTokenRefusal returns why access-control refuses text for a tab, a line
@@ -224,9 +313,10 @@ func operandKindRefusal(cmp policyir.Compare) string {
 		return ""
 	}
 	if cmp.Op.Unary() {
-		return fmt.Sprintf("%s does not take %s", cmp.Op, describeKind(l))
+		return fmt.Sprintf("%s does not take %s", spelled(cmp.Op), describeKind(l))
 	}
-	return fmt.Sprintf("%s does not take %s on the left and %s on the right", cmp.Op, describeKind(l), describeKind(r))
+	return fmt.Sprintf("%s does not take %s on the left and %s on the right",
+		spelled(cmp.Op), describeKind(l), describeKind(r))
 }
 
 // operandKind returns the kind of operand o that decides which operators take
@@ -269,6 +359,20 @@ func operandKind(o policyir.Operand) string {
 	return fmt.Sprintf("%T", o)
 }
 
+// spelled returns op as a condition writes it: ==, !=, <, <=, >, or >= for
+// the comparisons that have a symbol, and the words of op with spaces
+// otherwise, such as IS NOT EMPTY.
+func spelled(op policyir.Operator) string {
+	symbols := map[policyir.Operator]string{
+		policyir.OpEQ: "==", policyir.OpNE: "!=", policyir.OpLT: "<", policyir.OpLE: "<=",
+		policyir.OpGT: ">", policyir.OpGE: ">=",
+	}
+	if s, ok := symbols[op]; ok {
+		return s
+	}
+	return strings.ReplaceAll(string(op), "_", " ")
+}
+
 func describeKind(kind string) string {
 	switch kind {
 	case "attribute":
@@ -292,7 +396,7 @@ func booleanListRefusal(cmp policyir.Compare) string {
 	}
 	for _, item := range list.Items {
 		if _, ok := item.(policyir.Bool); ok {
-			return fmt.Sprintf("%s does not take a boolean in its list", cmp.Op)
+			return fmt.Sprintf("%s does not take a boolean in its list", spelled(cmp.Op))
 		}
 	}
 	return ""

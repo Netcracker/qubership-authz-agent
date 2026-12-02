@@ -43,7 +43,7 @@ type simplifiedPolicy struct {
 	// Predicates is the predicates object, whose mongodbPredicate is the
 	// mongodb predicate of the policy, or a text read as that predicate.
 	Predicates json.RawMessage `json:"predicates,omitempty"`
-	Roles      []any           `json:"roles,omitempty"`
+	Roles      []string        `json:"roles,omitempty"`
 }
 
 // mongodbPredicate is the mongodb predicate of p: the mongodbPredicate of its
@@ -230,9 +230,9 @@ func toV3PolicySets(items []simplifiedPolicy) []v3PolicySet {
 					condPtr = &condition
 				}
 				v3Rules = append(v3Rules, v3Rule{
-					RuleID:           fmt.Sprintf("rule-%d-%d", pi, ri),
+					RuleID:           ruleID(pi, ri),
 					Name:             fmt.Sprintf("rule-%s-%s", op, condition),
-					Target:           policyir.SimplifiedRuleTarget(roleTexts(p.Roles)),
+					Target:           policyir.SimplifiedRuleTarget(p.Roles),
 					Condition:        condPtr,
 					Effect:           "ALLOW",
 					RSQLPredicate:    p.RSQLPredicate,
@@ -304,14 +304,10 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 	return result
 }
 
-// roleTexts returns each role as its text, the way the PAP writes a role of a
-// simplified policy into the rule target.
-func roleTexts(roles []any) []string {
-	texts := make([]string, len(roles))
-	for i, r := range roles {
-		texts[i] = jsonText(r)
-	}
-	return texts
+// ruleID is the ruleId [toV3PolicySets] gives the ri-th rule of the pi-th
+// policy of a set.
+func ruleID(pi, ri int) string {
+	return fmt.Sprintf("rule-%d-%d", pi, ri)
 }
 
 // conditionString converts a condition value (any) to a string.

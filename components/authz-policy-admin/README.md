@@ -51,6 +51,10 @@ The stub checks a subset of access-control's rules:
 - a policy has `component`, `resourceType`, `operation`, and non-empty
   `roles`, an `id` that is a UUID, and `predicates` with a `mongodbPredicate`
   that is a text, a number, or a boolean;
+- a role is a text, a number, or a boolean, stored as its text, so the role
+  `1.0` stays `1.0`; a `resourceType`, an `operation`, or a role that the
+  agent cannot read back from the target the export writes it into, such as
+  one with a single quote, is refused;
 - a policy of `resourceType` exactly `ALL`, upper case with no spaces, is a
   global policy, with `component` and `operation` `ALL` and no condition or
   predicate; `all`, `All`, `*`, and ` ALL ` each name one resource type, the

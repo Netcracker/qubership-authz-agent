@@ -97,22 +97,14 @@ func caseVariantRefusal(items []map[string]any, t reflect.Type, kind string) *re
 }
 
 // coerceTexts returns the upload items as JSON, with a number or a boolean in
-// one of the fields named by texts replaced by its text, the way
-// access-control binds a scalar to a text field. It returns raw itself when
-// no field changes and changed is false; changed reports that the caller
+// one of the fields named by texts, or among the items of a list there,
+// replaced by its text, the way access-control binds a scalar to a text. A
+// number keeps its digits as written, so 1.0 stays 1.0. It returns raw itself
+// when no field changes and changed is false; changed reports that the caller
 // already changed items.
 func coerceTexts(raw []byte, items []map[string]any, texts []string, changed bool) ([]byte, error) {
 	for _, item := range items {
-		for _, f := range texts {
-			switch v := item[f].(type) {
-			case json.Number:
-				item[f] = v.String()
-				changed = true
-			case bool:
-				item[f] = strconv.FormatBool(v)
-				changed = true
-			}
-		}
+		changed = coerceItem(item, texts) || changed
 	}
 	if !changed {
 		return raw, nil
@@ -120,14 +112,44 @@ func coerceTexts(raw []byte, items []map[string]any, texts []string, changed boo
 	return json.Marshal(items)
 }
 
+// coerceItem replaces, in place, a number or a boolean in the fields of item
+// named by texts, or among the items of a list there, by its text, and
+// reports whether it replaced any.
+func coerceItem(item map[string]any, texts []string) bool {
+	changed := false
+	text := func(v any) (string, bool) {
+		switch v := v.(type) {
+		case json.Number:
+			return v.String(), true
+		case bool:
+			return strconv.FormatBool(v), true
+		}
+		return "", false
+	}
+	for _, f := range texts {
+		if list, ok := item[f].([]any); ok {
+			for i, v := range list {
+				if t, ok := text(v); ok {
+					list[i] = t
+					changed = true
+				}
+			}
+		} else if t, ok := text(item[f]); ok {
+			item[f] = t
+			changed = true
+		}
+	}
+	return changed
+}
+
 // pipTexts and policyTexts are the text fields of simplifiedPIP and
-// simplifiedPolicy.
+// simplifiedPolicy; roles is a list of texts.
 var (
 	pipTexts = []string{
 		"name", "pipType", "url", "httpMethod", "header", "claim", "beanName", "domain", "type", "jsonPath",
 	}
 	policyTexts = []string{
-		"component", "resourceType", "operation", "rsqlPredicate",
+		"component", "resourceType", "operation", "rsqlPredicate", "roles",
 	}
 )
 
@@ -567,7 +589,9 @@ func validatePolicies(items []map[string]any, declared map[string]bool) *refusal
 }
 
 // policyRefusal returns why access-control refuses the simplified policy p,
-// or "". A predicates text is read as {"mongodbPredicate": text}.
+// or why the agent would not load p as the store binds and exports it
+// ([targetRefusal], [exportRefusal]), or "". A predicates text is read as
+// {"mongodbPredicate": text}.
 func policyRefusal(p map[string]any, declared map[string]bool) string {
 	predicates := p["predicates"]
 	if s, ok := predicates.(string); ok {
@@ -606,7 +630,42 @@ func policyRefusal(p map[string]any, declared map[string]bool) string {
 	if falsy(p["roles"]) {
 		return "roles is absent or empty"
 	}
-	return conditionRefusal(p["condition"], declared)
+	for i, r := range p["roles"].([]any) {
+		switch r.(type) {
+		case string, json.Number, bool:
+		default:
+			return fmt.Sprintf("role %d is %s, want a text", i, cmp.Or(jsonText(r), "null"))
+		}
+	}
+	if why := conditionRefusal(p["condition"], declared); why != "" {
+		return why
+	}
+	bound, err := bindPolicy(p)
+	if err != nil {
+		return err.Error()
+	}
+	if why := targetRefusal(bound); why != "" {
+		return why
+	}
+	bound.Tenant = probeTenant
+	return exportRefusal(bound)
+}
+
+// bindPolicy returns the simplified policy the store holds for the upload
+// item p: p with its texts coerced as [coerceTexts] coerces them, decoded
+// into a simplifiedPolicy. p is left unchanged.
+func bindPolicy(p map[string]any) (simplifiedPolicy, error) {
+	p = cloneItem(p)
+	if roles, ok := p["roles"].([]any); ok {
+		p["roles"] = slices.Clone(roles)
+	}
+	coerceItem(p, policyTexts)
+	var bound simplifiedPolicy
+	raw, err := json.Marshal(p)
+	if err == nil {
+		err = json.Unmarshal(raw, &bound)
+	}
+	return bound, err
 }
 
 // ── Java text idioms ──────────────────────────────────────────────────────────
