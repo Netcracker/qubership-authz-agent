@@ -282,17 +282,15 @@ func targetHolds(target string, s diffSubject) (holds, definite bool) {
 // reachedFailure names a part of tr that fails as a source and that the
 // subject reaches through targets that hold, or "" for none: a rule with a
 // predicate no source renders (ADR-0099 R6: the term of every policy and
-// rule whose targets hold is built before its condition is read), and a set
-// whose iterate the agent never executes, which the agent profile of the
-// specification reads as a source that always fails.
+// rule whose targets hold is built before its condition is read). A set
+// whose iterate the agent never executes is no such part: its decision is
+// an unknown value that is not a failed one (ADR-0098 item 5), and the
+// comparison with check/resource holds the filter to it.
 func (tr *genTree) reachedFailure(s diffSubject) string {
 	var walk func(set *genSet) string
 	walk = func(set *genSet) string {
 		if ok, def := targetHolds(set.target, s); !ok || !def {
 			return ""
-		}
-		if set.iterate != "" {
-			return "set " + set.id + " with iterate " + set.iterate
 		}
 		for _, p := range set.policies {
 			if ok, def := targetHolds(p.target, s); !ok || !def {
@@ -315,9 +313,6 @@ func (tr *genTree) reachedFailure(s diffSubject) string {
 		if why := walk(set); why != "" {
 			return why
 		}
-	}
-	if tr.failure != nil {
-		return tr.failure(s)
 	}
 	return ""
 }
@@ -675,12 +670,7 @@ func checkFilterNamedTrees() map[string]*genTree {
 			`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`),
 		"an iterate over the permission scope without an algorithm beside a set that allows": iterateBeside(
 			`{"foreach": "subject.permissionScope"}`),
-		"subject allowed over a decision that reads a failed source beside a set that allows": {failure: func(s diffSubject) string {
-			if s.g == "ERROR" {
-				return "rule r1 reads subject allowed 'write', whose rule w1 reads subject.g, which failed,"
-			}
-			return ""
-		}, sets: []*genSet{
+		"subject allowed over a decision that reads a failed source beside a set that allows": {sets: []*genSet{
 			set("w", "operation == 'write'", "DENY_UNLESS_PERMIT", policy("wp", "true", "DENY_UNLESS_PERMIT",
 				rule("w1", "true", "ALLOW", genAtom("subject.g == 'x'"), nil))),
 			set("r", "operation == 'read'", "DENY_UNLESS_PERMIT", policy("rp", "true", "DENY_UNLESS_PERMIT",

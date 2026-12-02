@@ -724,9 +724,10 @@ func TestANestedSetOverTheResourceThatDeniesNoRowDoesNotApply(t *testing.T) {
 
 // subject allowed 'write' reads the decision for write, which a rule over a
 // PIP whose call failed fails as a whole. A read rule that requires it reads
-// a failed source in turn, so the read is denied even where the policy beside
-// it allows, in the check and in the filter alike.
-func TestARuleThatReadsADecisionFailedOverAFailedSourceDenies(t *testing.T) {
+// an unknown value that is not a failed one (ADR-0098 item 4): the read is
+// denied where nothing else permits it, and a policy beside it that allows
+// decides it, in the check and in the filter alike.
+func TestARuleThatReadsADecisionFailedOverAFailedSourceDeniesOnlyWhereNothingElsePermits(t *testing.T) {
 	srv, _ := pipServer(t, http.StatusInternalServerError, `oops`)
 	for _, tc := range []struct {
 		name, beside string
@@ -735,7 +736,7 @@ func TestARuleThatReadsADecisionFailedOverAFailedSourceDenies(t *testing.T) {
 	}{
 		{"beside a policy that allows", `{"policyId": "p", "target": "operation == 'read'",
 			"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "a",
-			"rules": [{"ruleId": "allow", "target": "true", "effect": "ALLOW", "tenantId": "a"}]},`, false, deny},
+			"rules": [{"ruleId": "allow", "target": "true", "effect": "ALLOW", "tenantId": "a"}]},`, true, allow},
 		{"alone", ``, false, deny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

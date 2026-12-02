@@ -1,3 +1,4 @@
-# C20/FAM4: a part of the tree that fails as a source does not reach the failed rail, so a permitting
-# neighbour still allows. Fixed by W1 (gen.go): one decision of whether a part fails as a source.
+# C20/FAM4: a part with a failed value (an iterate whose permission scope failed) denies beside a permitting
+# neighbour; a part whose decision is unknown but not failed (ADR-0098 items 4, 5, 7) denies only where the answer
+# depends on it. Checked by TestAFailedPartDeniesBesideAPermitAndAnUnknownOneOnlyWhereTheAnswerDependsOnIt.
 # Key, a tab, the finding id and a note.

@@ -105,20 +105,9 @@ func (t *Tree) Unsupported() []Finding {
 		}
 	}
 	t.walk(func(where *node, c *Condition) {
-		for _, d := range c.Disjuncts {
-			for _, a := range d {
-				switch v := a.(type) {
-				case Unsupported:
-					out = append(out, Finding{Where: where.text(true), Form: v.Form, Text: Excerpt(v.Text)})
-				case Compare:
-					for _, o := range []Operand{v.Left, v.Right} {
-						if u, ok := o.(Unsupported); ok {
-							out = append(out, Finding{Where: where.text(true), Form: u.Form, Text: Excerpt(u.Text)})
-						}
-					}
-				}
-			}
-		}
+		eachUnsupported(c, func(u Unsupported) {
+			out = append(out, Finding{Where: where.text(true), Form: u.Form, Text: Excerpt(u.Text)})
+		})
 	}, func(where *node, s *PolicySet, depth int, iterating bool) {
 		if depth == MaxSetDepth+1 {
 			out = append(out, Finding{Where: where.text(true), Form: FormNestedSets,
@@ -129,6 +118,25 @@ func (t *Tree) Unsupported() []Finding {
 		}
 	}, nil)
 	return out
+}
+
+// eachUnsupported calls f for each [Unsupported] atom of c and each
+// Unsupported operand of a comparison in c, in the order of the text.
+func eachUnsupported(c *Condition, f func(Unsupported)) {
+	for _, d := range c.Disjuncts {
+		for _, a := range d {
+			switch v := a.(type) {
+			case Unsupported:
+				f(v)
+			case Compare:
+				for _, o := range []Operand{v.Left, v.Right} {
+					if u, ok := o.(Unsupported); ok {
+						f(u)
+					}
+				}
+			}
+		}
+	}
 }
 
 // WarningKind names why the agent evaluates a part of a tree otherwise than
