@@ -69,10 +69,20 @@ func TestNegateRSQLSurvivesAMillionGroups(t *testing.T) {
 // text, ` and ` and ` or ` read as ; and ,, by De Morgan's laws.
 func TestNegateRSQLRefusesATextItCannotNegate(t *testing.T) {
 	for _, text := range []string{
+		"",                // no constraint
+		"()",              // a group with nothing inside
 		"(a==1",           // an unclosed group
 		"a==1)",           // a trailing token
 		"a==1~",           // a character no token matches
 		"a==(1,2)",        // several values after ==
+		"a==",             // no value after the operator
+		"a",               // a selector with no operator
+		"==1",             // an operator with no selector
+		"a==1;",           // a dangling ;
+		"a==1,",           // a dangling ,
+		"a=in=(1,2",       // a list with no closing parenthesis
+		"a=in=(1,",        // a list that ends in a separator
+		"a=in=()",         // a list with no value
 		"a==1;b=like=x",   // a comparison with no negation
 		"(a==1;b=like=x)", // the same inside a group
 	} {
