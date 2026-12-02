@@ -37,19 +37,21 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 	if sharedLeft(L, R) {
 		return subsetByIDs(L, R, b, c, conj(L.bind(), R.bind())), true
 	}
-	var la, rb string
+	name, la := lookupElementAltsInSubsetIndex, ""
 	if L.ref != nil {
 		b.use(L, fieldElementAlts)
 		la = L.field(fieldElementAlts)
 	} else {
-		la = altsTerm(L.lit.alts).String()
+		name, la = lookupLiteralInSubsetIndex, altsTerm(L.lit.alts).String()
 	}
+	var rb string
 	if R.ref != nil {
 		b.use(R, fieldSubsetIndex)
 		rb = R.field(fieldSubsetIndex)
 	} else {
 		rb = R.lit.subsetIndex.term().String()
 	}
+	holds, fails, holdsOnce, failsOnce := lookupText(name, lookupItem{text: la}, rb)
 	ref := L
 	if L.ref == nil {
 		ref = R
@@ -62,8 +64,8 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 	// comprehension keeps the element variable local, so two such rows can
 	// share a clause. A once form decides the walk alone; the nonempty and
 	// emptyleft rows stay beside it.
-	t := row("subset", regoDeepAll(la, rb), onceText(L, R, regoCompare(compareSubset, la, rb)))
-	f := dnf{row("unmatched", regoDeepNotAll(la, rb), onceText(L, R, regoNotCompare(compareSubset, la, rb)))}
+	t := row("subset", holds, onceText(L, R, holdsOnce))
+	f := dnf{row("unmatched", fails, onceText(L, R, failsOnce))}
 	if L.ref != nil {
 		// an empty list on the left is a subset of nothing
 		t = conj(row("nonempty", fmt.Sprintf("count(%s) > 0", la), ""), t)
@@ -83,13 +85,13 @@ func subsetByIDs(L, R *side, b *tb, c int, bind clause) tpl {
 	b.use(L, fieldSubsetIDs)
 	b.use(R, fieldElementAlts)
 	ids := L.field(fieldSubsetIDs)
-	found := regoIDsFound(R.field(fieldElementAlts), ids, true)
+	holds, fails, _, _ := lookupText(lookupElementAltsInSubsetIDs, lookupItem{text: R.field(fieldElementAlts)}, ids)
 	row := func(text string) clause {
 		return conj(bind, clause{{cls: c, text: text, fact: vfact(L)}})
 	}
 	t := row(fmt.Sprintf("%s[0] > 0", ids))
-	t = conj(t, clause{{cls: c, text: fmt.Sprintf("%s == %s[0]", found, ids), fact: vfact(L)}})
-	f := dnf{row(fmt.Sprintf("%s != %s[0]", found, ids)), row(fmt.Sprintf("%s[0] == 0", ids))}
+	t = conj(t, clause{{cls: c, text: holds, fact: vfact(L)}})
+	f := dnf{row(fails), row(fmt.Sprintf("%s[0] == 0", ids))}
 	return tpl{t: dnf{t}, f: f, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}}
 }
 
