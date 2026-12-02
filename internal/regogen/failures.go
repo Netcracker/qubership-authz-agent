@@ -22,8 +22,9 @@ import (
 )
 
 // Rejection is one form of a tenant's tree that the legacy service executes
-// and the agent cannot: a form [policyir.Tree.Unsupported] lists, or a
-// comparison the generator has no translation for.
+// and the agent cannot: a form [policyir.Tree.Unsupported] lists, a filter
+// predicate that reads a PIP whose jsonPath or claim the agent does not
+// compile, or a comparison the generator has no translation for.
 type Rejection struct {
 	// Where places the form: for a form the tree lists, the path of
 	// [policyir.Finding.Where], such as
@@ -63,9 +64,9 @@ func (e *gapError) Unwrap() error { return e.err }
 // agent cannot execute: the candidate snapshot of the tenant is rejected as a
 // whole, and none of its forms is executed in part. It lists every form
 // [policyir.Tree.Unsupported] finds and every filter predicate that reads a
-// PIP whose jsonPath the agent does not compile, or else the first
-// comparison the generator cannot translate. A defect of the export, such as a missing cell
-// or knob, is another error: it is no form of the tenant's.
+// PIP whose jsonPath or claim the agent does not compile, or else the first
+// comparison the generator cannot translate. A defect of the export, such as
+// a missing cell or knob, is another error: it is no form of the tenant's.
 type RejectedError struct {
 	Rejections []Rejection
 }

@@ -94,7 +94,7 @@ of a PIP, the entitlements service, or the permission scope carries it in `X-Req
 
 `GET /health` is 200 once the trusted providers meet the bootstrap rules, and 503 with the reason and its details until
 then. On the internal port, its `snapshots` member lists each tenant of the last policy load: whether it is `ready`, the
-snapshot it answers from, the sets, policies, and PIPs that fail permanently (`failures`), what the load left out
+snapshot it answers from, the sets, policies, and PIPs it cannot evaluate (`failures`), what the load left out
 (`dropped`), and the `rejected` reason of a candidate that was not published; its `orphans` member lists the elements
 that name no tenant. A check request whose decision depends on a part listed under `failures` is denied with a reason
 that starts with `PIP resolution failed:` and lists, sorted, the sources the denial may rest on: the PIPs whose call
@@ -252,8 +252,8 @@ translate, or of a PIP that a condition reads, names only the innermost set, the
 `policy set 0 "a": policy set "b": policy "p"`. Nothing inside a set deeper than 8 levels is noted.
 
 An entry under `failures` names only the ID of the node's own set, and of its policy or its PIP where it has one,
-unquoted, as in `{"set": "b", "policy": "p", "reason": "isolated: ..."}`. The warning that such a part fails
-permanently names it the same way: `policy set b: policy p: isolated: ...`.
+unquoted, as in `{"set": "b", "policy": "p", "reason": "isolated: ..."}`. The warning a load writes for such a part
+names it the same way: `policy set b: policy p: isolated: ...`.
 
 In all of these, an ID or a name longer than 64 bytes is cut and followed by `…`, after the closing quote where the ID
 is quoted. A condition, a jsonPath, or an error that a reason or a form quotes keeps, where longer than 512 bytes, its
