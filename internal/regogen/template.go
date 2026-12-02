@@ -455,8 +455,9 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 				c = clsAfterBuilt
 			}
 			bind := conj(L.bind(), R.bind())
-			t := conj(bind, clause{{cls: c, text: L.field(fieldTextKey) + " in " + b.stringKeys(R), fact: vfact(L)}})
-			f := conj(bind, clause{{cls: c, text: "not " + L.field(fieldTextKey) + " in " + b.stringKeys(R), fact: vfact(L)}})
+			holds, fails, _, _ := lookupText(lookupTextKeyInStringKeys, lookupItem{text: L.field(fieldTextKey)}, b.stringKeys(R))
+			t := conj(bind, clause{{cls: c, text: holds, fact: vfact(L)}})
+			f := conj(bind, clause{{cls: c, text: fails, fact: vfact(L)}})
 			return out(spectables.RuleStructureTextLeft, dnf{t}, dnf{f})
 		}
 		rightOK := isScalar(cr) || cr == spectables.ClassList || cr == spectables.ClassPIPList ||
@@ -474,9 +475,10 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			var f clause
 			eks := b.elementKeys(R)
 			for _, k := range L.lit.own {
-				t = append(t, conj(R.bind(), clause{{cls: R.cls(clsIndexIn), text: lit(k) + " in " + eks, fact: vfact(R),
+				holds, fails, _, _ := lookupText(lookupLiteralInElementKeys, lookupItem{text: lit(k)}, eks)
+				t = append(t, conj(R.bind(), clause{{cls: R.cls(clsIndexIn), text: holds, fact: vfact(R),
 					test: refTest(R, &test{kind: "has", val: k})}}))
-				f = append(f, expr{cls: R.cls(clsCheck), text: "not " + lit(k) + " in " + eks,
+				f = append(f, expr{cls: R.cls(clsCheck), text: fails,
 					fact: vfact(R), test: refTest(R, &test{kind: "nothas", val: k})})
 			}
 			return out(spectables.RuleInAny, t, dnf{conj(R.bind(), f)})
@@ -501,10 +503,9 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 				}
 				return nil
 			}
-			t = append(t, conj(bind, clause{{cls: c, text: L.field(lf) + " in " + b.elementKeys(R), fact: vfact(L),
-				test: inref("inref")}}))
-			f = append(f, expr{cls: c, text: "not " + L.field(lf) + " in " + b.elementKeys(R), fact: vfact(L),
-				test: inref("notinref")})
+			holds, fails, _, _ := lookupText(lookupFor(lf, fieldElementKeys), lookupItem{text: L.field(lf)}, b.elementKeys(R))
+			t = append(t, conj(bind, clause{{cls: c, text: holds, fact: vfact(L), test: inref("inref")}}))
+			f = append(f, expr{cls: c, text: fails, fact: vfact(L), test: inref("notinref")})
 		}
 		return out(spectables.RuleInAny, t, dnf{conj(bind, f)})
 	case spectables.OpContains, spectables.OpContainsAny:
@@ -550,7 +551,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 				}
 				b.use(other, fieldElementIndex)
 				ix := other.field(fieldElementIndex)
-				anyText, noneText := literalDeepAny(lits.lit.alts, ix)
+				anyText, noneText, _, _ := lookupText(literalLookup(lits.lit.alts), lookupItem{alts: lits.lit.alts}, ix)
 				test := func(kind string) *test { return refTest(other, &test{kind: kind, alts: lits.lit.alts}) }
 				t := conj(other.bind(), clause{{cls: other.cls(c), text: anyText, fact: vfact(other),
 					test: rightTest(test("deepany"))}})
@@ -563,10 +564,11 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			b.use(other, fieldElementIndex)
 			bind := conj(L.bind(), R.bind())
 			alts, ix := it.field(fieldElementAlts), other.field(fieldElementIndex)
-			t := conj(bind, clause{{cls: c, text: regoDeepAny(alts, ix), fact: vfact(it),
-				test: pairTest("deepany", it, other), once: onceText(it, other, regoCompare(compareDeepAny, alts, ix))}})
-			f := conj(bind, clause{{cls: c, text: regoDeepNone(alts, ix), fact: vfact(it),
-				test: pairTest("deepnone", it, other), once: onceText(it, other, regoNotCompare(compareDeepAny, alts, ix))}})
+			holds, fails, holdsOnce, failsOnce := lookupText(lookupElementAltsInElementIndex, lookupItem{text: alts}, ix)
+			t := conj(bind, clause{{cls: c, text: holds, fact: vfact(it),
+				test: pairTest("deepany", it, other), once: onceText(it, other, holdsOnce)}})
+			f := conj(bind, clause{{cls: c, text: fails, fact: vfact(it),
+				test: pairTest("deepnone", it, other), once: onceText(it, other, failsOnce)}})
 			return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
 		}
 		// With literals on one side, each literal gets a clause of its own,
@@ -587,9 +589,10 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			var ts dnf
 			var f clause
 			for _, k := range lits.lit.own {
-				ts = append(ts, conj(ref.bind(), clause{{cls: ref.cls(clsIndexIn), text: lit(k) + " in " + ks,
+				holds, fails, _, _ := lookupText(lookupLiteralInElementKeys, lookupItem{text: lit(k)}, ks)
+				ts = append(ts, conj(ref.bind(), clause{{cls: ref.cls(clsIndexIn), text: holds,
 					fact: vfact(ref), test: refTest(ref, &test{kind: "has", val: k})}}))
-				f = append(f, expr{cls: ref.cls(clsCheck), text: "not " + lit(k) + " in " + ks, fact: vfact(ref),
+				f = append(f, expr{cls: ref.cls(clsCheck), text: fails, fact: vfact(ref),
 					test: refTest(ref, &test{kind: "nothas", val: k})})
 			}
 			return out(spectables.RuleContainsAny, union(ts), dnf{conj(ref.bind(), f)})
@@ -611,14 +614,13 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			}
 			return nil
 		}
-		anyOnce, noneOnce := onceText(it, other, regoCompare(compareAny, own, keys)),
-			onceText(it, other, regoNotCompare(compareAny, own, keys))
+		holds, fails, holdsOnce, failsOnce := lookupText(lookupOwnKeyInElementKeys, lookupItem{text: v, walks: own}, keys)
+		anyOnce, noneOnce := onceText(it, other, holdsOnce), onceText(it, other, failsOnce)
 		t := conj(bind, clause{{cls: c, text: fmt.Sprintf("some %s in %s", v, own), fact: vfact(it),
 			test: pair("overlap"), once: anyOnce},
-			{cls: c, text: fmt.Sprintf("%s in %s", v, keys), fact: vfact(other), test: pairTest("noop", it, other),
-				once: anyOnce}})
+			{cls: c, text: holds, fact: vfact(other), test: pairTest("noop", it, other), once: anyOnce}})
 		f := conj(bind, clause{{cls: c, fact: vfact(it), test: pair("disjoint"),
-			text: fmt.Sprintf("every %s in %s { not %s in %s }", v, own, v, keys), once: noneOnce}})
+			text: fmt.Sprintf("every %s in %s { %s }", v, own, fails), once: noneOnce}})
 		return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
 	}
 	return tpl{}, false
@@ -817,15 +819,13 @@ func (b *tb) eqAll(x, y *side) (t, f, tOnce, fOnce string) {
 	if sharedLeft(x, y) {
 		b.use(x, fieldEqIDs)
 		b.use(y, fieldEqAlts)
-		ids := x.field(fieldEqIDs)
-		found := regoIDsFound(y.field(fieldEqAlts), ids, false)
-		return fmt.Sprintf("%s == %s[0]", found, ids), fmt.Sprintf("%s != %s[0]", found, ids), "", ""
+		t, f, _, _ = lookupText(lookupEqAltsInEqIDs, lookupItem{text: y.field(fieldEqAlts)}, x.field(fieldEqIDs))
+		return t, f, "", ""
 	}
 	b.use(x, fieldEqAlts)
 	b.use(y, fieldEqIndex)
-	xa, yi := x.field(fieldEqAlts), y.field(fieldEqIndex)
-	return regoEqAll(xa, yi), regoEqNotAll(xa, yi), onceText(x, y, regoCompare(compareEq, xa, yi)),
-		onceText(x, y, regoNotCompare(compareEq, xa, yi))
+	t, f, tOnce, fOnce = lookupText(lookupEqAltsInEqIndex, lookupItem{text: x.field(fieldEqAlts)}, y.field(fieldEqIndex))
+	return t, f, onceText(x, y, tOnce), onceText(x, y, fOnce)
 }
 
 // rightTest moves the reference of a test of refTest to the right: a test

@@ -551,29 +551,6 @@ func regoDeepNotAll(alts, ix string) string {
 	return fmt.Sprintf("count([d | some d in %s; every a in d { %s }]) > 0", alts, deepMiss("a", ix))
 }
 
-// literalDeepAny returns the Rego texts of deepAny over the alternatives of
-// literals and an index ix, and of its negation. A literal whose deeps have no
-// texts equals an element exactly where ix holds its shape, so a lookup of
-// the shape takes the place of a pass over the texts.
-func literalDeepAny(alts [][]deep, ix string) (anyText, noneText string) {
-	var shapes []*ast.Term
-	for _, ds := range alts {
-		for _, d := range ds {
-			if len(d.texts) > 0 {
-				a := altsTerm(alts).String()
-				return regoDeepAny(a, ix), regoDeepNone(a, ix)
-			}
-			shapes = append(shapes, ast.StringTerm(d.shape))
-		}
-	}
-	if len(shapes) == 1 {
-		return fmt.Sprintf("%s[%s]", ix, shapes[0]), fmt.Sprintf("not %s[%s]", ix, shapes[0])
-	}
-	set := ast.SetTerm(shapes...).String()
-	// the comprehension keeps s local, so two such rows share a clause
-	return fmt.Sprintf("count([s | some s in %s; %s[s]]) > 0", set, ix), fmt.Sprintf("every s in %s { not %s[s] }", set, ix)
-}
-
 // regoEqAll is the Rego text that holds where each of the deeps ds has an
 // equal deep in ix; regoEqNotAll its negation.
 func regoEqAll(ds, ix string) string {

@@ -41,11 +41,12 @@ import (
 // it, not where the module merely holds it: a call guarded by a length of at
 // most one never runs on a list that grows. The cases over resource.a or a
 // literal compare the growing list with a value the item looks up in the
-// shared list's index, and the module of some case holds each lookup of
-// lookups; the test fails naming a lookup no module holds. A lookup counts
-// where the module text holds it, since an item's lookup leaves no trace in
-// the bulk. Each item evaluates the true rail, in allow,
-// and the false rail, in maybe. The source of a list decides no cost here:
+// shared list's index, and the module of some case, or of a condition in
+// textOnly, looks each row of lookups up in an index of the growing list; the
+// test fails naming a row no module does. A lookup counts where the module
+// text holds it, since an item's lookup leaves no trace in the bulk. Each
+// item evaluates the true rail, in allow, and the false rail, in maybe. The
+// source of a list decides no cost here:
 // TestNoModuleWalksAListTheItemsOfABulkShare checks every source by the text
 // of its module.
 func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
@@ -82,21 +83,36 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, true, false},
 		{"subject.g IS SUBSET resource.a", "subject.g", `"%s"`, 1, true, false},
 		{"resource.a IS SUBSET subject.g", "subject.g", `"%s"`, 1, false, true},
-		{"subject.g CONTAINS 'zz'", "subject.g", `"%s"`, 1, false, false},
 		{"'zz' IS SUBSET subject.g", "subject.g", `"%s"`, 1, false, false},
 	}
-	ran := map[comparePath]bool{}
+	// textOnly are the conditions whose lookups into the growing list run
+	// only where it holds one element, so no bulk measures them; their
+	// modules count toward the lookups alone. A literal is looked up in an
+	// element_index by its shape or by its deeps only under SINGLE_ODD.
+	textOnly := []string{"subject.g CONTAINS 'zz'", "subject.g CONTAINS '1.0'"}
 	looked := map[lookupPair]bool{}
-	done := 0
-	for _, c := range cases {
-		m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", c.cond, listOperandPIPs), table(t),
+	lookUp := func(cond, shared string) *Module {
+		m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", cond, listOperandPIPs), table(t),
 			agentOptions())
 		if err != nil {
-			t.Fatalf("Generate(%s): %v", c.cond, err)
+			t.Fatalf("Generate(%s): %v", cond, err)
 		}
-		for p := range moduleLookups(m.Text + "\n" + m.DecisionText) {
-			looked[p] = true
+		for p, sites := range moduleLookups(m.Text + "\n" + m.DecisionText) {
+			for _, site := range sites {
+				if readsList(site.index, shared) {
+					looked[p] = true
+				}
+			}
 		}
+		return m
+	}
+	for _, cond := range textOnly {
+		lookUp(cond, "subject.g")
+	}
+	ran := map[comparePath]bool{}
+	done := 0
+	for _, c := range cases {
+		m := lookUp(c.cond, c.shared)
 		name := fmt.Sprintf("%s/%s/other of %d", c.elem, c.cond, c.other)
 		if c.resourceList {
 			name += "/resource list"
@@ -130,11 +146,23 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(lookups)) {
-		if l := lookups[name]; !looked[lookupPair{l.item, l.index}] {
-			t.Errorf("lookup %q is in the module of no case", name)
+	rows := tableLookups(t)
+	for _, p := range slices.SortedFunc(maps.Keys(rows), func(a, b lookupPair) int {
+		return strings.Compare(rows[a], rows[b])
+	}) {
+		if !looked[p] {
+			t.Errorf("no case looks up %q in an index of the growing list", rows[p])
 		}
 	}
+}
+
+// readsList reports whether the reference ref, as moduleLookups returns it,
+// reads a field of the list name: p_<var>.<field> for a PIP, whose var is
+// name with dots replaced, or <field>["<name>"] for the subject and a claim,
+// whose key moduleLookups passes through referenceName.
+func readsList(ref, name string) bool {
+	return strings.HasPrefix(ref, "p_"+strings.ReplaceAll(name, ".", "_")+".") ||
+		strings.HasSuffix(ref, `["`+referenceName(name)+`"]`)
 }
 
 // walkedOnly holds the kinds no case runs looking up a list that grows, and
