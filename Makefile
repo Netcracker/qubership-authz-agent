@@ -60,13 +60,28 @@ test-jayway:
 	JAYWAY_CLASSPATH="$$(cat $(JAYWAY_DIR)/target/classpath.txt)" go test -count=1 -tags jayway -run Jayway ./internal/jsonpath/
 
 # complexity-tests: run the tests that check how the cost of an act grows with
-# the size of its input, in every package with a test file under the
-# complexity build tag. They measure the bytes and the CPU time of the whole
-# process and take over a minute, so go test ./... leaves them out.
-COMPLEXITY_PACKAGES = $(sort $(dir $(shell git grep --untracked -lw -e '^//go:build .*complexity' -- '*_test.go')))
+# the size of its input: in each package, the Test functions of its *_test.go
+# files under the complexity build tag, and no other test of the package,
+# which go test ./... runs already. They measure the bytes and the CPU time of
+# the whole process and take minutes, so go test ./... leaves them out. The
+# packages run one after another, and the target fails where any of them does.
+# COMPLEXITY_TIMEOUT stops a hung test with a goroutine dump before the CI
+# job's own limit kills it without one.
+COMPLEXITY_TIMEOUT ?= 20m
+COMPLEXITY_FILES = $(shell git grep --untracked -lw -e '^//go:build .*complexity' -- '*_test.go')
+COMPLEXITY_PACKAGES = $(sort $(dir $(COMPLEXITY_FILES)))
+# complexity_tests is the -run alternation of the Test functions that the
+# tagged files of the package directory $(1) declare.
+complexity_tests = $(shell git grep --untracked -h -o -E '^func Test[A-Za-z0-9_]+' -- \
+	$(foreach f,$(COMPLEXITY_FILES),$(if $(filter $(1),$(dir $(f))),$(f))) | sed 's/^func //' | sort -u | paste -sd'|' -)
 complexity-tests:
 	@test -n "$(COMPLEXITY_PACKAGES)" || { echo "complexity-tests: no *_test.go file has a //go:build line with the complexity tag" >&2; exit 1; }
-	go test -count=1 -tags complexity $(addprefix ./,$(COMPLEXITY_PACKAGES))
+	@status=0; $(foreach p,$(COMPLEXITY_PACKAGES),\
+	tests='$(call complexity_tests,$(p))'; \
+	if [ -z "$$tests" ]; then echo "complexity-tests: no func Test in the tagged files of $(p)" >&2; status=1; \
+	else echo "go test -count=1 -timeout $(COMPLEXITY_TIMEOUT) -tags complexity -run '^($$tests)$$' ./$(p)"; \
+	go test -count=1 -timeout $(COMPLEXITY_TIMEOUT) -tags complexity -run "^($$tests)\$$" ./$(p) || status=1; fi;) \
+	exit $$status
 
 # fuzz-checkfilter: fuzz FuzzCheckFilter for FUZZTIME, which draws a tree from
 # the fuzzer's bytes and fails where check/filter and check/resource differ,

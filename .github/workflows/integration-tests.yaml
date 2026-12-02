@@ -216,7 +216,11 @@ jobs:
   complexity:
     name: Complexity tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Five minutes over COMPLEXITY_TIMEOUT in the Makefile, which counts from
+    # the start of each package's test binary: the checkout, the Go setup, the
+    # compilation, and the packages that run before a hung one fit in them, so
+    # go test dumps its goroutines before the job is killed.
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
