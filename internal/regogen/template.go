@@ -527,8 +527,10 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		structured := func(c spectables.Class) bool {
 			return c == spectables.ClassNested || c == spectables.ClassNullElement || c == spectables.ClassObject
 		}
-		// two GENERAL answers of several values may each hold a list or an
-		// object, whatever their class says
+		// two PIP answers of several values may each hold a list or an
+		// object, whatever their class says: a GENERAL or FILTERED answer
+		// may, and a HEADER answer of strings alone compares the same either
+		// way
 		bothPIPLists := cl == spectables.ClassPIPList && cr == spectables.ClassPIPList
 		if structured(cl) || structured(cr) || bothPIPLists {
 			// a list or an object takes part, so elements are equal as eq
