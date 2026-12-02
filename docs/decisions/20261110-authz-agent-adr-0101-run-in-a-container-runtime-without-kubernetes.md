@@ -153,101 +153,36 @@ Adds no requirement. The base image ships `curl`, so the image meets R36 as long
 
 ### Justification
 
-No rule on the agent, its image, or the duties of R33 depends on Docker. The agent and its image need only what an OCI
-container runtime provides, so the container target is defined by those capabilities, and Docker Compose appears only in
-the example (R34). The agent needs neither root nor a writable root file system, and R4 keeps it so.
+No rule depends on Docker: the container target is defined by what an OCI container runtime can do, and Docker Compose
+appears only in the example (R34). An installation on this target may have no API server, and a provider `kubernetes`
+would keep the agent waiting for keys that it cannot get (ADR-0104 R25, ADR-0091 R14), so the agent runs without one
+(R5). The agent needs neither root nor a writable root file system, and R4 keeps it so.
 
-The token for the API server and the topology file exist only in a cluster, and an installation on the container target
-may have no API server at all. A provider `kubernetes` would still be a required source (ADR-0104 R6, R25), and the
-agent would wait for the keys of an API server that such an installation does not have (ADR-0091 R14). So R5 requires
-the agent to work without one, whichever type the provider `identity-provider` has.
+A runtime restarts a container only when its process exits, and kills one that outlives its stop timeout. So the agent
+exits on a failure it does not recover from (R32), and stops within 10 seconds of `SIGTERM` or Ctrl-C, a bound that the
+runtime waits out (R31, R33). Docker and Podman report the health of a container only through a command run inside it,
+so the image keeps `curl` for every uid that R4 allows (R36).
 
-Kubernetes restarts a container whose liveness probe fails, and waits for the grace period of the Pod after `SIGTERM`.
-The container target guarantees a restart only when the process exits, and a kill when the container does not stop
-within the wait of the runtime. So the agent exits on a failure it does not recover from (R32), and it stops within a
-bound that the runtime waits out (R31, R33). `docker run` with a terminal passes Ctrl-C to the container as `SIGINT`, so
-that stop has the same bound (R31). Docker waits 10 seconds by default from the moment it sends the signal to the
-container, the same 10 seconds that R31 gives the agent, so the Compose example waits longer (R33, R34). A pause before
-`SIGTERM` lets the endpoints of the Services of a Pod drop it before the agent stops accepting connections. The
-container target has no such endpoints, and while the one agent is replaced the authorization checks stop anyway, so
-nothing waits there (R33). Docker reports the health of a container only through a healthcheck, and a healthcheck that
-passed while `/ready` reports the agent not ready would let `docker compose up --wait` go on with an agent that is not
-ready (R33, R34). Docker and Podman run a healthcheck as a command inside the container, so the image keeps `curl` for
-it, runnable under every uid that R4 allows (R36).
+R33 lists what Kubernetes and the chart provide, so that nothing the agent relies on goes without an owner or a record
+of its loss. Most rows follow from one change: what the cluster held, the operator holds. The configuration becomes
+files of the host instead of ConfigMaps and Secrets behind the access control of the API server, and whoever can write a
+provider file, a CA, the environment, or the agent's token file, or controls the runtime, can make the agent trust keys
+or servers of their own; so only the operator may. Two duties have reasons a reader would not guess. The agent fetches
+the keys of its providers before it opens either surface, so a liveness check that does not wait for the start restarts
+an agent that is only starting, again and again. A bind mount of a single file keeps showing the file that a rename on
+the host replaced, so the token file is renewed in a way that reaches the container.
 
-Every facility that Kubernetes and the chart provide falls to the agent, the runtime, or the operator, or is lost, and
-the container page tells the operator which duties are theirs (R33). The chart runs the container hardened, and R4 lets
-the operator do the same with the user of the image or a uid in group 0 (R33). The container target does not restart a
-container that hangs without exiting, so the monitoring of the installation checks its liveness on `/health`, whose
-answer keys and tenant-manager do not change (ADR-0091 R18), and restarts it, and the internal surface is reachable from
-the monitoring and from no other host (R33). The agent fetches the keys of its providers before it opens either surface,
-so `/health` refuses connections for the whole start, and where Keycloak is slow or unreachable, each request for keys
-first waits out its timeout. A check from the moment the container starts would restart an agent that is only starting,
-and the new container would start the same way, so the check waits for the start and restarts the container only after
-consecutive failures (R33). The agent reads the provider files only at start (ADR-0104 R5), and nothing on the container
-target restarts it when they change, so the operator does. The agent adds no realm to `readinessRealms` (ADR-0104 R13).
-A provider file that leaves out the realm of the M2M clients lets the agent report ready before it holds a key of that
-realm, and `docker compose up --wait` and the dependent containers then go on. The chart lists a realm by default for
-this reason (ADR-0105 R16), and on the container target the operator does (R33). A runtime keeps the environment that a
-container was created with, so a changed environment variable reaches the agent only in a new container (R33). The agent
-sets its Go memory limit from the memory limit of its container, so without a limit on the container a large policy set
-can grow until the OOM killer of the host picks a process (R33). Without a CPU limit the agent can take every CPU of the
-host from the TLS proxy on the same host (R33). The limit on ephemeral storage of the chart bounds what a container
-writes to its node; nothing on the container target bounds what a container writes to its volumes (R33). Nothing on the
-container target reserves CPU, memory, or ephemeral storage for a container, as the requests of the chart do on a node,
-so the other containers of the host can take them from the agent (R33). Token checks compare `exp` and `nbf` with the
-host clock, with a leeway of 30 seconds (ADR-0091 R44), and a clock that is further off makes the agent refuse valid
-tokens or accept expired ones; any way of keeping time meets the duty (R33). A bind mount keeps the owner and the mode
-of each file of the host, so a credential that another user of the host can read stays readable to that user while the
-agent uses it (R33). In a cluster the access control of the API server decides who may change the ConfigMaps and Secrets
-that hold the configuration of the agent. On the container target that configuration is files of the host. A user who
-can write a provider file can add an issuer with keys of their own and, after the next restart, sign tokens that the
-agent accepts for any subject and tenant; one who can write the CAs can have the agent trust a server of their own in
-place of Keycloak or the policy source, one who can write the environment of the container can point the agent at a
-Keycloak or a policy source of their own, one who can write the agent's token file chooses the token that the agent
-presents to its recipients, and one who can write the file that defines the container can mount provider files of their
-own. A user who can write a directory on the path to such a file can replace it without writing the file itself, and a
-user who controls the runtime, such as a member of the group `docker`, can re-create the container with mounts of their
-own. So only the operator changes those files and controls the runtime (R33). On the container target nothing writes the
-agent's token file, so an operator whose recipients accept the client credentials token has the agent send that, and one
-whose recipients accept only Kubernetes tokens writes and renews the file as ADR-0096 R24 requires. A bind mount of the
-file itself keeps showing the container the file that a rename on the host replaced, so the page names a way of renewing
-that reaches the container (R33). An operator who copies the settings of a Kubernetes installation can carry
-`M2M_AUTH_MODE` over without the inputs that the value needs, and the agent then stops the start, so the page names the
-values and what each needs (R33).
+The public surface takes bearer tokens over plain HTTP, and TLS stays outside the agent, as the architect decided. On a
+network that another container or host can read, those tokens and the agent's own calls are exposed: with the `NET_RAW`
+that Docker grants by default, a container on a shared network can capture or spoof traffic, and an `http` key URL lets
+anyone on the path sign tokens that the agent accepts. Which networks a path crosses depends on how the runtime connects
+its ends, so the record states the property, a private path, and the container page names setups that have it (R33). The
+TLS proxy keeps the limits of the gateways of the chart, which publish `check/filter` on the internal gateway alone
+(R33).
 
-The public surface takes bearer tokens over plain HTTP. A proxy on another host would send them over the host network in
-clear text, and any host that reaches the published port could call the agent past the proxy, so the proxy runs on the
-same host (R33). The chart publishes every check route on the internal gateway of the platform, and every check route
-other than `check/filter` under `/access/v1` and `/access/v2` on its public and private gateways, so no gateway gives a
-client outside the cluster the filter routes. It publishes no other path of the public surface on any gateway. A TLS
-proxy that forwards every path would let any of its clients reach the filter routes and those other paths, so the
-operator has the proxy keep the limits of the gateways on its listeners (R33). TLS stays outside the agent for its
-clients, as the architect decided. Inside a cluster a call to `http://identity-provider:8080` stays in the cluster
-network. On the container target Keycloak, tenant-manager, and the policy source often run on other hosts. An `http` key
-URL there lets anyone on the path serve keys of their own and sign tokens that the agent accepts for any subject and
-tenant. An `http` token endpoint sends the client secret in clear text, and the agent sends its own token to the policy
-source and to tenant-manager, whose answer chooses the policy data of the default tenant (ADR-0093 R11, R13). On the
-same host, another container can read the path between the agent and a peer wherever it shares a network that the path
-crosses. Docker grants `NET_RAW` to a container by default. With it, a container on a container network that the path
-crosses can spoof ARP replies or capture packets, and so can a container on the host network where the path crosses an
-interface of the host. Either can then read the tokens between the proxy and the agent, or answer in place of a service
-that the agent calls over `http`. Which networks a path crosses depends on how the runtime connects the two: a shared
-network namespace, a container network, a port that it publishes, or the host network. So the record states the
-property, a private path, and the container page names setups that have it (R33). A client container on the same host
-that reaches the public surface over a network that other containers share sends its bearer token where they can read
-it, as the proxy would over such a network, so a client reaches the public surface only through the proxy or over a
-private path of its own (R33). Plain HTTP runs only over a private path: between the agent and the TLS proxy, and
-between the agent and a service that it calls. The operator uses `https` for every other service (R33).
-
-Every HTTPS request of the agent verifies the certificate against the system roots alone (ADR-0106 R1), and the system
-roots hold the CAs directly under `/tmp/cert` as they are when the container starts (ADR-0106 R6). So the operator puts
-a private CA there and restarts the container after a change. `SSL_CERT_FILE` and `SSL_CERT_DIR` tell Go where to read
-the system roots, and ADR-0106 R6 holds while they keep the values of the image, so the operator leaves them at those
-values. ADR-0106 R6 takes only the CA files that the agent's process can list and read, so the operator keeps them
-readable. A mount or a volume over a directory of the system roots can hide the CAs of the image, or keep the CA bundle
-of an earlier image or a CA that the operator removed, so the page names a setup that keeps the system roots as ADR-0106
-R6 states (R33).
+A private CA reaches the agent only through the system roots (ADR-0106 R1), which ADR-0106 R6 builds from `/tmp/cert` at
+the start of the container. So the operator's part is the files, the variables of the image left as they are, and a
+restart after a change (R33).
 
 A reader looks in the README files for how to run the agent, so both link the container page, and a sentence that ties
 the agent to Kubernetes would send that reader away (R28).
