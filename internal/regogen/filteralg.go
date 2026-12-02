@@ -49,9 +49,9 @@ import (
 //
 // A set the agent cannot write as a predicate shrinks A and never grows it,
 // so the filter never returns a row the check would deny. D may grow for the
-// same reason: a D the agent cannot write is unknown, and subtracting it
-// leaves of A only the rows of its exception ([rows]), none where it has no
-// exception.
+// same reason: a D the agent cannot write is unknown. Subtracting an unknown
+// D from A leaves only the rows of A that the exception of D names ([rows]),
+// and leaves no row where D has no exception.
 
 // rowKind is what a set of rows is.
 type rowKind int
@@ -108,13 +108,19 @@ func unionRows(xs ...rows) rows {
 	return u.rows()
 }
 
-// rowsUnion is the union [unionRows] builds, of kind rowsNone, rowsSome,
-// rowsNot, or rowsUnknown. groups are the distinct groups of rowsSome. A
-// union of rowsNot or rowsUnknown is first the one operand that made it so,
-// in first; once another operand joins, it is the operands of an AND in
-// parts: the rows rowsNot leaves out, or the exception of rowsUnknown.
-// noExcept marks rowsUnknown without an exception, which no later operand
-// but every row changes.
+// rowsUnion is the union [unionRows] builds. Its kind is rowsNone, rowsSome,
+// rowsNot, or rowsUnknown; a union of every row returns from [unionRows]
+// before it reaches the builder.
+//
+// For rowsSome, groups holds the distinct groups of the operands.
+//
+// For rowsNot or rowsUnknown, first holds the operand that gave the union
+// this kind, while it is the only such operand. Once another operand joins,
+// parts holds the operands of an AND: for rowsNot, the sets of rows that
+// each operand leaves out; for rowsUnknown, the exception of each operand.
+//
+// noExcept marks a union of kind rowsUnknown that has no exception. No
+// operand added after it changes the union.
 type rowsUnion struct {
 	kind     rowKind
 	groups   []*fexpr
@@ -259,10 +265,11 @@ type filterEval struct {
 	sub    *substituter
 	// belowUnknown is set while a node whose target is unknown is evaluated.
 	belowUnknown bool
-	// once holds what each node marked [fnode.passFree] gave in the first
-	// pass that evaluated it, and vetoed the nodes whose vetoes are
-	// collected, so that later passes reuse them.
-	once   map[*fnode]pair
+	// once holds the pair of each node marked [fnode.passFree], from the
+	// first pass that evaluated it. Later passes reuse the pair.
+	once map[*fnode]pair
+	// vetoed holds the nodes marked passFree whose vetoes have been
+	// collected. Later passes skip them.
 	vetoed map[*fnode]bool
 	// kidsVetoed holds the nodes whose kids have had their vetoes collected
 	// in some pass, after which a pass visits only their passKids.

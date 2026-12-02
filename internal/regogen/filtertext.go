@@ -856,12 +856,14 @@ func (c *customTerm) object() *jsonvalue.Object {
 type pathNames struct {
 	// paths maps each path to the predicate there, as JSON.
 	paths map[string]string
-	// filled holds, for each key of a rule, how many of its paths, the key
-	// followed by nothing, #2, #3, and so on, are all taken, and first, for
-	// each predicate among them, the earliest that holds it; paths only
-	// grows, so neither changes but by extending it.
+	// filled holds, for each key of a rule, the length of the run of its
+	// paths that are taken: the key itself, then key#2, key#3, and so on.
 	filled map[string]int
-	first  map[string]map[string]int
+	// first holds, for each key and each predicate in that run, the number
+	// of the earliest path that holds the predicate.
+	first map[string]map[string]int
+	// paths only grows, so a run only extends and an entry of first never
+	// changes once written.
 }
 
 // at is the n-th path of key: key itself for 1, key#n after it.
