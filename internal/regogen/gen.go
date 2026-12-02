@@ -1195,20 +1195,22 @@ func (g *gen) manyFailedTargets(n *node) dnf {
 	return g.product(two, g.refRule(union(denials...), prefixAnd, false))
 }
 
-// failedTarget is where the target of a node is unknown through a failed
-// source and the targets above it are not false (at), where the target
-// alone is (own), and whether the node can deny ([gen.canDeny]).
+// failedTarget is a target of a node that reads a failed source. at is where
+// the target is unknown through the failed source and the targets above it
+// are not false. own is where the target is unknown through the failed
+// source, whatever the targets above it are. denies is set where the node can
+// deny ([gen.canDeny]).
 type failedTarget struct {
 	at, own dnf
 	denies  bool
 }
 
 // failedTargets returns a [failedTarget] for each node at or below n whose
-// target reads a failed source, starting from reach. Below an iterate, at is
-// where this holds in some pass of the iterate, and twice holds, for each
-// such target whose own value reads the pass, where it holds in two or more
-// passes. A target whose own value reads no pass has one value in every pass
-// that reaches it.
+// target reads a failed source; reach is where the targets above n are not
+// false. Below an iterate, at is where the target is unknown in some pass of
+// the iterate, and twice holds, for each such target whose own value reads
+// the pass, where it is unknown in two or more passes. A target whose own
+// value reads no pass has one value in every pass that reaches it.
 func (g *gen) failedTargets(n *node, reach dnf) (out []failedTarget, twice []dnf) {
 	if n.tgt != nil {
 		if n.tgt.fails {
@@ -1258,11 +1260,12 @@ func (g *gen) failedTargets(n *node, reach dnf) (out []failedTarget, twice []dnf
 }
 
 // canDeny reports whether n may be a denial: a DENY rule whose condition is
-// not false on every request; a set or a policy unknown by itself; or one
-// whose algorithm gives a denial where no child applies or a child permits,
-// or where a child denies and a child can. A simplified policy and an ALLOW
-// rule only permit. An algorithm the export does not name counts as one that
-// can deny.
+// not false on every request; a node whose decision may be unknown by itself
+// ([node.own]), such as an iterate whose permission scope may fail, since its
+// bounds there include a denial; or a set or a policy whose algorithm gives a
+// denial where no child applies or a child permits, or where a child denies
+// and a child can. A simplified policy and an ALLOW rule only permit. An
+// algorithm the export does not name counts as one that can deny.
 func (g *gen) canDeny(n *node) bool {
 	if d, ok := g.canDenyMemo[n]; ok {
 		return d
