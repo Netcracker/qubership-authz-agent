@@ -2662,6 +2662,29 @@ func TestARepeatedIDAndAnIterateSetHaveLabelsOfTheirOwn(t *testing.T) {
 	}
 }
 
+// A leaf joins a subject group only where the group can answer every test of
+// its rails in Go; a test of another kind leaves the leaf to its rails.
+func TestALeafWithATestTheGroupsDoNotAnswerJoinsNoGroup(t *testing.T) {
+	rail := func(kind string) dnf { return dnf{{{cls: clsCheck, text: kind, test: &test{kind: kind}}}} }
+	for _, tc := range []struct {
+		name string
+		t, f string
+		want bool
+	}{
+		{"has and nothas", "has", "nothas", true},
+		{"a null guard on the true rail", "non0", "nothas", false},
+		{"a negated equality of two references on the false rail", "eqref", "noteqref", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := leafRails{t: rail(tc.t), f: rail(tc.f), subjectOnly: true}
+			if got := l.grouped(); got != tc.want {
+				t.Errorf("grouped() of a leaf with %s on the true rail and %s on the false = %t, want %t",
+					tc.t, tc.f, got, tc.want)
+			}
+		})
+	}
+}
+
 // A subject group is named by a hash of its factors, and its membership names
 // the comparisons it holds.
 func TestASubjectGroupIsNamedByItsContent(t *testing.T) {

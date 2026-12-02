@@ -72,14 +72,25 @@ type Group struct {
 	factorIDs []int
 }
 
+// groupTests are the kinds of test that [test.holds] answers, and so the
+// only ones a subject group holds. A leaf with any other, such as the null
+// guard of a list (non0) or the negated equality of two references
+// (noteqref), joins no group and is answered by its rails.
+var groupTests = map[string]bool{"m2m": true, "noop": true, "has": true, "nothas": true, "eq": true,
+	"ne": true, "in": true, "notin": true, "none": true, "rel": true, "relref": true, "nonum": true,
+	"match": true, "nomatch": true, "subset": true, "unmatched": true, "nonempty": true, "emptyleft": true,
+	"state": true, "cls": true, "clsin": true, "eqref": true, "neref": true, "inref": true, "notinref": true,
+	"overlap": true, "deepany": true, "deepnone": true, "disjoint": true}
+
 // subjectClauses returns the tests of every clause of d, and false when an
-// expression has none.
+// expression has none or has one that [test.holds] does not answer
+// ([groupTests]).
 func subjectClauses(d dnf) ([][]*test, bool) {
 	out := make([][]*test, 0, len(d))
 	for _, c := range d {
 		ts := make([]*test, 0, len(c))
 		for _, e := range c {
-			if e.test == nil {
+			if e.test == nil || !groupTests[e.test.kind] {
 				return nil, false
 			}
 			ts = append(ts, e.test)
@@ -574,13 +585,12 @@ func (t *test) holds(e *groupEval) bool {
 	var keys []string
 	var k *string
 	var st, cl string
-	var hasNull bool
 	var num *jsonvalue.Decimal
 	var text *string
 	if t.ref == memberFoldedRoles {
 		keys = e.in.FoldedRoles
 	} else if r, ok := e.rec(t.refIndex); ok {
-		keys, k, st, cl, hasNull, num, text = r.list(t.field), r.scalar(t.field), r.State, r.Class, r.HasNull, r.Number, r.Text
+		keys, k, st, cl, num, text = r.list(t.field), r.scalar(t.field), r.State, r.Class, r.Number, r.Text
 	}
 	right := func() ([]string, *string) {
 		if r, ok := e.rec(t.rightRefIndex); ok {
@@ -603,8 +613,6 @@ func (t *test) holds(e *groupEval) bool {
 		return k == nil || !slices.Contains(t.set, *k)
 	case "none":
 		return keys != nil && !slices.ContainsFunc(t.set, func(x string) bool { return e.contains(t.slot, keys, x) })
-	case "non0":
-		return !hasNull
 	case "rel":
 		return relHolds(t.val, num, t.num)
 	case "relref":
@@ -627,15 +635,13 @@ func (t *test) holds(e *groupEval) bool {
 		return cl == t.val
 	case "clsin":
 		return slices.Contains(t.set, cl)
-	case "eqref", "neref", "noteqref", "inref", "notinref":
+	case "eqref", "neref", "inref", "notinref":
 		rightKeys, rightKey := right()
 		switch t.kind {
 		case "eqref":
 			return k != nil && rightKey != nil && *k == *rightKey
 		case "neref":
 			return k != nil && rightKey != nil && *k != *rightKey
-		case "noteqref":
-			return k == nil || rightKey == nil || *k != *rightKey
 		case "inref":
 			return k != nil && rightKeys != nil && e.contains(t.rightSlot, rightKeys, *k)
 		default:
