@@ -38,9 +38,12 @@ import (
 // .../domainPolicies/PARITY_A` must not disturb what the same tenant uploaded
 // for PARITY_B. Each collection is the file [scopeFileName] names,
 // <prefix><tenant>@<domain>.json for every tenant, the default one included.
-// It holds the raw bytes of the last successful upload, so `cat` on it in a
-// running Pod returns exactly what the caller sent, and a restart re-parses it
-// through the same code path as the original request.
+// It holds the last successful upload as the caller sent it, or as the stub
+// rewrote it where it turned a number or a boolean into its text or trimmed
+// a PIP enum, so `cat` on it in a running Pod shows what was uploaded. A
+// restart binds it as an upload is bound, but does not run the checks of an
+// upload again: a file an earlier build wrote may hold what those checks now
+// refuse.
 
 // unreadableFile reports a file the store found and could not read, which
 // leaves the domain it holds out of what the stub serves.
@@ -207,7 +210,7 @@ func (s *store) loadFromDisk() {
 }
 
 // SetDomainPolicies replaces the policy collection that tenant uploaded for
-// domain. raw is the request body, stored verbatim.
+// domain. raw is the upload as [handlePutDomainPolicies] stores it.
 func (s *store) SetDomainPolicies(tenant, domain string, items []simplifiedPolicy, raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

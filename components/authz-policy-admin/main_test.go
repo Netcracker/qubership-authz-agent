@@ -296,6 +296,14 @@ func TestBuild_RequiresDeclaredPIPsWhenAsked(t *testing.T) {
 			t.Errorf(`build with %q = %v, want the error %q`, value, err, want)
 		}
 	}
+	const blank = `AUTHZ_POLICY_ADMIN_REQUIRE_DECLARED_PIPS "": expected one of true, false, yes, no, on, off, 1, 0`
+	if _, _, err := build("", "18090", defaultTenant, " "); err == nil || err.Error() != blank {
+		t.Errorf(`build with the boolean " " = %v, want the error %q`, err, blank)
+	}
+	if _, _, err := build("", "18090", " ", "false"); err == nil ||
+		!strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID") {
+		t.Errorf(`build with the default tenant ID " " = %v, want an error naming AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID`, err)
+	}
 	if _, _, err := build("", "18090", " "+defaultTenant+" ", "false"); err != nil {
 		t.Errorf("build with the default tenant ID padded with spaces = %v, want no error", err)
 	}

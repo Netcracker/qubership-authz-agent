@@ -121,7 +121,8 @@ func coerceTexts(raw []byte, items []map[string]any, texts []string, changed boo
 // bindPolicies decodes raw, a policy upload or a file the store wrote, into
 // policies, the way the checks read it: a key repeated in an item counts
 // with its last value, and a number or a boolean in a text field is replaced
-// by its text as [coerceTexts] replaces it.
+// by its text as [coerceTexts] replaces it. An item with a key that differs
+// from a field only in case is an error.
 func bindPolicies(raw []byte) ([]simplifiedPolicy, error) {
 	return bindItems[simplifiedPolicy](raw, policyTexts, "policy")
 }

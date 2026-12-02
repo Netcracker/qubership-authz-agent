@@ -101,8 +101,10 @@ type simplifiedPIP struct {
 	// stub is knowingly not a faithful double. Anything asserted through these
 	// fields proves the agent works, not that access-control would agree.
 	//
-	// Kept as raw JSON where the shape is polymorphic so the stub neither
-	// validates nor reshapes them: it is a pipe, and the agent owns the contract.
+	// Kept as JSON where the shape is polymorphic, so the stub does not
+	// validate them: it is a pipe, and the agent owns the contract. The stub
+	// keeps their JSON value, not their bytes: binding an upload re-encodes
+	// them, with keys sorted and <, >, and & escaped.
 	Query          map[string]string `json:"query,omitempty"`
 	Body           json.RawMessage   `json:"body,omitempty"`
 	TimeoutSeconds *int              `json:"timeoutSeconds,omitempty"`

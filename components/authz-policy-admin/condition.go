@@ -212,10 +212,11 @@ func readExport(sets []v3PolicySet) (*policyir.Export, error) {
 
 // agentReason returns the reason the agent gives in err for refusing one
 // uploaded policy, worded for the uploader, who names the policy and its
-// condition already and wrote no set, policy, or rule of the export: the
-// reason a condition does not parse without the condition, and the reason
-// the agent leaves out a probe export without the element, the isolation,
-// and the rule [toV3PolicySets] made up for the policy.
+// condition already and wrote no set, policy, or rule of the export. For a
+// condition that does not parse, it returns the parser's reason without the
+// condition. For a probe export the agent leaves out, it drops the element,
+// the isolation, and the rule id [toV3PolicySets] made up, and calls the
+// policy "the policy".
 func agentReason(err error) string {
 	if e, ok := errors.AsType[*policyir.SyntaxError](err); ok {
 		return e.Reason
