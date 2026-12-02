@@ -99,3 +99,72 @@ func TestAnUnevaluatedNodeWithAnUntranslatableTargetRejectsNoTenant(t *testing.T
 		}
 	}
 }
+
+// railScopeIterate is the iterate over the permission scope under
+// DENY_UNLESS_PERMIT.
+const railScopeIterate = `{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`
+
+// A set or a policy under an iterate that the agent does not evaluate, whose
+// target reads subject allowed, which the agent does not translate in a pass
+// of an iterate, rejects no tenant: its target is true, as for a form the
+// agent does not translate anywhere (ADR-0100 R15). The policy beside it in
+// the iterate decides the resource in check/resource and in check/filter. A
+// set the agent evaluates with that target still rejects the tenant, and an
+// unevaluated set outside an iterate keeps that target.
+func TestAnUnevaluatedNodeUnderAnIterateWithSubjectAllowedInItsTargetRejectsNoTenant(t *testing.T) {
+	const target = "subject allowed 'write' on resource"
+	for _, c := range []struct {
+		name     string
+		policies []string // the policies of the iterate
+		nested   []string // the sets of the iterate
+	}{
+		{"a set with a blank combiningAlgorithm", []string{railAllowPolicy},
+			[]string{railSet("blank", target, " ", "", []string{railAllowPolicy})}},
+		{"a set with an iterate over subject.roles", []string{railAllowPolicy},
+			[]string{railSet("ro", target, "DENY_UNLESS_PERMIT",
+				`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})}},
+		{"a policy isolated by its rule's pattern", []string{railAllowPolicy, railPolicy("bad", target, railBadPattern)},
+			nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sets := []string{railSet("it", "resourceType == 'doc'", "DENY_UNLESS_PERMIT", railScopeIterate, c.policies,
+				c.nested...)}
+			allow, decision, err := railAnswer(t, sets, railAnswered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !allow || decision != "permit" {
+				t.Errorf("allow(read) = %v, decision = %v; want true, permit", allow, decision)
+			}
+			fa, _ := filterCallsIn(t, sets[0], `{"pips": []}`, "doc", "read", nil,
+				&Scope{Passes: []map[string]Resolved{{}}})
+			if fa.Result != FilterAllow {
+				t.Errorf("filter = %s %v, want %s", fa.Result, fa.Text, FilterAllow)
+			}
+		})
+	}
+	t.Run("control: a set the agent evaluates under the iterate", func(t *testing.T) {
+		sets := []string{railSet("it", "resourceType == 'doc'", "DENY_UNLESS_PERMIT", railScopeIterate,
+			[]string{railAllowPolicy}, railSet("s", target, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy}))}
+		_, _, err := railAnswer(t, sets, railAnswered)
+		if err == nil || !strings.Contains(err.Error(), "subject allowed or denied inside iterate") {
+			t.Errorf("err = %v, want the generator's refusal of subject allowed inside iterate", err)
+		}
+	})
+	t.Run("control: an unevaluated set outside an iterate", func(t *testing.T) {
+		exp, err := policyir.FromRegular([]byte(`{"policySets": [`+
+			railSet("blank", target, " ", "", []string{railAllowPolicy})+`]}`), []byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, ok := exp.Trees["t1"]
+		if !ok {
+			t.Fatalf("no tree of t1: failed %v", exp.Failed)
+		}
+		if got := tree.Sets[0].Target.Disjuncts; len(got) != 1 || len(got[0]) != 1 {
+			t.Fatalf("target = %v, want subject allowed alone", got)
+		} else if _, ok := got[0][0].(policyir.Access); !ok {
+			t.Errorf("target = %#v, want subject allowed", got[0][0])
+		}
+	})
+}

@@ -643,8 +643,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 			eq, ne = ne, eq
 		}
 		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
-		rails.t = union(rails.t, prod(dnf{at}, dnf{eq}, true))
-		rails.f = union(rails.f, prod(dnf{at}, dnf{ne}, true))
+		rails.t = union(rails.t, prod(dnf{at}, dnf{eq}))
+		rails.f = union(rails.f, prod(dnf{at}, dnf{ne}))
 		return "eq with the right side read as []", nil
 	}
 	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
@@ -659,8 +659,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 			eq, ne = ne, eq
 		}
 		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
-		rails.t = union(rails.t, prod(dnf{at}, dnf{eq}, true))
-		rails.f = union(rails.f, prod(dnf{at}, dnf{ne}, true))
+		rails.t = union(rails.t, prod(dnf{at}, dnf{eq}))
+		rails.f = union(rails.f, prod(dnf{at}, dnf{ne}))
 		return "list_eq with the right side read as []", nil
 	}
 	if (op == spectables.OpEQ || op == spectables.OpNE) && lp.st == spectables.StateValue &&
@@ -706,7 +706,7 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		// resource as a failed source does, whether it is decided at
 		// generation or by the value
 		rails.threeValued = true
-		rails.failed = union(rails.failed, prod(dnf{conj(L.at(lps[i]), rightAt(R, rps[j]))}, tp.u, true))
+		rails.failed = union(rails.failed, prod(dnf{conj(L.at(lps[i]), rightAt(R, rps[j]))}, tp.u))
 	}
 	// same reports whether the cell's true rows are the same at every point
 	// of s whose record carries the fields they read, with the other side at
@@ -764,8 +764,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	} else if R != nil && !oddR && same(R, false) {
 		tr = R.bind()
 	}
-	rails.t = union(rails.t, prod(dnf{conj(tl, tr)}, tp.t, true))
-	rails.f = union(rails.f, prod(dnf{conj(gl, gr)}, tp.f, true))
+	rails.t = union(rails.t, prod(dnf{conj(tl, tr)}, tp.t))
+	rails.f = union(rails.f, prod(dnf{conj(gl, gr)}, tp.f))
 	if !g.opt.Report {
 		return "", nil
 	}
@@ -854,8 +854,8 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 			g = append(g, conj(R.bind(), clause{{cls: R.cls(clsCheck), text: R.field(fieldHasNull), fact: vfact(R)}}))
 			ends = conj(ends, R.bind(), clause{{cls: R.cls(clsCheck), text: "not " + R.field(fieldHasNull), fact: vfact(R)}})
 		}
-		tp.t, tp.f = prod(g, tp.t, true), prod(g, tp.f, true)
-		tp.u = union(prod(g, tp.u, true), dnf{ends})
+		tp.t, tp.f = prod(g, tp.t), prod(g, tp.f)
+		tp.u = union(prod(g, tp.u), dnf{ends})
 		tp.rules[spectables.RuleNullElementEnds] = true
 	}
 	if slices.Contains(cell.Outcomes, spectables.OutcomeU) && tp.u.isFalse() {
@@ -1004,9 +1004,9 @@ func (g *gen) rightListScalarOps(tp *tpl, R *side, rp point) error {
 	}
 	long := conj(R.bind(), clause{{cls: R.cls(clsCheck), text: R.field(fieldLength) + " > 1", fact: vfact(R)}})
 	short := conj(R.bind(), clause{{cls: R.cls(clsCheck), text: R.field(fieldLength) + " <= 1", fact: vfact(R)}})
-	tp.t = prod(dnf{short}, tp.t, true)
-	tp.f = prod(dnf{short}, tp.f, true)
-	tp.u = prod(dnf{short}, tp.u, true)
+	tp.t = prod(dnf{short}, tp.t)
+	tp.f = prod(dnf{short}, tp.f)
+	tp.u = prod(dnf{short}, tp.u)
 	switch outcome {
 	case spectables.OutcomeT:
 		tp.t = union(tp.t, dnf{long})

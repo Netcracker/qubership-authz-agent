@@ -295,7 +295,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 				out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "isolated: "+why))
 				t.sets = append(t.sets, &PolicySet{
 					ID: s.PolicySetID, Name: s.Name, Domain: s.Domain, ExternalID: s.ExternalID,
-					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: why,
+					Target: isolatedTarget(condition(s.Target, PlaceSetTarget, ""), PlaceSetTarget, false), Isolated: why,
 				})
 				continue
 			}
@@ -865,7 +865,7 @@ func isolatedSet(raw json.RawMessage, reason string) (*PolicySet, error) {
 	}
 	return &PolicySet{
 		ID: f.PolicySetID, Name: f.Name, Domain: f.Domain, ExternalID: f.ExternalID,
-		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget), Isolated: reason,
+		Target: isolatedTarget(condition(f.Target, PlaceSetTarget, ""), PlaceSetTarget, false), Isolated: reason,
 	}, nil
 }
 
@@ -940,7 +940,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		return ps, nil
 	}
 	ps.Nested = ps.Sets
-	ps.Target = isolatedTarget(ps.Target, PlaceSetTarget)
+	ps.Target = isolatedTarget(ps.Target, PlaceSetTarget, iterVar != "")
 	if why != "" && ps.Iterate != nil {
 		ps.IsolatedIterate = ps.Iterate.Var
 	}
@@ -1032,7 +1032,7 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 	if why != "" {
 		b.isolate(at, why)
 		return &Policy{ID: out.ID, Name: out.Name, Algorithm: out.Algorithm,
-			Target: isolatedTarget(target, PlacePolicyTarget), Isolated: why}, nil
+			Target: isolatedTarget(target, PlacePolicyTarget, iterVar != ""), Isolated: why}, nil
 	}
 	return out, nil
 }

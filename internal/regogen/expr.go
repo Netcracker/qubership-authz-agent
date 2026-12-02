@@ -143,12 +143,12 @@ func union(ds ...dnf) dnf {
 }
 
 // prod is a × b without the clauses that cannot hold.
-func prod(a, b dnf, prune bool) dnf {
+func prod(a, b dnf) dnf {
 	out := make(dnf, 0, len(a)*len(b))
 	for _, x := range a {
 		for _, y := range b {
 			c := conj(x, y)
-			if !prune || consistent(c) {
+			if consistent(c) {
 				out = append(out, c)
 			}
 		}
