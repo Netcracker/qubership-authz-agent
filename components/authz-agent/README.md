@@ -214,7 +214,8 @@ that answers 200.
 
 A `target`, `condition`, `combiningAlgorithm`, `effect`, `status`, `type`, or `ruleType` that is empty or holds only
 characters up to U+0020 isolates its node: a field of a rule or a policy isolates the policy, and a field of a set
-isolates the set. A check request that reaches it is denied with the decision unknown, and `/health` lists it with the
+isolates the set. The node's decision is unknown: a check request whose answer depends on it is denied with the
+decision unknown, one that another node permits whatever the node gives is allowed, and `/health` lists it with the
 reason `the <field> is blank`, after the rule that holds it where a rule does, as in
 `isolated: rule "r1": the condition is blank`. Leave the field out instead to get its default. Issue
 [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
@@ -277,9 +278,10 @@ their case.
 
 The regular expression a pattern stands for follows the RE2 syntax of the Go `regexp` package, not that of Java. A
 pattern that this syntax refuses, such as `a)|(b` or the backreference `(a)\1`, leaves its policy out of
-the evaluation: the policy, or the set whose target holds the pattern, fails permanently under its target, and the
-tenant's other policies are evaluated as usual. A set of simplified policies with such a pattern in a condition fails
-permanently as a whole. A decision that depends on it is denied with a reason that starts with `PIP resolution failed`.
+the evaluation: the decision of the policy, or of the set whose target holds the pattern, is unknown under its target,
+and the tenant's other policies are evaluated as usual. A set of simplified policies with such a pattern in a condition
+has an unknown decision as a whole. A decision that depends on it is denied with a reason that starts with
+`PIP resolution failed`; one that the other policies decide whatever it gives is decided by them.
 The tenant then counts as `failing`, and the internal `/health` names the set, the policy, and the pattern under
 `failures`.
 

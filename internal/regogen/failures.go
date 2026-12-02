@@ -80,20 +80,21 @@ func (e *RejectedError) Error() string {
 
 // Failure is a part of the tenant that the module cannot evaluate on any
 // request; the tenant stays in service, and the list is what a health check
-// reports. Every such part fails as a source, as a PIP whose call failed
-// does: where it is reached, the resource is denied with the decision
-// unknown, whatever the other parts give. A part marked [Failure.Filter] is
-// the exception: only check/filter reads it, and it denies the filter alone.
+// reports. A part marked [Failure.Filter] is read by check/filter alone.
 //
 // A set the legacy service never evaluates ([policyir.PolicySet.AlwaysFails]),
 // a set that a damaged export leaves unusable ([policyir.PolicySet.Isolated]),
 // and a set or a policy with a MATCH pattern or an operand the agent refuses
-// ([policyir.Policy.Isolated]) fail wherever their target lets them apply.
+// ([policyir.Policy.Isolated]) have a decision that is an unknown value of
+// ADR-0098 wherever their target lets them apply, and not a failed one: a
+// resource whose answer depends on that decision is denied with the decision
+// unknown, and one whose answer does not is decided by the other parts.
 //
 // A PIP a condition reads that the tenant does not declare, an isolated PIP
 // declaration ([policyir.PIP.Isolated]), or a PERMISSION_SCOPE PIP a condition
-// reads by its name rather than by a key is a failed value: it fails where a
-// rule's condition depends on it.
+// reads by its name rather than by a key is a failed value, as a PIP whose
+// call failed is: a rule whose condition depends on it denies the resource,
+// whatever the other parts give.
 //
 // Set, Policy, and PIP are cut as [policyir.Clip] cuts them, so the text a
 // Failure keeps has a bound that no ID, name, or url of the export moves.
@@ -109,8 +110,11 @@ type Failure struct {
 	Reason policyir.Text
 	// Filter is set where only check/filter reads the part: a filter
 	// predicate, a parameter of a customPredicate, or the PIP one of them
-	// names. Such a part denies the filter where its rule is reached and
-	// leaves check/resource as it is.
+	// names. check/resource reads no such part. Where its rule is reached
+	// under targets that hold, the filter is DENY (ADR-0099 R6); where a
+	// target on the rule's path is unknown, the rule gets the rows ADR-0099
+	// R9 gives a condition unknown on every row, and the algorithms combine
+	// them with its siblings'.
 	Filter bool
 }
 

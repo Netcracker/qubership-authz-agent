@@ -112,12 +112,9 @@ type genSet struct {
 	nested   []*genSet
 }
 
-// genTree is the sets of one tenant, t1, of resource type doc. failure, where
-// set, names the part of the tree that fails as a source for a subject, as
-// [genTree.reachedFailure] does for the parts it recognizes.
+// genTree is the sets of one tenant, t1, of resource type doc.
 type genTree struct {
-	sets    []*genSet
-	failure func(diffSubject) string
+	sets []*genSet
 }
 
 // The atoms of conditions and targets: GENERAL PIPs g and h (see
@@ -369,7 +366,7 @@ func (t *genTree) clone() *genTree {
 		}
 		return &c
 	}
-	out := &genTree{failure: t.failure}
+	out := &genTree{}
 	for _, s := range t.sets {
 		out.sets = append(out.sets, set(s))
 	}

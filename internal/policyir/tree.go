@@ -148,18 +148,18 @@ type PolicySet struct {
 	// Iterate is the set's iterate, or nil.
 	Iterate *Iterate
 	// AlwaysFails is the reason the legacy service never evaluates this set,
-	// whatever the request; empty for a set it evaluates. Such a set is a
-	// permanent source failure under its target and holds no policies, no sets,
-	// and no iterate.
+	// whatever the request; empty for a set it evaluates. Such a set's
+	// decision is an unknown value under its target, and not a failed value
+	// of a source; it holds no policies, no sets, and no iterate.
 	AlwaysFails string
 	// Isolated is the reason the agent does not evaluate this set: the export
 	// shows it damaged, and which of its elements belong to it cannot be told,
 	// or its target, or for a set of simplified policies one of their
 	// conditions, is blank or holds a MATCH pattern or a [RefusedSubject]
 	// operand the agent refuses. Empty for a set
-	// the agent evaluates. Like a set with AlwaysFails, an isolated set is a permanent
-	// source failure under its target, holds no policies, no sets, and no
-	// iterate, and fails no other set of the tenant.
+	// the agent evaluates. Like a set with AlwaysFails, an isolated set has a
+	// decision that is an unknown value under its target, holds no policies,
+	// no sets, and no iterate, and fails no other set of the tenant.
 	Isolated string
 	Policies []*Policy
 	Sets     []*PolicySet
@@ -210,8 +210,8 @@ type Policy struct {
 	// target, or a target or condition of one of its rules, is blank or
 	// holds a MATCH pattern or a [RefusedSubject] operand the agent refuses.
 	// Empty for a policy the agent evaluates. An isolated policy holds no
-	// rules and, like an isolated set, is a permanent source failure under its
-	// target that fails no other policy of the tenant.
+	// rules and, like an isolated set, has a decision that is an unknown value
+	// under its target, and fails no other policy of the tenant.
 	Isolated string
 }
 

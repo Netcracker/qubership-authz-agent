@@ -499,8 +499,8 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	}
 }
 
-// failsAt reports whether a node whose own failure is own fails by itself
-// on the request, as [node.failsAt] gives in the check.
+// failsAt reports whether a node whose own failure is own has an unknown
+// decision by itself on the request, as [node.failsAt] gives in the check.
 func (e *filterEval) failsAt(own *ownFailure) bool {
 	switch own {
 	case nil:
@@ -605,7 +605,10 @@ func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
 // body evaluates node n as node does where its target holds.
 func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 	if e.failsAt(n.own) {
-		// the veto of the node denies every row ([filterEval.collectVetoes])
+		// the node's decision is unknown on every row, so its denied rows
+		// are unknown and its parent's algorithm combines them as such
+		// (ADR-0099 R9); a node whose unknown value is a failed one also
+		// vetoes every row ([filterEval.collectVetoes])
 		return pair{d: rows{kind: rowsUnknown}}, nil
 	}
 	switch n.kind {

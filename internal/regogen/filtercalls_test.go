@@ -75,6 +75,14 @@ func pipsAtHosts(hosts ...string) string {
 func filterCalls(t *testing.T, sets, pips, resourceType, operation string,
 	answers map[string]fixedAnswer) (FilterAnswer, map[string]int) {
 	t.Helper()
+	return filterCallsIn(t, sets, pips, resourceType, operation, answers, nil)
+}
+
+// filterCallsIn is [filterCalls] for a subject whose permission scope is
+// scope (nil for none).
+func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
+	answers map[string]fixedAnswer, scope *Scope) (FilterAnswer, map[string]int) {
+	t.Helper()
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+sets+`]}`), []byte(pips))
 	if err != nil {
 		t.Fatalf("FromRegular: %v", err)
@@ -88,7 +96,7 @@ func filterCalls(t *testing.T, sets, pips, resourceType, operation string,
 		t.Fatalf("GenerateFilter: %v", err)
 	}
 	req := Request{Body: Body{Operation: operation, ResourceType: resourceType}, Roles: []string{"R"},
-		Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}}
+		Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}, Scope: scope}
 	in, err := Project(m, req)
 	if err != nil {
 		t.Fatalf("Project: %v", err)
