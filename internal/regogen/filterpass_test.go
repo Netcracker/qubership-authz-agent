@@ -32,12 +32,24 @@ import (
 // pass.
 func iterateStatuses(t *testing.T, condition string, passes int) (*Statuses, FilterAnswer) {
 	t.Helper()
-	sets := fmt.Sprintf(`{"policySets": [{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+	return iterateAnswer(t, iteratePolicy("p", "true", fmt.Sprintf(`{"ruleId": "r", "target": "subject.id == 'u'",
+		"condition": %q, "effect": "ALLOW", "tenantId": "t1"}`, condition)), passes)
+}
+
+// iteratePolicy is policy id of algorithm DENY_UNLESS_PERMIT with the target
+// target and the rules rules.
+func iteratePolicy(id, target, rules string) string {
+	return fmt.Sprintf(`{"policyId": %q, "target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [%s]}`, id, target, rules)
+}
+
+// iterateAnswer is iterateStatuses over the policies policies.
+func iterateAnswer(t *testing.T, policies string, passes int) (*Statuses, FilterAnswer) {
+	t.Helper()
+	sets := `{"policySets": [{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
 		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
-		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
-		"rules": [{"ruleId": "r", "target": "subject.id == 'u'", "condition": %q, "effect": "ALLOW",
-		"tenantId": "t1"}]}]}]}`, condition)
+		"policies": [` + policies + `]}]}`
 	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
 	if err != nil {
 		t.Fatalf("FromRegular: %v", err)
@@ -118,5 +130,51 @@ func TestTheModuleAnswersNoStatusUnderAnIterateForASubjectWithNoPass(t *testing.
 				t.Errorf("statuses: t %v, f %v; want t %v, f empty", st.t, st.f, want)
 			}
 		})
+	}
+}
+
+// A predicate that no source renders denies the filter in every pass where
+// no target above it is unknown (ADR-0099 R6). Below an unknown target of its
+// policy, the rule gets the rows of R9 in every pass, and an ALLOW rule gets
+// none, so a sibling policy that allows every row decides the answer. The
+// rule reads the pass in its condition and its predicate does not, so every
+// pass after the first takes the error the first pass rendered.
+func TestAnUnwritablePredicateUnderAnIterateIsDecidedAlikeInEveryPass(t *testing.T) {
+	allowAll := iteratePolicy("a", "true", `{"ruleId": "a", "target": "true", "effect": "ALLOW", "tenantId": "t1"}`)
+	bad := func(target string) string {
+		return iteratePolicy("q", target, `{"ruleId": "bad", "target": "true",
+			"condition": "subject.permissionScope.k != 'zz'", "effect": "ALLOW", "tenantId": "t1",
+			"rsqlPredicate": "b==${nosuch}"}`)
+	}
+	for _, tt := range []struct {
+		name, policies, want string
+	}{
+		{"no unknown target", allowAll + "," + bad("true"), FilterDeny},
+		{"an unknown target of the policy", allowAll + "," + bad("resource.d == 'y'"), FilterAllow},
+		{"an unknown target of the policy, the sibling after it", bad("resource.d == 'y'") + "," + allowAll,
+			FilterAllow},
+	} {
+		for _, passes := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s, %d passes", tt.name, passes), func(t *testing.T) {
+				if _, fa := iterateAnswer(t, tt.policies, passes); fa.Result != tt.want {
+					t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tt.want)
+				}
+			})
+		}
+	}
+}
+
+// A customPredicate parameter that names a permission scope key reads the
+// pass, so under an iterate each pass writes the predicate with the value
+// its own pass gives, and no pass reuses the value of another.
+func TestACustomPredicateParameterOverAScopeKeyIsReadInEachPass(t *testing.T) {
+	_, fa := iterateAnswer(t, iteratePolicy("p", "true", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "customPredicate": {"predicate": "owner", "params": {"o": "subject.permissionScope.k"}}}`), 2)
+	const want = `{"logic":{"op":"OR","apply":[{"path":"s_0_r"},{"path":"s_1_r"}]},` +
+		`"data":{"s_0_r":{"predicate":"owner","params":{"o":["v0"]}},` +
+		`"s_1_r":{"predicate":"owner","params":{"o":["v1"]}}}}`
+	if fa.Result != FilterCondition || customText(fa) != want {
+		t.Errorf("check/filter(read) over passes k=v0, k=v1 = %s %s, want %s %s",
+			fa.Result, customText(fa), FilterCondition, want)
 	}
 }

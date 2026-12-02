@@ -166,12 +166,14 @@ func TestALeafUnknownOnEveryRowKeepsTheFilterWithinTheCheck(t *testing.T) {
 // Kleene's OR is true where one operand is true, whatever the other holds,
 // so an operand that reads a failed source and the resource vetoes no row
 // beside an operand that holds on every row, in either order; beside one
-// that is false, it vetoes every row.
+// that is false, it vetoes every row. A sibling rule allows every row, so
+// only the veto makes the answer DENY.
 func TestAnOROperandThatHoldsKeepsAFailedOperandFromVetoing(t *testing.T) {
 	const sets = `{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
 		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
-		"rules": [{"ruleId": "r", "target": "true", "condition": "%s", "effect": "ALLOW", "tenantId": "t1"}]}]}`
+		"rules": [{"ruleId": "a", "target": "true", "effect": "ALLOW", "tenantId": "t1"},
+		{"ruleId": "r", "target": "true", "condition": "%s", "effect": "ALLOW", "tenantId": "t1"}]}]}`
 	failed := map[string]Resolved{`["subj","h"]`: resolved(t, "ERROR", ""),
 		`["subj","roles"]`: resolved(t, "VALUE", `["R"]`)}
 	for _, tt := range []struct{ condition, want string }{
