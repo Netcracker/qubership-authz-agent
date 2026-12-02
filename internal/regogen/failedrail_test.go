@@ -1366,21 +1366,35 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 		}
 	})
 	// control: a target over the failed PIP that reads no pass has one value
-	// in both passes, so the write decision is a denial or not applicable,
-	// and subject denied is true either way
-	t.Run("control: a target over the failed PIP that reads no pass", func(t *testing.T) {
-		write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES",
-			`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil,
-			railSet("inner", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{policy}))
-		allow, decision, err := railAnswer(t, []string{write, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
-			[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})}, railPIPFailedInDomainsAB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !allow || decision != "permit" {
-			t.Errorf("allow(read) = %v, decision = %v; want true, permit", allow, decision)
-		}
-	})
+	// in every pass that reaches it, also under a target that reads the
+	// pass, so the write decision is a denial or not applicable, and subject
+	// denied is true either way
+	const eitherDomain = "subject.permissionScope.domain == 'a' OR subject.permissionScope.domain == 'b'"
+	for _, c := range []struct{ name, inner string }{
+		{"control: a target over the failed PIP that reads no pass",
+			railSet("inner", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{policy})},
+		{"control: a target over the failed PIP that reads no pass, under a set target that reads the pass",
+			railSet("d", eitherDomain, "DENY_OVERRIDES", "", nil,
+				railSet("inner", "subject.g == 'x'", "DENY_OVERRIDES", "", []string{policy}))},
+		{"control: an ALLOW rule target over the failed PIP that reads no pass, under a policy target that " +
+			"reads the pass", railSet("inner", "true", "DENY_OVERRIDES", "", []string{`{"policyId": "rt",
+			"target": ` + genJSON(eitherDomain) + `, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [{"ruleId": "rtr", "target": "subject.g == 'x'",
+			"condition": "subject.permissionScope.domain == 'b'", "effect": "ALLOW", "tenantId": "t1"}]}`})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			write := railSet("w", "resourceType == 'doc' AND operation == 'write'", "DENY_OVERRIDES",
+				`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil, c.inner)
+			allow, decision, err := railAnswer(t, []string{write, railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("rp", "true", "subject denied 'write' on resource")})}, railPIPFailedInDomainsAB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !allow || decision != "permit" {
+				t.Errorf("allow(read) = %v, decision = %v; want true, permit", allow, decision)
+			}
+		})
+	}
 	// the read's own decision, over an iterate under PERMIT_OVERRIDES of a
 	// set that denies where nothing permits: the pass in domain a denies,
 	// and the pass in domain b permits only where the target holds there,

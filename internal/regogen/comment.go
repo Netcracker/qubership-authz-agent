@@ -346,9 +346,9 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # <node>_failed_one_<i> holds where one or more of the first i+1 such targets
 # at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
 # where its i-th such target is in pass p, <node>_failed_<i> where it is in
-# some pass, and <node>_failed_<i>_twice where it is in two or more passes.
-# and_<hash> holds a factor
-# of an AND that is not multiplied out into the clauses, rail_t_<hash> and
+# some pass, and <node>_failed_<i>_twice, for a target whose value reads the
+# pass, where it is in two or more passes. and_<hash> holds a factor of an
+# AND that is not multiplied out into the clauses, rail_t_<hash> and
 # rail_f_<hash> the clauses where a condition is true and where it is false (a
 # rule reads them negated), and g_<hash> in input.subject_groups a subject
 # group; <hash> is the first 12 hex digits of the SHA-256 of what they hold,
