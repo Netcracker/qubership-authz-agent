@@ -813,7 +813,10 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 	stat := func(suffix string) string {
 		return fmt.Sprintf("%s(%s %s, %s %s)%s", op, L.kind, lp.cl, kindOf(R), rp.cl, suffix)
 	}
-	tp, ok := template(op, L, R, lp.cl, rp.cl)
+	// a pip_list may hold a null element where the cell says a null element
+	// ends the comparison
+	pipNulls := slices.Contains(cell.ValueRule, spectables.RuleNullElementEnds)
+	tp, ok := template(op, L, R, lp.cl, rp.cl, pipNulls)
 	if !ok {
 		return tpl{}, stat(""), gap(FormGenerator, fmt.Errorf("%s(%s %s, %s %s): no template for a value-dependent cell", op,
 			L.kind, lp.cl, kindOf(R), rp.cl))
@@ -836,7 +839,8 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 		}
 	}
 	if (op == spectables.OpContainsAny || op == spectables.OpNotContainsAny) && (oddL || oddR) &&
-		lp.cl == spectables.ClassNullElement && rp.cl == spectables.ClassNullElement {
+		(lp.cl == spectables.ClassNullElement || lp.cl == spectables.ClassPIPList && pipNulls) &&
+		rp.cl == spectables.ClassNullElement {
 		// A SINGLE_ODD list of null fails the PIP on the left of CONTAINS
 		// ANY. On the right it is a value, and a list of a boolean or an
 		// object holds no null, so a null element on the left fails the

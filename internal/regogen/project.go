@@ -37,8 +37,7 @@ type Resolved struct {
 	State spectables.State
 	Value jsonvalue.Value
 	// PIPList marks a list of several values that a HEADER, GENERAL, or
-	// FILTERED PIP builds; it has class pip_list when its elements are
-	// scalars.
+	// FILTERED PIP builds; it has class pip_list whatever its elements are.
 	PIPList bool
 }
 
@@ -147,7 +146,7 @@ type Record struct {
 	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where an index of the value the module reads is too big
-	// to look up in linear time ([deepIndex.tooBig]); the record holds its
+	// to look up in linear time ([deepIndex.overShape]); the record holds its
 	// state and what [Record.err] names alone, and the request fails ([Record.err]) where the request
 	// carries the value. Any other value comes from a source, which then
 	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
@@ -482,7 +481,7 @@ func buildRecord(r *Ref, v Resolved) Record {
 	}
 	lv := legacyvalue.OfParts(v.Value, r.parts())
 	cl := class(v.Value, lv)
-	if cl == spectables.ClassList && v.PIPList {
+	if v.PIPList {
 		cl = spectables.ClassPIPList
 	}
 	rec.Class = string(cl)

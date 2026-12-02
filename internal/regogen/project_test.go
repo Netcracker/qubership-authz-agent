@@ -514,3 +514,112 @@ func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 		})
 	}
 }
+
+// A GENERAL answer of two or more values is a list of several PIP values
+// whatever its elements are: an operator that reads one value ends the rule
+// (false on both rails) for a list with a null, a list, or an object element
+// as for one of strings, while the collection operators read the elements.
+// The outcomes are the specification's for each operand pair.
+func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) {
+	const g = `["subj","g"]`
+	for _, tc := range []struct {
+		condition, g, a, want string
+	}{
+		{"subject.g == resource.a", `[null, "a"]`, `[null, "a"]`, "F"},
+		{"subject.g == resource.a", `[[1], "x"]`, `[[1], "x"]`, "F"},
+		{"subject.g == resource.a", `[{"k": 1}, "x"]`, `[{"k": 1}, "x"]`, "F"},
+		{"subject.g == resource.a", `["a", "z"]`, `["a", "z"]`, "F"},
+		{"subject.g != resource.a", `[[1], "x"]`, `["y", "z"]`, "F"},
+		{"subject.g != resource.a", `[null, "a"]`, `["y", "z"]`, "F"},
+		{"subject.g IN resource.a", `[null, "a"]`, `["a", "b"]`, "F"},
+		{"subject.g IN resource.a", `[[1], "x"]`, `["x"]`, "F"},
+		{"subject.g CONTAINS 'a'", `[null, "a"]`, `""`, "U"},
+		{"subject.g CONTAINS 'x'", `[[1], "x"]`, `""`, "T"},
+		{"subject.g CONTAINS ANY resource.a", `[null, "a"]`, `["a"]`, "U"},
+		{"subject.g IS SUBSET resource.a", `[null, "a"]`, `["a"]`, "F"},
+		{"subject.g IS EMPTY", `[null, "a"]`, `""`, "F"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"a"`, "U"},
+		{"resource.a IN subject.g", `[null, "a"]`, `"b"`, "U"},
+		{"resource.a IN subject.g", `["a", "z"]`, `"a"`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["a"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `[null, "a"]`, `["b"]`, "F"},
+	} {
+		t.Run(tc.condition+" with "+tc.g+" and "+tc.a, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), keyA: resolved(t, "VALUE", tc.a)}
+			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
+				t.Errorf("%s with subject.g = %s and resource.a = %s is %s, want %s", tc.condition, tc.g, tc.a, got,
+					tc.want)
+			}
+		})
+	}
+}
+
+// CONTAINS ANY between two GENERAL answers of several values compares the
+// values where both hold a null element, and ends where only the left one
+// does. The outcomes are the specification's.
+func TestContainsAnyOfTwoGeneralListsEndsOnANullOnTheLeftAlone(t *testing.T) {
+	const g, h = `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ g, h, want string }{
+		{`[null, "a"]`, `[null, "a"]`, "T"},
+		{`[null, "a"]`, `[null, "b"]`, "F"},
+		{`[null, "a"]`, `["a", "b"]`, "U"},
+		{`[null, "a"]`, `["b", "c"]`, "U"},
+		{`["a", "z"]`, `[null, "a"]`, "T"},
+		{`["a", "z"]`, `[null, "b"]`, "F"},
+	} {
+		t.Run(tc.g+" and "+tc.h, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), h: asPIPList(resolved(t, "VALUE", tc.h))}
+			got := leafOutcomeWithPIPs(t, "subject.g CONTAINS ANY subject.h", generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("subject.g = %s CONTAINS ANY subject.h = %s is %s, want %s", tc.g, tc.h, got, tc.want)
+			}
+		})
+	}
+}
+
+// A collection operator over a GENERAL or a HEADER answer has a template, so
+// a tenant that compares such an answer is not refused.
+func TestGenerateAcceptsACollectionOperatorOverAPIPList(t *testing.T) {
+	const headerPIPs = `{"name": "subject.hd", "pipType": "HEADER", "header": "x-hd"}`
+	for _, tc := range []struct{ condition, pips string }{
+		{"subject.g CONTAINS 'a'", generalPIPs},
+		{"subject.g NOT CONTAINS 'a'", generalPIPs},
+		{"resource.a IN subject.g", generalPIPs},
+		{"resource.a NOT IN subject.g", generalPIPs},
+		{"subject.g CONTAINS ANY resource.a", generalPIPs},
+		{"subject.g NOT CONTAINS ANY resource.a", generalPIPs},
+		{"subject.g CONTAINS ANY subject.h", generalPIPs},
+		{"resource.a CONTAINS ANY subject.g", generalPIPs},
+		{"subject.hd CONTAINS 'a'", headerPIPs},
+		{"resource.a IN subject.hd", headerPIPs},
+	} {
+		t.Run(tc.condition, func(t *testing.T) {
+			if _, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition, tc.pips), table(t),
+				DefaultOptions()); err != nil {
+				t.Errorf("Generate(%s): %v", tc.condition, err)
+			}
+		})
+	}
+}
+
+// A GENERAL answer of several values with a null element ends CONTAINS ANY
+// against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
+// null, and compares the values against one that does. The outcomes are the
+// specification's.
+func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testing.T) {
+	const g, h = `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ g, h, want string }{
+		{`[null, "a"]`, `[true]`, "U"},
+		{`[null, "a"]`, `[null]`, "F"},
+		{`["true", "z"]`, `[true]`, "T"},
+		{`["a", "z"]`, `[true]`, "F"},
+	} {
+		t.Run(tc.g+" and "+tc.h, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), h: resolved(t, "SINGLE_ODD", tc.h)}
+			got := leafOutcomeWithPIPs(t, "subject.g CONTAINS ANY subject.h", generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("subject.g = %s CONTAINS ANY subject.h = SINGLE_ODD %s is %s, want %s", tc.g, tc.h, got, tc.want)
+			}
+		})
+	}
+}
