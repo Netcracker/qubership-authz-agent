@@ -206,11 +206,12 @@ func (b *Bulk) compare(key compareKey, answer func() (bool, error)) (*ast.Term, 
 
 var errNotAField = errors.New("nc.list.compare: an argument is not a field of a record")
 
-// listCompare decides the comparison kind over the fields x and y as the walk
-// of the module does.
-func listCompare(kind string, x, y *ast.Term) (bool, error) {
-	switch kind {
-	case compareSubset:
+// compareKinds decides each kind of nc.list.compare over the fields x and y
+// as the walk of the module does. A kind the generator emits is added here,
+// and TestBulkCostOfAComparisonWithASharedListIsLinear then fails until its
+// cases run the kind on a growing list.
+var compareKinds = map[string]func(x, y *ast.Term) (bool, error){
+	compareSubset: func(x, y *ast.Term) (bool, error) {
 		alts, err := altsOf(x)
 		if err != nil {
 			return false, err
@@ -220,14 +221,16 @@ func listCompare(kind string, x, y *ast.Term) (bool, error) {
 			return false, err
 		}
 		return len(alts) > 0 && deepAll(alts, ix), nil
-	case compareAny:
+	},
+	compareAny: func(x, y *ast.Term) (bool, error) {
 		own, ok := x.Value.(ast.Set)
 		keys, ok2 := y.Value.(ast.Set)
 		if !ok || !ok2 {
 			return false, errNotAField
 		}
 		return own.Until(keys.Contains), nil
-	case compareDeepAny:
+	},
+	compareDeepAny: func(x, y *ast.Term) (bool, error) {
 		alts, err := altsOf(x)
 		if err != nil {
 			return false, err
@@ -237,7 +240,8 @@ func listCompare(kind string, x, y *ast.Term) (bool, error) {
 			return false, err
 		}
 		return deepAny(alts, ix), nil
-	case compareEq:
+	},
+	compareEq: func(x, y *ast.Term) (bool, error) {
 		ds, err := deepsOf(x)
 		if err != nil {
 			return false, err
@@ -247,8 +251,17 @@ func listCompare(kind string, x, y *ast.Term) (bool, error) {
 			return false, err
 		}
 		return !slices.ContainsFunc(ds, func(d deep) bool { return !ix.has(d) }), nil
+	},
+}
+
+// listCompare decides the comparison kind over the fields x and y as the walk
+// of the module does.
+func listCompare(kind string, x, y *ast.Term) (bool, error) {
+	decide, ok := compareKinds[kind]
+	if !ok {
+		return false, fmt.Errorf("nc.list.compare: unknown kind %q", kind)
 	}
-	return false, fmt.Errorf("nc.list.compare: unknown kind %q", kind)
+	return decide(x, y)
 }
 
 // altsOf reads the term of an element_alts field ([altsTerm]) back.
