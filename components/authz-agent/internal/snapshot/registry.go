@@ -28,6 +28,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -254,6 +255,29 @@ func (e *RejectedTenantsError) Unserved() []string {
 	return out
 }
 
+// sourceKey identifies what [Registry.Load] reads of its two documents: the
+// policySets array and the pips array, whatever else the documents carry,
+// such as the time of the response that an export stamps in
+// lastModificationTimestamp. keyed is false where a document is not an
+// object with its array; Load then reads it in full and reports why.
+func sourceKey(policySets, pips []byte) (key string, keyed bool) {
+	var sets struct {
+		PolicySets json.RawMessage `json:"policySets"`
+	}
+	var p struct {
+		PIPs json.RawMessage `json:"pips"`
+	}
+	if json.Unmarshal(policySets, &sets) != nil || json.Unmarshal(pips, &p) != nil ||
+		sets.PolicySets == nil || p.PIPs == nil {
+		return "", false
+	}
+	h := sha256.New()
+	h.Write(sets.PolicySets)
+	h.Write([]byte{0})
+	h.Write(p.PIPs)
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
 // Load builds a candidate snapshot of every tenant in the documents of
 // GET /access/v3/config/policySets and GET /access/v3/config/pips, and
 // publishes each tenant whose candidate compiles. A tenant whose tree is
@@ -270,12 +294,8 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 	defer r.load.Unlock()
 	start := time.Now()
 	prev := r.cur.Load()
-	h := sha256.New()
-	h.Write(policySets)
-	h.Write([]byte{0})
-	h.Write(pips)
-	sourceKey := hex.EncodeToString(h.Sum(nil))
-	if sourceKey == prev.sourceKey {
+	key, keyed := sourceKey(policySets, pips)
+	if keyed && key == prev.sourceKey {
 		next := *prev
 		next.loadedAt = time.Now()
 		r.cur.Store(&next)
@@ -294,7 +314,7 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 		warnings:  map[string][]policyir.Warning{},
 		orphans:   exp.Orphans,
 		loadedAt:  time.Now(),
-		sourceKey: sourceKey,
+		sourceKey: key,
 	}
 	names := slices.Sorted(maps.Keys(exp.Trees))
 	for t := range exp.Failed {

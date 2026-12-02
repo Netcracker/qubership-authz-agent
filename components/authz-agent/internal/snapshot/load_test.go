@@ -221,3 +221,49 @@ func TestHealthListsWhatTheLoadWarnsOf(t *testing.T) {
 			snap.Hash[:16], snap.PublishedAt.UTC().Format(time.RFC3339))
 	}
 }
+
+func TestTheSourceKeyReadsOnlyThePolicySetsAndThePIPs(t *testing.T) {
+	const pips = `{"pips": [{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "http://pip"}]}`
+	sets := `{"lastModificationTimestamp": "2026-12-01T00:00:00.000000", "hash": "h1", "policySets": [` + set("a", "true") + `]}`
+	base, keyed := sourceKey([]byte(sets), []byte(pips))
+	if !keyed {
+		t.Fatalf("sourceKey(%s, %s) is not keyed", sets, pips)
+	}
+	for _, tc := range []struct {
+		name, sets, pips string
+		same             bool
+	}{
+		{"another response time", strings.Replace(sets, "00:00:00", "00:00:30", 1), pips, true},
+		{"another hash", strings.Replace(sets, `"h1"`, `"h2"`, 1), pips, true},
+		{"another set", strings.Replace(sets, `"true"`, `"false"`, 1), pips, false},
+		{"another PIP", sets, strings.Replace(pips, "http://pip", "http://pip2", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, keyed := sourceKey([]byte(tc.sets), []byte(tc.pips))
+			if !keyed || (key == base) != tc.same {
+				t.Errorf("sourceKey(%s, %s) = %s, %v; same key as before: %v, want %v", tc.sets, tc.pips, key, keyed,
+					key == base, tc.same)
+			}
+		})
+	}
+	if _, keyed := sourceKey([]byte(`[]`), []byte(pips)); keyed {
+		t.Errorf("sourceKey of a policy sets document that is an array is keyed, want it read in full")
+	}
+}
+
+func TestAReloadOfAnUnchangedSourceMovesLoadedAt(t *testing.T) {
+	r := New(Config{}, tab(t), quiet{})
+	policySets, pips := documents(``, set("a", "true"))
+	if _, err := r.Load(context.Background(), policySets, pips); err != nil {
+		t.Fatal(err)
+	}
+	r.cur.Load().loadedAt = time.Unix(0, 0)
+	before := time.Now().UTC().Truncate(time.Second)
+	if _, err := r.Load(context.Background(), policySets, pips); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := time.Parse(time.RFC3339, r.Health().LoadedAt); err != nil || at.Before(before) {
+		t.Errorf("LoadedAt after a reload of the same documents = %q (%v), want a time not before %s",
+			r.Health().LoadedAt, err, before.Format(time.RFC3339))
+	}
+}
