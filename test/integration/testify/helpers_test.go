@@ -99,6 +99,14 @@ go_goroutines 12
 	}
 }
 
+func TestMetricSeriesListsASampleWithNoLabels(t *testing.T) {
+	exposition := []byte("requests_total 3\nrequests_total_created 1.7e+09\n")
+
+	if got, want := MetricSeries(exposition, "requests_total"), []string{"requests_total"}; !slices.Equal(got, want) {
+		t.Errorf("MetricSeries(%q, requests_total) = %q, want %q", exposition, got, want)
+	}
+}
+
 func TestMetricSeriesOfAFamilyWithNoSampleIsEmpty(t *testing.T) {
 	exposition := []byte("# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\ngo_goroutines 12\n")
 

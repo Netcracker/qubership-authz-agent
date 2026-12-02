@@ -398,10 +398,11 @@ func DoHTTPFull(method, rawURL string, headers map[string]string, body interface
 	return resp.StatusCode, respBody, bodyBytes, resp.Header.Clone(), nil
 }
 
-// MetricSeries returns, sorted, the series of the metric family named name in
-// a Prometheus text exposition: each sample line of the family up to the
-// blank before its value, such as `name{label="value"}`. A blank inside a
-// quoted label value is part of the series. A family with no sample gives nil.
+// MetricSeries returns, sorted, the series of the counter or gauge family
+// named name in a Prometheus text exposition: each sample line of the family
+// up to the blank before its value, such as `name{label="value"}`. A blank
+// inside a quoted label value is part of the series. A family with no sample
+// gives nil.
 func MetricSeries(exposition []byte, name string) []string {
 	var series []string
 	for _, line := range strings.Split(string(exposition), "\n") {
