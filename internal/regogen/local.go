@@ -23,6 +23,7 @@ import (
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -205,9 +206,11 @@ func tokenSelect(decl *policyir.PIP, claims *jsonvalue.Object) (sel jsonpath.Res
 	return p.Select(doc), true
 }
 
-// claimPath compiles the claim of TOKEN PIP decl, a path from the root of the
-// claims with or without its $: nil for a blank claim, and an error for a
-// claim outside the jsonPath subset.
+// claimPath returns the claim of TOKEN PIP decl compiled, a path from the
+// root of the claims with or without its $: nil for a blank claim, and an
+// error for a claim outside the jsonPath subset. The compiled path comes
+// from the cache of [regobuiltins.CompileRootKeyPath], so a request reuses
+// it while the cache holds it.
 func claimPath(decl *policyir.PIP) (*jsonpath.Path, error) {
 	claim := decl.Claim
 	if strings.TrimSpace(claim) == "" {
@@ -217,7 +220,7 @@ func claimPath(decl *policyir.PIP) (*jsonpath.Path, error) {
 	if strings.HasPrefix(claim, "$") {
 		path = claim[1:]
 	}
-	p, err := jsonpath.CompileRootKey(path)
+	p, err := regobuiltins.CompileRootKeyPath(path)
 	if err != nil {
 		return nil, fmt.Errorf("claim %q of PIP %s: %w", decl.Claim, decl.Name, err)
 	}

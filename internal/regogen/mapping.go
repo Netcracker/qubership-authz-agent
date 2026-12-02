@@ -38,7 +38,9 @@ import (
 // value grants nothing itself. A tenant without a MAPPING
 // PIP gives ABSENT, and one whose tables grant nothing EMPTY_COLL. A key
 // whose attribute is ERROR, or a list or a scalar the PIP's type does not
-// give, makes the whole value ERROR; a key without a value grants nothing.
+// give, makes the whole value ERROR, and so does a key
+// subject.permissionScope.<key>, which has no value outside an iterate
+// (SCOPE_OUTSIDE). Any other key without a value grants nothing.
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,

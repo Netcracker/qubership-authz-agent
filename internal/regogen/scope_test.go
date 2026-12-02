@@ -50,6 +50,20 @@ func TestScopeAnswer_ReadsOneGrantPerPolicy(t *testing.T) {
 				{"scopeItems": [{"name": "region", "value": [{"id": "eu"}]}, {"scopeKey": "team", "values": []}]}]}]}`),
 			[]map[string][]jsonvalue.Value{{"domain": ids("d1", "d2")}, {"region": ids("eu"), "team": {}}}, true},
 		{"an empty list", entAnswer(200, `{"permissionScope": []}`), nil, true},
+		// a Python for loop takes the member names of an object and the
+		// characters of a string, so an empty one has no elements: no
+		// grants at the permissionScope and policies levels, and a grant
+		// of no keys at the scopeItems level
+		{"permissionScope an empty object", entAnswer(200, `{"permissionScope": {}}`), nil, true},
+		{"permissionScope an empty string", entAnswer(200, `{"permissionScope": ""}`), nil, true},
+		{"policies an empty object", entAnswer(200, `{"permissionScope": [{"policies": {}}]}`), nil, true},
+		{"policies an empty string", entAnswer(200, `{"permissionScope": [{"policies": ""}]}`), nil, true},
+		{"scopeItems an empty object", entAnswer(200, `{"permissionScope": [{"policies": [{"scopeItems": {}}]}]}`),
+			[]map[string][]jsonvalue.Value{{}}, true},
+		{"scopeItems an empty string", entAnswer(200, `{"permissionScope": [{"policies": [{"scopeItems": ""}]}]}`),
+			[]map[string][]jsonvalue.Value{{}}, true},
+		{"permissionScope an object with a member", entAnswer(200, `{"permissionScope": {"p": []}}`), nil, false},
+		{"permissionScope a string", entAnswer(200, `{"permissionScope": "p"}`), nil, false},
 		{"the body null", entAnswer(200, `null`), nil, true},
 		{"404", entAnswer(404, `{"error": "x"}`), nil, false},
 		{"no body", entAnswer(200, ``), nil, false},

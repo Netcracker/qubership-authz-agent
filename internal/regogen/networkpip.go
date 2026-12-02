@@ -20,10 +20,11 @@ import (
 
 type inputKey struct{}
 
-// Context returns ctx with in, which nc.resource_path reads to find
-// input.resource as the document it was built from, and [answerRecord]
-// reads to share the record of a source's answer among the items of a bulk
-// request; evaluate the module's query with it.
+// Context returns ctx with in; evaluate the module's query with it. Three
+// functions read in from it: nc.resource_path, to find input.resource as the
+// document it was built from; [answerRecord], to share the record of a
+// source's answer among the items of a bulk request; and nc.list.compare, to
+// share a list comparison among those items.
 func (in *Input) Context(ctx context.Context) context.Context {
 	return context.WithValue(in.docs.Context(ctx), inputKey{}, in)
 }

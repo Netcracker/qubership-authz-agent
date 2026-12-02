@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
 )
 
 const keyR = `["subj","r"]`
@@ -159,5 +160,24 @@ func TestResolveSubject_LeavesEntitlementsToTheModuleWithAService(t *testing.T) 
 		!slices.Equal(unread, []string{"subject.entitledResources"}) {
 		t.Errorf("without a service: value %+v, unread %v; want %+v, [subject.entitledResources]", without.Values[key],
 			unread, want)
+	}
+}
+
+// A request reads the claim of a TOKEN PIP through the cached compiled path:
+// a second call of claimPath for one claim returns the same path as the
+// first call, whether or not the first call compiled it, with the claim
+// written with its $ or without it.
+func TestClaimPathReusesTheCachedPath(t *testing.T) {
+	for _, claim := range []string{"realm_access.roles", "$.realm_access.roles", "groups[?(@ =~ /adm.*/i)]"} {
+		t.Run(claim, func(t *testing.T) {
+			decl := &policyir.PIP{Name: "subject.t", Type: policyir.PIPToken, Claim: claim}
+			first, err := claimPath(decl)
+			if err != nil || first == nil {
+				t.Fatalf("claimPath(%q) = %v, %v; want a path", claim, first, err)
+			}
+			if again, _ := claimPath(decl); again != first {
+				t.Errorf("claimPath(%q) compiled the claim again: %p, then %p", claim, first, again)
+			}
+		})
 	}
 }
