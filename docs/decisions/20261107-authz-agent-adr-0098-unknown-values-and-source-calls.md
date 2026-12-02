@@ -159,12 +159,15 @@ it, answer 200, and read each value from its source at most once per request and
   before it is made. Where the URL itself is refused, by its scheme, its host, its characters, or a placeholder, the
   tenant still loads, and the internal `/health` names the PIP among the
   failures of the load.
-- **R17** (`client`). The agent follows a redirect from a PIP only to the same scheme, host, and port, and follows at
-  most 5 redirects for one call. A redirect to another scheme, host, or port, including from `http` to `https` on port
-  443, and a sixth redirect are not followed, and R15 reads their 3xx response as a source failure. For a call whose
-  method is not GET, the agent follows only a 303, which it sends again as a GET within those limits, and does not
-  follow a 301, 302, 307, or 308, as in legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`,
-  `p75s-308-loc`).
+- **R17** (`client`). Every outgoing request of the agent, a call to a source, the pull from the policy source, and the
+  lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and follows
+  at most 5 redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port 443, and a
+  sixth redirect are not followed: the agent sends nothing to its `Location`, and the request fails, which for a source
+  is a source failure. A request whose method is not GET follows only a 303, which the agent sends again as a GET that
+  carries the body and the `Content-Type` of the first request, and does not follow a 301, 302, 307, or 308, as in
+  legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows a redirect of
+  the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does
+  not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
 - **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
   `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. Where `subject.id`
   is `null` or absent, the agent makes no call, and the source has a source failure. Legacy puts the string `null` into
@@ -248,8 +251,10 @@ characters would let through `;`, which servers read as the end of a path segmen
 protects them. A subject without an identifier has no scope and no entitlements to read, and the owner decided on
 2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
 of the entitlements service as an empty list would grant what a condition allows to a subject with no entitlements
-(R18). A redirect to another host or port would send the call where the policy data did not point, and one from `http`
-to `https` changes the server that answers; limiting the redirects to 5 ends a loop (R17).
+(R18). A redirect to another host or port would send the call, and the agent token with it, where the configuration did
+not point, and one from `http` to `https` changes the server that answers; limiting the redirects to 5 ends a loop. The
+owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
+(R17).
 
 A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
@@ -286,6 +291,8 @@ Negative:
 - Without a cache between requests, a source gets one call per key per decision request, which is more calls than
   legacy sends for a cacheable PIP.
 - A permission scope service that answers 404 makes the agent deny where legacy reads an empty scope.
+- An entitlements service that redirects to another host or port makes the agent deny where legacy follows the redirect
+  and reads its answer (R17).
 - A subject whose `subject.id` is `null` or absent makes the agent deny where legacy reads its entitlements as an empty
   list (R18).
 - A GENERAL PIP that answers 200 with a body that is not JSON makes the agent deny where legacy reads `null` (R15).
