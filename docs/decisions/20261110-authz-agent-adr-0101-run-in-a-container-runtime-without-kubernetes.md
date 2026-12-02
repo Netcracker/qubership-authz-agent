@@ -244,10 +244,10 @@ Every HTTPS request of the agent verifies the certificate against the system roo
 roots hold the CAs directly under `/tmp/cert` as they are when the container starts (ADR-0106 R6). So the operator puts
 a private CA there and restarts the container after a change. `SSL_CERT_FILE` and `SSL_CERT_DIR` tell Go where to read
 the system roots, and ADR-0106 R6 holds while they keep the values of the image, so the operator leaves them at those
-values. A CA file that the agent's process cannot list or read is left out of the system roots with no error, so the
-operator keeps them readable. A mount or a volume over a directory of the system roots can hide the CAs of the image, or
-keep the CA bundle of an earlier image or a CA that the operator removed, so the page names a setup that keeps the
-system roots as ADR-0106 R6 states (R33).
+values. ADR-0106 R6 takes only the CA files that the agent's process can list and read, so the operator keeps them
+readable. A mount or a volume over a directory of the system roots can hide the CAs of the image, or keep the CA bundle
+of an earlier image or a CA that the operator removed, so the page names a setup that keeps the system roots as ADR-0106
+R6 states (R33).
 
 A reader looks in the README files for how to run the agent, so both link the container page, and a sentence that ties
 the agent to Kubernetes would send that reader away (R28).
