@@ -147,18 +147,19 @@ it, answer 200, and read each value from its source at most once per request and
   body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
   failure, where legacy reads it as `null`. A response with status 200 and a body of zero bytes is the value `null`. A
   response with any other 2xx status, such as 204, is a source failure, whatever its body.
-- **R16** (`client`). The only placeholder that gets a value in the URL of a PIP call is `${subject.id}`, in the path
-  or the query. Its value goes in as written, and has to be a non-empty string of the characters `A`–`Z`, `a`–`z`,
-  `0`–`9`, `.`, `_`, `~`, and `-` that is not `.` or `..`. Where the URL holds any other placeholder, a placeholder
-  outside its path and its query, or a value outside that set, the agent makes no call, the PIP has a source failure,
-  and a log record names the PIP and the placeholder, the first character it refuses, or that the value is empty, `.`,
-  or `..`. Legacy calls such a URL, and with a `sub` that
-  ends in `#` or `?` it calls another resource (`r28subj-user-04-url`, `r28subj-user-05-url`). A URL whose scheme is
-  not `http` or `https`, or that names no host, is a source failure on every call, and so is a URL that holds a space,
-  `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, or `}`, or a second `#`, the characters for which legacy fails a call
-  before it is made. Where the URL itself is refused, by its scheme, its host, its characters, or a placeholder, the
-  tenant still loads, and the internal `/health` names the PIP among the
-  failures of the load.
+- **R16** (`client`). The only placeholder that gets a value in the URL of a PIP call is `${subject.id}`, in the path or
+  the query. Its value goes in as written, and has to be a non-empty string of the characters `A`–`Z`, `a`–`z`, `0`–`9`,
+  `.`, `_`, `~`, and `-` that is not `.` or `..`. Where the URL holds any other placeholder, a placeholder outside its
+  path and its query, a `${subject.id}` right after `%` or after `%` and one hexadecimal digit, or a value outside that
+  set, the agent makes no call, the PIP has a source failure, and a log record names the PIP and the placeholder, the
+  first character it refuses, or that the value is empty, `.`, or `..`. Legacy calls such a URL, and with a `sub` that
+  ends in `#` or `?` it calls another resource (`r28subj-user-04-url`, `r28subj-user-05-url`). A value right after `%`
+  would complete an escape such as `%2E` or `%2F` and name another segment or path than the one the URL writes, and
+  legacy calls such a URL with the value put in. A URL whose scheme is not `http` or `https`, or that names no host, is
+  a source failure on every call, and so is a URL that holds a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, or
+  `}`, or a second `#`, the characters for which legacy fails a call before it is made. Where the URL itself is refused,
+  by its scheme, its host, its characters, or a placeholder, the tenant still loads, and the internal `/health` names
+  the PIP among the failures of the load.
 - **R17** (`client`). Every outgoing request of the agent, a call to a source, the pull from the policy source, and the
   lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and follows
   at most 5 redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port 443, and a
