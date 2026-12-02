@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -30,7 +31,7 @@ import (
 //
 // Each key of a mapping table names a subject attribute, and each value of
 // the attribute whose text equals a key of the table ignoring case
-// ([mappingKey.match]) grants the permissions listed under it, in the order the tables list them,
+// ([mappingIndex.match]) grants the permissions listed under it, in the order the tables list them,
 // where a permission is left out when an earlier one has the same [pyKey].
 // productMapping counts only when no MAPPING PIP has a customMapping that is
 // an object, empty or not, or any other value Python counts true; such a
@@ -46,9 +47,10 @@ import (
 // product_mapping_only_without_custom=true, custom_mapping_empty_counts=true,
 // roles_empty=ABSENT, scope_outside_iterate=SCOPE_OUTSIDE.
 //
-// The tables are decoded and indexed once per module ([mappingIndex]), so a
-// request costs time linear in the values of the subject's attributes and in
-// the permissions granted, not in the product of a table and an attribute.
+// The tables are decoded and indexed by attribute once per module
+// ([mappingIndex]), and a request reads each attribute once, so it costs time
+// linear in the values of the subject's attributes and in the permissions
+// granted, not in the product of the tables and an attribute's values.
 func (m *Module) permissions(req *Request) Resolved {
 	if len(m.mappings) == 0 {
 		return Resolved{State: spectables.StateAbsent}
@@ -57,17 +59,18 @@ func (m *Module) permissions(req *Request) Resolved {
 	failed := false
 	var perms []jsonvalue.Value
 	seen := map[string]bool{}
-	for _, t := range m.mapIx.tables {
-		for _, k := range t {
-			vals, fail := m.mappingKeyValues(k.attr, req)
-			failed = failed || fail
-			for _, at := range k.match(vals) {
-				for _, g := range k.grants[at] {
-					if pk := pyKey(g); !seen[pk] {
-						seen[pk] = true
-						perms = append(perms, g)
-					}
-				}
+	var hits []mappingHit
+	for _, attr := range m.mapIx.attrs {
+		vals, fail := m.mappingKeyValues(attr, req)
+		failed = failed || fail
+		hits = append(hits, m.mapIx.match(attr, vals)...)
+	}
+	slices.SortFunc(hits, compareHits)
+	for _, h := range hits {
+		for _, g := range m.mapIx.tables[h.table][h.key][h.pos] {
+			if pk := pyKey(g); !seen[pk] {
+				seen[pk] = true
+				perms = append(perms, g)
 			}
 		}
 	}
@@ -83,19 +86,26 @@ func (m *Module) permissions(req *Request) Resolved {
 // mappingIndex holds the tables of the tenant's MAPPING PIPs that count, in
 // the order [Module.permissions] reads them: each MAPPING PIP's
 // customMapping, and its productMapping only where no PIP has a
-// customMapping that counts.
+// customMapping that counts. Each table holds its keys in order, and each key
+// the permissions each of its values grants, in the order the table lists
+// the values, nil where the table gives no list.
 type mappingIndex struct {
-	tables [][]mappingKey
+	tables [][][][]jsonvalue.Value
+	// attrs lists each subject attribute a key names, once.
+	attrs []string
+	// byAttr finds, by attribute and folded text, the values with that text
+	// of every key that names the attribute.
+	byAttr map[string]map[string][]mappingHit
 }
 
-// mappingKey is one key of a mapping table: the subject attribute attr,
-// and the values of its table in the order the table lists them, each with
-// the permissions it grants, nil where the table gives no list.
-type mappingKey struct {
-	attr   string
-	grants [][]jsonvalue.Value
-	// byText finds the values of the table by their folded text.
-	byText map[string][]int
+// mappingHit is one value of a mapping table: the position of the table,
+// of the key in the table, and of the value under the key.
+type mappingHit struct{ table, key, pos int }
+
+// compareHits orders hits as [Module.permissions] reads the grants: by table,
+// then by key, then by value.
+func compareHits(a, b mappingHit) int {
+	return cmp.Or(cmp.Compare(a.table, b.table), cmp.Compare(a.key, b.key), cmp.Compare(a.pos, b.pos))
 }
 
 func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
@@ -108,7 +118,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 		}
 		sources = append(sources, []jsonvalue.Value{custom, decodeMapping(decl.ProductMapping)})
 	}
-	ix := &mappingIndex{}
+	ix := &mappingIndex{byAttr: map[string]map[string][]mappingHit{}}
 	for _, s := range sources {
 		tables := s[:1]
 		if !hasCustom {
@@ -119,20 +129,26 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 			if !ok {
 				continue
 			}
-			var keys []mappingKey
+			var keys [][][]jsonvalue.Value
 			for _, attr := range obj.Keys() {
-				k := mappingKey{attr: attr, byText: map[string][]int{}}
+				byText, ok := ix.byAttr[attr]
+				if !ok {
+					byText = map[string][]mappingHit{}
+					ix.byAttr[attr] = byText
+					ix.attrs = append(ix.attrs, attr)
+				}
+				var grants [][]jsonvalue.Value
 				t, _ := obj.Get(attr)
 				if table, ok := t.(*jsonvalue.Object); ok {
 					for i, val := range table.Keys() {
 						granted, _ := table.Get(val)
 						list, _ := granted.([]jsonvalue.Value)
-						k.grants = append(k.grants, list)
+						grants = append(grants, list)
 						f := legacyvalue.Fold(val)
-						k.byText[f] = append(k.byText[f], i)
+						byText[f] = append(byText[f], mappingHit{len(ix.tables), len(keys), i})
 					}
 				}
-				keys = append(keys, k)
+				keys = append(keys, grants)
 			}
 			ix.tables = append(ix.tables, keys)
 		}
@@ -140,23 +156,31 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 	return ix
 }
 
-// match returns the positions of the values of k whose text equals the text
-// of one of vals ignoring case, in the order of the table: a scalar by its
-// [legacyvalue.Text], so the number 5.0 matches the value "5.0" and not "5",
-// a list or an object by its [legacyvalue.StructureText], and null nothing.
-func (k mappingKey) match(vals []jsonvalue.Value) []int {
-	var at []int
+// match returns the values of the keys that name attr whose text equals the text
+// of one of vals ignoring case: a scalar by its [legacyvalue.Text], so the
+// number 5.0 matches the value "5.0" and not "5", a list or an object by its
+// [legacyvalue.StructureText], and null nothing. A text two values share
+// adds its hits once.
+func (ix *mappingIndex) match(attr string, vals []jsonvalue.Value) []mappingHit {
+	byText := ix.byAttr[attr]
+	var hits []mappingHit
+	seen := map[string]bool{}
 	for _, v := range vals {
+		var f string
 		switch x := v.(type) {
 		case nil:
+			continue
 		case []jsonvalue.Value, *jsonvalue.Object:
-			at = append(at, k.byText[legacyvalue.Fold(legacyvalue.StructureText(x))]...)
+			f = legacyvalue.Fold(legacyvalue.StructureText(x))
 		default:
-			at = append(at, k.byText[legacyvalue.Fold(legacyvalue.Text(x))]...)
+			f = legacyvalue.Fold(legacyvalue.Text(x))
+		}
+		if !seen[f] {
+			seen[f] = true
+			hits = append(hits, byText[f]...)
 		}
 	}
-	slices.Sort(at)
-	return slices.Compact(at)
+	return hits
 }
 
 // decodeMapping reads a customMapping or productMapping as policyir keeps

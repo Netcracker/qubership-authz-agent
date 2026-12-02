@@ -55,3 +55,50 @@ func TestPermissionsCostIsLinearInTheTableAndTheRoles(t *testing.T) {
 		}
 	})
 }
+
+// The bytes and the time subject.permissions takes per request grow linearly
+// when the MAPPING PIPs and the subject's roles grow together: a request
+// reads and folds the roles once, not once per table, and a role the subject
+// holds many times finds its tables once. Each table grants one permission,
+// to a role of its own or, with shared set, to the one role every copy the
+// subject holds folds to.
+func TestPermissionsCostIsLinearInTheTablesAndTheRoles(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) { checkTablesGrowth(t, shared) })
+	}
+}
+
+func checkTablesGrowth(t *testing.T, shared bool) {
+	role := func(i int) int {
+		if shared {
+			return 0
+		}
+		return i
+	}
+	checkGrowth(t, 2048, 3, requestBudget, true, func(n int) func() {
+		pips := make([]string, n)
+		for i := range pips {
+			pips[i] = fmt.Sprintf(`{"name": "subject.m%d", "pipType": "MAPPING",
+				"customMapping": {"subject.roles": {"role-%d": ["perm-%d"]}}, "productMapping": null}`, i, role(i), i)
+		}
+		m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.permissions CONTAINS 'p1'",
+			strings.Join(pips, ",")), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		rs := make([]string, n)
+		for i := range rs {
+			rs[i] = fmt.Sprintf(`"ROLE-%d"`, role(i))
+		}
+		claims := mustDecode(t, roles("["+strings.Join(rs, ",")+"]")).(*jsonvalue.Object)
+		// the first request builds the index, which the module keeps
+		m.permissions(&Request{})
+		return func() {
+			req := Request{Claims: claims}
+			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			if v := m.permissions(&req); v.State != "VALUE" || len(v.Value.([]jsonvalue.Value)) != n {
+				t.Fatalf("permissions at size %d = %+v, want %d permissions", n, v, n)
+			}
+		}
+	})
+}
