@@ -144,7 +144,7 @@ func toRequest(q request, tenant string, resources ...legacy.Resource) (snapshot
 	if err != nil {
 		return snapshot.Request{}, err
 	}
-	return snapshot.NewRequest(sub, resources)
+	return snapshot.NewRequest(sub, resources), nil
 }
 
 // resources parses the body of q as the check/resource route does.

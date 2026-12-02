@@ -61,15 +61,11 @@ func (s *Server) decide(c *fiber.Ctx, resources []legacy.Resource, shape func(re
 		}
 	default:
 		sub, err := subject(c, tenant, admission)
-		var req snapshot.Request
-		if err == nil {
-			req, err = snapshot.NewRequest(sub, resources)
-		}
 		if err != nil {
 			s.opts.Log.DebugC(ctx, "legacy request rejected path=%s: %v", c.Path(), err)
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"message": "bad request"})
 		}
-		if results, err = s.opts.Snapshots.Decide(ctx, req); err != nil {
+		if results, err = s.opts.Snapshots.Decide(ctx, snapshot.NewRequest(sub, resources)); err != nil {
 			return s.failed(c, "decision", tenant, err)
 		}
 	}

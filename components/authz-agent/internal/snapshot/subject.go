@@ -66,13 +66,12 @@ func NewSubject(tenant string, headers map[string][]string, payload any) (Subjec
 // NewRequest is the check request of sub with one item per resource: the
 // type and the operation as the text [legacy.Resource] holds, and the
 // resource as the request wrote it, absent where the request left it out.
-// The error is always nil.
-func NewRequest(sub Subject, resources []legacy.Resource) (Request, error) {
+func NewRequest(sub Subject, resources []legacy.Resource) Request {
 	req := Request{Subject: sub, Items: make([]regogen.Body, 0, len(resources))}
 	for _, r := range resources {
 		req.Items = append(req.Items, body(r))
 	}
-	return req, nil
+	return req
 }
 
 // NewFilterRequest is the check/filter request of sub for the resource type
