@@ -330,9 +330,9 @@ or objects, or a list and the string that spells it, such as `["a"]` and `"[a]"`
 elements would take more than 16 steps. Such a value is the caller's error when the request carries it: in the body, or
 in a token claim that a TOKEN PIP or a built-in subject attribute reads. The agent answers such a `check/resource` or
 `check/filter` request with 400, as it answers a malformed body, and logs it at `debug`. One such item refuses a whole
-bulk request, as one malformed item does. The `message` of the response names the operand and up to four of the elements
-that compare equal, each cut to 40 bytes, as in `the value of resource.b, whose elements "1", "1.0", "01", "1e0", 12
-more compare equal to one value:`, and goes on with:
+bulk request, as one malformed item does. The `message` of the response names the operand and up to four of the
+spellings that compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in `the value of
+resource.b, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one value:`, and goes on with:
 
 ```text
 a list holds too many elements that are equal and written differently, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]", so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing equal elements the same way, such as "1" everywhere, stays below it

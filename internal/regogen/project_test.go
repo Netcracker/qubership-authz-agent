@@ -475,11 +475,11 @@ func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
 	}
 }
 
-// The 400 of a value too big to look up names the elements that made it so,
-// the first maxNamedElements of them, each cut to maxElementText bytes, and
-// the count of the rest, and leaves the other elements of the value out:
-// spellings of one number, lists that spell one structure text, and a long
-// spelling.
+// The 400 of a value too big to look up names the spellings that made it so,
+// each once, the first maxNamedElements of them cut to maxElementText bytes,
+// then "and N more" for the other spellings, and leaves the other elements of
+// the value out: spellings of one number, lists that spell one structure
+// text, a long spelling, and repeats of one spelling ahead of the others.
 func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 	list := func(format string, n int, more ...string) string {
 		elems := slices.Clone(more)
@@ -493,11 +493,15 @@ func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 		name, cond, value, want string
 	}{
 		{"spellings of one number", "subject.t == resource.a", list(`["0e%d"]`, maxLookup, `"z"`),
-			`the value of subject.t, whose elements ["0e0"], ["0e1"], ["0e2"], ["0e3"], 12 more compare equal to one value: `},
+			`the value of subject.t, whose elements ["0e0"], ["0e1"], ["0e2"], ["0e3"], and 12 more compare equal to one value: `},
 		{"lists that spell one text", "subject.t IS SUBSET resource.a", jsonvalue.Encode(append(structureTextPartitions(), "z")),
-			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], 12 more compare equal to one value: `},
+			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], and 12 more compare equal to one value: `},
 		{"a long spelling", "subject.t == resource.a", list(`"`+long+`"`, maxLookup),
 			`the value of subject.t, whose elements "0.00000000000000000…00000000000000000e0", "0.00000000000000000…00000000000000000e1", `},
+		{"repeats of one spelling first", "subject.t == resource.a", list(`"0e%d"`, maxLookup, `"0"`, `"0"`, `"0"`, `"0"`, `"0"`),
+			`the value of subject.t, whose elements "0", "0e0", "0e1", "0e2", and 13 more compare equal to one value: `},
+		{"repeats of one number first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `0`, `0`, `0`, `0`, `0`),
+			`the value of subject.t, whose elements 0, "0e0", "0e1", "0e2", and 13 more compare equal to one value: `},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", tc.cond,

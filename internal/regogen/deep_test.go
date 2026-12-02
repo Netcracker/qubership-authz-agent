@@ -54,7 +54,7 @@ func TestTheErrorOfAValueWithTwoShapesOverTheLimitNamesTheLeastOne(t *testing.T)
 	}
 	req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
 		Values: map[string]Resolved{`["subj","t"]`: resolved(t, "VALUE", value), keyA: resolved(t, "VALUE", `[["z"]]`)}}
-	const want = `the value of subject.t, whose elements "0e0", "0e1", "0e2", "0e3", 12 more compare equal to one value: `
+	const want = `the value of subject.t, whose elements "0e0", "0e1", "0e2", "0e3", and 12 more compare equal to one value: `
 	for range 5 {
 		if _, err := Project(m, req); !errors.Is(err, errIndexTooBig) || !strings.HasPrefix(err.Error(), want) {
 			t.Fatalf("Project with subject.t = %s:\nerr  = %v\nwant = %s…", value, err, want)

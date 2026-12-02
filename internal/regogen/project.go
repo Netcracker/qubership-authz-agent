@@ -91,7 +91,8 @@ type Scope struct {
 
 // Record is the value record of a reference, as the module reads it.
 // ElementKeys, ElementOwnKeys, ElementStringKeys, TextKey, EqAlts, EqIndex,
-// ElementAlts, and ElementIndex are set only where the module reads them ([Ref.read]).
+// ElementAlts, ElementIndex, SubsetIndex, EqIDs, and SubsetIDs are set only
+// where the module reads them ([Ref.read]).
 type Record struct {
 	State string
 	Class string
@@ -129,7 +130,7 @@ type Record struct {
 	// of an object as the one element, and their index.
 	EqAlts  []deep
 	EqIndex deepIndex
-	// ElementAlts and ElementIndex are what IN, CONTAINS, and CONTAINS ANY
+	// ElementAlts and ElementIndex are what IN, CONTAINS, CONTAINS ANY, and IS SUBSET
 	// compare the elements of a list, or of a value read as a list of one,
 	// by when a list or an object takes part: two elements are equal exactly
 	// when a deep of one in ElementAlts is in the ElementIndex of the other
@@ -245,20 +246,30 @@ var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal a
 // each.
 const maxNamedElements, maxElementText = 4, 40
 
-// namedElements lists the first maxNamedElements of es as JSON, and the count
-// of the rest. A text over maxElementText bytes keeps its first and last
-// halves of that, since spellings of one number differ at either end.
+// namedElements lists the first maxNamedElements spellings among es as JSON,
+// each once, and then "and N more", where N counts the other spellings. An
+// index files elements written alike under one entry, so only distinct
+// spellings make a value too big. A text over maxElementText bytes keeps its
+// first and last halves of that, since spellings of one number differ at
+// either end.
 func namedElements(es []jsonvalue.Value) string {
+	var spellings []string
+	seen := map[string]bool{}
+	for _, e := range es {
+		if text := jsonvalue.Encode(e); !seen[text] {
+			seen[text] = true
+			spellings = append(spellings, text)
+		}
+	}
 	var names []string
-	for _, e := range es[:min(len(es), maxNamedElements)] {
-		text := jsonvalue.Encode(e)
+	for _, text := range spellings[:min(len(spellings), maxNamedElements)] {
 		if half := maxElementText / 2; len(text) > maxElementText {
 			text = strings.ToValidUTF8(text[:half], "") + "…" + strings.ToValidUTF8(text[len(text)-half:], "")
 		}
 		names = append(names, text)
 	}
-	if rest := len(es) - len(names); rest > 0 {
-		names = append(names, fmt.Sprintf("%d more", rest))
+	if rest := len(spellings) - len(names); rest > 0 {
+		names = append(names, fmt.Sprintf("and %d more", rest))
 	}
 	return strings.Join(names, ", ")
 }
@@ -676,7 +687,9 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // Project builds the input of the module for a request. It fails when the
 // request lacks the resolved value of an operand the module reads, or the
 // permission scope of a module that iterates. A GENERAL or FILTERED PIP
-// needs no value, since the module calls it.
+// needs no value, since the module calls it. A value the request carries
+// whose index is too big to look up fails it with a [badrequest.Error], the
+// caller's error ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
 	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments()}
 	if req.Body.HasResource {
