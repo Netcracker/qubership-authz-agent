@@ -212,10 +212,12 @@ type failureRun struct {
 	key string
 }
 
-// keyedError is an error of a pull with the key of its cause: the step that
-// failed and the class of its cause, without the text the source sent, such
-// as a request id in an error body, which differs between two failures of
-// one outage.
+// keyedError is an error of a fetch with the key of its cause: the document,
+// the class of the cause, and, for an answer, its status and the origin that
+// answered, without the text the source sent or the path and query it
+// redirected to, such as a request id in an error body, which differ between
+// two failures of one outage. An error of a pull that carries no key, such
+// as one of the load, is keyed by its text, which the documents fix.
 type keyedError struct {
 	key string
 	err error
@@ -399,7 +401,7 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 	if p.tokens != nil {
 		var err error
 		if token, err = p.tokens.Bearer(); err != nil {
-			return keyed("token", fmt.Errorf("fetch policySets: no token to present: %w", err))
+			return fmt.Errorf("fetch policySets: no token to present: %w", err)
 		}
 	}
 	policySets, err := p.fetch(ctx, "/access/v3/config/policySets", token)
@@ -412,7 +414,7 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 	}
 	if p.cfg.Snapshots != nil {
 		if err := p.cfg.Snapshots.LoadSnapshots(ctx, policySets, pipsRaw); err != nil {
-			return keyed("load", fmt.Errorf("load snapshots: %w", err))
+			return fmt.Errorf("load snapshots: %w", err)
 		}
 	}
 	p.mu.Lock()
@@ -465,7 +467,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		if len(head) > maxErrorBody {
 			head, more = head[:maxErrorBody], " and more"
 		}
-		return nil, keyed(fmt.Sprintf("%s status %d %s", path, resp.StatusCode, shown),
+		return nil, keyed(fmt.Sprintf("%s status %d %s://%s", path, resp.StatusCode, at.Scheme, at.Host),
 			fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))

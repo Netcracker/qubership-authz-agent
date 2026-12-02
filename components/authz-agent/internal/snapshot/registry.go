@@ -90,9 +90,11 @@ type Snapshot struct {
 	treeKey policyir.Key
 	q       *queries
 	// failing names the parts of Module that fail on every check request,
-	// sorted; failingOnce builds it at the first denial that names it.
-	failing     []string
-	failingOnce sync.Once
+	// sorted, and failingReason is the reason of a denial that rests on them
+	// alone; failingOnce builds both at the first denial that needs them.
+	failing       []string
+	failingReason string
+	failingOnce   sync.Once
 }
 
 // failingParts returns the names [unknownReason] gives the parts of
@@ -116,8 +118,19 @@ func (s *Snapshot) failingParts() []string {
 		}
 		slices.Sort(s.failing)
 		s.failing = slices.Compact(s.failing)
+		s.failingReason = ReasonUnknown
+		if len(s.failing) > 0 {
+			s.failingReason += ": " + strings.Join(s.failing, ", ")
+		}
 	})
 	return s.failing
+}
+
+// onlyFailingReason returns the reason [unknownReason] gives a denial whose
+// request adds no source of its own to [Snapshot.failingParts].
+func (s *Snapshot) onlyFailingReason() string {
+	s.failingParts()
+	return s.failingReason
 }
 
 // queries are the prepared queries of one module text.

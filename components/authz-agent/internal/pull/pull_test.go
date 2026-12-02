@@ -980,3 +980,42 @@ func TestPull_ComparesFailuresByTheirCauseNotTheirText(t *testing.T) {
 		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
 	}
 }
+
+// A load that fails for another reason than the previous one warns again,
+// and a redirect to a fresh query on the origin of the source is one cause.
+func TestPull_WarnsForEachLoadCauseAndKeysAnAnswerByItsOrigin(t *testing.T) {
+	srv, _ := source(t, http.StatusOK)
+	snaps := &loader{}
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: snaps}, nil, rec)
+	for _, err := range []error{errors.New("no policySets array"), errors.New("no pips array"), errors.New("no pips array")} {
+		snaps.mu.Lock()
+		snaps.err = err
+		snaps.mu.Unlock()
+		p.pull(context.Background())
+	}
+
+	var requests atomic.Int32
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/answer" {
+			http.Redirect(w, r, fmt.Sprintf("/answer?request=%d", requests.Add(1)), http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(redirecting.Close)
+	p.cfg.SourceURL = redirecting.URL
+	for range 3 {
+		p.pull(context.Background())
+	}
+
+	var levels []string
+	for _, line := range rec.snapshot() {
+		level, _, _ := strings.Cut(line, ":")
+		levels = append(levels, level)
+	}
+	want := []string{"warn", "warn", "debug", "warn", "debug", "debug"}
+	if !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
+	}
+}

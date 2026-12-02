@@ -205,6 +205,10 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input)
 // an answer ([regobuiltins.FailureCauses]).
 func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	names := slices.Concat(regobuiltins.FailedPIPs(ctx), unread)
+	causes := regobuiltins.FailureCauses(ctx)
+	if len(names) == 0 && len(causes) == 0 {
+		return s.onlyFailingReason()
+	}
 	slices.Sort(names)
 	names = mergeSorted(slices.Compact(names), s.failingParts())
 	if len(names) == 0 {
@@ -213,7 +217,7 @@ func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	var reason strings.Builder
 	reason.WriteString(ReasonUnknown + ": ")
 	reason.WriteString(strings.Join(names, ", "))
-	for _, c := range regobuiltins.FailureCauses(ctx) {
+	for _, c := range causes {
 		reason.WriteString("; " + c)
 	}
 	return reason.String()
