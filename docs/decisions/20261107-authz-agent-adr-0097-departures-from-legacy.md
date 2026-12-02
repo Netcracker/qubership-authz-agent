@@ -182,7 +182,7 @@ Follow-ups:
 
 - The entries for `general-pip-dict` in `test/parity/suite/accepted_divergences.go` name
   `docs/parity/general-pip-dict-divergences.md`, which is not in the repository, and they allow what legacy denies.
-  ADR-0083 R1 makes `<=` over a number that a GENERAL PIP returned false, so the agent gives the legacy answer there,
+  ADR-0083 R12 makes `<=` over a number that a GENERAL PIP returned false, so the agent gives the legacy answer there,
   and the entries are removed.
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
@@ -197,7 +197,7 @@ Follow-ups:
 - Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
   to cite under R8: ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from
   `false` to `true`, and ADR-0083, which compares a number with a string by value and a list with its text in document
-  order. Each needs a numbered rule that names the departure, as ADR-0083 R1 does for an order operator over a value
+  order. Each needs a numbered rule that names the departure, as ADR-0083 R12 does for an order operator over a value
   that a GENERAL PIP returned.
 
 ## Open points

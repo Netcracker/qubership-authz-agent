@@ -79,7 +79,7 @@ it, answer 200, and read each value from its source at most once per request and
      normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or an
      operator that legacy cannot apply to an attribute of the resource that is `null`. A comparison under `<`, `<=`,
      `>`, or `>=` with a number or a boolean that a GENERAL PIP returned is not an unknown value of this item:
-     ADR-0083 R1 decides it.
+     ADR-0083 R12 decides it.
 - **Failed value**: an unknown value of item 1, 2, 6, or 8 of the list above. Items 4, 5, and 7 are unknown values that
   are not failed values: R2 alone decides a resource that depends on them.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
@@ -224,7 +224,7 @@ A comparison on which legacy throws, such as `IS EMPTY` over a PIP body `null`, 
 legacy as a failed PIP does, although the source answered normally. Reading it as `false` would make a DENY rule over
 it inapplicable and open access that legacy denies, so the owner decided on 2026-11-10 that its result is a failed
 value (item 8), and R11 denies through it. A number that a GENERAL PIP returned ends a rule in legacy under `<`, `<=`,
-`>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R1 makes the
+`>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R12 makes the
 comparison false, which gives the same answer, where a failed value would make that DENY rule deny, so item 8 leaves
 the comparison out.
 
