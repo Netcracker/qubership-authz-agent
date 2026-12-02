@@ -754,7 +754,9 @@ func TestSelect_ASizeBeyondTheIntRangeComparesItsLow32Bits(t *testing.T) {
 // pattern Go cannot match as java.util.regex does included, in a filter of one
 // part or joined to a supported part by || or &&. So does a failing step or
 // filter part where Compile splits the path inside a quoted string or a
-// regular expression, which Jayway reads as one literal.
+// regular expression, which Jayway reads as one literal: a backslash escapes
+// a quote, a double quote opens a string as a single one does, and a / in a
+// key is text.
 func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
@@ -785,6 +787,17 @@ func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) 
 		{"|| inside a pattern around a number with a digit outside the BMP", `.x[?(@.a =~ /x|| @.c == 𝟙 ||y/)]`, false},
 		{"[:] inside a member name in single quotes", `.a['x][:][z']`, false},
 		{"[:] inside a member name in double quotes", `.a["x'][:]['y"]`, false},
+		{"[:] inside a member name that spans two dot-bracket steps", `.a.['x][:].[z']`, false},
+		{"a key with a / before a quoted member and [:]", `.a/b["foo"][:]`, true},
+		{"a key with two / before a quoted member and [:]", `.a/b/c["foo"][:]`, true},
+		{"a deep key with a / before a quoted member and an index beyond the int range",
+			`..a/b["foo"][99999999999]`, true},
+		{"an escaped quote in a quoted string before a number with a digit outside the BMP",
+			`.x[?(@.a.b == 'a\'b' || @.c == 𝟙)]`, true},
+		{"|| inside a double-quoted string around a number with a digit outside the BMP",
+			`.x[?(@.a == "x || @.c == 𝟙 || y")]`, false},
+		{"a quoted string between a nested member path and a number with a digit outside the BMP",
+			`.x[?(@.a.b == 1 || @.d == 'xyz' || @.c == 𝟙)]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, c := range []struct {
@@ -808,5 +821,28 @@ func TestCompile_AFormJaywayDoesNotCompileDecidesWhereverItStands(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+// A quoted string or a regular expression left open holds the rest of the
+// text, so the text does not end outside every literal; a cut inside a closed
+// literal does not fall outside it either.
+func TestCutsOutsideLiterals_AnEndOrACutInsideALiteralIsNotOutside(t *testing.T) {
+	for _, tc := range []struct {
+		s    string
+		cuts []int
+		want bool
+	}{
+		{`a || 'x`, []int{2}, false},
+		{`a || "x`, []int{2}, false},
+		{`a || /x`, []int{2}, false},
+		{`a || 'x'`, []int{2}, true},
+		{`a || /x/`, []int{2}, true},
+		{`'a || b' || c`, []int{3, 9}, false},
+		{`'a' || b || c`, []int{4, 9}, true},
+	} {
+		if got := cutsOutsideLiterals(tc.s, tc.cuts, nil); got != tc.want {
+			t.Errorf("cutsOutsideLiterals(%q, %v) = %t, want %t", tc.s, tc.cuts, got, tc.want)
+		}
 	}
 }

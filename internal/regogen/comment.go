@@ -51,8 +51,9 @@ type exprSrc struct {
 	// atom is the comparison as policyir.FormatConditionBrief writes it.
 	atom string
 	// outcome is the outcome of atom that the expression's clause requires:
-	// T on the true rail of the comparison, F on the false one, and empty
-	// for the atom of a simplified group.
+	// T on the true rail of the comparison, F on the false one, U on the
+	// failed one ([leafRails.failed]), and empty for the atom of a simplified
+	// group.
 	outcome spectables.Outcome
 }
 
@@ -235,9 +236,11 @@ func clauseNodes(c clause) []string {
 }
 
 // isBelow reports whether the node with label o is below the node with label
-// l: o extends l by _ and a step _sK, _pK, or _rK. An escaped ID never puts
-// s, p, or r after a single _, so a set whose ID extends another's is not
-// below it.
+// l: o extends l by _ and a step _sK, _pK, or _rK. Of two full labels
+// ([fullLabel]), the one whose ID extends the other's is not below it: the _
+// after the shorter label is doubled, opens a _<hex code>_, whose first
+// character is a hex digit, or opens the _h of the digest, and so is never
+// followed by s, p, or r.
 func isBelow(o, l string) bool {
 	rest, ok := strings.CutPrefix(o, l+"_")
 	return ok && len(rest) > 1 && strings.ContainsRune("spr", rune(rest[0])) && rest[1] >= '0' && rest[1] <= '9'
