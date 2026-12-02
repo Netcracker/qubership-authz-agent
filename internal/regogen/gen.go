@@ -1249,13 +1249,7 @@ func (g *gen) uncertain(n *node) bool {
 // over a decision that may be unknown, so that t may be an unknown value of
 // item 4 of ADR-0098.
 func undecidedTarget(t *cond) bool {
-	if t == nil || t.isTrue != nil {
-		return false
-	}
-	if !t.done {
-		t.build()
-	}
-	return anyLeaf(t, func(l leafRails) bool { return l.undecided })
+	return t != nil && t.isTrue == nil && anyLeaf(t, func(l leafRails) bool { return l.undecided })
 }
 
 // rowTarget reports whether target t reads the resource in check/filter,
@@ -1285,8 +1279,9 @@ func (g *gen) rowTarget(t *cond) bool {
 // unknown is itself an unknown value there, not a failed one (item 4 of
 // ADR-0098), so the hi bound reads it as true for a permit and as false for
 // a denial: the hi bound and flag x J permit where the target is not false
-// and not unknown through a failed source, and the hi bound denies only
-// where the target is true or unknown through a failed source (R10).
+// and not unknown through a failed source, the hi bound denies only where
+// the target is true or unknown through a failed source (R10), and flag x K
+// of the hi bound only where it is true.
 func (g *gen) targetRail(t *cond, b, x string) dnf {
 	if b == "hi" && g.rowTarget(t) {
 		if x == "P" || x == "J" {
