@@ -106,3 +106,23 @@ func TestMetricSeriesOfAFamilyWithNoSampleIsEmpty(t *testing.T) {
 		t.Errorf("MetricSeries(authz_agent_policy_tenants) = %q, want nil", got)
 	}
 }
+
+func TestMetricSeriesKeepsABlankInsideALabelValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, exposition, want string
+	}{
+		{"a space in a label value", `requests_total{route="order search"} 1`, `requests_total{route="order search"}`},
+		{"an escaped quote before a space", `requests_total{route="a\" b"} 1`, `requests_total{route="a\" b"}`},
+		{"an escaped backslash ending a value before a label with a space",
+			`requests_total{a="x\\",b="y z"} 1`, `requests_total{a="x\\",b="y z"}`},
+		{"a tab before the value", "requests_total{route=\"a\"}\t1", `requests_total{route="a"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetricSeries([]byte(tc.exposition), "requests_total")
+
+			if want := []string{tc.want}; !slices.Equal(got, want) {
+				t.Errorf("MetricSeries(%q) = %q, want %q", tc.exposition, got, want)
+			}
+		})
+	}
+}
