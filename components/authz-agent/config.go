@@ -130,7 +130,7 @@ func (s *settings) text(key, fallback string) string {
 // [urltext.Hidden] in place of a value that may hold a password.
 type shownValue struct {
 	text   string
-	hidden bool
+	hidden urltext.Reason
 }
 
 // quoted shows v as it is.
@@ -138,12 +138,12 @@ func quoted(v string) shownValue { return shownValue{text: v} }
 
 // shownURL shows v as [urltext.Shown] does.
 func shownURL(v string) shownValue {
-	text, ok := urltext.Shown(v)
-	return shownValue{text: text, hidden: !ok}
+	text, hidden := urltext.Shown(v)
+	return shownValue{text: text, hidden: hidden}
 }
 
 func (v shownValue) String() string {
-	if v.hidden {
+	if v.hidden != urltext.NotHidden {
 		return v.text
 	}
 	return strconv.Quote(v.text)
@@ -187,15 +187,24 @@ func (s *settings) optionalURL(key, fallback string) string {
 	shown := shownURL(v)
 	u, err := url.Parse(v)
 	switch {
-	case shown.hidden:
-		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty; the value is hidden, since "+
-			"it does not parse, holds an @ outside its user information, or names a user under a scheme other "+
-			"than http and https: percent-encode a #, /, ?, or @ in a "+
-			"user name or a password as %23, %2F, %3F, or %40, and an @ anywhere else as %40")
+	case shown.hidden != urltext.NotHidden:
+		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty; the value is hidden because "+
+			hiddenRemedy[shown.hidden])
 	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		s.refuse(key, shown, "an http or https URL, such as http://host:8080, or empty")
 	}
 	return v
+}
+
+// hiddenRemedy says, for each reason [urltext.Shown] hides a URL setting,
+// why the value is hidden and how to write it so that it is not.
+var hiddenRemedy = map[urltext.Reason]string{
+	urltext.DoesNotParse: "it does not parse as a URL: check the port and every % escape, and percent-encode " +
+		"a #, /, ?, %, or @ in a user name or a password as %23, %2F, %3F, %25, or %40",
+	urltext.AtOutsideUserinfo: "it holds an @ outside its user information: percent-encode a #, /, ?, or @ in " +
+		"a user name or a password as %23, %2F, %3F, or %40, and an @ anywhere else as %40",
+	urltext.UserUnderOtherScheme: "it names a user under a scheme other than http and https: write the URL " +
+		"with http:// or https://",
 }
 
 // maxSeconds is the largest number of seconds a time.Duration holds.

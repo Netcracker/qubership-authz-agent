@@ -66,8 +66,13 @@ invalid configuration: AUTHZ_PIP_TIMEOUT is "0"; expected a whole number of seco
 A URL may carry a user and a password, which the log and the errors show masked as `xxxxx`. A URL that does not parse,
 holds an `@` outside its user information, or names a user under a scheme other than `http` and `https` stops the
 service at start and is shown as `<hidden: may hold a password>` in place of its value, since its password cannot be
-told apart from the rest: write a `#`, `/`, `?`, or `@` in a user name or a password as `%23`, `%2F`, `%3F`, or `%40`,
-and an `@` anywhere else as `%40`.
+told apart from the rest. The error names which of the three it is and what to change: the port and every `%` escape
+of a URL that does not parse, a `#`, `/`, `?`, or `@` in a user name or a password written as `%23`, `%2F`, `%3F`, or
+`%40` and an `@` anywhere else as `%40`, or the scheme `http://` or `https://`, as in:
+
+```text
+invalid configuration: AUTHZ_PAP_CLIENT_SOURCE_URL is <hidden: may hold a password>; expected an http or https URL, such as http://host:8080, or empty; the value is hidden because it names a user under a scheme other than http and https: write the URL with http:// or https://
+```
 
 The policy source is the only way policies reach the agent. A pull that fails keeps the published snapshots and is
 retried on the next tick. The first failure writes a warning with its cause, a failure with another cause writes
