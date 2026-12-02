@@ -901,17 +901,26 @@ func TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP(t *testing.T) {
 	}
 }
 
-// A token without sub leaves subject.id without a value, and one without
-// preferred_username leaves subject.name without one; check/filter then
-// answers DENY wherever a predicate or a customPredicate parameter reads
-// that member (ADR-0099 R6), under an ALLOW rule and under a DENY rule
-// alike. A token that holds both claims writes them into the text.
+// A token without sub, or with sub null, leaves subject.id without a value,
+// and one without preferred_username, or with it null, leaves subject.name
+// without one; check/filter then answers DENY wherever a predicate or a
+// customPredicate parameter reads that member (ADR-0099 R6), under an ALLOW
+// rule and under a DENY rule alike. A token that holds both claims writes
+// them into the text.
 func TestASubjectMemberWithoutAValueDeniesTheFilter(t *testing.T) {
 	const sets = `{"policySetId": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": %[1]q, "tenantId": "t1", "policies": [{"policyId": "p1",
 		"target": "true", "combiningAlgorithm": %[1]q, "tenantId": "t1",
 		"rules": [{"ruleId": "r1", "target": "true", "effect": %[2]q, "tenantId": "t1", %[3]s}]}]}`
 	both := mustDecode(t, `{"sub": "u1", "preferred_username": "n1"}`).(*jsonvalue.Object)
+	// claims that leave the member without a value, keyed by member and by
+	// how the claim is missing
+	without := map[string]map[string]string{
+		"id": {"without the claim": `{"preferred_username": "n1"}`,
+			"with the claim null": `{"sub": null, "preferred_username": "n1"}`},
+		"name": {"without the claim": `{"sub": "u1"}`,
+			"with the claim null": `{"sub": "u1", "preferred_username": null}`},
+	}
 	for _, member := range []string{"id", "name"} {
 		preds := map[string]string{
 			"predicate":       `"rsqlPredicate": "owner==${subject.` + member + `}"`,
@@ -923,10 +932,17 @@ func TestASubjectMemberWithoutAValueDeniesTheFilter(t *testing.T) {
 			} {
 				t.Run(member+"/"+form+"/"+tc.effect, func(t *testing.T) {
 					tree := fmt.Sprintf(sets, tc.alg, tc.effect, preds[form])
-					none := SubjectOf(jsonvalue.NewObject(), false, DefaultSubjectRules)
-					if got := filterOfRead(t, tree, none.Values); got.Result != FilterDeny {
-						t.Errorf("check/filter(read) without the claim = %s %v %v, want DENY", got.Result, got.Text,
-							got.Custom)
+					for _, how := range []string{"without the claim", "with the claim null"} {
+						claims := without[member][how]
+						none := SubjectOf(mustDecode(t, claims).(*jsonvalue.Object), false, DefaultSubjectRules)
+						if got := filterOfRead(t, tree, none.Values); got.Result != FilterDeny {
+							custom := ""
+							if got.Custom != nil {
+								custom = jsonvalue.Encode(got.Custom)
+							}
+							t.Errorf("check/filter(read) %s %s = %s %v %s, want DENY", how, claims, got.Result,
+								got.Text, custom)
+						}
 					}
 					got := filterOfRead(t, tree, SubjectOf(both, false, DefaultSubjectRules).Values)
 					text := got.Text[policyir.DialectRSQL]
