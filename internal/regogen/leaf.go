@@ -711,8 +711,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	// same reports whether the cell's true rows are the same at every point
 	// of s whose record carries the fields they read, with the other side at
 	// its point: the rows [gen.cellTemplate] builds there, value rules
-	// included. A SINGLE_ODD record carries element_keys and
-	// element_own_keys too, so a row that reads them keeps its check where
+	// included. A SINGLE_ODD record carries element_keys,
+	// element_own_keys, and element_string_keys too, so a row that reads them keeps its check where
 	// the domain has that state.
 	same := func(s *side, isLeft bool) bool {
 		if s == nil || s.ref == nil {
@@ -720,7 +720,7 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		}
 		fields := tp.fields[s]
 		if len(fields) == 0 || fields["guard"] ||
-			(fields[fieldElementKeys] || fields[fieldElementOwnKeys]) &&
+			(fields[fieldElementKeys] || fields[fieldElementOwnKeys] || fields[fieldElementStringKeys]) &&
 				slices.Contains(s.ref.domain.States, spectables.StateSingleOdd) {
 			return false
 		}

@@ -606,6 +606,79 @@ func TestGenerateAcceptsACollectionOperatorOverAPIPList(t *testing.T) {
 // against a one-element GENERAL body read as a list (SINGLE_ODD) that holds no
 // null, and compares the values against one that does. The outcomes are the
 // specification's.
+// A list or an object on the left of IN matches a string element of the
+// right by its structure text, and no element that is itself a list or an
+// object, whatever its text: a GENERAL list of several values, a SINGLE_ODD
+// body, and a resource list alike. A string on the left still matches a list
+// element by that element's text. The outcomes are the specification's.
+func TestAListOrObjectIsInAListByItsStringElementsAlone(t *testing.T) {
+	const a, b, g = `["res",".a"]`, `["res",".b"]`, `["subj","g"]`
+	for _, tc := range []struct {
+		cond, a, right, state string
+		pipList               bool
+		want                  string
+	}{
+		{"resource.a IN subject.g", `["abc"]`, `[["abc"], "x"]`, "VALUE", true, "F"},
+		{"resource.a NOT IN subject.g", `["abc"]`, `[["abc"], "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `{"k": "v"}`, `[{"k": "v"}, "x"]`, "VALUE", true, "F"},
+		{"resource.a NOT IN subject.g", `{"k": "v"}`, `[{"k": "v"}, "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `["abc", "x"]`, `[["abc", "x"], "y"]`, "VALUE", true, "F"},
+		{"resource.a IN subject.g", `["abc"]`, `["[abc]", "x"]`, "VALUE", true, "T"},
+		{"resource.a NOT IN subject.g", `["abc"]`, `["[abc]", "x"]`, "VALUE", true, "F"},
+		{"resource.a IN subject.g", `["abc"]`, `["[abc]", ["abc"]]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `"[abc]"`, `[["abc"], "x"]`, "VALUE", true, "T"},
+		{"resource.a IN subject.g", `{"k": "v"}`, `[{"k": "v"}]`, "SINGLE_ODD", false, "F"},
+		{"resource.a NOT IN subject.g", `{"k": "v"}`, `[{"k": "v"}]`, "SINGLE_ODD", false, "T"},
+		{"resource.a IN resource.b", `["abc"]`, `[["abc"], "x"]`, "VALUE", false, "F"},
+		{"resource.a NOT IN resource.b", `["abc"]`, `[["abc"], "x"]`, "VALUE", false, "T"},
+		{"resource.a IN resource.b", `{"k": "v"}`, `[{"k": "v"}, "x"]`, "VALUE", false, "F"},
+		{"resource.a IN resource.b", `["abc"]`, `["[abc]", "x"]`, "VALUE", false, "T"},
+		{"resource.a IN resource.b", `["abc"]`, `"[abc]"`, "VALUE", false, "T"},
+		{"resource.a NOT IN resource.b", `["abc"]`, `"[abc]"`, "VALUE", false, "F"},
+		{"resource.a IN resource.b", `["abc"]`, `"[xyz]"`, "VALUE", false, "F"},
+	} {
+		t.Run(tc.cond+" "+tc.a+" "+tc.state+" "+tc.right, func(t *testing.T) {
+			right := resolved(t, tc.state, tc.right)
+			if tc.pipList {
+				right = asPIPList(right)
+			}
+			key := g
+			if strings.HasSuffix(tc.cond, "resource.b") {
+				key = b
+			}
+			values := map[string]Resolved{a: resolved(t, "VALUE", tc.a), key: right}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with resource.a = %s and the right %s %s is %s, want %s", tc.cond, tc.a, tc.state, tc.right,
+					got, tc.want)
+			}
+		})
+	}
+}
+
+// A SINGLE_ODD list of null on the left of CONTAINS ANY against a GENERAL
+// list that holds a null is undefined, and NOT CONTAINS ANY is true there:
+// legacy does not answer the negation as the opposite of CONTAINS ANY. The
+// outcomes are the specification's.
+func TestNotContainsAnyOfAnOddNullAndAGeneralListWithANullIsTrue(t *testing.T) {
+	const g, h = `["subj","g"]`, `["subj","h"]`
+	for _, tc := range []struct{ cond, want string }{
+		{"subject.h CONTAINS ANY subject.g", "U"},
+		{"subject.h NOT CONTAINS ANY subject.g", "T"},
+	} {
+		t.Run(tc.cond, func(t *testing.T) {
+			values := map[string]Resolved{h: resolved(t, "SINGLE_ODD", `[null]`),
+				g: asPIPList(resolved(t, "VALUE", `[null, "a"]`))}
+			got := leafOutcomeWithPIPs(t, tc.cond, generalPIPs, DefaultOptions(), values)
+			if got != tc.want {
+				t.Errorf("%s with subject.h = SINGLE_ODD [null] and subject.g = [null, \"a\"] is %s, want %s", tc.cond,
+					got, tc.want)
+			}
+		})
+	}
+}
+
 func TestContainsAnyOfAGeneralListAndAnOddBodyEndsOnANullOnTheLeftAlone(t *testing.T) {
 	const g, h = `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ g, h, want string }{

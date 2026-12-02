@@ -69,7 +69,7 @@ func fieldOf(f string, cl spectables.Class) bool {
 		return cl == spectables.ClassString || cl == spectables.ClassScalar
 	case fieldValueKey:
 		return cl == spectables.ClassString
-	case fieldElementKeys, fieldElementOwnKeys:
+	case fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys:
 		return cl != spectables.ClassNull
 	case fieldText, fieldSegments:
 		return cl == spectables.ClassString
@@ -147,6 +147,13 @@ func (b *tb) elementKeys(s *side) string {
 	}
 	b.use(s, fieldElementKeys)
 	return s.field(fieldElementKeys)
+}
+
+// stringKeys is the set of the keys of the string elements of reference
+// side s ([Record.ElementStringKeys]).
+func (b *tb) stringKeys(s *side) string {
+	b.use(s, fieldElementStringKeys)
+	return s.field(fieldElementStringKeys)
 }
 
 func vfact(s *side) fact {
@@ -439,15 +446,16 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 	case spectables.OpIn:
 		if (cl == spectables.ClassList || isStructure(cl)) && lref && rref {
 			// a list or an object on the left is in the right when a string
-			// there equals its structure text
+			// there equals its structure text; an element of the right that is
+			// a list or an object does not match it, whatever its text
 			b.use(L, fieldTextKey)
 			c := clsCheck
 			if net {
 				c = clsAfterBuilt
 			}
 			bind := conj(L.bind(), R.bind())
-			t := conj(bind, clause{{cls: c, text: L.field(fieldTextKey) + " in " + b.elementKeys(R), fact: vfact(L)}})
-			f := conj(bind, clause{{cls: c, text: "not " + L.field(fieldTextKey) + " in " + b.elementKeys(R), fact: vfact(L)}})
+			t := conj(bind, clause{{cls: c, text: L.field(fieldTextKey) + " in " + b.stringKeys(R), fact: vfact(L)}})
+			f := conj(bind, clause{{cls: c, text: "not " + L.field(fieldTextKey) + " in " + b.stringKeys(R), fact: vfact(L)}})
 			return out(spectables.RuleStructureTextLeft, dnf{t}, dnf{f})
 		}
 		rightOK := isScalar(cr) || cr == spectables.ClassList || cr == spectables.ClassPIPList ||
