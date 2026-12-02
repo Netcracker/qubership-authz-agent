@@ -2,12 +2,14 @@ package httpclient
 
 import "net/http"
 
-func New() *http.Client {
+type Client struct{ c *http.Client }
+
+func New() *Client {
 	c := &http.Client{}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
-	return c
+	return &Client{c}
 }
 
-func Do(c *http.Client, req *http.Request) (*http.Response, error) {
-	return c.Do(req)
+func Do(c *Client, req *http.Request) (*http.Response, error) {
+	return c.c.Do(req)
 }

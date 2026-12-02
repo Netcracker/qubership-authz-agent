@@ -2,6 +2,6 @@ package authn
 
 import "net/http"
 
-func newRealmResolver() *http.Client {
-	return &http.Client{} // want `build the client with httpclient.New`
+func resolve(req *http.Request) (*http.Response, error) {
+	return (&http.Client{}).Do(req) // want `send with httpclient.Do through a client of httpclient.New`
 }

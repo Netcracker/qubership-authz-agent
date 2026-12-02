@@ -29,12 +29,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/topdown"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"authz-agent/internal/jsonvalue"
 )
 
 // pipServer answers each request with handler and counts the requests.
@@ -890,6 +893,77 @@ func TestHTTPSend_AQueryThatEndsLeavesNoAnswer(t *testing.T) {
 	}
 }
 
+// A query that waits on an equal call when that call's query is cancelled
+// does not take the cancelled call's result: it calls again and gets the
+// PIP's answer.
+func TestHTTPSend_AWaiterCallsAgainWhenTheCallItWaitsOnIsAbandoned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			select {
+			case <-release:
+				return answer(r, `"acc-7"`), nil
+			case <-r.Context().Done():
+				return nil, context.Cause(r.Context())
+			}
+		})
+		ctx := WithCalls((&HTTP{Token: ownToken, Client: &http.Client{Transport: rt}}).Context(context.Background()))
+		req := `nc.http.send({"url": "http://pip.test/acc", "raise_error": false}).status_code`
+		leader, cancelLeader := context.WithCancel(ctx)
+		defer cancelLeader()
+		go func() { _ = cancellableEval(leader, req) }()
+		synctest.Wait()
+
+		var resp *ast.Term
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			resp, err = sendEval(t, ctx, req)
+		}()
+		synctest.Wait()
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("requests at the PIP while the second query waits = %d, want 1: it waits on the leader's call", n)
+		}
+
+		cancelLeader()
+		synctest.Wait()
+		close(release)
+		<-done
+
+		if err != nil || !resp.Equal(ast.IntNumberTerm(200)) {
+			t.Errorf("status_code of the waiter = %v, %v; want 200 from a call of its own", resp, err)
+		}
+		if n := calls.Load(); n != 2 {
+			t.Errorf("requests at the PIP = %d, want 2", n)
+		}
+	})
+}
+
+// roundTripFunc is an http.RoundTripper of a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// answer is a response of status 200 to r with the body text.
+func answer(r *http.Request, text string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+		Body: io.NopCloser(strings.NewReader(text)), ContentLength: int64(len(text))}
+}
+
+// stallingBody is a body that returns nothing until ctx ends, then the
+// cause of its end, as the body of a request whose context ended does.
+type stallingBody struct{ ctx context.Context }
+
+func (b stallingBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, context.Cause(b.ctx)
+}
+
+func (stallingBody) Close() error { return nil }
+
 // TestFailedPIPs_NamesThePIPsWhoseCallFailed: a call that ends in an error
 // of the function, one without a response, and one answered with a failure
 // status each name their PIP; an answered call does not.
@@ -1104,10 +1178,11 @@ func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
 	ctx := WithCalls((&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background()))
 
 	_, _ = sendEval(t, ctx, `nc.http.send({"url": "ftp://g/x", "pip": "subject.a", "raise_error": false})`)
-	for _, c := range []string{"?", "?", "#"} {
-		NoteRefused(ctx, "subject.b", `the value of ${subject.id} holds "`+c+`", which a value in a url may not hold`)
+	for _, value := range []string{"a?", "b?", "c#"} {
+		NoteRefused(ctx, refusedCall("subject.b", value), "subject.b",
+			`the value of ${subject.id} holds "`+value[1:]+`", which a value in a url may not hold`)
 	}
-	NoteRefused(ctx, "subject.b", "the value of ${subject.id} is empty")
+	NoteRefused(ctx, refusedCall("subject.b", ""), "subject.b", "the value of ${subject.id} is empty")
 
 	if got, want := FailedPIPs(ctx), []string{"subject.a", "subject.b"}; !slices.Equal(got, want) {
 		t.Errorf("FailedPIPs = %q, want %q", got, want)
@@ -1310,5 +1385,242 @@ func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
 
 	if want := "the call of " + srv.URL + "/to failed"; len(log) != 2 || !strings.Contains(log[1], want) {
 		t.Errorf("records = %q, want the warning of the followed redirect and one that holds %q", log, want)
+	}
+}
+
+// A call whose own query ends first, cancelled or past the query's
+// deadline, while it waits for the answer or reads its body, ends in no
+// outcome: it is not counted, warns of nothing, names no failed PIP, and a
+// later call that succeeds reports no recovery. A call that ended on its
+// own keeps its outcome though its query ends before the outcome is
+// recorded: the call's own timeout, and a transport error.
+func TestPIPLog_ACallItsQueryAbandonsHasNoOutcome(t *testing.T) {
+	const (
+		waits    = "waits"  // for the answer until the call's context ends
+		reads    = "reads"  // the body until the call's context ends
+		times    = "times"  // out on its own, then the query is cancelled
+		breaks   = "breaks" // with a transport error after the query is cancelled
+		stalls   = "stalls" // past a timeout of its transport after the query is cancelled
+		ownLimit = 50 * time.Millisecond
+	)
+	for _, tc := range []struct {
+		name     string
+		call     string
+		deadline bool // the query has a deadline before the call's timeout
+		cancel   bool // the query is cancelled once the call is under way
+		want     string
+		client   bool // the call's timeout is the shorter Timeout of HTTP.Client
+	}{
+		{"a query cancelled while the call waits for the answer", waits, false, true, "", false},
+		{"a query cancelled while the call reads the body", reads, false, true, "", false},
+		{"a query past its deadline while the call waits for the answer", waits, true, false, "", false},
+		{"a query past its deadline while the call reads the body", reads, true, false, "", false},
+		{"the call's own timeout", waits, false, false, "timeout", false},
+		{"the call's own timeout, then the query is cancelled", times, false, false, "timeout", false},
+		{"a transport error, then the query is cancelled", breaks, false, false, "transport", false},
+		{"the shorter timeout of the client, then the query is cancelled", times, false, false, "timeout", true},
+		{"a timeout of the transport, then the query is cancelled", stalls, false, false, "timeout", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var cancelQuery context.CancelFunc
+				rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/ok" {
+						return answer(r, `1`), nil
+					}
+					switch tc.call {
+					case reads:
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+							Body: stallingBody{r.Context()}}, nil
+					case times:
+						<-r.Context().Done()
+						cancelQuery()
+						return nil, context.Cause(r.Context())
+					case breaks:
+						cancelQuery()
+						return nil, errors.New("connection refused")
+					case stalls:
+						cancelQuery()
+						// as net/http's ResponseHeaderTimeout reports it
+						return nil, fmt.Errorf("timeout awaiting response headers: %w", context.DeadlineExceeded)
+					}
+					<-r.Context().Done()
+					return nil, context.Cause(r.Context())
+				})
+				var log records
+				pipLog := NewPIPLog(&log)
+				pipLog.now = func() time.Time { return time.Unix(0, 0).Add(recordInterval) }
+				timeout := 10 * time.Second
+				client := &http.Client{Transport: rt}
+				switch {
+				case tc.client:
+					client.Timeout = ownLimit
+				case tc.want == "timeout":
+					timeout = ownLimit
+				}
+				h := &HTTP{Token: ownToken, Timeout: timeout, Log: pipLog, Client: client}
+				ctx := WithCalls(h.Context(context.Background()))
+				query, cancel := context.WithCancel(ctx)
+				if tc.deadline {
+					query, cancel = context.WithTimeout(ctx, ownLimit)
+				}
+				defer cancel()
+				cancelQuery = cancel
+
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_ = cancellableEval(query, `nc.http.send({"url": "http://pip.test/x", "pip": "subject.a", "raise_error": false})`)
+				}()
+				if tc.cancel {
+					synctest.Wait()
+					cancel()
+				}
+				<-done
+				_, _ = sendEval(t, h.Context(context.Background()), `nc.http.send({"url": "http://pip.test/ok", "pip": "subject.a"})`)
+
+				for _, outcome := range []string{"ok", "status", "body", "timeout", "transport", "too_big", "url"} {
+					var want float64
+					if outcome == "ok" || outcome == tc.want {
+						want = 1
+					}
+					if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.a", outcome)); got != want {
+						t.Errorf("authz_agent_pip_calls_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
+					}
+				}
+				warns := 0
+				for _, r := range log {
+					if strings.HasPrefix(r, "warn: ") {
+						warns++
+					}
+				}
+				wantWarns := 0
+				if tc.want != "" {
+					wantWarns = 1
+				}
+				if warns != wantWarns || len(log) != 2*wantWarns {
+					t.Errorf("records =\n%s\nwant %d warning(s) and, after the call that succeeds, as many recoveries",
+						strings.Join(log, "\n"), wantWarns)
+				}
+				if got := FailedPIPs(ctx); len(got) != wantWarns {
+					t.Errorf("FailedPIPs = %q, want %d PIP(s)", got, wantWarns)
+				}
+			})
+		})
+	}
+}
+
+// A call answered 200 decodes its body into a value once to read whether it
+// failed: the cache of the calls notes a failed PIP from that reading. The
+// body member of the response, which Rego reads, is parsed apart.
+func TestHTTPSend_DecodesTheBodyOfAnAnswerOnce(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			_, _ = w.Write([]byte(`<html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id": "perm-1"}, {"id": "perm-2"}]`))
+	})
+	var decodes atomic.Int32
+	decode := decodeBody
+	decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+		decodes.Add(1)
+		return decode(raw)
+	}
+	t.Cleanup(func() { decodeBody = decode })
+	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+
+	for _, path := range []string{"/ok", "/bad"} {
+		decodes.Store(0)
+		resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false}`))
+		if err != nil {
+			t.Fatalf("Send %s: %v", path, err)
+		}
+		// three records of a check, or three items of a bulk request,
+		// read the one answer
+		for range 3 {
+			if _, err := ReadAnswer(rego.BuiltinContext{Context: ctx}, resp); err != nil {
+				t.Fatalf("ReadAnswer %s: %v", path, err)
+			}
+		}
+		if n := decodes.Load(); n != 1 {
+			t.Errorf("decodes of the body answered at %s, sent once and read three times = %d, want 1", path, n)
+		}
+	}
+	if got := FailedPIPs(ctx); !slices.Equal(got, []string{"subject.a"}) {
+		t.Errorf("FailedPIPs = %q, want [subject.a]: the body at /bad is not JSON", got)
+	}
+}
+
+// A record read after its query ended, such as that of a call the query
+// abandoned, names no failed PIP; one read before names its PIP. A refused
+// call is no call its query abandons, and names its PIP whenever it is read.
+func TestNoteFailed_NamesNoPIPAfterItsQueryEnded(t *testing.T) {
+	ctx := WithCalls(context.Background())
+	query, cancel := context.WithCancel(ctx)
+	NoteFailed(query, "subject.a")
+	cancel()
+	NoteFailed(query, "subject.b")
+	NoteRefused(query, refusedCall("subject.c", "bad?"), "subject.c", "a refused value")
+	if got := FailedPIPs(ctx); !slices.Equal(got, []string{"subject.a", "subject.c"}) {
+		t.Errorf("FailedPIPs = %q, want [subject.a subject.c]: subject.b was noted after its query was cancelled, "+
+			"and subject.c, refused, is named whenever it is read", got)
+	}
+}
+
+// CallDigest tells calls apart by each of their parts, not by the text
+// the parts make together.
+func TestCallDigest_TellsCallsApartByEachPart(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b []string
+	}{
+		{"another value", []string{`"bad?"`, "null"}, []string{`"other?"`, "null"}},
+		{"another body", []string{`"bad?"`, `{"a":1}`}, []string{`"bad?"`, `{"a":2}`}},
+		{"the same text split elsewhere", []string{`"ab"`, "null"}, []string{`"a`, `b"null`}},
+	} {
+		if CallDigest(tc.a...) == CallDigest(tc.b...) {
+			t.Errorf("%s: CallDigest(%q) = CallDigest(%q)", tc.name, tc.a, tc.b)
+		}
+	}
+	if a, b := CallDigest(`"bad?"`, "null"), CallDigest(`"bad?"`, "null"); a != b {
+		t.Errorf("CallDigest of one call = %s, then %s", a, b)
+	}
+}
+
+// refusedCall is the q of a call of pip refused for value put into its
+// url, with no body, in the shape the generated module passes to
+// NoteRefused: state, pip, why, and the CallDigest of the value and the
+// body.
+func refusedCall(pip, value string) *ast.Term {
+	return ast.ObjectTerm(
+		ast.Item(ast.StringTerm("state"), ast.StringTerm("ERROR")),
+		ast.Item(ast.StringTerm("pip"), ast.StringTerm(pip)),
+		ast.Item(ast.StringTerm("why"), ast.StringTerm("a refused value")),
+		ast.Item(ast.StringTerm("call"), ast.StringTerm(CallDigest(strconv.Quote(value), "null"))))
+}
+
+// A refused call is counted once per decision request however many items
+// of a bulk request and records of one check note it, as a call made is;
+// each still names its PIP failed, and the next decision request counts it
+// again.
+func TestPIPLog_CountsARefusedCallOncePerDecisionRequest(t *testing.T) {
+	pipLog := NewPIPLog(nil)
+	h := &HTTP{Token: ownToken, Log: pipLog}
+	why := `the value of ${subject.id} holds "?", which a value in a url may not hold`
+	for request, want := range []float64{2, 4} {
+		ctx := WithCalls(h.Context(context.Background()))
+		for range 5 {
+			NoteRefused(ctx, refusedCall("subject.b", "bad?"), "subject.b", why)
+		}
+		NoteRefused(ctx, refusedCall("subject.b", "other?"), "subject.b", why)
+
+		if got := FailedPIPs(ctx); !slices.Equal(got, []string{"subject.b"}) {
+			t.Errorf("decision request %d: FailedPIPs = %q, want [subject.b]", request+1, got)
+		}
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.b", "url")); got != want {
+			t.Errorf("after decision request %d: authz_agent_pip_calls_total{pip=\"subject.b\", outcome=\"url\"} = %v, want %v",
+				request+1, got, want)
+		}
 	}
 }

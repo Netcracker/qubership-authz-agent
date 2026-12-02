@@ -55,7 +55,6 @@ import (
 	"authz-agent/components/authz-agent/internal/corpus"
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/components/authz-agent/internal/snapshot"
-	"authz-agent/internal/httpclient"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 	"authz-agent/internal/regogen/spectables"
@@ -133,7 +132,7 @@ const replayEntitlements = "http://entitlements.replay"
 
 func newRegistry(tab *spectables.Table, bulkWorkers int, tr http.RoundTripper) *snapshot.Registry {
 	return snapshot.New(snapshot.Config{BulkWorkers: bulkWorkers, Entitlements: replayEntitlements,
-		HTTP: &regobuiltins.HTTP{Client: httpclient.New(0, tr, nil),
+		HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
 			Token: func() (string, error) { return "own", nil }}}, tab, quiet{})
 }
 

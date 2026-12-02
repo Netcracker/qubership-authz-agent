@@ -16,12 +16,18 @@ package regobuiltins
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -152,7 +158,8 @@ func NewPIPLog(log Logger) *PIPLog {
 				"value), status (any other status), body (status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
 				"too_big (a body over 8 MiB), redirect (a redirect not followed), no_token (the agent has no token " +
 				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
-				"ok fails the source.",
+				"ok fails the source. Equal calls of one decision request count once; a call whose decision request " +
+				"ended first, cancelled or past its deadline, is not counted.",
 		}, []string{"tenant", "pip", "outcome"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",
@@ -339,13 +346,44 @@ func (r *PIPLog) refusedURL(src source, why string) {
 	r.log.Warnf("%s: call not made (%s), so the PIP fails", src, why)
 }
 
-// NoteRefused records under ctx that the call of pip was not made because
-// its url, or a value put into it, is refused for why: [FailedPIPs] names
-// pip, and the [PIPLog] of the HTTP of ctx counts the call and warns about
-// it.
-func NoteRefused(ctx context.Context, pip, why string) {
-	NoteFailed(ctx, pip)
+// NoteRefused records under ctx that call, a call of pip, was not made
+// because its url, or a value put into it, is refused for why: [FailedPIPs]
+// names pip, and the [PIPLog] of the HTTP of ctx counts the call and warns
+// about it. Each record that reads the call notes it; under the cache of
+// [WithCalls] a call equal to one noted before is counted once, as a call
+// made is.
+// For two refused calls to differ where the calls they stand for differ,
+// call carries their [CallDigest].
+func NoteRefused(ctx context.Context, call *ast.Term, pip, why string) {
+	c, ok := ctx.Value(callsKey{}).(*calls)
+	if ok && pip != "" {
+		// a refused call is not one its query abandons, so it names its PIP
+		// even after the query ended, as a url that do refuses does
+		c.fail(pip, "")
+	}
+	if ok && !c.firstRefusal(call) {
+		return
+	}
 	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
 		h.Log.refusedURL(sourceOf(ctx, pip), why)
 	}
+}
+
+// callKey is the key of [CallDigest], drawn once per process.
+var callKey = func() []byte {
+	k := make([]byte, 32)
+	_, _ = rand.Read(k)
+	return k
+}()
+
+// CallDigest returns a digest that tells apart the calls parts identify,
+// such as the value put into a url and the body, in hex. It is keyed by a
+// secret of the process, so a digest of a short value, such as a subject
+// id, cannot be matched against the digests of guessed values.
+func CallDigest(parts ...string) string {
+	m := hmac.New(sha256.New, callKey)
+	for _, p := range parts {
+		_, _ = fmt.Fprintf(m, "%d:%s", len(p), p)
+	}
+	return hex.EncodeToString(m.Sum(nil))
 }

@@ -204,7 +204,12 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	}
 	url, err := callURL(decl.URL, func(string) jsonvalue.Value { return urlID(req) })
 	if err != nil {
-		return refusedCall(decl.Name, err.Error())
+		// a GET carries no body, so its body tells no two refused calls apart
+		sentBody := ""
+		if method != "GET" {
+			sentBody = body.String()
+		}
+		return refusedCall(decl.Name, err.Error(), regobuiltins.CallDigest(jsonvalue.Encode(urlID(req)), sentBody))
 	}
 	headers := tenantHeaders(req)
 	for _, name := range strings.Split(decl.Headers, ",") {
@@ -456,10 +461,13 @@ func stateCall(pip string, st spectables.State) *ast.Term {
 
 // refusedCall returns the q of a call of the source pip the agent does not
 // make because its url, or a value put into it, is refused for why: its
-// record has the state ERROR, and [failedCall] logs why.
-func refusedCall(pip, why string) *ast.Term {
+// record has the state ERROR, and [failedCall] logs why. call is the
+// [regobuiltins.CallDigest] of the call, which tells refused calls apart
+// and carries no value of the caller.
+func refusedCall(pip, why, call string) *ast.Term {
 	q := stateCall(pip, spectables.StateError)
 	q.Value.(ast.Object).Insert(ast.StringTerm(queryWhy), ast.StringTerm(why))
+	q.Value.(ast.Object).Insert(ast.StringTerm("call"), ast.StringTerm(call))
 	return q
 }
 
@@ -498,7 +506,7 @@ func noteFailedCall(ctx context.Context, q *ast.Term) {
 	pip, _ := t.Value.(ast.String)
 	if w := q.Get(ast.StringTerm(queryWhy)); w != nil {
 		why, _ := w.Value.(ast.String)
-		regobuiltins.NoteRefused(ctx, string(pip), string(why))
+		regobuiltins.NoteRefused(ctx, q, string(pip), string(why))
 		return
 	}
 	regobuiltins.NoteFailed(ctx, string(pip))

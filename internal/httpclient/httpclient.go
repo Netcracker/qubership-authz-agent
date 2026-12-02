@@ -19,10 +19,13 @@
 // a message about a failed request names the address that failed, a
 // redirect target included.
 //
-// Outside this package and the token packages the ruleguard rule in
-// tools/ruleguard/redirect leaves out, code does not build a
-// [net/http.Client], set its CheckRedirect, or send with it; the rule
-// reports the forms it knows, listed in its doc.
+// [Do] accepts only a [Client] of [New], so a request sent through Do
+// follows that policy whatever [net/http.Client] the caller may hold.
+// Outside this package and the token packages it leaves out, a ruleguard
+// rule in tools/ruleguard/redirect reports a send through net/http itself,
+// called or taken as a method value; a send through an interface, a method
+// promoted through a struct that embeds a client, or a library handed a
+// net/http.Client is not reported.
 package httpclient
 
 import (
@@ -112,8 +115,8 @@ func (e *RedirectError) Error() string {
 // where a 303 turns a POST into a GET; Authorization goes with it as
 // net/http copies it, to the same host. hook, where not nil, sees every
 // redirect before the client acts on it.
-func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *http.Client {
-	return &http.Client{
+func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client {
+	return &Client{&http.Client{
 		Transport: transport,
 		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
@@ -126,7 +129,13 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *http.Cl
 			}
 			return keepBody(next, via[0])
 		},
-	}
+	}}
+}
+
+// Client is an HTTP client that follows only the redirects [Check] admits.
+// [New] builds it and [Do] alone sends with it.
+type Client struct {
+	c *http.Client
 }
 
 // keepBody gives next the body of first where net/http dropped it.
@@ -148,11 +157,11 @@ func keepBody(next, first *http.Request) error {
 // Do sends req with c and returns the answer and the url of the request
 // that produced it, or the error and the url of the request that failed:
 // after a redirect, the Location, not the url of req. at is never nil. An
-// error is the *url.Error of c.Do, whose text holds that url with its
+// error is the *url.Error of the net/http client, whose text holds that url with its
 // password masked; for a refused redirect it wraps a [*RedirectError] and
 // names the Location resolved against the url it answered.
-func Do(c *http.Client, req *http.Request) (resp *http.Response, at *url.URL, err error) {
-	resp, err = c.Do(req)
+func Do(c *Client, req *http.Request) (resp *http.Response, at *url.URL, err error) {
+	resp, err = c.c.Do(req)
 	if err == nil {
 		return resp, resp.Request.URL, nil
 	}

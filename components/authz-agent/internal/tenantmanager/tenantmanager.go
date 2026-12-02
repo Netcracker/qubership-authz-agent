@@ -64,7 +64,7 @@ func (e *AnswerError) Error() string { return e.err.Error() }
 // the configured url.
 type Client struct {
 	baseURL string
-	http    *http.Client
+	http    *httpclient.Client
 }
 
 // New returns the Client of the tenant-manager at baseURL, which has no
