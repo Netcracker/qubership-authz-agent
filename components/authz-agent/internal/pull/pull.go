@@ -22,12 +22,15 @@ package pull
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
@@ -205,22 +208,78 @@ type failureRun struct {
 	count int
 	// since is the time of the first failed pull of the run.
 	since time.Time
-	// text is the error of the last failed pull.
-	text string
+	// key is the [failureKey] of the last failed pull.
+	key string
+}
+
+// keyedError is an error of a pull with the key of its cause: the step that
+// failed and the class of its cause, without the text the source sent, such
+// as a request id in an error body, which differs between two failures of
+// one outage.
+type keyedError struct {
+	key string
+	err error
+}
+
+func (e *keyedError) Error() string { return e.err.Error() }
+func (e *keyedError) Unwrap() error { return e.err }
+
+// keyed returns err with key.
+func keyed(key string, err error) error { return &keyedError{key: key, err: err} }
+
+// failureKey is the key of the cause of err: the key a [keyedError] in it
+// carries, or its text for any other error.
+func failureKey(err error) string {
+	if ke, ok := errors.AsType[*keyedError](err); ok {
+		return ke.key
+	}
+	return err.Error()
+}
+
+// transportClass names the class of err, an error of a request that got no
+// answer: a DNS failure, a timeout, an errno such as ECONNREFUSED, a refused
+// certificate, a refused redirect with its reason, or the type of the
+// innermost error.
+func transportClass(err error) string {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "dns"
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return "timeout"
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return "errno " + errno.Error()
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return "certificate"
+	}
+	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		return "redirect " + re.Why
+	}
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 // pull runs PullNow and reports its outcome as a change of state: a warning
-// when pulls start failing or fail with another error than the previous
-// pull, a debug line for a pull that fails as the previous one did, and an
-// info line, with the number of failed pulls and how long they lasted, for
-// the first pull that loads after them.
+// when pulls start failing or fail with another cause than the previous
+// pull, a debug line for a pull that fails with the cause of the previous
+// one, and an info line, with the number of failed pulls and how long they
+// lasted, for the first pull that fetches and loads the documents after
+// them. Two failures have one cause when [failureKey] gives them one key.
+// What the load did to each tenant is reported by [Puller.PullNow].
 func (p *Puller) pull(ctx context.Context) {
 	err := p.PullNow(ctx)
 	run := &p.failure
 	if err == nil {
 		if run.count > 0 {
-			p.log.Infof("policies: updated from %s after %d failed pulls over %s",
-				p.shownURL, run.count, time.Since(run.since).Round(time.Millisecond))
+			pulls := "pulls"
+			if run.count == 1 {
+				pulls = "pull"
+			}
+			p.log.Infof("policies: pulled from %s again after %d failed %s over %s",
+				p.shownURL, run.count, pulls, time.Since(run.since).Round(time.Millisecond))
 		}
 		*run = failureRun{}
 		return
@@ -229,13 +288,13 @@ func (p *Puller) pull(ctx context.Context) {
 		run.since = time.Now()
 	}
 	run.count++
-	text := err.Error()
-	if run.count > 1 && text == run.text {
+	key := failureKey(err)
+	if run.count > 1 && key == run.key {
 		p.log.Debugf("policies: pull failed again, %d failed pulls in a row, keeping the previous snapshots: %v",
 			run.count, err)
 		return
 	}
-	run.text = text
+	run.key = key
 	p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
 }
 
@@ -340,7 +399,7 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 	if p.tokens != nil {
 		var err error
 		if token, err = p.tokens.Bearer(); err != nil {
-			return fmt.Errorf("fetch policySets: no token to present: %w", err)
+			return keyed("token", fmt.Errorf("fetch policySets: no token to present: %w", err))
 		}
 	}
 	policySets, err := p.fetch(ctx, "/access/v3/config/policySets", token)
@@ -353,7 +412,7 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 	}
 	if p.cfg.Snapshots != nil {
 		if err := p.cfg.Snapshots.LoadSnapshots(ctx, policySets, pipsRaw); err != nil {
-			return fmt.Errorf("load snapshots: %w", err)
+			return keyed("load", fmt.Errorf("load snapshots: %w", err))
 		}
 	}
 	p.mu.Lock()
@@ -394,7 +453,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/json")
 	resp, at, err := httpclient.Do(p.client, req)
 	if err != nil {
-		return nil, urltext.Error(err)
+		return nil, keyed(path+" transport "+transportClass(err), urltext.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	shown := urltext.Text(at.String())
@@ -406,14 +465,16 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		if len(head) > maxErrorBody {
 			head, more = head[:maxErrorBody], " and more"
 		}
-		return nil, fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more)
+		return nil, keyed(fmt.Sprintf("%s status %d %s", path, resp.StatusCode, shown),
+			fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("read response from %s: %w", shown, err)
+		return nil, keyed(path+" read "+transportClass(err), fmt.Errorf("read response from %s: %w", shown, err))
 	}
 	if int64(len(raw)) > p.maxBody {
-		return nil, fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response", shown, p.maxBody)
+		return nil, keyed(path+" too big",
+			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response", shown, p.maxBody))
 	}
 	return raw, nil
 }

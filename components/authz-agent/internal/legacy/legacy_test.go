@@ -269,6 +269,8 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 		{"an entry whose only operation is null is a bad request", `{"type":"ORDER","entries":[{"operations":[null]}]}`, "bad request"},
 		{"a type that is a list is a bad request", `{"type":["ORDER"],"entries":[{"operations":["READ"]}]}`, "bad request"},
 		{"a type that is an object is a bad request", `{"type":{"a":1},"entries":[{"operations":["READ"]}]}`, "bad request"},
+		{"a type that is a list is a bad request with no entries", `{"type":["ORDER"],"entries":[]}`, "bad request"},
+		{"a type that is an object is a bad request with null entries", `{"type":{"a":1},"entries":null}`, "bad request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -554,6 +556,11 @@ func TestACheckRequestOfMoreThanMaxItemsIsRefused(t *testing.T) {
 		{"v2 bulk/operations, entries of 600 and 401 operations", v2,
 			`{"type":"T","entries":[{"id":1,"operations":[` + repeat(`"R"`, 600) + `]},{"id":2,"operations":[` + repeat(`"R"`, 401) + `]}]}`, 0, tooMany},
 		{"v2 bulk/operations, 1001 entries", v2, `{"type":"T","entries":[` + repeat(`{"operations":["R"]}`, 1001) + `]}`, 0, tooMany},
+		{"bulk/operations, items of 1000 null operations and one more", v1,
+			`[{"id":1,"type":"T","operations":[` + repeat(`null`, 1000) + `]},{"id":2,"type":"T","operations":["R"]}]`, 0, tooMany},
+		{"bulk/operations, 1000 null operations", v1, `[{"type":"T","operations":[` + repeat(`null`, 1000) + `]}]`, 0, "bad request"},
+		{"v2 bulk/operations, entries of 1000 null operations and one more", v2,
+			`{"type":"T","entries":[{"id":1,"operations":[` + repeat(`null`, 1000) + `]},{"id":2,"operations":["R"]}]}`, 0, tooMany},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

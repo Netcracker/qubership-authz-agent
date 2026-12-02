@@ -237,6 +237,10 @@ func TestTheSourceKeyReadsOnlyThePolicySetsAndThePIPs(t *testing.T) {
 		{"another hash", strings.Replace(sets, `"h1"`, `"h2"`, 1), pips, true},
 		{"another set", strings.Replace(sets, `"true"`, `"false"`, 1), pips, false},
 		{"another PIP", sets, strings.Replace(pips, "http://pip", "http://pip2", 1), false},
+		{"a key PolicySets after the array", strings.TrimSuffix(sets, "}") + `, "PolicySets": []}`, pips, true},
+		{"a key PolicySets before the array", `{"PolicySets": [], ` + strings.TrimPrefix(sets, "{"), pips, true},
+		{"a key Pips after the array", sets, strings.TrimSuffix(pips, "}") + `, "Pips": []}`, true},
+		{"a second policySets key, which counts", strings.TrimSuffix(sets, "}") + `, "policySets": []}`, pips, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, keyed := sourceKey([]byte(tc.sets), []byte(tc.pips))

@@ -77,7 +77,7 @@ invalid configuration: AUTHZ_PAP_CLIENT_SOURCE_URL is <hidden: may hold a passwo
 The policy source is the only way policies reach the agent. A pull that fails keeps the published snapshots and is
 retried on the next tick. The first failure writes a warning with its cause, a failure with another cause writes
 another, and a failure the same as the previous one is logged at `debug`. The first pull that loads after failures
-writes an info line such as `policies: updated from http://policy-admin:8080 after 3 failed pulls over 1m30s`. An
+writes an info line such as `policies: pulled from http://policy-admin:8080 again after 3 failed pulls over 1m30s`. An
 answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB fails the pull with
 `<url>: the response body exceeds 33554432 bytes, the limit of a policy source response`.
 

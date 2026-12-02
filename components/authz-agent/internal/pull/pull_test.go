@@ -638,7 +638,8 @@ func TestPull_ReportsARefusalWhenItChanges(t *testing.T) {
 
 	var got []string
 	for _, line := range rec.lines {
-		if !strings.Contains(line, "policies: updated") && !strings.Contains(line, "pull failed") {
+		if !strings.Contains(line, "policies: updated") && !strings.Contains(line, "pull failed") &&
+			!strings.Contains(line, "again after") {
 			got = append(got, line)
 		}
 	}
@@ -847,7 +848,7 @@ func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
 	}
 }
 
-// A run of failed pulls writes a warning when it starts and when its error
+// A run of failed pulls writes a warning when it starts and when its cause
 // changes, a debug line for each repeat, and an info line with its length
 // for the pull that ends it.
 func TestPull_ReportsARunOfFailuresWhenItStartsChangesAndEnds(t *testing.T) {
@@ -874,7 +875,7 @@ func TestPull_ReportsARunOfFailuresWhenItStartsChangesAndEnds(t *testing.T) {
 		"debug: policies: pull failed again, 3 failed pulls in a row, keeping the previous snapshots: " + failed(500),
 		"warn: policies: pull failed, keeping the previous snapshots: " + failed(503),
 		"debug: policies: updated from " + srv.URL,
-		"info: policies: updated from " + srv.URL + " after 4 failed pulls over <duration>",
+		"info: policies: pulled from " + srv.URL + " again after 4 failed pulls over <duration>",
 		"debug: policies: updated from " + srv.URL,
 	}
 	got := rec.snapshot()
@@ -946,5 +947,36 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 					tc.location(src), auth, tc.wantAuth)
 			}
 		})
+	}
+}
+
+// Two failures have one cause when they fail at one step for one class of
+// cause, whatever the source wrote in its body: a 503 whose body carries a
+// fresh request id is one cause, a 503 after a refused connection another.
+func TestPull_ComparesFailuresByTheirCauseNotTheirText(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprintf(w, `{"requestId": "%d"}`, requests.Add(1))
+	}))
+	t.Cleanup(srv.Close)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, source := range []string{srv.URL, srv.URL, srv.URL, closed.URL, closed.URL, srv.URL} {
+		p.cfg.SourceURL = source
+		p.pull(context.Background())
+	}
+
+	var levels []string
+	for _, line := range rec.snapshot() {
+		level, _, _ := strings.Cut(line, ":")
+		levels = append(levels, level)
+	}
+	want := []string{"warn", "debug", "debug", "warn", "debug", "warn"}
+	if !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
 	}
 }

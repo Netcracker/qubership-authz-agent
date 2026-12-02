@@ -203,6 +203,9 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 	var resources []Resource
 	var entries []Entry
 	var nullOperation bool
+	// seen counts the operations read so far, null ones included, against
+	// maxItems
+	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it operationsItem
@@ -212,10 +215,11 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 		if err := required("type", it.Type); err != nil {
 			return nil, nil, err
 		}
-		ops, err := operations(it.Operations, maxItems-len(resources))
+		ops, err := operations(it.Operations, maxItems-seen)
 		if err != nil {
 			return nil, nil, err
 		}
+		seen += len(ops)
 		var null bool
 		resources, entries, null, err = expand(resources, entries, it.Type, ops, it.Resource, text(it.ID))
 		if err != nil {
@@ -249,6 +253,9 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	if err := required("type", b.Type); err != nil {
 		return nil, nil, err
 	}
+	if _, err := scalar(b.Type); err != nil {
+		return nil, nil, err
+	}
 	if err := required("entries", b.Entries); err != nil {
 		return nil, nil, err
 	}
@@ -259,16 +266,20 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	var resources []Resource
 	var entries []Entry
 	var nullOperation bool
+	// seen counts the operations read so far, null ones included, against
+	// maxItems
+	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var e v2Entry
 		if json.Unmarshal(raw, &e) != nil {
 			return nil, nil, errBadRequest
 		}
-		ops, err := operations(e.Operations, maxItems-len(resources))
+		ops, err := operations(e.Operations, maxItems-seen)
 		if err != nil {
 			return nil, nil, err
 		}
+		seen += len(ops)
 		var null bool
 		resources, entries, null, err = expand(resources, entries, b.Type, ops, e.Resource, text(e.ID))
 		if err != nil {

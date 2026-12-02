@@ -258,23 +258,20 @@ func (e *RejectedTenantsError) Unserved() []string {
 // sourceKey identifies what [Registry.Load] reads of its two documents: the
 // policySets array and the pips array, whatever else the documents carry,
 // such as the time of the response that an export stamps in
-// lastModificationTimestamp. keyed is false where a document is not an
-// object with its array; Load then reads it in full and reports why.
+// lastModificationTimestamp. It reads each array under its key spelled
+// exactly so, the last one where the key repeats, as the strict reader of
+// the export does. keyed is false where a document is not an object with its
+// array; Load then reads it in full and reports why.
 func sourceKey(policySets, pips []byte) (key string, keyed bool) {
-	var sets struct {
-		PolicySets json.RawMessage `json:"policySets"`
-	}
-	var p struct {
-		PIPs json.RawMessage `json:"pips"`
-	}
+	var sets, p map[string]json.RawMessage
 	if json.Unmarshal(policySets, &sets) != nil || json.Unmarshal(pips, &p) != nil ||
-		sets.PolicySets == nil || p.PIPs == nil {
+		sets["policySets"] == nil || p["pips"] == nil {
 		return "", false
 	}
 	h := sha256.New()
-	h.Write(sets.PolicySets)
+	h.Write(sets["policySets"])
 	h.Write([]byte{0})
-	h.Write(p.PIPs)
+	h.Write(p["pips"])
 	return hex.EncodeToString(h.Sum(nil)), true
 }
 
