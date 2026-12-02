@@ -361,13 +361,13 @@ paths:
               examples:
                 allow:
                   summary: Unconditional ALLOW (no filter needed).
-                  value: { "calculationResult": "ALLOW", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "ALLOW", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 deny:
                   summary: Unconditional DENY.
-                  value: { "calculationResult": "DENY", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
-                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
         '400':
           description: 'The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
@@ -631,13 +631,13 @@ paths:
               examples:
                 allow:
                   summary: Unconditional ALLOW (no filter needed).
-                  value: { "calculationResult": "ALLOW", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "ALLOW", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 deny:
                   summary: Unconditional DENY.
-                  value: { "calculationResult": "DENY", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null }
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
-                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": "", "mongodbFilterCondition": "", "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": "", "customFilterCondition": null }
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
         '400':
           description: 'The token payload the admission policies verified cannot be read as claims, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
@@ -730,7 +730,9 @@ components:
         needs that ID: it names no tenant by `tenant_id` or `Tenant`, or the
         token in `Authorization` is not an M2M token and has no non-empty
         `tenant-id` claim. `GET /ready` answers 503 in this state too. The
-        response has no body; repeat the request after `Retry-After`.
+        response has no body; repeat the request after `Retry-After`. A
+        debug line of the refusal carries the reason code
+        `DEFAULT_TENANT_NOT_TRANSLATED`: the name is not resolved yet.
       headers:
         Retry-After:
           description: Seconds to wait before repeating the request.
