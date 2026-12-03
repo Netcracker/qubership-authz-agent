@@ -24,14 +24,14 @@ kichasov
 
 ## Context
 
-The development stub of authz-policy-admin keeps tenant configurations in JSON files on a PersistentVolumeClaim, and
-its chart runs one replica. The service that replaces it serves the routes of ADR-0108 R2 and R3 from several
-replicas, on Kubernetes and on an installation without Kubernetes.
+The development stub of authz-policy-admin keeps tenant configurations in JSON files on a PersistentVolumeClaim and runs
+one replica. The service that replaces it runs several replicas, on Kubernetes and on an installation without
+Kubernetes.
 
 The platform's DBaaS provides PostgreSQL databases to services on Kubernetes. Its Go client,
-`github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client`, reads the connection to a database from a secret
-mounted into the container, and asks DBaaS only where no mounted secret matches the database. The platform's Go
-services that use this client change their schema with `github.com/uptrace/bun/migrate`.
+`github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client`, reads the connection from a secret mounted into the
+container, and asks DBaaS only where no mounted secret matches the database. The platform's Go services change their
+schema with `github.com/uptrace/bun/migrate`.
 
 ## Decision
 
@@ -113,43 +113,27 @@ that the service applies at start, as R1 to R17 state.
 ### Implementation notes
 
 Adds no requirement. On Kubernetes the chart asks DBaaS for the database through its custom resources and mounts the
-Secret that DBaaS writes. A cluster without DBaaS, such as the kind clusters of CI, names a Secret of its own, and an
-installation without Kubernetes writes the same files by hand.
-
-The service applies Go migrations with the migrator of bun/migrate, after it has taken the lock of R10 on a database
-connection that it keeps out of the pool for the run, and does not hand its migrations to the client's own migration
-support, which applies them without a lock. Each migration's transaction also takes a lock of its own and checks the
-migration's record, so that two replicas do not run one migration at once if the session of R10 ends mid-run.
-
-The chart moves from one replica with the `Recreate` strategy to a rolling update, and its probes follow R15.
+Secret that DBaaS writes; the kind clusters of CI name a Secret of their own. The service runs the migrator of
+bun/migrate under the lock of R10, not the client's own migration support, which takes no lock. The chart moves from the
+`Recreate` strategy to a rolling update.
 
 ### Justification
 
-A database that all replicas share replaces files that serve one Pod (R1). DBaaS creates the database and rotates its
-password, and the same connection secret, written by hand, serves an installation without Kubernetes or DBaaS through
-one code path (R2, R3).
-
-Every route reads and writes whole top-level policy sets, so a JSONB row per set makes each of them one row (R4, R5).
-The tenant in every key keeps tenants apart (R6). A reader never sees half an import (R7), and of two whole-value writes
-to one tenant neither is lost (R8).
-
-Applying the migrations in the service works the same on both targets (R9). A session lock lets the migrator of
-bun/migrate, which the platform's Go services use, run under one lock, and the bounded wait turns a stuck lock into an
-error (R10). One transaction per migration leaves nothing half done (R11), and idempotence makes a rerun after a crash
-between a commit and its record safe (R12). A down migration run automatically can drop data that the next release
-wrote (R13). The probes keep a migrating replica alive and out of traffic (R14, R15). A rolling update and a rollback
-run the previous release on the new schema, and the previous release rewrites whole JSONB values (R16, R17).
+Replicas share one database instead of files that serve one Pod (R1). DBaaS creates the database and rotates its
+password, and a connection secret written by hand serves an installation without DBaaS through the same code path (R2,
+R3). Every route reads and writes whole top-level policy sets, so each set is one row (R4, R5). Migrations applied by
+the service work the same on both targets (R9); the bounded wait turns a stuck lock into an error (R10). A down
+migration run automatically can drop data that the next release wrote (R13). A rolling update and a rollback run the
+previous release on the new schema (R16, R17).
 
 ### Alternatives considered
 
 - **A1. Keep tenant configurations in JSON files on a PersistentVolumeClaim, as the stub does.** Rejected by R1 and
   R3: the files serve one replica only.
 - **A2. Read a database address, a user, and a password from settings of authz-policy-admin as a second mode.**
-  Rejected by R2: a connection secret written by hand already serves an installation without DBaaS, and a second mode
-  is a second code path that Kubernetes installations never run.
-- **A3. Store policy sets, policies, rules, targets, and conditions in tables of their own.** Rejected by R4: every
-  route reads or writes whole top-level policy sets, and rebuilding a set from many tables adds joins and schema
-  migrations for no route.
+  Rejected by R2: it is a second code path that Kubernetes installations never run.
+- **A3. Store policy sets, policies, rules, targets, and conditions in tables of their own.** Rejected by R4:
+  rebuilding a set from many tables adds joins and schema migrations for no route.
 - **A4. Change the schema with `golang-migrate` or `goose`.** Rejected by R9: the platform's Go services use bun
   migrations with the DBaaS Go client.
 - **A5. Let the DBaaS Go client apply the schema migrations.** Rejected by R10 and R13: the client applies them with no
@@ -165,22 +149,19 @@ run the previous release on the new schema, and the previous release rewrites wh
 
 Positive:
 
-- The chart holds no database credential, and the password that DBaaS rotates reaches the service through the
-  mounted secret.
-- Replicas of authz-policy-admin share one state, so the chart can run more than one.
+- The chart holds no database credential, and the password that DBaaS rotates reaches the service through the mounted
+  secret.
 
 Negative:
 
-- An installation without Kubernetes provides its own PostgreSQL and writes the connection secret by hand, and a
-  cluster without DBaaS creates the Secret (R2, R3).
+- An installation without Kubernetes provides its own PostgreSQL and writes the connection secret by hand, and a cluster
+  without DBaaS creates the Secret (R2, R3).
 - A change to one rule of a policy set rewrites the whole top-level policy set that contains it (R4).
 - Writes to one tenant configuration run one at a time (R8).
-- A schema migration runs in one transaction, so it cannot use a statement that PostgreSQL refuses inside one, such as
+- A schema migration cannot use a statement that PostgreSQL refuses inside a transaction, such as
   `CREATE INDEX CONCURRENTLY` (R11).
-- Every schema migration is written to be idempotent (R12).
 - A schema change that removes or renames anything takes two releases, and so does a key that every stored value must
   hold: one that writes it on every write, and one that backfills it and relies on it (R16, R17).
-- A replica that gets no lock within `<lock wait limit>` fails its start and is restarted (R10).
 
 Follow-ups:
 
@@ -191,6 +172,5 @@ Follow-ups:
 
 ## Open points
 
-- **O1.** The value of `<lock wait limit>` in R10. It must cover the longest run of schema migrations that a release
-  ships, since a waiting replica waits for that run, and stay below the rollout timeouts of the installation. The
-  maintainers decide it; it affects R10.
+- **O1.** The value of `<lock wait limit>` in R10: longer than the longest run of schema migrations that a release
+  ships, and shorter than the rollout timeouts of the installation. The maintainers decide it; it affects R10.
