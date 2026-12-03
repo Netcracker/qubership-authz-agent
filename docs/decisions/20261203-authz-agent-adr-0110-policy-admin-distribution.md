@@ -19,7 +19,7 @@ kichasov
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the distribution routes (R3), `GET /api-version` (R4), and the write routes that change a tenant configuration (R2,
   R8).
-- [authz-agent-ADR-0109: Keep tenant configurations in a PostgreSQL database from DBaaS, one JSONB document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
+- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
   the database that all replicas share, and the transaction of a write (R7).
 
 ## Context
