@@ -44,9 +44,9 @@ kichasov
 - [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md):
   the system roots and the cluster CA; ADR-0106 R1, which has every HTTPS request of the agent verify
   against them; and ADR-0106 R6, what the system roots hold.
-- [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](https://github.com/Netcracker/qubership-authz-agent/pull/359),
-  proposed in #359: the checks of the agent's settings, which hold on this target as on any other, and ADR-0107 R3, the
-  empty default of the address of a service.
+- [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md):
+  the checks of the agent's settings, which hold on this target as on any other, and ADR-0107 R3, the empty default of
+  the address of a service.
 
 ## Context
 

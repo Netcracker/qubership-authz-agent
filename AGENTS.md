@@ -18,8 +18,9 @@ PIP response, the tenants that requests name, or the realms in `iss` claims, nee
 
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime (ADR-0101 in
 [#235](https://github.com/Netcracker/qubership-authz-agent/pull/235)) or from the operator's own manifests. Where the
-chart has a default for an agent variable, the agent has the same one, except for the address of a service (ADR-0107 R1,
-R3 in [#359](https://github.com/Netcracker/qubership-authz-agent/pull/359)). The agent applies every check and
+chart has a default for an agent variable, the agent has the same one, except for the address of a service
+([ADR-0107](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R1, R3). The agent applies
+every check and
 normalization that the chart applies to an agent variable, so a value set for it, such as a URL with a trailing slash,
 works the same without the chart (ADR-0107 R1). Anything else Kubernetes or the chart gives the running agent, such as a
 probe or a mounted secret, needs a row in ADR-0101 R33. A review reports a change that leaves to the chart alone a
