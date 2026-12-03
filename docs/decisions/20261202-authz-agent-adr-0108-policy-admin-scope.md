@@ -185,9 +185,9 @@ Negative:
 Follow-ups:
 
 - Records for the storage, the access to the routes, the change signal and the distribution, the validation of a write,
-  and the import of existing tenant configurations. The record on access also decides through which gateways callers in
-  other namespaces reach the routes of R2 and R3, and who can delete the configuration of a tenant that tenant-manager
-  no longer knows.
+  and the import of existing tenant configurations. The record on access also decides who can delete the configuration
+  of a tenant that tenant-manager no longer knows, and the chart record decides through which gateways callers in other
+  namespaces reach the routes of R2 and R3.
 - The OpenAPI document of authz-policy-admin, with the request and response formats of the routes of R2 and R3.
 
 ## Open points
