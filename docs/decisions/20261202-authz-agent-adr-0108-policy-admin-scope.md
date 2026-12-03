@@ -113,11 +113,12 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
 
 Adds no requirement. The stub in `components/authz-policy-admin` serves four routes of R2 and two of R3, without
 checking a token, and with JSON files for storage. Later records decide the storage, the access to the routes, the
-request and response formats of the routes of R2 and R3, the change signal, the validation of a write, and the import of
-existing tenant configurations. Replacing the stub's code route by route lets the agent's end-to-end tests run against
-it throughout. A test that lists the routes the router registers under `/access/` and `/template/` and compares them
-with the tables of R2 and R3 checks which routes exist. For R5, the matching test sends requests to unlisted routes on
-each port and checks the status and an unchanged tenant configuration.
+change signal and the distribution, the validation of a write, and the import of existing tenant configurations; the
+request and response formats of the routes of R2 and R3 go into the OpenAPI document of authz-policy-admin. Replacing
+the stub's code route by route lets the agent's end-to-end tests run against it throughout. A test that lists the routes
+the router registers under `/access/` and `/template/` and compares them with the tables of R2 and R3 checks which
+routes exist. For R5, the matching test sends requests to unlisted routes on each port and checks the status and an
+unchanged tenant configuration.
 
 ### Justification
 
@@ -183,10 +184,11 @@ Negative:
 
 Follow-ups:
 
-- Records for the storage, the access to the routes, the request and response formats of the routes of R2 and R3, the
-  change signal, the validation of a write, and the import of existing tenant configurations. The record on access also
-  decides through which gateways callers in other namespaces reach the routes of R2 and R3, and who can delete the
-  configuration of a tenant that tenant-manager no longer knows.
+- Records for the storage, the access to the routes, the change signal and the distribution, the validation of a write,
+  and the import of existing tenant configurations. The record on access also decides through which gateways callers in
+  other namespaces reach the routes of R2 and R3, and who can delete the configuration of a tenant that tenant-manager
+  no longer knows.
+- The OpenAPI document of authz-policy-admin, with the request and response formats of the routes of R2 and R3.
 
 ## Open points
 
