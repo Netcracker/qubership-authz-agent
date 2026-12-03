@@ -11,7 +11,7 @@ kichasov
 
 #### Participants and approvers
 
-- The project architect (`mr-joom`) approves this record and decides O1.
+- The project architect (`mr-joom`) approves this record.
 - The Netcracker/qubership-authz-agent maintainers (kichasov).
 
 #### Related ADRs
@@ -30,7 +30,8 @@ kichasov
   `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL`, which the chart builds from `IDENTITY_PROVIDER_URL`, and the inputs that the
   agent reads for each value of `M2M_AUTH_MODE` and that the chart passes for each.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](https://github.com/Netcracker/qubership-authz-agent/pull/329),
-  proposed in #329: ADR-0104 R21, the refusal of a token whose `iss` matches no provider.
+  proposed in #329: ADR-0104 R4, which stops the start without a provider, and R21, the refusal of a token whose `iss`
+  matches no provider.
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](https://github.com/Netcracker/qubership-authz-agent/pull/332),
   proposed in #332: ADR-0105 R3, the provider `identity-provider` that the chart derives from `IDENTITY_PROVIDER_URL`.
 - [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](https://github.com/Netcracker/qubership-authz-agent/pull/235),
@@ -47,6 +48,8 @@ operator sets the same variables directly, on the target of ADR-0101 or in a clu
 chart also builds two inputs of the agent from `IDENTITY_PROVIDER_URL`, which the agent does not read (ADR-0091 R78):
 the token endpoint in `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` (ADR-0096 R19) and the provider `identity-provider` in the
 provider files (ADR-0105 R3). At 5a351ef5 the agent took the default for a value it could not read, and logged nothing.
+The agent has shipped in no release of the Netcracker platform, so the deprecation policy of the platform covers no
+setting that the agent or its chart introduces.
 
 The platform logger reads an environment variable by its name folded to lower case, with each `_` read as `.`. It takes
 its root level from `logging.level.root`, which `LOGGING_LEVEL_ROOT` sets, and where that is empty from `log.level`,
@@ -143,13 +146,14 @@ chart and without it.
   variable that is not an agent variable does not stop the start, whatever its value.
 - **R8** (`chart`). A top-level key of the chart's values file that the chart passes to the agent as one agent variable
   has the name of that agent variable, and the chart passes it under that name. A key from which the chart builds an
-  agent variable (R7), such as `IDENTITY_PROVIDER_URL`, is not such a key. Every top-level key whose name begins with
-  `AUTHZ_` is a variable of a component that the chart deploys, and the settings table of that component has a row for
-  it. For the agent, such a key is an agent variable, and the settings table has a row for it. A key that only the chart
-  reads takes a name outside that prefix, such as `ephemeralStorage`.
-- **R9** (`chart`). The values schema of the chart refuses a top-level key whose name begins with `AUTHZ_` and that is
-  not a variable of a component that the chart deploys, such as the old name of a key that R8 takes out of the prefix,
-  `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST` among them, or a misspelled name.
+  agent variable (R7), such as `IDENTITY_PROVIDER_URL`, is not such a key. Every top-level key whose name, folded to
+  upper case, begins with `AUTHZ_` is a variable of a component that the chart deploys, and the settings table of that
+  component has a row for it. For the agent, such a key is an agent variable, and the settings table has a row for it. A
+  key that only the chart reads takes a name outside that prefix, such as `ephemeralStorage`.
+- **R9** (`chart`). The values schema of the chart refuses a top-level key whose name, folded to upper case, begins with
+  `AUTHZ_`, unless the name is exactly that of a variable of a component that the chart deploys. It refuses, for
+  example, a misspelled name, the name of such a variable in another case, such as `authz_pap_client_pull_interval`, and
+  the old name of a key that R8 takes out of the prefix, such as `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`.
 
 ### Implementation notes
 
@@ -240,9 +244,11 @@ would stop the start once copied (R6), and nothing in its name tells it from an 
 reaches the agent has the name of its environment variable, and the prefix `AUTHZ_` names the variables of the
 components that the chart deploys (R8). A key in that prefix that the values schema let through, an old name or a
 misspelling, would leave its setting at the default with no message, the outcome that R6 refuses in the environment, so
-the schema refuses it (R9). A key that another chart reads, such as one of authz-policy-admin, is then refused like a
-misspelling. If the chart deploys another component, a key in the prefix `AUTHZ_` is a variable of one of its components
-under the same rules, with no exception per component (R8, R9).
+the schema refuses it (R9). The chart reads a values key as written, so a name in another case, such as
+`authz_pap_client_pull_interval`, leaves its setting at the default as well. The schema therefore folds the name to
+upper case before it compares the prefix, as R6 does (R9). A key that another chart reads, such as one of
+authz-policy-admin, is then refused like a misspelling. If the chart deploys another component, a key in the prefix
+`AUTHZ_` is a variable of one of its components under the same rules, with no exception per component (R8, R9).
 
 ### Alternatives considered
 
@@ -284,13 +290,15 @@ Negative:
   `LOG_LEVEL` with no message, and a non-empty `LOGGING_LEVEL_AUTHZ-AGENT` overrides it for every line that the code of
   the agent writes. A variable such as `LOG_LEVEL_X` leaves `log.level` empty, so `LOG_LEVEL` sets no level, also with
   no message (R5).
-- A values file of an earlier installation that sets a key in the prefix `AUTHZ_` that only the chart reads, such as
-  `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`, fails to render until it uses the new name (R8, R9).
+- A values file of an earlier installation fails to render while it sets a key in the prefix `AUTHZ_` that only the
+  chart reads, such as `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`, or a key that names an agent variable in another case,
+  such as `authz_pap_client_pull_interval` (R8, R9).
 - A values file that the charts of the agent and of authz-policy-admin share, and that holds a key in the prefix
   `AUTHZ_POLICY_ADMIN_`, no longer renders the chart of the agent; each chart takes a values file of its own (R9).
 - An installation without the chart that sets `IDENTITY_PROVIDER_URL` and writes no provider `identity-provider` into
-  its provider files gets no message that names `IDENTITY_PROVIDER_URL`: the agent refuses the tokens of its Keycloak
-  with `TOKEN_ISSUER_UNKNOWN` (R7, ADR-0104 R21).
+  its provider files gets no message that names `IDENTITY_PROVIDER_URL` as the input from which the chart builds that
+  provider (R7). No such message comes where ADR-0104 R4 stops the start, nor where the agent refuses the tokens of its
+  Keycloak with `TOKEN_ISSUER_UNKNOWN` (ADR-0104 R21).
 - An installation that ran v0.1.0 without the chart and uses tenant-manager sets `AUTHZ_TENANT_MANAGER_URL` before it
   upgrades. Without it the agent sends no request to tenant-manager: it uses the default tenant as given (R3,
   ADR-0093 R14).
@@ -298,18 +306,5 @@ Negative:
   `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, now stops the start, and removes the variable before it upgrades (R6).
 - A misspelled name in the prefix `AUTHZ_` that is a service variable or a policy-admin variable starts the agent with
   no message (R6). Examples are `AUTHZ_PUBLIC_PORT` and `AUTHZ_PAP_SERVICE_URL`.
-- The settings that the agent brings carry no commitment before 1.0, as the top-level `README.md` states, and change
-  without a deprecation period. An installation without the chart can meet the changes that R2, R3, and R6 bring when it
-  upgrades, and an installation with the chart can meet the renames of R8 and the refusals of R9. O1 asks which of the
-  names and values that these rules refuse or rename the platform promised to operators before the agent existed.
-
-## Open points
-
-- **O1.** Did the platform promise operators, before the agent existed, any name or value that R2, R6, R8, or R9 refuses
-  or renames? A duty to keep a setting through a deprecation period is counted per setting: it comes from such a
-  promise, not from the version of the agent. No installation runs the agent yet, and the settings that the agent brings
-  carry no such promise. The architect (`mr-joom`) decides. A name or a value that was not promised stays under R2, R6,
-  R8, and R9 as written. A name or a value that was promised gets a deprecation period instead: the agent logs a warning
-  that names it rather than stopping the start (R2, R6), and where it is a values key that R9 refuses, the chart accepts
-  it rather than refusing it, and reads an old name that R8 renames as the new name (R8, R9). O1 affects R2, R6, R8, and
-  R9.
+- The changes that this record brings to the settings that the agent or its chart introduces reach an installation on
+  upgrade with no deprecation period (Context).

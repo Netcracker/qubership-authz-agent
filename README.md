@@ -15,7 +15,8 @@ because it is not a container of the agent Pod.
 
 ## Maturity
 
-**Pre-1.0.**  Releases before 1.0, v0.1.0 included, carry no stable API or
+**Not in a platform release.**  The agent has shipped in no release of the
+Netcracker platform, so the agent's releases, v0.1.0 included, carry no stable API or
 configuration commitment.  The access-control-compatible API surface — the legacy
 check endpoints the agent translates — is deliberately partly unimplemented:
 only the paths that the test suites exercise are wired.  The Helm chart deploys
