@@ -1,4 +1,4 @@
-# Distribute the configuration of all tenants with one hash per collection, and hold a poll that has nothing new
+# Distribute the configuration of all tenants, and hold a poll that has nothing new
 
 ## Status
 
@@ -42,9 +42,8 @@ polls.
 
 ## Decision
 
-We will serve one snapshot of all tenants per collection, give each collection one hash that changes exactly when its
-stored distributed content changes, answer every request from the state the database has committed, and hold a poll
-that has nothing new until a change or a time limit, as R1 to R12 state.
+We will serve one snapshot of all tenants per collection with one hash, answer every request from the state the database
+has committed, and hold a poll that has nothing new until a change or a time limit, as R1 to R12 state.
 
 ### Terms
 
@@ -85,10 +84,9 @@ that has nothing new until a change or a time limit, as R1 to R12 state.
 
 - **R7** (`policy-admin`). Every `200` response of a collection route under `/access/v3/` or `/access/v4/` carries the
   hash of its collection, and a poll compares with the same hash. The hash is a non-empty string computed from the
-  distributed content in a canonical form: two equal distributed contents give one hash, also on replicas of two
-  adjacent releases, and any change to the distributed content changes it. The order of the top-level elements of a
-  collection, the version of a route, and a `resource_types` filter do not change the hash, and the hash in a response
-  is the hash of the state that the response was built from.
+  distributed content. Replicas of one release and of two adjacent releases give one hash for equal distributed content,
+  and the order of the top-level elements of a collection, the version of a route, and a `resource_types` filter do not
+  change it.
 - **R8** (`policy-admin`). Except as R12 states, a replica answers a request to a collection route from a committed
   state that it reads after the request arrives and that includes every write that committed before that read. It
   compares the hashes of a poll when it receives the poll, and again when it answers a held poll, each time with a
@@ -111,12 +109,11 @@ that has nothing new until a change or a time limit, as R1 to R12 state.
 
 ### Implementation notes
 
-Adds no requirement. Each write that changes a collection raises a revision of that collection in the transaction of
-the write. A replica reads the revisions when a request arrives and again before it answers a held poll, which is one
-small query each time, and rebuilds its copy of a collection and the hash only when the revision has moved; it builds a
-response from one copy, so the hash and the payload match. The hash can be SHA-256 over canonical JSON of the
-distributed content. The first version answers a held poll when its time ends; waking held polls on a change, for
-example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to the protocol.
+Adds no requirement. Each write that changes a collection raises a revision of that collection in the transaction of the
+write. A replica reads the revisions when a request arrives and again before it answers a held poll, which is one small
+query each time, and rebuilds its copy of a collection and the hash only when the revision has moved. The hash can be
+SHA-256 over canonical JSON of the distributed content. The first version answers a held poll when its time ends; waking
+held polls on a change, for example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to the protocol.
 
 ### Justification
 
@@ -154,7 +151,7 @@ Negative:
 - A client over the limit of a replica waits 10 seconds before it polls again (R11).
 - A change to the stored form that does not change the role form makes v3 clients fetch an unchanged payload (R7).
 - The status of a contained policy set does not keep it out of the distribution (R1).
-- The canonical form of the hash cannot change between adjacent releases without a step that keeps both forms (R7).
+- The way the hash is computed cannot change between adjacent releases without a step that keeps both ways (R7).
 - authz-policy-admin keeps the role form of M2M conditions for as long as clients read v3 (R4).
 
 Follow-ups:
