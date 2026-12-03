@@ -25,19 +25,15 @@ kichasov
 ## Context
 
 Policy decision points read the configuration of every tenant from the distribution routes of ADR-0108 R3. The Java
-client libraries of policy decision points keep the policy sets, the PIP declarations, and the obligations of all
-tenants in memory and pick the tenant of a request themselves. They read the newest API version that
-`GET /api-version` lists for `/access`, and fetch each collection again every 15 minutes by default, or sooner when a
-poll says that it changed. They keep the obligations in a map by tenant, role, and resource type.
+client libraries keep all tenants in memory, pick the tenant of a request themselves, keep the obligations in a map by
+tenant, role, and resource type, and read the newest API version that `GET /api-version` lists for `/access`.
 
 A client that polls sends the hash it last received for each collection and a timeout of 120 seconds by default. On
 `200` it fetches the collections that the response marks as changed; on `204` it polls again at once; on any other
 answer, a connection error, or a read timeout it waits 10 seconds and polls again. The Spring-based clients have a fixed
-read timeout of 125 seconds. A client treats a response without a hash as a failed fetch, and never compares hashes; it
-only sends them back in a poll. Polling is off by default in the clients. authz-agent reads the policy sets and PIP
-declarations every 30 seconds without polling.
+read timeout of 125 seconds. A client treats a response without a hash as a failed fetch.
 
-authz-policy-admin runs several replicas on one database (ADR-0109), and each of them answers distribution routes and
+Several replicas of authz-policy-admin share one database (ADR-0109), and each of them answers distribution routes and
 polls.
 
 ## Decision
@@ -109,19 +105,16 @@ has committed, and hold a poll that has nothing new until a change or a time lim
 
 ### Implementation notes
 
-Adds no requirement. Each write that changes a collection raises a revision of that collection in the transaction of the
-write. A replica reads the revisions when a request arrives and again before it answers a held poll, which is one small
-query each time, and rebuilds its copy of a collection and the hash only when the revision has moved. The hash can be
-SHA-256 over canonical JSON of the distributed content. The first version answers a held poll when its time ends; waking
-held polls on a change, for example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to the protocol.
+Adds no requirement. Each write raises a revision of the collections it changes, in its transaction, and a replica
+rebuilds its copy of a collection and the hash only when the revision has moved. Waking held polls on a change, for
+example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to the protocol.
 
 ### Justification
 
-Clients hold every tenant and pick one per request, and an administrator marks a top-level set `ACTIVE` to put it in
-force (R1). Clients read obligations by tenant, role, and resource type, so the server merges the domains (R3); clients
-that predate the M2M expressions read only the role form (R4). A hash of the distributed content makes a client fetch
-only when what it receives has changed, and answers from the committed state keep replicas from disagreeing (R7, R8).
-Clients poll again at once on `204` and wait 10 seconds after any other answer, which shapes R10 and R11.
+Clients hold every tenant and pick one per request (R1), and read obligations by tenant, role, and resource type (R3);
+clients that predate the M2M expressions read only the role form (R4). A hash of the distributed content makes a client
+fetch only when what it receives has changed, and answers from the committed state keep replicas in agreement (R7, R8).
+Clients poll again at once on `204` and wait 10 seconds after any other answer (R10, R11).
 
 ### Alternatives considered
 
@@ -141,16 +134,14 @@ Clients poll again at once on `204` and wait 10 seconds after any other answer, 
 Positive:
 
 - A write is visible on every replica as soon as it commits, and a repeated import does not make clients fetch again.
-- Early answers to held polls can come later without a change for the clients.
 
 Negative:
 
-- Every distribution request and poll reads the database, so distribution and polling stop while the database does
-  not answer; clients keep the configuration they have (R8, R12).
+- Every distribution request and poll reads the database, so distribution and polling stop while the database does not
+  answer; clients keep the configuration they have (R8, R12).
 - Until held polls are woken on a change, a client learns of a change up to `<poll hold limit>` late (R10).
 - A client over the limit of a replica waits 10 seconds before it polls again (R11).
 - A change to the stored form that does not change the role form makes v3 clients fetch an unchanged payload (R7).
-- The status of a contained policy set does not keep it out of the distribution (R1).
 - The way the hash is computed cannot change between adjacent releases without a step that keeps both ways (R7).
 - authz-policy-admin keeps the role form of M2M conditions for as long as clients read v3 (R4).
 
@@ -162,8 +153,8 @@ Follow-ups:
 
 ## Open points
 
-- **O1.** The value of `<poll hold limit>` in R10. It must stay below every read timeout between a client and a replica:
-  the 125-second read timeout of the Spring-based clients, and the timeout of any gateway or ingress on the path, so
-  that a client gets `204` rather than a timeout. The maintainers decide it; it affects R10.
+- **O1.** The value of `<poll hold limit>` in R10, below every read timeout between a client and a replica: the 125
+  seconds of the Spring-based clients and the timeout of any gateway or ingress on the path. The maintainers decide it;
+  it affects R10.
 - **O2.** The value of `<held poll limit>` in R11, per replica. The maintainers decide it with the number of polling
   clients of a large installation and the replica count; it affects R11.
