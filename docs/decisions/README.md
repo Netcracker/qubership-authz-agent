@@ -6,20 +6,21 @@ they were accepted.
 
 ## Read a record with numbered rules
 
-- **Terms** define the words the rules depend on. A term keeps one meaning in every record. ADR-0091 defines the words
-  for tokens, providers, and keys that the other records share.
-- **R1, R2** are the rules. Outside its record, cite a rule with its record, as `ADR-0091 R7`, because each record
+- **Terms** define the words the rules depend on. A term keeps one meaning in every record. ADR-0104 defines the words
+  for providers, realms, sources, issuers, and the two kinds of token, and ADR-0091 the words for keys and loads, which
+  the other records share.
+- **R1, R2** are the rules. Outside its record, cite a rule with its record, as `ADR-0091 R22`, because each record
   numbers its own rules. A number is never reused, so a rule added later can sit out of order under its topic.
 - **A1, A2** are rejected alternatives, each with the rule that rejects it. Code that implements one violates the
   record.
 - **O1, O2** are open points: questions a record does not settle yet. A record with an open point cannot be accepted.
 - **Negative** consequences are costs the decision accepts, so they are not defects.
 
-A rule names the layer where its check runs, or two layers, in parentheses:
+A rule names the layer where its check runs, or several layers, in parentheses:
 
 | Layer | Holds | Code |
 | --- | --- | --- |
-| `keys` | The trusted providers file, reading and holding signing keys | `internal/token/keys` |
+| `keys` | The provider files, reading and holding signing keys | `internal/token/keys`, `api/provider-file.v1.schema.json`, `api/examples/provider-file` |
 | `verify` | The check of one token and its result | `internal/token/verify` |
 | `namespaces` | The topology file and the allowed namespaces | `internal/token/namespaces` |
 | `handler` | Each request before policy evaluation, and the responses of the check routes | `components/authz-agent/internal/server`, `api/openapi.yaml` |
@@ -27,6 +28,7 @@ A rule names the layer where its check runs, or two layers, in parentheses:
 | `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/pips` |
 | `policy` | The policies and the input they read | `policies/` |
 | `chart` | The Helm charts and their values schemas | `helm-templates/authz-agent`, `helm-templates/authz-policy-admin` |
+| `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |
 
 A layer says where to look first. Another layer may meet a rule, provided the behavior the rule states holds.
@@ -42,7 +44,7 @@ Anything no rule states is the implementer's choice.
 A pull request that changes code under a record says which rules it covers, in its description:
 
 ```text
-Implements: ADR-0092 R6, R8; ADR-0091 R54.
+Implements: ADR-0092 R6, R21; ADR-0091 R54.
 Defers: ADR-0091 R38 to #208; ADR-0095 R2 to the wiring change.
 ```
 
