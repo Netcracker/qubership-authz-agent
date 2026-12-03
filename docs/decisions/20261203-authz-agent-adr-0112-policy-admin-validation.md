@@ -1,0 +1,145 @@
+# Check every write with the agent's reader, and refuse a write whole with a list of errors
+
+## Status
+
+Proposed
+
+<!-- markdownlint-disable-next-line MD001 -->
+#### Owner
+
+kichasov
+
+#### Participants and approvers
+
+- The project architect (`mr-joom`) approves this record.
+- The Netcracker/qubership-authz-agent maintainers (kichasov) decide O1.
+
+#### Related ADRs
+
+- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
+  the reader that checks a write.
+- [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
+  the administration routes (R2).
+- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
+  a write commits whole (R7) and after the previous write to its tenant (R8).
+- [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
+  the collection routes, whose responses R13 limits.
+- [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
+  the callers that may write.
+
+## Context
+
+ADR-0090 decides that the agent reads the policy sets and PIP declarations of a tenant through one strict reader. An
+element that the reader cannot read, or an unsupported form (ADR-0090), makes the agent reject the new snapshot of that
+tenant: the tenant keeps its previous configuration and gets no later change until the element is fixed, and the agent
+denies the requests of a tenant with no snapshot yet. The author of the policy learns of it only from the agent's logs
+and metrics. The agent does not read obligations.
+
+The administration routes of ADR-0108 R2 write policy sets, PIP declarations, obligations, and permissions; some build
+the stored policy set from the fields of the request.
+
+## Decision
+
+We will check every policy set and PIP declaration a write stores with the reader of authz-policy-admin's own release,
+which the agent of that release uses, check every body against its request format, and answer a refused write with a
+list of its errors, as R1 to R15 state.
+
+### Terms
+
+- **write**: a request that ADR-0111 allows, to a route of ADR-0108 R2 other than a `GET` route.
+- **stored form**: an element as authz-policy-admin stores it, after it builds the element from the fields of the
+  request where the route does so.
+- **written element**: a top-level policy set or a PIP declaration that a write adds or replaces.
+- **reader**: the reader of ADR-0090.
+- **request format**: the format of the body of a route in the OpenAPI document of authz-policy-admin.
+- **collection response**: the body of a collection route of ADR-0110 with no `resource_types` filter.
+
+### Rules
+
+#### Content
+
+- **R1** (`policy-admin`). A write is refused when the reader fails or isolates a written element in its stored form,
+  finds in it an unsupported form, or marks a policy set in it as failing every evaluation. A written top-level policy
+  set is read whatever its status. Elements that the write leaves unchanged are not checked.
+- **R2** (`policy-admin`). A write is refused when a written element reads a PIP that the tenant configuration the write
+  would leave does not declare.
+- **R3** (`policy-admin`). A write that removes or replaces a PIP declaration is not refused because a stored policy set
+  reads that PIP.
+- **R4** (`policy-admin`). A write is refused when its body holds two top-level policy sets with one id or two PIP
+  declarations with one name, or when, in the tenant configuration it would leave, a PIP name that the write declares is
+  declared in two domains.
+- **R5** (`policy-admin`). authz-policy-admin stores every element of a write, nested elements included, with the tenant
+  of the request (ADR-0111 R4) as its tenant.
+- **R6** (`policy-admin`). A member of the body of a write that its request format does not know is dropped, is not
+  stored, and does not refuse the write.
+- **R7** (`policy-admin`). A write whose body does not match its request format is refused.
+- **R8** (`policy-admin`). authz-policy-admin checks a write with the reader of its own release, the one the agent of
+  that release uses, and keeps no copy of its rules.
+
+#### Limits
+
+- **R9** (`policy-admin`). A write whose body is larger than `<body limit>` gets 413 with the body of R15 and changes
+  nothing.
+- **R10** (`policy-admin`). A write is refused when a written element holds a policy set nested deeper than
+  `<depth limit>`, or a target or a condition longer than `<expression limit>` characters.
+- **R11** (`policy-admin`). A write is refused when the tenant configuration it would leave holds more than
+  `<element limit>` policy sets, policies, rules, and PIP declarations counted together, and more than before the write.
+- **R12** (`policy-admin`). A write is refused when the tenant configuration it would leave, serialized as JSON in its
+  stored form, is larger than `<tenant size limit>` bytes, and larger than before the write.
+- **R13** (`policy-admin`). A write is refused when, after it, a collection response would be larger than
+  `<response size limit>` bytes, and larger than before the write. Writes that make a collection response larger take
+  effect one after the other across all tenants, each checked on what the previous one committed.
+
+#### Refusal
+
+- **R14** (`policy-admin`). A write that a rule of this record refuses changes nothing and gets 400, except as R9
+  states. The checks of this record read the tenant configuration that the previous write to the tenant committed
+  (ADR-0109 R8).
+- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, or R9 to R13 is JSON with a `message` and a list
+  of every error that the checks of this record report, with at least one for each written element and each limit that a
+  check refuses. Each error names its code, a text, and, where it concerns an element, that element by its id or name.
+  The codes are `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set marked as failing every evaluation),
+  `ELEMENT_UNREADABLE` (R1, the other cases), `PIP_NOT_DECLARED` (R2), `DUPLICATE_ELEMENT` (R4), `FORMAT_INVALID` (R7),
+  and `LIMIT_EXCEEDED` (R9 to R13).
+
+### Implementation notes
+
+Adds no requirement. The reader reads each written element on its own, so one failing element does not hide another.
+
+### Justification
+
+A write the agent cannot load would hold back every later change of its tenant, so the author hears of it in the answer
+instead (R1, R8). A count or size limit refuses only a write that grows past it, so a tenant over a limit can still
+shrink (R11 to R13). Deployments often replace PIP declarations before the policies that read them (R3). Tools that send
+fields of another version keep working (R6).
+
+### Alternatives considered
+
+- **A1. Check only the format of a write.** Rejected by R1.
+- **A2. Check the whole tenant configuration on every write.** Rejected by R1: an element stored before this check would
+  block every write to its tenant.
+- **A3. Refuse the removal of a PIP that a stored policy set reads.** Rejected by R3.
+- **A4. Refuse a write with an unknown member.** Rejected by R6.
+- **A5. Keep a copy of the agent's reading rules in authz-policy-admin.** Rejected by R8: the copies would drift.
+
+## Consequences
+
+Negative:
+
+- A construct that in-process evaluators execute and the agent does not support yet is refused on a write (R1).
+- A policy set that reads a removed PIP stays stored (R3).
+- A typo in a member name is dropped without an error (R6).
+- An agent older than authz-policy-admin may reject an element that authz-policy-admin accepted (R8).
+
+Follow-ups:
+
+- The record on the import of existing tenant configurations (ADR-0108 R8).
+- The upgrade page orders the agent no later than authz-policy-admin (R8).
+- The OpenAPI document states the request formats and the body of a refusal (R6, R7, R15).
+
+## Open points
+
+- **O1.** The values of `<body limit>` in R9, `<depth limit>` and `<expression limit>` in R10, `<element limit>` in R11,
+  `<tenant size limit>` in R12, and `<response size limit>` in R13. `<body limit>` stays below the body limits of the
+  HTTP server and of any gateway in front of authz-policy-admin, and `<response size limit>` below what the agent reads
+  in one response. The maintainers decide them for 3 tenants and 10000 policies in all.
