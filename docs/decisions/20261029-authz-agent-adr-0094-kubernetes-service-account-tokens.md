@@ -25,8 +25,9 @@ kichasov
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
   ADR-0092 R11, which accepts a Kubernetes token in `Authorization`, and ADR-0092 R7, a Kubernetes token as an M2M
   token.
-- [authz-agent-ADR-0096: Choose the token the agent sends with a setting of its own](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
-  which token the agent sends, which this record does not decide.
+- [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
+  which token the agent sends, the term the agent's token file, and ADR-0096 R20, which states when the chart mounts
+  the token for `netcracker`.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the provider `kubernetes` and the Kubernetes token (ADR-0104 R22), the address of the keys of that provider (ADR-0104
   R23, R28), the comparison of `aud` (ADR-0104 R26), and the requests that carry the token for the API server (ADR-0104
@@ -76,7 +77,8 @@ when it passes the checks of this record and its namespace belongs to the instal
 - **Token for the API server**: the token in the file that the `jwksBearerTokenFile` of the provider `kubernetes`
   names.
 - **Cluster CA**: as ADR-0106 defines it.
-- **Token for `netcracker`**: the projected token at `/var/run/secrets/tokens/netcracker/token`.
+- **Token for `netcracker`**: the projected token that the chart mounts at the agent's token file.
+- **The agent's token file**: as ADR-0096 defines it.
 - **Topology file**: `/etc/topology/data`, the `data` key of the ConfigMap `topology`.
 - **Namespace of the installation**: the namespace the agent runs in, and the origin and the peer of the baseline and of
   every satellite in the topology file.
@@ -86,7 +88,8 @@ when it passes the checks of this record and its namespace belongs to the instal
 #### The provider
 
 - **R31** (`chart`). The agent's Pod sets `automountServiceAccountToken: false`.
-- **R3** (`chart`). The chart mounts the token for `netcracker` when ADR-0096 R2 chooses it.
+- **R3** (`chart`). The chart mounts the token for `netcracker` as a projected service account token with the audience
+  `netcracker`, in the modes that ADR-0096 R20 names.
 - **R32** (`keys`). The provider `kubernetes` reads its keys only over https. A provider `kubernetes` whose `jwksUri`
   is not an https URL stops the start.
 - **R26** (`chart`). The chart mounts up to two projected tokens in the agent's Pod: the token for the API server and
