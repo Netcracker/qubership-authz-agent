@@ -185,8 +185,8 @@ Negative:
 
 Follow-ups:
 
-- The record on the change signal and the distribution formats decides what the database keeps to tell the replicas
-  that a tenant configuration changed.
+- The record on the change signal and the distribution decides what the database keeps to tell the replicas that a
+  tenant configuration changed.
 - The record on the validation of a write decides the limits on the size of a stored value.
 - A record or a page for the installation without Kubernetes shows the files of a connection secret.
 
