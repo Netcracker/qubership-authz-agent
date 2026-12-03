@@ -32,8 +32,7 @@ kichasov
   ADR-0091 R14, the readiness conditions that the policy pull and the default tenant feed, and ADR-0091 R78, under
   which the agent does not read `IDENTITY_PROVIDER_URL`.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
-  the term Kubernetes token (ADR-0104 R22), and ADR-0104 R14, under which the agent stops the start when it cannot read
-  the token for the API server.
+  the term Kubernetes token (ADR-0104 R22).
 - [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](https://github.com/Netcracker/qubership-authz-agent/pull/359),
   proposed in #359: ADR-0107 R2, which reads and checks the value of every agent variable, `M2M_AUTH_MODE` and the
   token endpoint included, and may refuse a setting that R20 of this record leaves unread.
@@ -48,10 +47,6 @@ the chart builds from `IDENTITY_PROVIDER_URL` as the token endpoint of the realm
 Or it reads a token from a file that the deployment mounts, as the chart mounts the token for `netcracker` of ADR-0094.
 The kubelet writes that file before the container starts, renews the token before it expires, and replaces it by
 switching a link at the root of the volume to a new directory, so a reader finds either the old token or the new one.
-The kubelet decides to renew a projected token once less than 20 percent of its lifetime is left, writes the new token
-into the volume only when it next syncs the Pod, and syncs a Pod every `--sync-frequency`, one minute by default, plus
-up to half a period of jitter (Kubernetes source, read on 2026-12-01: `pkg/kubelet/token/token_manager.go`,
-`pkg/volume/projected/projected.go`, `pkg/kubelet/pod_workers.go`).
 The agent does not parse the token in the file, so it cannot tell which issuer signed it. Keycloak 17 and later serve
 their realms without `/auth` by default, so such a Keycloak answers a token endpoint under `/auth/realms/` with 404.
 
@@ -90,7 +85,7 @@ file when it is present at the start and the client credentials token when it is
 - **Stops the start**: as ADR-0091 defines it.
 - **Agent variable**, **enumerated value**: as ADR-0107 defines them.
 - **Kubernetes token**: as ADR-0104 defines it.
-- **Token for `netcracker`**, **token for the API server**: as ADR-0094 defines them.
+- **Token for `netcracker`**: as ADR-0094 defines it.
 
 ### Rules
 
@@ -146,17 +141,15 @@ file when it is present at the start and the client credentials token when it is
 #### The agent's token file during a run
 
 - **R22** (`client`). While the agent sends the content of the agent's token file, it reads the file again at most 15
-  seconds after its previous read. Once a read finds a new content, every call that starts after that read carries it,
-  without a restart of the agent. A new content is one that, without the white space around it, is not empty and
-  differs from the content the agent sends.
-- **R23** (`client`). While the agent sends the content of the agent's token file, a read after the start that finds
-  the file missing, unreadable, not a regular file once symbolic links are followed, or empty or holding only white
-  space leaves the token that the agent sends unchanged until a later read finds a content. The agent logs a warning
-  that names the file and what the read found. R20 governs the read at the start.
+  seconds after its previous read. A read succeeds when it finds, once symbolic links are followed, a regular file that
+  the agent can read and whose content without the white space around it is not empty. Every call that starts after a
+  read that succeeds carries that content, without a restart of the agent. A read that does not succeed leaves the
+  token that the agent sends unchanged. The agent logs a warning that names the file and the reason for a read that
+  does not succeed when the read before it succeeded, and for one whose reason differs from that of the read before it.
+  R20 governs the read at the start.
 - **R24** (`client`, `chart`). Whoever writes the agent's token file, with the chart or without it, replaces its content
-  whole, so that every read finds either the old token or the new one. The writer writes a new token while the token
-  in the file still has at least 60 seconds left by the clocks of the recipients.
-- **R25** (`chart`). The chart mounts the projected token for `netcracker` with a lifetime of 1200 seconds.
+  whole and at once, so that every read finds either the old token or the new one. The writer writes the new token
+  before the old one expires, early enough for the agent to read it under R22 while the old one is still valid.
 
 #### A call without a valid token
 
@@ -178,69 +171,15 @@ The agent still accepts every kind of token, so the mode decides only what it se
 mode in the agent gives a deployment without the chart the same rule (R1).
 
 In `hybrid` the platform moves toward Kubernetes tokens, so the agent sends the token for `netcracker` where the
-deployment provides it, and its client credentials token where it does not, as in a run without Kubernetes (R2). A token
-file absent at the start means that the deployment provides no Kubernetes token. A token file present at the start that
-fails the checks of R20 is an error of the deployment, so it stops the start instead of selecting the other token, and
-so does a token file that is neither present nor absent at the start (R20). The agent chooses once at the start, so a
-run sends one kind of token. A call that a recipient refuses fails, as R15 says, and no retry with the other token hides
-the refusal (R2, R16). The log line of the start tells an operator which of the two tokens a `hybrid` run sends, since
-nothing else in the deployment shows it (R21).
-
-A run without the platform's deployer, such as a container under Docker, has no mode. With `legacy` as the default, a
-run that sets the token endpoint keeps sending the client credentials token it sent before this record, and a run that
-read the token file sets the mode (R1). The agent reads the mode as it reads every other enumerated value, so one rule
-decides how a value is compared and refused (R3; ADR-0107 R2). The values schema accepts the three values only as the
-deployer writes them, as it accepts the levels of `LOG_LEVEL` only in lowercase, so a values file spells a mode one way,
-while the agent without the chart also reads the other forms that ADR-0107 R2 accepts (R3, R4).
-
-A recipient that refuses the agent's token answers 401. Where that is the policy source or tenant-manager, the policy
-pull or the translation of the default tenant fails, and the agent stays not ready (R15; ADR-0091 R14). Where only a
-PIP, entitlements, or User Management refuses it, the agent turns ready and denies the resources that depend on that
-recipient (R13).
-
-The deployment puts the agent's token file and the files of the client credentials in place before the container
-starts: the kubelet writes a projected volume and a Secret, and Docker binds files. A file that is missing, unreadable,
-or empty at the start is therefore an error of the deployment that no wait repairs, like a token for the API server
-that the agent cannot read (ADR-0104 R14). A Keycloak that does not answer can recover, so the agent waits for it
-instead (R14, R20).
+deployment provides it, and its client credentials token where it does not (R2). Whether the deployment provides the
+token file is known when the agent starts, so the agent chooses once, at the start, and a run sends one kind of token.
+A token that a recipient refuses then fails the call, and no switch to the other token hides the refusal (R2, R16).
 
 The token in the agent's token file expires, and the kubelet, or a process of a deployment without Kubernetes, writes a
-new one before that, so the agent reads the file again rather than keeping the token of the start, as it renews its
-client credentials token before that token expires (R12, R22). The writer needs no signal to the agent and no restart
-(R22). Up to 15 seconds can pass before the agent reads a new token, and a call that took the old token just before that
-read can last up to 30 seconds, the timeout of the policy pull, before the recipient checks it. A margin of 60 seconds
-covers both, so the old token still serves until the new one goes out. The kubelet writes a renewed token only at the
-next sync of the Pod, which can come up to one and a half sync periods after it decides to renew. With a lifetime of
-1200 seconds, the kubelet decides to renew with 240 seconds left, and under its default Pod sync of one minute the new
-token lands with at least about 150 seconds left. With 600 seconds it could land with about 30 seconds left (R24, R25).
-A writer that rewrites the file in place can be read half-written, and the agent then sends that content until its next
-read, so the writer replaces the content whole: it renames a new file over the old one in the same directory, or, as the
-kubelet does, switches a link to a new directory (R22, R24). A read in the middle of a run that finds no content can
-still catch a writer that breaks R24, while the token the agent read last still serves until it expires. So the agent
-keeps that token rather than failing every call at once, and the warning names the file before the recipients start to
-refuse the expired token (R23, R15).
-
-The client secret leaves the agent only in requests to the token endpoint. In `k8s` and in `hybrid` the chart mounts
-the token for `netcracker`, so with the chart the agent needs neither the endpoint nor the credentials. The chart then
-mounts no Secret, passes none of its settings, and the Secret need not exist. A client secret does not expire, and a
-copy in a Pod that never reads it could still be read through `pods/exec` or a flaw that reads files, while the token
-for `netcracker` expires. The `hybrid` column for a token file absent at the start describes a run without the chart
-(R20). Without the chart, a value that ADR-0107 R2 refuses still stops the start, because that check treats every
-agent variable alike, and the operator learns of a mistyped token endpoint at once rather than when the mode changes.
-
-Building the token endpoint from `IDENTITY_PROVIDER_URL` lets one value move the agent to a Keycloak on another host
-that keeps the platform's paths. A Keycloak without `/auth` needs the endpoint written out. The chart value has the name
-of the agent's setting, so the agent's message about a wrong endpoint names a chart value that the operator can set
-(R19).
-
-The platform deprecates `KUBERNETES_M2M_ENABLED`, so the token the agent sends does not depend on it, and the values
-schema does not refuse a deployment that still passes it (R17).
-
-A PIP address comes from the policy configuration. A declaration that replaced the token could send a caller's token to
-that address, and the recipient would see the caller and not the agent (R11).
-
-The other token would rarely help, because the services of an installation accept tokens by their own mode, and a retry
-would hide a token that the recipient refuses (R16).
+new one, so the agent reads the file again during the run (R22). A writer that rewrites the file in place can be read
+half-written, and the agent would send that content until its next read. So the writer replaces the content whole, as
+the kubelet does by switching a link to a new directory, and writes the new token while the agent still has time to
+read it before the old one expires (R24).
 
 ### Alternatives considered
 
@@ -280,7 +219,7 @@ would hide a token that the recipient refuses (R16).
   the checks of R20.** Rejected by R20: a token file present at the start but empty or unreadable is an error of the
   deployment, and the other token would hide it.
 - **A15. Fail every call, or stop the agent, when a read in the middle of a run finds the agent's token file missing,
-  unreadable, or empty.** Rejected by R23: the token the agent read last still serves until it expires, and a writer
+  unreadable, or empty.** Rejected by R22: the token the agent read last still serves until it expires, and a writer
   that has not finished would fail every call.
 - **A16. In `hybrid`, have the chart mount the Secret `<SERVICE_NAME>-client-credentials` as optional and pass its
   settings and the token endpoint.** Rejected by R20: with the chart the agent in `hybrid` reads none of them, and a
@@ -291,9 +230,6 @@ would hide a token that the recipient refuses (R16).
   the values are. OAuth 2.0 calls what they configure the client credentials grant, and an operator or a security
   engineer knows what its token endpoint, client id, and client secret are without reading the source code. An
   earlier version of this record used those names.
-- **A18. Keep the chart's projected token for `netcracker` at 600 seconds.** Rejected by R25: the kubelet writes a
-  renewed token at the next sync of the Pod, which can leave about 30 seconds of the old token, under the margin of
-  R24.
 
 ## Consequences
 
@@ -309,7 +245,7 @@ What a deployment provides depends on its kind:
   `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` to the whole token endpoint (R19), and puts the client id and the client secret
   in the files that `AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE` and `AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE` name
   (R20). A run that sends the content of the agent's token file, in `k8s` or in `hybrid`, writes a token that the
-  recipients accept at the agent's token file before the start, and renews it (R2, R22 to R24).
+  recipients accept at the agent's token file before the start, and renews it (R2, R22, R24).
 
 Positive:
 
@@ -333,19 +269,10 @@ Negative:
   a service account token with the audience `netcracker` that a process requests from the API server whose tokens the
   recipients accept. The deployment renews that token as R24 requires, and the agent sends the new token without a
   restart (R22).
-- With a writer that renews with only the 60 seconds of R24 left, a call that took the old token has at least 45
-  seconds before that token expires, more than the 30-second timeout of the policy pull. An entitlements call whose
-  `AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT` is longer than 45 seconds can reach its recipient after the old token expired, and
-  it fails as R13 says (R24).
-- The chart's projected token for `netcracker` lives 1200 seconds, so a token that leaks stays usable for up to 20
-  minutes, twice as long as with 600 seconds (R25).
-- Where the kubelet's Pod sync period, its `--sync-frequency`, is longer than about two minutes, the kubelet can write
-  the renewed token with less than the 60 seconds of R24 left, since it resyncs a Pod up to one and a half periods
-  apart. A call that took the old token can then reach its recipient after that token expired. Above about two
-  minutes and forty seconds the old token can expire before the new one is written, and every
-  call in that window carries an expired token (R13, R24).
-- While the reads of the agent's token file in the middle of a run keep falling under R23, the agent keeps sending the
-  token it read last after that token expires, and the recipients refuse it (R15).
+- While the reads of the agent's token file in the middle of a run keep failing, the agent keeps sending the token it
+  read last after that token expires, and the recipients refuse it (R15, R22).
+- A call that took the old token just before the agent reads the new one can reach its recipient after the old token
+  expired, and it fails as R13 says (R22, R24).
 - A deployment that sets `KUBERNETES_M2M_ENABLED=true` and not `M2M_AUTH_MODE` gets `legacy`, and needs the Secret
   `<SERVICE_NAME>-client-credentials`, until its mode is `k8s` or `hybrid` (R4, R17, R20).
 - With the chart in `hybrid` or `k8s`, the chart does not pass `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL`, so a mistyped

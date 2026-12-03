@@ -70,8 +70,7 @@ kichasov
   record, and makes ADR-0095 R16 index `TOKEN_ISSUER_UNKNOWN` by R21, and `TOKEN_AUDIENCE_MISSING` and
   `TOKEN_AUDIENCE_INVALID` by R26 and ADR-0094 R14.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
-  the agent's client credentials token, an identity-provider token under R22, and R14 of this record, which ADR-0096
-  cites for a token that the agent cannot read at the start.
+  the token that the agent sends, its client credentials token or the content of the agent's token file.
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
   the provider files that the chart writes from its values (ADR-0105 R2, R3, R5, R16, R17), the token for the API server
   that the chart gives the Pod (ADR-0105 R6), and the restart of the Pods when an upgrade changes a provider file

@@ -26,8 +26,8 @@ kichasov
   ADR-0092 R11, which accepts a Kubernetes token in `Authorization`, and ADR-0092 R7, a Kubernetes token as an M2M
   token.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
-  which token the agent sends, the term the agent's token file, ADR-0096 R20, which states when the chart mounts the
-  token for `netcracker`, and ADR-0096 R25, which sets how long that token lives.
+  which token the agent sends, the term the agent's token file, and ADR-0096 R20, which states when the chart mounts
+  the token for `netcracker`.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the provider `kubernetes` and the Kubernetes token (ADR-0104 R22), the address of the keys of that provider (ADR-0104
   R23, R28), the comparison of `aud` (ADR-0104 R26), and the requests that carry the token for the API server (ADR-0104
