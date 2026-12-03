@@ -23,11 +23,10 @@ kichasov
 
 ## Context
 
-The agent evaluates policies with the policy sets, the PIP declarations, and the obligations of each tenant, which it
-pulls over HTTP (ADR-0090). Other services read the same configurations and evaluate policies in their own process.
-Services and configuration tools load the configurations through administration routes, and the deployment of test
-environments uses some of those routes too. `components/authz-policy-admin` holds a development stub that serves six
-of these routes without checking a token and keeps the configuration in JSON files.
+The agent pulls the policy sets, the PIP declarations, and the obligations of each tenant over HTTP (ADR-0090); other
+services read the same configurations and evaluate policies in their own process. Services, configuration tools, and the
+deployment of test environments write them through administration routes. `components/authz-policy-admin` holds a
+development stub that serves six of these routes without checking a token and keeps the configuration in JSON files.
 
 ## Decision
 
@@ -111,45 +110,23 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
 
 ### Implementation notes
 
-Adds no requirement. The stub in `components/authz-policy-admin` serves four routes of R2 and two of R3, without
-checking a token, and with JSON files for storage. Later records decide the storage, the access to the routes, the
-change signal and the distribution, the validation of a write, and the import of existing tenant configurations; the
-request and response formats of the routes of R2 and R3 go into the OpenAPI document of authz-policy-admin. Replacing
-the stub's code route by route lets the agent's end-to-end tests run against it throughout. A test that lists the routes
-the router registers under `/access/` and `/template/` and compares them with the tables of R2 and R3 checks which
-routes exist. For R5, the matching test sends requests to unlisted routes on each port and checks the status and an
-unchanged tenant configuration.
+Adds no requirement. Replacing the stub's code route by route keeps the agent's end-to-end tests running against it. A
+test that compares the routes the router registers under `/access/` and `/template/` with the tables of R2 and R3 checks
+which routes exist.
 
 ### Justification
 
-The routes of R2 write and read every part of a tenant configuration: policy sets, simplified policies, PIP
-declarations, permissions, and obligations. The routes of R3 serve the agent (ADR-0090) and in-process evaluators, and
-`GET /api-version` tells a caller which version of the API it talks to. Each route outside them would bring code, tests,
-and a compatibility promise, and R5 keeps the set closed, so that a route is added only by a record (R2, R3, R4, R5).
-
-The distribution routes stay without a removal date. In-process evaluators remain a supported way to evaluate
-policies, and the agent does not replace them. The agent reads no obligations, so the write route of obligations and
-their distribution route stay for in-process evaluators (R2, R3).
-
-The routes of R2 can set every element of a tenant configuration, so a change that a layer would carry can be written
-into the configuration itself. Serving customization layers takes their storage, the rules that combine layers, the
-routes that write them, and tests of all three (R6).
-
-Services and configuration tools load tenant configurations through the routes of R2, so a request already carries
-each change a tenant needs. A task that writes in the background needs one writer among the replicas, and reading
-configurations from Kubernetes objects needs access to the Kubernetes API, which an installation without Kubernetes
-does not have (R7, R8).
-
-A route that deletes the configuration of every tenant lets one caller with a write token erase all tenants at once
-(R5, R9).
-
-In this repository authz-policy-admin uses the agent's reader of the configuration (ADR-0090), its token packages, its
-tenant handling, and its CI without copies, and both services build from one version of the reader (R1).
+Each route costs code, tests, and a compatibility promise, so the set is closed and grows only by a record (R2 to R5).
+The distribution routes stay because in-process evaluators stay, and they are the only readers of obligations (R3). The
+routes of R2 can set every element of a tenant configuration, so layers and templates would be a second way to change
+it, with storage and tests of their own (R6, R7). Writing in the background needs one writer among the replicas, and an
+installation without Kubernetes has no Kubernetes objects to read (R7, R8). A request that changes every tenant lets one
+write token erase them all (R9). One repository builds both services from one version of the reader and of the token
+packages (R1).
 
 ### Alternatives considered
 
-- **A1. Serve every route of the configuration API.** Rejected by R5: each route would need tests and a compatibility
-  promise.
+- **A1. Serve every route of the configuration API.** Rejected by R5.
 - **A2. Store customization layers at two levels over each tenant configuration.** Rejected by R6.
 - **A3. Store one customization layer without levels.** Rejected by R6: it is a second way to change a tenant
   configuration next to the routes of R2.
@@ -167,20 +144,16 @@ tenant handling, and its CI without copies, and both services build from one ver
 
 Positive:
 
-- A route that R2, R3, and R4 do not list needs no code and no compatibility promise in authz-policy-admin.
 - No replica of authz-policy-admin watches tenant-manager or Kubernetes for new tenants or templates.
 
 Negative:
 
-- A caller of a route under `/access/` or `/template/` that R2 and R3 do not list gets status 404 or 405 (R5). A
-  change to a policy goes into a policy set of the caller's own through a route of R2, and a change to a PIP
-  declaration goes to the service that declares the PIP, because a tenant declares a PIP name once (ADR-0090).
-- A new tenant has no configuration until a service or a configuration tool loads one, and the agent denies its
-  requests until then (R7, R8).
+- A caller of a route under `/access/` or `/template/` that R2 and R3 do not list gets status 404 or 405 (R5).
+- A new tenant has no configuration until a service or a configuration tool loads one, and the agent denies its requests
+  until then (R7, R8).
 - A change that should reach every tenant goes to each tenant configuration through a route of R2 (R7, R8).
-- The configuration of a tenant that is deleted in tenant-manager stays stored until a request deletes it (R8), and
-  the routes of R3 that return every tenant keep returning it until then.
-- The distribution routes and their formats stay without a removal date, together with their tests (R3).
+- The configuration of a tenant that is deleted in tenant-manager stays stored until a request deletes it (R8), and the
+  routes of R3 that return every tenant keep returning it until then.
 
 Follow-ups:
 
@@ -193,7 +166,6 @@ Follow-ups:
 ## Open points
 
 - **O1.** Whether authz-policy-admin also serves `PATCH /access/v1/policySets/{id}`, `GET /access/v1/policySets/{id}`,
-  and `POST /access/v1/policySets[/{id}]`. Some development projects may need them, and their owners are asked. The
-  answers under consideration: no, and R5 applies to the routes; or yes, and R2 gains the routes they need. The
-  maintainers decide on their answer, and where the owners have not answered by the time the routes of R2 are built,
-  the maintainers choose "no". It affects R2 and R5.
+  and `POST /access/v1/policySets[/{id}]`, which some development projects may need. The maintainers decide after asking
+  the owners of those projects, and choose "no" where no owner has answered by the time the routes of R2 are built. It
+  affects R2 and R5.
