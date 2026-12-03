@@ -36,14 +36,10 @@ kichasov
 
 ## Context
 
-authz-policy-admin serves the administration routes of ADR-0108 R2 and the distribution routes of ADR-0108 R3. Four
-kinds of callers use them. The agent and the Java client libraries of policy decision points read the distribution
-routes with an M2M token, polls included. Configuration tools of other services write tenant configurations with an
-M2M token that carries no tenant. Administrators of a tenant read and change the configuration of their tenant with a
-user token. The deployment of test environments reads the default tenant.
-
-The records of the agent decide how a token from the providers of ADR-0104 is verified and which token is M2M (ADR-0091,
-ADR-0092, ADR-0094). The collection routes of ADR-0110 return the configuration of every tenant (ADR-0110 R1).
+Four kinds of callers use the routes of ADR-0108 R2 and R3. The agent and the Java client libraries of policy decision
+points read the distribution routes with an M2M token, polls included. Configuration tools of other services write
+tenant configurations with an M2M token that carries no tenant. Administrators of a tenant read and change the
+configuration of their tenant with a user token. The deployment of test environments reads the default tenant.
 
 ## Decision
 
@@ -116,19 +112,15 @@ token from the token, and allow each route only to the callers that R8 lists, as
 
 ### Implementation notes
 
-Adds no requirement. authz-policy-admin reuses the token packages of the agent, so a provider file, a key source, and
-a verified token behave the same in both services, once those packages meet the records they implement. The tenant
-of the request is taken once, before an administration route runs.
+Adds no requirement. authz-policy-admin reuses the token packages of the agent, and takes the tenant of the request
+once, before an administration route runs.
 
 ### Justification
 
-The distribution routes return every tenant, so only callers that serve every tenant read them: services with an M2M
-token and the administrator of the default tenant (R8). An administrator of another tenant reaches only that tenant,
-and a user token names its tenant itself, so a request cannot move it to another tenant (R3, R4, R8). Configuration
-tools write to many tenants with one M2M token, so a policy manager is not bound to a tenant, and only roles that an
-installation lists make one (R7, R8); it also clears the configuration of a tenant that tenant-manager no longer knows
-by naming that tenant in `tenant_id`. Polls need a token like every other distribution route, because the Java clients
-send one (R1).
+The distribution routes return every tenant, so only callers that serve every tenant read them (R8). A user token names
+its tenant itself, so a request cannot move it to another tenant (R3, R4). Configuration tools write to many tenants
+with one M2M token, so a policy manager is bound to no tenant, and only roles that an installation lists make one (R7,
+R8). The Java clients send a token with a poll (R1).
 
 ### Alternatives considered
 
@@ -138,14 +130,16 @@ send one (R1).
 - **A2. Let a tenant administrator of any tenant read the distribution routes.** Rejected by R8: they return the
   configuration of every tenant.
 - **A3. Answer polls without a token.** Rejected by R1.
-- **A4. Ship a default list of policy manager roles in the chart.** Rejected by R7: every installation that keeps the
-  default would let the holders of those roles write every tenant, whether or not it runs the tools that use them.
+- **A4. Ship a default list of policy manager roles in the chart.** Rejected by R7: the holders of those roles would
+  write every tenant of every installation that keeps the default.
 
 ## Consequences
 
 Positive:
 
 - A request with a user token reaches the tenant of its `tenant-id` claim without naming it (R3).
+- A policy manager clears the configuration of a tenant that tenant-manager no longer knows by naming that tenant in
+  `tenant_id` (R3, R8).
 
 Negative:
 
@@ -154,12 +148,11 @@ Negative:
   tokens only).
 - A user token with the role of R6 and no `tenant-id` claim, from any realm, is a tenant administrator of the default
   tenant: it reads every tenant through the distribution routes and writes the default tenant (R3, R8).
-- An administrator of a tenant other than the default tenant cannot read the distribution routes (R8).
 - An M2M token of any realm that holds a listed role is a policy manager and writes every tenant, and so is a Kubernetes
   service account with a listed name in any namespace of the installation (R7, ADR-0094 R17).
 - Until an installation sets `AUTHZ_POLICY_MANAGER_ROLES`, only tenant administrators write tenant configurations (R7).
-- While tenant-manager does not answer at start, a new replica is not ready and answers the routes of ADR-0108 R2 and
-  R3 with 503 (R5).
+- While tenant-manager does not answer at start, a new replica is not ready and answers the routes of ADR-0108 R2 and R3
+  with 503 (R5).
 
 Follow-ups:
 
