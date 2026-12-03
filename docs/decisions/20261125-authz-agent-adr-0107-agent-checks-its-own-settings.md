@@ -49,21 +49,20 @@ the token endpoint in `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` (ADR-0096 R19) and th
 provider files (ADR-0105 R3). At 5a351ef5 the agent took the default for a value it could not read, and logged nothing.
 
 The platform logger reads an environment variable by its name folded to lower case, with each `_` read as `.`. It takes
-its root level from `logging.level.root`, which `LOGGING_LEVEL_ROOT` and `logging_level_root` both set, and where that
-is empty from `log.level`, which `LOG_LEVEL` and `log_level` both set. It gives a logger the level in
-`logging.level.<name>` of that logger, or in `log.level.package.<name>`, ahead of the root level, and the code of the
-agent writes through one logger, `authz-agent`, so `LOGGING_LEVEL_AUTHZ-AGENT` sets the level of every line of that
-code. A library in the binary writes through a logger of its own, such as `fiberserver`, at the root level unless a
-variable of its own sets its level. A variable whose name folds to a key under `log.level`, such as `LOG_LEVEL_X` or
-`LOG_LEVEL_PACKAGE_AUTHZ-AGENT`, leaves `log.level` empty. The logger runs at `info`, with at most a warning, when it
+its root level from `logging.level.root`, which `LOGGING_LEVEL_ROOT` sets, and where that is empty from `log.level`,
+which `LOG_LEVEL` sets. It gives a logger the level in `logging.level.<name>` of that logger ahead of the root level,
+and the code of the agent writes through one logger, `authz-agent`. A variable whose name folds to a key under
+`log.level`, such as `LOG_LEVEL_X`, leaves `log.level` empty. The logger runs at `info`, with at most a warning, when it
 cannot parse the value. The chart renders its values key `LOG_LEVEL` as the variable `LOGGING_LEVEL_ROOT`. The
 entrypoint of the base image takes its own log level from `IMAGE_LOG_LEVEL`, and from `LOG_LEVEL` where that is unset.
 Releases up to v0.1.0 read a setting through a loader that matches its name without regard to case. The platform's
 deployer passes `M2M_AUTH_MODE` to every service of an installation (ADR-0092). Kubernetes gives each container a set of
 variables for every Service in its namespace, named after the Service ([Kubernetes
 documentation](https://kubernetes.io/docs/concepts/services-networking/service/#environment-variables)), and the chart
-names the Service of the agent `authz-agent` by default. authz-policy-admin, the other program of this repository, reads
-settings whose names begin with `AUTHZ_POLICY_ADMIN_`.
+names the Service of the agent `authz-agent` by default. Each of these variables has a name of one of the forms
+`<service>_SERVICE_HOST`, `<service>_SERVICE_PORT`, `<service>_SERVICE_PORT_<port name>`, `<service>_PORT`,
+`<service>_PORT_<port>_<protocol>`, and `<service>_PORT_<port>_<protocol>` followed by `_PROTO`, `_PORT`, or `_ADDR`.
+authz-policy-admin, the other program of this repository, reads settings whose names begin with `AUTHZ_POLICY_ADMIN_`.
 
 While ADR-0101 was proposed, it held R2 of this record as its R6 and R20, R3 as its R7, and R4 as its R21. Its R30 made
 `LOGGING_LEVEL_ROOT` the one name of the root log level and refused a non-empty `LOG_LEVEL`, the choice that R5
@@ -72,8 +71,8 @@ reverses.
 ## Decision
 
 We will have the agent check the value of every setting it reads, rely on no check or normalization that only the chart
-applies, keep every default of the chart other than the address of a service, and refuse a misspelled or retired name in
-the prefix `AUTHZ_` and every name of the log level other than `LOG_LEVEL`. We will have the chart pass each values key
+applies, keep every default of the chart other than the address of a service, refuse a misspelled or retired name in the
+prefix `AUTHZ_`, and document one name of the log level, `LOG_LEVEL`. We will have the chart pass each values key
 that reaches the agent under the name of its environment variable, so that one environment gives the same agent with the
 chart and without it.
 
@@ -81,19 +80,18 @@ chart and without it.
 
 - **Agent variable**: an environment variable that code built into the agent binary from `components/authz-agent` or
   `internal` reads by name, `LOG_LEVEL` included, whatever the values of other agent variables and the files present at
-  start. A variable that only a test, the Go runtime, or the standard library reads, such as `GOMEMLIMIT` or
-  `HTTPS_PROXY`, is not one, and neither is a variable that R5 refuses, such as `LOGGING_LEVEL_ROOT`.
+  start. A variable whose name differs from the name of an agent variable only in case is not one. Nor is a variable,
+  other than `LOG_LEVEL`, that only a test, the Go runtime, the standard library, or the platform logger reads, such as
+  `GOMEMLIMIT`, `HTTPS_PROXY`, or `LOGGING_LEVEL_ROOT`.
 - **Settings table**: the table of agent variables under `## Configuration` in `components/authz-agent/README.md`, with
   the text of that section that defines the forms and the bounds its rows name.
 - **Chart**: the Helm chart in `helm-templates/authz-agent`, its values schema included.
 - **Enumerated value**: the value of an agent variable whose row in the settings table accepts only the names of a fixed
   set, such as `M2M_AUTH_MODE` or `LOG_LEVEL`.
-- **Service variable**: an environment variable whose name has one of the forms that Kubernetes gives the variables of a
-  Service: `<service>_SERVICE_HOST`, `<service>_SERVICE_PORT`, `<service>_SERVICE_PORT_<port name>`, `<service>_PORT`,
-  and `<service>_PORT_<port>_<protocol>` followed by nothing, `_PROTO`, `_PORT`, or `_ADDR`. `<service>` and
-  `<port name>` are upper-case letters, digits, and `_`; `<port>` is a decimal number; `<protocol>` is `TCP`, `UDP`, or
-  `SCTP`.
-- **Policy-admin variable**: an environment variable whose name begins with `AUTHZ_POLICY_ADMIN_`.
+- **Service variable**: an environment variable whose name, folded to upper case, contains `_SERVICE_` or `_PORT_`, or
+  ends in `_PORT`.
+- **Policy-admin variable**: an environment variable whose name, folded to upper case, begins with
+  `AUTHZ_POLICY_ADMIN_`.
 - **Stops the start**: as ADR-0091 defines it.
 - **The agent's token file**, **present at the start**: as ADR-0096 defines them.
 
@@ -132,16 +130,17 @@ chart and without it.
 
 #### Names
 
-- **R5** (`startup`). The agent takes the root level of the platform logger, and so the level of every line that its own
-  code writes through the logger `authz-agent`, from `LOG_LEVEL` alone. A non-empty variable that the platform logger
-  reads as `logging.level.root` or as the level of the logger `authz-agent`, such as `LOGGING_LEVEL_ROOT`,
-  `logging_level_root`, or `LOGGING_LEVEL_AUTHZ-AGENT`, stops the start. A set variable other than `LOG_LEVEL` that the
-  platform logger reads as `log.level`, such as `log_level`, stops the start whatever its value. So does a set variable
-  whose name hides `LOG_LEVEL` from the platform logger, such as `LOG_LEVEL_X` or `LOG_LEVEL_PACKAGE_AUTHZ-AGENT`. Each
-  message names the variable and `LOG_LEVEL`.
-- **R6** (`startup`). A set environment variable whose name begins with `AUTHZ_`, in upper or lower case or a mix of
-  both, and that is not an agent variable, a service variable, or a policy-admin variable stops the start, whatever its
-  value, the empty string included, with a message that names the variable and not its value.
+- **R5** (`startup`, `chart`). The settings table gives the log level one name, `LOG_LEVEL`, and the row of `LOG_LEVEL`
+  says that a non-empty `LOGGING_LEVEL_ROOT` takes precedence over `LOG_LEVEL`. The chart passes its values key
+  `LOG_LEVEL` to the agent as the variable `LOG_LEVEL`, and sets no other variable that the platform logger reads under
+  `logging.level` or `log.level`. Of the variables that the platform logger reads under `logging.level` or `log.level`,
+  the code built into the agent binary from `components/authz-agent` or `internal` reads by name only `LOG_LEVEL`. None
+  of the others, such as `LOGGING_LEVEL_ROOT`, `log_level`, or `LOG_LEVEL_X`, stops the start or gets a message from
+  that code, whatever its value.
+- **R6** (`startup`). A set environment variable whose name, folded to upper case, begins with `AUTHZ_` and that is not
+  an agent variable, a service variable, or a policy-admin variable stops the start, whatever its value, the empty
+  string included, with a message that names the variable and not its value. A service variable or a policy-admin
+  variable that is not an agent variable does not stop the start, whatever its value.
 - **R8** (`chart`). A top-level key of the chart's values file that the chart passes to the agent as one agent variable
   has the name of that agent variable, and the chart passes it under that name. A key from which the chart builds an
   agent variable (R7), such as `IDENTITY_PROVIDER_URL`, is not such a key. Every top-level key whose name begins with
@@ -154,13 +153,19 @@ chart and without it.
 
 ### Implementation notes
 
-Adds no requirement. A test can compare the names that `config.go` reads, and the keys of the values file in the prefix
+Adds no requirement. One loop over the environment checks R6 with string tests alone. It folds each name to upper case
+and skips a name that does not begin with `AUTHZ_`. It skips an agent variable, comparing the name as written. It skips
+a name that begins with `AUTHZ_POLICY_ADMIN_`, contains `_SERVICE_` or `_PORT_`, or ends in `_PORT`, and refuses the
+rest. A test can compare the names that the code of the agent reads, and the keys of the values file in the prefix
 `AUTHZ_` (R8), with the rows of the settings table, which keeps R4 and R6 in step: a name that the code reads and the
 table lacks breaks R4, and a row that no code reads documents a name that R6 refuses. Under R6 a variable in the prefix
 `AUTHZ_` that the chart renders and the agent no longer reads stops the start under the chart, where the end-to-end
 suite on kind fails, and in `test/svt/common/compose/docker-compose.yml`, which only a manual run of the load test
-starts. The chart renders `LOG_LEVEL` as `LOGGING_LEVEL_ROOT` today, so the check of R5 and the rename of that variable
-in the chart land in one change, or every installation with the chart stops the start.
+starts. The chart renders the values key `LOG_LEVEL` as `LOGGING_LEVEL_ROOT` (Context). The platform logger reads either
+name, so the rename that R5 asks for needs no change of the agent's code, only of its settings table. The check of R2
+reads `LOG_LEVEL` by its exact name, not through the key `log.level` that the platform logger reads. That key can hold
+the value of `log_level`, which R5 leaves unchecked, and it is empty while `LOG_LEVEL_X` is set, so a check through it
+could miss an invalid `LOG_LEVEL`.
 
 ### Justification
 
@@ -201,31 +206,33 @@ and does not need the token endpoint still starts (R7). The chart also builds th
 provider files from `IDENTITY_PROVIDER_URL` (ADR-0105 R3), but the agent cannot tell how a provider file was written, so
 R7 covers agent variables alone.
 
-The platform logger takes its root level from more than one name, and from `log.level` where the root level is empty,
-and a value it cannot parse costs only a warning (Context). So the log level of the agent has one name, `LOG_LEVEL`, in
-the values file of the chart and in the environment alike (R8). Every other name that sets the log level stops the
-start, and so does a name that sets the level of the logger `authz-agent` ahead of `LOG_LEVEL` or hides `LOG_LEVEL` from
-the logger (R5). The level of a library's logger stays settable through `LOGGING_LEVEL_<name>`, such as
-`LOGGING_LEVEL_FIBERSERVER`, since it changes no line that the code of the agent writes, while
-`LOG_LEVEL_PACKAGE_<name>` hides `LOG_LEVEL` and stops the start (R5). An operator who copies the values key into the
-environment then gets the same level, and the entrypoint of the base image reads the same name where `IMAGE_LOG_LEVEL`
-is unset (Context).
+The log level of the agent has one name, `LOG_LEVEL`, in the values file of the chart and in the environment alike, so
+an operator who copies the values key into the environment gets the same level, where the environment sets no other
+variable that the platform logger reads under `logging.level` or `log.level` (R5). The entrypoint of the base image
+reads the same name where `IMAGE_LOG_LEVEL` is unset (Context). The platform logger reads `LOGGING_LEVEL_ROOT` before
+`LOG_LEVEL` (Context), and an environment file shared with authz-policy-admin can hold `LOGGING_LEVEL_ROOT`, so the row
+of `LOG_LEVEL` says which of the two takes precedence (R5). The agent checks the value of `LOG_LEVEL` (R2), and no other
+name that the platform logger reads under `logging.level` or `log.level` stops the start (R5). Which names the platform
+logger reads there follows from how it folds a name into a key and nests the keys under `log.level` (Context), which the
+agent does not own and which a release of the logger can change. A name that the agent leaves unchecked costs at most a
+wrong log level, since the logger runs at `info` on a value it cannot parse (Context), and a log level changes no
+response of the agent (R5).
 
 A misspelled name, such as `AUTHZ_PAP_CLIENT_PULL_INTERVALS`, would leave its variable at the default with no message,
 the outcome that R2 refuses for a value. So a name in the prefix `AUTHZ_` that is not an agent variable stops the start,
 and a variable that the agent no longer reads, such as `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` after ADR-0091 R64, falls under
 the same rule (R6). Names outside the prefix belong to the runtime and to other programs, such as `PATH` and `HOSTNAME`,
 and a misspelling there cannot be told from a variable meant for another program. So R6 refuses no name outside the
-prefix. Outside the prefix, R5 alone refuses names that are not agent variables: those that the platform logger reads as
-its root level or as the level of the logger `authz-agent`, and those that hide `LOG_LEVEL` from the platform logger.
-`M2M_AUTH_MODE`, which the platform's deployer passes to every service, chooses the token the agent sends (ADR-0096 R2,
-ADR-0092 R15), so it is an agent variable, and R2 checks its value. Inside the prefix, Kubernetes gives the container of
-the agent a service variable for each Service of its namespace, `AUTHZ_AGENT_SERVICE_HOST` for the Service `authz-agent`
-among them, and an environment file shared with authz-policy-admin holds its policy-admin variables, so R6 accepts both.
-A misplaced secret lands in an unknown name as easily as in a known one, so the message leaves the value out (R6).
-Releases up to v0.1.0 matched a name without regard to case, and the agent now reads it as written, so R6 compares the
-prefix without regard to case, and `authz_pap_client_pull_interval` stops the start rather than leaving the interval at
-its default.
+prefix. `M2M_AUTH_MODE`, which the platform's deployer passes to every service, chooses the token the agent sends
+(ADR-0096 R2, ADR-0092 R15), so it is an agent variable, and R2 checks its value. Inside the prefix, Kubernetes gives
+the container of the agent the variables of each Service of its namespace, `AUTHZ_AGENT_SERVICE_HOST` for the Service
+`authz-agent` among them, and an environment file shared with authz-policy-admin holds its policy-admin variables, so R6
+accepts both. Every name that Kubernetes gives the variables of a Service contains `_SERVICE_` or `_PORT_`, or ends in
+`_PORT` (Context). So one loop over the environment checks R6 with string tests alone, and a misspelled name of that
+shape starts the agent with no message (R6). A misplaced secret lands in an unknown name as easily as in a known one, so
+the message leaves the value out (R6). Releases up to v0.1.0 matched a name without regard to case, and the agent now
+reads it as written, so R6 folds a name to upper case before it compares the prefix, and
+`authz_pap_client_pull_interval` stops the start rather than leaving the interval at its default.
 
 An operator who moves an installation off the chart copies into the environment the keys of its values file that the
 agent reads. A key in the prefix `AUTHZ_` that only the chart reads, such as `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`,
@@ -234,7 +241,7 @@ reaches the agent has the name of its environment variable, and the prefix `AUTH
 components that the chart deploys (R8). A key in that prefix that the values schema let through, an old name or a
 misspelling, would leave its setting at the default with no message, the outcome that R6 refuses in the environment, so
 the schema refuses it (R9). A key that another chart reads, such as one of authz-policy-admin, is then refused like a
-misspelling, If the chart deploys another component, a key in the prefix `AUTHZ_` is a variable of one of its components
+misspelling. If the chart deploys another component, a key in the prefix `AUTHZ_` is a variable of one of its components
 under the same rules, with no exception per component (R8, R9).
 
 ### Alternatives considered
@@ -243,21 +250,29 @@ under the same rules, with no exception per component (R8, R9).
   agent would run, for example, with a pull interval the operator did not choose.
 - **A2. Accept `1`, `yes`, `on`, `0`, `no`, and `off` for every boolean.** Rejected by R2: ADR-0091 R64 removes
   `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, the one setting that accepted them at 5a351ef5, so no setting needs them.
-- **A3. Accept `LOGGING_LEVEL_ROOT` as a second name of the log level and check both.** Rejected by R5: with two names
-  for one setting, an operator has to know which one the agent reads when both are set.
+- **A3. Document `LOGGING_LEVEL_ROOT` as a second name of the log level and check the values of both.** Rejected by
+  R5: the platform logger reads its root level under other names too, such as `logging_level_root`, so the check would
+  cover one name of several, and a check of every such name is A9.
 - **A4. Leave the checks to the values schema of the chart.** Rejected by R1 and R2: an installation without the chart
   would get none of them.
 - **A5. Refuse every set variable that is not an agent variable.** Rejected by R6: the environment of a container holds
   variables of the runtime and of other programs, such as `PATH` and `HOSTNAME`, and the agent would stop in every
   installation.
-- **A6. Turn the service variables off in the chart with `enableServiceLinks: false`, and refuse them too.** Rejected by
-  R6: a Pod from manifests other than the chart would still get the service variables of `authz-agent`, and the agent
-  would stop there.
+- **A6. Turn off the variables that Kubernetes gives for each Service, with `enableServiceLinks: false` in the chart,
+  and refuse those names too.** Rejected by R6: a Pod from manifests other than the chart would still get the variables
+  of the Service `authz-agent`, and the agent would stop there.
 - **A7. Refuse only the names on a list of retired variables.** Rejected by R6: a misspelled name would still start the
   agent on its default with no message.
-- **A8. Keep `LOGGING_LEVEL_ROOT` as the one name, and have the chart render the values key `LOG_LEVEL` as it.**
-  Rejected by R5 and R8: a value copied from the values file into the environment would stop the start. This reverses
-  the choice that ADR-0101 R30 made while ADR-0101 was proposed (Context).
+- **A8. Keep `LOGGING_LEVEL_ROOT` as the one name, refuse a non-empty `LOG_LEVEL`, and have the chart render the values
+  key `LOG_LEVEL` as `LOGGING_LEVEL_ROOT`.** Rejected by R5: a value copied from the values file into the environment
+  would stop the start. This reverses the choice that ADR-0101 R30 made while ADR-0101 was proposed (Context).
+- **A9. Refuse every set variable that the platform logger reads under `logging.level` or `log.level`, other than
+  `LOG_LEVEL`, such as `LOGGING_LEVEL_ROOT`, `logging_level_root`, `log_level`, or `LOG_LEVEL_X`.** Rejected by R5: the
+  check would copy how the platform logger folds a name into a key and nests the keys, which the agent does not own and
+  which a release of the logger can change, and a name that the check misses costs at most a wrong log level.
+- **A10. Tell a service variable by the exact forms that Kubernetes gives, such as `<service>_SERVICE_HOST`.** Rejected
+  by R6: each form takes a pattern of its own, and the forms would add only the refusal of a misspelled name that has
+  `_SERVICE_`, `_PORT_`, or a final `_PORT` without having one of the forms, such as `AUTHZ_PAP_SERVICE_URL`.
 
 ## Consequences
 
@@ -265,12 +280,10 @@ Negative:
 
 - A value that the agent at 5a351ef5 read or replaced with its default and that its row does not accept, such as `5s`
   for a number of seconds, a number with a space around it, or `yes` for a boolean, now stops the start (R2).
-- An installation without the chart now stops the start when its environment sets any of these: a non-empty
-  `LOGGING_LEVEL_ROOT`, which an environment file shared with authz-policy-admin can hold; a non-empty
-  `LOGGING_LEVEL_AUTHZ-AGENT`; `log_level`; or a name such as `LOG_LEVEL_X`. The operator moves the value to
-  `LOG_LEVEL`, which the platform logger of authz-policy-admin reads as well. A level moved from
-  `LOGGING_LEVEL_AUTHZ-AGENT` to `LOG_LEVEL` also applies to every logger of a library that no variable of its own sets
-  (R5).
+- A non-empty `LOGGING_LEVEL_ROOT`, which an environment file shared with authz-policy-admin can hold, overrides
+  `LOG_LEVEL` with no message, and a non-empty `LOGGING_LEVEL_AUTHZ-AGENT` overrides it for every line that the code of
+  the agent writes. A variable such as `LOG_LEVEL_X` leaves `log.level` empty, so `LOG_LEVEL` sets no level, also with
+  no message (R5).
 - A values file of an earlier installation that sets a key in the prefix `AUTHZ_` that only the chart reads, such as
   `AUTHZ_AGENT_EPHEMERAL_STORAGE_REQUEST`, fails to render until it uses the new name (R8, R9).
 - A values file that the charts of the agent and of authz-policy-admin share, and that holds a key in the prefix
@@ -283,19 +296,20 @@ Negative:
   ADR-0093 R14).
 - An installation without the chart whose environment still sets a variable that the agent no longer reads, such as
   `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, now stops the start, and removes the variable before it upgrades (R6).
-- A misspelled name in the prefix `AUTHZ_` that has the form of a service variable, such as `AUTHZ_PUBLIC_PORT`, or that
-  begins with `AUTHZ_POLICY_ADMIN_`, still starts the agent with no message (R6).
-- Releases before 1.0, v0.1.0 included, carry no stable configuration commitment. An installation without the chart can
-  meet the changes that R2, R3, R5, and R6 bring when it upgrades, and an installation with the chart can meet the
-  renames of R8 and the refusals of R9. O1 asks whether the platform agrees.
+- A misspelled name in the prefix `AUTHZ_` that is a service variable or a policy-admin variable starts the agent with
+  no message (R6). Examples are `AUTHZ_PUBLIC_PORT` and `AUTHZ_PAP_SERVICE_URL`.
+- The settings that the agent brings carry no commitment before 1.0, as the top-level `README.md` states, and change
+  without a deprecation period. An installation without the chart can meet the changes that R2, R3, and R6 bring when it
+  upgrades, and an installation with the chart can meet the renames of R8 and the refusals of R9. O1 asks which of the
+  names and values that these rules refuse or rename the platform promised to operators before the agent existed.
 
 ## Open points
 
-- **O1.** Does the support window of the Netcracker platform cover v0.1.0? The top-level `README.md` waives a
-  configuration commitment for releases before 1.0, but the platform applies the window of a repository only where it is
-  longer than its own. The architect (`mr-joom`) decides. If the platform window does not cover releases before 1.0, R2,
-  R3, R5, R6, R8, and R9 stand as written. If it covers v0.1.0, three things hold for the deprecation period that the
-  platform requires. A value or a name that R2, R5, or R6 refuses and that v0.1.0 accepted gets a warning that names it
-  instead of stopping the start. The default that R3 changes stays. The chart also reads the old name of each values key
-  that R8 renames, and accepts a key whose name begins with `AUTHZ_POLICY_ADMIN_`, instead of refusing them (R9). O1
-  affects R2, R3, R5, R6, R8, and R9.
+- **O1.** Did the platform promise operators, before the agent existed, any name or value that R2, R6, R8, or R9 refuses
+  or renames? A duty to keep a setting through a deprecation period is counted per setting: it comes from such a
+  promise, not from the version of the agent. No installation runs the agent yet, and the settings that the agent brings
+  carry no such promise. The architect (`mr-joom`) decides. A name or a value that was not promised stays under R2, R6,
+  R8, and R9 as written. A name or a value that was promised gets a deprecation period instead: the agent logs a warning
+  that names it rather than stopping the start (R2, R6), and where it is a values key that R9 refuses, the chart accepts
+  it rather than refusing it, and reads an old name that R8 renames as the new name (R8, R9). O1 affects R2, R6, R8, and
+  R9.
