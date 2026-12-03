@@ -18,16 +18,15 @@ PIP response, the tenants that requests name, or the realms in `iss` claims, nee
 
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the
-operator's own manifests. Where the chart has a default for an agent variable, the agent has the same one, except for
-the address of a service ([ADR-0107](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R1,
-R3). The agent applies every check and normalization that the chart applies to an agent variable, so a value set for it,
-such as a URL with a trailing slash, works the same without the chart (ADR-0107 R1). Anything else Kubernetes or the
-chart gives the running agent, such as a probe or a mounted secret, needs a row in ADR-0101 R33. A review reports a
-change that leaves to the chart alone a default other than a service address, a check, a normalization, or anything else
-of that kind. Values that only Kubernetes reads, such as labels, need nothing. A chart value that has no row in the
-agent's settings table (ADR-0107 R4) and from which the chart computes agent variables, such as a parameter the
-platform's deployer passes to every service, is an input of the chart alone: without the chart, the operator sets those
-variables. A new input of this kind says why the agent cannot read the value itself.
+operator's own manifests. Where the chart sets a default for an agent variable, checks its value, or normalizes it,
+[ADR-0107](docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R1 and R3 state what the agent
+does with that variable. Anything else Kubernetes or the chart gives the running agent, such as a probe or a mounted
+secret, needs a row in ADR-0101 R33. A review reports a change that departs from ADR-0107 R1 or R3, and a change that
+adds such a thing, or makes the agent use one, without a row in ADR-0101 R33. Values that only Kubernetes reads, such as
+labels, need nothing. A chart value that has no row in the agent's settings table (ADR-0107 R4) and from which the chart
+computes agent variables, such as a parameter the platform's deployer passes to every service, is an input of the chart
+alone: without the chart, the operator sets those variables. A new input of this kind says why the agent cannot read the
+value itself.
 
 Tests: Go `testing` from the standard library, with `testing/synctest` for code that waits on goroutines or timers. testify is used only in `test/integration/testify`, `test/parity/suite`, and `test/suitecheck`, and go-cmp only in `test/parity/suite`; new tests elsewhere use neither. Mutation: mutago, through `make mutation-diff`.
 

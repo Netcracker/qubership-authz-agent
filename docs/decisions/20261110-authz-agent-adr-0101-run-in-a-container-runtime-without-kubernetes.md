@@ -30,10 +30,9 @@ kichasov
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   the topology file, the token for the API server, and the token for `netcracker`, which exist only in a cluster.
 - [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
-  the agent's token, the agent's client credentials token, and the agent's token file, as
-  [#338](https://github.com/Netcracker/qubership-authz-agent/pull/338) defines them; ADR-0096 R2, the token that each
-  value of `M2M_AUTH_MODE` has the agent send; ADR-0096 R20, the inputs that stop the start in each mode; and
-  ADR-0096 R24, how whoever writes the agent's token file replaces and renews it.
+  the agent's token, the agent's client credentials token, and the agent's token file, as ADR-0096 defines them;
+  ADR-0096 R2, the token that each value of `M2M_AUTH_MODE` has the agent send; ADR-0096 R20, the inputs that stop the
+  start in each mode; and ADR-0096 R24, how whoever writes the agent's token file replaces and renews it.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the provider directory and the provider files (ADR-0104 R1, R2), the reading of the provider files
   at start alone (ADR-0104 R5), the two providers and their types (ADR-0104 R6), `readinessRealms`, to which the agent
@@ -102,7 +101,6 @@ runtime, or the operator, or record it as lost. The repository ships an example 
   either surface, finishes each request in flight that ends within 10 seconds, and exits within 10 seconds.
 - **R32** (`startup`). The agent exits with a non-zero status when it stops the start, and when either surface stops
   serving for a reason other than `SIGTERM` or `SIGINT`.
-- **R36** (`image`). The image holds `curl` on its `PATH`, and the user of the image and any uid in group 0 can run it.
 
 #### The duties without Kubernetes
 
@@ -113,11 +111,11 @@ runtime, or the operator, or record it as lost. The repository ships an example 
   | --- | --- | --- |
   | Container hardening | Operator | Runs the container as the user of the image or as any uid in group 0 other than 0, with no new privileges, a read-only root file system, the default seccomp profile, and all capabilities dropped (R4). |
   | Restart after the process exits | Runtime | Restarts the container when the agent exits (R32). |
-  | Restart of an agent that hangs | Operator | Checks the liveness of the agent (ADR-0091 R18) on `/health` of the internal surface once the agent has opened its surfaces, or after a start period no shorter than the time the agent takes to open them, and restarts the container after consecutive failed checks. |
+  | Restart of an agent that hangs | Operator | Restarts the container after consecutive failed checks of `/health` on the internal surface (ADR-0091 R18). Counts failures only after a finite startup grace period. |
   | Readiness | Runtime and operator | The runtime checks `/ready` on the internal surface (ADR-0091 R14), and the operator starts no dependent container and sends no client to the agent before it passes. |
   | Metrics | Operator | Scrapes `/prometheus` on the internal surface. |
   | Secrets | Operator | Lets no user of the host other than the uid the agent runs as read the client credentials, the agent's token file, or a file that replaces the agent's token file. |
-  | The token for `netcracker` | Operator | Has the agent send its client credentials token (ADR-0096 R2) where the recipients accept it. Where the recipients accept only Kubernetes tokens, sets `M2M_AUTH_MODE` to `k8s` or `hybrid`, writes a token that the recipients accept at the agent's token file before the start, and replaces and renews it as ADR-0096 R24 requires, so that each read of the agent's token file inside the container finds the latest token whole. The page names one such way of renewing the token. It also names the values of `M2M_AUTH_MODE` and, for each, the inputs without which the agent stops the start on this target (ADR-0096 R20). |
+  | The token for `netcracker` | Operator | Has the agent send its client credentials token (ADR-0096 R2) where the recipients accept it. Where the recipients accept only Kubernetes tokens, sets `M2M_AUTH_MODE` to `k8s` or `hybrid`, writes a token that the recipients accept at the agent's token file before the start, and replaces and renews it as ADR-0096 R24 requires, in a way that makes each completed replacement visible at the agent's token file inside the container. The page names one such way of renewing the token. It also names the values of `M2M_AUTH_MODE` and, for each, the inputs without which the agent stops the start on this target (ADR-0096 R20). |
   | Provider files | Operator | Mounts the provider files in the provider directory (ADR-0104 R1). Lists in the `readinessRealms` of a `realms` provider `identity-provider` the realms whose keys the agent waits for before it becomes ready: by default the realm that the M2M clients of the installation use, as the chart by default lists `cloud-common`, the platform's realm for them (ADR-0105 R16). |
   | Restart after the configuration changes | Operator | Re-creates the container after it changes an environment variable of the container, since the runtime keeps the environment that the container was created with, and restarts the container after it changes a provider file, which the agent reads only at start (ADR-0104 R5). |
   | Who may change the configuration | Operator | Lets no user other than the operator change, replace, or redirect a file that decides what the container runs with, such as a provider file, a CA certificate under `/tmp/cert`, the client credentials, the agent's token file, or a file that defines the container and its environment, and lets no other user control the container through the runtime. Gives the agent no write access to any such file of the host. |
@@ -147,10 +145,6 @@ runtime, or the operator, or record it as lost. The repository ships an example 
 - **R28** (`container`). The top-level `README.md` and `components/authz-agent/README.md` link the container page as a
   supported way to run the agent, and neither states that the agent runs only in Kubernetes.
 
-### Implementation notes
-
-Adds no requirement. The base image ships `curl`, so the image meets R36 as long as its base image does.
-
 ### Justification
 
 No rule depends on Docker: the container target is defined by what an OCI container runtime can do, and Docker Compose
@@ -160,17 +154,17 @@ would keep the agent waiting for keys that it cannot get (ADR-0104 R25, ADR-0091
 
 A runtime restarts a container only when its process exits, and kills one that outlives its stop timeout. So the agent
 exits on a failure it does not recover from (R32), and stops within 10 seconds of `SIGTERM` or Ctrl-C, a bound that the
-runtime waits out (R31, R33). Docker and Podman report the health of a container only through a command run inside it,
-so the image keeps `curl` for every uid that R4 allows (R36).
+runtime waits out (R31, R33).
 
 R33 lists what Kubernetes and the chart provide, so that nothing the agent relies on goes without an owner or a record
 of its loss. Most rows follow from one change: what the cluster held, the operator holds. The configuration becomes
 files of the host instead of ConfigMaps and Secrets behind the access control of the API server, and whoever can write a
 provider file, a CA, the environment, or the agent's token file, or controls the runtime, can make the agent trust keys
-or servers of their own; so only the operator may. Two duties have reasons a reader would not guess. The agent fetches
-the keys of its providers before it opens either surface, so a liveness check that does not wait for the start restarts
-an agent that is only starting, again and again. A bind mount of a single file keeps showing the file that a rename on
-the host replaced, so the token file is renewed in a way that reaches the container.
+or servers of their own; so only the operator may. Two duties have reasons a reader would not guess. A liveness check
+that counts failures from the start of the container restarts an agent that is only starting, again and again. A check
+that waits for the surfaces to open never restarts an agent that hangs before it opens them. So failures count only
+after a finite grace period. A bind mount of a single file keeps showing the file that a rename on the host replaced, so
+the token file is renewed in a way that reaches the container.
 
 The public surface takes bearer tokens over plain HTTP, and TLS stays outside the agent, as the architect decided. On a
 network that another container or host can read, those tokens and the agent's own calls are exposed: with the `NET_RAW`
