@@ -1,4 +1,4 @@
-# Keep tenant configurations in a PostgreSQL database from DBaaS, one JSONB document per top-level policy set
+# Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set
 
 ## Status
 
@@ -105,10 +105,10 @@ that the service applies at start, as R1 to R17 state.
   that the next release writes. A schema migration that would break a read or a write of the previous release, such as
   removing or renaming a column, ships at least one release after the first release that no longer makes that read or
   write.
-- **R17** (`policy-admin`). A release writes into a stored JSONB value only keys and values that the previous release
-  reads and writes back unchanged. A release relies on a key being in every stored value only after a schema migration
-  has added the key to every stored value that lacks it, at a time when every running release writes that key on every
-  write of that value; that migration stays within the bound of ADR-0108 R8.
+- **R17** (`policy-admin`). A replica that writes a stored JSONB value keeps every key of that value that its release
+  does not know, with its value unchanged. A release relies on a key being in every stored value only after a schema
+  migration has added the key to every stored value that lacks it, at a time when every running release writes that key
+  on every write of that value; that migration stays within the bound of ADR-0108 R8.
 
 ### Implementation notes
 
@@ -178,9 +178,8 @@ Negative:
 - A schema migration runs in one transaction, so it cannot use a statement that PostgreSQL refuses inside one, such as
   `CREATE INDEX CONCURRENTLY` (R11).
 - Every schema migration is written to be idempotent (R12).
-- A schema change that removes or renames anything takes two releases, and a key that every stored value must hold
-  takes three: one that reads it, one that writes it on every write, and one that backfills it and relies on it (R16,
-  R17).
+- A schema change that removes or renames anything takes two releases, and so does a key that every stored value must
+  hold: one that writes it on every write, and one that backfills it and relies on it (R16, R17).
 - A replica that gets no lock within `<lock wait limit>` fails its start and is restarted (R10).
 
 Follow-ups:
