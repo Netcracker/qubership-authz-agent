@@ -1,7 +1,8 @@
 # Architecture decision records
 
-The records in this directory state what the agent must do and why. Records from ADR-0091 on use numbered rules, so that
-a person or an agent can check a change against each rule. Earlier records are prose and stay as they were accepted.
+The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
+numbered rules, so that a person or an agent can check a change against each rule. Earlier records are prose and stay as
+they were accepted.
 
 ## Read a record with numbered rules
 
@@ -25,7 +26,8 @@ A rule names the layer where its check runs, or two layers, in parentheses:
 | `startup` | Settings read at start, readiness, and liveness | `components/authz-agent/internal/` packages and `main.go` |
 | `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/pips` |
 | `policy` | The policies and the input they read | `policies/` |
-| `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
+| `chart` | The Helm charts and their values schemas | `helm-templates/authz-agent`, `helm-templates/authz-policy-admin` |
+| `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |
 
 A layer says where to look first. Another layer may meet a rule, provided the behavior the rule states holds.
 
