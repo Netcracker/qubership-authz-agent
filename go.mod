@@ -8,7 +8,7 @@ require (
 	github.com/lestrrat-go/jwx/v3 v3.4.0
 	github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0
 	github.com/netcracker/qubership-core-lib-go/v3 v3.16.0
-	github.com/open-policy-agent/opa v1.22.4
+	github.com/open-policy-agent/opa v1.23.0
 )
 
 require (
