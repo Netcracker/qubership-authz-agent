@@ -33,9 +33,9 @@ kichasov
   which the agent does not read `IDENTITY_PROVIDER_URL`.
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the term Kubernetes token (ADR-0104 R22).
-- [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](https://github.com/Netcracker/qubership-authz-agent/pull/359),
-  proposed in #359: ADR-0107 R2, which reads and checks the value of every agent variable, `M2M_AUTH_MODE` and the
-  token endpoint included, and may refuse a setting that R20 of this record leaves unread.
+- [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md):
+  ADR-0107 R2, which reads and checks the value of every agent variable, `M2M_AUTH_MODE` and the token endpoint
+  included, and may refuse a setting that R20 of this record leaves unread.
 
 ## Context
 
