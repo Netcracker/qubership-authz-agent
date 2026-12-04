@@ -86,6 +86,10 @@ waits a pull interval after each upload instead of asking the local agent to pul
 The suite Job of `test-stand-values.yaml` runs the whole Testify suite, including the two
 coverage checks that need a full run (`FULL_RUNTIME_SUITE=true`).
 
+A suite run in which no step or case ran without skipping fails, with a log line that starts with
+`TestRuntimeSuite checked nothing:` or `TestParitySuite checked nothing:`; see the
+[troubleshooting table](../../docs/local-integration-tests.md#8-troubleshooting).
+
 The Job reaches every target by Service name and asks the API server for
 nothing, so the `runtime-suite` ServiceAccount the chart creates for it
 is granted no rules and its token is not mounted.

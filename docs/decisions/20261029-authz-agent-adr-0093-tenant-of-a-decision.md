@@ -28,7 +28,7 @@ kichasov
   ADR-0095 R1, the order of the steps before policy evaluation, ADR-0095 R3, the 503 for an `Incoming-Token` whose keys
   cannot be loaded, ADR-0095 R4 and R5, which name R22 as their exception, ADR-0095 R6 and R7, the form of the refusal
   of R22, and ADR-0095 R16, which indexes its reason code.
-- [authz-agent-ADR-0096: Choose the token the agent sends with a setting of its own](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
+- [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
   the agent's token, which the call to tenant-manager carries.
 
 ## Context
@@ -63,8 +63,8 @@ evaluation.
   4. the default tenant.
 - **R2** (`handler`). A token that failed verification and an M2M token do not set the tenant, and the token in
   `Authorization` never does.
-- **R3** (`handler`). An `Incoming-Token` that ADR-0091 R38 refuses ends the request with the 503 of ADR-0095 R3, so an
-  outage does not move the tenant of a decision.
+- **R3** (`handler`). An `Incoming-Token` that ADR-0091 R23 refuses with `TOKEN_KEYS_UNAVAILABLE` ends the request with
+  the 503 of ADR-0095 R3, so an outage does not move the tenant of a decision.
 - **R4** (`handler`). The claim, `tenant_id`, and `Tenant` are compared as keys of the policy data, byte for byte.
 - **R5** (`handler`). A value from the request is compared with the default tenant that R11 or R14 gives, never with the
   name in `AUTHZ_DEFAULT_TENANT` before its translation.

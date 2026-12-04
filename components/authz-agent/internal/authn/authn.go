@@ -414,7 +414,11 @@ func (m *Manager) fetchProvider(p Provider, idx int) (ProviderResult, []indexedK
 			}
 		}
 		if err != nil {
-			return fail(fmt.Sprintf("unable to fetch OIDC discovery document for provider '%s' from %s", p.ID, discoveryURL))
+			reason := fmt.Sprintf("unable to fetch OIDC discovery document for provider '%s' from %s", p.ID, discoveryURL)
+			if _, segment, ok := issuerRealm(p.Issuer); ok && m.resolver == nil {
+				reason += fmt.Sprintf("; if '%s' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name", segment)
+			}
+			return fail(reason)
 		}
 		var discovery struct {
 			JWKSURI string `json:"jwks_uri"`
