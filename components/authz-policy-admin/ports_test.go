@@ -34,6 +34,18 @@ func request(p port, method, path string) *httptest.ResponseRecorder {
 	return rec
 }
 
+// The public port binds the port it is given and the internal port binds
+// 8181, the port the probes of the chart name, both on every interface.
+func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
+	var got []string
+	for _, p := range build(nil, "18090", func() bool { return true }) {
+		got = append(got, p.name+" "+p.addr)
+	}
+	if want := []string{"public 0.0.0.0:18090", "internal 0.0.0.0:8181"}; !slices.Equal(got, want) {
+		t.Errorf("build returned the ports %q, want %q", got, want)
+	}
+}
+
 // Every pattern a port registers, with a method or without, is one of the
 // routes the port may serve: on the public port the simplified-policy routes
 // that the stub serves, the hash route, and the patterns without a method

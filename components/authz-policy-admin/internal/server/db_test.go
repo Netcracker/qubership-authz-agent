@@ -129,7 +129,13 @@ func (l *recordLog) lines() []string {
 
 func do(t *testing.T, mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	return doContext(context.Background(), t, mux, method, path, body)
+}
+
+// doContext is [do] with ctx as the context of the request.
+func doContext(ctx context.Context, t *testing.T, mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
