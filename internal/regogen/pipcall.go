@@ -67,14 +67,17 @@ func pipText(r *Ref) string {
 // response of decl, without the $: the jsonPath of a declaration of type JSON
 // (jsonpath_types=JSON), where a path without $ starts at the root
 // (jsonpath_no_dollar=ROOT) and a leading ['key'] step selects the member
-// key ([jsonpath.CompileRootKey]); "" for a declaration whose body is the
-// value. It fails for a path outside the subset [jsonpath] accepts.
+// key ([jsonpath.CompileRootKey]); [rootPath] for the jsonPath $, which
+// selects the whole body; "" for a declaration whose body is the value. It
+// fails for a path outside the subset [jsonpath] accepts.
 func pipPath(decl *policyir.PIP) (string, error) {
 	jp := decl.JSONPath
 	if jp == "" || decl.ReturnType != "JSON" {
 		return "", nil
 	}
 	switch {
+	case jp == rootPath:
+		return rootPath, nil
 	case strings.HasPrefix(jp, "$"):
 		jp = jp[1:]
 	case !strings.HasPrefix(jp, "["):
@@ -85,6 +88,10 @@ func pipPath(decl *policyir.PIP) (string, error) {
 	}
 	return jp, nil
 }
+
+// rootPath is the path of [pipPath] that selects the whole body. Any other
+// path starts with a step, . or [.
+const rootPath = "$"
 
 var (
 	placeholderRE     = regexp.MustCompile(`\$\{([^}]+)\}`)
@@ -806,7 +813,7 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 		return Resolved{State: spectables.StatePIPNull}, nil
 	default:
 		if jp != "" {
-			p, err := regobuiltins.CompileRootKeyPath(jp)
+			p, err := regobuiltins.CompileRootKeyPath(strings.TrimPrefix(jp, rootPath))
 			if err != nil {
 				return Resolved{}, err
 			}

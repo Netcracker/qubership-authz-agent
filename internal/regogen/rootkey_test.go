@@ -128,3 +128,32 @@ func TestAReplayedPIPWithARootBracketJSONPathReadsBackItsValue(t *testing.T) {
 		})
 	}
 }
+
+// A GENERAL PIP of type JSON whose jsonPath is $ selects the whole body, so
+// an object or a string as the body is the value, where the same body
+// without a jsonPath reads as a null body.
+func TestAPIPJSONPathOfTheRootSelectsTheWholeBody(t *testing.T) {
+	bctx := rego.BuiltinContext{Context: context.Background()}
+	for _, c := range []struct {
+		name, body, jsonPath string
+		want                 Resolved
+	}{
+		{"an object under $", `{"a": "v"}`, "$", Resolved{State: spectables.StateValue, Value: mustDecode(t, `{"a": "v"}`)}},
+		{"a string under $", `"admin"`, "$", Resolved{State: spectables.StateValue, Value: "admin"}},
+		{"an object without a jsonPath", `{"a": "v"}`, "", Resolved{State: spectables.StatePIPNull}},
+		{"a string without a jsonPath", `"admin"`, "", Resolved{State: spectables.StatePIPNull}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			jp, err := pipPath(&policyir.PIP{Name: "subject.g", ReturnType: "JSON", JSONPath: c.jsonPath})
+			if err != nil {
+				t.Fatalf("pipPath(%q): %v", c.jsonPath, err)
+			}
+			resp := ast.ObjectTerm(
+				[2]*ast.Term{ast.StringTerm("status_code"), ast.IntNumberTerm(200)},
+				[2]*ast.Term{ast.StringTerm("raw_body"), ast.StringTerm(c.body)})
+			if got, err := pipResolve(bctx, resp, jp); err != nil || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("body %s under jsonPath %q read as %q = %+v, %v; want %+v", c.body, c.jsonPath, jp, got, err, c.want)
+			}
+		})
+	}
+}

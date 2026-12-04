@@ -173,7 +173,7 @@ func pipAnswer(v Resolved, jp string) (int, string, error) {
 		return 0, "", fmt.Errorf("replay: no response gives the state %s", v.State)
 	}
 	if jp != "" {
-		p, err := jsonpath.CompileRootKey(jp)
+		p, err := jsonpath.CompileRootKey(strings.TrimPrefix(jp, rootPath))
 		if err != nil {
 			return 0, "", fmt.Errorf("replay: the path %q: %w", jp, err)
 		}
