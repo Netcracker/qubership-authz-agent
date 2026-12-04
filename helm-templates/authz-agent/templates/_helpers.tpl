@@ -99,26 +99,29 @@ It is provisioned externally by the platform (security-scripts or manual creatio
 with label core.netcracker.com/secret-type=m2m). If the Secret is missing, the
 kubelet does not start the agent's container, and the Pod stays in
 ContainerCreating. Helm cannot verify Secret existence at template time. In
-hybrid the chart mounts the Secret as optional, since the agent sends the
-projected token there.
+hybrid and k8s the chart does not mount the Secret (authz-agent-ADR-0096 R20).
 */}}
 {{/*
-authz-agent.m2mAuthMode is M2M_AUTH_MODE, which the values schema limits to
-legacy, hybrid, and k8s, and legacy where the key is absent.
+authz-agent.m2mAuthMode is M2M_AUTH_MODE in lowercase, and legacy where the
+key is absent or empty. The values schema limits it to legacy, hybrid, and k8s.
+The agent reads the value without regard to case, and the Deployment passes it
+this helper's result, so an install that skips the schema still gets one mode
+in the chart and in the agent.
 */}}
 {{- define "authz-agent.m2mAuthMode" -}}
-{{- .Values.M2M_AUTH_MODE | default "legacy" -}}
+{{- .Values.M2M_AUTH_MODE | default "legacy" | toString | lower -}}
 {{- end -}}
 
 {{/*
-authz-agent.outgoingTokenURL is the token endpoint of the agent's client
-credentials token: the value AUTHZ_OUTGOING_TOKEN_URL where it is set, and otherwise
+authz-agent.clientCredentialsTokenURL is the token endpoint of the agent's
+client credentials token (authz-agent-ADR-0096 R19): the value
+AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL where it is set, and otherwise
 IDENTITY_PROVIDER_URL, less one trailing slash, followed by the token path of
 the realm cloud-common.
 */}}
-{{- define "authz-agent.outgoingTokenURL" -}}
-{{- if .Values.AUTHZ_OUTGOING_TOKEN_URL -}}
-{{- .Values.AUTHZ_OUTGOING_TOKEN_URL -}}
+{{- define "authz-agent.clientCredentialsTokenURL" -}}
+{{- if .Values.AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL -}}
+{{- .Values.AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL -}}
 {{- else -}}
 {{- .Values.IDENTITY_PROVIDER_URL | default "" | toString | trimSuffix "/" -}}/auth/realms/cloud-common/protocol/openid-connect/token
 {{- end -}}
@@ -148,9 +151,9 @@ not, since the policies render either way.
 {{- end -}}
 {{/*
 The chart builds two values from IDENTITY_PROVIDER_URL. With M2M_AUTH_MODE
-legacy or hybrid and AUTHZ_OUTGOING_TOKEN_URL empty, the Deployment sets
-AUTHZ_OUTGOING_TOKEN_URL to it followed by the token path of the realm
-cloud-common, whatever AUTHZ_TRUSTED_PROVIDERS holds. With
+legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL empty, the Deployment sets
+AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to it followed by the token path of the
+realm cloud-common, whatever AUTHZ_TRUSTED_PROVIDERS holds. With
 AUTHZ_TRUSTED_PROVIDERS empty, the trusted-providers ConfigMap gets the issuer
 `<base>/auth/realms/<realm>` for each realm in AUTHZ_IDP_REALMS, whatever
 M2M_AUTH_MODE is. Where the chart builds either one, this check
@@ -159,8 +162,8 @@ message has one sentence for each value built, naming the setting that makes the
 chart build it.
 
 The agent refuses such a token endpoint when it starts, with an error that names
-AUTHZ_OUTGOING_TOKEN_URL, which the operator did not set when the chart builds
-it, so this check names IDENTITY_PROVIDER_URL instead. Like that error, the
+AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL, which the operator did not set when the
+chart builds it, so this check names IDENTITY_PROVIDER_URL instead. Like that error, the
 check leaves the value out of the message, because a URL can hold a password.
 The agent accepts such an issuer and fails its discovery, so the provider never
 bootstraps. A generated cloud-common provider is marked required, and without it
@@ -181,8 +184,8 @@ start, and the discovery of an issuer with a port that is not a number, or with
 a newline, fails.
 */}}
 {{- $uses := list -}}
-{{- if and (ne (include "authz-agent.m2mAuthMode" .) "k8s") (not .Values.AUTHZ_OUTGOING_TOKEN_URL) -}}
-{{- $uses = append $uses "While M2M_AUTH_MODE is legacy or hybrid and AUTHZ_OUTGOING_TOKEN_URL is empty, the chart builds the agent's token endpoint AUTHZ_OUTGOING_TOKEN_URL from it." -}}
+{{- if and (eq (include "authz-agent.m2mAuthMode" .) "legacy") (not .Values.AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL) -}}
+{{- $uses = append $uses "While M2M_AUTH_MODE is legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty, the chart builds the agent's token endpoint AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL from it." -}}
 {{- end -}}
 {{- if and (not .Values.AUTHZ_TRUSTED_PROVIDERS) .Values.AUTHZ_IDP_REALMS -}}
 {{- $uses = append $uses "While AUTHZ_TRUSTED_PROVIDERS is empty, its default, the chart builds the issuer of each realm in AUTHZ_IDP_REALMS from it." -}}

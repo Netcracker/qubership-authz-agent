@@ -16,6 +16,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,21 +44,64 @@ func environ(values map[string]string) []string {
 	return entries
 }
 
-// mustLoad is loadConfig over values; a refused value fails the test.
+// tokenFile writes a token file into a new directory and returns its path.
+func tokenFile(t *testing.T) string {
+	t.Helper()
+	return writeFile(t, "token", "token-from-file\n")
+}
+
+// writeFile writes content to the file name in a new directory and returns
+// its path.
+func writeFile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// clientCredentials are the settings of a client credentials token that the
+// agent can use: a token endpoint, and a client id file and a client secret
+// file that each hold a value.
+func clientCredentials(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL":          "http://idp:8080/token",
+		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE":     writeFile(t, "username", "agent\n"),
+		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE": writeFile(t, "password", "secret\n"),
+	}
+}
+
+// withK8sMode is values with M2M_AUTH_MODE=k8s where values sets no
+// M2M_AUTH_MODE. With a token file, that mode needs no setting for the
+// agent's token, so a test of another setting depends on none of them.
+func withK8sMode(values map[string]string) map[string]string {
+	if _, set := values["M2M_AUTH_MODE"]; set {
+		return values
+	}
+	with := map[string]string{"M2M_AUTH_MODE": "k8s"}
+	maps.Copy(with, values)
+	return with
+}
+
+// mustLoad is loadConfig over values in k8s mode, as withK8sMode gives it,
+// with a token file; a refused value fails the test.
 func mustLoad(t *testing.T, values map[string]string) config {
 	t.Helper()
-	cfg, err := loadConfig(environ(values))
+	cfg, err := loadConfig(environ(withK8sMode(values)), tokenFile(t))
 	if err != nil {
 		t.Fatalf("loadConfig(%v) error = %v, want none", values, err)
 	}
 	return cfg
 }
 
-// refusal is the error of loadConfig over values; a configuration that
-// loadConfig accepts fails the test.
+// refusal is the error of loadConfig over values in k8s mode, as withK8sMode
+// gives it, with a token file; a configuration that loadConfig accepts fails
+// the test.
 func refusal(t *testing.T, values map[string]string) string {
 	t.Helper()
-	_, err := loadConfig(environ(values))
+	_, err := loadConfig(environ(withK8sMode(values)), tokenFile(t))
 	if err == nil {
 		t.Fatalf("loadConfig(%v) error = nil, want a refusal", values)
 	}
@@ -94,24 +139,24 @@ func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
 	if cfg.Pull != wantPull {
 		t.Errorf("default pull = %+v, want %+v", cfg.Pull, wantPull)
 	}
-	wantM2M := m2m.Config{ClientIDFile: "/etc/secret/username", ClientSecretFile: "/etc/secret/password", RenewBefore: 60 * time.Second,
-		TokenFile: "/var/run/secrets/tokens/netcracker/token", WatchInterval: 15 * time.Second}
+	wantM2M := m2m.Config{Origin: m2m.FromFile, ClientIDFile: "/etc/secret/username", ClientSecretFile: "/etc/secret/password",
+		RenewBefore: 60 * time.Second, TokenFile: cfg.M2M.TokenFile, WatchInterval: 15 * time.Second, StartToken: "token-from-file"}
 	if cfg.M2M != wantM2M {
-		t.Errorf("default m2m = %+v, want %+v", cfg.M2M, wantM2M)
+		t.Errorf("default m2m with M2M_AUTH_MODE=k8s = %+v, want %+v", cfg.M2M, wantM2M)
 	}
 	cfg = mustLoad(t, map[string]string{
-		"AUTHZ_TRUSTED_PROVIDERS_FILE":            "/p.json",
-		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":           "false",
-		"AUTHZ_JWKS_HTTP_TIMEOUT":                 "2",
-		"AUTHZ_JWKS_HTTP_RETRIES":                 "20",
-		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": "0",
-		"AUTHZ_TENANT_MANAGER_URL":                "http://tm:8080",
-		"AUTHZ_PAP_CLIENT_SOURCE_URL":             "http://policy-admin:18090/",
-		"AUTHZ_PAP_CLIENT_PULL_INTERVAL":          "2",
-		"AUTHZ_M2M_TOKEN_URL":                     "http://idp/token",
-		"AUTHZ_M2M_CLIENT_ID_FILE":                "/id",
-		"AUTHZ_M2M_CLIENT_SECRET_FILE":            "/secret",
-		"AUTHZ_M2M_RENEW_BEFORE_SECONDS":          "30",
+		"AUTHZ_TRUSTED_PROVIDERS_FILE":                  "/p.json",
+		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":                 "false",
+		"AUTHZ_JWKS_HTTP_TIMEOUT":                       "2",
+		"AUTHZ_JWKS_HTTP_RETRIES":                       "20",
+		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL":       "0",
+		"AUTHZ_TENANT_MANAGER_URL":                      "http://tm:8080",
+		"AUTHZ_PAP_CLIENT_SOURCE_URL":                   "http://policy-admin:18090/",
+		"AUTHZ_PAP_CLIENT_PULL_INTERVAL":                "2",
+		"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL":            "http://idp/token",
+		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE":       "/id",
+		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE":   "/secret",
+		"AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": "30",
 	})
 	if cfg.Authn.File != "/p.json" || cfg.Authn.Required || cfg.Authn.HTTPTimeout != 2*time.Second || cfg.Authn.HTTPRetries != 20 ||
 		cfg.Authn.ReloadInterval != 0 || cfg.Authn.TenantManagerURL != "http://tm:8080" {
@@ -153,18 +198,26 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_JWKS_HTTP_TIMEOUT=" 5": expected an integer number of seconds from 1 to 9223372036`},
 		{"seconds below the minimum", "AUTHZ_JWKS_HTTP_TIMEOUT", "0",
 			`AUTHZ_JWKS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
-		{"negative seconds", "AUTHZ_M2M_RENEW_BEFORE_SECONDS", "-1",
-			`AUTHZ_M2M_RENEW_BEFORE_SECONDS="-1": expected an integer number of seconds from 0 to 9223372036`},
+		{"negative seconds", "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS", "-1",
+			`AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS="-1": expected an integer number of seconds from 0 to 9223372036`},
 		{"more seconds than a duration holds", "AUTHZ_PAP_CLIENT_PULL_INTERVAL", "9223372037",
 			`AUTHZ_PAP_CLIENT_PULL_INTERVAL="9223372037": expected an integer number of seconds from 0 to 9223372036`},
 		{"an entitlements timeout without an entitlements URL", "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", "0",
 			`AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
 		{"a count below the minimum", "AUTHZ_JWKS_HTTP_RETRIES", "0",
-			`AUTHZ_JWKS_HTTP_RETRIES="0": expected an integer from 1 to 9223372036854775807`},
+			`AUTHZ_JWKS_HTTP_RETRIES="0": expected an integer from 1 to 100`},
+		{"a count above the maximum", "AUTHZ_JWKS_HTTP_RETRIES", "101",
+			`AUTHZ_JWKS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
+		{"an entitlements count above the maximum", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "101",
+			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
 		{"a count in words", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "three",
-			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="three": expected an integer from 1 to 9223372036854775807`},
+			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="three": expected an integer from 1 to 100`},
 		{"a count above the range of int", "AUTHZ_JWKS_HTTP_RETRIES", "9223372036854775808",
-			`AUTHZ_JWKS_HTTP_RETRIES="9223372036854775808": expected an integer from 1 to 9223372036854775807`},
+			`AUTHZ_JWKS_HTTP_RETRIES="9223372036854775808": expected an integer from 1 to 100`},
+		{"an unknown mode", "M2M_AUTH_MODE", "k9s",
+			`M2M_AUTH_MODE="k9s": expected one of legacy, hybrid, k8s`},
+		{"a space before the mode", "M2M_AUTH_MODE", " k8s",
+			`M2M_AUTH_MODE=" k8s": expected one of legacy, hybrid, k8s`},
 		{"yes for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "yes",
 			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="yes": expected true or false`},
 		{"1 for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "1",
@@ -207,10 +260,10 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_HTTP_ADDR="agent..local:8181": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8181`},
 		{"a URL without a scheme", "AUTHZ_TENANT_MANAGER_URL", "tenant-manager:8080",
 			`AUTHZ_TENANT_MANAGER_URL has no http or https scheme` + eachURL},
-		{"a path with no scheme", "AUTHZ_M2M_TOKEN_URL", "/auth/realms/cloud-common/protocol/openid-connect/token",
-			`AUTHZ_M2M_TOKEN_URL has no http or https scheme` + eachURL},
-		{"a URL with an empty host", "AUTHZ_M2M_TOKEN_URL", "http://:8080/token",
-			`AUTHZ_M2M_TOKEN_URL has no host` + eachURL},
+		{"a path with no scheme", "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL", "/auth/realms/cloud-common/protocol/openid-connect/token",
+			`AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL has no http or https scheme` + eachURL},
+		{"a URL with an empty host", "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL", "http://:8080/token",
+			`AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL has no host` + eachURL},
 		{"a URL of another scheme", "AUTHZ_PAP_CLIENT_SOURCE_URL", "ftp://authz-policy-admin",
 			`AUTHZ_PAP_CLIENT_SOURCE_URL has no http or https scheme` + eachURL},
 		{"a URL with a query", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080?x=1",
@@ -225,8 +278,8 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL (invalid port ":abc" after host)` + eachURL},
 		{"a URL port above 65535", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:65536",
 			`AUTHZ_TENANT_MANAGER_URL has a port outside 1 to 65535` + eachURL},
-		{"URL port 0", "AUTHZ_M2M_TOKEN_URL", "https://idp:0/token",
-			`AUTHZ_M2M_TOKEN_URL has a port outside 1 to 65535` + eachURL},
+		{"URL port 0", "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL", "https://idp:0/token",
+			`AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL has a port outside 1 to 65535` + eachURL},
 		{"a space before a URL", "AUTHZ_ENTITLEMENTS_URL", " http://entitlements:8080",
 			`AUTHZ_ENTITLEMENTS_URL has " " at position 1, which RFC 3986 does not allow` + eachURL},
 		{"a space after a URL path", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080/ ",
@@ -266,7 +319,7 @@ func TestLoadConfig_ReadsAnAcceptedValue(t *testing.T) {
 			func(c config) any { return c.Pull.Interval }, time.Duration(0)},
 		{"the most seconds a duration holds", "AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", "9223372036",
 			func(c config) any { return c.Authn.ReloadInterval }, 9223372036 * time.Second},
-		{"seconds with a plus sign", "AUTHZ_M2M_RENEW_BEFORE_SECONDS", "+30",
+		{"seconds with a plus sign", "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS", "+30",
 			func(c config) any { return c.M2M.RenewBefore }, 30 * time.Second},
 		{"the minimum of a count", "AUTHZ_JWKS_HTTP_RETRIES", "1",
 			func(c config) any { return c.Authn.HTTPRetries }, 1},
@@ -290,12 +343,12 @@ func TestLoadConfig_ReadsAnAcceptedValue(t *testing.T) {
 			func(c config) any { return c.Authn.TenantManagerURL }, "http://tenant-manager:65535"},
 		{"a URL with port 1", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:1",
 			func(c config) any { return c.Authn.TenantManagerURL }, "http://tenant-manager:1"},
-		{"a URL with an IPv6 host", "AUTHZ_M2M_TOKEN_URL", "http://[::1]:8080/token",
+		{"a URL with an IPv6 host", "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL", "http://[::1]:8080/token",
 			func(c config) any { return c.M2M.TokenURL }, "http://[::1]:8080/token"},
 		{"a URL with a percent-encoded space in its path", "AUTHZ_PAP_CLIENT_SOURCE_URL", "http://authz-policy-admin:18090/a%20b",
 			func(c config) any { return c.Pull.SourceURL }, "http://authz-policy-admin:18090/a%20b"},
-		{"the largest count", "AUTHZ_JWKS_HTTP_RETRIES", "9223372036854775807",
-			func(c config) any { return c.Authn.HTTPRetries }, 9223372036854775807},
+		{"the largest count", "AUTHZ_JWKS_HTTP_RETRIES", "100",
+			func(c config) any { return c.Authn.HTTPRetries }, 100},
 		{"a host name that ends in a dot", "AUTHZ_PUBLIC_ADDR", "localhost.:0",
 			func(c config) any { return c.PublicAddr }, "localhost.:0"},
 		{"a URL path with every character RFC 3986 allows there", "AUTHZ_PAP_CLIENT_SOURCE_URL",
@@ -333,6 +386,7 @@ func TestLoadConfig_ChecksTheLogLevelUnderLOG_LEVELAlone(t *testing.T) {
 
 func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
 	_, err := loadConfig([]string{
+		"M2M_AUTH_MODE=k8s",
 		"AUTHZ_HTTP_ADDR=127.0.0.1:0",
 		"authz_jwks_http_timeout=0",
 		"Authz_Pap_Client_Pull_Interval=30",
@@ -353,7 +407,9 @@ func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
 		"AUTHZ_POLICY_ADMINISTRATOR=1",
 		"XAUTHZ_UNKNOWN=1",
 		"AUTHZ=1",
-	})
+		"AUTHZ_M2M_TOKEN_URL=http://idp/token",
+		"AUTHZ_OUTGOING_TOKEN_URL=http://idp/token",
+	}, tokenFile(t))
 	if err == nil {
 		t.Fatal("loadConfig() error = nil, want a refusal of the AUTHZ_ variables that are no setting")
 	}
@@ -363,6 +419,8 @@ func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
 		"AUTHZ_AGENT_PORTS is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_AGENT_SERVICE is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_EMPTY is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_M2M_TOKEN_URL is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_OUTGOING_TOKEN_URL is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_PAP_CLIENT_PULL_INTERVALS is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_PAP_CLIENT_TOKEN_FILE is set, but the agent has no setting of this name: expected " + other,
 		"AUTHZ_POLICY_ADMINISTRATOR is set, but the agent has no setting of this name: expected " + other,
@@ -378,7 +436,7 @@ func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
 // The second entry of a name stays unread, as it does for os.Getenv; an
 // environment from os.Environ holds no such entry.
 func TestLoadConfig_ReadsTheFirstEntryOfAName(t *testing.T) {
-	cfg, err := loadConfig([]string{"AUTHZ_HTTP_ADDR=127.0.0.1:1", "AUTHZ_HTTP_ADDR=127.0.0.1:2"})
+	cfg, err := loadConfig([]string{"M2M_AUTH_MODE=k8s", "AUTHZ_HTTP_ADDR=127.0.0.1:1", "AUTHZ_HTTP_ADDR=127.0.0.1:2"}, tokenFile(t))
 	if err != nil {
 		t.Fatalf("loadConfig() with AUTHZ_HTTP_ADDR set twice: %v", err)
 	}
@@ -389,23 +447,35 @@ func TestLoadConfig_ReadsTheFirstEntryOfAName(t *testing.T) {
 
 func TestLoadConfig_EmptyValuesTakeTheDefaults(t *testing.T) {
 	empty := map[string]string{
-		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":           "",
-		"AUTHZ_JWKS_HTTP_TIMEOUT":                 "",
-		"AUTHZ_JWKS_HTTP_RETRIES":                 "",
-		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": "",
-		"AUTHZ_PAP_CLIENT_PULL_INTERVAL":          "",
-		"AUTHZ_M2M_RENEW_BEFORE_SECONDS":          "",
-		"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT":         "",
-		"AUTHZ_ENTITLEMENTS_HTTP_RETRIES":         "",
-		"LOG_LEVEL":                               "",
-		"AUTHZ_HTTP_ADDR":                         "",
-		"AUTHZ_PUBLIC_ADDR":                       "",
-		"AUTHZ_TENANT_MANAGER_URL":                "",
-		"AUTHZ_PAP_CLIENT_SOURCE_URL":             "",
-		"AUTHZ_ENTITLEMENTS_URL":                  "",
-		"AUTHZ_M2M_TOKEN_URL":                     "",
+		"M2M_AUTH_MODE":                                 "k8s",
+		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":                 "",
+		"AUTHZ_JWKS_HTTP_TIMEOUT":                       "",
+		"AUTHZ_JWKS_HTTP_RETRIES":                       "",
+		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL":       "",
+		"AUTHZ_PAP_CLIENT_PULL_INTERVAL":                "",
+		"AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": "",
+		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE":       "",
+		"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE":   "",
+		"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT":               "",
+		"AUTHZ_ENTITLEMENTS_HTTP_RETRIES":               "",
+		"LOG_LEVEL":                                     "",
+		"AUTHZ_HTTP_ADDR":                               "",
+		"AUTHZ_PUBLIC_ADDR":                             "",
+		"AUTHZ_TENANT_MANAGER_URL":                      "",
+		"AUTHZ_PAP_CLIENT_SOURCE_URL":                   "",
+		"AUTHZ_ENTITLEMENTS_URL":                        "",
+		"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL":            "",
 	}
-	if got, want := mustLoad(t, empty), mustLoad(t, nil); got != want {
+	file := tokenFile(t)
+	got, err := loadConfig(environ(empty), file)
+	if err != nil {
+		t.Fatalf("loadConfig() with the variables empty: %v", err)
+	}
+	want, err := loadConfig([]string{"M2M_AUTH_MODE=k8s"}, file)
+	if err != nil {
+		t.Fatalf("loadConfig() with M2M_AUTH_MODE=k8s alone: %v", err)
+	}
+	if got != want {
 		t.Errorf("loadConfig() with the variables empty = %+v, want the defaults %+v", got, want)
 	}
 }
@@ -426,6 +496,176 @@ func TestLoadConfig_RefusesEveryInvalidValueInOneError(t *testing.T) {
 		`or a name that contains _SERVICE_ or _PORT_, ends in _PORT, or begins with AUTHZ_POLICY_ADMIN_` + eachURL
 	if got != want {
 		t.Errorf("loadConfig() with five invalid variables refused with\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Where the agent sends the token file, the content read at the start is
+// its start token: what tokenFile writes, without the line break.
+func TestLoadConfig_ChoosesTheTokenByMode(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		mode           string
+		credentials    bool
+		filePresent    bool
+		wantOrigin     m2m.Origin
+		wantMode       string
+		wantStartToken string
+	}{
+		{"legacy by default, with a token file present", "", true, true, m2m.FromClientCredentials, "legacy", ""},
+		{"legacy in capitals", "LEGACY", true, false, m2m.FromClientCredentials, "legacy", ""},
+		{"k8s without client credentials", "k8s", false, true, m2m.FromFile, "k8s", "token-from-file"},
+		{"k8s with client credentials", "k8s", true, true, m2m.FromFile, "k8s", "token-from-file"},
+		{"k8s in capitals", "K8S", false, true, m2m.FromFile, "k8s", "token-from-file"},
+		{"hybrid with the token file present and no client credentials", "hybrid", false, true, m2m.FromFile, "hybrid", "token-from-file"},
+		{"hybrid with the token file present and client credentials", "hybrid", true, true, m2m.FromFile, "hybrid", "token-from-file"},
+		{"hybrid with the token file absent", "Hybrid", true, false, m2m.FromClientCredentials, "hybrid", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := map[string]string{}
+			if tt.credentials {
+				maps.Copy(values, clientCredentials(t))
+			}
+			if tt.mode != "" {
+				values["M2M_AUTH_MODE"] = tt.mode
+			}
+			file := filepath.Join(t.TempDir(), "token")
+			if tt.filePresent {
+				file = tokenFile(t)
+			}
+			cfg, err := loadConfig(environ(values), file)
+			if err != nil {
+				t.Fatalf("loadConfig(%v) error = %v, want none", values, err)
+			}
+			if cfg.M2M.Origin != tt.wantOrigin || cfg.Mode != tt.wantMode || cfg.M2M.StartToken != tt.wantStartToken {
+				t.Errorf("loadConfig(%v) with the token file present %v: Origin = %d, Mode = %q, StartToken = %q; want %d, %q, %q",
+					values, tt.filePresent, cfg.M2M.Origin, cfg.Mode, cfg.M2M.StartToken, tt.wantOrigin, tt.wantMode, tt.wantStartToken)
+			}
+		})
+	}
+}
+
+// Each row gives the environment, the path of the agent's token file, and the
+// refusal. The token endpoint has to be set whole, since the agent does not
+// read IDENTITY_PROVIDER_URL (ADR-0096 R19, ADR-0107 R7).
+func TestLoadConfig_RefusesAnInputOfTheChosenTokenThatCannotBeUsed(t *testing.T) {
+	endpoint := "expected the http or https URL of the token endpoint, which the chart builds from IDENTITY_PROVIDER_URL, " +
+		"and which a run without the chart sets whole"
+	for _, tt := range []struct {
+		name  string
+		build func(t *testing.T) (values map[string]string, file, want string)
+	}{
+		{"legacy by default without a token endpoint", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			delete(values, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")
+			file := tokenFile(t)
+			return values, file, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is unset or empty, and the agent obtains its token there while " +
+				"M2M_AUTH_MODE is legacy, its default: " + endpoint + ", or set M2M_AUTH_MODE=k8s to send the token in " + file
+		}},
+		{"an empty M2M_AUTH_MODE, which takes legacy, without a token endpoint", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["M2M_AUTH_MODE"] = ""
+			delete(values, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")
+			file := tokenFile(t)
+			return values, file, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is unset or empty, and the agent obtains its token there while " +
+				"M2M_AUTH_MODE is legacy, its default: " + endpoint + ", or set M2M_AUTH_MODE=k8s to send the token in " + file
+		}},
+		{"legacy with an empty token endpoint", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["M2M_AUTH_MODE"] = "legacy"
+			values["AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"] = ""
+			file := tokenFile(t)
+			return values, file, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is unset or empty, and the agent obtains its token there while " +
+				"M2M_AUTH_MODE is legacy: " + endpoint + ", or set M2M_AUTH_MODE=k8s to send the token in " + file
+		}},
+		{"hybrid with the token file absent and no token endpoint", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["M2M_AUTH_MODE"] = "hybrid"
+			delete(values, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL")
+			file := filepath.Join(t.TempDir(), "token")
+			return values, file, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is unset or empty, and the agent obtains its token there while " +
+				"M2M_AUTH_MODE is hybrid and no file is present at " + file + ": " + endpoint
+		}},
+		{"legacy with a token endpoint of the wrong form", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"] = "idp:8080/token"
+			return values, tokenFile(t), "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL has no http or https scheme" + eachURL
+		}},
+		{"legacy with a missing client id file", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE"] = "/nonexistent/username"
+			return values, tokenFile(t), "AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE: while M2M_AUTH_MODE is legacy, its default, " +
+				"the agent reads its client id from /nonexistent/username, and that file cannot be used: no such file or directory"
+		}},
+		{"hybrid with the token file absent and a client secret file of white space", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["M2M_AUTH_MODE"] = "hybrid"
+			secret := writeFile(t, "password", " \n")
+			values["AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE"] = secret
+			file := filepath.Join(t.TempDir(), "token")
+			return values, file, "AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE: while M2M_AUTH_MODE is hybrid and no file is present at " +
+				file + ", the agent reads its client secret from " + secret + ", and that file cannot be used: empty or only white space"
+		}},
+		{"k8s with the token file missing", func(t *testing.T) (map[string]string, string, string) {
+			file := filepath.Join(t.TempDir(), "token")
+			return map[string]string{"M2M_AUTH_MODE": "k8s"}, file,
+				"M2M_AUTH_MODE=k8s: the agent sends the token in " + file + ", and that file cannot be used: no such file or directory"
+		}},
+		{"k8s with an empty token file", func(t *testing.T) (map[string]string, string, string) {
+			file := writeFile(t, "token", "")
+			return map[string]string{"M2M_AUTH_MODE": "k8s"}, file,
+				"M2M_AUTH_MODE=k8s: the agent sends the token in " + file + ", and that file cannot be used: empty or only white space"
+		}},
+		{"k8s with a directory at the token file", func(t *testing.T) (map[string]string, string, string) {
+			file := t.TempDir()
+			return map[string]string{"M2M_AUTH_MODE": "k8s"}, file,
+				"M2M_AUTH_MODE=k8s: the agent sends the token in " + file + ", and that file cannot be used: not a regular file"
+		}},
+		{"hybrid with an empty token file present", func(t *testing.T) (map[string]string, string, string) {
+			file := writeFile(t, "token", "\n")
+			return map[string]string{"M2M_AUTH_MODE": "hybrid"}, file, "M2M_AUTH_MODE=hybrid with its token file present: " +
+				"the agent sends the token in " + file + ", and that file cannot be used: empty or only white space"
+		}},
+		{"hybrid with a token file path that cannot be resolved", func(t *testing.T) (map[string]string, string, string) {
+			values := clientCredentials(t)
+			values["M2M_AUTH_MODE"] = "hybrid"
+			file := filepath.Join(tokenFile(t), "token")
+			return values, file, "M2M_AUTH_MODE=hybrid: whether a file is present at " + file +
+				" decides which token the agent sends, and the path cannot be resolved: not a directory"
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values, file, want := tt.build(t)
+			_, err := loadConfig(environ(values), file)
+			if got := fmt.Sprint(err); got != want {
+				t.Errorf("loadConfig(%v) with the token file %s refused with\n%q\nwant\n%q", values, file, got, want)
+			}
+		})
+	}
+}
+
+func TestTokenChoice_NamesTheTokenThatHybridSends(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cfg  config
+		want string
+	}{
+		{"hybrid with the token file present", config{Mode: "hybrid", M2M: m2m.Config{Origin: m2m.FromFile,
+			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}},
+			"M2M_AUTH_MODE is hybrid and a file is present at /run/token, so the agent sends the token in that file"},
+		{"hybrid with the token file absent", config{Mode: "hybrid", M2M: m2m.Config{Origin: m2m.FromClientCredentials,
+			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}},
+			"M2M_AUTH_MODE is hybrid and no file is present at /run/token, so the agent sends its client credentials token " +
+				"from http://idp:8080/token"},
+		{"legacy", config{Mode: "legacy", M2M: m2m.Config{Origin: m2m.FromClientCredentials,
+			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}}, ""},
+		{"k8s", config{Mode: "k8s", M2M: m2m.Config{Origin: m2m.FromFile,
+			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.tokenChoice(); got != tt.want {
+				t.Errorf("tokenChoice() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -461,14 +701,23 @@ func TestLoadConfig_AgreesWithTheChartSchemaAtEachBound(t *testing.T) {
 	if len(checks) == 0 {
 		t.Fatal("the chart schema checks no value that it passes to an agent variable")
 	}
+	// Each mode can send its token: the client credentials and the token file
+	// are both in place.
+	credentials, file := clientCredentials(t), tokenFile(t)
+	load := func(variable, value string) error {
+		values := maps.Clone(credentials)
+		values[variable] = value
+		_, err := loadConfig(environ(values), file)
+		return err
+	}
 	for _, check := range checks {
 		for _, value := range check.accepted {
-			if _, err := loadConfig([]string{check.variable + "=" + value}); err != nil {
+			if err := load(check.variable, value); err != nil {
 				t.Errorf("loadConfig() with %s=%q, which the chart schema accepts, refused it: %v", check.variable, value, err)
 			}
 		}
 		for _, value := range check.refused {
-			if _, err := loadConfig([]string{check.variable + "=" + value}); err == nil || !strings.Contains(err.Error(), check.variable+"=") {
+			if err := load(check.variable, value); err == nil || !strings.Contains(err.Error(), check.variable+"=") {
 				t.Errorf("loadConfig() with %s=%q, which the chart schema refuses, returned %v, want an error that names %s", check.variable, value, err, check.variable)
 			}
 		}
@@ -520,7 +769,7 @@ func chartChecks(t *testing.T) []chartCheck {
 // agentVariables are the environment variables that loadConfig reads.
 func agentVariables() map[string]bool {
 	s := newSettings(nil)
-	s.config()
+	s.config(m2m.DefaultTokenFile)
 	return s.read
 }
 

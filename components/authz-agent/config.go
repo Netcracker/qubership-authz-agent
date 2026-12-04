@@ -15,6 +15,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -36,8 +37,9 @@ import (
 
 // config is what the service needs to start. Every value that a setting
 // controls comes from an environment variable that loadConfig reads by its
-// exact name, such as AUTHZ_HTTP_ADDR for Addr. Pull.HTTPTimeout,
-// M2M.WatchInterval, and M2M.TokenFile are fixed.
+// exact name, such as AUTHZ_HTTP_ADDR for Addr. Pull.HTTPTimeout and
+// M2M.WatchInterval are fixed, and M2M.TokenFile is the path that loadConfig
+// takes.
 type config struct {
 	// Addr is the listen address of the internal surface: the probes, the
 	// metrics, and /api-version.
@@ -48,10 +50,29 @@ type config struct {
 	Authn authn.Config
 	// Pull configures the policy pull; [pull.Config] says what disables it.
 	Pull pull.Config
-	// M2M configures the agent's own token: client credentials when
-	// TokenURL is set, the file at [m2m.DefaultTokenFile] otherwise.
+	// M2M configures the token that the agent sends, which M2M.Origin
+	// chooses: by Mode, and in hybrid by whether the token file is present
+	// at the start.
 	M2M m2m.Config
+	// Mode is the value of M2M_AUTH_MODE, one of authModes.
+	Mode string
 }
+
+// The values of M2M_AUTH_MODE; ADR-0096 R2 gives the token that each one
+// sends.
+const (
+	legacyMode = "legacy"
+	hybridMode = "hybrid"
+	k8sMode    = "k8s"
+)
+
+// authModes are the values of M2M_AUTH_MODE.
+var authModes = []string{legacyMode, hybridMode, k8sMode}
+
+// maxRetries is the largest number of attempts per request that
+// AUTHZ_JWKS_HTTP_RETRIES and AUTHZ_ENTITLEMENTS_HTTP_RETRIES accept. The
+// chart's values schema has the same maximum.
+const maxRetries = 100
 
 // logLevels are the values of LOG_LEVEL, the level names the platform logger
 // reads.
@@ -67,15 +88,19 @@ const urlForm = "each URL setting expects an http or https URL with a host, a po
 	"and no user, query, or fragment, in the characters RFC 3986 allows"
 
 // loadConfig builds the configuration from environ, whose entries have the
-// form NAME=value, as [os.Environ] returns them. It checks the value of each
-// setting that it reads, LOG_LEVEL included, as ADR-0107 R2 states, and
-// refuses every other variable that ADR-0107 R6 refuses. The error names each refused
-// variable. For a refused value it adds the values the variable accepts, and
-// quotes the value, except a URL, which can hold a password: for a URL it
-// names the rule the value breaks, and states the URL form once at the end.
-func loadConfig(environ []string) (config, error) {
+// form NAME=value, as [os.Environ] returns them. tokenFile is the path of the
+// agent's token file, [m2m.DefaultTokenFile] outside tests. It checks the
+// value of each setting that it reads, LOG_LEVEL included, as ADR-0107 R2
+// states, and refuses every other variable that ADR-0107 R6 refuses. Unless it
+// refused M2M_AUTH_MODE, it also checks the inputs of the token that
+// M2M_AUTH_MODE chooses, and refuses each one that the agent cannot use
+// (ADR-0096 R20). The error names each refused variable. For a refused value it adds the values
+// the variable accepts, and quotes the value, except a URL, which can hold a
+// password: for a URL it names the rule the value breaks, and states the URL
+// form once at the end.
+func loadConfig(environ []string, tokenFile string) (config, error) {
 	s := newSettings(environ)
-	cfg := s.config()
+	cfg := s.config(tokenFile)
 	s.refuseOthers(environ)
 	if len(s.refused) == 0 {
 		return cfg, nil
@@ -89,8 +114,7 @@ func loadConfig(environ []string) (config, error) {
 // settings reads the variables of environ by their exact names. It records
 // each name it reads, and each refusal as one part of the error that
 // [loadConfig] returns. A method that checks a value returns its fallback
-// where the value is empty or refused, except httpURL, which returns "", and
-// fromList, which returns nothing.
+// where the value is empty or refused, except httpURL, which returns "".
 type settings struct {
 	values     map[string]string
 	read       map[string]bool
@@ -113,7 +137,10 @@ func newSettings(environ []string) *settings {
 
 // config reads every setting of the agent. It reads each one whatever the
 // values of the others, so that s.read holds every setting's name afterwards.
-func (s *settings) config() config {
+// The settings of the client credentials token are read and checked in every
+// mode, even where the token that M2M_AUTH_MODE chooses leaves them unused
+// (ADR-0096 R20).
+func (s *settings) config(tokenFile string) config {
 	cfg := config{
 		Addr:       s.address("AUTHZ_HTTP_ADDR", "0.0.0.0:8181"),
 		PublicAddr: s.address("AUTHZ_PUBLIC_ADDR", "0.0.0.0:8080"),
@@ -121,7 +148,7 @@ func (s *settings) config() config {
 			File:             s.get("AUTHZ_TRUSTED_PROVIDERS_FILE", authn.DefaultFile),
 			Required:         s.boolean("AUTHZ_JWKS_BOOTSTRAP_REQUIRED", true),
 			HTTPTimeout:      s.seconds("AUTHZ_JWKS_HTTP_TIMEOUT", 1, authn.DefaultHTTPTimeout),
-			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, authn.DefaultHTTPRetries),
+			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, maxRetries, authn.DefaultHTTPRetries),
 			TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
 			ReloadInterval:   s.seconds("AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", 0, authn.DefaultReloadInterval),
 		},
@@ -131,18 +158,25 @@ func (s *settings) config() config {
 			HTTPTimeout: pull.DefaultHTTPTimeout,
 		},
 		M2M: m2m.Config{
-			TokenURL:         s.httpURL("AUTHZ_M2M_TOKEN_URL"),
-			ClientIDFile:     s.get("AUTHZ_M2M_CLIENT_ID_FILE", m2m.DefaultClientIDFile),
-			ClientSecretFile: s.get("AUTHZ_M2M_CLIENT_SECRET_FILE", m2m.DefaultClientSecretFile),
-			RenewBefore:      s.seconds("AUTHZ_M2M_RENEW_BEFORE_SECONDS", 0, m2m.DefaultRenewBefore),
-			TokenFile:        m2m.DefaultTokenFile,
+			TokenURL:         s.httpURL("AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"),
+			ClientIDFile:     cmp.Or(s.get("AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE", ""), m2m.DefaultClientIDFile),
+			ClientSecretFile: cmp.Or(s.get("AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE", ""), m2m.DefaultClientSecretFile),
+			RenewBefore:      s.seconds("AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS", 0, m2m.DefaultRenewBefore),
+			TokenFile:        tokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
+	}
+	// A refused M2M_AUTH_MODE chooses no token, so no input of a token is
+	// checked beyond the form of its setting.
+	refusedBefore := len(s.refused)
+	cfg.Mode = s.fromList("M2M_AUTH_MODE", authModes, legacyMode)
+	if len(s.refused) == refusedBefore {
+		s.outgoingToken(&cfg.M2M, cfg.Mode)
 	}
 	// The entitlements timeout and retries are checked whether or not a URL
 	// turns the PIP on, as the chart's values schema checks them.
 	timeout := s.seconds("AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", 1, pips.DefaultEntitlementsHTTPTimeout*time.Second)
-	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, pips.DefaultEntitlementsHTTPRetries)
+	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, maxRetries, pips.DefaultEntitlementsHTTPRetries)
 	if url := strings.TrimRight(s.httpURL("AUTHZ_ENTITLEMENTS_URL"), "/"); url != "" {
 		cfg.Pull.Entitlements = &pips.EntitlementsConfig{URL: url, HTTPTimeoutSeconds: int(timeout / time.Second), HTTPRetries: retries}
 	}
@@ -150,7 +184,7 @@ func (s *settings) config() config {
 	// value is not a level name; fromList refuses such a value instead. Of the
 	// names that the platform logger reads, the check reads only LOG_LEVEL
 	// (ADR-0107 R5).
-	s.fromList("LOG_LEVEL", logLevels)
+	s.fromList("LOG_LEVEL", logLevels, "")
 	return cfg
 }
 
@@ -180,15 +214,15 @@ func (s *settings) seconds(name string, minimum int64, fallback time.Duration) t
 	return time.Duration(n) * time.Second
 }
 
-// integer reads an integer from minimum to [math.MaxInt].
-func (s *settings) integer(name string, minimum, fallback int) int {
+// integer reads an integer from minimum to maximum.
+func (s *settings) integer(name string, minimum, maximum, fallback int) int {
 	raw := s.get(name, "")
 	if raw == "" {
 		return fallback
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < minimum {
-		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, math.MaxInt))
+	if err != nil || n < minimum || n > maximum {
+		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, maximum))
 		return fallback
 	}
 	return n
@@ -209,19 +243,20 @@ func (s *settings) boolean(name string, fallback bool) bool {
 	return fallback
 }
 
-// fromList refuses a non-empty value that is not one of values without
-// regard to case.
-func (s *settings) fromList(name string, values []string) {
+// fromList reads one of values, compared without regard to case, and
+// returns it as values spells it.
+func (s *settings) fromList(name string, values []string, fallback string) string {
 	raw := s.get(name, "")
 	if raw == "" {
-		return
+		return fallback
 	}
 	for _, v := range values {
 		if strings.EqualFold(raw, v) {
-			return
+			return v
 		}
 	}
 	s.refuse(name, raw, "one of "+strings.Join(values, ", "))
+	return fallback
 }
 
 // address reads a listen address <host>:<port>, whose host is empty, an IP
@@ -341,6 +376,83 @@ func urlPort(port string) bool {
 	}
 	n, err := strconv.ParseUint(port, 10, 16)
 	return err == nil && n > 0
+}
+
+// outgoingToken sets cfg.Origin to the token that mode sends. It checks the
+// inputs of that token and refuses each one that the agent cannot use
+// (ADR-0096 R2, R20). Where the agent sends the token file, cfg.StartToken is set to the content
+// read here. In hybrid, [m2m.Present] decides whether cfg.TokenFile is present
+// at the start, and a path that it finds neither present nor absent is
+// refused.
+func (s *settings) outgoingToken(cfg *m2m.Config, mode string) {
+	switch mode {
+	case k8sMode:
+		cfg.Origin = m2m.FromFile
+		cfg.StartToken = s.requireFile("M2M_AUTH_MODE=k8s: the agent sends the token in", cfg.TokenFile)
+	case hybridMode:
+		present, err := m2m.Present(cfg.TokenFile)
+		switch {
+		case err != nil:
+			s.refused = append(s.refused, fmt.Sprintf(
+				"M2M_AUTH_MODE=hybrid: whether a file is present at %s decides which token the agent sends, and the path cannot be resolved: %v",
+				cfg.TokenFile, err))
+		case present:
+			cfg.Origin = m2m.FromFile
+			cfg.StartToken = s.requireFile("M2M_AUTH_MODE=hybrid with its token file present: the agent sends the token in", cfg.TokenFile)
+		default:
+			cfg.Origin = m2m.FromClientCredentials
+			s.clientCredentials(cfg, "M2M_AUTH_MODE is hybrid and no file is present at "+cfg.TokenFile, "")
+		}
+	default:
+		cfg.Origin = m2m.FromClientCredentials
+		condition := "M2M_AUTH_MODE is legacy"
+		if s.values["M2M_AUTH_MODE"] == "" {
+			condition = "M2M_AUTH_MODE is legacy, its default"
+		}
+		s.clientCredentials(cfg, condition, ", or set M2M_AUTH_MODE=k8s to send the token in "+cfg.TokenFile)
+	}
+}
+
+// clientCredentials refuses an unset or empty
+// AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL, and each client credentials file of cfg
+// that [m2m.ReadFile] refuses. condition says when the agent sends its client
+// credentials token. other ends the refusal of the token endpoint with the way
+// to send the other token, or is empty where the mode has none.
+func (s *settings) clientCredentials(cfg *m2m.Config, condition, other string) {
+	// The raw value is tested, so that a token endpoint of the wrong form,
+	// refused where it was read, is not refused again as missing.
+	if s.get("AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL", "") == "" {
+		s.refused = append(s.refused, "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is unset or empty, and the agent obtains its token there while "+
+			condition+": expected the http or https URL of the token endpoint, which the chart builds from IDENTITY_PROVIDER_URL, "+
+			"and which a run without the chart sets whole"+other)
+	}
+	s.requireFile("AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE: while "+condition+", the agent reads its client id from", cfg.ClientIDFile)
+	s.requireFile("AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE: while "+condition+", the agent reads its client secret from", cfg.ClientSecretFile)
+}
+
+// requireFile returns the content of the file at path as [m2m.ReadFile] reads
+// it. Where ReadFile refuses the file, requireFile records a refusal made of
+// use, path, and the reason, and returns "". use names the setting or the
+// mode that makes the agent read the file.
+func (s *settings) requireFile(use, path string) string {
+	content, err := m2m.ReadFile(path)
+	if err != nil {
+		s.refused = append(s.refused, fmt.Sprintf("%s %s, and that file cannot be used: %v", use, path, err))
+	}
+	return content
+}
+
+// tokenChoice is the line that the agent logs at the start in hybrid, and ""
+// in any other mode (ADR-0096 R21).
+func (c config) tokenChoice() string {
+	switch {
+	case c.Mode != hybridMode:
+		return ""
+	case c.M2M.Origin == m2m.FromFile:
+		return fmt.Sprintf("M2M_AUTH_MODE is hybrid and a file is present at %s, so the agent sends the token in that file", c.M2M.TokenFile)
+	}
+	return fmt.Sprintf("M2M_AUTH_MODE is hybrid and no file is present at %s, so the agent sends its client credentials token from %s",
+		c.M2M.TokenFile, c.M2M.TokenURL)
 }
 
 func (s *settings) refuse(name, raw, accepted string) {

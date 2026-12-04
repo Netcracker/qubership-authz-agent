@@ -35,6 +35,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -53,13 +54,27 @@ const (
 	maxBackoff     = 5 * time.Minute
 )
 
-// Config selects the source of the token. TokenURL selects client
-// credentials: the id and the secret are read from their files on every
-// fetch, and the token is refreshed RenewBefore its expiry, at the expiry
-// itself when RenewBefore is zero. An empty TokenURL selects the file:
-// TokenFile is read every WatchInterval, the default interval when zero or
-// negative, and a changed content is published.
+// Origin is where a [Source] takes its token from.
+type Origin int
+
+const (
+	// FromClientCredentials obtains the token from the token endpoint with the
+	// client id and the client secret.
+	FromClientCredentials Origin = iota
+	// FromFile reads the token from a file that another party keeps current.
+	FromFile
+)
+
+// Config configures a [Source], and Origin chooses its token.
+// FromClientCredentials posts the client id and the client secret to TokenURL,
+// reading both from their files at every fetch, and renews the token
+// RenewBefore its expiry, at the expiry itself when RenewBefore is zero.
+// FromFile reads TokenFile every WatchInterval, the default interval where
+// WatchInterval is zero or negative, and sends StartToken until a read of
+// TokenFile succeeds.
 type Config struct {
+	Origin Origin
+
 	TokenURL         string
 	ClientIDFile     string
 	ClientSecretFile string
@@ -67,6 +82,9 @@ type Config struct {
 
 	TokenFile     string
 	WatchInterval time.Duration
+	// StartToken is the content that the read of TokenFile at the start
+	// returned, "" where there was none (ADR-0096 R22).
+	StartToken string
 }
 
 // Putter receives the m2m document.
@@ -135,13 +153,13 @@ func (s *Source) Ready() <-chan struct{} { return s.ready }
 
 // Run keeps the token current until ctx ends.
 func (s *Source) Run(ctx context.Context) {
-	if s.cfg.TokenURL != "" {
-		s.log.Infof("m2m token: client credentials from %s, refreshed %s before expiry", s.cfg.TokenURL, s.cfg.RenewBefore)
-		s.runClientCredentials(ctx)
+	if s.cfg.Origin == FromFile {
+		s.log.Infof("m2m token: reading %s every %s", s.cfg.TokenFile, s.cfg.WatchInterval)
+		s.runFile(ctx)
 		return
 	}
-	s.log.Infof("m2m token: watching %s every %s", s.cfg.TokenFile, s.cfg.WatchInterval)
-	s.runFile(ctx)
+	s.log.Infof("m2m token: client credentials from %s, refreshed %s before expiry", s.cfg.TokenURL, s.cfg.RenewBefore)
+	s.runClientCredentials(ctx)
 }
 
 // runClientCredentials fetches a token, publishes it, and sleeps until the
@@ -186,13 +204,13 @@ func renewal(lifetime, renewBefore time.Duration) time.Duration {
 }
 
 func (s *Source) fetchAndPublish(ctx context.Context) (time.Duration, error) {
-	clientID, err := readFile(s.cfg.ClientIDFile)
+	clientID, err := readRegularFile(s.cfg.ClientIDFile)
 	if err != nil {
-		return 0, fmt.Errorf("read client id: %w", err)
+		return 0, fmt.Errorf("read client id from %s: %w", s.cfg.ClientIDFile, err)
 	}
-	clientSecret, err := readFile(s.cfg.ClientSecretFile)
+	clientSecret, err := readRegularFile(s.cfg.ClientSecretFile)
 	if err != nil {
-		return 0, fmt.Errorf("read client secret: %w", err)
+		return 0, fmt.Errorf("read client secret from %s: %w", s.cfg.ClientSecretFile, err)
 	}
 	token, lifetime, err := fetchToken(ctx, s.client, s.cfg.TokenURL, clientID, clientSecret)
 	if err != nil {
@@ -204,14 +222,36 @@ func (s *Source) fetchAndPublish(ctx context.Context) (time.Duration, error) {
 	return lifetime, nil
 }
 
-// runFile publishes the file's content whenever it changes; a missing
-// file is waited for.
+// runFile reads the token file at once and then every WatchInterval until
+// ctx ends, and publishes the content of the last read that succeeded
+// whenever it differs from the token published last, so a publish the store
+// refused is attempted again at the next read. StartToken counts as the
+// content of a read that succeeded before Run (ADR-0096 R22). A read that
+// fails leaves that content as it is. Its warning is logged where the read
+// before it succeeded or failed for another reason, so a file that stays
+// unusable is reported once.
 func (s *Source) runFile(ctx context.Context) {
 	ticker := time.NewTicker(s.cfg.WatchInterval)
 	defer ticker.Stop()
+	current := s.cfg.StartToken // the content of the last read that succeeded
+	failure := ""               // why the previous read failed, "" where it succeeded
+	readInRun := false          // whether a read in Run has succeeded
 	for {
-		if err := s.checkFile(ctx); err != nil {
-			s.log.Warnf("m2m token: %v", err)
+		recovered := false
+		token, err := readRegularFile(s.cfg.TokenFile)
+		if err != nil {
+			if err.Error() != failure {
+				s.log.Warnf("m2m token: cannot use %s: %v; the token stays as last read, and the file is read again every %s",
+					s.cfg.TokenFile, err, s.cfg.WatchInterval)
+			}
+			failure = err.Error()
+		} else {
+			current, recovered, failure, readInRun = token, failure != "", "", true
+		}
+		if current != "" {
+			if err := s.publishFileToken(ctx, current, recovered, readInRun); err != nil {
+				s.log.Warnf("m2m token: %v", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -221,23 +261,22 @@ func (s *Source) runFile(ctx context.Context) {
 	}
 }
 
-func (s *Source) checkFile(ctx context.Context) error {
-	token, err := readToken(s.cfg.TokenFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if token == "" {
-		return nil
-	}
+// publishFileToken publishes token, read from the token file, where it
+// differs from the token published last. recovered reports that the read
+// before this one failed. Where it is true and the token is unchanged,
+// publishFileToken logs that the file can be used again.
+// readInRun reports that a read in Run found token, where false means that
+// token is StartToken, read before Run.
+func (s *Source) publishFileToken(ctx context.Context, token string, recovered, readInRun bool) error {
 	sum := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(sum[:])
 	s.mu.RLock()
 	unchanged := hash == s.hash
 	s.mu.RUnlock()
 	if unchanged {
+		if recovered {
+			s.log.Infof("m2m token: %s can be used again, and its token is unchanged", s.cfg.TokenFile)
+		}
 		return nil
 	}
 	if err := s.publish(ctx, token); err != nil {
@@ -246,7 +285,11 @@ func (s *Source) checkFile(ctx context.Context) error {
 	s.mu.Lock()
 	s.hash = hash
 	s.mu.Unlock()
-	s.log.Infof("m2m token: updated from %s", s.cfg.TokenFile)
+	if readInRun {
+		s.log.Infof("m2m token: updated from %s", s.cfg.TokenFile)
+	} else {
+		s.log.Infof("m2m token: sending the token read from %s at the start", s.cfg.TokenFile)
+	}
 	return nil
 }
 
@@ -337,43 +380,86 @@ func jwtExpiry(token string) (time.Time, error) {
 }
 
 var (
-	errEmpty      = errors.New("is empty or holds white space alone")
-	errNotRegular = errors.New("is not a regular file")
+	errEmpty      = errors.New("empty or only white space")
+	errNotRegular = errors.New("not a regular file")
 )
 
-// CheckFile returns nil when the file at path holds something other than
-// white space, as the token file of a [Source] without a TokenURL, the client
-// id file, and the client secret file have to. Otherwise it returns why it
-// does not: an [*fs.PathError] wherever the path cannot be resolved or read,
-// or names anything but a regular file after symbolic links are followed, and
-// an error that names no path for a file that is empty or holds white space
-// alone.
-func CheckFile(path string) error {
-	content, err := readToken(path)
-	if err == nil && content == "" {
-		return errEmpty
-	}
-	return err
+// ReadFile returns the content of the file at path without the white space
+// around it, as the agent's token file and the client credentials files have
+// to be read at the start (ADR-0096 R20). It refuses what Source refuses at
+// every later read: a path that is not a regular file once symbolic links are
+// followed, a file it cannot read, and a content that is empty or only white
+// space. The reason it returns names no path.
+func ReadFile(path string) (string, error) {
+	return readRegularFile(path)
 }
 
-// readToken returns the content of the regular file at path without the
-// white space around it. It opens nothing but a regular file, so a FIFO
-// cannot block it, and every error it returns is an [*fs.PathError].
-func readToken(path string) (string, error) {
+// Present reports whether path names a file system object of any kind once
+// symbolic links are followed. It returns false and nil where the path, or
+// the target of a symbolic link on it, does not exist. Where the path cannot
+// be resolved for another reason, such as a loop of links, a component that
+// is not a directory, or a directory the agent cannot search, it returns
+// false and the reason, which names no path.
+func Present(path string) (bool, error) {
+	_, err := os.Stat(path)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	}
+	return false, withoutPath(err)
+}
+
+// readRegularFile returns the content of the file at path without the white
+// space around it. It refuses a file that is not a regular file once symbolic
+// links are followed, and a content that is empty or only white space. It
+// opens only a path that it found to be a regular file, so a socket or a
+// device found at the path is not opened. Its errors name no path.
+func readRegularFile(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return "", withoutPath(err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", &fs.PathError{Op: "read", Path: path, Err: errNotRegular}
+		return "", errNotRegular
 	}
-	return readFile(path)
+	raw, err := readOpened(path)
+	if err != nil {
+		return "", withoutPath(err)
+	}
+	content := strings.TrimSpace(string(raw))
+	if content == "" {
+		return "", errEmpty
+	}
+	return content, nil
 }
 
-func readFile(path string) (string, error) {
-	raw, err := os.ReadFile(path)
+// readOpened returns the content of the file at path where the file it opened
+// is a regular file, and errNotRegular otherwise. It opens without waiting, so
+// a FIFO put at the path after the caller checked it does not block the read.
+func readOpened(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return strings.TrimSpace(string(raw)), nil
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	return io.ReadAll(f)
+}
+
+// withoutPath returns the error that an [*fs.PathError] wraps, and err itself
+// where it is no such error.
+func withoutPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }

@@ -30,7 +30,7 @@ func (s *RuntimeSuite) TestM2MKeycloak() {
 	// (a) Policy pull succeeds with Keycloak token.
 	//
 	// In the kind harness the agent fetches a real Keycloak access_token
-	// (test-app-client, client_credentials grant) from AUTHZ_OUTGOING_TOKEN_URL
+	// (test-app-client, client_credentials grant) from AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL
 	// and sends it as the Authorization header of its policy pull to
 	// authz-policy-admin. The suite setup (setup.wait_for_agent)
 	// already blocked until the agent became healthy, which requires at least
