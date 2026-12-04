@@ -534,7 +534,9 @@ func TestACheckRequestOfMoreThanMaxItemsIsRefused(t *testing.T) {
 		r, _, err := CheckResourceBulkOperationsV2([]byte(body))
 		return len(r), err
 	}
-	tooMany := errTooManyItems.Message
+	const tooMany = "The request asks for more than 1000 decisions: one for each element of a check/resource/bulk " +
+		"body, or one for each operation of every item or entry of a bulk/operations body. The limit bounds the " +
+		"memory and the time one request takes; split the request into requests of at most 1000 decisions."
 	cases := []struct {
 		name  string
 		parse func(string) (int, *RequestError)
