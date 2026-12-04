@@ -69,11 +69,6 @@ const (
 // authModes are the values of M2M_AUTH_MODE.
 var authModes = []string{legacyMode, hybridMode, k8sMode}
 
-// maxRetries is the largest number of attempts per request that
-// AUTHZ_JWKS_HTTP_RETRIES and AUTHZ_ENTITLEMENTS_HTTP_RETRIES accept. The
-// chart's values schema has the same maximum.
-const maxRetries = 100
-
 // logLevels are the values of LOG_LEVEL, the level names the platform logger
 // reads.
 var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
@@ -81,6 +76,11 @@ var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
 // maxSeconds is the largest whole number of seconds a [time.Duration] holds:
 // 9223372036, about 292 years.
 const maxSeconds = math.MaxInt64 / int64(time.Second)
+
+// maxRetries is the largest number of attempts per request that
+// AUTHZ_JWKS_HTTP_RETRIES and AUTHZ_ENTITLEMENTS_HTTP_RETRIES accept. The
+// chart's values schema has the same maximum.
+const maxRetries = 100
 
 // urlForm states the form of every URL setting. loadConfig ends an error that
 // refuses a URL with it, once.
@@ -94,10 +94,10 @@ const urlForm = "each URL setting expects an http or https URL with a host, a po
 // states, and refuses every other variable that ADR-0107 R6 refuses. Unless it
 // refused M2M_AUTH_MODE, it also checks the inputs of the token that
 // M2M_AUTH_MODE chooses, and refuses each one that the agent cannot use
-// (ADR-0096 R20). The error names each refused variable. For a refused value it adds the values
-// the variable accepts, and quotes the value, except a URL, which can hold a
-// password: for a URL it names the rule the value breaks, and states the URL
-// form once at the end.
+// (ADR-0096 R20). The error names each refused variable. For a refused value
+// it adds the values the variable accepts, and quotes the value, except a URL,
+// which can hold a password: for a URL it names the rule the value breaks, and
+// states the URL form once at the end.
 func loadConfig(environ []string, tokenFile string) (config, error) {
 	s := newSettings(environ)
 	cfg := s.config(tokenFile)
@@ -380,10 +380,10 @@ func urlPort(port string) bool {
 
 // outgoingToken sets cfg.Origin to the token that mode sends. It checks the
 // inputs of that token and refuses each one that the agent cannot use
-// (ADR-0096 R2, R20). Where the agent sends the token file, cfg.StartToken is set to the content
-// read here. In hybrid, [m2m.Present] decides whether cfg.TokenFile is present
-// at the start, and a path that it finds neither present nor absent is
-// refused.
+// (ADR-0096 R2, R20). Where the agent sends the token file, cfg.StartToken is
+// set to the content read here. In hybrid, [m2m.Present] decides whether
+// cfg.TokenFile is present at the start, and a path that it finds neither
+// present nor absent is refused.
 func (s *settings) outgoingToken(cfg *m2m.Config, mode string) {
 	switch mode {
 	case k8sMode:

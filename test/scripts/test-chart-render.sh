@@ -987,12 +987,27 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
 
   # A level the logger does not parse leaves it at info, which reads in
   # production as a level that was set and did nothing; the schema refuses it
-  # at install time instead.
-  for bad_level in verbose ""; do
+  # at install time instead. The agent reads a level without regard to case,
+  # and an empty one as info, so its chart accepts both (ADR-0107 R1); the
+  # stub's chart refuses the empty level.
+  bad_levels=(verbose)
+  good_levels=(INFO "")
+  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
+    bad_levels=(verbose "")
+    good_levels=()
+  fi
+  for bad_level in "${bad_levels[@]}"; do
     if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${bad_level}" >/dev/null 2>&1; then
       fail "${name} accepted LOG_LEVEL '${bad_level}', which the logger does not parse"
     else
       pass "${name} refuses LOG_LEVEL '${bad_level}'"
+    fi
+  done
+  for good_level in ${good_levels[@]+"${good_levels[@]}"}; do
+    if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${good_level}" >/dev/null 2>&1; then
+      pass "${name} accepts LOG_LEVEL '${good_level}'"
+    else
+      fail "${name} refused LOG_LEVEL '${good_level}', which the agent reads"
     fi
   done
 done

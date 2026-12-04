@@ -261,19 +261,13 @@
       "$id": "#/properties/LOG_LEVEL",
       "type": "string",
       "title": "The LOG_LEVEL schema",
-      "description": "Root log level of the service, passed to the container as LOG_LEVEL",
+      "description": "Root log level of the service, passed to the container as LOG_LEVEL: debug, info, warn, error, or fatal, without regard to case. Empty runs the service at info",
       "default": "info",
       "examples": [
         "info",
         "debug"
       ],
-      "enum": [
-        "debug",
-        "info",
-        "warn",
-        "error",
-        "fatal"
-      ]
+      "pattern": "^$|^(?:[dD][eE][bB][uU][gG]|[iI][nN][fF][oO]|[wW][aA][rR][nN]|[eE][rR][rR][oO][rR]|[fF][aA][tT][aA][lL])$"
     },
     "AUTHZ_TRUSTED_PROVIDERS_FILE": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS_FILE",
@@ -398,11 +392,12 @@
       "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
       "type": "string",
       "title": "The AUTHZ_TENANT_MANAGER_URL schema",
-      "description": "Address of tenant-manager, used to resolve a realm named by its tenant display name once discovery for that name has failed. Empty disables the lookup",
+      "description": "Address of tenant-manager, used to resolve a realm named by its tenant display name once discovery for that name has failed. Empty disables the lookup. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "http://tenant-manager:8080",
       "examples": [
         "http://tenant-manager:8080"
-      ]
+      ],
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
     "AUTHZ_JWKS_BOOTSTRAP_REQUIRED": {
       "$id": "#/properties/AUTHZ_JWKS_BOOTSTRAP_REQUIRED",
@@ -456,11 +451,12 @@
       "$id": "#/properties/AUTHZ_PAP_CLIENT_SOURCE_URL",
       "type": "string",
       "title": "The AUTHZ_PAP_CLIENT_SOURCE_URL schema",
-      "description": "Base URL of the policy source the pull loop reads from: the platform's access-control, or the authz-policy-admin stub from helm-templates/authz-policy-admin. Empty disables the pull",
+      "description": "Base URL of the policy source the pull loop reads from: authz-policy-admin, installed from helm-templates/authz-policy-admin. Empty disables the pull. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "",
       "examples": [
         "http://access-control:8080"
-      ]
+      ],
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
     "AUTHZ_PAP_CLIENT_PULL_INTERVAL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_PULL_INTERVAL",
@@ -479,11 +475,12 @@
       "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
       "type": "string",
       "title": "The AUTHZ_ENTITLEMENTS_URL schema",
-      "description": "Base URL of the entitlements aggregator the ENTITLEMENT PIP calls. Empty leaves the resolver off, and entitlement-based policies evaluate against an empty set",
+      "description": "Base URL of the entitlements aggregator the ENTITLEMENT PIP calls. Empty leaves the resolver off, and entitlement-based policies evaluate against an empty set. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "",
       "examples": [
         "http://entitlements-aggregator:8080"
-      ]
+      ],
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
     "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": {
       "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT",
