@@ -22,8 +22,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-
-	"authz-agent/internal/httpclient"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +29,8 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"authz-agent/internal/httpclient"
 )
 
 // Outcomes of a call of a PIP, the outcome label of the calls counter of
@@ -276,7 +276,8 @@ func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 // record counts a redirect of the call of src from the url from to the
 // Location to, followed where refused is nil. A followed redirect warns
 // the first time src redirects to the origin of to; a refused one fails
-// the call ([PIPLog.failed]).
+// the call ([PIPLog.failed]), and its warning names the url that answered
+// with it, refused.From, which is from only for the first redirect.
 func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from, to *url.URL) {
 	if r == nil {
 		return
@@ -284,7 +285,8 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from, to 
 	if refused != nil {
 		r.redirects.WithLabelValues(src.tenant, src.pip, refused.Outcome).Inc()
 		r.failed(src, codeRedirect, "redirect "+httpclient.Origin(to)+" "+refused.Why, func() string {
-			return src.String() + ": " + httpclient.ShownURL(from) + " redirects to " + httpclient.ShownURL(to) +
+			return src.String() + ": " + httpclient.ShownURL(refused.From) + " answered " +
+				strconv.Itoa(refused.Status) + " with a redirect to " + httpclient.ShownURL(to) +
 				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
 				"of the PIP to the address that answers"
 		})

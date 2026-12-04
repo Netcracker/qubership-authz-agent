@@ -619,7 +619,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// call, so a call that timer ends counts as a timeout of the PIP even
 	// where its query ends right after
 	if h.Client != nil && h.Client.Timeout > 0 && h.Client.Timeout < timeout {
-		timeout = h.Client.Timeout
+		timeout, setting = h.Client.Timeout, ""
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errCallTimeout)
 	defer cancel()
@@ -681,12 +681,13 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 				src, httpclient.ShownURL(at), err)
 		})
 	}
-	// timedOut records a call that its own timeout ended, what being what
+	// timedOut records a call that ended on a deadline, what being what
 	// did not come in time, and returns its error. The warning names the
-	// setting of the timeout, where the request names none.
+	// setting of the timeout where that timeout ended the call and comes
+	// from the setting.
 	timedOut := func(what string) error {
 		err := fmt.Errorf("%s within %s", what, timeout)
-		if setting == "" {
+		if setting == "" || !errors.Is(context.Cause(ctx), errCallTimeout) {
 			fail(codeTimeout, err)
 			return err
 		}
