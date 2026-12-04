@@ -1739,10 +1739,12 @@ func passesModuleAllowing(t *testing.T, pips, deny, allow string) *Module {
 // DENY_OVERRIDES where empty; deny and allow are the rules' conditions, the
 // defaults of [passesModule] where empty; policyTarget is the policy's
 // target, true where empty. Where onRule is set, the target over subject.g
-// is the DENY rule's, and the set above the policy has none.
+// is the DENY rule's, and the set above the policy has none. Where targetAnd
+// is not empty, each disjunct of the target over subject.g also reads it in
+// a conjunct.
 type passesShape struct {
-	alg, innerAlg, deny, allow, policyTarget string
-	onRule                                   bool
+	alg, innerAlg, deny, allow, policyTarget, targetAnd string
+	onRule                                              bool
 }
 
 // passesModuleOf is [passesModule] of the shape s.
@@ -1754,8 +1756,12 @@ func passesModuleOf(t *testing.T, pips string, s passesShape) *Module {
 		}
 		return v
 	}
-	either := "subject.permissionScope.domain == 'a' AND subject.g == 'x' OR " +
-		"subject.permissionScope.domain == 'b' AND subject.g == 'y'"
+	and := ""
+	if s.targetAnd != "" {
+		and = " AND " + s.targetAnd
+	}
+	either := "subject.permissionScope.domain == 'a' AND subject.g == 'x'" + and + " OR " +
+		"subject.permissionScope.domain == 'b' AND subject.g == 'y'" + and
 	setTarget, ruleTarget := either, "true"
 	if s.onRule {
 		setTarget, ruleTarget = "true", either
@@ -1783,9 +1789,10 @@ func passesModuleOf(t *testing.T, pips string, s passesShape) *Module {
 
 // A bulk request whose items read a target over a failed value in the passes
 // of an iterate answers each item as its request alone, where the bulk
-// request decides the searches of the passes once and where what decides
-// whether the target's node may deny reads the resource, so that the search
-// for a pass where it may deny is read in every item: the condition of a DENY
+// request decides the searches of the passes once. Where the target itself
+// reads the resource, the search for a pass where it is unknown is read in
+// every item; where what decides whether the target's node may deny reads the
+// resource, the search for a pass where it may deny is: the condition of a DENY
 // rule below the target or of a DENY rule whose own target it is, or, under
 // DENY_UNLESS_PERMIT, an ALLOW rule or a policy target, whose permit takes
 // the denial away.
@@ -1802,6 +1809,7 @@ func TestABulkItemOverATargetUnknownInPassesAnswersAsItsRequestAlone(t *testing.
 			allow: "subject.permissionScope.domain == 'a' AND resource.a == 'v1'"}},
 		{"the DENY rule whose target it is reads the resource", passesShape{deny: "resource.a == 'v1'",
 			onRule: true}},
+		{"the target itself reads the resource", passesShape{targetAnd: "resource.a == 'v1'"}},
 		{"the target of a policy that permits under the target reads the resource, under DENY_UNLESS_PERMIT",
 			passesShape{innerAlg: "DENY_UNLESS_PERMIT", alg: "DENY_UNLESS_PERMIT", deny: never,
 				allow: "subject.permissionScope.domain == 'a'", policyTarget: "resource.a == 'v1'"}},
