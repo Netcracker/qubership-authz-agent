@@ -24,8 +24,8 @@ func TestAnExpressionReadsThePassOnlyWhereItReadsTheVariableP(t *testing.T) {
 		want bool
 	}{
 		{`p.state[0] == "VALUE"`, true},
-		{`set_s_pass_loP(p)`, true},
-		{`not set_s_pass_loP(p)`, true},
+		{`set_s_pass_surePermit(p)`, true},
+		{`not set_s_pass_surePermit(p)`, true},
 		{`input.key.subject_id != "app.example"`, false},
 		{`input.key.operation == "read(p)"`, false},
 		{`p_g.state == "VALUE"`, false},

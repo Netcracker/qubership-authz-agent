@@ -1610,7 +1610,7 @@ func TestTrailingDotPathAbsentLeavesThePathWithoutTheDotAlone(t *testing.T) {
 				t.Errorf("allow(%s) with %s in state %s = %v, want %v:\n%s", tc.condition, tc.key, tc.state, got,
 					tc.want, m.Text)
 			}
-			if tc.key != keyA && strings.Contains(m.DecisionText, "_hiP") {
+			if tc.key != keyA && hiBoundRule.MatchString(m.DecisionText) {
 				t.Errorf("%s under ABSENT has a hi bound:\n%s", tc.condition, m.DecisionText)
 			}
 		})
@@ -2330,8 +2330,8 @@ func TestTheRulesOfANodeAreNamedByItsSetAndPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	for _, want := range []string{"\nset_d5f62ec4_4aa3_p1_loP_1 if {", "\nset_0a1b2c3d_356f_p1_loP_1 if {",
-		"\ndec_write_1_set_d5f62ec4_4aa3_any_loP if {", "\ndec_write_1_loP if {"} {
+	for _, want := range []string{"\nset_d5f62ec4_4aa3_p1_surePermit_1 if {", "\nset_0a1b2c3d_356f_p1_surePermit_1 if {",
+		"\ndec_write_1_set_d5f62ec4_4aa3_any_surePermit if {", "\ndec_write_1_surePermit if {"} {
 		if !strings.Contains(m.Text, want) {
 			t.Errorf("the module lacks %q; module:\n%s", want, m.Text)
 		}
@@ -2662,7 +2662,7 @@ func TestARepeatedIDAndAnIterateSetHaveLabelsOfTheirOwn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	for _, want := range []string{"\nset_s_hiP_1 if {", "\nset_s_dup2_hiP_1 if {"} {
+	for _, want := range []string{"\nset_s_mayPermit_1 if {", "\nset_s_dup2_mayPermit_1 if {"} {
 		if !strings.Contains(m.DecisionText, want) {
 			t.Errorf("the decision module lacks %q; module:\n%s", want, m.DecisionText)
 		}
@@ -2672,7 +2672,7 @@ func TestARepeatedIDAndAnIterateSetHaveLabelsOfTheirOwn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if want := "\nset_s1_each_any_loP(p) if {"; !strings.Contains(m.Text, want) {
+	if want := "\nset_s1_each_any_surePermit(p) if {"; !strings.Contains(m.Text, want) {
 		t.Errorf("the module lacks %q; module:\n%s", want, m.Text)
 	}
 }
@@ -2766,7 +2766,7 @@ func TestNaturalCompareOrdersARunOfDigitsByItsNumber(t *testing.T) {
 		{"set_x_p2", "set_x_p10", -1},
 		{"set_x_p10", "set_x_p2", 1},
 		{"set_x_p2_r1", "set_x_p2_r1", 0},
-		{"set_x_any_loP", "set_x_p1_loP_1", -1},
+		{"set_x_any_surePermit", "set_x_p1_surePermit_1", -1},
 		{"a01", "a1", -1},
 		{"a1", "a01", 1},
 		{"set_x", "set_x_p1", -1},
@@ -4001,7 +4001,7 @@ func TestAnAlwaysKnownTreeAddsNoHiBound(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			allow, maybe := strings.Count(m.Text, "\npermit if"), strings.Count(m.DecisionText, "\nmaybe if")
-			hiRules := strings.Contains(m.DecisionText, "_hiP") || strings.Contains(m.DecisionText, "_hiD")
+			hiRules := hiBoundRule.MatchString(m.DecisionText)
 			if hiRules != tc.hi || !tc.hi && maybe != allow {
 				t.Errorf("module over %s: hi rules %v (want %v), %d maybe and %d allow clauses:\n%s", tc.condition,
 					hiRules, tc.hi, maybe, allow, m.DecisionText)
@@ -4856,3 +4856,7 @@ func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
 		})
 	}
 }
+
+// hiBoundRule matches a rule of the hi bound of a node, mayPermit or
+// sureDeny, and not the same bound with failed targets read as false.
+var hiBoundRule = regexp.MustCompile(`_(mayPermit|sureDeny)(_|\b)`)
