@@ -835,7 +835,9 @@ func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
 				p.maxBody = limit
 				err := p.PullOnce(context.Background())
 				name := strings.TrimPrefix(path, "/access/v3/config/")
-				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds %d bytes, the limit of a policy source response",
+				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds %d bytes, the limit of a policy source "+
+					"response, which keeps one pull from holding more agent memory than that; no setting raises it, so "+
+					"report to the maintainers of the agent that the policies of every tenant together exceed it",
 					name, srv.URL, path, limit)
 				if tc.wantErr {
 					if err == nil || err.Error() != want || snaps.count() != 0 {

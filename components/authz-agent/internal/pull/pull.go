@@ -462,7 +462,8 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 const maxErrorBody = 256
 
 // maxSourceBody is the largest body of a 2xx answer of the policy source
-// that [Puller.fetch] reads, in bytes; a longer body fails the fetch.
+// that [Puller.fetch] reads, 32 MiB (33554432 bytes); a longer body fails
+// the fetch. It bounds the memory one pull holds for one document.
 const maxSourceBody = 32 << 20
 
 // fetch gets path under the source URL, following the redirects
@@ -508,7 +509,9 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	if int64(len(raw)) > p.maxBody {
 		return nil, keyed(path+" too big",
-			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response", shown, p.maxBody))
+			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response, which keeps "+
+				"one pull from holding more agent memory than that; no setting raises it, so report to the maintainers "+
+				"of the agent that the policies of every tenant together exceed it", shown, p.maxBody))
 	}
 	return raw, nil
 }
