@@ -224,9 +224,7 @@ func waitForLock(ctx context.Context, db *bun.DB, cfg Config) error {
 		switch {
 		case err == nil && taken:
 			return nil
-		case err == nil && lockCtx.Err() == nil:
 		case err == nil:
-			return held
 		case ctx.Err() != nil:
 			return fmt.Errorf("taking advisory lock %d: %w", cfg.LockKey, err)
 		case lockCtx.Err() != nil:

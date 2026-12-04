@@ -193,6 +193,31 @@ func TestRun_KeepsOneSessionThroughALongWaitForTheLock(t *testing.T) {
 	}
 }
 
+// A migration that leaves the session idle for longer than the pool's
+// one-second limits keeps it: the pool closes no connection of the migrator.
+func TestRun_KeepsTheLockedSessionThroughAPauseInAMigration(t *testing.T) {
+	config := pgtest.Database(t)
+	var before, after int
+	cfg := testConfig(config, migrations(migrate.Migration{
+		Name: "20260101000001_pause",
+		Up: func(ctx context.Context, migrator *migrate.Migrator, _ *migrate.Migration) (err error) {
+			if before, err = backendPID(ctx, migrator.DB()); err != nil {
+				return err
+			}
+			time.Sleep(2500 * time.Millisecond)
+			after, err = backendPID(ctx, migrator.DB())
+			return err
+		},
+	}))
+	if err := Run(context.Background(), cfg); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if before == 0 || after != before {
+		t.Errorf("the migration ran in backend %d before the pause and in backend %d after it, want one backend",
+			before, after)
+	}
+}
+
 // After the lock, every new connection of the migrator's pools is refused
 // before it opens; before the lock, connections open and close freely.
 func TestFence_RefusesNewConnectionsOnlyAfterTheLock(t *testing.T) {
@@ -333,6 +358,97 @@ func TestRun_StopsWhenAnotherSessionHoldsTheLockPastTheWait(t *testing.T) {
 	}
 }
 
+// A try that fails for a reason other than a timeout, here because the server
+// ended the session, stops the start with an error the caller does not retry.
+func TestRun_StopsWhenTheSessionEndsWhileWaitingForTheLock(t *testing.T) {
+	config := pgtest.Database(t)
+	holder := pgtest.Connect(t, config)
+	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock(4242)"); err != nil {
+		t.Fatalf("hold the lock: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), testConfig(config, migrations(createItems))) }()
+
+	admin := pgtest.Admin(t)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var ended int
+		if err := admin.QueryRow(context.Background(), "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity "+
+			"WHERE datname = $1 AND pid <> pg_backend_pid() AND query LIKE '%pg_try_advisory_lock%'",
+			config.Database).Scan(&ended); err != nil {
+			t.Fatalf("end the session that waits for the lock: %v", err)
+		}
+		if ended > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no session tried the lock within 5s")
+		}
+	}
+
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run still waits 5s after its session ended")
+	}
+	const want = "taking advisory lock 4242: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "SQLSTATE 57P01") {
+		t.Fatalf("run = %v, want an error that begins with %q and carries the server's SQLSTATE 57P01", err, want)
+	}
+	if errors.Is(err, ErrUnreachable) {
+		t.Errorf("run = %v, which the caller would retry", err)
+	}
+	if tableExists(t, config, "bun_migrations") {
+		t.Error("the migrator's table exists, want no query of the migrator without the lock")
+	}
+}
+
+// An unlock the server does not answer stops the start when its context ends,
+// and the error names the unlock.
+func TestRun_StopsWhenTheServerDoesNotAnswerTheUnlock(t *testing.T) {
+	config := pgtest.Database(t)
+	proxied := config.Copy()
+	proxied.Host, proxied.Port = lockProxy(t, config, "pg_advisory_unlock", frozen)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := Run(ctx, testConfig(proxied, migrations(createItems)))
+	const want = "releasing advisory lock 4242: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("run = %v, want an error that begins with %q and wraps the end of the context", err, want)
+	}
+}
+
+// A migration that releases the advisory lock itself makes the start fail at
+// the unlock, after the migration is applied.
+func TestRun_FailsWhenAMigrationReleasedTheLock(t *testing.T) {
+	config := pgtest.Database(t)
+	err := Run(context.Background(), testConfig(config, migrations(migrate.Migration{
+		Name: "20260101000001_unlock",
+		Up: func(ctx context.Context, migrator *migrate.Migrator, _ *migrate.Migration) error {
+			_, err := migrator.DB().ExecContext(ctx, "SELECT pg_advisory_unlock(4242)")
+			return err
+		},
+	})))
+	const want = "releasing advisory lock 4242: the session did not hold it"
+	if err == nil || err.Error() != want {
+		t.Errorf("run = %v, want %q", err, want)
+	}
+	if got := applied(t, config); len(got) != 1 || got[0] != "20260101000001_unlock" {
+		t.Errorf("applied migrations = %q, want [20260101000001_unlock]", got)
+	}
+}
+
+// An error of bun's Migrate before the first migration runs, here for an empty
+// set of migrations, names the migrate step and no migration.
+func TestRun_NamesOnlyTheMigrateStepWhenNoMigrationRan(t *testing.T) {
+	config := pgtest.Database(t)
+	err := Run(context.Background(), testConfig(config, migrations()))
+	if err == nil || !strings.HasPrefix(err.Error(), "migrate: ") ||
+		strings.Contains(err.Error(), "marking it applied") || strings.Contains(err.Error(), "%!") {
+		t.Errorf("run = %v, want an error of the migrate step that names no migration", err)
+	}
+}
+
 // ADR-0109 R11: a migration runs in one transaction, so a failure leaves
 // nothing of it, and it is not marked as applied, whether the failure comes
 // from a statement or from the COMMIT.
@@ -362,14 +478,54 @@ func TestRun_LeavesNothingOfAFailedMigration(t *testing.T) {
 	}
 }
 
-// A server that accepts the connection and never answers ends the check at
-// its timeout, as an error the caller retries.
-func TestCheck_EndsAtItsTimeoutOnASilentServer(t *testing.T) {
+// The connection check ends at CheckTimeout, as an error the caller retries,
+// whether Open or the SELECT 1 after it does not return.
+func TestRun_EndsTheConnectionCheckAtCheckTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		open func(t *testing.T, fence *Fence) func(context.Context) (*bun.DB, error)
+	}{
+		{name: "a server that accepts the connection and never answers",
+			open: func(t *testing.T, fence *Fence) func(context.Context) (*bun.DB, error) {
+				return OpenWith(silentServer(t), fence, clientDefaults)
+			}},
+		{name: "an Open that does not return",
+			open: func(*testing.T, *Fence) func(context.Context) (*bun.DB, error) {
+				return func(ctx context.Context) (*bun.DB, error) {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(5 * time.Second):
+						return nil, errors.New("the context of the connection check did not reach Open")
+					}
+				}
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fence := &Fence{}
+			cfg := Config{Open: tt.open(t, fence), Fence: fence, LockKey: 4242, LockWait: 10 * time.Second,
+				LockPoll: 50 * time.Millisecond, CheckTimeout: 500 * time.Millisecond, Migrations: migrations(createItems)}
+			start := time.Now()
+			err := Run(context.Background(), cfg)
+			if !errors.Is(err, ErrUnreachable) {
+				t.Fatalf("run = %v, want an error the caller retries", err)
+			}
+			if took := time.Since(start); took > 3*time.Second {
+				t.Errorf("run = %v after %s, want it after about the check's 500ms", err, took)
+			}
+		})
+	}
+}
+
+// silentServer returns the connection properties of a server that accepts
+// every connection and never answers.
+func silentServer(t *testing.T) *pgx.ConnConfig {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -383,16 +539,7 @@ func TestCheck_EndsAtItsTimeoutOnASilentServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse config: %v", err)
 	}
-	cfg := testConfig(config, migrations(createItems))
-	cfg.CheckTimeout = 500 * time.Millisecond
-	start := time.Now()
-	err = Run(context.Background(), cfg)
-	if !errors.Is(err, ErrUnreachable) {
-		t.Fatalf("run = %v, want an error the caller retries", err)
-	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Errorf("run took %s, want about the check's 500ms", took)
-	}
+	return config
 }
 
 // A server that stops answering after the connection check ends the wait
@@ -400,7 +547,7 @@ func TestCheck_EndsAtItsTimeoutOnASilentServer(t *testing.T) {
 func TestRun_StopsWhenTheServerStopsAnsweringTheLock(t *testing.T) {
 	config := pgtest.Database(t)
 	proxied := config.Copy()
-	proxied.Host, proxied.Port = lockProxy(t, config, frozen)
+	proxied.Host, proxied.Port = lockProxy(t, config, "pg_try_advisory_lock", frozen)
 	cfg := testConfig(proxied, migrations(createItems))
 	cfg.CheckTimeout = 500 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -434,7 +581,7 @@ func TestRun_StopsAtTheLockWaitWhileATryIsStillRunning(t *testing.T) {
 				}
 			}
 			proxied := config.Copy()
-			proxied.Host, proxied.Port = lockProxy(t, config, 400*time.Millisecond)
+			proxied.Host, proxied.Port = lockProxy(t, config, "pg_try_advisory_lock", 400*time.Millisecond)
 			cfg := testConfig(proxied, migrations(createItems))
 			cfg.LockWait = 200 * time.Millisecond
 			err := Run(context.Background(), cfg)
@@ -468,25 +615,44 @@ func TestRun_StopsAtTheLockWaitDuringThePauseBetweenTries(t *testing.T) {
 	}
 }
 
-// The end of the context ends the wait for the lock, and the error carries
-// it rather than a lock held for LockWait.
+// The end of the context ends the wait for the lock, during a try or during
+// the pause after one, and the error carries it rather than a lock held for
+// LockWait.
 func TestRun_StopsWhenItsContextEndsWhileWaitingForTheLock(t *testing.T) {
-	config := pgtest.Database(t)
-	holder := pgtest.Connect(t, config)
-	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock(4242)"); err != nil {
-		t.Fatalf("hold the lock: %v", err)
-	}
-	cfg := testConfig(config, migrations(createItems))
-	cfg.LockWait = 10 * time.Second
-	cfg.LockPoll = 5 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	err := Run(ctx, cfg)
-	took := time.Since(start)
-	if !errors.Is(err, context.DeadlineExceeded) || err != nil && strings.Contains(err.Error(), "another session held it") ||
-		took > 2*time.Second {
-		t.Errorf("run = %v after %s, want the end of the context after about 200ms", err, took)
+	for _, tt := range []struct {
+		name     string
+		tryDelay time.Duration
+		poll     time.Duration
+	}{
+		{name: "during the pause between tries", tryDelay: 0, poll: 5 * time.Second},
+		{name: "during a try", tryDelay: 2 * time.Second, poll: 50 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := pgtest.Database(t)
+			holder := pgtest.Connect(t, config)
+			if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock(4242)"); err != nil {
+				t.Fatalf("hold the lock: %v", err)
+			}
+			proxied := config.Copy()
+			proxied.Host, proxied.Port = lockProxy(t, config, "pg_try_advisory_lock", tt.tryDelay)
+			cfg := testConfig(proxied, migrations(createItems))
+			cfg.LockWait = 10 * time.Second
+			cfg.LockPoll = tt.poll
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := Run(ctx, cfg)
+			took := time.Since(start)
+			const want = "taking advisory lock 4242: "
+			if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) ||
+				strings.Contains(err.Error(), "another session held it") || took > 2*time.Second {
+				t.Errorf("run = %v after %s, want an error that begins with %q and wraps the end of the context, "+
+					"after about 300ms", err, took, want)
+			}
+			if tableExists(t, config, "bun_migrations") {
+				t.Error("the migrator's table exists, want no query of the migrator without the lock")
+			}
+		})
 	}
 }
 
@@ -494,13 +660,12 @@ func TestRun_StopsWhenItsContextEndsWhileWaitingForTheLock(t *testing.T) {
 const frozen time.Duration = -1
 
 // lockProxy forwards connections to the server of config. Each chunk a client
-// sends that holds a try of the advisory lock is forwarded after delay; with
-// [frozen], that chunk and everything after it on the connection, in both
-// directions, is never forwarded. It returns the host and the port it listens
-// on.
-func lockProxy(t *testing.T, config *pgx.ConnConfig, delay time.Duration) (string, uint16) {
+// sends whose text contains call, such as "pg_try_advisory_lock", is
+// forwarded after delay. With [frozen], that chunk and everything after it on
+// the connection, in both directions, is never forwarded. It returns the host
+// and the port it listens on.
+func lockProxy(t *testing.T, config *pgx.ConnConfig, call string, delay time.Duration) (string, uint16) {
 	t.Helper()
-	const freezeOn = "pg_try_advisory_lock"
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -541,7 +706,7 @@ func lockProxy(t *testing.T, config *pgx.ConnConfig, delay time.Duration) (strin
 					if err != nil {
 						return
 					}
-					if strings.Contains(string(buf[:n]), freezeOn) {
+					if strings.Contains(string(buf[:n]), call) {
 						if delay == frozen {
 							stopped.Store(true)
 						} else {

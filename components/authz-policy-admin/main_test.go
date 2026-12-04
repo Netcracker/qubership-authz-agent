@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -65,14 +66,20 @@ func (r *reported) Errorf(format string, args ...any) { r.record("error", format
 
 // contains reports whether any line at level holds substring.
 func (r *reported) contains(level, substring string) bool {
+	return r.count(level, substring) > 0
+}
+
+// count returns the number of lines at level that hold substring.
+func (r *reported) count(level, substring string) int {
 	r.mu <- struct{}{}
 	defer func() { <-r.mu }()
+	n := 0
 	for _, line := range r.lines {
 		if strings.HasPrefix(line, level+": ") && strings.Contains(line, substring) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // records swaps the command's logger for the run of one test.
@@ -170,8 +177,8 @@ func testPorts(t *testing.T, open server.Open, ready *atomic.Bool) []port {
 }
 
 // startInBackground runs start in a goroutine until the test ends, then ends
-// its context and waits for it to return. Called after [records], its cleanup
-// runs before the logger is put back.
+// its context and fails the test unless start returns that end within 10s.
+// Called after [records], its cleanup runs before the logger is put back.
 func startInBackground(t *testing.T, ports []port, migrate func(context.Context) error, ready *atomic.Bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -180,7 +187,10 @@ func startInBackground(t *testing.T, ports []port, migrate func(context.Context)
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("start = %v after its context ended, want the end of the context", err)
+			}
 		case <-time.After(10 * time.Second):
 			t.Error("start did not return within 10s after its context ended")
 		}
@@ -328,7 +338,7 @@ func TestDbaasDatabase_ServesThroughTheDBaaSClient(t *testing.T) {
 // the request fails on the missing token before it is sent: under
 // M2M_AUTH_MODE unset, and under hybrid where no Kubernetes token is mounted,
 // as on the machine that runs this test. The replica keeps trying and warns
-// with the classifier and that error.
+// once in 30s with the classifier and that error.
 func TestDbaasDatabase_WithoutASecretWarnsAndKeepsTrying(t *testing.T) {
 	for _, mode := range []string{"", "hybrid"} {
 		t.Run("M2M_AUTH_MODE="+mode, func(t *testing.T) {
@@ -345,33 +355,39 @@ func TestDbaasDatabase_WithoutASecretWarnsAndKeepsTrying(t *testing.T) {
 			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(fmt.Sprint(err), errNoM2MToken.Error()) {
 				t.Errorf("migrate = %v, want the end of the context and the token error", err)
 			}
-			if !rec.contains("warn", "the database of the classifier map[microserviceName:authz-policy-admin") ||
+			if rec.count("warn", "the database of the classifier map[microserviceName:authz-policy-admin") != 1 ||
 				!rec.contains("warn", errNoM2MToken.Error()) {
-				t.Errorf("the run reported %v, want a warning with the classifier and the token error", rec.lines)
+				t.Errorf("the run reported %v, want one warning, with the classifier and the token error", rec.lines)
 			}
 		})
 	}
 }
 
 // A secret whose connection properties the DBaaS client cannot read makes it
-// panic. The start warns with that and keeps trying, and a request of the
-// store gets the same error instead of the panic.
-func TestDbaasDatabase_ASecretTheClientCannotReadWarnsAndKeepsTrying(t *testing.T) {
+// panic, and a secret that names a database that refuses the connection makes
+// it fail. Either way the start warns with the error and keeps trying, and a
+// request of the store gets the same error.
+func TestDbaasDatabase_AnUnusableSecretWarnsAndKeepsTrying(t *testing.T) {
+	const panicked = "the DBaaS client failed while getting the connection to the database: "
 	for _, tt := range []struct {
 		name string
-		set  map[string]any
+		set  func(t *testing.T) map[string]any
+		want string
 	}{
-		{"no role", map[string]any{"role": nil}},
-		{"a url that is a number", map[string]any{"url": 5432}},
+		{"no role", func(*testing.T) map[string]any { return map[string]any{"role": nil} }, panicked},
+		{"a url that is a number", func(*testing.T) map[string]any { return map[string]any{"url": 5432} }, panicked},
+		{"a database that refuses the connection", func(t *testing.T) map[string]any {
+			return map[string]any{"url": "postgresql://" + freeAddress(t) + "/db?sslmode=disable"}
+		}, "connection refused"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := records(t)
 			chartEnvironment(t)
-			db, err := dbaasDatabase(newDbaaSPool(containerSecret{pgtest.Database(t), tt.set}))
+			db, err := dbaasDatabase(newDbaaSPool(containerSecret{pgtest.Database(t), tt.set(t)}))
 			if err != nil {
 				t.Fatalf("dbaasDatabase: %v", err)
 			}
-			const want = "the DBaaS client failed while getting the connection to the database: "
+			want := tt.want
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()
 			if err := db.migrate(ctx); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(fmt.Sprint(err), want) {
@@ -384,6 +400,57 @@ func TestDbaasDatabase_ASecretTheClientCannotReadWarnsAndKeepsTrying(t *testing.
 				t.Errorf("the store's pool = %v, want an error with %q", err, want)
 			}
 		})
+	}
+}
+
+// A replica waits for the advisory lock another replica holds, under the key
+// that every version of the command takes, and tries it about once a second
+// rather than without a pause. Until the lock is taken it creates no table.
+func TestDbaasDatabase_WaitsForTheLockAnotherReplicaHolds(t *testing.T) {
+	records(t)
+	chartEnvironment(t)
+	config := pgtest.Database(t)
+	holder := pgtest.Connect(t, config)
+	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock(27432215570444385)"); err != nil {
+		t.Fatalf("hold the lock: %v", err)
+	}
+	db, err := dbaasDatabase(newDbaaSPool(containerSecret{config: config}))
+	if err != nil {
+		t.Fatalf("dbaasDatabase: %v", err)
+	}
+	stats := pgtest.Connect(t, config)
+	if _, err := stats.Exec(context.Background(), "SET stats_fetch_consistency = none"); err != nil {
+		t.Fatalf("read the statistics as they are: %v", err)
+	}
+	commits := func() int64 {
+		t.Helper()
+		var n int64
+		if err := stats.QueryRow(context.Background(),
+			"SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()").Scan(&n); err != nil {
+			t.Fatalf("read the committed transactions: %v", err)
+		}
+		return n
+	}
+
+	before := commits()
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	err = db.migrate(ctx)
+	tries := commits() - before
+
+	if err == nil || !strings.Contains(err.Error(), "advisory lock 27432215570444385") ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("migrate = %v, want the end of the context while waiting for advisory lock 27432215570444385", err)
+	}
+	if tries >= 25 {
+		t.Errorf("the database committed %d transactions in 2.5s of waiting, want fewer than 25", tries)
+	}
+	var created bool
+	if err := holder.QueryRow(context.Background(), "SELECT to_regclass('stub_state') IS NOT NULL").Scan(&created); err != nil {
+		t.Fatalf("look up stub_state: %v", err)
+	}
+	if created {
+		t.Error("table stub_state exists, want no migration without the lock")
 	}
 }
 
@@ -420,8 +487,16 @@ func heldPort(t *testing.T) string {
 var identity = []string{"MICROSERVICE_NAME=authz-policy-admin", "MICROSERVICE_NAMESPACE=authz-test"}
 
 // The platform logger writes to stdout, so stderr holds only what logStop
-// writes.
+// writes. The test holds the internal port, 8181, unless another process
+// holds it already.
 func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
+	switch internal, err := net.Listen("tcp", "0.0.0.0:"+internalPort); {
+	case errors.Is(err, syscall.EADDRINUSE):
+	case err != nil:
+		t.Fatalf("hold the internal port: %v", err)
+	default:
+		t.Cleanup(func() { _ = internal.Close() })
+	}
 	for _, tt := range []struct {
 		name string
 		env  []string
@@ -438,6 +513,7 @@ func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 				"MICROSERVICE_NAME is not set; the DBaaS client puts it in the classifier of the database it looks for; " +
 				"MICROSERVICE_NAMESPACE is not set; the DBaaS client puts it in the classifier of the database it looks for; " +
 				"AUTHZ_POLICY_ADMIN_DATA_DIR is not a variable of authz-policy-admin"},
+		{"the internal port in use", identity, "listening on 0.0.0.0:8181: "},
 	} {
 		for _, level := range []string{"fatal", "info"} {
 			t.Run(tt.name+" at the level "+level, func(t *testing.T) {

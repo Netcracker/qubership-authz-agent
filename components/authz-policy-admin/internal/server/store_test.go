@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/uptrace/bun"
@@ -381,9 +382,10 @@ const internalErrorBody = "{\"error\":\"internal error\"}\n"
 
 // A route whose store call fails answers 500 with a body that carries no text
 // of the error, and logs the error. The failure is a query PostgreSQL
-// refuses, or a pool that cannot be had at all.
+// refuses, a pool that cannot be had at all, or a pool lookup that ends only
+// with the request.
 func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
-	routes := []struct{ method, path, body string }{
+	routes := []route{
 		{http.MethodGet, policiesPath + "BSS", ""},
 		{http.MethodPut, policiesPath + "BSS", bssPolicies},
 		{http.MethodGet, pipsPath + "BSS", ""},
@@ -395,10 +397,18 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	failures := map[string]struct {
 		open   func(t *testing.T) Open
 		logHas string
+		// deadline, when set, ends the context of each request.
+		deadline time.Duration
 	}{
 		"PostgreSQL refuses the query": {
 			open: func(t *testing.T) Open {
 				return poolOn(t, asRole(t, migratedDatabase(t), "noaccess"))
+			},
+			logHas: "permission denied",
+		},
+		"PostgreSQL refuses the documents but not the revision": {
+			open: func(t *testing.T) Open {
+				return poolOn(t, asRole(t, migratedDatabase(t), "stateonly", "GRANT SELECT, UPDATE ON stub_state TO {role}"))
 			},
 			logHas: "permission denied",
 		},
@@ -408,27 +418,92 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 			},
 			logHas: "no pool in this test",
 		},
+		"the pool lookup outlasts the request": {
+			open: func(*testing.T) Open {
+				return func(ctx context.Context) (*bun.DB, error) {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(5 * time.Second):
+						return nil, errors.New("the context of the request did not reach Open")
+					}
+				}
+			},
+			logHas:   "context deadline exceeded",
+			deadline: 500 * time.Millisecond,
+		},
 	}
 	for name, failure := range failures {
 		t.Run(name, func(t *testing.T) {
 			log := &recordLog{}
-			mux := Mux(New(failure.open(t), log).PublicRoutes())
-			for _, r := range routes {
-				rec := do(t, mux, r.method, r.path, r.body)
-				if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
-					t.Errorf("%s %s = %d %q, want 500 %q", r.method, r.path, rec.Code, rec.Body, internalErrorBody)
-				}
-			}
-			lines := log.lines()
-			if len(lines) != len(routes) {
-				t.Errorf("logged %d errors for %d failed requests: %q", len(lines), len(routes), lines)
-			}
-			for _, line := range lines {
-				if !strings.Contains(line, failure.logHas) {
-					t.Errorf("logged %q, want the error, with %q", line, failure.logHas)
-				}
-			}
+			answer500(t, Mux(New(failure.open(t), log).PublicRoutes()), log, routes, failure.logHas, failure.deadline)
 		})
+	}
+}
+
+// A read of the documents that fails after its first row came, here at the
+// rows of OSS, which a row-level security policy refuses after those of CRM,
+// answers 500 rather than the rows before the failure.
+func TestRoutes_AReadThatFailsMidwayAnswers500(t *testing.T) {
+	config := migratedDatabase(t)
+	admin := pgtest.Connect(t, config)
+	for _, s := range []string{
+		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('` + kindPolicies + `', 'CRM', '[]'), ('` +
+			kindPIPs + `', 'CRM', '[]'), ('` + kindPolicies + `', 'OSS', '[]'), ('` + kindPIPs + `', 'OSS', '[]')`,
+		`CREATE FUNCTION refuse_row(domain text) RETURNS boolean LANGUAGE plpgsql AS $$
+		 BEGIN
+		   IF domain = 'OSS' THEN RAISE EXCEPTION 'refused row'; END IF;
+		   RETURN true;
+		 END $$`,
+		`ALTER TABLE stub_domain_documents ENABLE ROW LEVEL SECURITY`,
+		`CREATE POLICY reads ON stub_domain_documents FOR SELECT USING (refuse_row(domain))`,
+		`CREATE POLICY inserts ON stub_domain_documents FOR INSERT WITH CHECK (true)`,
+		`CREATE POLICY updates ON stub_domain_documents FOR UPDATE USING (true)`,
+	} {
+		if _, err := admin.Exec(context.Background(), s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	reader := asRole(t, config, "midway",
+		"GRANT SELECT, INSERT, UPDATE ON stub_domain_documents TO {role}",
+		"GRANT SELECT, UPDATE ON stub_state TO {role}")
+	log := &recordLog{}
+	answer500(t, serverOn(t, reader, log), log, []route{
+		{http.MethodGet, "/access/v3/config/policySets", ""},
+		{http.MethodGet, "/access/v3/config/pips", ""},
+		{http.MethodGet, "/authz-policy-admin/hash", ""},
+		{http.MethodPut, policiesPath + "SALES", ossPolicies},
+	}, "refused row", 0)
+}
+
+type route struct{ method, path, body string }
+
+// answer500 sends each of routes to mux and fails t unless each answers 500
+// with [internalErrorBody] and log holds one error line for each. Every line
+// must contain logHas. Where deadline is not zero, the context of each request
+// ends after it.
+func answer500(t *testing.T, mux *http.ServeMux, log *recordLog, routes []route, logHas string,
+	deadline time.Duration) {
+	t.Helper()
+	for _, r := range routes {
+		ctx, cancel := context.Background(), context.CancelFunc(func() {})
+		if deadline != 0 {
+			ctx, cancel = context.WithTimeout(ctx, deadline)
+		}
+		rec := doContext(ctx, t, mux, r.method, r.path, r.body)
+		cancel()
+		if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
+			t.Errorf("%s %s = %d %q, want 500 %q", r.method, r.path, rec.Code, rec.Body, internalErrorBody)
+		}
+	}
+	lines := log.lines()
+	if len(lines) != len(routes) {
+		t.Errorf("logged %d errors for %d failed requests: %q", len(lines), len(routes), lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, logHas) {
+			t.Errorf("logged %q, want the error, with %q", line, logHas)
+		}
 	}
 }
 
@@ -510,7 +585,7 @@ func snapshot(t *testing.T, mux *http.ServeMux) string {
 // thing anyone debugging "my policies did not arrive" wants to see.
 func TestHashEndpointListsDomains(t *testing.T) {
 	mux := newTestServer(t)
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies)
+	do(t, mux, http.MethodPut, policiesPath+"SALES", ossPolicies)
 	do(t, mux, http.MethodPut, pipsPath+"OSS", `[]`)
 
 	var status struct {
@@ -518,8 +593,8 @@ func TestHashEndpointListsDomains(t *testing.T) {
 		Hash    string   `json:"hash"`
 	}
 	decode(t, do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "").Body.Bytes(), &status)
-	if fmt.Sprint(status.Domains) != "[BSS OSS]" {
-		t.Errorf("domains %v, want [BSS OSS]", status.Domains)
+	if fmt.Sprint(status.Domains) != "[OSS SALES]" {
+		t.Errorf("domains %v, want [OSS SALES]", status.Domains)
 	}
 	if status.Hash == "" {
 		t.Error("hash is empty")
