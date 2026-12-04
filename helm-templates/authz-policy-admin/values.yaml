@@ -49,8 +49,7 @@ MESH_ROUTES_ENABLED: true
 # deliberately used and the newest build must win on restart.
 IMAGE_PULL_POLICY: IfNotPresent
 
-# Root log level of the platform logger, rendered as LOGGING_LEVEL_ROOT, the
-# variable the logger reads logging.level.root from.
+# Root log level of the platform logger, passed to the container as LOG_LEVEL.
 LOG_LEVEL: info
 
 # The stub serves the access-control v3 config API from policies uploaded over
@@ -76,7 +75,8 @@ LOG_LEVEL: info
 # pulling from it. Install this chart in development and test namespaces only.
 
 # HTTP port, used for the container port and the Service port. 18090 matches
-# the test stacks and every documented curl.
+# the test stacks and every documented curl. 8181 is refused: the internal
+# port of the probes and metrics takes it.
 AUTHZ_POLICY_ADMIN_PORT: 18090
 # Where the stub keeps policies.json / pips.json. Must stay inside the volume
 # mount — it is the mount path.
