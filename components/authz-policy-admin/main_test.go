@@ -322,8 +322,8 @@ func TestDbaasDatabase_ServesThroughTheDBaaSClient(t *testing.T) {
 	if got, err := getWithin("http://"+ports[1].addr+"/ready", 30*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
 		t.Fatalf("GET /ready = %d, %v, want 200; the run reported %v", got, err, rec.lines)
 	}
-	policies := `[{"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
-	req, _ := http.NewRequest(http.MethodPut, public+"/access/v1/simplifiedPolicies/domainPolicies/BSS", strings.NewReader(policies))
+	policies := `[{"component":"SALES","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
+	req, _ := http.NewRequest(http.MethodPut, public+"/access/v1/simplifiedPolicies/domainPolicies/SALES", strings.NewReader(policies))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT = %v, %v, want 200", resp, err)

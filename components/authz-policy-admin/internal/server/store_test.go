@@ -205,10 +205,10 @@ func TestRestart_ServesWhatTheDatabaseHolds(t *testing.T) {
 	config := migratedDatabase(t)
 	first := serverOn(t, config, discardLog{})
 	for path, body := range map[string]string{
-		policiesPath + "BSS": bssPolicies,
-		policiesPath + "OSS": ossPolicies,
-		pipsPath + "BSS":     `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`,
-		pipsPath + "OSS":     `[{"name":"region","pipType":"TOKEN","claim":"region"}]`,
+		policiesPath + "SALES": bssPolicies,
+		policiesPath + "OSS":   ossPolicies,
+		pipsPath + "SALES":     `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`,
+		pipsPath + "OSS":       `[{"name":"region","pipType":"TOKEN","claim":"region"}]`,
 	} {
 		if rec := do(t, first, http.MethodPut, path, body); rec.Code != http.StatusOK {
 			t.Fatalf("PUT %s = %d %s", path, rec.Code, rec.Body)
@@ -222,7 +222,7 @@ func TestRestart_ServesWhatTheDatabaseHolds(t *testing.T) {
 
 	var body string
 	if err := pgtest.Connect(t, config).QueryRow(context.Background(),
-		`SELECT convert_from(body, 'UTF8') FROM stub_domain_documents WHERE kind = 'policies' AND domain = 'BSS'`,
+		`SELECT convert_from(body, 'UTF8') FROM stub_domain_documents WHERE kind = 'policies' AND domain = 'SALES'`,
 	).Scan(&body); err != nil {
 		t.Fatalf("read the stored body: %v", err)
 	}
@@ -303,7 +303,7 @@ func writeTogether(t *testing.T, config *pgx.ConnConfig) {
 func TestHash_ReportsOneCommittedState(t *testing.T) {
 	config := migratedDatabase(t)
 	writer := serverOn(t, config, discardLog{})
-	if rec := do(t, writer, http.MethodPut, policiesPath+"BSS", bssPolicies); rec.Code != http.StatusOK {
+	if rec := do(t, writer, http.MethodPut, policiesPath+"SALES", bssPolicies); rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
 	}
 	srv := New(poolOn(t, config), discardLog{})
@@ -356,12 +356,12 @@ func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 		},
 	}
 	for name, failure := range failures {
-		for _, path := range []string{policiesPath + "BSS", policiesPath + "FRESH", pipsPath + "BSS", pipsPath + "FRESH"} {
+		for _, path := range []string{policiesPath + "SALES", policiesPath + "FRESH", pipsPath + "SALES", pipsPath + "FRESH"} {
 			t.Run(name+"/"+path, func(t *testing.T) {
 				config := migratedDatabase(t)
 				healthy := serverOn(t, config, discardLog{})
-				do(t, healthy, http.MethodPut, policiesPath+"BSS", bssPolicies)
-				do(t, healthy, http.MethodPut, pipsPath+"BSS", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
+				do(t, healthy, http.MethodPut, policiesPath+"SALES", bssPolicies)
+				do(t, healthy, http.MethodPut, pipsPath+"SALES", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
 				before := snapshot(t, healthy)
 
 				failing := serverOn(t, failure(t, config), discardLog{})
@@ -386,10 +386,10 @@ const internalErrorBody = "{\"error\":\"internal error\"}\n"
 // with the request.
 func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	routes := []route{
-		{http.MethodGet, policiesPath + "BSS", ""},
-		{http.MethodPut, policiesPath + "BSS", bssPolicies},
-		{http.MethodGet, pipsPath + "BSS", ""},
-		{http.MethodPut, pipsPath + "BSS", `[]`},
+		{http.MethodGet, policiesPath + "SALES", ""},
+		{http.MethodPut, policiesPath + "SALES", bssPolicies},
+		{http.MethodGet, pipsPath + "SALES", ""},
+		{http.MethodPut, pipsPath + "SALES", `[]`},
 		{http.MethodGet, "/access/v3/config/policySets", ""},
 		{http.MethodGet, "/access/v3/config/pips", ""},
 		{http.MethodGet, "/authz-policy-admin/hash", ""},
@@ -516,7 +516,7 @@ func TestMalformedStoredBodySkipsOnlyThatDomain(t *testing.T) {
 	config := migratedDatabase(t)
 	admin := pgtest.Connect(t, config)
 	for _, row := range []struct{ kind, domain, body string }{
-		{kindPolicies, "BSS", bssPolicies},
+		{kindPolicies, "SALES", `[{"component":"SALES","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
 		{kindPolicies, "BROKEN", "{not json"},
 		{kindPolicies, "PARTIAL", `[{"component":"PARTIAL","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}, 5]`},
 		{kindPIPs, "BROKEN", "{not json"},
@@ -532,15 +532,15 @@ func TestMalformedStoredBodySkipsOnlyThatDomain(t *testing.T) {
 
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
-	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "BSS" {
-		t.Errorf("the export holds %+v, want only the BSS policy set", resp.PolicySets)
+	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "SALES" {
+		t.Errorf("the export holds %+v, want only the SALES policy set", resp.PolicySets)
 	}
 	var st struct {
 		Domains []string `json:"domains"`
 	}
 	decode(t, []byte(statusOf(t, mux)), &st)
-	if !slices.Equal(st.Domains, []string{"BSS"}) {
-		t.Errorf("domains = %q, want [BSS]", st.Domains)
+	if !slices.Equal(st.Domains, []string{"SALES"}) {
+		t.Errorf("domains = %q, want [SALES]", st.Domains)
 	}
 	for _, path := range []string{policiesPath + "PARTIAL", pipsPath + "BROKEN"} {
 		if rec := do(t, mux, http.MethodGet, path, ""); rec.Code != http.StatusOK || rec.Body.String() != "[]\n" {
@@ -562,15 +562,15 @@ func statusOf(t *testing.T, mux *http.ServeMux) string {
 	return rec.Body.String()
 }
 
-// snapshot returns what every read route of mux answers for the domains BSS,
+// snapshot returns what every read route of mux answers for the domains SALES,
 // OSS, and FRESH, with the time of the v3 answers removed.
 func snapshot(t *testing.T, mux *http.ServeMux) string {
 	t.Helper()
 	var b strings.Builder
 	for _, path := range []string{
 		"/authz-policy-admin/hash", "/access/v3/config/policySets", "/access/v3/config/pips",
-		policiesPath + "BSS", policiesPath + "OSS", policiesPath + "FRESH",
-		pipsPath + "BSS", pipsPath + "OSS", pipsPath + "FRESH",
+		policiesPath + "SALES", policiesPath + "OSS", policiesPath + "FRESH",
+		pipsPath + "SALES", pipsPath + "OSS", pipsPath + "FRESH",
 	} {
 		rec := do(t, mux, http.MethodGet, path, "")
 		if rec.Code != http.StatusOK {
