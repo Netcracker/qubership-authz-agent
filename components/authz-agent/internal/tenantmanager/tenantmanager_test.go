@@ -78,6 +78,8 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
 		}, "<tm>" + LookupPath + " answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
 			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
+		{"a route of its origin that answers no HTTP", func(tm *httptest.Server) string { return tm.URL + "/garbled" },
+			"Get <tm>: net/http: HTTP/1.x transport connection broken: malformed HTTP response"},
 		{"a Location that does not parse", func(*httptest.Server) string { return "http://u:secret@x/%zz?credential=private" },
 			"Get <tm>" + LookupPath + "?dns=acme: answered 302 with a Location that does not parse"},
 		{"a route of its origin with an @ in the path that redirects to another port", func(tm *httptest.Server) string {
@@ -93,6 +95,13 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 			tm = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == LookupPath {
 					http.Redirect(w, r, tc.location(tm), http.StatusFound)
+					return
+				}
+				if r.URL.Path == "/garbled" {
+					if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+						_, _ = conn.Write([]byte("garbled\r\n\r\n"))
+						_ = conn.Close()
+					}
 					return
 				}
 				if r.URL.Path == "/m@x" {

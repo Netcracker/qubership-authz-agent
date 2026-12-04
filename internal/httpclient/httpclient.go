@@ -262,7 +262,11 @@ type answeredBy struct {
 
 func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.rt.RoundTrip(req)
-	if err == nil && redirects(req, resp) {
+	first := req
+	if l, ok := req.Context().Value(lastKey{}).(*last); ok {
+		first = l.first
+	}
+	if err == nil && redirects(first, resp) {
 		if loc := resp.Header.Get("Location"); loc != "" {
 			if _, perr := req.URL.Parse(loc); perr != nil {
 				// net/http would fail the same way, with the Location in
@@ -280,15 +284,17 @@ func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// redirects reports whether net/http follows resp, the answer to req, as a
-// redirect where its Location parses: a 301, 302, or 303, or a 307 or 308
-// of a request whose body it can send again.
-func redirects(req *http.Request, resp *http.Response) bool {
+// redirects reports whether net/http follows resp as a redirect where its
+// Location parses: a 301, 302, or 303, or a 307 or 308 where first, the
+// request the caller sent, has a body net/http can send again. net/http
+// asks that of the request the caller sent, not of the request that got
+// resp.
+func redirects(first *http.Request, resp *http.Response) bool {
 	switch resp.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther:
 		return true
 	case http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return req.GetBody != nil || req.Body == nil || req.Body == http.NoBody
+		return first.GetBody != nil || first.Body == nil || first.Body == http.NoBody
 	}
 	return false
 }
@@ -333,7 +339,7 @@ func keepBody(next, first *http.Request) error {
 // Location does not parse fails with an error whose text does not quote
 // the Location.
 func Do(c *Client, req *http.Request) (resp *http.Response, at At, err error) {
-	l := &last{}
+	l := &last{first: req}
 	resp, err = c.c.Do(req.WithContext(context.WithValue(req.Context(), lastKey{}, l)))
 	if err == nil {
 		return resp, AtOf(resp.Request), nil
@@ -350,11 +356,12 @@ func Do(c *Client, req *http.Request) (resp *http.Response, at At, err error) {
 // lastKey is the context key of the [last] of a call of [Do].
 type lastKey struct{}
 
-// last holds the last request that the client of a call of [Do] made for
-// a redirect it follows, nil before one. net/http makes those requests one
-// after another, each with the context of the request Do sent.
+// last holds the request a call of [Do] sent, first, and the last request
+// that its client made for a redirect it follows, req, nil before one.
+// net/http makes those requests one after another, each with the context of
+// the request Do sent.
 type last struct {
-	req *http.Request
+	first, req *http.Request
 }
 
 // asciiEqualFold reports whether a and b are equal with ASCII letters

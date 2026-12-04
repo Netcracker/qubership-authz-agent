@@ -564,6 +564,37 @@ func TestDo_FailsARedirectWhoseLocationDoesNotParseWithoutQuotingIt(t *testing.T
 	}
 }
 
+// A 307 after a 303 of a POST whose body net/http cannot send again is
+// returned as an answer, as net/http returns it, whatever its Location
+// holds: net/http decides by the request the caller sent.
+func TestDo_ReturnsA307ThatNetHTTPDoesNotFollowWhateverItsLocation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			w.Header().Set("Location", "/to")
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
+		w.Header().Set("Location", "http://h/%zz")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/from", strings.NewReader(attributes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.GetBody = nil
+
+	resp, at, err := Do(New(0, nil, nil), req)
+
+	if err != nil || resp.StatusCode != http.StatusTemporaryRedirect || at.URL.String() != srv.URL+"/to" {
+		t.Errorf("POST %s/from, 303 to /to, 307 there: answer %v at %v, error %v; want the 307 at %s/to",
+			srv.URL, resp, at.URL, err, srv.URL)
+	}
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+}
+
 // roundTrip is an [http.RoundTripper] made of a function.
 type roundTrip func(*http.Request) (*http.Response, error)
 
