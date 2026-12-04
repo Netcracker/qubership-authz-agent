@@ -155,10 +155,12 @@ func atOutsideUserinfo(u *url.URL) bool {
 	return strings.Contains(c.String(), "@")
 }
 
-// Origin returns the scheme, the host, and the port of u, [Clip]ped. Where
-// u holds an @ outside its user information, the host may hold part of a
-// password, and [ShownURL] and [RedirectError.Error] show [HiddenURL] in
-// its place.
+// Origin returns the scheme, the host, and the port of u, [Clip]ped, as a
+// key, such as the way a PIP fails in internal/regobuiltins, which no
+// message prints. A message shows a url through [ShownURL]: where u holds
+// an @ outside its user information, the host may hold part of a password,
+// and Origin does not hide it. [RedirectError.Error] alone prints Origin,
+// for a Location that ShownURL would not hide.
 func Origin(u *url.URL) string {
 	return Clip(u.Scheme + "://" + u.Host)
 }
