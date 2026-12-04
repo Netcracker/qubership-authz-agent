@@ -363,8 +363,8 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 	}
 }
 
-// A customPredicate parameter that denies every row of the filter whatever
-// the request holds is a failure of its policy, which names the rule and the
+// A customPredicate parameter that fails the filter wherever its rule is
+// reached is a failure of its policy, which names the rule and the
 // parameter: a list, an object, and text whose first word is empty. A
 // parameter that names a source, names none, or is a scalar fails nothing.
 func TestACustomPredicateParameterThatFailsTheFilterFailsItsPolicy(t *testing.T) {

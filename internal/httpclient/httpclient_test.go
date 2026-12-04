@@ -844,9 +844,9 @@ func TestDo_KeepsAURLHiddenWhereTheTransportAnswersEveryStepWithOneResponse(t *t
 	hidden := HiddenURL
 	for _, tc := range []struct {
 		name      string
-		locations map[string]string // the Location of the answer to each path
+		locations map[string]string // the Location of the answer to each path; none answers 404
 		hook      []string          // to.Text of each call of the hook
-		err       string
+		err       string            // the error of Do, none where its last answer is 404
 	}{
 		{"the first redirect hides",
 			map[string]string{"/s": "/a@b/../c1", "/c1": "/c2", "/c2": off},
@@ -856,6 +856,9 @@ func TestDo_KeepsAURLHiddenWhereTheTransportAnswersEveryStepWithOneResponse(t *t
 			map[string]string{"/s": "/c1", "/c1": "/a@b/../c2", "/c2": "/c3", "/c3": off},
 			[]string{"http://pip.test", hidden, hidden, hidden},
 			hidden + " answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
+		{"the first redirect hides, and the chain ends in an answer",
+			map[string]string{"/s": "/a@b/../c1", "/c1": "/c2"},
+			[]string{hidden, hidden}, ""},
 		{"no redirect hides",
 			map[string]string{"/s": "/c1", "/c1": "/c2", "/c2": off},
 			[]string{"http://pip.test", "http://pip.test", "http://other.test"},
@@ -866,7 +869,12 @@ func TestDo_KeepsAURLHiddenWhereTheTransportAnswersEveryStepWithOneResponse(t *t
 			var hooked []string
 			c := New(0, roundTrip(func(r *http.Request) (*http.Response, error) {
 				shared.Request = r
-				shared.Header.Set("Location", tc.locations[r.URL.Path])
+				loc, ok := tc.locations[r.URL.Path]
+				shared.StatusCode = http.StatusFound
+				if !ok {
+					shared.StatusCode = http.StatusNotFound
+				}
+				shared.Header.Set("Location", loc)
 				return shared, nil
 			}), func(_ *http.Request, _ []*http.Request, to At, _ *RedirectError) {
 				hooked = append(hooked, to.Text(ShownURL))
@@ -876,13 +884,16 @@ func TestDo_KeepsAURLHiddenWhereTheTransportAnswersEveryStepWithOneResponse(t *t
 				t.Fatal(err)
 			}
 
-			_, at, err := Do(c, req)
+			resp, at, err := Do(c, req)
 
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
 			if !slices.Equal(hooked, tc.hook) {
 				t.Errorf("the hook saw %q, want %q", hooked, tc.hook)
 			}
-			if err == nil || err.Error() != tc.err {
-				t.Errorf("Do: %v, want %s", err, tc.err)
+			if got := fmt.Sprint(err); tc.err == "" && err != nil || tc.err != "" && got != tc.err {
+				t.Errorf("Do: %v, want %q", err, tc.err)
 			}
 			if want := tc.hook[len(tc.hook)-1]; at.Text(ShownURL) != want {
 				t.Errorf("Do: at = %s, want %s", at.Text(ShownURL), want)
@@ -911,6 +922,8 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/r"):
 			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/next"}},
 				Body: http.NoBody, Request: r}, nil
+		case strings.HasPrefix(r.URL.Path, "/odd"):
+			return nil, oddError{r.URL.Host}
 		case strings.HasPrefix(r.URL.Path, "/broken"):
 			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://h/%zz"}},
 				Body: http.NoBody, Request: r}, nil
@@ -930,6 +943,10 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 			"the host name did not resolve", nil},
 		{"a Location that does not parse after a url with an @", "http://reader:123/broken@host",
 			"answered 302 with a Location that does not parse", nil},
+		{"an error of a type the client does not know at a url the agent sent with an @ in its path",
+			"http://reader:123/odd@host", "the request failed (httpclient.oddError)", nil},
+		{"an error of a type the client does not know at a url the agent sent that is shown", "http://pip.test/odd",
+			"odd failure at pip.test", nil},
 		{"a DNS error at a url the agent sent that is shown", "http://pip.test/plain",
 			"lookup pip.test: no such host", nil},
 		{"a refused connection at a url the agent sent that is shown", "http://" + closed + "/plain",
@@ -959,3 +976,9 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 		})
 	}
 }
+
+// oddError is a transport error of a type the client does not know, whose
+// text names the host.
+type oddError struct{ host string }
+
+func (e oddError) Error() string { return "odd failure at " + e.host }

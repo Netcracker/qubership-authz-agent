@@ -1817,8 +1817,9 @@ func TestPIPLog_CountsARefusedCallOncePerDecisionRequest(t *testing.T) {
 }
 
 // Beside a url the warning hides, the cause of a transport failure names
-// its kind alone, since the text of a DNS or dial error names the host and
-// the port, which url.Parse read from what may be a password, as in
+// its kind alone, in the warning and in the error the call returns, since
+// the text of a DNS or dial error names the host and the port, which
+// url.Parse read from what may be a password, as in
 // http://reader:123/x@host. Beside a url it shows, the cause is kept whole.
 func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1839,6 +1840,8 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
 				Body: io.NopCloser(iotest.ErrReader(&net.OpError{Op: "read", Net: "tcp",
 					Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}, Err: syscall.ECONNRESET}))}, nil
+		case strings.HasPrefix(r.URL.Path, "/odd"):
+			return nil, oddError{r.URL.Host}
 		}
 		return nil, &net.DNSError{Err: "no such host", Name: r.URL.Hostname(), IsNotFound: true}
 	})
@@ -1853,33 +1856,57 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 	hidden := httpclient.HiddenURL
 	for _, tc := range []struct {
 		name, url string
-		want      records
+		sent      string // the url the returned error names
+		cause     string
+		redirect  string // the warning of a followed redirect, if any
+		at        string // the url the warning of the failure names
 	}{
-		{"a DNS error at a url with an @ in its path", "http://reader:123/x@host",
-			records{failed(hidden, "the host name did not resolve")}},
-		{"a refused connection at a url with an @ in its path", "http://127.0.0.1:" + port + "/x@host",
-			records{failed(hidden, "connection refused")}},
-		{"a DNS error at a url a redirect made after a url with an @", "http://reader:123/r@host",
-			records{followed(hidden, hidden), failed(hidden, "the host name did not resolve")}},
-		{"a read of the answer at a url with an @ that breaks off", "http://reader:123/body@host",
-			records{failed(hidden, "read the response: connection reset by peer")}},
-		{"a DNS error at a url that is shown", "http://pip.test/plain",
-			records{failed("http://pip.test/plain", "lookup pip.test: no such host")}},
-		{"a refused connection at a url that is shown", "http://" + closed + "/plain",
-			records{failed("http://"+closed+"/plain", "dial tcp "+closed+": connect: connection refused")}},
-		{"a DNS error at a url a redirect made that is shown", "http://pip.test/r",
-			records{followed("http://pip.test/r", "http://pip.test"), failed("http://pip.test", "lookup pip.test: no such host")}},
+		{"a DNS error at a url with an @ in its path", "http://reader:123/x@host", hidden,
+			"the host name did not resolve", "", hidden},
+		{"a refused connection at a url with an @ in its path", "http://127.0.0.1:" + port + "/x@host", hidden,
+			"connection refused", "", hidden},
+		{"a DNS error at a url a redirect made after a url with an @", "http://reader:123/r@host", hidden,
+			"the host name did not resolve", followed(hidden, hidden), hidden},
+		{"a read of the answer at a url with an @ that breaks off", "http://reader:123/body@host", hidden,
+			"read the response: connection reset by peer", "", hidden},
+		{"an error of a type the agent does not know at a url with an @", "http://reader:123/odd@host", hidden,
+			"the request failed (regobuiltins.oddError)", "", hidden},
+		{"a DNS error at a url that is shown", "http://pip.test/plain", "http://pip.test/plain",
+			"lookup pip.test: no such host", "", "http://pip.test/plain"},
+		{"a refused connection at a url that is shown", "http://" + closed + "/plain", "http://" + closed + "/plain",
+			"dial tcp " + closed + ": connect: connection refused", "", "http://" + closed + "/plain"},
+		{"an error of a type the agent does not know at a url that is shown", "http://pip.test/odd",
+			"http://pip.test/odd", "odd failure at pip.test", "", "http://pip.test/odd"},
+		{"a DNS error at a url a redirect made that is shown", "http://pip.test/r", "http://pip.test/r",
+			"lookup pip.test: no such host", followed("http://pip.test/r", "http://pip.test"), "http://pip.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log records
 			h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Transport: rt}
 
-			_, _ = sendEval(t, WithCalls(h.Context(context.Background())),
+			resp, err := sendEval(t, WithCalls(h.Context(context.Background())),
 				`nc.http.send({"url": "`+tc.url+`", "pip": "subject.a", "raise_error": false})`)
 
-			if !slices.Equal(log, tc.want) {
-				t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(tc.want, "\n"))
+			if err != nil {
+				t.Fatalf("nc.http.send(%s): %v, want a response", tc.url, err)
+			}
+			want := records{failed(tc.at, tc.cause)}
+			if tc.redirect != "" {
+				want = records{tc.redirect, want[0]}
+			}
+			if !slices.Equal(log, want) {
+				t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+			}
+			message := `"nc.http.send GET ` + tc.sent + ` for PIP subject.a: ` + tc.cause + `"`
+			if got := resp.Get(ast.StringTerm("error")).Get(ast.StringTerm("message")); got.String() != message {
+				t.Errorf("error message = %v, want %s", got, message)
 			}
 		})
 	}
 }
+
+// oddError is a transport error of a type the agent does not know, whose
+// text names the host.
+type oddError struct{ host string }
+
+func (e oddError) Error() string { return "odd failure at " + e.host }
