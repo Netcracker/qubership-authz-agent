@@ -329,9 +329,11 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 #
 # Rules: <node>_<b><x>_K holds when bound b (lo, hi) of the node equals x (P
 # permit, D deny), <node>_loE_K where failed holds at or below the node, and
-# <node>_hiQ_K where the value of the node may depend on a set or a policy
-# the agent never executes, or on subject allowed or denied over a decision
-# that may be unknown, under targets that are not false;
+# <node>_hiQ_K where the value of the node, a permit or a denial, may depend
+# on a set or a policy the agent never executes, or on subject allowed or
+# denied over a decision that may be unknown, under targets that are not
+# false; the hi permit bound of the node reads <node>_hiQ_K only where the
+# node may permit;
 # <node>_in_<b><x>_K when its children combine to x, and
 # <node>_any_<b><x> when some child of the node has bound b equal to x; for
 # an iterate, <node>_pass_<b><x>(p) is that bound in pass p. Where the set
