@@ -17,7 +17,6 @@ package policyir
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -130,22 +129,13 @@ func trueCondition(place Place) *Condition {
 // isolatedTarget is the target at place of a set or a policy the agent does
 // not evaluate, whose own target c is kept: c, or the condition true where c
 // holds a form that [conditionRefused] refuses or [Tree.Unsupported] would
-// list, or, in a node under an iterate (inIterate), subject allowed or
-// subject denied, which the generator does not translate in a pass. The
-// node's decision is then an unknown value under every target, so the form
-// rejects no tenant.
-func isolatedTarget(c *Condition, place Place, inIterate bool) *Condition {
+// list. The node's decision is then an unknown value under every target, so
+// the form rejects no tenant. A form the tree keeps and the generator refuses
+// is the generator's to replace.
+func isolatedTarget(c *Condition, place Place) *Condition {
 	untranslated := conditionRefused(c) != ""
 	if c != nil {
 		eachUnsupported(c, func(Unsupported) { untranslated = true })
-		if inIterate {
-			for _, d := range c.Disjuncts {
-				untranslated = untranslated || slices.ContainsFunc(d, func(a Atom) bool {
-					_, ok := a.(Access)
-					return ok
-				})
-			}
-		}
 	}
 	if untranslated {
 		return trueCondition(place)

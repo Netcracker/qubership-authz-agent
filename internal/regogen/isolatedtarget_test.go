@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -97,6 +98,73 @@ func TestAnUnevaluatedNodeWithAnUntranslatableTargetRejectsNoTenant(t *testing.T
 				}
 			})
 		}
+	}
+}
+
+// A set or a policy the agent does not evaluate, whose target reads a source
+// whose declaration the agent refuses, rejects no tenant: its target is true
+// (ADR-0100 R15), and the module reads neither that source nor a source the
+// target reads before it. The same target on a set the agent evaluates still
+// rejects the tenant.
+func TestAnUnevaluatedNodeWhoseTargetReadsARefusedSourceRejectsNoTenant(t *testing.T) {
+	const target = "subject.g == 'b' AND subject.x == 'a'"
+	for _, src := range []struct {
+		name string
+		pips string // the declarations of subject.x, and of what it reads
+	}{
+		{"a GENERAL PIP of a jsonPath the agent does not read",
+			`{"tenantId": "t1", "name": "subject.x", "pipType": "GENERAL", "url": "http://x", "type": "JSON", ` +
+				`"jsonPath": "groups[?(!@.off)].a"}`},
+		{"a GENERAL PIP whose requestAttributes read a resource path the agent does not read",
+			`{"tenantId": "t1", "name": "subject.x", "pipType": "GENERAL", "url": "http://x", ` +
+				`"requestAttributes": {"r": "${resource.a[(@.length-1)]}"}}`},
+		{"a TOKEN PIP of a claim the agent does not read",
+			`{"tenantId": "t1", "name": "subject.x", "pipType": "TOKEN", "claim": "groups[?(!@.off)].a"}`},
+		{"a GENERAL PIP whose requestAttributes read such a TOKEN PIP",
+			`{"tenantId": "t1", "name": "subject.x", "pipType": "GENERAL", "url": "http://x", ` +
+				`"requestAttributes": {"t": "${subject.t}"}}, ` +
+				`{"tenantId": "t1", "name": "subject.t", "pipType": "TOKEN", "claim": "groups[?(!@.off)].a"}`},
+	} {
+		pips := railPIPg + ", " + src.pips
+		for _, iso := range isolatedShapes(target) {
+			t.Run(src.name+", "+iso.name, func(t *testing.T) {
+				for _, c := range []struct {
+					name     string
+					sets     []string
+					allow    bool
+					decision string
+				}{
+					{"beside a set that permits", append([]string{railAllowSet}, iso.sets...), true, "permit"},
+					{"alone", iso.sets, false, "unknown"},
+				} {
+					allow, decision, err := railAnswerOf(t, c.sets, railAnswered, pips, "")
+					if err != nil {
+						t.Fatalf("%s: %v", c.name, err)
+					}
+					if allow != c.allow || decision != c.decision {
+						t.Errorf("%s: allow(read) = %v, decision = %v; want %v, %s", c.name, allow, decision,
+							c.allow, c.decision)
+					}
+				}
+				m, err := railModule(t, iso.sets, pips)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, r := range m.Refs {
+					if r.Key == `["subj","g"]` || r.Key == `["subj","x"]` {
+						t.Errorf("the module reads %s, which only the target of the node it does not evaluate reads",
+							r.Key)
+					}
+				}
+			})
+		}
+		t.Run(src.name+", control: a set the agent evaluates", func(t *testing.T) {
+			_, err := railModule(t, []string{railSet("s", target, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy})},
+				pips)
+			if rej := (*RejectedError)(nil); !errors.As(err, &rej) {
+				t.Errorf("Generate: err = %v, want a *RejectedError", err)
+			}
+		})
 	}
 }
 

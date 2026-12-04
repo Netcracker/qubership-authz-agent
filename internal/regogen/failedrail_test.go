@@ -294,24 +294,24 @@ func railAnswer(t *testing.T, sets []string, src railSource) (allow bool, decisi
 // h; with h "" there is no such PIP.
 func railAnswerWith(t *testing.T, sets []string, src railSource, h string) (allow bool, decision any, err error) {
 	t.Helper()
-	pips := `{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+	pips := railPIPg
 	if h != "" {
 		pips += `, {"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
 	}
-	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`),
-		[]byte(`{"pips": [`+pips+`]}`))
+	return railAnswerOf(t, sets, src, pips, h)
+}
+
+// railPIPg is the declaration of the GENERAL PIP subject.g that [railAnswer]
+// answers.
+const railPIPg = `{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
+
+// railAnswerOf is [railAnswerWith] over the PIP declarations pips, a comma-
+// separated list of JSON objects.
+func railAnswerOf(t *testing.T, sets []string, src railSource, pips, h string) (allow bool, decision any, err error) {
+	t.Helper()
+	m, err := railModule(t, sets, pips)
 	if err != nil {
-		return false, nil, fmt.Errorf("FromRegular: %w", err)
-	}
-	tree, ok := exp.Trees["t1"]
-	if !ok {
-		return false, nil, fmt.Errorf("no tree of t1: failed %v, dropped %v", exp.Failed, exp.Dropped)
-	}
-	opt := DefaultOptions()
-	opt.Groups, opt.Decision = true, true
-	m, err := Generate(tree, table(t), opt)
-	if err != nil {
-		return false, nil, fmt.Errorf("Generate: %w", err)
+		return false, nil, err
 	}
 	body := Body{Operation: "read", ResourceType: "doc", Resource: mustDecode(t, `{"p": "a"}`), HasResource: true}
 	values := map[string]Resolved{}
@@ -340,6 +340,28 @@ func railAnswerWith(t *testing.T, sets []string, src railSource, h string) (allo
 	}
 	req := Request{Body: body, Values: values, Scope: scope}
 	return evalModule(t, m, req), evalRule(t, m, req, "decision"), nil
+}
+
+// railModule generates the module of tenant t1 of the sets given over the PIP
+// declarations pips, with groups and the decision.
+func railModule(t *testing.T, sets []string, pips string) (*Module, error) {
+	t.Helper()
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`),
+		[]byte(`{"pips": [`+pips+`]}`))
+	if err != nil {
+		return nil, fmt.Errorf("FromRegular: %w", err)
+	}
+	tree, ok := exp.Trees["t1"]
+	if !ok {
+		return nil, fmt.Errorf("no tree of t1: failed %v, dropped %v", exp.Failed, exp.Dropped)
+	}
+	opt := DefaultOptions()
+	opt.Groups, opt.Decision = true, true
+	m, err := Generate(tree, table(t), opt)
+	if err != nil {
+		return nil, fmt.Errorf("Generate: %w", err)
+	}
+	return m, nil
 }
 
 // TestAFailedPartDeniesBesideAPermitAndAnUnknownOneOnlyWhereTheAnswerDependsOnIt

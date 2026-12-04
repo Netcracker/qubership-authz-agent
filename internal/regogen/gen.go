@@ -726,18 +726,19 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	g.where = whereNow{set: s.ID, label: label}
 	g.source(label, parent, nodeHead("set", s.ID, s.Name, string(s.Algorithm)),
 		"target: "+condText(s.Target))
-	tgt, err := g.cond(s.Target, spectables.PlaceSetTarget, "")
+	reason := s.AlwaysFails
+	if s.Isolated != "" {
+		reason = "isolated: " + s.Isolated
+	}
+	own := failureOf(reason, s.Iterate != nil)
+	tgt, err := g.target(s.Target, spectables.PlaceSetTarget, own == unknownAlways)
 	if err != nil {
 		return nil, err
 	}
 	savedUnder := g.underFailed
 	g.underFailed = savedUnder || tgt.fails
 	defer func() { g.underFailed = savedUnder }()
-	reason := s.AlwaysFails
-	if s.Isolated != "" {
-		reason = "isolated: " + s.Isolated
-	}
-	if own := failureOf(reason, s.Iterate != nil); own == unknownAlways {
+	if own == unknownAlways {
 		g.fail(Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)})
 		return &node{kind: kindUnknown, id: id, tgt: tgt, own: own, underFailed: g.underFailed}, nil
 	}
@@ -763,6 +764,34 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		return nil, err
 	}
 	return n, nil
+}
+
+// target translates the target c at place of a set or a policy. Where the
+// node's own decision is an unknown value under every target (unknown), a
+// target with a form the agent does not translate is the condition true
+// (ADR-0100 R15) and rejects no tenant. The references, failures, and leaf
+// reports its translation added before the rejection are dropped with it, so
+// the module neither resolves nor calls an operand no rule reads.
+func (g *gen) target(c *policyir.Condition, place spectables.Place, unknown bool) (*cond, error) {
+	if !unknown {
+		return g.cond(c, place, "")
+	}
+	refs, report := len(g.refList), len(g.report)
+	failures := slices.Clone(g.failures)
+	tgt, err := g.cond(c, place, "")
+	if rej := (*RejectedError)(nil); !errors.As(err, &rej) {
+		return tgt, err
+	}
+	for _, r := range g.refList[refs:] {
+		delete(g.refs, r.Key)
+		delete(g.vars, r.Var)
+	}
+	for _, f := range g.failures[len(failures):] {
+		f.Filter = false
+		delete(g.failureAt, f)
+	}
+	g.refList, g.report, g.failures = g.refList[:refs], g.report[:report], failures
+	return g.constCond(true), nil
 }
 
 // setKids translates the policies and the nested sets of s, whose node has
@@ -791,18 +820,19 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	g.where = whereNow{set: set, policy: p.ID, label: label}
 	g.source(label, parent, nodeHead("policy", p.ID, p.Name, string(p.Algorithm)),
 		"target: "+condText(p.Target))
-	tgt, err := g.cond(p.Target, spectables.PlacePolicyTarget, "")
+	reason := ""
+	if p.Isolated != "" {
+		reason = "isolated: " + p.Isolated
+	}
+	own := failureOf(reason, false)
+	tgt, err := g.target(p.Target, spectables.PlacePolicyTarget, own == unknownAlways)
 	if err != nil {
 		return nil, err
 	}
 	savedUnder := g.underFailed
 	g.underFailed = savedUnder || tgt.fails
 	defer func() { g.underFailed = savedUnder }()
-	reason := ""
-	if p.Isolated != "" {
-		reason = "isolated: " + p.Isolated
-	}
-	if own := failureOf(reason, false); own == unknownAlways {
+	if own == unknownAlways {
 		g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)})
 		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: own, underFailed: g.underFailed}, nil
 	}
