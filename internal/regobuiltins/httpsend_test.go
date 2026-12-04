@@ -761,12 +761,12 @@ func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 	for _, tc := range []struct {
 		name, url, want string
 	}{
-		{"another host", fromHTTP.URL, "redirect to " + otherHost + " not followed: another host"},
-		{"another port", toAnotherPort.URL, "redirect to " + target.URL + " not followed: another port"},
+		{"another host", fromHTTP.URL, " answered 302 with a redirect to " + otherHost + ", which is not followed: another host"},
+		{"another port", toAnotherPort.URL, " answered 302 with a redirect to " + target.URL + ", which is not followed: another port"},
 		{"http to https on another port", toHTTPSOnItsPort.URL,
-			"redirect to " + tlsTarget.URL + " not followed: another scheme"},
-		{"http to https on port 443", toHTTPS.URL, "redirect to https://127.0.0.1 not followed: another scheme"},
-		{"https to http", fromHTTPS.URL, "redirect to " + target.URL + " not followed: another scheme"},
+			" answered 302 with a redirect to " + tlsTarget.URL + ", which is not followed: another scheme"},
+		{"http to https on port 443", toHTTPS.URL, " answered 302 with a redirect to https://127.0.0.1, which is not followed: another scheme"},
+		{"https to http", fromHTTPS.URL, " answered 302 with a redirect to " + target.URL + ", which is not followed: another scheme"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got = nil
@@ -774,8 +774,8 @@ func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 
 			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
 
-			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
-				t.Errorf("nc.http.send(%s) = error %v, want one that ends with %q", tc.url, err, tc.want)
+			if want := tc.url + tc.want; err == nil || !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("nc.http.send(%s) = error %v, want one that ends with %q", tc.url, err, want)
 			}
 			if len(got) != 0 {
 				t.Errorf("the Location received %+v, want no request", got)
@@ -1168,6 +1168,105 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 	}
 }
 
+// The warning of a call that the timeout of HTTP ends names its setting and
+// both ways out, whether the answer or its body is late. A timeout the
+// request names, a shorter Timeout of the Client, and a deadline its
+// transport reports before the timeout of HTTP passes are no setting of the
+// agent, and their warnings name none.
+func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/body":
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+				Body: stallingBody{r.Context()}}, nil
+		case "/headers":
+			// as net/http's ResponseHeaderTimeout reports it
+			return nil, fmt.Errorf("timeout awaiting response headers: %w", context.DeadlineExceeded)
+		}
+		<-r.Context().Done()
+		return nil, context.Cause(r.Context())
+	})
+	call := func(path, timeout string) string {
+		own := ""
+		if timeout != "" {
+			own = `, "timeout": "` + timeout + `"`
+		}
+		return `nc.http.send({"url": "http://pip.test` + path + `", "pip": "subject.a", "raise_error": false` + own + `})`
+	}
+	for _, tc := range []struct {
+		name          string
+		call          string
+		clientTimeout time.Duration
+		want          string
+	}{
+		{"no answer within the timeout of HTTP", call("/answer", ""), 0, `warn: PIP "subject.a": the call of ` +
+			`http://pip.test/answer failed (no response within 50ms, the AUTHZ_PIP_TIMEOUT of the agent), so the ` +
+			`PIP fails until a call of it answers; make the service answer within 50ms, or raise AUTHZ_PIP_TIMEOUT ` +
+			`if its calls take longer`},
+		{"no complete body within the timeout of HTTP", call("/body", ""), 0, `warn: PIP "subject.a": the call ` +
+			`of http://pip.test/body failed (no complete response within 50ms, the AUTHZ_PIP_TIMEOUT of the ` +
+			`agent), so the PIP fails until a call of it answers; make the service answer within 50ms, or raise ` +
+			`AUTHZ_PIP_TIMEOUT if its calls take longer`},
+		{"no answer within the timeout the request names", call("/answer", "40ms"), 0, `warn: PIP "subject.a": ` +
+			`the call of http://pip.test/answer failed (no response within 40ms), so the PIP fails until a call ` +
+			`of it answers`},
+		{"no answer within the shorter Timeout of the Client", call("/answer", ""), 30 * time.Millisecond,
+			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 30ms), so the ` +
+				`PIP fails until a call of it answers`},
+		{"a deadline of the transport before the timeout of HTTP", call("/headers", ""), 0, `warn: PIP ` +
+			`"subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the PIP fails ` +
+			`until a call of it answers`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log records
+				h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: 50 * time.Millisecond,
+					TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Client: &http.Client{Transport: rt, Timeout: tc.clientTimeout}}
+
+				_, _ = sendEval(t, h.Context(context.Background()), tc.call)
+
+				if want := (records{tc.want}); !slices.Equal(log, want) {
+					t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+				}
+			})
+		})
+	}
+}
+
+// A timeout of HTTP that follows a deadline of the transport at the same
+// origin warns again with its setting: the first warning names none, and
+// would otherwise stand for both.
+func TestPIPLog_WarnsOfTheSettingAfterATimeoutThatNamesNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/headers" {
+				return nil, fmt.Errorf("timeout awaiting response headers: %w", context.DeadlineExceeded)
+			}
+			<-r.Context().Done()
+			return nil, context.Cause(r.Context())
+		})
+		var log records
+		h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: 50 * time.Millisecond,
+			TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Client: &http.Client{Transport: rt}}
+		ctx := h.Context(context.Background())
+
+		for _, path := range []string{"/headers", "/answer"} {
+			_, _ = sendEval(t, ctx, `nc.http.send({"url": "http://pip.test`+path+`", "pip": "subject.a", "raise_error": false})`)
+		}
+
+		want := records{
+			`warn: PIP "subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the ` +
+				`PIP fails until a call of it answers`,
+			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 50ms, the ` +
+				`AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service ` +
+				`answer within 50ms, or raise AUTHZ_PIP_TIMEOUT if its calls take longer`,
+		}
+		if !slices.Equal(log, want) {
+			t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
 // A url nc.http.send refuses, and one the generated module refuses for a
 // value put into it, fail their PIP without a call, are counted with the
 // outcome url, and warn once for each PIP and kind of reason: two values
@@ -1235,7 +1334,8 @@ func (w *records) Warnf(format string, args ...any) {
 
 // PIPLog counts every redirect by PIP and outcome, and warns once for
 // each pair of a PIP and the origin of a Location, whatever its path and
-// query.
+// query. The warning of a refused redirect names the url that answered with
+// it, here the one a followed redirect reached, not the url of the PIP.
 func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1243,6 +1343,8 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 			redirecting(http.StatusFound, "/to?"+r.URL.RawQuery)(w, r)
 		case "/from/u2":
 			redirecting(http.StatusFound, "/to/u2")(w, r)
+		case "/start":
+			redirecting(http.StatusFound, "/away")(w, r)
 		case "/away":
 			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/to")(w, r)
 		default:
@@ -1253,11 +1355,11 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	pipLog := NewPIPLog(&log)
 	ctx := (&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background())
 
-	for _, path := range []string{"/from?u=1", "/from?u=2", "/from/u2", "/away", "/away"} {
+	for _, path := range []string{"/from?u=1", "/from?u=2", "/from/u2", "/start", "/away"} {
 		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false})`)
 	}
 
-	for outcome, want := range map[string]float64{"followed": 3, "another_host": 2} {
+	for outcome, want := range map[string]float64{"followed": 4, "another_host": 2} {
 		if got := testutil.ToFloat64(pipLog.redirects.WithLabelValues("", "subject.a", outcome)); got != want {
 			t.Errorf("authz_agent_pip_redirects_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
 		}
@@ -1266,8 +1368,8 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	want := records{
 		`warn: PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `/to, and the agent follows it; set the url ` +
 			`of the PIP to the address that answers`,
-		`warn: PIP "subject.a": ` + srv.URL + `/away redirects to ` + away + `/to, and the agent does not follow it ` +
-			`(another host), so the PIP fails; set the url of the PIP to the address that answers`,
+		`warn: PIP "subject.a": ` + srv.URL + `/away answered 302 with a redirect to ` + away + `/to, and the agent ` +
+			`does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers`,
 	}
 	if !slices.Equal(log, want) {
 		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))

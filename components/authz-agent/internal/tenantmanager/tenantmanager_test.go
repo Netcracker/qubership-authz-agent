@@ -52,7 +52,8 @@ func TestLookup_ATransportErrorHoldsNoPassword(t *testing.T) {
 
 // A lookup follows a redirect on the origin of the configured url, and its
 // error names the url that answered; a redirect to another host or port
-// gets no request and fails the lookup.
+// gets no request and fails the lookup with an error that names the
+// configured url that redirected.
 func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *testing.T) {
 	var other atomic.Int32
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -70,10 +71,11 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		{"a route of its origin whose answer breaks off", func(tm *httptest.Server) string { return tm.URL + "/short" },
 			"<tm>/short: read the answer: unexpected EOF"},
 		{"another port", func(*httptest.Server) string { return elsewhere.URL + "/moved" },
-			"Get " + elsewhere.URL + "/moved: redirect to " + elsewhere.URL + " not followed: another port"},
+			"<tm>" + LookupPath + " answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another host", func(*httptest.Server) string {
 			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
-		}, "Get " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved: redirect to"},
+		}, "<tm>" + LookupPath + " answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
+			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tm *httptest.Server

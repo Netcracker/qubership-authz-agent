@@ -362,6 +362,7 @@ func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
 		"authz_agent_pip_calls_total",
 		"authz_agent_pip_redirects_total",
 		"authz_agent_policy_tenants",
+		"authz_agent_policy_tenants_failing",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("registered families = %q, want %q", got, want)

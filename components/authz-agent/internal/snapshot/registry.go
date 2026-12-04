@@ -89,8 +89,8 @@ type Snapshot struct {
 	// unchanged keeps the snapshot without generating it again.
 	treeKey policyir.Key
 	q       *queries
-	// failing names the parts of Module that fail on every check request,
-	// sorted, and failingReason is the reason of a denial that rests on them
+	// failing names the parts of Module that the agent cannot evaluate and
+	// a check request reads, sorted, and failingReason is the reason of a denial that rests on them
 	// alone; failingOnce builds both at the first denial that needs them.
 	failing       []string
 	failingReason string
@@ -98,9 +98,10 @@ type Snapshot struct {
 }
 
 // failingParts returns the names [unknownReason] gives the parts of
-// s.Module that fail on every check request: a PIP by its name, a policy as
-// "policy <id>", and a set as "set <id>", sorted and without duplicates. A
-// part only check/filter reads is not among them. The slice is shared and
+// s.Module that the agent cannot evaluate, as /health lists them under
+// failures: a PIP by its name, a policy as "policy <id>", and a set as
+// "set <id>", sorted and without duplicates. A part only check/filter
+// reads is not among them. The slice is shared and
 // must not be changed.
 func (s *Snapshot) failingParts() []string {
 	s.failingOnce.Do(func() {

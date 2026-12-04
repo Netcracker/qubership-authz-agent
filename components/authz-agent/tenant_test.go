@@ -232,6 +232,32 @@ func TestDefaultTenant_WarnsAgainOnlyWhenTheLookupFailsDifferently(t *testing.T)
 	}
 }
 
+// A lookup that tenant-manager redirects to another port warns with the
+// url that redirected and says which setting to change.
+func TestDefaultTenant_WarnsOfARefusedRedirectWithTheSettingToChange(t *testing.T) {
+	var log tenantLines
+	d := newDefaultTenant("acme", "http://tenant-manager:8080", &log)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var n atomic.Int32
+	d.lookup = tenantmanager.New(d.baseURL, 0, roundTripper(func(r *http.Request) (*http.Response, error) {
+		if n.Add(1) == 2 {
+			cancel()
+		}
+		return &http.Response{StatusCode: http.StatusFound, Body: http.NoBody, Request: r,
+			Header: http.Header{"Location": {"http://tenant-manager:9090/moved"}}}, nil
+	}))
+
+	d.Run(ctx, time.Millisecond)
+
+	want := "http://tenant-manager:8080" + tenantmanager.LookupPath + " answered 302 with a redirect to " +
+		"http://tenant-manager:9090, which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base " +
+		"url whose routes answer without a redirect; retrying"
+	if len(log.warns) != 1 || !strings.Contains(log.warns[0], want) {
+		t.Errorf("warnings after a lookup redirected to another port = %q, want one that contains %q", log.warns, want)
+	}
+}
+
 func TestDefaultTenant_ResolvedOnTheFirstAttemptLogsNoFailure(t *testing.T) {
 	var log tenantLines
 	d := newDefaultTenant("acme", "http://tenant-manager:8080", &log)
@@ -288,8 +314,8 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 	refusedAt := func(location string) error {
 		to := mustParse(t, location)
 		from := &http.Request{Method: http.MethodGet, URL: mustParse(t, "http://tenant-manager:8080/x")}
-		return get(&httpclient.RedirectError{Refusal: *httpclient.Check(to, http.StatusFound, []*http.Request{from}),
-			Location: to})
+		return &httpclient.RedirectError{Refusal: *httpclient.Check(to, http.StatusFound, []*http.Request{from}),
+			From: from.URL, Status: http.StatusFound, Location: to}
 	}
 	for _, tc := range []struct {
 		name string

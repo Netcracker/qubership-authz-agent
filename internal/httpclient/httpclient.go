@@ -33,6 +33,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -92,20 +94,60 @@ func Check(to *url.URL, status int, via []*http.Request) *Refusal {
 }
 
 // Hook sees each redirect a client of [New] meets: next is the request the
-// redirect makes, via the requests before it, and refused nil where the
-// client follows the redirect. On a redirect the client follows, a Hook may
-// set headers of next, such as a token that changes between requests.
-type Hook func(next *http.Request, via []*http.Request, refused *Refusal)
+// redirect makes, via the requests before it, and refused the error [Do]
+// returns for the redirect, nil where the client follows it. On a redirect
+// the client follows, a Hook may set headers of next, such as a token that
+// changes between requests.
+type Hook func(next *http.Request, via []*http.Request, refused *RedirectError)
 
 // RedirectError is the error of [Do] for a redirect its client refuses.
 type RedirectError struct {
 	Refusal
-	// Location is the url the refused redirect names.
+	// From is the url of the request that got the redirect: the url of the
+	// request [Do] sent, or the Location of a redirect it followed.
+	From *url.URL
+	// Status is the status of the answer that redirected.
+	Status int
+	// Location is the url the refused redirect names, resolved against From.
 	Location *url.URL
 }
 
+// Error names From as [ShownURL] shows it, the status, the [Origin] of
+// Location, and why the redirect is not followed. No other part of
+// Location is named: the server that redirected writes it, and it may hold
+// values or a credential.
 func (e *RedirectError) Error() string {
-	return "redirect to " + e.Location.Scheme + "://" + e.Location.Host + " not followed: " + e.Why
+	return ShownURL(e.From) + " answered " + strconv.Itoa(e.Status) + " with a redirect to " + Origin(e.Location) +
+		", which is not followed: " + e.Why
+}
+
+// ShownURL returns u without its user information, query, and fragment,
+// [Clip]ped, for a message: the query and the user information may carry
+// a value of the caller or a credential.
+func ShownURL(u *url.URL) string {
+	c := *u
+	c.User = nil
+	c.RawQuery, c.ForceQuery = "", false
+	c.Fragment, c.RawFragment = "", ""
+	return Clip(c.String())
+}
+
+// Origin returns the scheme, the host, and the port of u, [Clip]ped.
+func Origin(u *url.URL) string {
+	return Clip(u.Scheme + "://" + u.Host)
+}
+
+// MaxURLText is the most bytes of a url that [Clip] keeps.
+const MaxURLText = 256
+
+// Clip returns s cut to [MaxURLText] bytes, with "..." in place of the
+// rest, so a url that a server writes, such as a Location, cannot grow a
+// message, or the memory that remembers one, past a bound.
+func Clip(s string) string {
+	if len(s) <= MaxURLText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:MaxURLText], "") + "..."
 }
 
 // New returns a client that sends through transport, the default transport
@@ -123,12 +165,16 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 		Transport: answeredBy{transport},
 		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			refused := Check(next.URL, next.Response.StatusCode, via)
+			var refused *RedirectError
+			if r := Check(next.URL, next.Response.StatusCode, via); r != nil {
+				refused = &RedirectError{Refusal: *r, From: via[len(via)-1].URL,
+					Status: next.Response.StatusCode, Location: next.URL}
+			}
 			if hook != nil {
 				hook(next, via, refused)
 			}
 			if refused != nil {
-				return &RedirectError{Refusal: *refused, Location: next.URL}
+				return refused
 			}
 			return keepBody(next, via[0])
 		},
@@ -187,10 +233,10 @@ func keepBody(next, first *http.Request) error {
 
 // Do sends req with c and returns the answer and the url of the request
 // that produced it, or the error and the url of the request that failed:
-// after a redirect, the Location, not the url of req. at is never nil. An
-// error is the *url.Error of the net/http client, whose text holds that url with its
-// password masked; for a refused redirect it wraps a [*RedirectError] and
-// names the Location resolved against the url it answered.
+// after a redirect, the Location, not the url of req. at is never nil. A
+// redirect c refuses fails with a [*RedirectError]; any other error is the
+// *url.Error of the net/http client, whose text holds the url that failed
+// with its password masked.
 func Do(c *Client, req *http.Request) (resp *http.Response, at *url.URL, err error) {
 	resp, err = c.c.Do(req)
 	if err == nil {
@@ -198,14 +244,12 @@ func Do(c *Client, req *http.Request) (resp *http.Response, at *url.URL, err err
 	}
 	// on a refused redirect, net/http returns the redirect itself, with its
 	// body closed, beside the error, and names the Location header as it
-	// came, relative or with a password, in the error
-	at = req.URL
+	// came, relative or with a password, in the *url.Error
 	if re, ok := errors.AsType[*RedirectError](err); ok {
-		at = re.Location
-		if ue, ok := err.(*url.Error); ok {
-			ue.URL = re.Location.Redacted()
-		}
-	} else if ue, ok := errors.AsType[*url.Error](err); ok {
+		return nil, re.Location, re
+	}
+	at = req.URL
+	if ue, ok := errors.AsType[*url.Error](err); ok {
 		if u, perr := url.Parse(ue.URL); perr == nil {
 			at = u
 		}

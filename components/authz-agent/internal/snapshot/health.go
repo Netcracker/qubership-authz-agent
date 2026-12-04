@@ -42,16 +42,16 @@ type TenantHealth struct {
 	Snapshot    string `json:"snapshot,omitempty"`
 	PublishedAt string `json:"publishedAt,omitempty"`
 	// Failures lists the parts of the published snapshot that the agent
-	// cannot evaluate: a set the legacy service never evaluates, a PIP the
-	// tenant does not declare, and the like. A PIP of them fails as a
-	// source: wherever it is reached, the decision denies with a reason
-	// that starts with [ReasonUnknown], whatever the other parts give, and a
-	// check/filter answers DENY. A set or a policy of them has an unknown
-	// decision: a resource whose answer depends on it is denied with that
-	// reason, and one that the other parts decide whatever it gives is
-	// decided by them. A part only check/filter reads, such as a parameter
-	// of a customPredicate, denies the filter alone. The rest of the tenant
-	// is served.
+	// cannot evaluate, as [regogen.Failure] describes them: a set the legacy
+	// service never evaluates, a PIP the tenant does not declare, and the
+	// like. On check/resource, a resource whose answer depends on such a part
+	// is denied with a reason that starts with [ReasonUnknown]. A PIP of them
+	// is a failed value: a rule whose condition depends on it denies the
+	// resource, whatever the other rules give. A set or a policy of them has
+	// an unknown decision: where the other parts decide the resource
+	// whichever decision it has, they decide it. A part marked
+	// [Failure.Filter] is read by check/filter alone, which answers for it as
+	// [regogen.Failure.Filter] says. The rest of the tenant is served.
 	Failures []Failure `json:"failures,omitempty"`
 	// Rejected is the rejection of the tenant's latest candidate, nil when
 	// the published snapshot is the latest candidate.
@@ -72,9 +72,9 @@ type Failure struct {
 	PIP    string `json:"pip,omitempty"`
 	Reason string `json:"reason"`
 	// Filter is set where only check/filter reads the part, such as a
-	// parameter of a customPredicate: the part denies the filter where its
-	// rule is reached, and check/resource neither reads it nor names it in a
-	// reason.
+	// parameter of a customPredicate: check/filter answers for it as
+	// [regogen.Failure.Filter] says, and check/resource neither reads it nor
+	// names it in a reason.
 	Filter bool `json:"filter,omitempty"`
 }
 

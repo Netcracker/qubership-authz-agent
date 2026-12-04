@@ -29,6 +29,8 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"authz-agent/internal/httpclient"
 )
 
 // Outcomes of a call of a PIP, the outcome label of the calls counter of
@@ -216,11 +218,6 @@ func (r *PIPLog) state(src source, create bool) *sourceState {
 	return st
 }
 
-// origin returns the scheme, the host, and the port of u, [clip]ped.
-func origin(u *url.URL) string {
-	return clip(u.Scheme + "://" + u.Host)
-}
-
 // ok counts a call of src that succeeded, and writes an informational
 // record where the last record of src reported a failure, at most once per
 // recordInterval.
@@ -279,26 +276,28 @@ func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 // record counts a redirect of the call of src from the url from to the
 // Location to, followed where refused is nil. A followed redirect warns
 // the first time src redirects to the origin of to; a refused one fails
-// the call ([PIPLog.failed]).
-func (r *PIPLog) record(src source, refused *RedirectError, from, to *url.URL) {
+// the call ([PIPLog.failed]), and its warning names the url that answered
+// with it, refused.From, which is from only for the first redirect.
+func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from, to *url.URL) {
 	if r == nil {
 		return
 	}
 	if refused != nil {
-		r.redirects.WithLabelValues(src.tenant, src.pip, refused.outcome).Inc()
-		r.failed(src, codeRedirect, "redirect "+origin(to)+" "+refused.Why, func() string {
-			return src.String() + ": " + shownPIPURL(from) + " redirects to " + shownPIPURL(to) +
+		r.redirects.WithLabelValues(src.tenant, src.pip, refused.Outcome).Inc()
+		r.failed(src, codeRedirect, "redirect "+httpclient.Origin(to)+" "+refused.Why, func() string {
+			return src.String() + ": " + httpclient.ShownURL(refused.From) + " answered " +
+				strconv.Itoa(refused.Status) + " with a redirect to " + httpclient.ShownURL(to) +
 				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
 				"of the PIP to the address that answers"
 		})
 		return
 	}
 	r.redirects.WithLabelValues(src.tenant, src.pip, redirectFollowed).Inc()
-	if r.log == nil || !r.first(warnedKey{src, "redirect", origin(to)}) {
+	if r.log == nil || !r.first(warnedKey{src, "redirect", httpclient.Origin(to)}) {
 		return
 	}
 	r.log.Warnf("%s: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
-		"that answers", src, shownPIPURL(from), shownPIPURL(to))
+		"that answers", src, httpclient.ShownURL(from), httpclient.ShownURL(to))
 }
 
 // status records a call of src answered with code by at, a status other
@@ -307,8 +306,8 @@ func (r *PIPLog) status(src source, code int, at *url.URL) {
 	if r == nil {
 		return
 	}
-	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+origin(at), func() string {
-		return src.String() + ": " + shownPIPURL(at) + " answered " + strconv.Itoa(code) +
+	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+httpclient.Origin(at), func() string {
+		return src.String() + ": " + httpclient.ShownURL(at) + " answered " + strconv.Itoa(code) +
 			", and the agent reads only 200, so the PIP fails; make the service answer 200, or set the url of " +
 			"the PIP to an address that does"
 	})
@@ -320,8 +319,8 @@ func (r *PIPLog) body(src source, at *url.URL) {
 	if r == nil {
 		return
 	}
-	r.failed(src, outcomeBody, "body "+origin(at), func() string {
-		return src.String() + ": " + shownPIPURL(at) + " answered 200 with a body that is not JSON, so the PIP " +
+	r.failed(src, outcomeBody, "body "+httpclient.Origin(at), func() string {
+		return src.String() + ": " + httpclient.ShownURL(at) + " answered 200 with a body that is not JSON, so the PIP " +
 			"fails; make the service answer JSON, or set the url of the PIP to an address that does"
 	})
 }
@@ -346,12 +345,13 @@ func (r *PIPLog) refusedURL(src source, why string) {
 	r.log.Warnf("%s: call not made (%s), so the PIP fails", src, why)
 }
 
-// NoteRefused records under ctx that call, a call of pip, was not made
+// NoteRefused notes under ctx that call, a call of pip, was not made
 // because its url, or a value put into it, is refused for why: [FailedPIPs]
 // names pip, and the [PIPLog] of the HTTP of ctx counts the call and warns
-// about it. Each record that reads the call notes it; under the cache of
-// [WithCalls] a call equal to one noted before is counted once, as a call
-// made is.
+// about it. Each rule of the generated module that reads the call notes it,
+// and so does the substitution of check/filter for a call it does not make;
+// under the cache of [WithCalls] a call equal to one noted before is
+// counted once, as a call made is.
 // For two refused calls to differ where the calls they stand for differ,
 // call carries their [CallDigest].
 func NoteRefused(ctx context.Context, call *ast.Term, pip, why string) {

@@ -55,10 +55,13 @@ var (
 // answers.
 const maxItems = 1000
 
-// errTooManyItems refuses a request of more than [maxItems] items.
-var errTooManyItems = &RequestError{Message: "the request asks about more than " + strconv.Itoa(maxItems) +
-	" items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time " +
-	"one request takes, so split the request into requests of at most " + strconv.Itoa(maxItems) + " items"}
+// errTooManyItems refuses a request of more than [maxItems] items. It
+// counts them as decisions, a word that fits the elements of
+// check/resource/bulk and the operations of bulk/operations alike.
+var errTooManyItems = &RequestError{Message: "The request asks for more than " + strconv.Itoa(maxItems) +
+	" decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or " +
+	"entry of a bulk/operations body. The limit bounds the memory and the time one request takes; split the " +
+	"request into requests of at most " + strconv.Itoa(maxItems) + " decisions."}
 
 // errEmpty is the refusal of a required field that carries no value, in the
 // words legacy uses for it.

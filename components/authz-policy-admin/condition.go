@@ -140,22 +140,29 @@ func probePolicy(set func(p *simplifiedPolicy)) simplifiedPolicy {
 // cuts it. A resourceType of exactly ALL is not probed: its set target is true.
 func targetRefusal(p simplifiedPolicy) string {
 	type field struct {
-		name, value string
-		set         func(q *simplifiedPolicy)
-		same        func(g *policyir.SimplifiedGroup) bool
+		// noun names one value of the field in a sentence
+		name, noun, value string
+		// quoted is set where the value holds a ', which ends the quoted
+		// text of a target
+		quoted bool
+		set    func(q *simplifiedPolicy)
+		same   func(g *policyir.SimplifiedGroup) bool
 	}
 	fields := []field{{
-		name: "resourceType", value: strconv.Quote(p.ResourceType),
-		set:  func(q *simplifiedPolicy) { q.ResourceType = p.ResourceType },
-		same: func(g *policyir.SimplifiedGroup) bool { return g.ResourceType == javaTrim(p.ResourceType) },
+		name: "resourceType", noun: "the resourceType", value: strconv.Quote(p.ResourceType),
+		quoted: strings.Contains(p.ResourceType, "'"),
+		set:    func(q *simplifiedPolicy) { q.ResourceType = p.ResourceType },
+		same:   func(g *policyir.SimplifiedGroup) bool { return g.ResourceType == javaTrim(p.ResourceType) },
 	}, {
-		name: "operation", value: strconv.Quote(p.Operation),
-		set:  func(q *simplifiedPolicy) { q.Operation = p.Operation },
-		same: func(g *policyir.SimplifiedGroup) bool { return g.Policies[0].Operation == p.Operation },
+		name: "operation", noun: "the operation", value: strconv.Quote(p.Operation),
+		quoted: strings.Contains(p.Operation, "'"),
+		set:    func(q *simplifiedPolicy) { q.Operation = p.Operation },
+		same:   func(g *policyir.SimplifiedGroup) bool { return g.Policies[0].Operation == p.Operation },
 	}, {
-		name: "roles", value: fmt.Sprintf("%q", p.Roles),
-		set:  func(q *simplifiedPolicy) { q.Roles = p.Roles },
-		same: func(g *policyir.SimplifiedGroup) bool { return slices.Equal(g.Policies[0].Roles, p.Roles) },
+		name: "roles", noun: "a role", value: fmt.Sprintf("%q", p.Roles),
+		quoted: slices.ContainsFunc(p.Roles, func(r string) bool { return strings.Contains(r, "'") }),
+		set:    func(q *simplifiedPolicy) { q.Roles = p.Roles },
+		same:   func(g *policyir.SimplifiedGroup) bool { return slices.Equal(g.Policies[0].Roles, p.Roles) },
 	}}
 	for _, f := range fields {
 		if f.name == "resourceType" && policyir.GlobalResourceType(p.ResourceType) {
@@ -177,6 +184,10 @@ func targetRefusal(p simplifiedPolicy) string {
 		tree := exp.Trees[probeTenant]
 		if tree == nil || len(exp.Dropped[probeTenant]) > 0 || len(tree.Simplified) != 1 ||
 			len(tree.Simplified[0].Policies) != 1 || !f.same(tree.Simplified[0]) {
+			if f.quoted {
+				return fmt.Sprintf("%s %s: a ' in %s ends the quoted text of the target %s, so the agent cannot "+
+					"read the value back from it; write %s without '", f.name, f.value, f.noun, target, f.noun)
+			}
 			return fmt.Sprintf("%s %s: the agent does not read it back from the target %s", f.name, f.value, target)
 		}
 	}

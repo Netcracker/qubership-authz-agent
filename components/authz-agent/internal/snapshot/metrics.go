@@ -27,7 +27,18 @@ var tenantsDesc = prometheus.NewDesc("authz_agent_policy_tenants",
 		"rejected, so the tenant denies every request).",
 	[]string{"snapshot"}, nil)
 
-// Collector exports the gauge authz_agent_policy_tenants of a [Registry].
+// failingDesc counts the tenants whose published snapshot has a part the
+// agent cannot evaluate, a [authz-agent/internal/regogen.Failure], which
+// the load warns of only once, when it first appears. It counts the
+// tenants the public /health counts as failing; such a tenant is also
+// counted as current or stale by tenantsDesc.
+var failingDesc = prometheus.NewDesc("authz_agent_policy_tenants_failing",
+	"Tenants of the last policy load whose published snapshot has a part the agent cannot evaluate, listed "+
+		"under failures on the internal /health.",
+	nil, nil)
+
+// Collector exports the gauges authz_agent_policy_tenants and
+// authz_agent_policy_tenants_failing of a [Registry].
 type Collector struct {
 	r *Registry
 }
@@ -36,12 +47,19 @@ type Collector struct {
 func NewCollector(r *Registry) *Collector { return &Collector{r: r} }
 
 // Describe implements [prometheus.Collector].
-func (c *Collector) Describe(ch chan<- *prometheus.Desc) { ch <- tenantsDesc }
+func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- tenantsDesc
+	ch <- failingDesc
+}
 
 // Collect implements [prometheus.Collector].
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	counts := map[string]float64{"current": 0, "stale": 0, "none": 0}
+	failing := 0.0
 	for _, th := range c.r.cur.Load().tenants {
+		if len(th.Failures) > 0 {
+			failing++
+		}
 		switch {
 		case !th.Ready:
 			counts["none"]++
@@ -54,4 +72,5 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	for state, n := range counts {
 		ch <- prometheus.MustNewConstMetric(tenantsDesc, prometheus.GaugeValue, n, state)
 	}
+	ch <- prometheus.MustNewConstMetric(failingDesc, prometheus.GaugeValue, failing)
 }

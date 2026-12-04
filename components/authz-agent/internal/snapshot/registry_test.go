@@ -1070,8 +1070,8 @@ func TestADenialOnAnUnreadSourceNamesNoPartOfTheFilterAlone(t *testing.T) {
 }
 
 // The reason of a check/resource denial on an unknown operand names each
-// failed part a check reads, and leaves out each one marked Filter, which
-// only check/filter reads.
+// part under failures that a check reads, and leaves out each one marked
+// Filter, which only check/filter reads.
 func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -1094,9 +1094,10 @@ func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T)
 	}
 }
 
-// The sources of the request and the failed parts of the snapshot are named
-// in one sorted list, each once, whichever of the two names it.
-func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongTheFailedParts(t *testing.T) {
+// The sources of the request and the parts of the snapshot that the agent
+// cannot evaluate are named in one sorted list, each once, whichever of the
+// two names it.
+func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongThePartsUnderFailures(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
 		{Policy: "p", Reason: "a list"}, {PIP: "subject.a", Reason: "not declared"}, {Set: "s", Reason: "isolated"}}}}
 	unread := []string{"subject.z", "subject.a", "entitlements"}
@@ -1106,9 +1107,9 @@ func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongTheFailedPart
 	}
 }
 
-// A denial that rests on the failed parts of the snapshot alone names them,
-// and only them.
-func TestTheReasonOfADenialOnTheFailedPartsAlone(t *testing.T) {
+// A denial that rests on the parts of the snapshot that the agent cannot
+// evaluate alone names them, and only them.
+func TestTheReasonOfADenialOnThePartsUnderFailuresAlone(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
 		{Set: "s", Reason: "isolated"}, {Policy: "p", Reason: "a list"}}}}
 	want := ReasonUnknown + ": policy p, set s"
@@ -1116,7 +1117,7 @@ func TestTheReasonOfADenialOnTheFailedPartsAlone(t *testing.T) {
 		t.Fatalf("unknownReason = %q, want %q", got, want)
 	}
 	if got := unknownReason(context.Background(), &Snapshot{Module: &regogen.Module{}}, nil); got != ReasonUnknown {
-		t.Errorf("unknownReason with no failed part = %q, want %q", got, ReasonUnknown)
+		t.Errorf("unknownReason with no part under failures = %q, want %q", got, ReasonUnknown)
 	}
 }
 

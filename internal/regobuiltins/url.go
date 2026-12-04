@@ -19,23 +19,41 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
+
+	"authz-agent/internal/httpclient"
 )
 
-// urlRefused holds the characters java.net.URI refuses in a url, so the
-// legacy service fails a call of such a url before it is made; it refuses a
-// second # too.
+// urlRefused holds the ASCII characters java.net.URI refuses in a url that
+// package net/url accepts, so the legacy service fails a call of such a url
+// before it is made; [javaURIRefuses] adds the characters above U+007F, and
+// [CheckURL] a second #.
 const urlRefused = " \"<>\\^`{|}"
 
+// javaURIRefuses reports whether r is a character above U+007F that
+// java.net.URI of JDK 21 refuses in a url: a Unicode space (categories Zs, Zl, and
+// Zp, as Character.isSpaceChar reads them) or a control from U+0080 to
+// U+009F (Character.isISOControl). Every other character above U+007F it
+// takes as written.
+func javaURIRefuses(r rune) bool {
+	return r > 0x7f && (r <= 0x9f || unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp))
+}
+
 // CheckURL returns why nc.http.send does not call the url s, nil for a url it
-// calls: s holds a character of a space, ", <, >, \, ^, `, {, |, or }, or a
-// second #; package net/url does not parse it; its scheme is other than http
-// and https; or it names no host. A load check of a url calls it too, so a url
-// that no call can reach fails at load. The error names no more of s than its
-// scheme, its port, the character it refuses, or the escape that does not
-// parse.
+// calls: s holds a space, ", <, >, \, ^, `, {, |, or }, a Unicode space or
+// a control from U+0080 to U+009F, or a second #; package net/url does not
+// parse it; its scheme is other than http and https; or it names no host. A
+// load check of a url calls it too, so a url that no call can reach fails at
+// load. The error names no more of s than its scheme, its port, the
+// character it refuses, or the escape that does not parse.
 func CheckURL(s string) error {
 	if i := strings.IndexAny(s, urlRefused); i >= 0 {
 		return fmt.Errorf("the url holds %q, which a url may not hold", s[i:i+1])
+	}
+	for _, r := range s {
+		if javaURIRefuses(r) {
+			return fmt.Errorf("the url holds %q, which a url may not hold", r)
+		}
 	}
 	if strings.Count(s, "#") > 1 {
 		return errors.New("the url holds a second #")
@@ -51,7 +69,7 @@ func CheckURL(s string) error {
 	case u.Scheme == "":
 		return errors.New("the url has no scheme; a call is made over http or https")
 	case u.Scheme != "http" && u.Scheme != "https":
-		return fmt.Errorf("the url has the scheme %s; a call is made over http or https", clip(u.Scheme))
+		return fmt.Errorf("the url has the scheme %s; a call is made over http or https", httpclient.Clip(u.Scheme))
 	case u.Hostname() == "":
 		return errors.New("the url names no host")
 	}

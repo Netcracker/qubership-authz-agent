@@ -291,11 +291,12 @@ func transportClass(err error) string {
 }
 
 // pull runs PullNow and reports its outcome as a change of state: a warning
-// when pulls start failing or fail with another cause than the previous
-// pull, a debug line for a pull that fails with the cause of the previous
-// one, and an info line, with the number of failed pulls and how long they
-// lasted, for the first pull that fetches and loads the documents after
-// them. Two failures have one cause when [failureKey] gives them one key.
+// when pulls start failing, a warning with the number of failed pulls and
+// how long they have lasted when a pull fails with another cause than the
+// previous one, a debug line for a pull that fails with the cause of the
+// previous one, and an info line, with the number of failed pulls and how
+// long they lasted, for the first pull that fetches and loads the documents
+// after them. Two failures have one cause when [failureKey] gives them one key.
 // What the load did to each tenant is reported by [Puller.PullNow].
 func (p *Puller) pull(ctx context.Context) {
 	err := p.PullNow(ctx)
@@ -323,7 +324,12 @@ func (p *Puller) pull(ctx context.Context) {
 		return
 	}
 	run.key = key
-	p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
+	if run.count == 1 {
+		p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
+		return
+	}
+	p.log.Warnf("policies: pull failed with another cause, %d failed pulls over %s, keeping the previous snapshots: %v",
+		run.count, time.Since(run.since).Round(time.Millisecond), err)
 }
 
 // partialState is what [Puller.PullNow] reports of a partial load.
@@ -462,13 +468,17 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 const maxErrorBody = 256
 
 // maxSourceBody is the largest body of a 2xx answer of the policy source
-// that [Puller.fetch] reads, in bytes; a longer body fails the fetch.
+// that [Puller.fetch] reads, 32 MiB (33554432 bytes); a longer body fails
+// the fetch. It bounds the memory one pull holds for one document.
 const maxSourceBody = 32 << 20
 
 // fetch gets path under the source URL, following the redirects
 // [httpclient.Check] admits. Its errors name the URL of the request that
-// failed or answered, a redirect target included, as [urltext.Shown] shows
-// it. A 2xx body longer than [maxSourceBody] fails the fetch.
+// failed or answered, a redirect target included. A redirect it does not
+// follow fails with an error that wraps the [*httpclient.RedirectError],
+// which names the URL that redirected, and adds AUTHZ_PAP_CLIENT_SOURCE_URL
+// as the setting to change. A 2xx body longer than [maxSourceBody] fails
+// the fetch.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
@@ -480,6 +490,10 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, at, err := httpclient.Do(p.client, req)
+	if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		return nil, keyed(path+" transport "+transportClass(err),
+			fmt.Errorf("%w; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", err))
+	}
 	if err != nil {
 		return nil, keyed(path+" transport "+transportClass(err), urltext.Error(err))
 	}
@@ -502,7 +516,10 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	if int64(len(raw)) > p.maxBody {
 		return nil, keyed(path+" too big",
-			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of a policy source response", shown, p.maxBody))
+			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of one policy source response, which "+
+				"bounds the memory a pull holds for one document; no setting raises it, so report to the maintainers "+
+				"of the agent that the %s of every tenant together exceed it", shown, p.maxBody,
+				path[strings.LastIndex(path, "/")+1:]))
 	}
 	return raw, nil
 }

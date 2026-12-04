@@ -105,7 +105,7 @@ func main() {
 	}
 	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
-		HTTP: &regobuiltins.HTTP{Token: ownToken, Timeout: cfg.PIPTimeout,
+		HTTP: &regobuiltins.HTTP{Token: ownToken, Timeout: cfg.PIPTimeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
 			Log: pipLog},
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)

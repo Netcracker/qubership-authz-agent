@@ -16,25 +16,8 @@ package regobuiltins
 
 import (
 	"net/url"
-	"strings"
 	"testing"
 )
-
-// clip keeps a text of 256 bytes, cuts one of 257, and drops a character
-// that the cut would split.
-func TestClip_CutsPast256BytesOnACharacter(t *testing.T) {
-	for _, tc := range []struct{ name, in, want string }{
-		{"256 bytes", strings.Repeat("a", 256), strings.Repeat("a", 256)},
-		{"257 bytes", strings.Repeat("a", 257), strings.Repeat("a", 256) + "..."},
-		{"a 2-byte character across byte 256", strings.Repeat("a", 255) + "é", strings.Repeat("a", 255) + "..."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := clip(tc.in); got != tc.want {
-				t.Errorf("clip(%d bytes) = %q, want %q", len(tc.in), got, tc.want)
-			}
-		})
-	}
-}
 
 func mustURL(t *testing.T, s string) *url.URL {
 	t.Helper()
