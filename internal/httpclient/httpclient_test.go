@@ -356,6 +356,48 @@ func TestDo_NamesTheResolvedLocationOfARefusedRedirect(t *testing.T) {
 	}
 }
 
+// roundTrip is an [http.RoundTripper] made of a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// A transport may answer without setting the Request of the response, and
+// Do still names the url that answered, before and after a redirect.
+func TestDo_NamesTheURLThatAnsweredWhereTheTransportSetsNoRequest(t *testing.T) {
+	// answers /from with a 302 to /to and anything else with 200, and sets
+	// no Request on either response
+	transport := roundTrip(func(req *http.Request) (*http.Response, error) {
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}
+		if req.URL.Path == "/from" {
+			resp.StatusCode = http.StatusFound
+			resp.Header.Set("Location", "/to")
+		}
+		return resp, nil
+	})
+	c := New(0, transport, nil)
+	for _, tc := range []struct{ name, url, want string }{
+		{"a direct answer", "http://pdp.example/here", "http://pdp.example/here"},
+		{"an answer after a redirect", "http://pdp.example/from", "http://pdp.example/to"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, tc.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			resp, at, err := Do(c, req)
+
+			if err != nil {
+				t.Fatalf("GET %s: %v", tc.url, err)
+			}
+			_ = resp.Body.Close()
+			if at.String() != tc.want {
+				t.Errorf("GET %s: at = %s, want %s", tc.url, at, tc.want)
+			}
+		})
+	}
+}
+
 func mustURL(t *testing.T, s string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(s)

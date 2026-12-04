@@ -116,8 +116,11 @@ func (e *RedirectError) Error() string {
 // net/http copies it, to the same host. hook, where not nil, sees every
 // redirect before the client acts on it.
 func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client {
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
 	return &Client{&http.Client{
-		Transport: transport,
+		Transport: answeredBy{transport},
 		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			refused := Check(next.URL, next.Response.StatusCode, via)
@@ -130,6 +133,21 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 			return keepBody(next, via[0])
 		},
 	}}
+}
+
+// answeredBy sends through rt and sets the Request of a response to the
+// request that got it where rt leaves it nil, as an [http.RoundTripper]
+// other than [http.Transport] may: [Do] names the url that answered from it.
+type answeredBy struct {
+	rt http.RoundTripper
+}
+
+func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.rt.RoundTrip(req)
+	if resp != nil && resp.Request == nil {
+		resp.Request = req
+	}
+	return resp, err
 }
 
 // Client is an HTTP client that follows only the redirects [Check] admits.
