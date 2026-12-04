@@ -348,10 +348,12 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # dec_<operation>_<depth>_<flag> is that flag of the decision for another
 # operation (subject allowed or denied), read from a copy of the tree whose
 # nodes are named dec_<operation>_<depth>_<label>;
-# dec_<operation>_<depth>_many holds where two or more targets of that copy
-# are unknown through a failed source, under targets that are not false, or
-# one target below an iterate is in two or more passes, and one of them is a
-# target of a node that may deny on the request.
+# dec_<operation>_<depth>_unknown holds where whether that decision permits
+# is unknown: it is on the failed rail, or, where a target over a failed
+# source is on a node that may deny on the request, the decision may permit
+# once each such target is false, or two or more such targets are unknown
+# under targets that are not false, or one target below an iterate is in two
+# or more passes.
 # <node>_failed_one_<i> holds where one or more of the first i+1 such targets
 # at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
 # where its i-th such target is in pass p, <node>_failed_<i>_deny_pass(p)

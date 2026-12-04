@@ -66,15 +66,14 @@ type Options struct {
 	// Decision fills [Module.DecisionText], a second module that a denial
 	// evaluates, so that the module of allow keeps its size. Its package is
 	// <Package>_decision, and it holds allow, maybe, and decision. maybe
-	// holds where some top-level node may permit; where the root may deny
-	// and its mayDenySkipFailed does not hold, so whether the root denies
-	// depends on a target over a failed source ([gen.unknownDenial]); where
-	// the root's mayPermitSkipFailed holds, so the root may permit once each
-	// such target is false; where
-	// two or more such targets are unknown, or one whose value reads the pass
-	// of an iterate is unknown in two or more passes, and one of them is on a
-	// node that may deny on the request ([gen.manyFailedTargets]); or
-	// where a node or a rule over a failed value applies (onFailedRail).
+	// holds where any of these holds:
+	//   - some top-level node may permit;
+	//   - whether the root permits is unknown ([regions.permit]): the root is
+	//     on the failed rail, or a target over a failed source is on a node
+	//     that may deny and the root may permit once each such target is
+	//     false, or two or more such targets are unknown;
+	//   - whether the root denies is unknown ([regions.deny]): the root may
+	//     deny and cannot once each target over a failed source is false.
 	// decision is permit where allow holds; unknown where it does not but
 	// maybe does, so the denial depends on a value or a source the agent
 	// could not read, a part of [Module.Failures] included; deny otherwise.
@@ -372,27 +371,25 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 		}
 		root := &node{kind: kindSet, id: "tops", alg: policyir.AlgorithmPermitOverrides, tgt: g.constCond(true),
 			kids: tops}
-		if g.failedDenialBelow(root) {
-			lo, err := g.flag(root, mayDeny)
-			if err != nil {
-				return nil, err
+		// maybe reads the failed rail through the rule allow reads it by
+		r := regions{g: g, root: root, read: func(f nodeFlag) (dnf, error) {
+			if f == onFailedRail {
+				if anyFailed.isFalse() {
+					return dnfFalse, nil
+				}
+				return failedRef, nil
 			}
-			known, err := g.flag(root, mayDenySkipFailed)
-			if err != nil {
-				return nil, err
-			}
-			// where the root may permit once each target over a failed
-			// source is false, whether it permits depends on that target
-			permits, err := g.flag(root, mayPermitSkipFailed)
-			if err != nil {
-				return nil, err
-			}
-			maybes = append(maybes, g.unknownDenial(lo, known), permits, g.manyFailedTargets(root))
+			return g.flag(root, f)
+		}}
+		deny, err := r.deny()
+		if err != nil {
+			return nil, err
 		}
-		if !anyFailed.isFalse() {
-			maybes = append(maybes, failedRef)
+		permit, err := r.permit()
+		if err != nil {
+			return nil, err
 		}
-		maybe = union(maybes...)
+		maybe = union(append(maybes, deny, permit)...)
 	}
 	if g.collision != nil {
 		return &Module{Stats: g.stats}, g.collision
@@ -440,15 +437,96 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 	return g, nil
 }
 
-// unknownDenial returns where a decision may deny (lo, its mayDeny) and
-// cannot once each target over a failed source is read as false (known, its
-// mayDenySkipFailed): whether the decision denies depends on the failed value
-// (ADR-0098 R4).
-func (g *gen) unknownDenial(lo, known dnf) dnf {
-	if lo.isFalse() || known.isTrue() {
-		return dnfFalse
+// regions are where the decision of a root is unknown, for a root that is
+// a PERMIT_OVERRIDES set with a true target over the top-level nodes of the
+// tree or of a copy of it for subject allowed or denied. read gives a flag of
+// the root. Each target over a failed source is read in two cases, as
+// ADR-0099 R10 reads it and as false; the decision is unknown where the two
+// cases give different outcomes, or where a node or a rule over a failed
+// value applies (ADR-0098 R4).
+type regions struct {
+	g    *gen
+	root *node
+	read func(nodeFlag) (dnf, error)
+}
+
+// decided reports whether [regions.permit] is false whatever the request:
+// no value at or below the root may fail, and no target over a failed source
+// is on a node that may deny.
+func (r regions) decided() bool {
+	return !r.g.fails(r.root) && !r.g.failedDenialBelow(r.root)
+}
+
+// permit returns where whether the root permits is unknown, and the root may
+// be permit in one of the cases: it permits where each target over a failed
+// source is false (mayPermitSkipFailed); two or more such targets are unknown
+// and the decision of a case where some hold and others do not is not read
+// ([gen.manyFailedTargets]); or the root is on the failed rail. Where no
+// such target is on a node that may deny, the two cases are one, and only
+// the failed rail remains.
+func (r regions) permit() (dnf, error) {
+	failed, err := r.read(onFailedRail)
+	if err != nil || !r.g.failedDenialBelow(r.root) {
+		return failed, err
 	}
-	return g.product(lo, g.refRule(known, prefixAnd, true))
+	skip, err := r.read(mayPermitSkipFailed)
+	if err != nil {
+		return nil, err
+	}
+	return union(skip, r.g.manyFailedTargets(r.root), failed), nil
+}
+
+// deny returns where the root may deny (mayDeny) and cannot once each target
+// over a failed source is false (mayDenySkipFailed): whether it denies
+// depends on that target.
+func (r regions) deny() (dnf, error) {
+	if !r.g.failedDenialBelow(r.root) {
+		return dnfFalse, nil
+	}
+	lo, err := r.read(mayDeny)
+	if err != nil {
+		return nil, err
+	}
+	known, err := r.read(mayDenySkipFailed)
+	if err != nil || lo.isFalse() || known.isTrue() {
+		return dnfFalse, err
+	}
+	return r.g.product(lo, r.g.refRule(known, prefixAnd, true)), nil
+}
+
+// decRegions returns the regions of the copy name, whose flags it reads
+// through the rules [gen.decisions] writes ([gen.decFlag]).
+func (g *gen) decRegions(name string) regions {
+	return regions{g: g, root: g.decRoots[name], read: func(f nodeFlag) (dnf, error) {
+		if r := g.decFlag(name, f); r != "" {
+			return ruleRef(r, false), nil
+		}
+		return dnfFalse, nil
+	}}
+}
+
+// decFlag returns the rule of [decisionFlags] that flag f of the copy name
+// reads, or "" where f is false whatever the request: onFailedRail where no
+// value of the copy may fail. mayPermit of a copy no unknown value reaches is
+// its surePermit.
+func (g *gen) decFlag(name string, f nodeFlag) string {
+	root := g.decRoots[name]
+	switch {
+	case f == onFailedRail && !g.fails(root):
+		return ""
+	case f == mayPermit && !g.uncertain(root):
+		f = surePermit
+	}
+	return name + "_" + f.String()
+}
+
+// ruleRef is a reference to rule r, or its negation.
+func ruleRef(r string, neg bool) dnf {
+	t := r
+	if neg {
+		t = "not " + r
+	}
+	return dnf{{{cls: clsCheck, text: t, rule: r}}}
 }
 
 // decisions adds the rules of the bounds of each decision for another
@@ -463,7 +541,11 @@ func (g *gen) decisions() error {
 			}
 			g.rule(name+"_"+f.String(), body)
 		}
-		g.rule(name+"_many", g.manyFailedTargets(root))
+		body, err := g.decRegions(name).permit()
+		if err != nil {
+			return err
+		}
+		g.rule(name+"_unknown", body)
 	}
 	return nil
 }
@@ -1114,7 +1196,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 		for _, f := range decisionFlags {
 			g.light[name+"_"+f.String()] = true
 		}
-		g.light[name+"_many"] = true
+		g.light[name+"_unknown"] = true
 		g.decOrder = append(g.decOrder, name)
 		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
 		op := a.Operation
@@ -1128,59 +1210,30 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 			tgt: g.constCond(true), kids: tops}
 		g.stats.AccessCopies++
 	}
-	ref := func(r string, neg bool) dnf {
-		t := r
-		if neg {
-			t = "not " + r
-		}
-		return dnf{{{cls: clsCheck, text: t, rule: r}}}
+	r := g.decRegions(name)
+	flag := func(f nodeFlag) string { return g.decFlag(name, f) }
+	// the leaf is false where the decision cannot be permit in either case
+	// of [regions], true where it is permit for sure and not on the failed
+	// rail, and unknown elsewhere. A decision that is a denial in one case
+	// and not applicable in the other gives subject allowed false and
+	// subject denied true in both. Where the decision is on the failed rail,
+	// the leaf is an unknown value of item 4 of ADR-0098, and not a failed
+	// one: R2 alone decides a resource that depends on it.
+	mays := []string{flag(mayPermit)}
+	three := g.uncertain(r.root)
+	if !r.decided() {
+		mays, three = append(mays, name+"_unknown"), true
 	}
-	// a decision that reads no unknown value has hi equal to lo, so the leaf
-	// is two-valued and reads lo alone
-	hi, three := name+"_"+mayPermit.String(), g.uncertain(g.decRoots[name])
-	if !three {
-		hi = name + "_" + surePermit.String()
+	sure := ruleRef(flag(surePermit), false)
+	l := leafRails{t: sure, f: dnfTrue, threeValued: three, undecided: three}
+	if failed := flag(onFailedRail); failed != "" {
+		l.t = g.product(sure, ruleRef(failed, true))
+		l.unknown = ruleRef(failed, false)
 	}
-	// where the decision has a failed value, the leaf is an unknown value of
-	// item 4 of ADR-0098, and not a failed one: R2 alone decides a resource
-	// that depends on it
-	known := dnfTrue
-	if g.fails(g.decRoots[name]) {
-		known, three = ref(name+"_"+onFailedRail.String(), true), true
-	}
-	// the leaf is false where the decision cannot be permit, both with each
-	// target over a failed source as ADR-0099 R10 reads it (mayPermit) and
-	// with that target false (mayPermitSkipFailed), and true where it is
-	// permit for sure (surePermit); elsewhere it is unknown. A
-	// decision that is a denial in one case and not applicable in the other
-	// gives subject allowed false and subject denied true in both. Where two
-	// or more such targets are unknown, or one whose value reads the pass of
-	// an iterate is unknown in two or more passes, and one of them is on a
-	// node that may deny on the request, the cases where some of them hold
-	// and others do not are not read, so the leaf is not false there either
-	// ([gen.manyFailedTargets]).
-	mays := []string{hi}
-	if g.failedDenialBelow(g.decRoots[name]) {
-		mays = append(mays, name+"_"+mayPermitSkipFailed.String(), name+"_many")
-		three = true
-	}
-	var notP, mayP dnf
-	for i, r := range mays {
-		if i == 0 {
-			notP = ref(r, true)
-		} else {
-			notP = g.product(notP, ref(r, true))
-		}
-		mayP = union(mayP, ref(r, false))
-	}
-	sure := ref(name+"_"+surePermit.String(), false)
-	l := leafRails{t: g.product(sure, known), f: g.product(notP, known), threeValued: three, undecided: three}
-	if three {
-		// neither true nor false: the decision failed, or it may be permit
-		// and is not permit for sure
-		l.unknown = g.product(ref(name+"_"+surePermit.String(), true), mayP)
-		if !known.isTrue() {
-			l.unknown = union(l.unknown, ref(name+"_"+onFailedRail.String(), false))
+	for _, m := range mays {
+		l.f = g.product(l.f, ruleRef(m, true))
+		if three {
+			l.unknown = union(l.unknown, g.product(ruleRef(flag(surePermit), true), ruleRef(m, false)))
 		}
 	}
 	if a.Denied {
@@ -1545,7 +1598,7 @@ func (g *gen) rowTarget(t *cond) bool {
 // permit through it (dependsOnUnknown). Such a target lets the node deny
 // (mayDeny, ADR-0099 R10), and not mayDenySkipFailed: the node is not
 // applicable where the target is false, so its denial depends on the failed
-// value ([gen.unknownDenial]). In check/filter a target that reads the
+// value ([regions.deny]). In check/filter a target that reads the
 // resource holds on some rows and not on others. There mayPermit and
 // mayPermitSkipFailed hold where the target is not false, also where a
 // disjunct over the failed source is the only one that may hold. Before the
@@ -2044,7 +2097,7 @@ var sequentialFactors = 16
 // it is unknown through the failure: a node combines its children's
 // SkipFailed flags as the plain flags combine. Where n may deny and
 // mayDenySkipFailed does not hold, whether n denies depends on that target
-// ([gen.unknownDenial]). Where a node at or below n that may deny has such a
+// ([regions.deny]). Where a node at or below n that may deny has such a
 // target ([gen.failedDenialBelow]), mayPermitSkipFailed of n adds no
 // dependsOnUnknown of its own: it reads its children's mayPermitSkipFailed.
 // Elsewhere it is mayPermit, dependsOnUnknown included, also where the only
