@@ -102,8 +102,7 @@ spec:
         - name: trusted-providers
           configMap:
             name: '{{ .Values.SERVICE_NAME }}-trusted-providers'
-        {{- $mode := include "authz-agent.m2mAuthMode" . }}
-        {{- if ne $mode "legacy" }}
+        {{- if .Values.KUBERNETES_M2M_ENABLED }}
         # The platform's layout for projected tokens, which its charts mount
         # at /var/run/secrets/tokens with one directory per audience and its
         # Go library reads from there; netcracker is the audience for M2M
@@ -116,18 +115,11 @@ spec:
                   audience: netcracker
                   expirationSeconds: 600
             defaultMode: 292
-        {{- end }}
-        {{- if ne $mode "k8s" }}
+        {{- else }}
         - name: client-credentials
           secret:
             secretName: '{{ .Values.SERVICE_NAME }}-client-credentials'
             defaultMode: 292
-            {{- if eq $mode "hybrid" }}
-            # In hybrid the agent sends the projected token, which the kubelet
-            # writes before the container starts, so a missing Secret does not
-            # keep the Pod from starting.
-            optional: true
-            {{- end }}
         {{- end }}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
@@ -141,61 +133,74 @@ spec:
               containerPort: 8181
               protocol: TCP
           env:
-            - name: LOGGING_LEVEL_ROOT
-              value: '{{ .Values.LOG_LEVEL }}'
+            - name: LOG_LEVEL
+              value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_PUBLIC_ADDR
               value: "0.0.0.0:8080"
             - name: AUTHZ_HTTP_ADDR
               value: "0.0.0.0:8181"
             - name: AUTHZ_TRUSTED_PROVIDERS_FILE
-              value: '{{ .Values.AUTHZ_TRUSTED_PROVIDERS_FILE }}'
+              value: {{ .Values.AUTHZ_TRUSTED_PROVIDERS_FILE | quote }}
             - name: AUTHZ_JWKS_BOOTSTRAP_REQUIRED
-              value: '{{ include "authz-agent.jwksBootstrapRequired" . }}'
+              value: {{ include "authz-agent.jwksBootstrapRequired" . | quote }}
+            # An integer entry renders only when its value is not null. Null
+            # in the values removes the key, which the chart treats as an
+            # unset variable: the entry is left out, and the agent takes its
+            # own default. kindIs "invalid" matches null alone, so a 0 still
+            # renders.
+            {{- if not (kindIs "invalid" .Values.AUTHZ_JWKS_HTTP_TIMEOUT) }}
             - name: AUTHZ_JWKS_HTTP_TIMEOUT
-              value: '{{ .Values.AUTHZ_JWKS_HTTP_TIMEOUT }}'
+              value: {{ .Values.AUTHZ_JWKS_HTTP_TIMEOUT | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.AUTHZ_JWKS_HTTP_RETRIES) }}
             - name: AUTHZ_JWKS_HTTP_RETRIES
-              value: '{{ .Values.AUTHZ_JWKS_HTTP_RETRIES }}'
+              value: {{ .Values.AUTHZ_JWKS_HTTP_RETRIES | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL) }}
             - name: AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL
-              value: '{{ .Values.AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL }}'
+              value: {{ .Values.AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL | int64 | quote }}
+            {{- end }}
             - name: AUTHZ_TENANT_MANAGER_URL
-              value: '{{ .Values.AUTHZ_TENANT_MANAGER_URL }}'
+              value: {{ .Values.AUTHZ_TENANT_MANAGER_URL | quote }}
             - name: AUTHZ_PAP_CLIENT_SOURCE_URL
-              value: '{{ include "authz-agent.papSourceURL" . }}'
+              value: {{ include "authz-agent.papSourceURL" . | quote }}
+            {{- if not (kindIs "invalid" .Values.AUTHZ_PAP_CLIENT_PULL_INTERVAL) }}
             - name: AUTHZ_PAP_CLIENT_PULL_INTERVAL
-              value: '{{ .Values.AUTHZ_PAP_CLIENT_PULL_INTERVAL }}'
-            - name: AUTHZ_PAP_CLIENT_TOKEN_FILE
-              value: '{{ .Values.AUTHZ_PAP_CLIENT_TOKEN_FILE }}'
-            - name: M2M_AUTH_MODE
-              value: {{ $mode | quote }}
-            {{- if ne $mode "k8s" }}
-            # Client credentials: in legacy, and in hybrid without the token
-            # file, the service obtains its client credentials token itself
-            # and refreshes it before it expires.
-            - name: AUTHZ_OUTGOING_TOKEN_URL
-              value: {{ include "authz-agent.outgoingTokenURL" . | quote }}
-            - name: AUTHZ_OUTGOING_CLIENT_ID_FILE
+              value: {{ .Values.AUTHZ_PAP_CLIENT_PULL_INTERVAL | int64 | quote }}
+            {{- end }}
+            {{- if not .Values.KUBERNETES_M2M_ENABLED }}
+            # Client credentials: the service obtains its M2M token itself
+            # and refreshes it before it expires. printf would render an unset
+            # IDENTITY_PROVIDER_URL as %!s(<nil>); with default "" it renders
+            # as an empty prefix.
+            - name: AUTHZ_M2M_TOKEN_URL
+              value: {{ printf "%s/auth/realms/cloud-common/protocol/openid-connect/token" (.Values.IDENTITY_PROVIDER_URL | default "") | quote }}
+            - name: AUTHZ_M2M_CLIENT_ID_FILE
               value: /etc/secret/username
-            - name: AUTHZ_OUTGOING_CLIENT_SECRET_FILE
+            - name: AUTHZ_M2M_CLIENT_SECRET_FILE
               value: /etc/secret/password
-            - name: AUTHZ_OUTGOING_RENEW_BEFORE_SECONDS
+            - name: AUTHZ_M2M_RENEW_BEFORE_SECONDS
               value: "60"
             {{- end }}
             - name: AUTHZ_ENTITLEMENTS_URL
-              value: '{{ .Values.AUTHZ_ENTITLEMENTS_URL }}'
+              value: {{ .Values.AUTHZ_ENTITLEMENTS_URL | quote }}
+            {{- if not (kindIs "invalid" .Values.AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT) }}
             - name: AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT
-              value: '{{ .Values.AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT }}'
+              value: {{ .Values.AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.AUTHZ_ENTITLEMENTS_HTTP_RETRIES) }}
             - name: AUTHZ_ENTITLEMENTS_HTTP_RETRIES
-              value: '{{ .Values.AUTHZ_ENTITLEMENTS_HTTP_RETRIES }}'
+              value: {{ .Values.AUTHZ_ENTITLEMENTS_HTTP_RETRIES | int64 | quote }}
+            {{- end }}
           volumeMounts:
             - name: trusted-providers
               mountPath: /etc/authz
               readOnly: true
-            {{- if ne $mode "legacy" }}
+            {{- if .Values.KUBERNETES_M2M_ENABLED }}
             - name: projected-tokens
               mountPath: /var/run/secrets/tokens
               readOnly: true
-            {{- end }}
-            {{- if ne $mode "k8s" }}
+            {{- else }}
             - name: client-credentials
               mountPath: /etc/secret
               readOnly: true

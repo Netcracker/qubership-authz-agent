@@ -21,20 +21,22 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
+	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 )
 
@@ -84,18 +86,119 @@ func TestReport(t *testing.T) {
 	}
 }
 
+// TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds: the token source
+// is observed through data.m2m.bearerToken. While ctx lasts, a change of the
+// file reaches it within one WatchInterval; a change made after ctx ended
+// does not.
+func TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := newEngine(t)
+		file := filepath.Join(t.TempDir(), "token")
+		writeToken(t, file, "first")
+		cfg := config{M2M: m2m.Config{TokenFile: file, WatchInterval: time.Second}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		returned := make(chan struct{})
+		go func() {
+			newPuller(ctx, cfg, eng)
+			close(returned)
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("newPuller has not returned with the token source running")
+		}
+		if got := m2mToken(t, eng); got != "first" {
+			t.Errorf("data.m2m.bearerToken after newPuller = %q, want %q", got, "first")
+		}
+
+		writeToken(t, file, "second")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := m2mToken(t, eng); got != "second" {
+			t.Errorf("data.m2m.bearerToken one interval after the file changed = %q, want %q", got, "second")
+		}
+
+		cancel()
+		synctest.Wait()
+		writeToken(t, file, "third")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := m2mToken(t, eng); got != "second" {
+			t.Errorf("data.m2m.bearerToken one interval after ctx ended and the file changed = %q, want %q", got, "second")
+		}
+	})
+}
+
+// TestNewPuller_FetchesWithTheTokenFromTheFile: the first pull of
+// [pull.Puller.Run] waits up to 15 seconds for the source's first token, so
+// the test needs no wait of its own. The 20 seconds the test allows outlast
+// that wait, so a puller whose source never delivers a token fails on the
+// Authorization header rather than on the time limit.
+func TestNewPuller_FetchesWithTheTokenFromTheFile(t *testing.T) {
+	authorization := make(chan string, 1)
+	policySource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/access/v3/config/policySets" {
+			select {
+			case authorization <- r.Header.Get("Authorization"):
+			default:
+			}
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer policySource.Close()
+	file := filepath.Join(t.TempDir(), "token")
+	writeToken(t, file, "agent-token")
+	cfg := config{
+		Pull: pull.Config{SourceURL: policySource.URL, Interval: time.Hour},
+		M2M:  m2m.Config{TokenFile: file},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	puller := newPuller(ctx, cfg, newEngine(t))
+	go puller.Run(ctx)
+	select {
+	case got := <-authorization:
+		if got != "Bearer agent-token" {
+			t.Errorf("Authorization of the policy sets request = %q, want %q", got, "Bearer agent-token")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("no request for the policy sets reached the policy source within 20 seconds")
+	}
+}
+
+// writeToken writes token to file, replacing what the file held.
+func writeToken(t *testing.T, file, token string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// m2mToken returns data.m2m.bearerToken from eng, or "" while it is
+// undefined.
+func m2mToken(t *testing.T, eng *engine.Engine) string {
+	t.Helper()
+	value, _, err := eng.Eval(context.Background(), []string{"m2m", "bearerToken"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := value.(string)
+	return token
+}
+
 // The agent runs as a child process of this test binary, which calls main
-// when AUTHZ_AGENT_TEST_RUN_MAIN is 1. The child reads no trusted providers
-// file and has a token endpoint and client credentials files, the values the
-// agent requires in its default mode, so that only the value under test stops
-// it.
+// when TEST_RUN_AGENT_MAIN is 1. Its AUTHZ_TRUSTED_PROVIDERS_FILE is empty,
+// so it fetches no keys before it opens its listeners.
 func TestStart_StopsAndNamesTheVariable(t *testing.T) {
-	if os.Getenv("AUTHZ_AGENT_TEST_RUN_MAIN") == "1" {
+	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
 		main()
 		return
 	}
 	busy := busyAddress(t)
-	id, secret, token := fileHolding(t, "authz-agent", 0o600), fileHolding(t, "secret", 0o600), tokenFile(t)
 	for _, tt := range []struct {
 		name  string
 		env   []string
@@ -106,29 +209,23 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
 		{"an invalid value at the log level fatal", []string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s"}, "fatal",
 			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
-		{"a root log level under log_level", []string{"log_level=debug"}, "",
-			`configuration: log_level="debug": expected no variable of this name, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
-		{"an invalid value beside a root log level under log_level", []string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s", "log_level=debug"}, "",
-			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036; ` +
-				`log_level="debug": expected no variable of this name, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
+		{"a setting in lower case", []string{"authz_pap_client_pull_interval=2s"}, "",
+			`configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL`},
+		{"a setting in lower case at the log level fatal", []string{"authz_pap_client_pull_interval=2s"}, "fatal",
+			`configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL`},
 		{"a public address in use at the default log level", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "",
 			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
 		{"a public address in use at the log level fatal", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "fatal",
 			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
 		{"an internal address in use at the log level fatal", []string{"AUTHZ_HTTP_ADDR=" + busy}, "fatal",
 			`internal listener on AUTHZ_HTTP_ADDR="` + busy + `": `},
-		{"a hybrid agent that names its token before a public address in use stops it",
-			[]string{"M2M_AUTH_MODE=hybrid", "AUTHZ_PAP_CLIENT_TOKEN_FILE=" + token, "AUTHZ_PUBLIC_ADDR=" + busy}, "",
-			`authz-agent: M2M_AUTH_MODE is hybrid and ` + token + ` exists, so the agent sends the token in that file`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_StopsAndNamesTheVariable$")
-			agent.Env = append(childEnvironment(), "AUTHZ_AGENT_TEST_RUN_MAIN=1", "LOGGING_LEVEL_ROOT="+tt.level,
-				"AUTHZ_HTTP_ADDR=127.0.0.1:0", "AUTHZ_PUBLIC_ADDR=127.0.0.1:0",
-				"AUTHZ_TRUSTED_PROVIDERS_FILE=", "AUTHZ_OUTGOING_TOKEN_URL=http://127.0.0.1:1/token",
-				"AUTHZ_OUTGOING_CLIENT_ID_FILE="+id, "AUTHZ_OUTGOING_CLIENT_SECRET_FILE="+secret)
+			agent.Env = append(childEnvironment(), "TEST_RUN_AGENT_MAIN=1", "LOG_LEVEL="+tt.level,
+				"AUTHZ_HTTP_ADDR=127.0.0.1:0", "AUTHZ_PUBLIC_ADDR=127.0.0.1:0", "AUTHZ_TRUSTED_PROVIDERS_FILE=")
 			agent.Env = append(agent.Env, tt.env...)
 			out, err := agent.CombinedOutput()
 			var exit *exec.ExitError
@@ -144,15 +241,14 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 
 // childEnvironment is the environment of this test process without the
 // variables that the agent or the platform logger can read: every variable
-// whose name starts with authz., m2m., log.level, or logging.level once
-// folded as configloader folds it, to lower case with dots for underscores.
+// whose name starts with authz., log.level, or logging.level once folded as
+// configloader folds it, to lower case with dots for underscores.
 func childEnvironment() []string {
 	var kept []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
-		if strings.HasPrefix(key, "authz.") || strings.HasPrefix(key, "m2m.") || strings.HasPrefix(key, "log.level") ||
-			strings.HasPrefix(key, "logging.level") {
+		if strings.HasPrefix(key, "authz.") || strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") {
 			continue
 		}
 		kept = append(kept, entry)
@@ -177,57 +273,6 @@ func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
 			logStop("logStop test line")
 			if got := logger.GetLevel(); got != tt.wantLevel {
 				t.Errorf("logger level after logStop() at %v = %v, want %v", tt.level, got, tt.wantLevel)
-			}
-		})
-	}
-}
-
-func TestGet(t *testing.T) {
-	t.Run("an empty variable is returned empty", func(t *testing.T) {
-		t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "")
-		if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "" {
-			t.Errorf("get() with AUTHZ_TRUSTED_PROVIDERS_FILE empty = %q, want empty", got)
-		}
-	})
-	t.Run("an unset variable takes the fallback", func(t *testing.T) {
-		if got := get("authz.agent.test.unset", "fallback"); got != "fallback" {
-			t.Errorf("get() with AUTHZ_AGENT_TEST_UNSET unset = %q, want the fallback", got)
-		}
-	})
-	t.Run("a set variable is returned as set", func(t *testing.T) {
-		t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "/p.json")
-		if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "/p.json" {
-			t.Errorf("get() with AUTHZ_TRUSTED_PROVIDERS_FILE=/p.json = %q, want /p.json", got)
-		}
-	})
-}
-
-// Where one variable's name adds an underscore and a suffix to another's, as
-// LOG_LEVEL_PACKAGE_AUTHZ-AGENT does to LOG_LEVEL, configloader, which main
-// initializes from the environment, nests the longer one under the key of the
-// shorter one. Each test initializes it again after setting the variables, so
-// that a get that read through configloader would see them.
-func TestLoadConfig_RefusesAValueBesideAVariableThatExtendsItsName(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		env  map[string]string
-		want string
-	}{
-		{"LOG_LEVEL alone", map[string]string{"LOG_LEVEL": "debug"},
-			`LOG_LEVEL="debug": expected no value, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
-		{"LOG_LEVEL beside a package log level", map[string]string{"LOG_LEVEL": "debug", "LOG_LEVEL_PACKAGE_AUTHZ-AGENT": "info"},
-			`LOG_LEVEL="debug": expected no value, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
-		{"a pull interval beside a longer variable", map[string]string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL": "2s", "AUTHZ_PAP_CLIENT_PULL_INTERVAL_X": "1"},
-			`AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Cleanup(func() { configloader.Init(configloader.EnvPropertySource()) })
-			for name, value := range tt.env {
-				t.Setenv(name, value)
-			}
-			configloader.Init(configloader.EnvPropertySource())
-			if _, err := loadConfig(get, defaultFiles); err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("loadConfig(get) with %v in the environment = %v, want an error with %q", tt.env, err, tt.want)
 			}
 		})
 	}

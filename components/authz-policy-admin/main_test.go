@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,6 +193,70 @@ func TestStart_LogsWhyItFailed(t *testing.T) {
 				t.Errorf("the output of authz-policy-admin at LOGGING_LEVEL_ROOT=%s lacks %q:\n%s", tt.level, tt.want, out)
 			}
 		})
+	}
+}
+
+// loggersAfterInit holds the names of the loggers registered when TestMain
+// starts.
+var loggersAfterInit []string
+
+// TestMain runs the probe of [TestStart_TheLevelLogStopRaisesStaysRaised] when
+// AUTHZ_POLICY_ADMIN_TEST_LEVEL_PROBE is 1, and otherwise records the loggers
+// registered when the package's init has returned. Both happen before any test
+// and as close to the end of the package's init as a test can get.
+func TestMain(m *testing.M) {
+	if os.Getenv("AUTHZ_POLICY_ADMIN_TEST_LEVEL_PROBE") == "1" {
+		logStop("level probe")
+		time.Sleep(100 * time.Millisecond)
+		fmt.Printf("level after logStop: %v\n", logger.GetLevel())
+		os.Exit(0)
+	}
+	levels := logging.GetLogLevels()
+	// GetLogLevels lists the root level under ROOT beside the loggers.
+	delete(levels, "ROOT")
+	for name := range levels {
+		loggersAfterInit = append(loggersAfterInit, name)
+	}
+	slices.Sort(loggersAfterInit)
+	os.Exit(m.Run())
+}
+
+// init creates only the command's own logger, after loadConfig, so any other
+// logger registered when init returns was created before loadConfig, by a
+// package that the command imports, during that package's initialization.
+func TestInit_OnlyTheCommandsLoggerExists(t *testing.T) {
+	want := []string{"authz-policy-admin"}
+	if !slices.Equal(loggersAfterInit, want) {
+		t.Errorf("loggers registered when init returns = %q, want %q; a logger created before loadConfig subscribes "+
+			"the platform logger to the init event of configloader, which at LOGGING_LEVEL_ROOT=fatal can then undo "+
+			"the level that logStop raises (see loadConfig). Keep the package that creates it out of the imports, or "+
+			"keep the level that logStop raises another way; adding its name to want lets the init event undo it again",
+			loggersAfterInit, want)
+	}
+}
+
+// The platform logger sets every logger it knows to the configured level when
+// configloader delivers its init event, from a goroutine of configloader. If
+// the event is delivered after logStop has raised the level, the logger drops
+// the line logStop writes. Each child calls logStop right after the package's
+// init and reads the level again 100 ms later. If an init event is still
+// pending when init returns, at least one of five children reads fatal in
+// nearly every run.
+func TestStart_TheLevelLogStopRaisesStaysRaised(t *testing.T) {
+	const children = 5
+	for child := 1; child <= children; child++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
+		command.Env = append(childEnvironment(), "AUTHZ_POLICY_ADMIN_TEST_LEVEL_PROBE=1", "LOGGING_LEVEL_ROOT=fatal")
+		out, err := command.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("level probe %d of %d: %v\n%s", child, children, err, out)
+		}
+		if !strings.Contains(string(out), "level after logStop: error\n") {
+			t.Errorf("level probe %d of %d at LOGGING_LEVEL_ROOT=fatal, output:\n%s\nwant the line \"level after logStop: error\"",
+				child, children, out)
+		}
 	}
 }
 
