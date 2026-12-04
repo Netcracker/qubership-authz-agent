@@ -2675,13 +2675,15 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 			b.WriteString("default " + any + " := false\n")
 			continue
 		}
-		target := head
+		// target heads the clauses of the body; base is its name without
+		// the parameter
+		target, base := head, name
 		if len(body) > g.opt.AliasClauses {
 			// A reference to a rule adds an edge per clause to the compiler's
 			// dependency graph, so a rule of many clauses referenced from many
 			// clauses costs their product: the references go to an alias.
 			b.WriteString(clauseText(head, clause{{text: of(name + "__body")}}))
-			target = of(name + "__body")
+			target, base = of(name+"__body"), name+"__body"
 			clauses++
 		}
 		for _, c := range body {
@@ -2696,7 +2698,7 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 				}
 			}
 			if len(c) == 0 && g.params[name] {
-				b.WriteString(clauseText(strings.TrimSuffix(target, "(p)")+"(_)", c))
+				b.WriteString(clauseText(base+"(_)", c))
 				continue
 			}
 			b.WriteString(clauseText(target, c))
