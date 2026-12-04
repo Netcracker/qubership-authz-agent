@@ -82,6 +82,21 @@ func TestCheckResource(t *testing.T) {
 		{"an empty operation is missing", `{"type":"ORDER","operation":""}`, nil, "The request 'operation' cannot be empty"},
 		{"a blank type is present", `{"type":" ","operation":"READ"}`,
 			[]Resource{{ResourceType: " ", Operation: "READ"}}, ""},
+		{"keys in upper case are not the type and the operation", `{"TYPE":"ORDER","OPERATION":"READ"}`, nil,
+			"The request 'type' cannot be empty"},
+		{"a key in upper case is not the operation", `{"type":"ORDER","OPERATION":"READ"}`, nil,
+			"The request 'operation' cannot be empty"},
+		{"a capitalized Type after the type is ignored", `{"type":"ORDER","operation":"READ","Type":"SECRET"}`,
+			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
+		{"a capitalized Type before the type is ignored", `{"Type":"SECRET","type":"ORDER","operation":"READ"}`,
+			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
+		{"a repeated key is a bad request", `{"type":"ORDER","type":"SECRET","operation":"READ"}`, nil, "bad request"},
+		{"a repeated key inside the resource is a bad request", `{"type":"ORDER","operation":"READ","resource":{"k":1,"k":2}}`,
+			nil, "bad request"},
+		{"the same key in the resource is not a repeat", `{"type":"ORDER","operation":"READ","resource":{"type":"X"}}`,
+			[]Resource{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"type":"X"}`)}}, ""},
+		{"half of a surrogate pair is a bad request", `{"type":"\ud800","operation":"READ"}`, nil, "bad request"},
+		{"invalid UTF-8 is a bad request", "{\"type\":\"ORD\xffER\",\"operation\":\"READ\"}", nil, "bad request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +141,10 @@ func TestCheckResourceBulk(t *testing.T) {
 		{"a null body is a bad request", `null`, nil, 0, "bad request"},
 		{"an empty body is a bad request", ``, nil, 0, "bad request"},
 		{"a truncated array is a bad request", `[{"type":"ORDER","operation":"READ"}`, nil, 0, "bad request"},
+		{"a capitalized ID is not the id", `[{"id":"a","type":"ORDER","operation":"READ"},{"ID":"a","type":"ORDER","operation":"READ"}]`,
+			[]string{"a", ""}, 2, ""},
+		{"a repeated key in an element is a bad request", `[{"type":"ORDER","operation":"READ","operation":"DELETE"}]`,
+			nil, 0, "bad request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,6 +219,8 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 		{"an operation that is an object is a bad request", `[{"type":"ORDER","operations":[{"a":1}]}]`, 0, "bad request"},
 		{"an object body is a bad request", `{"type":"ORDER","operations":["READ"]}`, 0, "bad request"},
 		{"an empty body is a bad request", ``, 0, "bad request"},
+		{"a key in upper case is not the type", `[{"TYPE":"ORDER","operations":["READ"]}]`, 0, "The request 'type' cannot be empty"},
+		{"a repeated key in an item is a bad request", `[{"type":"ORDER","type":"DOC","operations":["READ"]}]`, 0, "bad request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,6 +254,18 @@ func TestCheckResourceBulkOperationsV2_SharesTheType(t *testing.T) {
 	wantEntries := []Entry{{ID: "a", Operation: "READ"}, {ID: "a", Operation: "WRITE"}, {ID: "", Operation: "READ"}}
 	if !reflect.DeepEqual(entries, wantEntries) {
 		t.Errorf("entries = %#v, want %#v", entries, wantEntries)
+	}
+}
+
+func TestCheckResourceBulkOperationsV2_ACapitalizedIDIsNotTheID(t *testing.T) {
+	body := `{"type":"ORDER","entries":[{"id":"a","operations":["READ"]},{"ID":"a","operations":["WRITE"]}]}`
+	_, entries, err := CheckResourceBulkOperationsV2([]byte(body))
+	if err != nil {
+		t.Fatalf("CheckResourceBulkOperationsV2(%s) error = %q", body, err.Message)
+	}
+	want := []Entry{{ID: "a", Operation: "READ"}, {ID: "", Operation: "WRITE"}}
+	if !reflect.DeepEqual(entries, want) {
+		t.Errorf("CheckResourceBulkOperationsV2(%s) entries = %#v, want %#v", body, entries, want)
 	}
 }
 
@@ -271,6 +304,9 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 		{"a type that is an object is a bad request", `{"type":{"a":1},"entries":[{"operations":["READ"]}]}`, "bad request"},
 		{"a type that is a list is a bad request with no entries", `{"type":["ORDER"],"entries":[]}`, "bad request"},
 		{"a type that is an object is a bad request with null entries", `{"type":{"a":1},"entries":null}`, "bad request"},
+		{"a capitalized Type is not the type", `{"Type":"ORDER","entries":[{"operations":["READ"]}]}`, "The request 'type' cannot be empty"},
+		{"a repeated key in the body is a bad request", `{"type":"ORDER","type":"DOC","entries":[{"operations":["READ"]}]}`, "bad request"},
+		{"a repeated key in an entry is a bad request", `{"type":"ORDER","entries":[{"id":"a","id":"b","operations":["READ"]}]}`, "bad request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
