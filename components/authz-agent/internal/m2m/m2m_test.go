@@ -19,6 +19,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,7 +28,10 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -35,13 +40,23 @@ type store struct {
 	tokens []string
 	// err, when set, is what Put returns, and the token is not recorded.
 	err error
+	// refusals is the number of calls that Put refuses before it records a
+	// token.
+	refusals int
 }
 
-func (s *store) Put(_ context.Context, path []string, value any) error {
+func (s *store) Put(ctx context.Context, path []string, value any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.err != nil {
 		return s.err
+	}
+	if s.refusals > 0 {
+		s.refusals--
+		return errors.New("store unavailable")
 	}
 	if !reflect.DeepEqual(path, []string{"m2m"}) {
 		return fmt.Errorf("unexpected path %v", path)
@@ -61,6 +76,28 @@ type quiet struct{}
 func (quiet) Infof(string, ...any) {}
 func (quiet) Warnf(string, ...any) {}
 
+// lines records every line logged to it, each prefixed with its level,
+// "info: " or "warn: ".
+type lines struct {
+	mu     sync.Mutex
+	logged []string
+}
+
+func (l *lines) Infof(format string, args ...any) { l.add("info: ", format, args) }
+func (l *lines) Warnf(format string, args ...any) { l.add("warn: ", format, args) }
+
+func (l *lines) add(level, format string, args []any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.logged = append(l.logged, level+fmt.Sprintf(format, args...))
+}
+
+func (l *lines) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.logged...)
+}
+
 func writeFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -68,6 +105,38 @@ func writeFile(t *testing.T, name, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// projectedToken lays out a token as the kubelet lays out a projected volume,
+// token -> ..data/token and ..data -> ..<timestamp>, and returns the path of
+// token.
+func projectedToken(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "..2026_11_23_00_00_00.000000001"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "..2026_11_23_00_00_00.000000001", "token"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..2026_11_23_00_00_00.000000001", filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..data", "token"), filepath.Join(dir, "token")); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "token")
+}
+
+// symlink creates a symbolic link to target in a new directory and returns
+// the path of the link.
+func symlink(t *testing.T, target string) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
 }
 
 // waitFor polls cond for up to two seconds.
@@ -220,16 +289,21 @@ func TestFetchAndPublish_AFailedPublishIsAnError(t *testing.T) {
 	}
 }
 
-// TestFetchAndPublish_AnUnreadableClientFilePostsNoGrant: a client id or
-// client secret file that cannot be read is an error, and the token
-// endpoint receives no request.
-func TestFetchAndPublish_AnUnreadableClientFilePostsNoGrant(t *testing.T) {
+// TestFetchAndPublish_AnUnusableClientFilePostsNoGrant: a client id or client
+// secret file that cannot be read, or that holds only white space, is an
+// error, and the token endpoint receives no request.
+func TestFetchAndPublish_AnUnusableClientFilePostsNoGrant(t *testing.T) {
 	tests := []struct {
-		name    string
-		missing func(cfg *Config, path string)
+		name  string
+		spoil func(t *testing.T, cfg *Config)
+		want  error
 	}{
-		{"client id file missing", func(cfg *Config, path string) { cfg.ClientIDFile = path }},
-		{"client secret file missing", func(cfg *Config, path string) { cfg.ClientSecretFile = path }},
+		{"client id file missing", func(t *testing.T, cfg *Config) { cfg.ClientIDFile = filepath.Join(t.TempDir(), "missing") },
+			fs.ErrNotExist},
+		{"client secret file missing", func(t *testing.T, cfg *Config) { cfg.ClientSecretFile = filepath.Join(t.TempDir(), "missing") },
+			fs.ErrNotExist},
+		{"client id file of white space", func(t *testing.T, cfg *Config) { cfg.ClientIDFile = writeFile(t, "id", " \n") },
+			errEmpty},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -240,18 +314,73 @@ func TestFetchAndPublish_AnUnreadableClientFilePostsNoGrant(t *testing.T) {
 			}))
 			defer idp.Close()
 			cfg := Config{TokenURL: idp.URL, ClientIDFile: writeFile(t, "id", "a"), ClientSecretFile: writeFile(t, "secret", "b")}
-			tt.missing(&cfg, filepath.Join(t.TempDir(), "missing"))
+			tt.spoil(t, &cfg)
 			st := &store{}
 			src := New(cfg, st, quiet{})
 
-			if _, err := src.fetchAndPublish(context.Background()); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("fetchAndPublish() error = %v, want %v", err, os.ErrNotExist)
+			if _, err := src.fetchAndPublish(context.Background()); !errors.Is(err, tt.want) {
+				t.Errorf("fetchAndPublish() error = %v, want %v", err, tt.want)
 			}
 			if fetches != 0 {
 				t.Errorf("requests at the token endpoint = %d, want 0", fetches)
 			}
 			if got := st.published(); len(got) != 0 {
 				t.Errorf("published %v, want nothing", got)
+			}
+		})
+	}
+}
+
+// TestRun_TakesTheTokenThatOriginChooses: with both a token endpoint and a
+// token file in the configuration, Origin alone decides which one the source
+// reads, and the first line it logs names that one.
+func TestRun_TakesTheTokenThatOriginChooses(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		origin      Origin
+		want        string
+		wantFetches int
+		wantFirst   string // the first line logged; %[1]s is the token endpoint, %[2]s the token file
+	}{
+		{"from client credentials", FromClientCredentials, "from-endpoint", 1,
+			"info: m2m token: client credentials from %[1]s, refreshed 0s before expiry"},
+		{"from the file", FromFile, "from-file", 0,
+			"info: m2m token: reading %[2]s every 15s"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var fetches atomic.Int32
+			idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fetches.Add(1)
+				_, _ = w.Write([]byte(`{"access_token":"from-endpoint","expires_in":300}`))
+			}))
+			defer idp.Close()
+			tokenFile := writeFile(t, "token", "from-file")
+			log := &lines{}
+			src := New(Config{
+				Origin:           tt.origin,
+				TokenURL:         idp.URL,
+				ClientIDFile:     writeFile(t, "id", "a"),
+				ClientSecretFile: writeFile(t, "secret", "b"),
+				TokenFile:        tokenFile,
+			}, &store{}, log)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go src.Run(ctx)
+
+			select {
+			case <-src.Ready():
+			case <-time.After(5 * time.Second):
+				t.Fatal("no token within 5s")
+			}
+			if got := src.Token(); got != tt.want {
+				t.Errorf("Token() with Origin %d = %q, want %q", tt.origin, got, tt.want)
+			}
+			if got := int(fetches.Load()); got != tt.wantFetches {
+				t.Errorf("requests at the token endpoint with Origin %d = %d, want %d", tt.origin, got, tt.wantFetches)
+			}
+			want := fmt.Sprintf(tt.wantFirst, idp.URL, tokenFile)
+			if got := log.all(); len(got) == 0 || got[0] != want {
+				t.Errorf("lines logged with Origin %d = %q, want the first to be %q", tt.origin, got, want)
 			}
 		})
 	}
@@ -369,7 +498,7 @@ func TestFetchToken_ReadsTheLifetimeFromExp(t *testing.T) {
 func TestFile_PublishesEachChange(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	st := &store{}
-	src := New(Config{TokenFile: file, WatchInterval: 20 * time.Millisecond}, st, quiet{})
+	src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: 20 * time.Millisecond}, st, quiet{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go src.Run(ctx)
@@ -400,6 +529,377 @@ func TestFile_PublishesEachChange(t *testing.T) {
 	case <-src.Ready():
 	default:
 		t.Error("Ready() is not closed after the first token")
+	}
+}
+
+func TestReadFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode, and one row needs a file that the test cannot read")
+	}
+	dir := t.TempDir()
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := writeFile(t, "token", "a\n")
+	if err := os.Chmod(unreadable, 0); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "s")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	for _, tt := range []struct {
+		name    string
+		path    string
+		want    string
+		wantErr error
+	}{
+		{"a token", writeFile(t, "token", "a\n"), "a", nil},
+		{"an empty file", writeFile(t, "token", ""), "", errEmpty},
+		{"white space alone", writeFile(t, "token", " \n"), "", errEmpty},
+		{"a missing file", filepath.Join(dir, "missing"), "", fs.ErrNotExist},
+		{"a directory", dir, "", errNotRegular},
+		{"a FIFO with no writer", fifo, "", errNotRegular},
+		{"a socket", socket, "", errNotRegular},
+		{"a token file that cannot be read", unreadable, "", fs.ErrPermission},
+		{"a projected volume, links to a token", projectedToken(t), "a", nil},
+		{"a link to a directory", symlink(t, dir), "", errNotRegular},
+		{"a dangling link", symlink(t, filepath.Join(dir, "missing")), "", fs.ErrNotExist},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := ReadFile(tt.path); got != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("ReadFile(%q) = %q, %v; want %q, %v", tt.path, got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+// The error of readOpened, errNotRegular included, reaches the caller of
+// readRegularFile through withoutPath, so an error that names no path has to
+// come back as it is.
+func TestWithoutPath(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"a path error", &fs.PathError{Op: "open", Path: "/token", Err: syscall.ENOENT}, syscall.ENOENT},
+		{"an error that names no path", errNotRegular, errNotRegular},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := withoutPath(tt.err); got != tt.want {
+				t.Errorf("withoutPath(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// A FIFO that replaces the token file between the check of the path and the
+// open is refused at once, where a blocking open would wait for a writer.
+func TestReadOpened_RefusesAFIFOAtOnce(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := readOpened(fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errNotRegular) {
+			t.Errorf("readOpened(%q) error = %v, want %v", fifo, err, errNotRegular)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("readOpened(%q) still blocked after 5s", fifo)
+	}
+}
+
+func TestPresent_FindsAnObjectOfAnyKind(t *testing.T) {
+	dir := t.TempDir()
+	for _, tt := range []struct {
+		name string
+		path string
+	}{
+		{"a regular file", writeFile(t, "token", "a")},
+		{"an empty file", writeFile(t, "token", "")},
+		{"a directory", dir},
+		{"a projected volume, links to a token", projectedToken(t)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if present, err := Present(tt.path); !present || err != nil {
+				t.Errorf("Present(%q) = %v, %v; want true, nil", tt.path, present, err)
+			}
+		})
+	}
+}
+
+func TestPresent_ReportsAPathThatDoesNotExistAsAbsent(t *testing.T) {
+	dir := t.TempDir()
+	for _, tt := range []struct {
+		name string
+		path string
+	}{
+		{"a missing file", filepath.Join(dir, "missing")},
+		{"a file in a missing directory", filepath.Join(dir, "missing", "token")},
+		{"a dangling link", symlink(t, filepath.Join(dir, "missing"))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if present, err := Present(tt.path); present || err != nil {
+				t.Errorf("Present(%q) = %v, %v; want false, nil", tt.path, present, err)
+			}
+		})
+	}
+}
+
+// A path that resolves to neither an object nor a missing one is an error, so
+// that hybrid cannot take a broken path for an absent file.
+func TestPresent_RefusesAPathThatCannotBeResolved(t *testing.T) {
+	loop := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		path string
+		want error
+	}{
+		{"a regular file as a directory", filepath.Join(writeFile(t, "token", "a"), "token"), syscall.ENOTDIR},
+		{"a loop of links", loop, syscall.ELOOP},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			present, err := Present(tt.path)
+			if present || !errors.Is(err, tt.want) {
+				t.Errorf("Present(%q) = %v, %v; want false, %v", tt.path, present, err, tt.want)
+			}
+			if err != nil && strings.Contains(err.Error(), tt.path) {
+				t.Errorf("Present(%q) error %q names the path, which the caller names already", tt.path, err)
+			}
+		})
+	}
+}
+
+// The start has checked the token file, so a read during the run that fails
+// finds a file that was removed, emptied, or replaced. The token read last
+// stays, and each run of reads that fail for one reason is logged once. The
+// first read that succeeds after a failure logs that the file can be used
+// again where the token is unchanged, and that the token was updated where it
+// changed.
+func TestFile_WarnsWhereAFailedReadFollowsASuccessOrAnotherReason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		file := writeFile(t, "token", "a")
+		st := &store{}
+		log := &lines{}
+		src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second}, st, log)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go src.Run(ctx)
+		synctest.Wait()
+
+		for _, step := range []func(){
+			func() { removeFile(t, file) },       // missing after a success
+			func() {},                            // still missing
+			func() { overwrite(t, file, " \n") }, // empty after missing
+			func() { removeFile(t, file) },       // missing after empty
+			func() { overwrite(t, file, "a") },   // the same token again
+			func() { removeFile(t, file) },       // missing after a success, as before it
+			func() { overwrite(t, file, "b") },   // a new token after a failure
+		} {
+			step()
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		cancel()
+		synctest.Wait()
+
+		every := "; the token stays as last read, and the file is read again every 1s"
+		want := []string{
+			"info: m2m token: reading " + file + " every 1s",
+			"info: m2m token: updated from " + file,
+			"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
+			"warn: m2m token: cannot use " + file + ": empty or only white space" + every,
+			"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
+			"info: m2m token: " + file + " can be used again, and its token is unchanged",
+			"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
+			"info: m2m token: updated from " + file,
+		}
+		if got := log.all(); !reflect.DeepEqual(got, want) {
+			t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
+		}
+		if got := st.published(); !reflect.DeepEqual(got, []string{"a", "b"}) {
+			t.Errorf("published %v, want [a b]", got)
+		}
+	})
+}
+
+// A token that the store refuses is not sent, and each read that finds it
+// logs the refusal, since the next read tries to publish it again.
+func TestFile_WarnsWhereTheStoreRefusesTheToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		file := writeFile(t, "token", "a")
+		log := &lines{}
+		src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second},
+			&store{err: errors.New("store unavailable")}, log)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go src.Run(ctx)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+
+		refused := "warn: m2m token: publish data.m2m: store unavailable"
+		want := []string{"info: m2m token: reading " + file + " every 1s", refused, refused}
+		if got := log.all(); !reflect.DeepEqual(got, want) {
+			t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
+		}
+		if got := src.Token(); got != "" {
+			t.Errorf("Token() = %q, want none", got)
+		}
+	})
+}
+
+// The read at the start counts as a read that succeeded, so its content is
+// sent from the moment Run starts until a read in Run succeeds, and a first
+// read in Run that finds another content sends that content at once.
+func TestFile_KeepsTheTokenTheStartReadUntilAReadSucceeds(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		content   string // of the token file when Run starts, "" for no file
+		want      string
+		published []string
+		logged    func(file string) []string
+	}{
+		{"the file is missing", "", "a", []string{"a"}, func(file string) []string {
+			return []string{
+				"info: m2m token: reading " + file + " every 1s",
+				"warn: m2m token: cannot use " + file + ": no such file or directory; the token stays as last read, and the file is read again every 1s",
+				"info: m2m token: sending the token read from " + file + " at the start",
+			}
+		}},
+		{"the file holds the same token", "a", "a", []string{"a"}, func(file string) []string {
+			return []string{"info: m2m token: reading " + file + " every 1s", "info: m2m token: updated from " + file}
+		}},
+		{"the file holds another token", "b", "b", []string{"b"}, func(file string) []string {
+			return []string{"info: m2m token: reading " + file + " every 1s", "info: m2m token: updated from " + file}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), "token")
+				if tt.content != "" {
+					overwrite(t, file, tt.content)
+				}
+				st := &store{}
+				log := &lines{}
+				src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second, StartToken: "a"}, st, log)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go src.Run(ctx)
+				synctest.Wait()
+
+				if got := src.Token(); got != tt.want {
+					t.Errorf("Token() = %q, want %q", got, tt.want)
+				}
+				select {
+				case <-src.Ready():
+				default:
+					t.Error("Ready() is not closed")
+				}
+				if got := st.published(); !reflect.DeepEqual(got, tt.published) {
+					t.Errorf("published %v, want %v", got, tt.published)
+				}
+				if got, want := log.all(), tt.logged(file); !reflect.DeepEqual(got, want) {
+					t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
+				}
+			})
+		})
+	}
+}
+
+// A token that the store refuses is published at the next read, even where
+// that read fails, so the agent is not left without a token. The line logged
+// for it says whether a read in Run found it or it is the start token.
+func TestFile_PublishesARefusedTokenAtTheNextRead(t *testing.T) {
+	every := "; the token stays as last read, and the file is read again every 1s"
+	refused := "warn: m2m token: publish data.m2m: store unavailable"
+	for _, tt := range []struct {
+		name    string
+		content string // of the token file when Run starts, removed after the first read; "" for no file
+		want    string
+		logged  func(file string) []string
+	}{
+		{"the start token, with the file missing", "", "a", func(file string) []string {
+			return []string{
+				"info: m2m token: reading " + file + " every 1s",
+				"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
+				refused,
+				"info: m2m token: sending the token read from " + file + " at the start",
+			}
+		}},
+		{"a token that a read in Run found, with the file removed after it", "b", "b", func(file string) []string {
+			return []string{
+				"info: m2m token: reading " + file + " every 1s",
+				refused,
+				"warn: m2m token: cannot use " + file + ": no such file or directory" + every,
+				"info: m2m token: updated from " + file,
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), "token")
+				if tt.content != "" {
+					overwrite(t, file, tt.content)
+				}
+				st := &store{refusals: 1}
+				log := &lines{}
+				src := New(Config{Origin: FromFile, TokenFile: file, WatchInterval: time.Second, StartToken: "a"}, st, log)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go src.Run(ctx)
+				synctest.Wait()
+				if got := src.Token(); got != "" {
+					t.Fatalf("Token() after the refused publish = %q, want none", got)
+				}
+				if tt.content != "" {
+					removeFile(t, file)
+				}
+
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if got := src.Token(); got != tt.want {
+					t.Errorf("Token() after the next read = %q, want %q", got, tt.want)
+				}
+				if got := st.published(); !reflect.DeepEqual(got, []string{tt.want}) {
+					t.Errorf("published %v, want [%s]", got, tt.want)
+				}
+				if got, want := log.all(), tt.logged(file); !reflect.DeepEqual(got, want) {
+					t.Errorf("lines logged =\n%q\nwant\n%q", got, want)
+				}
+			})
+		})
+	}
+}
+
+// removeFile removes the file at path.
+func removeFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// overwrite writes content to the file at path, creating it where it is
+// missing.
+func overwrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
