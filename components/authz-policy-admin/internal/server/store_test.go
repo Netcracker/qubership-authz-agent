@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package server
 
 import (
 	"encoding/json"
@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,15 +39,20 @@ const ossPolicies = `[
   {"component":"OSS","resourceType":"Ticket","operation":"UPDATE","roles":["ROLE_ENGINEER"]}
 ]`
 
+// discardLog drops every line.
+type discardLog struct{}
+
+func (discardLog) Infof(string, ...any)  {}
+func (discardLog) Warnf(string, ...any)  {}
+func (discardLog) Errorf(string, ...any) {}
+
 func newTestServer(t *testing.T, dataDir string) *http.ServeMux {
 	t.Helper()
-	st, err := newStore(dataDir)
+	srv, err := New(dataDir, discardLog{})
 	if err != nil {
-		t.Fatalf("newStore: %v", err)
+		t.Fatalf("New: %v", err)
 	}
-	mux := http.NewServeMux()
-	(&server{st: st}).routes(mux)
-	return mux
+	return Mux(srv.PublicRoutes())
 }
 
 func do(t *testing.T, mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
@@ -123,11 +129,16 @@ func TestStoreReloadsPersistedDomainsWithSameHash(t *testing.T) {
 	do(t, first, http.MethodPut, policiesPath+"BSS", bssPolicies)
 	do(t, first, http.MethodPut, policiesPath+"OSS", ossPolicies)
 	do(t, first, http.MethodPut, pipsPath+"BSS", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
+	do(t, first, http.MethodPut, pipsPath+"OSS", `[{"name":"region","pipType":"TOKEN","claim":"region"}]`)
 	before := hashOf(t, first)
+	pipsBefore := pipsOf(t, first)
 
 	second := newTestServer(t, dir)
 	if got := hashOf(t, second); got != before {
 		t.Errorf("hash changed across restart: %q → %q", before, got)
+	}
+	if got := pipsOf(t, second); got != pipsBefore {
+		t.Errorf("PIPs changed across restart:\n got %s\nwant %s", got, pipsBefore)
 	}
 	var resp v3PolicySetsResponse
 	decode(t, do(t, second, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
@@ -244,7 +255,28 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	}
 }
 
-func TestNewStoreRejectsUnwritableDir(t *testing.T) {
+// A domain counts once whether it has policies, PIPs, or both.
+func TestNew_ReportsTheDomainsItLoaded(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		policiesFilePrefix + "BSS.json": bssPolicies,
+		pipsFilePrefix + "BSS.json":     `[]`,
+		pipsFilePrefix + "OSS.json":     `[]`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	srv, err := New(dir, discardLog{})
+	if err != nil {
+		t.Fatalf("New(%q) = %v", dir, err)
+	}
+	if got, want := srv.Domains(), []string{"BSS", "OSS"}; !slices.Equal(got, want) {
+		t.Errorf("Domains() = %q, want %q", got, want)
+	}
+}
+
+func TestNewRejectsUnwritableDir(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -254,8 +286,8 @@ func TestNewStoreRejectsUnwritableDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	if _, err := newStore(dir); err == nil {
-		t.Fatal("newStore accepted a read-only data dir; the Pod must fail fast instead")
+	if _, err := New(dir, discardLog{}); err == nil {
+		t.Fatal("New accepted a read-only data dir; the Pod must fail fast instead")
 	}
 }
 
@@ -267,7 +299,7 @@ func TestNewStoreSweepsStaleTempFiles(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("{}"), 0o644); err != nil {
 		t.Fatalf("seed stale file: %v", err)
 	}
-	if _, err := newStore(dir); err != nil {
+	if _, err := newStore(dir, discardLog{}); err != nil {
 		t.Fatalf("newStore: %v", err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -443,8 +475,8 @@ func TestInMemoryModeServesUploads(t *testing.T) {
 	}
 }
 
-// The health probe reports the domains it holds, which is the first thing anyone
-// debugging "my policies did not arrive" wants to see.
+// The status route reports the domains the store holds, which is the first
+// thing anyone debugging "my policies did not arrive" wants to see.
 func TestHashEndpointListsDomains(t *testing.T) {
 	mux := newTestServer(t, t.TempDir())
 	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies)
@@ -468,6 +500,20 @@ func hashOf(t *testing.T, mux *http.ServeMux) string {
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
 	return resp.Hash
+}
+
+// pipsOf returns the PIP export of mux without its time of last change, which
+// a restart sets anew.
+func pipsOf(t *testing.T, mux *http.ServeMux) string {
+	t.Helper()
+	var resp v3PIPsResponse
+	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/pips", "").Body.Bytes(), &resp)
+	resp.LastModificationTimestamp = ""
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("encode PIPs: %v", err)
+	}
+	return string(raw)
 }
 
 func decode(t *testing.T, raw []byte, into any) {

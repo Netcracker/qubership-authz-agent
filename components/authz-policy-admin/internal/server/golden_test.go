@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package server
 
 import (
 	"flag"
@@ -44,7 +44,7 @@ type goldenRequest struct {
 	noAuth bool
 }
 
-// Every route of the service answers the same status, headers, and body as
+// Every public route answers the same status, headers, and body as
 // the responses recorded in testdata/golden. The requests run in order on one
 // store, so a response reflects the writes before it; the revision in each
 // body counts them.

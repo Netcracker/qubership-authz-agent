@@ -47,22 +47,34 @@
 //	GET  /access/v3/config/policySets   — v3 policy-set export envelope
 //	GET  /access/v3/config/pips         — v3 PIP export envelope
 //
-// One stub-specific route remains, for the container health probe:
+// One stub-specific route remains:
 //
 //	GET  /authz-policy-admin/hash       — current hashes, revision and known domains
 //
-// Hash semantics: each collection's hash is a content hash (see store.go), so
-// the puller re-fetches when the data actually changed and a restart that
-// reloads the same data keeps serving the same hash.
+// The routes above are on the public port, AUTHZ_POLICY_ADMIN_PORT. The
+// internal port, 8181, serves the probes and the metrics:
+//
+//	GET  /health                        — liveness
+//	GET  /ready                         — readiness
+//	GET  /prometheus                    — metrics in the Prometheus text format
+//
+// Hash semantics: each collection's hash is a content hash (see
+// internal/server/store.go), so the puller re-fetches when the data actually
+// changed and a restart that reloads the same data keeps serving the same hash.
 package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
+
+	"authz-agent/components/authz-policy-admin/internal/server"
 )
 
 // logSink is the part of the platform logger this command uses.
@@ -71,8 +83,6 @@ type logSink interface {
 	Infof(format string, args ...any)
 	Warnf(format string, args ...any)
 	Errorf(format string, args ...any)
-	GetLevel() logging.Lvl
-	SetLevel(level logging.Lvl)
 }
 
 // logger is shared by every file of the command.
@@ -81,66 +91,46 @@ var logger logSink
 func init() {
 	// The environment is the only property source, as in authz-agent: the
 	// image ships no application.yaml, and the chart configures the stub
-	// through AUTHZ_POLICY_ADMIN_* variables and LOGGING_LEVEL_ROOT.
-	loadConfig(configloader.EnvPropertySource())
+	// through the variables of the README's table.
+	configloader.Init(configloader.EnvPropertySource())
 	logger = logging.GetLogger("authz-policy-admin")
 }
 
-// loadConfig initializes configloader from sources and returns once
-// configloader has delivered its init event to the handler that loadConfig
-// subscribes for it. configloader delivers an event only to the handlers
-// subscribed when it delivers it, and calls them in no fixed order. When no
-// logger exists before loadConfig, a logger created after loadConfig returns
-// therefore never receives this event. Call it before any logger exists,
-// including one that an imported package creates during its initialization:
-// the platform logger subscribes to configloader when it creates its first
-// logger, and on every init event delivered to it sets every logger to the
-// configured level, which at LOGGING_LEVEL_ROOT=fatal undoes the level that
-// logStop raises.
-func loadConfig(sources ...*configloader.PropertySource) {
-	inited := make(chan struct{}, 1)
-	id, err := configloader.Subscribe(func(e configloader.Event) error {
-		if e.Type == configloader.InitedEventT {
-			select {
-			case inited <- struct{}{}:
-			default:
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		panic(err)
-	}
-	configloader.Init(sources...)
-	<-inited
-	_ = configloader.Unsubscribe(id)
-}
-
 func main() {
-	// AUTHZ_POLICY_ADMIN_DATA_DIR is empty by default: the test stacks run the stub
-	// in-memory, and an unset value keeps `docker run` of this image working
-	// without a mounted volume. The Helm chart always sets it to the PVC
-	// mount path.
-	mux, addr, err := build(os.Getenv("AUTHZ_POLICY_ADMIN_DATA_DIR"), envOr("AUTHZ_POLICY_ADMIN_PORT", "18090"))
+	cfg, err := readSettings(os.Environ())
 	if err != nil {
 		logStop("%v", err)
 		os.Exit(1)
 	}
-	logger.Infof("authz-policy-admin listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
-		logStop("listening on %s: %v", addr, err)
+	ports, err := build(cfg.dataDir, cfg.publicPort)
+	if err != nil {
+		logStop("%v", err)
 		os.Exit(1)
 	}
+	logStop("%v", serve(ports))
+	os.Exit(1)
 }
 
-// build opens the store under dataDir, assembles the routes over it, and
-// returns them with the address port makes. An empty dataDir keeps the
-// policies in memory, which the run reports, as it reports that the upload
-// API is open to whoever can reach it.
-func build(dataDir, port string) (*http.ServeMux, string, error) {
-	st, err := newStore(dataDir)
+// internalPort is the port of the probes and the metrics. It is fixed, as the
+// probes of the chart name it.
+const internalPort = "8181"
+
+// port is one listener of the command: the address it binds and the routes it
+// serves there.
+type port struct {
+	name   string
+	addr   string
+	routes []server.Route
+}
+
+// build opens the store under dataDir and returns the ports of the command:
+// the public port on publicPort, then the internal port. An empty dataDir
+// keeps the policies in memory, which the run reports, as it reports that the
+// upload API is open to whoever can reach it.
+func build(dataDir, publicPort string) ([]port, error) {
+	srv, err := server.New(dataDir, logger)
 	if err != nil {
-		return nil, "", fmt.Errorf("store: %w", err)
+		return nil, fmt.Errorf("store under %s: %w", envDataDir, err)
 	}
 	if dataDir == "" {
 		logger.Warnf("persistence disabled: AUTHZ_POLICY_ADMIN_DATA_DIR not set, policies live in memory only and are lost on restart")
@@ -150,29 +140,46 @@ func build(dataDir, port string) (*http.ServeMux, string, error) {
 	// Stated on every start, because whoever reads these logs should know it:
 	// the upload API accepts policies from anyone who can reach it.
 	logger.Warnf("the simplified-policy API is unauthenticated — deploy this only in development and test namespaces")
-	if ds := st.Domains(); len(ds) > 0 {
-		logger.Infof("domains with content: %v", ds)
+	if ds := srv.Domains(); len(ds) > 0 {
+		logger.Infof("domains with uploads: %v", ds)
 	}
-
-	mux := http.NewServeMux()
-	(&server{st: st}).routes(mux)
-	return mux, "0.0.0.0:" + port, nil
+	return []port{
+		{name: "public", addr: "0.0.0.0:" + publicPort, routes: srv.PublicRoutes()},
+		{name: "internal", addr: "0.0.0.0:" + internalPort, routes: server.InternalRoutes()},
+	}, nil
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// serve binds every port in the order given, then serves each one, and
+// returns the first error: the one of a port it could not bind, or the one
+// that ended a port it served.
+func serve(ports []port) error {
+	listeners := make([]net.Listener, 0, len(ports))
+	for _, p := range ports {
+		l, err := net.Listen("tcp", p.addr)
+		if err != nil {
+			for _, bound := range listeners {
+				_ = bound.Close()
+			}
+			return fmt.Errorf("listening on %s: %w", p.addr, err)
+		}
+		listeners = append(listeners, l)
 	}
-	return fallback
+	failed := make(chan error, len(ports))
+	for i, p := range ports {
+		logger.Infof("authz-policy-admin serves the %s port on %s", p.name, p.addr)
+		go func() {
+			failed <- fmt.Errorf("serving %s: %w", p.addr, http.Serve(listeners[i], server.Mux(p.routes)))
+		}()
+	}
+	return <-failed
 }
 
-// logStop logs, at the level error, the line after which main exits with
-// status 1. A logger at the level fatal drops error lines, so logStop first
-// raises it to error; a logger at any other level logs the line and keeps
-// its level.
+// logStop writes the line after which main exits with status 1 to stderr,
+// in the format of a record of the platform logger at the level error. It
+// writes past the logger, so the line appears whatever the level, fatal
+// included. The lines of a message of several lines are joined with "; ".
 func logStop(format string, args ...any) {
-	if logger.GetLevel() < logging.LvlError {
-		logger.SetLevel(logging.LvlError)
-	}
-	logger.Errorf(format, args...)
+	message := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "; ")
+	fmt.Fprintf(os.Stderr, "[%s] [ERROR] [request_id=-] [tenant_id=-] [thread=-] [class=authz-policy-admin] "+
+		"[x_channel_request_id=-] %s\n", time.Now().Format(logging.TimeFormat), message)
 }

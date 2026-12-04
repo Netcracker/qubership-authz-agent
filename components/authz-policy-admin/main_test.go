@@ -27,8 +27,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 )
 
 // reported keeps the level and the text of every line a run wrote.
@@ -41,11 +39,6 @@ func (r *reported) record(level, format string, args ...any) {
 func (r *reported) Infof(format string, args ...any)  { r.record("info", format, args...) }
 func (r *reported) Warnf(format string, args ...any)  { r.record("warn", format, args...) }
 func (r *reported) Errorf(format string, args ...any) { r.record("error", format, args...) }
-
-// reported keeps a line at every level, so it reports the most verbose level
-// and ignores a new one.
-func (r *reported) GetLevel() logging.Lvl { return logging.LvlDebug }
-func (r *reported) SetLevel(logging.Lvl)  {}
 
 // contains reports whether any line at level holds substring.
 func (r *reported) contains(level, substring string) bool {
@@ -76,36 +69,41 @@ func TestBuild_ReportsWhatTheRunIs(t *testing.T) {
 	// names: a restart that silently served nothing would look the same in
 	// the log as one that loaded everything.
 	seeded := t.TempDir()
-	if err := os.WriteFile(filepath.Join(seeded, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
+	policies := `[{"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
+	if err := os.WriteFile(filepath.Join(seeded, "policies-BSS.json"), []byte(policies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 	for name, dataDir := range map[string]string{"with a data directory": seeded, "with none": ""} {
 		t.Run(name, func(t *testing.T) {
 			rec := records(t)
-			mux, addr, err := build(dataDir, "18090")
+			ports, err := build(dataDir, "18090")
 			if err != nil {
 				t.Fatalf("build(%q) = %v", dataDir, err)
 			}
-			assertServes(t, mux, addr)
+			assertServes(t, ports)
 			assertReportsTheRun(t, rec, dataDir)
 		})
 	}
 }
 
-// assertServes fails unless build returned routes and the address its port
-// makes.
-func assertServes(t *testing.T, mux *http.ServeMux, addr string) {
+// assertServes fails unless build returned the public port on the address
+// its port makes and the internal port on 8181.
+func assertServes(t *testing.T, ports []port) {
 	t.Helper()
-	if mux == nil {
-		t.Fatal("build returned no routes")
+	var got []string
+	for _, p := range ports {
+		got = append(got, p.name+" "+p.addr)
 	}
-	if addr != "0.0.0.0:18090" {
-		t.Errorf("build listens on %q, want 0.0.0.0:18090", addr)
+	want := []string{"public 0.0.0.0:18090", "internal 0.0.0.0:8181"}
+	if !slices.Equal(got, want) {
+		t.Errorf("build returned the ports %q, want %q", got, want)
 	}
 }
 
 // assertReportsTheRun fails unless the start reported that the upload API is
-// open, and where the policies are kept or that they are kept nowhere.
+// open, and where the policies are kept or that they are kept nowhere. With a
+// data directory it also requires the line naming the domains loaded from it;
+// without one it requires that no such line appears.
 func assertReportsTheRun(t *testing.T, rec *reported, dataDir string) {
 	t.Helper()
 	if !rec.contains("warn", "unauthenticated") {
@@ -115,13 +113,16 @@ func assertReportsTheRun(t *testing.T, rec *reported, dataDir string) {
 		if !rec.contains("warn", "persistence disabled") {
 			t.Errorf("the run reported %v, want a warning that nothing is persisted", rec.lines)
 		}
+		if rec.contains("info", "domains with uploads") {
+			t.Errorf("the run reported %v, want no domains from an empty store", rec.lines)
+		}
 		return
 	}
 	if !rec.contains("info", dataDir) {
 		t.Errorf("the run reported %v, want the directory the policies are kept in", rec.lines)
 	}
-	if !rec.contains("info", "BSS") {
-		t.Errorf("the run reported %v, want the domain it loaded from that directory", rec.lines)
+	if !rec.contains("info", "domains with uploads: [BSS]") {
+		t.Errorf("the run reported %v, want the domains it loaded from that directory", rec.lines)
 	}
 }
 
@@ -138,139 +139,124 @@ func TestBuild_RefusesADataDirectoryItCannotWrite(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	_, _, err := build(dir, "18090")
+	_, err := build(dir, "18090")
 	if err == nil {
 		t.Fatal("build over an unwritable data directory = nil, want an error")
 	}
-	if !strings.Contains(err.Error(), "store") {
-		t.Errorf("build reported %q, want an error naming the store", err)
+	if !strings.Contains(err.Error(), "store under AUTHZ_POLICY_ADMIN_DATA_DIR") {
+		t.Errorf("build reported %q, want an error naming the store and AUTHZ_POLICY_ADMIN_DATA_DIR", err)
 	}
 }
 
-// The command runs as a child process of this test binary, which calls main
-// when AUTHZ_POLICY_ADMIN_TEST_RUN_MAIN is 1. Every child gets a port that a
-// socket of this test holds, so a start that gets past the store fails on the
-// listener instead of serving.
-func TestStart_LogsWhyItFailed(t *testing.T) {
-	if os.Getenv("AUTHZ_POLICY_ADMIN_TEST_RUN_MAIN") == "1" {
+// TestMain runs main instead of the tests when POLICY_ADMIN_TEST_RUN_MAIN is
+// 1, which is how [runMain] starts the command as a child process.
+func TestMain(m *testing.M) {
+	if os.Getenv("POLICY_ADMIN_TEST_RUN_MAIN") == "1" {
 		main()
-		return
 	}
-	file := filepath.Join(t.TempDir(), "not-a-dir")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
+	os.Exit(m.Run())
+}
+
+// runMain runs the command as a child process of this test binary with the
+// variables env added to [childEnvironment], and returns what it wrote to
+// stdout and to stderr and how it ended.
+func runMain(t *testing.T, env ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
+	command.Env = append(childEnvironment(), append(env, "POLICY_ADMIN_TEST_RUN_MAIN=1")...)
+	var out, errOut strings.Builder
+	command.Stdout, command.Stderr = &out, &errOut
+	err = command.Run()
+	return out.String(), errOut.String(), err
+}
+
+// heldPort returns a port that a socket of this test holds until the test
+// ends, so a start that gets past the store fails on the listener instead of
+// serving.
+func heldPort(t *testing.T) string {
+	t.Helper()
 	socket, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = socket.Close() })
 	_, port, _ := net.SplitHostPort(socket.Addr().String())
+	return port
+}
 
+// The platform logger writes to stdout, so stderr holds only what logStop
+// writes.
+func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	port := heldPort(t)
 	for _, tt := range []struct {
-		name    string
-		level   string
-		dataDir string
-		want    string
+		name string
+		env  []string
+		want string
 	}{
-		{"a data directory that is a file at the level fatal", "fatal", file, "store: create data dir " + file + " "},
-		{"a data directory that is a file at the level info", "info", file, "store: create data dir " + file + " "},
-		{"a port in use at the level fatal", "fatal", "", "listening on 0.0.0.0:" + port + ": "},
-		{"a port in use at the level info", "info", "", "listening on 0.0.0.0:" + port + ": "},
+		{"a port that is not a number", []string{"AUTHZ_POLICY_ADMIN_PORT=http"}, "AUTHZ_POLICY_ADMIN_PORT accepts a port number from 1 to 65535"},
+		{"a data directory that is a file", []string{"AUTHZ_POLICY_ADMIN_PORT=" + port, "AUTHZ_POLICY_ADMIN_DATA_DIR=" + file}, "store under AUTHZ_POLICY_ADMIN_DATA_DIR: create data dir " + file + " "},
+		{"a port in use", []string{"AUTHZ_POLICY_ADMIN_PORT=" + port}, "listening on 0.0.0.0:" + port + ": "},
+		{"two refused variables", []string{"AUTHZ_POLICY_ADMIN_PORT=http", "AUTHZ_POLICY_ADMIN_DATADIR=x"},
+			"AUTHZ_POLICY_ADMIN_PORT accepts a port number from 1 to 65535 other than 8181, which the internal port takes; " +
+				"AUTHZ_POLICY_ADMIN_DATADIR is not a variable of authz-policy-admin"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_LogsWhyItFailed$")
-			command.Env = append(childEnvironment(), "AUTHZ_POLICY_ADMIN_TEST_RUN_MAIN=1", "LOGGING_LEVEL_ROOT="+tt.level,
-				"AUTHZ_POLICY_ADMIN_DATA_DIR="+tt.dataDir, "AUTHZ_POLICY_ADMIN_PORT="+port)
-			out, err := command.CombinedOutput()
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-				t.Errorf("authz-policy-admin at LOGGING_LEVEL_ROOT=%s ended with %v, want exit status 1", tt.level, err)
-			}
-			if !strings.Contains(string(out), tt.want) {
-				t.Errorf("the output of authz-policy-admin at LOGGING_LEVEL_ROOT=%s lacks %q:\n%s", tt.level, tt.want, out)
+		for _, level := range []string{"fatal", "info"} {
+			t.Run(tt.name+" at the level "+level, func(t *testing.T) {
+				_, stderr, err := runMain(t, append(tt.env, "LOG_LEVEL="+level)...)
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+					t.Errorf("authz-policy-admin with %q at LOG_LEVEL=%s ended with %v, want exit status 1", tt.env, level, err)
+				}
+				lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+				if len(lines) != 1 || !strings.Contains(lines[0], "[ERROR]") || !strings.Contains(lines[0], tt.want) {
+					t.Errorf("stderr of authz-policy-admin with %q at LOG_LEVEL=%s:\n%s\nwant one line at the level error with %q",
+						tt.env, level, stderr, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// Every start warns that the upload API is unauthenticated, so the warning
+// shows whether LOG_LEVEL reached the logger.
+func TestStart_LogLevelSetsTheLevelOfTheLog(t *testing.T) {
+	port := heldPort(t)
+	for _, tt := range []struct {
+		level string
+		want  bool
+	}{
+		{"warn", true},
+		{"error", false},
+	} {
+		t.Run(tt.level, func(t *testing.T) {
+			stdout, _, _ := runMain(t, "AUTHZ_POLICY_ADMIN_PORT="+port, "LOG_LEVEL="+tt.level)
+			if got := strings.Contains(stdout, "unauthenticated"); got != tt.want {
+				t.Errorf("stdout of authz-policy-admin at LOG_LEVEL=%s holds the warning: %v, want %v; stdout:\n%s",
+					tt.level, got, tt.want, stdout)
 			}
 		})
 	}
 }
 
-// loggersAfterInit holds the names of the loggers registered when TestMain
-// starts.
-var loggersAfterInit []string
-
-// TestMain runs the probe of [TestStart_TheLevelLogStopRaisesStaysRaised] when
-// AUTHZ_POLICY_ADMIN_TEST_LEVEL_PROBE is 1, and otherwise records the loggers
-// registered when the package's init has returned. Both happen before any test
-// and as close to the end of the package's init as a test can get.
-func TestMain(m *testing.M) {
-	if os.Getenv("AUTHZ_POLICY_ADMIN_TEST_LEVEL_PROBE") == "1" {
-		logStop("level probe")
-		time.Sleep(100 * time.Millisecond)
-		fmt.Printf("level after logStop: %v\n", logger.GetLevel())
-		os.Exit(0)
-	}
-	levels := logging.GetLogLevels()
-	// GetLogLevels lists the root level under ROOT beside the loggers.
-	delete(levels, "ROOT")
-	for name := range levels {
-		loggersAfterInit = append(loggersAfterInit, name)
-	}
-	slices.Sort(loggersAfterInit)
-	os.Exit(m.Run())
-}
-
-// init creates only the command's own logger, after loadConfig, so any other
-// logger registered when init returns was created before loadConfig, by a
-// package that the command imports, during that package's initialization.
-func TestInit_OnlyTheCommandsLoggerExists(t *testing.T) {
-	want := []string{"authz-policy-admin"}
-	if !slices.Equal(loggersAfterInit, want) {
-		t.Errorf("loggers registered when init returns = %q, want %q; a logger created before loadConfig subscribes "+
-			"the platform logger to the init event of configloader, which at LOGGING_LEVEL_ROOT=fatal can then undo "+
-			"the level that logStop raises (see loadConfig). Keep the package that creates it out of the imports, or "+
-			"keep the level that logStop raises another way; adding its name to want lets the init event undo it again",
-			loggersAfterInit, want)
-	}
-}
-
-// The platform logger sets every logger it knows to the configured level when
-// configloader delivers its init event, from a goroutine of configloader. If
-// the event is delivered after logStop has raised the level, the logger drops
-// the line logStop writes. Each child calls logStop right after the package's
-// init and reads the level again 100 ms later. If an init event is still
-// pending when init returns, at least one of five children reads fatal in
-// nearly every run.
-func TestStart_TheLevelLogStopRaisesStaysRaised(t *testing.T) {
-	const children = 5
-	for child := 1; child <= children; child++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
-		command.Env = append(childEnvironment(), "AUTHZ_POLICY_ADMIN_TEST_LEVEL_PROBE=1", "LOGGING_LEVEL_ROOT=fatal")
-		out, err := command.CombinedOutput()
-		cancel()
-		if err != nil {
-			t.Fatalf("level probe %d of %d: %v\n%s", child, children, err, out)
-		}
-		if !strings.Contains(string(out), "level after logStop: error\n") {
-			t.Errorf("level probe %d of %d at LOGGING_LEVEL_ROOT=fatal, output:\n%s\nwant the line \"level after logStop: error\"",
-				child, children, out)
-		}
-	}
-}
-
-// childEnvironment is the environment of this test process without every
-// variable whose name starts with log.level or logging.level once folded as
-// configloader folds it, to lower case with dots for underscores. Such a
-// variable can set a level the platform logger reads, as LOG_LEVEL does, or
-// hide LOGGING_LEVEL_ROOT from it, as LOGGING_LEVEL_ROOT_X does.
+// childEnvironment is the environment of this test process without the
+// variables that the command reads or refuses and without the ones that set
+// the level of the platform logger: every name that, in upper case, begins
+// with AUTHZ_POLICY_ADMIN_, and every name that begins with log.level or
+// logging.level once folded as configloader folds it, to lower case with dots
+// for underscores.
 func childEnvironment() []string {
 	var kept []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
-		if strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") {
+		if strings.HasPrefix(strings.ToUpper(name), "AUTHZ_POLICY_ADMIN_") ||
+			strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") {
 			continue
 		}
 		kept = append(kept, entry)
@@ -278,61 +264,89 @@ func childEnvironment() []string {
 	return kept
 }
 
-func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
-	saved := logger.GetLevel()
-	t.Cleanup(func() { logger.SetLevel(saved) })
-	for _, tt := range []struct {
-		name      string
-		level     logging.Lvl
-		wantLevel logging.Lvl
-	}{
-		{"fatal is raised to error", logging.LvlCrit, logging.LvlError},
-		{"error stays error", logging.LvlError, logging.LvlError},
-		{"debug stays debug", logging.LvlDebug, logging.LvlDebug},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			logger.SetLevel(tt.level)
-			logStop("logStop test line")
-			if got := logger.GetLevel(); got != tt.wantLevel {
-				t.Errorf("logger level after logStop() at %v = %v, want %v", tt.level, got, tt.wantLevel)
-			}
-		})
-	}
-}
-
 // The routes build serves are the stub's own: the export the agent pulls
 // answers before anything has been uploaded.
 func TestBuild_ServesTheExport(t *testing.T) {
 	records(t)
-	mux, _, err := build(t.TempDir(), "18090")
+	ports, err := build(t.TempDir(), "18090")
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if rec := do(t, mux, http.MethodGet, "/access/v3/config/policySets", ""); rec.Code != http.StatusOK {
+	if rec := request(ports[0], http.MethodGet, "/access/v3/config/policySets"); rec.Code != http.StatusOK {
 		t.Errorf("GET /access/v3/config/policySets = %d, want 200", rec.Code)
 	}
 }
 
-// The chart always sets the port, and `docker run` of this image without one
-// has to keep working, so an unset and an empty variable both take the
-// fallback.
-func TestEnvOr(t *testing.T) {
-	const key = "AUTHZ_POLICY_ADMIN_PORT"
-	for name, set := range map[string]string{"a value": "19000", "an empty value": ""} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(key, set)
-			want := set
-			if set == "" {
-				want = "18090"
-			}
-			if got := envOr(key, "18090"); got != want {
-				t.Errorf("envOr(%q) = %q with the variable set to %q, want %q", key, got, set, want)
-			}
-		})
+// freeAddress returns a loopback address with a port that no socket held a
+// moment ago.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
 	}
-	t.Run("the variable is not set", func(t *testing.T) {
-		if got := envOr("AUTHZ_POLICY_ADMIN_PORT_UNSET", "18090"); got != "18090" {
-			t.Errorf("envOr on an unset variable = %q, want the fallback 18090", got)
+	addr := l.Addr().String()
+	_ = l.Close()
+	return addr
+}
+
+// A start that cannot bind one of its ports releases the ports it bound
+// before it, so a restart of the process can bind them again.
+func TestServe_RefusesAPortInUseAndReleasesTheOthers(t *testing.T) {
+	first, second := freeAddress(t), freeAddress(t)
+	held := "0.0.0.0:" + heldPort(t)
+	err := serve([]port{{name: "first", addr: first}, {name: "second", addr: second}, {name: "third", addr: held}})
+	if err == nil || !strings.Contains(err.Error(), "listening on "+held+": ") {
+		t.Fatalf("serve with %s in use = %v, want an error naming %s", held, err, held)
+	}
+	for _, addr := range []string{first, second} {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Errorf("listen on %s after serve returned: %v, want the port released", addr, err)
+			continue
 		}
-	})
+		_ = l.Close()
+	}
+}
+
+// serve keeps every port it bound serving its own routes. The ports keep
+// serving until the test binary exits.
+func TestServe_ServesEveryPort(t *testing.T) {
+	records(t)
+	ports, err := build("", "18090")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	ports[0].addr, ports[1].addr = freeAddress(t), freeAddress(t)
+	returned := make(chan error, 1)
+	go func() { returned <- serve(ports) }()
+
+	for _, probe := range []string{"http://" + ports[0].addr + "/authz-policy-admin/hash", "http://" + ports[1].addr + "/ready"} {
+		status, err := getWithin(probe, 5*time.Second)
+		if err != nil || status != http.StatusOK {
+			t.Errorf("GET %s = %d, %v, want 200", probe, status, err)
+		}
+	}
+	select {
+	case err := <-returned:
+		t.Errorf("serve returned %v while its ports were serving, want it to keep serving", err)
+	default:
+	}
+}
+
+// getWithin repeats GET url until it gets a response or timeout passes, and
+// returns the status of the response or the last error.
+func getWithin(url string, timeout time.Duration) (int, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		resp, err := http.Get(url)
+		if err == nil {
+			_ = resp.Body.Close()
+			return resp.StatusCode, nil
+		}
+		if time.Now().After(deadline) {
+			return 0, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
