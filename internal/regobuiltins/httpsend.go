@@ -396,11 +396,12 @@ func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 	return httpSend(rego.BuiltinContext{Context: ctx}, req)
 }
 
-// NoteFailed records under the cache of ctx that pip failed, as the record
-// of a source read it, so that [FailedPIPs] names it beside the PIPs whose
-// call failed. Under a ctx that has ended it records nothing: the record of
-// a call its query abandoned reads as failed, though the PIP did nothing
-// wrong. A call the agent refuses to make is recorded by [NoteRefused].
+// NoteFailed notes under the cache of ctx that pip failed, as a rule of the
+// generated module that reads its call found it, so that [FailedPIPs] names
+// it beside the PIPs whose call failed. Under a ctx that has ended it notes
+// nothing: such a rule reads a call its query abandoned as failed, though
+// the PIP did nothing wrong. A call the agent refuses to make is noted by
+// [NoteRefused].
 func NoteFailed(ctx context.Context, pip string) {
 	if ctx.Err() != nil {
 		return

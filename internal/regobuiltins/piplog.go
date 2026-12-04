@@ -343,12 +343,12 @@ func (r *PIPLog) refusedURL(src source, why string) {
 	r.log.Warnf("%s: call not made (%s), so the PIP fails", src, why)
 }
 
-// NoteRefused records under ctx that call, a call of pip, was not made
+// NoteRefused notes under ctx that call, a call of pip, was not made
 // because its url, or a value put into it, is refused for why: [FailedPIPs]
 // names pip, and the [PIPLog] of the HTTP of ctx counts the call and warns
-// about it. Each record that reads the call notes it; under the cache of
-// [WithCalls] a call equal to one noted before is counted once, as a call
-// made is.
+// about it. Each rule of the generated module that reads the call notes it;
+// under the cache of [WithCalls] a call equal to one noted before is
+// counted once, as a call made is.
 // For two refused calls to differ where the calls they stand for differ,
 // call carries their [CallDigest].
 func NoteRefused(ctx context.Context, call *ast.Term, pip, why string) {
