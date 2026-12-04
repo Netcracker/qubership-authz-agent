@@ -400,10 +400,10 @@ func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 	return httpSend(rego.BuiltinContext{Context: ctx}, req)
 }
 
-// NoteFailed notes under the cache of ctx that pip failed, as a rule of the
-// generated module that reads its call found it, or as the substitution of
-// check/filter found a call it does not make, so that [FailedPIPs] names it
-// beside the PIPs whose call failed. Under a ctx that has ended it notes
+// NoteFailed notes under the cache of ctx that pip failed, so that
+// [FailedPIPs] names it beside the PIPs whose call failed. Two callers note
+// it: a rule of the generated module that reads a failed call of pip, and
+// the substitution of check/filter for a call it does not make. Under a ctx that has ended it notes
 // nothing: such a rule reads a call its query abandoned as failed, though
 // the PIP did nothing wrong. A call the agent refuses to make is noted by
 // [NoteRefused].
@@ -682,10 +682,10 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 				src, httpclient.ShownURL(at), err)
 		})
 	}
-	// timedOut records a call that ended on a deadline, what being what
-	// did not come in time, and returns its error. The warning names the
-	// setting of the timeout where that timeout ended the call and comes
-	// from the setting.
+	// timedOut records a call that ended on a deadline and returns its
+	// error; what names the part of the answer that did not arrive in time.
+	// The warning names the setting only where the call's own timer ended
+	// the call and that timer's duration came from the setting.
 	timedOut := func(what string) error {
 		err := fmt.Errorf("%s within %s", what, timeout)
 		if setting == "" || !errors.Is(context.Cause(ctx), errCallTimeout) {

@@ -77,12 +77,12 @@ func New(baseURL string, timeout time.Duration, transport http.RoundTripper) *Cl
 
 // Lookup returns the ID tenant-manager gives the display name name. Its
 // errors name the url of the request that failed or answered, a redirect
-// target included, as [urltext.Shown] shows it: a transport error is the
-// error of [httpclient.Do] with that url, and an answer without an ID is an
-// [*AnswerError]. A redirect it does not follow fails with an error that
-// wraps the [*httpclient.RedirectError], which names the url that
-// redirected, and names AUTHZ_TENANT_MANAGER_URL, where the base url of
-// every Client is set.
+// target included: a transport error is the error of [httpclient.Do] with
+// that url, and an answer without an ID is an [*AnswerError]. A redirect it
+// does not follow fails with an error that wraps the
+// [*httpclient.RedirectError], which names the url that redirected, and
+// adds AUTHZ_TENANT_MANAGER_URL, where the base url of every Client is set,
+// as the setting to change.
 func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 	endpoint := fmt.Sprintf("%s%s?dns=%s", c.baseURL, LookupPath, url.QueryEscape(name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

@@ -45,13 +45,13 @@ type TenantHealth struct {
 	// cannot evaluate, as [regogen.Failure] describes them: a set the legacy
 	// service never evaluates, a PIP the tenant does not declare, and the
 	// like. On check/resource, a resource whose answer depends on such a part
-	// is denied with a reason that starts with [ReasonUnknown]: a PIP of them
-	// is a failed value, so a rule whose condition depends on it denies the
-	// resource whatever the other rules give, and a set or a policy of them
-	// has an unknown decision, so a resource the other parts decide whatever
-	// it gives is decided by them. A part marked [Failure.Filter] is read by
-	// check/filter alone, which answers for it as [regogen.Failure.Filter]
-	// says. The rest of the tenant is served.
+	// is denied with a reason that starts with [ReasonUnknown]. A PIP of them
+	// is a failed value: a rule whose condition depends on it denies the
+	// resource, whatever the other rules give. A set or a policy of them has
+	// an unknown decision: where the other parts decide the resource
+	// whichever decision it has, they decide it. A part marked
+	// [Failure.Filter] is read by check/filter alone, which answers for it as
+	// [regogen.Failure.Filter] says. The rest of the tenant is served.
 	Failures []Failure `json:"failures,omitempty"`
 	// Rejected is the rejection of the tenant's latest candidate, nil when
 	// the published snapshot is the latest candidate.
@@ -72,9 +72,9 @@ type Failure struct {
 	PIP    string `json:"pip,omitempty"`
 	Reason string `json:"reason"`
 	// Filter is set where only check/filter reads the part, such as a
-	// parameter of a customPredicate: the part denies the filter where its
-	// rule is reached, and check/resource neither reads it nor names it in a
-	// reason.
+	// parameter of a customPredicate: check/filter answers for it as
+	// [regogen.Failure.Filter] says, and check/resource neither reads it nor
+	// names it in a reason.
 	Filter bool `json:"filter,omitempty"`
 }
 

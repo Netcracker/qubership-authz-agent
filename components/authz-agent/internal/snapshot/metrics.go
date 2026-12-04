@@ -27,7 +27,7 @@ var tenantsDesc = prometheus.NewDesc("authz_agent_policy_tenants",
 		"rejected, so the tenant denies every request).",
 	[]string{"snapshot"}, nil)
 
-// failingDesc answers whether a tenant serves a snapshot with a part the
+// failingDesc counts the tenants whose published snapshot has a part the
 // agent cannot evaluate, a [authz-agent/internal/regogen.Failure], which
 // the load warns of only once, when it first appears. It counts the
 // tenants the public /health counts as failing; such a tenant is also
