@@ -930,7 +930,8 @@ func TestPull_WarnsOfACauseChangeOnTheSecondFailureWithTheCount2(t *testing.T) {
 }
 
 // A fetch follows a redirect on the origin of the source with the token,
-// and an error of the answer names the redirect target; a redirect to
+// and an error of the answer or of the transport names the origin of the
+// redirect target, whose path the server wrote; a redirect to
 // another port of the host gets no request, so the token stays with the
 // source, and its error names the url that redirected and the setting to
 // change.
@@ -948,9 +949,11 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 		wantAuth []string // the Authorization the routes of the source other than /x received
 	}{
 		{"a route of the source that answers 500", func(src *httptest.Server) string { return src.URL + "/moved" },
-			`<src>/moved: HTTP 500: "boom"`, []string{"Bearer agent-token"}},
+			`<src>: HTTP 500: "boom"`, []string{"Bearer agent-token"}},
 		{"a route of the source whose answer breaks off", func(src *httptest.Server) string { return src.URL + "/short" },
-			"read response from <src>/short: unexpected EOF", []string{"Bearer agent-token"}},
+			"read response from <src>: unexpected EOF", []string{"Bearer agent-token"}},
+		{"a route of the source that answers no HTTP", func(src *httptest.Server) string { return src.URL + "/garbled" },
+			"Get <src>: net/http: HTTP/1.x transport connection broken: malformed HTTP response", []string{"Bearer agent-token"}},
 		{"another port of the host", func(*httptest.Server) string { return other.URL + "/moved" },
 			"<src>/x answered 302 with a redirect to " + other.URL + ", which is not followed: another port; " +
 				"set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", nil},
@@ -967,6 +970,13 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 				if r.URL.Path == "/short" {
 					w.Header().Set("Content-Length", "100")
 					_, _ = w.Write([]byte("{"))
+					return
+				}
+				if r.URL.Path == "/garbled" {
+					if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+						_, _ = conn.Write([]byte("garbled\r\n\r\n"))
+						_ = conn.Close()
+					}
 					return
 				}
 				http.Error(w, "boom", http.StatusInternalServerError)

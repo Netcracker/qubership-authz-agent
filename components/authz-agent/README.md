@@ -206,9 +206,11 @@ that breaks a condition fails the source, with no request to its `Location`, and
 The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
-status, the origin of the `Location`, the condition it breaks, and the setting to change. A url that holds an `@`
-outside its user information, in the path, the query, or the fragment, is replaced whole, its origin too, by
-`<hidden: may hold a password>`, because the host of such a url may hold part of a password. The error reads as in:
+status, the origin of the `Location`, the condition it breaks, and the setting to change. The url that answered is
+shown by its origin alone where a followed redirect reached it, since the server that redirected wrote its path. A url
+that holds an `@` outside its user information, in the path, the query, or the fragment, is replaced whole, its origin
+too, by `<hidden: may hold a password>`, because the host of such a url may hold part of a password. For a `Location`,
+that holds also where the `@` is in a dot segment that resolving the `Location` drops. The error reads as in:
 
 ```text
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
@@ -220,8 +222,10 @@ A lookup names its route and `AUTHZ_TENANT_MANAGER_URL`:
 http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
 ```
 
-A fetch or a lookup that fails otherwise names the url that failed; a pull that fetches both documents and fails to load
-them reports `load snapshots:` and the cause.
+A fetch or a lookup that fails otherwise names the url that failed, by its origin alone where a followed redirect
+reached it. A redirect whose `Location` does not parse fails with an error such as `answered 302 with a Location that
+does not parse`, which quotes none of the `Location`. A pull that fetches both documents and fails to load them
+reports `load snapshots:` and the cause.
 
 `authz_agent_pip_calls_total` on `/prometheus` counts the calls of a PIP, the entitlements service, and the permission
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
@@ -240,12 +244,13 @@ what to change:
 PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (no response within 2s, the AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service answer within 2s, or raise AUTHZ_PIP_TIMEOUT if its calls take longer
 ```
 
-The warning of a redirect the agent does not follow names the url that answered with it, the status, and the
-`Location`, each without its user information, query, and fragment. A url that holds an `@` outside its user
-information is shown as `<hidden: may hold a password>`:
+The warning of a redirect the agent does not follow names the url that answered with it, the status, and the origin of
+the `Location`. The url of the PIP is shown without its user information, query, and fragment; a url a followed
+redirect reached is shown by its origin alone, as is every url a PIP warning names after a redirect. A url that holds
+an `@` outside its user information is shown as `<hidden: may hold a password>`, as the pull shows it:
 
 ```text
-PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080/groups, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
+PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
 ```
 
 A call of that PIP that answers 200 after a warning writes an informational record. A way of failing is the outcome and

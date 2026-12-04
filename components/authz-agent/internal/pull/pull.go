@@ -495,10 +495,10 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 			fmt.Errorf("%w; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", err))
 	}
 	if err != nil {
-		return nil, keyed(path+" transport "+transportClass(err), urltext.Error(err))
+		return nil, keyed(path+" transport "+transportClass(err), urltext.ErrorAt(err, at))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	shown := urltext.Text(at.String())
+	shown := urltext.AtText(at)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// the body goes into a log line on every failed pull, so it is cut
 		// and quoted: a newline in it cannot start a line of its own
@@ -507,7 +507,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 		if len(head) > maxErrorBody {
 			head, more = head[:maxErrorBody], " and more"
 		}
-		return nil, keyed(fmt.Sprintf("%s status %d %s", path, resp.StatusCode, origin(at)),
+		return nil, keyed(fmt.Sprintf("%s status %d %s", path, resp.StatusCode, origin(at.URL)),
 			fmt.Errorf("%s: HTTP %d: %q%s", shown, resp.StatusCode, bytes.TrimSpace(head), more))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))

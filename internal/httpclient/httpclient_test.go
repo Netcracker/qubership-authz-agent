@@ -80,7 +80,7 @@ func send(t *testing.T, method, url, body string) (*http.Response, *url.URL, err
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	return resp, at, err
+	return resp, at.URL, err
 }
 
 const attributes = `{"requestAttributes":{"case":"x"}}`
@@ -366,7 +366,7 @@ func TestDo_NamesTheRedirectingURLAndTheLocationOfARefusedRedirect(t *testing.T)
 	moved, _ := server(t, http.StatusFound, func(*httptest.Server) string { return withPassword })
 	for _, tc := range []struct{ name, url, wantErr, wantAt string }{
 		{"a relative Location", loop.URL + "/from",
-			loop.URL + "/hop answered 302 with a redirect to " + loop.URL + ", which is not followed: more than 5 redirects",
+			loop.URL + " answered 302 with a redirect to " + loop.URL + ", which is not followed: more than 5 redirects",
 			loop.URL + "/hop"},
 		{"a Location with a password", moved.URL + "/from",
 			moved.URL + "/from answered 302 with a redirect to " + other.URL + ", which is not followed: another port",
@@ -391,9 +391,9 @@ func TestDo_NamesTheRedirectingURLAndTheLocationOfARefusedRedirect(t *testing.T)
 func TestRedirectError_ClipsTheURLsItNames(t *testing.T) {
 	long := strings.Repeat("h", 10000)
 	e := &RedirectError{Refusal: Refusal{Why: "another host", Outcome: OutcomeAnotherHost},
-		From:     mustURL(t, "http://reader:s3cret@pap:8080/"+strings.Repeat("p", 10000)+"?tenant=a"),
+		From:     At{URL: mustURL(t, "http://reader:s3cret@pap:8080/"+strings.Repeat("p", 10000)+"?tenant=a")},
 		Status:   http.StatusFound,
-		Location: mustURL(t, "http://"+long+"/to?x=1")}
+		Location: At{URL: mustURL(t, "http://"+long+"/to?x=1"), Location: "http://" + long + "/to?x=1", Redirected: true}}
 
 	want := "http://pap:8080/" + strings.Repeat("p", MaxURLText-len("http://pap:8080/")) +
 		"... answered 302 with a redirect to http://" + long[:MaxURLText-len("http://")] +
@@ -462,6 +462,108 @@ func TestDo_HidesEachURLOfARefusedRedirectThatHoldsAnAtOutsideItsUserInfo(t *tes
 	}
 }
 
+func TestAt_Text_ShowsAURLARedirectMadeByItsOriginAlone(t *testing.T) {
+	sent := func(u *url.URL) string { return "sent " + u.String() }
+	for _, tc := range []struct{ name, location, resolved, want string }{
+		{"a path", "/c?q=1", "http://h:8080/c?q=1", "http://h:8080"},
+		{"an absolute Location with user information", "http://u:p@o/a", "http://u:p@o/a", "http://o"},
+		{"an @ escaped as %40", "/x%40y", "http://h/x%40y", "http://h"},
+		{"an @ in a dot segment resolving drops", "/x@y/../b", "http://h/b", HiddenURL},
+		{"an @ in the path of an absolute Location resolving drops",
+			"http://reader:123/x@y/../", "http://reader:123/", HiddenURL},
+		{"an @ that resolving keeps", "/../d@e/./f", "http://h/d@e/f", HiddenURL},
+		{"an @ the url that redirected brings to a relative Location", "next", "http://h/p@x/next", HiddenURL},
+		{"a Location that does not parse", "http://h/%zz", "http://h/", HiddenURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := At{URL: mustURL(t, tc.resolved), Location: tc.location, Redirected: true}
+			if got := a.Text(sent); got != tc.want {
+				t.Errorf("At{%s, Location %q}.Text() = %s, want %s", tc.resolved, tc.location, got, tc.want)
+			}
+		})
+	}
+	if got, want := (At{URL: mustURL(t, "http://h/a?q=1")}).Text(sent), "sent http://h/a?q=1"; got != want {
+		t.Errorf("Text() of a url the caller sent = %s, want %s", got, want)
+	}
+}
+
+// The url that got a refused redirect is shown as the caller sent it, and
+// by its origin once a followed redirect made it.
+func TestDo_ShowsTheURLThatGotARefusedRedirectByItsOriginAfterAFollowedOne(t *testing.T) {
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/two":
+			w.Header().Set("Location", "/one")
+		case "/one":
+			w.Header().Set("Location", "/zero")
+		case "/zero":
+			w.Header().Set("Location", other.URL+"/to")
+		case "/password":
+			w.Header().Set("Location", "http://reader:123/x@y/../")
+		}
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ name, path, want string }{
+		{"no followed redirect", "/zero",
+			srv.URL + "/zero answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+		{"one followed redirect", "/one",
+			srv.URL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+		{"two followed redirects", "/two",
+			srv.URL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+		{"a Location whose @ resolving drops", "/password",
+			srv.URL + "/password answered 302 with a redirect to " + HiddenURL + ", which is not followed: another host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := send(t, http.MethodGet, srv.URL+tc.path, "")
+
+			if _, ok := errors.AsType[*RedirectError](err); !ok || err.Error() != tc.want {
+				t.Errorf("GET %s: error %v, want the *RedirectError %q", srv.URL+tc.path, err, tc.want)
+			}
+		})
+	}
+}
+
+// A redirect whose body cannot be sent again fails at the request the
+// redirect makes, which a redirect made.
+func TestDo_FailsAtTheLocationWhoseRequestGetsNoBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/to", http.StatusSeeOther)
+	}))
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/from", strings.NewReader(attributes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("no body again") }
+
+	_, at, err := Do(New(0, nil, nil), req)
+
+	if err == nil || at.URL.String() != srv.URL+"/to" || !at.Redirected {
+		t.Errorf("POST %s/from redirected by 303 to /to: at = %v, redirected %v, error %v; want %s/to, made by a redirect",
+			srv.URL, at.URL, at.Redirected, err, srv.URL)
+	}
+}
+
+// A redirect whose Location does not parse fails with an error that quotes
+// none of it.
+func TestDo_FailsARedirectWhoseLocationDoesNotParseWithoutQuotingIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://u:secret@pip/%zz?credential=private")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, at, err := send(t, http.MethodGet, srv.URL+"/a", "")
+
+	want := `Get "` + srv.URL + `/a": answered 302 with a Location that does not parse`
+	if err == nil || err.Error() != want || at.String() != srv.URL+"/a" {
+		t.Errorf("GET %s/a: at = %v, error %v; want %s and the error %q", srv.URL, at, err, srv.URL, want)
+	}
+}
+
 // roundTrip is an [http.RoundTripper] made of a function.
 type roundTrip func(*http.Request) (*http.Response, error)
 
@@ -497,8 +599,8 @@ func TestDo_NamesTheURLThatAnsweredWhereTheTransportSetsNoRequest(t *testing.T) 
 				t.Fatalf("GET %s: %v", tc.url, err)
 			}
 			_ = resp.Body.Close()
-			if at.String() != tc.want {
-				t.Errorf("GET %s: at = %s, want %s", tc.url, at, tc.want)
+			if at.URL.String() != tc.want {
+				t.Errorf("GET %s: at = %s, want %s", tc.url, at.URL, tc.want)
 			}
 		})
 	}
@@ -556,8 +658,8 @@ func TestDo_NamesEachURLWhereTheTransportReusesAResponse(t *testing.T) {
 
 		_, at, err := Do(c, req)
 
-		if err != nil || at.String() != u {
-			t.Errorf("HEAD %s: at = %v, error %v; want %s", u, at, err, u)
+		if err != nil || at.URL.String() != u {
+			t.Errorf("HEAD %s: at = %v, error %v; want %s", u, at.URL, err, u)
 		}
 	}
 }

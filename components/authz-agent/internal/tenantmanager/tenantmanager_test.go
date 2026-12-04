@@ -52,7 +52,8 @@ func TestLookup_ATransportErrorHoldsNoPassword(t *testing.T) {
 }
 
 // A lookup follows a redirect on the origin of the configured url, and its
-// error names the url that answered; a redirect to another host or port
+// error names the url that answered, by its origin where a redirect made
+// it; a redirect to another host or port
 // gets no request and fails the lookup with an error that names the
 // configured url that redirected.
 func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *testing.T) {
@@ -68,15 +69,17 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		want     string // the start of the error
 	}{
 		{"a route of its origin that answers 404", func(tm *httptest.Server) string { return tm.URL + "/moved" },
-			"<tm>/moved: HTTP 404"},
+			"<tm>: HTTP 404"},
 		{"a route of its origin whose answer breaks off", func(tm *httptest.Server) string { return tm.URL + "/short" },
-			"<tm>/short: read the answer: unexpected EOF"},
+			"<tm>: read the answer: unexpected EOF"},
 		{"another port", func(*httptest.Server) string { return elsewhere.URL + "/moved" },
 			"<tm>" + LookupPath + " answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another host", func(*httptest.Server) string {
 			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
 		}, "<tm>" + LookupPath + " answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
 			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
+		{"a Location that does not parse", func(*httptest.Server) string { return "http://u:secret@x/%zz?credential=private" },
+			"Get <tm>" + LookupPath + "?dns=acme: answered 302 with a Location that does not parse"},
 		{"a route of its origin with an @ in the path that redirects to another port", func(tm *httptest.Server) string {
 			return tm.URL + "/m@x"
 		}, httpclient.HiddenURL + " answered 302 with a redirect to " + elsewhere.URL +

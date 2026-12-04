@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"authz-agent/internal/httpclient"
 )
 
 // Hidden is the text that stands for a URL [Shown] does not show. It is not
@@ -95,6 +97,25 @@ func atOutsideUserinfo(raw string, u *url.URL) bool {
 	rest = strings.TrimPrefix(rest, "//")
 	end := strings.IndexAny(rest, "/?#")
 	return end >= 0 && strings.Contains(rest[end:], "@")
+}
+
+// AtText returns at as a log line or an error may show it: a url the agent
+// sent as [Text] shows it, and a url a redirect made as
+// [httpclient.At.Text] shows it.
+func AtText(at httpclient.At) string {
+	return at.Text(func(u *url.URL) string { return Text(u.String()) })
+}
+
+// ErrorAt returns the text of err, an error that [httpclient.Do] returned
+// with at, for a log line or an error that wraps it: a [*url.Error] names
+// at as [AtText] shows it, in place of the url it holds, which may be one
+// a server wrote. Any other error is returned as it is.
+func ErrorAt(err error, at httpclient.At) error {
+	ue, ok := err.(*url.Error)
+	if !ok {
+		return err
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, AtText(at), ue.Err)
 }
 
 // Error returns the text of err, an error of an [net/http.Client] call, for a

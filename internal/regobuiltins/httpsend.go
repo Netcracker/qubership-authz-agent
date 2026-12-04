@@ -654,10 +654,10 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// requests carry the token
 	hc := httpclient.New(0, h.Transport, func(next *http.Request, via []*http.Request, refused *httpclient.RedirectError) {
 		if refused != nil {
-			h.Log.record(src, refused, via[0].URL, next.URL)
+			h.Log.record(src, refused, via[0].URL, httpclient.AtOf(next))
 			return
 		}
-		h.Log.record(src, nil, via[0].URL, next.URL)
+		h.Log.record(src, nil, via[0].URL, httpclient.AtOf(next))
 		next.Header.Set("Authorization", "Bearer "+token)
 		c.count()
 	})
@@ -665,9 +665,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// fail records a call that failed in outcome at the url at, err not
 	// naming the url.
 	fail := func(outcome string, err error) {
-		h.Log.failed(src, outcome, outcome+" "+httpclient.Origin(at), func() string {
+		h.Log.failed(src, outcome, outcome+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
-				src, httpclient.ShownURL(at), err)
+				src, at.Text(httpclient.ShownURL), err)
 		})
 	}
 	// timedOut records a call that ended on a deadline and returns its
@@ -682,10 +682,10 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		}
 		// a way of its own, so a warning of a timeout that names no setting
 		// does not hide this one
-		h.Log.failed(src, codeTimeout, codeTimeout+" "+setting+" "+httpclient.Origin(at), func() string {
+		h.Log.failed(src, codeTimeout, codeTimeout+" "+setting+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s, the %s of the agent), so the PIP fails until a call "+
 				"of it answers; make the service answer within %s, or raise %s if its calls take longer",
-				src, httpclient.ShownURL(at), err, setting, timeout, setting)
+				src, at.Text(httpclient.ShownURL), err, setting, timeout, setting)
 		})
 		return err
 	}

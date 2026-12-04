@@ -94,10 +94,10 @@ func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 		return "", fmt.Errorf("%w; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect", err)
 	}
 	if err != nil {
-		return "", urltext.Error(err)
+		return "", urltext.ErrorAt(err, at)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	shown := urltext.Text(at.String())
+	shown := urltext.AtText(at)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		return "", fmt.Errorf("%s: read the answer: %w", shown, err)

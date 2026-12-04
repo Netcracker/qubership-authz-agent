@@ -25,6 +25,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"authz-agent/internal/httpclient"
 )
 
 // stoppedClock sets the clock of r to a time that moves only when the
@@ -44,7 +46,7 @@ func TestPIPLog_BoundsTheRecordsOfAPIPThatSwitchesState(t *testing.T) {
 	r := NewPIPLog(&log)
 	advance := stoppedClock(r)
 	a := source{pip: "subject.a"}
-	at := mustURL(t, "http://pip.example/a")
+	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 
 	for range 1000 {
 		r.status(a, http.StatusNotFound, at)
@@ -167,7 +169,8 @@ func TestPIPLog_IsACollectorOfBothCounters(t *testing.T) {
 	r := NewPIPLog(nil)
 	a := source{tenant: "A", pip: "subject.a"}
 	r.ok(a)
-	r.record(a, nil, mustURL(t, "http://pip.example/a"), mustURL(t, "http://pip.example/b"))
+	r.record(a, nil, mustURL(t, "http://pip.example/a"),
+		httpclient.At{URL: mustURL(t, "http://pip.example/b"), Location: "/b", Redirected: true})
 	reg := prometheus.NewPedanticRegistry()
 	if err := reg.Register(r); err != nil {
 		t.Fatalf("Register(PIPLog): %v", err)
@@ -193,7 +196,7 @@ func TestPIPLog_WritesARecordDueInsideTheIntervalAtTheFirstCallAfterIt(t *testin
 	r := NewPIPLog(&log)
 	advance := stoppedClock(r)
 	a := source{pip: "subject.a"}
-	at := mustURL(t, "http://pip.example/a")
+	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 
 	r.status(a, http.StatusNotFound, at)
 	r.ok(a)
@@ -250,7 +253,7 @@ func TestPIPLog_WarnsForNoNewSourcePastMaxWarned(t *testing.T) {
 	var log records
 	r := NewPIPLog(&log)
 	stoppedClock(r)
-	at := mustURL(t, "http://pip.example/a")
+	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 	for i := range maxWarned + 1 {
 		r.status(source{pip: "subject.p" + strconv.Itoa(i)}, http.StatusNotFound, at)
 	}

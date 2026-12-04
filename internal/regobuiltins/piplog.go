@@ -273,41 +273,43 @@ func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 	}
 }
 
-// record counts a redirect of the call of src from the url from to the
-// Location to, followed where refused is nil. A followed redirect warns
-// the first time src redirects to the origin of to; a refused one fails
-// the call ([PIPLog.failed]), and its warning names the url that answered
-// with it, refused.From, which is from only for the first redirect.
-func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from, to *url.URL) {
+// record counts a redirect of the call of src from the url from, the url
+// of the PIP, to the Location to, followed where refused is nil. A followed
+// redirect warns the first time src redirects to the origin of to; a
+// refused one fails the call ([PIPLog.failed]), and its warning names the
+// url that answered with it, refused.From, which is from only for the
+// first redirect. A url a redirect made is shown as [httpclient.At.Text]
+// shows it.
+func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url.URL, to httpclient.At) {
 	if r == nil {
 		return
 	}
 	if refused != nil {
 		r.redirects.WithLabelValues(src.tenant, src.pip, refused.Outcome).Inc()
-		r.failed(src, codeRedirect, "redirect "+httpclient.Origin(to)+" "+refused.Why, func() string {
-			return src.String() + ": " + httpclient.ShownURL(refused.From) + " answered " +
-				strconv.Itoa(refused.Status) + " with a redirect to " + httpclient.ShownURL(to) +
+		r.failed(src, codeRedirect, "redirect "+httpclient.Origin(to.URL)+" "+refused.Why, func() string {
+			return src.String() + ": " + refused.From.Text(httpclient.ShownURL) + " answered " +
+				strconv.Itoa(refused.Status) + " with a redirect to " + to.Text(httpclient.ShownURL) +
 				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
 				"of the PIP to the address that answers"
 		})
 		return
 	}
 	r.redirects.WithLabelValues(src.tenant, src.pip, redirectFollowed).Inc()
-	if r.log == nil || !r.first(warnedKey{src, "redirect", httpclient.Origin(to)}) {
+	if r.log == nil || !r.first(warnedKey{src, "redirect", httpclient.Origin(to.URL)}) {
 		return
 	}
 	r.log.Warnf("%s: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
-		"that answers", src, httpclient.ShownURL(from), httpclient.ShownURL(to))
+		"that answers", src, httpclient.ShownURL(from), to.Text(httpclient.ShownURL))
 }
 
 // status records a call of src answered with code by at, a status other
 // than 200 ([PIPLog.failed]).
-func (r *PIPLog) status(src source, code int, at *url.URL) {
+func (r *PIPLog) status(src source, code int, at httpclient.At) {
 	if r == nil {
 		return
 	}
-	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+httpclient.Origin(at), func() string {
-		return src.String() + ": " + httpclient.ShownURL(at) + " answered " + strconv.Itoa(code) +
+	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+httpclient.Origin(at.URL), func() string {
+		return src.String() + ": " + at.Text(httpclient.ShownURL) + " answered " + strconv.Itoa(code) +
 			", and the agent reads only 200, so the PIP fails; make the service answer 200, or set the url of " +
 			"the PIP to an address that does"
 	})
@@ -315,12 +317,12 @@ func (r *PIPLog) status(src source, code int, at *url.URL) {
 
 // body records a call of src answered by at with status 200 and a body
 // that is not one JSON value ([PIPLog.failed]).
-func (r *PIPLog) body(src source, at *url.URL) {
+func (r *PIPLog) body(src source, at httpclient.At) {
 	if r == nil {
 		return
 	}
-	r.failed(src, outcomeBody, "body "+httpclient.Origin(at), func() string {
-		return src.String() + ": " + httpclient.ShownURL(at) + " answered 200 with a body that is not JSON, so the PIP " +
+	r.failed(src, outcomeBody, "body "+httpclient.Origin(at.URL), func() string {
+		return src.String() + ": " + at.Text(httpclient.ShownURL) + " answered 200 with a body that is not JSON, so the PIP " +
 			"fails; make the service answer JSON, or set the url of the PIP to an address that does"
 	})
 }

@@ -1305,13 +1305,14 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 	from := mustURL(t, "http://pip.example/a")
 
 	for i := range maxWarned + 1 {
-		pipLog.record(source{pip: "subject.a"}, nil, from, mustURL(t, fmt.Sprintf("http://pip.example:%d/b", 1000+i)))
+		to := fmt.Sprintf("http://pip.example:%d/b", 1000+i)
+		pipLog.record(source{pip: "subject.a"}, nil, from, httpclient.At{URL: mustURL(t, to), Location: to, Redirected: true})
 	}
 
 	if len(log) != maxWarned {
 		t.Fatalf("warnings for %d origins = %d, want %d", maxWarned+1, len(log), maxWarned)
 	}
-	if last, want := log[len(log)-1], fmt.Sprintf("http://pip.example:%d/b", 1000+maxWarned-1); !strings.Contains(last, want) {
+	if last, want := log[len(log)-1], fmt.Sprintf("http://pip.example:%d,", 1000+maxWarned-1); !strings.Contains(last, want) {
 		t.Errorf("the last warning is %q, want one naming %s, the %dth origin", last, want, maxWarned)
 	}
 }
@@ -1329,7 +1330,8 @@ func (w *records) Warnf(format string, args ...any) {
 // PIPLog counts every redirect by PIP and outcome, and warns once for
 // each pair of a PIP and the origin of a Location, whatever its path and
 // query. The warning of a refused redirect names the url that answered with
-// it, here the one a followed redirect reached, not the url of the PIP.
+// it, here the one a followed redirect reached, shown by its origin, not
+// the url of the PIP.
 func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1360,9 +1362,9 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	}
 	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
 	want := records{
-		`warn: PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `/to, and the agent follows it; set the url ` +
+		`warn: PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `, and the agent follows it; set the url ` +
 			`of the PIP to the address that answers`,
-		`warn: PIP "subject.a": ` + srv.URL + `/away answered 302 with a redirect to ` + away + `/to, and the agent ` +
+		`warn: PIP "subject.a": ` + srv.URL + ` answered 302 with a redirect to ` + away + `, and the agent ` +
 			`does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers`,
 	}
 	if !slices.Equal(log, want) {
@@ -1470,9 +1472,8 @@ func TestHTTPSend_CarriesTheRequestID(t *testing.T) {
 	}
 }
 
-// A transport failure warns with its cause, and a url the cause quotes, such
-// as a Location that does not parse, is left out of the warning with its
-// user information and query; the address of a refused connection stays.
+// A redirect whose Location does not parse fails the call with a warning
+// that names the status and none of the Location.
 func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "http://u:secret@pip/%zz?credential=private")
@@ -1483,8 +1484,10 @@ func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testi
 
 	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/a", "pip": "subject.a", "raise_error": false})`)
 
-	if len(log) != 1 || !strings.Contains(log[0], `failed to parse Location header "..."`) {
-		t.Fatalf("records = %q, want one warning that names the Location header without its value", log)
+	want := `warn: PIP "subject.a": the call of ` + srv.URL + `/a failed (answered 302 with a Location that does not ` +
+		`parse), so the PIP fails until a call of it answers`
+	if len(log) != 1 || log[0] != want {
+		t.Fatalf("records = %q, want [%q]", log, want)
 	}
 	for _, leak := range []string{"secret", "credential", "%zz"} {
 		if strings.Contains(log[0], leak) {
@@ -1493,8 +1496,8 @@ func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testi
 	}
 }
 
-// A warning about a call that failed after a redirect names the Location
-// that failed, not the url of the PIP.
+// A warning about a call that failed after a redirect names the origin of
+// the Location that failed, not the url of the PIP.
 func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/from" {
@@ -1511,7 +1514,7 @@ func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
 
 	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from", "pip": "subject.a", "raise_error": false})`)
 
-	if want := "the call of " + srv.URL + "/to failed"; len(log) != 2 || !strings.Contains(log[1], want) {
+	if want := "the call of " + srv.URL + " failed"; len(log) != 2 || !strings.Contains(log[1], want) {
 		t.Errorf("records = %q, want the warning of the followed redirect and one that holds %q", log, want)
 	}
 }
