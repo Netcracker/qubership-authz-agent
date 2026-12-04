@@ -57,7 +57,7 @@ type RuntimeConfig struct {
 	// the probes. The lockdown steps check that it serves no store document.
 	OPADirectURL string
 	// ACStubURL is the URL of the authz-policy-admin that serves the
-	// access-control v3 config API to the PolicyPuller. The pap-client pull
+	// v3 config API to the PolicyPuller. The pap-client pull
 	// loop (AUTHZ_PAP_CLIENT_SOURCE_URL) points at the same service; the suite
 	// uploads simplified policies through this address.
 	// Default: http://localhost:18090

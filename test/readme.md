@@ -5,7 +5,7 @@
 This file defines the recommended regression test set for `authz-agent`.
 It is aligned with the repository architecture and compatibility contract:
 
-1. The agent serves the access-control check API, and every check route is answered with the decision of the
+1. The agent serves the check API, and every check route is answered with the decision of the
    `authorize` document.
 2. Authorization semantics are two-stage: OLS first, RLS second when `ignoreRls=false`.
 3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which OPA verifies.
