@@ -743,7 +743,7 @@ func evalRequest(t *testing.T, m *Module, allow, maybe rego.PreparedEvalQuery, r
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	ctx, v := in.Context(context.Background()), in.Value()
+	ctx, v := in.Context(replayContext(t, in)), in.Value()
 	rs, err := allow.Eval(ctx, rego.EvalParsedInput(v))
 	if err != nil && strings.Contains(err.Error(), errIndexTooBig.Error()) {
 		return false

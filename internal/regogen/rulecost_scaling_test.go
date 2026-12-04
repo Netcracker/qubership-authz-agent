@@ -17,8 +17,8 @@
 package regogen
 
 import (
-	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +62,7 @@ func TestRequestCostIsLinearInTheThreeValuedRulesItsTargetsAdmit(t *testing.T) {
 	for _, c := range targetCases {
 		t.Run(c.name, func(t *testing.T) {
 			checkGrowth(t, c.maxN, 3, requestBudget, true, func(n int) func() {
-				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g)
+				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g, "q")
 				return func() { evalRequest(t, m, allow, maybe, req) }
 			})
 		})
@@ -100,7 +100,7 @@ func checkRuleCostGrowth(t *testing.T, sets func(n int) string) {
 			t.Fatalf("ReadBody: %v", err)
 		}
 		req := Request{Body: b, Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
-			`["pip","subject.g"]`: resolved(t, "VALUE", `"q"`), `["pip","subject.h"]`: resolved(t, "VALUE", `"q"`)}}
+			`["subj","g"]`: resolved(t, "VALUE", `"q"`), `["subj","h"]`: resolved(t, "VALUE", `"q"`)}}
 		m.Resolve(b, req.Values)
 		return func() {
 			evalRequest(t, m, allow, maybe, req)
@@ -181,6 +181,9 @@ var targetCases = []struct {
 	sets  func(n int) string
 	g     string // VALUE or ERROR
 	allow bool   // what the request gets
+	// decision is the decision of a request at 8 policies where an
+	// answering subject.g is x0
+	decision string
 	// sizes are the numbers of policies maybe is compared with allow at, and
 	// ratio bounds the CPU time of maybe over that of allow there
 	sizes []int
@@ -190,29 +193,30 @@ var targetCases = []struct {
 	{"DENY_UNLESS_PERMIT policies whose targets read an answering PIP",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "VALUE", false, []int{1024, 4096}, 8, 2048},
+		}), "VALUE", false, "permit", []int{1024, 4096}, 8, 2048},
 	{"DENY_UNLESS_PERMIT policies whose targets read a failing PIP",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "ERROR", false, []int{1024, 4096}, 8, 2048},
+		}), "ERROR", false, "deny", []int{1024, 4096}, 8, 2048},
 	{"DENY_OVERRIDES policies of DENY rules whose targets read a failing PIP",
 		targetPolicySets("DENY", "DENY_OVERRIDES", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "ERROR", false, []int{1024, 4096}, 20, 2048},
+		}), "ERROR", false, "unknown", []int{1024, 4096}, 20, 2048},
 	{"DENY_UNLESS_PERMIT policies whose targets read subject allowed over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject allowed 'write' on resource", i)
-		}), "ERROR", false, []int{32}, 12, 32},
+		}), "ERROR", false, "deny", []int{32}, 12, 32},
 	{"DENY_UNLESS_PERMIT policies whose targets read subject denied over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject denied 'write' on resource", i)
-		}), "ERROR", false, []int{32}, 12, 32},
+		}), "ERROR", false, "deny", []int{32}, 12, 32},
 }
 
 // targetRequest builds the module of sets and the request of the subject
-// with the role rx alone, whose GENERAL PIP subject.g is in state g ("q" for
-// VALUE), for a resource of type doc.
-func targetRequest(t *testing.T, sets string, g string) (m *Module, allow, maybe rego.PreparedEvalQuery,
+// with the role rx alone, whose GENERAL PIP subject.g answers the string
+// value where g is VALUE and fails where it is ERROR, for a resource of type
+// doc.
+func targetRequest(t *testing.T, sets string, g, value string) (m *Module, allow, maybe rego.PreparedEvalQuery,
 	req Request) {
 	t.Helper()
 	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": [
@@ -233,12 +237,12 @@ func targetRequest(t *testing.T, sets string, g string) (m *Module, allow, maybe
 	if err != nil {
 		t.Fatalf("ReadBody: %v", err)
 	}
-	gv := resolved(t, "VALUE", `"q"`)
+	gv := resolved(t, "VALUE", strconv.Quote(value))
 	if g == "ERROR" {
 		gv = resolved(t, "ERROR", "")
 	}
 	req = Request{Body: b, Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
-		`["pip","subject.g"]`: gv}}
+		`["subj","g"]`: gv}}
 	m.Resolve(b, req.Values)
 	return m, allow, maybe, req
 }
@@ -253,7 +257,7 @@ const maybeSlack = 5 * time.Millisecond
 // from the rails of its leaves, which the rule index uses, as allow reads
 // where it is true. The ratios are the costs measured at 1024 and 4096
 // policies with a margin: maybe of DENY_UNLESS_PERMIT policies over a GENERAL
-// PIP takes five to six times allow, and maybe of DENY_OVERRIDES policies of
+// PIP takes four to six times allow, and maybe of DENY_OVERRIDES policies of
 // DENY rules four to fourteen times, where it took 40 to 85 times when it
 // negated the false rail of each target. At 32 policies whose targets read
 // subject allowed or denied, maybe takes about ten times allow.
@@ -261,13 +265,20 @@ func TestMaybeOfTargetsOverAFailingSourceCostsABoundedMultipleOfAllow(t *testing
 	table(t)
 	for _, c := range targetCases {
 		t.Run(c.name, func(t *testing.T) {
+			// at a few policies, an answer that the target of p0 names
+			// decides the request, so the measured requests reach the
+			// source in the state the case names
+			m, _, _, req := targetRequest(t, c.sets(8), c.g, "x0")
+			if got := evalRule(t, m, req, "decision"); got != c.decision {
+				t.Fatalf("decision at 8 policies = %v, want %s", got, c.decision)
+			}
 			for _, n := range c.sizes {
-				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g)
+				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g, "q")
 				in, err := Project(m, req)
 				if err != nil {
 					t.Fatalf("Project: %v", err)
 				}
-				ctx, v := in.Context(context.Background()), in.Value()
+				ctx, v := in.Context(replayContext(t, in)), in.Value()
 				eval := func(q rego.PreparedEvalQuery) func() {
 					return func() {
 						if _, err := q.Eval(ctx, rego.EvalParsedInput(v)); err != nil {
@@ -278,6 +289,7 @@ func TestMaybeOfTargetsOverAFailingSourceCostsABoundedMultipleOfAllow(t *testing
 				if got := evalRequest(t, m, allow, maybe, req); got != c.allow {
 					t.Fatalf("allow(read) at %d policies = %v, want %v", n, got, c.allow)
 				}
+
 				a, mb := measureInTurns(eval(allow), eval(maybe), 5)
 				t.Logf("%d policies: allow %v, maybe %v", n, a.time, mb.time)
 				if limit := time.Duration(c.ratio*float64(a.time)) + maybeSlack; mb.time > limit {
