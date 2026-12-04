@@ -1233,6 +1233,40 @@ func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 	}
 }
 
+// A timeout of HTTP that follows a deadline of the transport at the same
+// origin warns again with its setting: the first warning names none, and
+// would otherwise stand for both.
+func TestPIPLog_WarnsOfTheSettingAfterATimeoutThatNamesNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/headers" {
+				return nil, fmt.Errorf("timeout awaiting response headers: %w", context.DeadlineExceeded)
+			}
+			<-r.Context().Done()
+			return nil, context.Cause(r.Context())
+		})
+		var log records
+		h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: 50 * time.Millisecond,
+			TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Client: &http.Client{Transport: rt}}
+		ctx := h.Context(context.Background())
+
+		for _, path := range []string{"/headers", "/answer"} {
+			_, _ = sendEval(t, ctx, `nc.http.send({"url": "http://pip.test`+path+`", "pip": "subject.a", "raise_error": false})`)
+		}
+
+		want := records{
+			`warn: PIP "subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the ` +
+				`PIP fails until a call of it answers`,
+			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 50ms, the ` +
+				`AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service ` +
+				`answer within 50ms, or raise AUTHZ_PIP_TIMEOUT if its calls take longer`,
+		}
+		if !slices.Equal(log, want) {
+			t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
 // A url nc.http.send refuses, and one the generated module refuses for a
 // value put into it, fail their PIP without a call, are counted with the
 // outcome url, and warn once for each PIP and kind of reason: two values

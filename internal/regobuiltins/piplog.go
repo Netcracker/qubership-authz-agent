@@ -348,7 +348,8 @@ func (r *PIPLog) refusedURL(src source, why string) {
 // NoteRefused notes under ctx that call, a call of pip, was not made
 // because its url, or a value put into it, is refused for why: [FailedPIPs]
 // names pip, and the [PIPLog] of the HTTP of ctx counts the call and warns
-// about it. Each rule of the generated module that reads the call notes it;
+// about it. Each rule of the generated module that reads the call notes it,
+// and so does the substitution of check/filter for a call it does not make;
 // under the cache of [WithCalls] a call equal to one noted before is
 // counted once, as a call made is.
 // For two refused calls to differ where the calls they stand for differ,

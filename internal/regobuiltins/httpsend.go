@@ -401,8 +401,9 @@ func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 }
 
 // NoteFailed notes under the cache of ctx that pip failed, as a rule of the
-// generated module that reads its call found it, so that [FailedPIPs] names
-// it beside the PIPs whose call failed. Under a ctx that has ended it notes
+// generated module that reads its call found it, or as the substitution of
+// check/filter found a call it does not make, so that [FailedPIPs] names it
+// beside the PIPs whose call failed. Under a ctx that has ended it notes
 // nothing: such a rule reads a call its query abandoned as failed, though
 // the PIP did nothing wrong. A call the agent refuses to make is noted by
 // [NoteRefused].
@@ -691,7 +692,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			fail(codeTimeout, err)
 			return err
 		}
-		h.Log.failed(src, codeTimeout, codeTimeout+" "+httpclient.Origin(at), func() string {
+		// a way of its own, so a warning of a timeout that names no setting
+		// does not hide this one
+		h.Log.failed(src, codeTimeout, codeTimeout+" "+setting+" "+httpclient.Origin(at), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s, the %s of the agent), so the PIP fails until a call "+
 				"of it answers; make the service answer within %s, or raise %s if its calls take longer",
 				src, httpclient.ShownURL(at), err, setting, timeout, setting)
