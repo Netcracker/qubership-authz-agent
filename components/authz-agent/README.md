@@ -76,7 +76,7 @@ answers 200 as soon as the trusted providers meet the bootstrap rules, with no p
 On a kind cluster:
 
 ```bash
-make e2e           # cluster, images, test stand, charts, runtime suite
+make e2e           # cluster, images, test stand, charts, runtime suite, storage check
 make parity        # the parity replay in its own namespace
 ```
 

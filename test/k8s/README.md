@@ -6,10 +6,11 @@ install them by hand. CI runs the same targets one step at a time.
 
 | File | What it is |
 | --- | --- |
-| `test-stand-values.yaml` | Values of the test-stand chart, [`helm-templates/authz-test-stand`](../../helm-templates/authz-test-stand): Keycloak with the realms of `authn/`, the PIP stub, the entitlements stub, the tenant-manager emulator, the M2M client-credentials Secret, and the suite Job |
+| `test-stand-values.yaml` | Values of the test-stand chart, [`helm-templates/authz-test-stand`](../../helm-templates/authz-test-stand): Keycloak with the realms of `authn/`, the PIP stub, the entitlements stub, the tenant-manager emulator, the M2M client-credentials Secret, PostgreSQL with the database Secret of authz-policy-admin, and the suite Job |
 | `authn/` | The realm files and their description |
 | `values.yaml` | Chart values that point the agent at the harness Services and at the stub |
 | `policy-admin-values.yaml` | Chart values for the `authz-policy-admin` stub, installed from its own chart |
+| `policy-admin-storage.sh` | The storage check of `authz-policy-admin`, which `make e2e-policy-admin-storage` runs |
 
 The test stand runs the public Keycloak image, `quay.io/keycloak/keycloak`, in
 dev mode. The chart puts the realm files into a ConfigMap, and Keycloak imports
@@ -37,7 +38,7 @@ issuer host in the parity realm's tokens, next to the e2e namespace's
 ## Run
 
 ```bash
-make e2e          # cluster, images, harness, chart, suite
+make e2e          # cluster, images, harness, chart, suite, storage check
 make e2e-logs     # collect artifacts into test/artifacts/kind/
 make parity       # the parity replay: harness, chart, suite in namespace authz-parity
 make parity-logs  # its artifacts, into test/artifacts/kind/parity/
@@ -54,9 +55,10 @@ Step by step, in the order `make e2e` runs them:
 | --- | --- |
 | `e2e-cluster` | Creates the kind cluster `authz-e2e` unless it exists |
 | `e2e-images` | Builds the authz-policy-admin image, the agent image with the `paritytest` build tag, which adds the `POST /internal/v1/pull` route the suites call after each upload, pip-stub, the tenant-manager emulator, and the suite images, then loads them into the cluster |
-| `e2e-harness` | Generates the realm files (`test-stand-files`), then installs the test-stand chart with `test-stand-values.yaml` in the namespace: Keycloak, the stubs, the tenant-manager emulator, and the client-credentials Secret; waits until they are Ready. When the upgrade replaces the Keycloak Pod of a stand where the agent is installed, it restarts the agent, which otherwise keeps the old realm keys |
+| `e2e-harness` | Generates the realm files (`test-stand-files`), then installs the test-stand chart with `test-stand-values.yaml` in the namespace: Keycloak, the stubs, the tenant-manager emulator, the client-credentials Secret, and PostgreSQL with the database Secret of authz-policy-admin; waits until they are Ready. When the upgrade replaces the Keycloak Pod of a stand where the agent is installed, it restarts the agent, which otherwise keeps the old realm keys. When it replaces the PostgreSQL Pod, it restarts authz-policy-admin, which creates its tables only when it starts |
 | `e2e-install` | `helm upgrade --install` of the stub chart with its dev resource profile and `policy-admin-values.yaml`, then of the agent chart with its dev resource profile and `values.yaml`, each with `--wait` |
 | `e2e-suite` | Runs the suite Job with `helm test`, streams its log, and fails if the Job did not complete |
+| `e2e-policy-admin-storage` | Runs `policy-admin-storage.sh`: stores a domain in authz-policy-admin, restarts its Deployment, then scales it to two replicas, and fails unless each new Pod answers that domain and `/authz-policy-admin/hash` as the Pod that stored it did; then scales back |
 | `e2e-restart` | Restarts the Deployments that run local images and waits for them; needed after `e2e-images` on a running stand, because the tags do not change. Keycloak runs the public image and is not restarted |
 
 The parity targets mirror these: `parity-harness`, `parity-install`,

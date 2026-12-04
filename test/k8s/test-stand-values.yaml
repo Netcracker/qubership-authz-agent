@@ -32,6 +32,12 @@ tenantManager:
     # The realm in authn/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b-realm.json.
     default: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
 
+# The database of authz-policy-admin, which policy-admin-values.yaml mounts
+# through its Secret.
+database:
+  enabled: true
+  password: authz-policy-admin-test
+
 # The M2M client of the cloud-common realm in authn/.
 clientCredentials:
   enabled: true

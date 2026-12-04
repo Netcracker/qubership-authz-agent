@@ -19,6 +19,8 @@ The Pod security context of every part: a non-root user and the runtime's
 default seccomp profile, as the restricted Pod Security Standard requires.
 No runAsUser: each image names its own non-root user, and on OpenShift the
 restricted SCC assigns a uid from the namespace range and rejects a pinned one.
+The PostgreSQL image names root, so its container in database.yaml pins its
+postgres user, and that part does not run on OpenShift.
 */}}
 {{- define "authz-test-stand.podSecurityContext" -}}
 runAsNonRoot: true
