@@ -3720,11 +3720,11 @@ func TestAnIterateInEveryFormOfTheModule(t *testing.T) {
 }
 
 // With Decision, a second module answers decision, and the module of allow
-// keeps only allow: decision is permit where it allows,
-// deny where no node may permit, and unknown where the denial depends on a
-// value or a source the agent could not read. Every value known never gives
-// unknown, and a rule whose condition reads a failed PIP leaves the denial
-// unknown even beside a top-level node that permits. Without Decision the
+// keeps only allow: decision is permit where it allows, unknown where the
+// denial depends on a value or a source the agent could not read, and deny
+// elsewhere. Every value known never gives unknown, and a rule whose
+// condition reads a failed PIP leaves the denial unknown, beside a top-level
+// node that permits and where no node may permit alike. Without Decision the
 // module has no rule decision.
 func TestTheDecisionTellsAnUnknownDenialApart(t *testing.T) {
 	sets := func(rules string) string {
@@ -3751,6 +3751,10 @@ func TestTheDecisionTellsAnUnknownDenialApart(t *testing.T) {
 		{"a DENY rule's value denies beside a permit", sets(allowAll + "," + denyG), "VALUE", `"x"`, "deny"},
 		{"a DENY rule's other value lets the permit through", sets(allowAll + "," + denyG), "VALUE", `"y"`, "permit"},
 		{"a DENY rule's failed PIP leaves the denial unknown", sets(allowAll + "," + denyG), "ERROR", "", "unknown"},
+		{"a DENY rule's failed PIP leaves the denial unknown where nothing may permit", sets(denyG), "ERROR", "",
+			"unknown"},
+		{"a lone DENY rule's value denies", sets(denyG), "VALUE", `"x"`, "deny"},
+		{"a lone DENY rule's other value denies", sets(denyG), "VALUE", `"y"`, "deny"},
 		{"an undeclared PIP leaves the denial unknown", sets(allowNo), "VALUE", `"x"`, "unknown"},
 		{"a DENY rule's failed PIP denies beside a top-level node that permits",
 			strings.TrimSuffix(sets(allowAll+","+denyG), "]}") + otherSet + "]}", "ERROR", "", "unknown"},

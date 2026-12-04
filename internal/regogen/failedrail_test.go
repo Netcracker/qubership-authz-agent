@@ -646,7 +646,9 @@ func TestANodeThatCanDenyUnderATargetOverAFailedSourceGivesTheDecisionUnknown(t 
 // where the two targets cannot differ, and where they are in different
 // passes of an iterate. A target counts only where the targets above it are
 // not false: a set for another resource type, or a target over a pass whose
-// domain it rejects, adds none. Each operator
+// domain it rejects, adds none. A DENY rule whose condition reads the
+// failed source puts the decision on the failed rail, and both operators are
+// unknown there too, though nothing may permit (ADR-0098 item 4). Each operator
 // is read by an ALLOW rule, which permits where it is true, and by a DENY
 // rule of a PERMIT_UNLESS_DENY policy, which permits where it is false.
 func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyWhereItDeniesOrPermits(t *testing.T) {
@@ -666,6 +668,9 @@ func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyW
 		railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT", "", nil,
 			railSet("n", "resourceType == 'other'", "DENY_UNLESS_PERMIT", "", nil, unevaluated))}
 	denyUnderY := strings.Replace(railDenyPolicy, `"target": "true"`, `"target": "subject.g == 'y'"`, 1)
+	// a policy that denies where its rule's condition holds and is not
+	// applicable elsewhere: nothing in it may permit
+	denyConditionIn := strings.Replace(railDenyOver("subject.g == 'x'"), "PERMIT_UNLESS_DENY", "DENY_OVERRIDES", 1)
 	iterateInDomainA := []string{railSet("w", knownWrite, "DENY_OVERRIDES",
 		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`, nil,
 		railSet("s", "subject.permissionScope.domain == 'a' AND subject.g == 'x'", "DENY_OVERRIDES", "",
@@ -793,6 +798,11 @@ func TestSubjectAllowedAndDeniedOverADecisionAFailedTargetDecidesAreUnknownOnlyW
 			"PERMIT_UNLESS_DENY policy, the source answered", denyRuleOverDenied, railAnswered, &readers{true, false}},
 		{"control: a policy that denies under the target, beside a policy that permits, the source answered",
 			[]string{railSet("w", knownWrite, "DENY_OVERRIDES", "", []string{railAllowPolicy, denyUnderTarget})},
+			railAnswered, &readers{true, false}},
+		{"a DENY rule whose condition reads the source, alone in a DENY_OVERRIDES policy", []string{
+			railSet("w", knownWrite, "DENY_OVERRIDES", "", []string{denyConditionIn})}, railPIPFailed, nil},
+		{"control: a DENY rule whose condition reads the source, alone in a DENY_OVERRIDES policy, the source " +
+			"answered", []string{railSet("w", knownWrite, "DENY_OVERRIDES", "", []string{denyConditionIn})},
 			railAnswered, &readers{true, false}},
 	} {
 		for _, r := range []struct {
@@ -2022,5 +2032,124 @@ func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testi
 				t.Errorf("decision = %v; want a known decision", decision)
 			}
 		})
+	}
+}
+
+// A target whose disjunct over the failed subject.g sits beside another
+// disjunct decides its node as its disjuncts give it with the failed value
+// read as true and as false (ADR-0099 R10, ADR-0098 R4). The other disjunct
+// is a comparison over subject.h, subject allowed over an unevaluated set,
+// which is unknown without a failure, or a list with a null element, which
+// lies outside its domain and so applies. Where that disjunct holds, or where
+// subject.h makes the disjunct over subject.g false, the failed value decides
+// nothing, and a node that may only deny gives deny. Where the disjunct over
+// subject.g may hold and no other disjunct holds, the failed value decides
+// whether the node denies, and the decision is unknown. A node that may only
+// permit is not applicable under a conjunction of the failed comparison and
+// subject allowed. subject denied over the decision of a set that may only
+// permit under such a target is unknown wherever subject allowed over the
+// unevaluated set may hold, whatever subject.h is, and true where the
+// decision for write denies and leaves only the failed disjunct. Each target
+// is read in both orders of its disjuncts, with and without subject groups,
+// and with the rails of the leaves or the negation of a rule.
+func TestADisjunctOverAFailedPIPDecidesOnlyWhereTheOtherDisjunctsLeaveItTo(t *testing.T) {
+	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
+	unevaluated := railSet("it", "true", "DENY_UNLESS_PERMIT",
+		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
+	unknownWrite := railSet("w", knownWrite, "DENY_UNLESS_PERMIT", "", nil, unevaluated)
+	denyWrite := railSet("w", knownWrite, "PERMIT_UNLESS_DENY", "", []string{railDenyPolicy})
+	const (
+		failedH = "subject.g == 'x' AND subject.h == 'y'"
+		failed  = "subject.g == 'x'"
+		allowed = "subject allowed 'write' on resource"
+	)
+	denyOnly := func(alg string) func(target string) []string {
+		return func(target string) []string {
+			return []string{railSet("m", target, alg, "", []string{railDenyPolicy})}
+		}
+	}
+	permitOnly := func(target string) []string {
+		return []string{railSet("m", target, "PERMIT_OVERRIDES", "", []string{railAllowPolicy})}
+	}
+	// a set that permits mid under the target, read by an ALLOW rule over
+	// subject denied 'mid', or by a DENY rule over it
+	midUnder := func(reader string) func(target string) []string {
+		return func(target string) []string {
+			return []string{railSet("m", target, "DENY_UNLESS_PERMIT", "",
+				[]string{railStrictPolicy("mp", "resourceType == 'doc' AND operation == 'mid'", "")}), reader}
+		}
+	}
+	allowOverDenied := railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
+		[]string{railStrictPolicy("rp", "true", "subject denied 'mid' on resource")})
+	denyOverDenied := railSet("r", railReadOnly, "PERMIT_UNLESS_DENY", "",
+		[]string{railDenyOver("subject denied 'mid' on resource")})
+	for _, c := range []struct {
+		name      string
+		disjuncts [2]string
+		write     string
+		node      func(target string) []string
+		h, perms  string
+		allow     bool
+		decision  string
+	}{
+		{"a set that may only deny, beside an unknown decision, subject.h holding", [2]string{failedH, allowed},
+			unknownWrite, denyOnly("DENY_OVERRIDES"), "y", `["x"]`, false, "unknown"},
+		{"a set that may only deny, beside an unknown decision, subject.h not holding", [2]string{failedH, allowed},
+			unknownWrite, denyOnly("DENY_OVERRIDES"), "z", `["x"]`, false, "deny"},
+		{"a set that may only deny, beside a disjunct outside its domain, subject.h not holding", [2]string{failedH,
+			"subject.h == 'z' AND subject.permissions IS SUBSET 'x', 'y'"}, denyWrite, denyOnly("DENY_UNLESS_PERMIT"),
+			"z", `["x", null]`, false, "deny"},
+		{"a set that may only deny, beside a disjunct outside its domain, subject.h holding", [2]string{failedH,
+			"subject.h == 'z' AND subject.permissions IS SUBSET 'x', 'y'"}, denyWrite, denyOnly("DENY_UNLESS_PERMIT"),
+			"y", `["x", null]`, false, "unknown"},
+		{"a set that may only deny, beside a comparison that holds", [2]string{failed, "subject.h == 'y'"},
+			denyWrite, denyOnly("PERMIT_OVERRIDES"), "y", `["x"]`, false, "deny"},
+		{"a set that may only deny, beside a comparison that does not hold", [2]string{failed, "subject.h == 'y'"},
+			denyWrite, denyOnly("PERMIT_OVERRIDES"), "z", `["x"]`, false, "unknown"},
+		{"a set that may only permit, under a conjunction with an unknown decision", [2]string{failed + " AND " + allowed},
+			unknownWrite, permitOnly, "y", `["x"]`, false, "deny"},
+		{"subject denied over a set that may only permit, beside an unknown decision, subject.h holding",
+			[2]string{failedH, allowed}, unknownWrite, midUnder(allowOverDenied), "y", `["x"]`, false, "unknown"},
+		{"subject denied over a set that may only permit, beside an unknown decision, subject.h not holding",
+			[2]string{failedH, allowed}, unknownWrite, midUnder(allowOverDenied), "z", `["x"]`, false, "unknown"},
+		{"subject denied over a set that may only permit, beside a decision that denies, subject.h holding",
+			[2]string{failedH, allowed}, denyWrite, midUnder(denyOverDenied), "y", `["x"]`, false, "deny"},
+	} {
+		orders := [][2]string{c.disjuncts, {c.disjuncts[1], c.disjuncts[0]}}
+		if c.disjuncts[1] == "" {
+			orders = orders[:1]
+		}
+		for _, d := range orders {
+			target := d[0]
+			if d[1] != "" {
+				target += " OR " + d[1]
+			}
+			for _, groups := range []bool{false, true} {
+				for _, negate := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%s/groups=%t/negateNotF=%t", c.name, target, groups, negate), func(t *testing.T) {
+						opt := railOptions()
+						opt.Groups, opt.negateNotF = groups, negate
+						pips := railPIPg + `, {"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
+						m, err := railModule(t, append([]string{c.write}, c.node(target)...), pips, opt)
+						if err != nil {
+							t.Fatal(err)
+						}
+						body := Body{Operation: "read", ResourceType: "doc", Resource: mustDecode(t, `{"p": "a"}`),
+							HasResource: true}
+						values := map[string]Resolved{}
+						m.Resolve(body, values)
+						values[`["subj","g"]`] = resolved(t, "ERROR", "")
+						values[`["subj","h"]`] = resolved(t, "VALUE", genJSON(c.h))
+						values[`["subj","permissions"]`] = resolved(t, "VALUE", c.perms)
+						req := Request{Body: body, Values: values, Scope: &Scope{Passes: []map[string]Resolved{{}}}}
+						allow, decision := evalModule(t, m, req), evalRule(t, m, req, "decision")
+						if allow != c.allow || decision != c.decision {
+							t.Errorf("allow(read) = %v, decision = %v with subject.h %q and subject.permissions %s; want %v, %s",
+								allow, decision, c.h, c.perms, c.allow, c.decision)
+						}
+					})
+				}
+			}
+		}
 	}
 }
