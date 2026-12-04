@@ -135,9 +135,11 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 	}}
 }
 
-// answeredBy sends through rt and sets the Request of a response to the
-// request that got it where rt leaves it nil, as an [http.RoundTripper]
-// other than [http.Transport] may: [Do] names the url that answered from it.
+// answeredBy sends through rt and, where rt leaves the Request of a response
+// nil, as an [http.RoundTripper] other than [http.Transport] may, returns a
+// copy of the response whose Request is the request that got it: [Do] names
+// the url that answered from it. The copy keeps a response that rt returns
+// for more than one request from naming the first of them.
 type answeredBy struct {
 	rt http.RoundTripper
 }
@@ -145,14 +147,16 @@ type answeredBy struct {
 func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.rt.RoundTrip(req)
 	if resp != nil && resp.Request == nil {
-		resp.Request = req
+		answered := *resp
+		answered.Request = req
+		resp = &answered
 	}
 	return resp, err
 }
 
 // CancelRequest passes the cancellation of req to rt where rt has a
-// CancelRequest method: net/http calls it on a timeout, and a transport that
-// does not watch the context of req stops only through it.
+// CancelRequest method, which net/http calls on a timeout: a transport that
+// watches neither the context of req nor req.Cancel stops only through it.
 func (t answeredBy) CancelRequest(req *http.Request) {
 	if c, ok := t.rt.(interface{ CancelRequest(*http.Request) }); ok {
 		c.CancelRequest(req)

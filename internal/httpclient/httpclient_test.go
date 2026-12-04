@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -400,7 +401,7 @@ func TestDo_NamesTheURLThatAnsweredWhereTheTransportSetsNoRequest(t *testing.T) 
 }
 
 // cancelOnly is a transport that ignores the context of a request and
-// answers only when CancelRequest is called for it.
+// answers 200 after 10 s unless CancelRequest is called for it first.
 type cancelOnly struct{ canceled chan struct{} }
 
 func (t cancelOnly) RoundTrip(*http.Request) (*http.Response, error) {
@@ -417,17 +418,43 @@ func (t cancelOnly) CancelRequest(*http.Request) { close(t.canceled) }
 // The timeout of New reaches a transport that stops a request only through
 // its CancelRequest method.
 func TestNew_CancelsThroughTheTransportsCancelRequestOnATimeout(t *testing.T) {
-	c := New(time.Millisecond, cancelOnly{canceled: make(chan struct{})}, nil)
-	req, err := http.NewRequest(http.MethodGet, "http://pdp.example/slow", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		transport := cancelOnly{canceled: make(chan struct{})}
+		c := New(time.Millisecond, transport, nil)
+		req, err := http.NewRequest(http.MethodGet, "http://pdp.example/slow", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	_, _, err = Do(c, req)
+		_, _, err = Do(c, req)
 
-	if took := time.Since(start); err == nil || took > 5*time.Second {
-		t.Errorf("GET with a 1 ms timeout returned after %s with error %v; want an error before the transport's own 10 s", took, err)
+		select {
+		case <-transport.canceled:
+		default:
+			t.Errorf("GET with a 1 ms timeout: the transport's CancelRequest was not called")
+		}
+		if err == nil {
+			t.Errorf("GET with a 1 ms timeout: no error, want the timeout")
+		}
+	})
+}
+
+// A transport that returns one response for every request still has each
+// request named by the url it was sent to.
+func TestDo_NamesEachURLWhereTheTransportReusesAResponse(t *testing.T) {
+	shared := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}
+	c := New(0, roundTrip(func(*http.Request) (*http.Response, error) { return shared, nil }), nil)
+	for _, u := range []string{"http://pdp.example/first", "http://pdp.example/second"} {
+		req, err := http.NewRequest(http.MethodHead, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, at, err := Do(c, req)
+
+		if err != nil || at.String() != u {
+			t.Errorf("HEAD %s: at = %v, error %v; want %s", u, at, err, u)
+		}
 	}
 }
 
