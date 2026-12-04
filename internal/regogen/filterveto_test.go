@@ -189,3 +189,41 @@ func TestAnOROperandThatHoldsKeepsAFailedOperandFromVetoing(t *testing.T) {
 		})
 	}
 }
+
+// Two isolated policies of one set each fail under their own target in
+// check/filter: the read is denied where the policy whose target holds fails
+// under DENY_OVERRIDES, whichever of the two comes first, and the policy
+// beside them permits where neither target holds.
+func TestTwoIsolatedPoliciesFailUnderTheirOwnTargetsInTheFilter(t *testing.T) {
+	const set = `{"policySetId": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "policies": [%s, %s,
+		{"policyId": "p3", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		 "rules": [{"ruleId": "r3", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}]}`
+	// isolated is a policy under target whose MATCH pattern does not compile
+	isolated := func(id, target string) string {
+		return fmt.Sprintf(`{"policyId": %q, "target": %q,
+			"combiningAlgorithm": "PERMIT_UNLESS_DENY", "tenantId": "t1", "rules": [{"ruleId": "r%s",
+			"target": "true", "effect": "ALLOW", "tenantId": "t1", "condition": "resource.p MATCH a)|(b"}]}`,
+			id, target, id)
+	}
+	const onG, onH = "subject.g == 'x'", "subject.h == 'x'"
+	gHolds := map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"x"`), `["subj","h"]`: resolved(t, "VALUE", `"y"`)}
+	neither := map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"y"`), `["subj","h"]`: resolved(t, "VALUE", `"y"`)}
+	for _, tc := range []struct {
+		name          string
+		first, second string
+		values        map[string]Resolved
+		want          string
+	}{
+		{"the first target holds", onG, onH, gHolds, FilterDeny},
+		{"the second target holds", onH, onG, gHolds, FilterDeny},
+		{"neither target holds", onG, onH, neither, FilterAllow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := fmt.Sprintf(set, isolated("p1", tc.first), isolated("p2", tc.second))
+			if got := filterOfRead(t, sets, tc.values); got.Result != tc.want {
+				t.Errorf("filter of read = %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}

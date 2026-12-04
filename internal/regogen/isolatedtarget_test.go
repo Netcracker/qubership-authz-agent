@@ -332,9 +332,8 @@ func TestDecidingATargetIsRefusedBuildsNoCopyOfTheTree(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newGen: %v", err)
 			}
-			refusedHere, err := g.refuses(tree.Sets[0].Target, spectables.PlaceSetTarget)
-			if err != nil || !refusedHere {
-				t.Fatalf("refuses = %v, %v; want true, nil", refusedHere, err)
+			if !g.refuses(tree.Sets[0].Target, spectables.PlaceSetTarget) {
+				t.Fatal("refuses = false, want true")
 			}
 			if n := g.probe.stats.AccessCopies; n != 0 {
 				t.Errorf("the probe built %d copies of the tree, want 0", n)
