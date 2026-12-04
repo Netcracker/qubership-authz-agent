@@ -176,8 +176,8 @@ type node struct {
 	cond   *cond
 	effect string // ALLOW, DENY, NA
 	simp   []simpKid
-	// own is where the node's decision is unknown by itself, as [failureOf]
-	// decides; nil for a node whose decision its children give.
+	// own is where the node's decision is unknown by itself: [unknownAlways]
+	// or [failsWithTheScope], nil for a node whose decision its children give.
 	own *ownFailure
 	// underFailed is set where the target of the node or of a node above it
 	// may read a failed source. There [gen.unknownBelow] counts subject
@@ -751,34 +751,22 @@ func (g *gen) alg(a policyir.Algorithm) policyir.Algorithm {
 	return a
 }
 
-// The unknown decisions a node can have by itself.
+// The unknown decisions a node can have by itself, whatever its children
+// give. Any other node has none: its children decide it.
 var (
-	// unknownAlways is unknown wherever the node's target lets it apply, and
-	// never a failed value.
+	// unknownAlways is the decision of a set or a policy the agent never
+	// executes (a set legacy never evaluates or a damaged export leaves
+	// unusable, or a set or a policy with a MATCH pattern or an operand the
+	// agent refuses): unknown wherever the node's target lets it apply. It is
+	// an unknown value of item 5 or 7 of ADR-0098, and never a failed value,
+	// so R2 alone decides a resource that depends on it.
 	unknownAlways = &ownFailure{at: dnfTrue, not: dnfFalse}
-	// failsWithTheScope is a failed value where the permission scope failed.
+	// failsWithTheScope is the decision of an iterate the agent executes: it
+	// reads its permission scope, a source, so it has a failed value where
+	// that scope failed.
 	failsWithTheScope = &ownFailure{at: dnf{{{cls: clsCheck, text: scopeFailed}}},
 		not: dnf{{{cls: clsCheck, text: "not " + scopeFailed}}}, failed: true}
 )
-
-// failureOf decides where the decision of a set or a policy is unknown by
-// itself, whatever its children give. reason is why the agent never executes
-// the node (a set legacy never evaluates or a damaged export leaves unusable,
-// or a set or a policy with a MATCH pattern or an operand the agent refuses),
-// and empty for a node it executes. The decision of such a node is an unknown
-// value of item 5 or 7 of ADR-0098 everywhere, and not a failed value, so R2
-// alone decides a resource that depends on it. An iterate the agent executes
-// reads its permission scope, a source, so it has a failed value where that
-// scope failed. Any other node gives nil: its children decide it.
-func failureOf(reason string, iterates bool) *ownFailure {
-	switch {
-	case reason != "":
-		return unknownAlways
-	case iterates:
-		return failsWithTheScope
-	}
-	return nil
-}
 
 // effect returns what a rule's effect counts as: ALLOW, DENY, or NA, by the
 // profile's effects for any effect other than ALLOW and DENY.
@@ -819,17 +807,16 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	if s.Isolated != "" {
 		reason = "isolated: " + s.Isolated
 	}
-	own := failureOf(reason, s.Iterate != nil)
-	tgt, err := g.target(s.Target, spectables.PlaceSetTarget, own == unknownAlways)
+	tgt, err := g.target(s.Target, spectables.PlaceSetTarget, reason != "")
 	if err != nil {
 		return nil, err
 	}
 	savedUnder := g.underFailed
 	g.underFailed = savedUnder || tgt.fails
 	defer func() { g.underFailed = savedUnder }()
-	if own == unknownAlways {
+	if reason != "" {
 		g.fail(Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)})
-		return &node{kind: kindUnknown, id: id, tgt: tgt, own: own, underFailed: g.underFailed}, nil
+		return &node{kind: kindUnknown, id: id, tgt: tgt, own: unknownAlways, underFailed: g.underFailed}, nil
 	}
 	n := &node{kind: kindSet, id: id, alg: g.alg(s.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	if s.Iterate != nil {
@@ -843,7 +830,7 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		n.tgt = g.constCond(true)
 		n.id = id + "_each"
 		it := &node{kind: kindIterate, id: id, alg: g.alg(s.Iterate.Algorithm), tgt: tgt, kids: []*node{n},
-			own: failureOf("", true), underFailed: g.underFailed}
+			own: failsWithTheScope, underFailed: g.underFailed}
 		if err := g.setKids(n, s, label); err != nil {
 			return nil, err
 		}
@@ -860,14 +847,8 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 // target with a form the agent does not translate is the condition true
 // (ADR-0100 R15) and rejects no tenant.
 func (g *gen) target(c *policyir.Condition, place spectables.Place, unknown bool) (*cond, error) {
-	if unknown {
-		refused, err := g.refuses(c, place)
-		if err != nil {
-			return nil, err
-		}
-		if refused {
-			return g.constCond(true), nil
-		}
+	if unknown && g.refuses(c, place) {
+		return g.constCond(true), nil
 	}
 	return g.cond(c, place, "")
 }
@@ -878,12 +859,10 @@ func (g *gen) target(c *policyir.Condition, place spectables.Place, unknown bool
 // no copy of the tree for subject allowed or denied ([gen.access]): a
 // rejection raised in a copy comes from another node, which g translates and
 // rejects on its own.
-func (g *gen) refuses(c *policyir.Condition, place spectables.Place) (bool, error) {
+func (g *gen) refuses(c *policyir.Condition, place spectables.Place) bool {
 	if g.probe == nil {
-		p, err := newGen(g.tree, g.tab, g.opt)
-		if err != nil {
-			return false, err
-		}
+		// newGen has accepted this tree, table, and options for g
+		p, _ := newGen(g.tree, g.tab, g.opt)
 		p.filter, p.probing = g.filter, true
 		g.probe = p
 	}
@@ -892,7 +871,7 @@ func (g *gen) refuses(c *policyir.Condition, place spectables.Place) (bool, erro
 	p.fixedOp, p.fixedDepth, p.copyPrefix = g.fixedOp, g.fixedDepth, g.copyPrefix
 	_, err := p.cond(c, place, "")
 	rej := (*RejectedError)(nil)
-	return errors.As(err, &rej), nil
+	return errors.As(err, &rej)
 }
 
 // setKids translates the policies and the nested sets of s, whose node has
@@ -925,17 +904,16 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	if p.Isolated != "" {
 		reason = "isolated: " + p.Isolated
 	}
-	own := failureOf(reason, false)
-	tgt, err := g.target(p.Target, spectables.PlacePolicyTarget, own == unknownAlways)
+	tgt, err := g.target(p.Target, spectables.PlacePolicyTarget, reason != "")
 	if err != nil {
 		return nil, err
 	}
 	savedUnder := g.underFailed
 	g.underFailed = savedUnder || tgt.fails
 	defer func() { g.underFailed = savedUnder }()
-	if own == unknownAlways {
+	if reason != "" {
 		g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)})
-		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: own, underFailed: g.underFailed}, nil
+		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: unknownAlways, underFailed: g.underFailed}, nil
 	}
 	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	for j, r := range p.Rules {
@@ -1210,7 +1188,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	if g.probing {
 		// nothing reads the rails a probe gives, and the copy can reject only
 		// for another node
-		return leafRails{t: dnfFalse, f: dnfTrue}, nil
+		return leafRails{}, nil
 	}
 	key := fmt.Sprintf("%s/%d", g.fold(a.Operation), depth)
 	name, ok := g.decNames[key]
