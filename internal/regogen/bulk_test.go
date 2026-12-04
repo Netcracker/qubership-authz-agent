@@ -478,19 +478,35 @@ func TestBulkItemsRunningAtOnceDecideEachSharedPassOnce(t *testing.T) {
 // The decision a rule asks of another operation, subject allowed 'write' on
 // resource, fixes the operation in a copy of the tree, so the items of a
 // bulk request share the passes of that copy's iterate, though they differ
-// in their own operation; each item decides as its request alone does.
+// in their own operation; each item decides as its request alone does. So it
+// is where the copy compares the operation with a literal, which folds to a
+// constant, and where it compares it with a value of the pass.
 func TestBulkItemsShareThePassesOfACopyWhoseOperationIsFixed(t *testing.T) {
-	const sets = `{"policySets": [{"policySetId": "it", "status": "ACTIVE", "target": "resourceType == 'doc'",
+	for _, c := range []struct{ name, condition string }{
+		{"a literal", "operation == 'write'"},
+		{"a value of the pass", "operation IN subject.permissionScope.ops"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sets := `{"policySets": [{"policySetId": "it", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
 		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
 		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
 			"rules": [{"ruleId": "w", "target": "true", "effect": "ALLOW", "tenantId": "t1",
-				"condition": "subject.permissionScope.domain CONTAINS 'd' AND operation == 'write' AND subject.roles CONTAINS 'r'"}]}]},
+				"condition": "subject.permissionScope.domain CONTAINS 'd' AND ` + c.condition + ` AND subject.roles CONTAINS 'r'"}]}]},
 		{"policySetId": "ask", "status": "ACTIVE", "target": "resourceType == 'doc'",
 		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
 		"policies": [{"policyId": "q", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
 			"rules": [{"ruleId": "a", "target": "operation == 'read'", "effect": "ALLOW", "tenantId": "t1",
 				"condition": "subject allowed 'write' on resource"}]}]}]}`
+			checkSharedCopy(t, sets)
+		})
+	}
+}
+
+// checkSharedCopy checks [TestBulkItemsShareThePassesOfACopyWhoseOperationIsFixed]
+// on the policy sets sets.
+func checkSharedCopy(t *testing.T, sets string) {
+	t.Helper()
 	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
 	if err != nil {
 		t.Fatalf("FromRegular: %v", err)
@@ -510,10 +526,11 @@ func TestBulkItemsShareThePassesOfACopyWhoseOperationIsFixed(t *testing.T) {
 		if m.shared == nil {
 			t.Fatalf("%s: the items of a bulk request share no pass of the copy whose operation is write", form.name)
 		}
-		domain := `["subj","permissionScope.domain"]`
+		domain, ops := `["subj","permissionScope.domain"]`, `["subj","permissionScope.ops"]`
 		for _, roles := range []string{`["r"]`, `["x"]`} {
 			t.Run(form.name+"/roles "+roles, func(t *testing.T) {
-				checkBulk(t, m, Request{Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
+				checkBulk(t, m, Request{Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`),
+					ops: resolved(t, "VALUE", `["write"]`)}}},
 					Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", roles)}},
 					`{"operation": "read", "type": "doc", "resource": {"a": "x"}}`,
 					`{"operation": "write", "type": "doc", "resource": {"a": "x"}}`)
