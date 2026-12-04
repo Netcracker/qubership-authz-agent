@@ -328,21 +328,24 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # permit, so it denies only where the answer depends on it.
 #
 # Rules: a rule name ends in _<suffix>, a counter or a hash of its body.
-# <node>_<b><x>_<suffix> holds when bound b (lo, hi) of the node equals x: P
-# permit, D deny, or J and K, the permit and deny bounds with each target
-# over a failed source read as false. <node>_loE_<suffix> holds where failed
-# holds at or below the node, and <node>_hiQ_<suffix> where the value of the
-# node, a permit or a denial, may depend on a set or a policy the agent never
-# executes, or on subject allowed or denied over a decision that may be
-# unknown, under targets that are not false; the hi permit bound of the node
-# reads <node>_hiQ_<suffix> only where the node may permit;
-# <node>_in_<b><x>_<suffix> when its children combine to x, and
-# <node>_any_<b><x> when some child of the node has bound b equal to x; for
-# an iterate, <node>_pass_<b><x>(p) is that bound in pass p. Where the set
+# <node>_<flag>_<suffix> holds where the node has the flag: surePermit where
+# it permits for sure, mayPermit where it may permit, mayDeny where it may
+# deny, sureDeny where it denies for sure; each of them with SkipFailed
+# appended, such as mayPermitSkipFailed, reads each target over a failed
+# source as false.
+# <node>_onFailedRail_<suffix> holds where failed holds at or below the node,
+# and <node>_dependsOnUnknown_<suffix> where the value of the node, a permit
+# or a denial, may depend on a set or a policy the agent never executes, or
+# on subject allowed or denied over a decision that may be unknown, under
+# targets that are not false; mayPermit of the node reads it only where the
+# node may permit;
+# <node>_in_<flag>_<suffix> when its children combine to the flag, and
+# <node>_any_<flag> when some child of the node has the flag; for an
+# iterate, <node>_pass_<flag>(p) is that flag in pass p. Where the set
 # below an iterate reads nothing that differs between the items of a bulk
-# request, <node>_any_<b><x> reads nc.bulk.pass(<rule>) once the input holds
+# request, <node>_any_<flag> reads nc.bulk.pass(<rule>) once the input holds
 # shared_passes: the bulk request decides the rule once for all its items.
-# dec_<operation>_<depth>_<b><x> is that bound of the decision for another
+# dec_<operation>_<depth>_<flag> is that flag of the decision for another
 # operation (subject allowed or denied), read from a copy of the tree whose
 # nodes are named dec_<operation>_<depth>_<label>;
 # dec_<operation>_<depth>_many holds where two or more targets of that copy

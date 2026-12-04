@@ -45,20 +45,20 @@ import (
 
 const scopeFailed = "input." + memberScopeFailed
 
-// anyPass returns the clauses of "some pass of iterate node n has bound b
-// equal to x", or of their negation, as a reference to a rule: a rule keeps
-// the pass variable out of the clause that reads it.
-func (g *gen) anyPass(n *node, b, x string, negate bool) (dnf, error) {
-	name := n.id + "_any_" + b + x
+// anyPass returns the clauses of "some pass of iterate node n has flag f", or
+// of their negation, as a reference to a rule: a rule keeps the pass variable
+// out of the clause that reads it.
+func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
+	name := n.id + "_any_" + f.String()
 	if _, ok := g.anyBodies[name]; !ok {
 		saved := g.pass
 		g.pass = true
-		d, err := g.flag(n.kids[0], b, x)
+		d, err := g.flag(n.kids[0], f)
 		if err != nil {
 			g.pass = saved
 			return nil, err
 		}
-		fn := g.rule(n.id+"_pass_"+b+x, d)
+		fn := g.rule(n.id+"_pass_"+f.String(), d)
 		g.pass = saved
 		body := dnf{{{cls: clsCheck, text: "some p in input." + memberScopePasses}, {cls: clsCheck, text: g.call(fn), rule: fn}}}
 		switch {
