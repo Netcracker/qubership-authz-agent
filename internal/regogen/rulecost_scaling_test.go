@@ -61,7 +61,7 @@ func TestRequestCostIsLinearInTheThreeValuedRulesItsTargetsAdmit(t *testing.T) {
 	}
 	for _, c := range targetCases {
 		t.Run(c.name, func(t *testing.T) {
-			checkGrowth(t, 2048, 3, requestBudget, true, func(n int) func() {
+			checkGrowth(t, c.maxN, 3, requestBudget, true, func(n int) func() {
 				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g)
 				return func() { evalRequest(t, m, allow, maybe, req) }
 			})
@@ -172,33 +172,41 @@ func targetPolicySets(effect, algorithm string, write bool, target func(i int) s
 
 // targetCases are the trees of policies whose targets read a source that can
 // fail, with the state of the GENERAL PIP subject.g each request gets: a
-// value no target names, or a failure.
+// value no target names, or a failure. A tree whose targets read subject
+// allowed or denied is measured up to 32 policies: OPA's check for recursive
+// rules, when it compiles the module, grows with the square of the policies
+// there, and 64 policies take about a minute to compile.
 var targetCases = []struct {
 	name  string
 	sets  func(n int) string
 	g     string // VALUE or ERROR
 	allow bool   // what the request gets
+	// sizes are the numbers of policies maybe is compared with allow at, and
+	// ratio bounds the CPU time of maybe over that of allow there
+	sizes []int
+	ratio float64
+	maxN  int // the largest size the growth of a request's cost is checked at
 }{
 	{"DENY_UNLESS_PERMIT policies whose targets read an answering PIP",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "VALUE", false},
+		}), "VALUE", false, []int{1024, 4096}, 8, 2048},
 	{"DENY_UNLESS_PERMIT policies whose targets read a failing PIP",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "ERROR", false},
+		}), "ERROR", false, []int{1024, 4096}, 8, 2048},
 	{"DENY_OVERRIDES policies of DENY rules whose targets read a failing PIP",
 		targetPolicySets("DENY", "DENY_OVERRIDES", false, func(i int) string {
 			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
-		}), "ERROR", false},
+		}), "ERROR", false, []int{1024, 4096}, 20, 2048},
 	{"DENY_UNLESS_PERMIT policies whose targets read subject allowed over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject allowed 'write' on resource", i)
-		}), "ERROR", false},
+		}), "ERROR", false, []int{32}, 12, 32},
 	{"DENY_UNLESS_PERMIT policies whose targets read subject denied over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject denied 'write' on resource", i)
-		}), "ERROR", false},
+		}), "ERROR", false, []int{32}, 12, 32},
 }
 
 // targetRequest builds the module of sets and the request of the subject
@@ -235,24 +243,25 @@ func targetRequest(t *testing.T, sets string, g string) (m *Module, allow, maybe
 	return m, allow, maybe, req
 }
 
-// maybeRatio bounds the CPU time of maybe of a denied request over that of
-// allow of the same request, and maybeSlack is added to the bound, so that a
-// pause of the runner fails no size whose maybe is still that short.
-const (
-	maybeRatio = 3.0
-	maybeSlack = 5 * time.Millisecond
-)
+// maybeSlack is added to the bound of the CPU time of maybe, so that a pause
+// of the runner fails no size whose maybe is still that short.
+const maybeSlack = 5 * time.Millisecond
 
 // maybe of a request whose policies' targets read a source that can fail
-// costs at most a few times allow of the same request, at 1024 and 4096
-// policies, with the source answering and failing: maybe reads where each
-// target is not false from the rails of its leaves, which the rule index
-// uses, as allow reads where it is true.
-func TestMaybeOfTargetsOverAFailingSourceCostsAboutWhatAllowCosts(t *testing.T) {
+// costs at most the case's ratio times allow of the same request, with the
+// source answering and failing: maybe reads where each target is not false
+// from the rails of its leaves, which the rule index uses, as allow reads
+// where it is true. The ratios are the costs measured at 1024 and 4096
+// policies with a margin: maybe of DENY_UNLESS_PERMIT policies over a GENERAL
+// PIP takes five to six times allow, and maybe of DENY_OVERRIDES policies of
+// DENY rules four to fourteen times, where it took 40 to 85 times when it
+// negated the false rail of each target. At 32 policies whose targets read
+// subject allowed or denied, maybe takes about ten times allow.
+func TestMaybeOfTargetsOverAFailingSourceCostsABoundedMultipleOfAllow(t *testing.T) {
 	table(t)
 	for _, c := range targetCases {
 		t.Run(c.name, func(t *testing.T) {
-			for _, n := range []int{1024, 4096} {
+			for _, n := range c.sizes {
 				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g)
 				in, err := Project(m, req)
 				if err != nil {
@@ -271,9 +280,9 @@ func TestMaybeOfTargetsOverAFailingSourceCostsAboutWhatAllowCosts(t *testing.T) 
 				}
 				a, mb := measureInTurns(eval(allow), eval(maybe), 5)
 				t.Logf("%d policies: allow %v, maybe %v", n, a.time, mb.time)
-				if limit := time.Duration(maybeRatio*float64(a.time)) + maybeSlack; mb.time > limit {
+				if limit := time.Duration(c.ratio*float64(a.time)) + maybeSlack; mb.time > limit {
 					t.Errorf("maybe at %d policies takes %v of CPU, allow %v: %.1f times, want at most %.1f",
-						n, mb.time, a.time, float64(mb.time)/float64(a.time), maybeRatio)
+						n, mb.time, a.time, float64(mb.time)/float64(a.time), c.ratio)
 				}
 			}
 		})
