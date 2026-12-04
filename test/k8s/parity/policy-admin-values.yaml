@@ -1,7 +1,11 @@
 # Chart values for the authz-policy-admin stub in the kind harness of this
 # directory. The image comes from `make e2e-images`, which side-loads it into
-# the kind node. A kind cluster has no core-operator and no
-# meshes.core.netcracker.com CRD.
+# the kind node. A kind cluster has no core-operator, no
+# meshes.core.netcracker.com CRD, and no DBaaS Operator.
 IMAGE_REPOSITORY: local/authz-policy-admin
 TAG: ci
 MESH_ROUTES_ENABLED: false
+# The Secret with the connection properties of the PostgreSQL database of
+# test/k8s/postgres.yaml, in the layout of the DBaaS Operator, which the
+# install target creates in the namespace it installs into.
+AUTHZ_POLICY_ADMIN_DATABASE_SECRET: authz-policy-admin-database

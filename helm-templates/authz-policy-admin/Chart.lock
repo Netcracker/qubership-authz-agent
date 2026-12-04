@@ -1,0 +1,6 @@
+dependencies:
+- name: coretpl
+  repository: https://netcracker.github.io/qubership-core-bootstrap/
+  version: 0.2.6
+digest: sha256:7a9a8805aabf961a45b27d15248df53aae2e6c95b9ab7a4acd6c1f980d6f28bf
+generated: "2026-12-04T20:55:32.949503+03:00"
