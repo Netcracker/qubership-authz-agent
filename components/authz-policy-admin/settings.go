@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	envPort     = "AUTHZ_POLICY_ADMIN_PORT"
-	envDataDir  = "AUTHZ_POLICY_ADMIN_DATA_DIR"
-	envLogLevel = "LOG_LEVEL"
+	envPort        = "AUTHZ_POLICY_ADMIN_PORT"
+	envLogLevel    = "LOG_LEVEL"
+	envServiceName = "MICROSERVICE_NAME"
+	envNamespace   = "MICROSERVICE_NAMESPACE"
 )
 
 // settingsPrefix begins the name of every variable of authz-policy-admin.
@@ -39,8 +40,6 @@ var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
 type settings struct {
 	// publicPort is the port of the public routes, in decimal digits.
 	publicPort string
-	// dataDir is the directory of the store; empty keeps it in memory.
-	dataDir string
 }
 
 // readSettings returns the settings that env holds, given as os.Environ
@@ -48,13 +47,15 @@ type settings struct {
 // the values the variable accepts:
 //
 //   - a value of a variable of the table that the table does not accept;
+//   - MICROSERVICE_NAME or MICROSERVICE_NAMESPACE unset or empty;
 //   - a set variable whose name, in upper case, begins with
 //     AUTHZ_POLICY_ADMIN_ and is not one of the table, whatever its value,
 //     unless the name contains _SERVICE_ or _PORT_ or ends in _PORT, the forms
 //     in which Kubernetes passes the address of a Service.
 //
-// A name is a variable of the table only as the table writes it. An unset or
-// empty variable takes the default of its row.
+// A name is a variable of the table only as the table writes it. A variable
+// of the table that is unset or empty takes the default of its row;
+// MICROSERVICE_NAME and MICROSERVICE_NAMESPACE have no default.
 func readSettings(env []string) (settings, error) {
 	values := map[string]string{}
 	var names []string
@@ -66,7 +67,7 @@ func readSettings(env []string) (settings, error) {
 	slices.Sort(names)
 
 	var refused []error
-	s := settings{publicPort: "18090", dataDir: values[envDataDir]}
+	s := settings{publicPort: "18090"}
 	if raw := values[envPort]; raw != "" {
 		port, err := parsePort(raw)
 		if err != nil {
@@ -77,13 +78,19 @@ func readSettings(env []string) (settings, error) {
 	if level := values[envLogLevel]; level != "" && !slices.Contains(logLevels, strings.ToLower(level)) {
 		refused = append(refused, fmt.Errorf("%s accepts %s in any case", envLogLevel, strings.Join(logLevels, ", ")))
 	}
+	for _, name := range []string{envServiceName, envNamespace} {
+		if values[name] == "" {
+			refused = append(refused, fmt.Errorf("%s is not set; the DBaaS client puts it in the classifier "+
+				"of the database it looks for", name))
+		}
+	}
 	for _, name := range names {
 		upper := strings.ToUpper(name)
-		if !strings.HasPrefix(upper, settingsPrefix) || name == envPort || name == envDataDir || serviceVariable(upper) {
+		if !strings.HasPrefix(upper, settingsPrefix) || name == envPort || serviceVariable(upper) {
 			continue
 		}
-		refused = append(refused, fmt.Errorf("%s is not a variable of authz-policy-admin, which reads %s and %s",
-			name, envDataDir, envPort))
+		refused = append(refused, fmt.Errorf("%s is not a variable of authz-policy-admin, which reads %s",
+			name, envPort))
 	}
 	return s, errors.Join(refused...)
 }
