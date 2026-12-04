@@ -223,31 +223,39 @@ func TestNew_AGETThatA303OfAPOSTMadeFollowsA302(t *testing.T) {
 	}
 }
 
-// A request follows its 5th redirect and fails on the 6th.
+// A request follows its 5th redirect, answered by the 5th Location, and
+// fails on the 6th.
 func TestNew_FollowsAtMost5Redirects(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		hops    int
-		wantErr bool
-	}{{"5 redirects", 5, false}, {"6 redirects", 6, true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				n := len(r.URL.Path) - 1
-				if n < tc.hops {
-					http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
-				}
-			}))
-			t.Cleanup(srv.Close)
-
-			_, _, err := send(t, http.MethodGet, srv.URL+"/", "")
-
-			var re *RedirectError
-			if got := errors.As(err, &re) && re.Outcome == OutcomeTooMany; got != tc.wantErr {
-				t.Errorf("GET after %d redirects: error %v; a RedirectError of outcome %s wanted: %v", tc.hops, err,
-					OutcomeTooMany, tc.wantErr)
+	// answers / with a redirect to /x, /x to /xx, and so on up to hops x's,
+	// which answers 200
+	serve := func(t *testing.T, hops int) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(r.URL.Path)-1 < hops {
+				http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
 			}
-		})
+		}))
+		t.Cleanup(srv.Close)
+		return srv
 	}
+	t.Run("5 redirects", func(t *testing.T) {
+		srv := serve(t, 5)
+
+		resp, at, err := send(t, http.MethodGet, srv.URL+"/", "")
+
+		if err != nil || resp.StatusCode != http.StatusOK || at.Path != "/xxxxx" {
+			t.Errorf("GET after 5 redirects: %v, at %v, error %v; want 200 from /xxxxx", resp, at, err)
+		}
+	})
+	t.Run("6 redirects", func(t *testing.T) {
+		srv := serve(t, 6)
+
+		_, at, err := send(t, http.MethodGet, srv.URL+"/", "")
+
+		if re, ok := errors.AsType[*RedirectError](err); !ok || re.Outcome != OutcomeTooMany || at.Path != "/xxxxxx" {
+			t.Errorf("GET after 6 redirects: at %v, error %v; want a RedirectError of outcome %s for /xxxxxx",
+				at, err, OutcomeTooMany)
+		}
+	})
 }
 
 // A status of 300 or 304 is not a redirect: the answer is returned and its
@@ -306,21 +314,36 @@ func TestCheck_ComparesTheOriginOfTheRequestAndTheLocation(t *testing.T) {
 }
 
 // Do names the url that failed: the url of the request where it gets no
-// answer, the Location where a redirect target gets none.
+// answer, and the Location where the request follows a redirect to its own
+// origin and the Location gets no answer.
 func TestDo_NamesTheURLAtWhichTheRequestFailed(t *testing.T) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	deadURL := dead.URL + "/gone"
 	dead.Close()
-	srv, _ := server(t, http.StatusFound, func(*httptest.Server) string { return deadURL })
+	// redirects /from to /to, which closes the connection without an answer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			http.Redirect(w, r, "/to", http.StatusFound)
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(srv.Close)
 	for _, tc := range []struct{ name, url, want string }{
 		{"a request with no answer", deadURL, deadURL},
-		{"a redirect target with no answer", srv.URL + "/from", deadURL},
+		{"a followed redirect whose target gives no answer", srv.URL + "/from", srv.URL + "/to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, at, err := send(t, http.MethodGet, tc.url, "")
 
-			if err == nil || at.String() != tc.want {
-				t.Errorf("GET %s: at = %v, error %v; want %s and an error", tc.url, at, err, tc.want)
+			if _, refused := errors.AsType[*RedirectError](err); err == nil || refused || at.String() != tc.want {
+				t.Errorf("GET %s: at = %v, error %v; want %s and an error other than a refused redirect",
+					tc.url, at, err, tc.want)
 			}
 		})
 	}
