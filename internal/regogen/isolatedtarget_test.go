@@ -136,9 +136,11 @@ func TestAnUnevaluatedNodeWhoseTargetReadsARefusedSourceRejectsNoTenant(t *testi
 					sets     []string
 					allow    bool
 					decision string
+					filter   string
 				}{
-					{"beside a set that permits", append([]string{railAllowSet}, iso.sets...), true, "permit"},
-					{"alone", iso.sets, false, "unknown"},
+					{"beside a set that permits", append([]string{railAllowSet}, iso.sets...), true, "permit",
+						FilterAllow},
+					{"alone", iso.sets, false, "unknown", FilterDeny},
 				} {
 					allow, decision, err := railAnswerOf(t, c.sets, railAnswered, pips, "", railOptions())
 					if err != nil {
@@ -147,6 +149,10 @@ func TestAnUnevaluatedNodeWhoseTargetReadsARefusedSourceRejectsNoTenant(t *testi
 					if allow != c.allow || decision != c.decision {
 						t.Errorf("%s: allow(read) = %v, decision = %v; want %v, %s", c.name, allow, decision,
 							c.allow, c.decision)
+					}
+					fa, _ := filterCalls(t, strings.Join(c.sets, ",\n"), `{"pips": [`+pips+`]}`, "doc", "read", nil)
+					if fa.Result != c.filter {
+						t.Errorf("%s: filter = %s %v, want %s", c.name, fa.Result, fa.Text, c.filter)
 					}
 				}
 				m, err := railModule(t, iso.sets, pips, railOptions())

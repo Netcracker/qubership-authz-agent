@@ -69,10 +69,10 @@ type Options struct {
 	// <Package>_decision, and it holds allow, maybe, and decision. maybe
 	// holds where any of these holds:
 	//   - some top-level node may permit;
-	//   - whether the root permits is unknown ([regions.permit]): the root is
-	//     on the failed rail, or a target over a failed source is on a node
-	//     that may deny and the root may permit once each such target is
-	//     false, or two or more such targets are unknown;
+	//   - the root may permit in a case of a target over a failed source
+	//     ([regions.permit]): the root is on the failed rail, or such a
+	//     target is on a node that may deny and the root may permit once
+	//     each such target is false, or two or more such targets are unknown;
 	//   - whether the root denies is unknown ([regions.deny]): the root may
 	//     deny and cannot once each target over a failed source is false.
 	// decision is permit where allow holds; unknown where it does not but
@@ -462,13 +462,15 @@ func (r regions) decided() bool {
 	return !r.g.fails(r.root) && !r.g.failedDenialBelow(r.root)
 }
 
-// permit returns where whether the root permits is unknown, and the root may
-// be permit in one of the cases: it permits where each target over a failed
-// source is false (mayPermitSkipFailed); two or more such targets are unknown
-// and the decision of a case where some hold and others do not is not read
-// ([gen.manyFailedTargets]); or the root is on the failed rail. Where no
-// such target is on a node that may deny, the two cases are one, and only
-// the failed rail remains.
+// permit returns where the root may permit in a case of [regions]: where it
+// may permit once each target over a failed source is false
+// (mayPermitSkipFailed), where two or more such targets are unknown and the
+// decision of a case where some hold and others do not is not read
+// ([gen.manyFailedTargets]), and where the root is on the failed rail. It
+// also holds where the root permits for sure, so whether the root permits is
+// unknown where it holds and surePermit does not. Where no such target is on
+// a node that may deny, the two cases are one, and only the failed rail
+// remains.
 func (r regions) permit() (dnf, error) {
 	failed, err := r.read(onFailedRail)
 	if err != nil || !r.g.failedDenialBelow(r.root) {
@@ -1076,8 +1078,8 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 }
 
 // splits reports whether the true, false, failed, and unknown rails of the
-// leaf l of the atom a hold every request but those whose records lie outside
-// their domain. A comparison in check/filter over the resource has no true or
+// leaf l of the atom a together cover every request except those whose
+// records lie outside their domain. A comparison in check/filter over the resource has no true or
 // false rail.
 func splits(a policyir.Atom, l leafRails) bool {
 	switch a.(type) {
