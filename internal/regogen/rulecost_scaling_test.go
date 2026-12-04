@@ -172,10 +172,7 @@ func targetPolicySets(effect, algorithm string, write bool, target func(i int) s
 
 // targetCases are the trees of policies whose targets read a source that can
 // fail, with the state of the GENERAL PIP subject.g each request gets: a
-// value no target names, or a failure. A tree whose targets read subject
-// allowed or denied is measured up to 32 policies: OPA's check for recursive
-// rules, when it compiles the module, grows with the square of the policies
-// there, and 64 policies take about a minute to compile.
+// value no target names, or a failure.
 var targetCases = []struct {
 	name  string
 	sets  func(n int) string
@@ -205,11 +202,11 @@ var targetCases = []struct {
 	{"DENY_UNLESS_PERMIT policies whose targets read subject allowed over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject allowed 'write' on resource", i)
-		}), "ERROR", false, "deny", []int{32}, 12, 32},
+		}), "ERROR", false, "deny", []int{1024}, 200, 512},
 	{"DENY_UNLESS_PERMIT policies whose targets read subject denied over a decision a failing PIP leaves unknown",
 		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
 			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject denied 'write' on resource", i)
-		}), "ERROR", false, "deny", []int{32}, 12, 32},
+		}), "ERROR", false, "deny", []int{1024}, 200, 512},
 }
 
 // targetRequest builds the module of sets and the request of the subject
@@ -259,8 +256,17 @@ const maybeSlack = 5 * time.Millisecond
 // policies with a margin: maybe of DENY_UNLESS_PERMIT policies over a GENERAL
 // PIP takes four to six times allow, and maybe of DENY_OVERRIDES policies of
 // DENY rules four to fourteen times, where it took 40 to 85 times when it
-// negated the false rail of each target. At 32 policies whose targets read
-// subject allowed or denied, maybe takes about ten times allow.
+// negated the false rail of each target. At 1024 policies whose targets read
+// subject allowed or denied, maybe takes 110 to 165 times allow.
+//
+// Those two cases are measured at 1024 policies only, and
+// TestRequestCostIsLinearInTheThreeValuedRulesItsTargetsAdmit checks their
+// growth up to 512 policies. Their decision module holds about 400 clauses
+// per policy: at 4096 policies it takes two minutes to compile and about
+// 9 GB of heap, and collecting that heap during the measurement more than
+// doubles the CPU time maybe takes there. Checking their growth up to
+// 2048 policies takes 3 to 11 minutes, past the 20 minutes that make
+// complexity-tests gives the whole package.
 func TestMaybeOfTargetsOverAFailingSourceCostsABoundedMultipleOfAllow(t *testing.T) {
 	table(t)
 	for _, c := range targetCases {
