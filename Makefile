@@ -1,3 +1,8 @@
+# Targets run one at a time, under -j too, so `make e2e` and `make parity` run
+# their stages in the order they list them, and a goal list such as
+# `make e2e-images e2e-restart e2e-suite` runs in the order given.
+.NOTPARALLEL:
+
 # lint: run all linters against the full tree (mirrors CI super-linter checks).
 #
 # Requires: golangci-lint, shellcheck, yamllint, npx (markdownlint-cli2),
@@ -12,6 +17,8 @@ lint: test-stand-files
 	cd test/parity/suite && golangci-lint run ./...
 	@echo "[lint] Go — test/integration/testify"
 	cd test/integration/testify && golangci-lint run --build-tags integration ./...
+	@echo "[lint] Go — test/suitecheck"
+	cd test/suitecheck && golangci-lint run ./...
 	@echo "[lint] Go — test/integration/pipstub"
 	cd test/integration/pipstub && golangci-lint run ./...
 	@echo "[lint] Go — test/integration/tenantmanager"
@@ -188,7 +195,7 @@ e2e-images:
 	docker build -t local/pip-stub:ci                  -f test/integration/pipstub/Dockerfile test/integration/pipstub
 	docker build -t local/tenant-manager:ci            -f test/integration/tenantmanager/Dockerfile test/integration/tenantmanager
 	docker build -t local/authz-runtime-suite:ci       -f test/integration/testify/Dockerfile .
-	docker build -t local/authz-parity-suite:ci        -f test/parity/suite/Dockerfile test/parity/suite
+	docker build -t local/authz-parity-suite:ci        -f test/parity/suite/Dockerfile .
 	kind load docker-image --name $(KIND_CLUSTER) $(addprefix local/,$(addsuffix :ci,$(E2E_IMAGES)))
 
 # The realm and stub files the test-stand chart reads from files/: the realms

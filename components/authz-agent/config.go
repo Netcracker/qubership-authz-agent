@@ -35,7 +35,7 @@ import (
 // config is what the service needs to start. Every value that a setting
 // controls comes from an environment variable, which [variable] names for
 // each key: AUTHZ_HTTP_ADDR for authz.http.addr, and so on. Pull.HTTPTimeout
-// and M2M.WatchInterval are fixed.
+// M2M.WatchInterval, and M2M.TokenFile are fixed.
 type config struct {
 	// Addr is the listen address of the internal surface: the probes, the
 	// metrics, and /api-version.
@@ -46,8 +46,8 @@ type config struct {
 	Authn authn.Config
 	// Pull configures the policy pull; [pull.Config] says what disables it.
 	Pull pull.Config
-	// M2M configures the agent's own token; empty TokenURL and TokenFile
-	// disable it.
+	// M2M configures the agent's own token: client credentials when
+	// TokenURL is set, the file at [m2m.DefaultTokenFile] otherwise.
 	M2M m2m.Config
 }
 
@@ -99,7 +99,7 @@ func loadConfig(get lookup) (config, error) {
 			ClientIDFile:     get("authz.m2m.client.id.file", m2m.DefaultClientIDFile),
 			ClientSecretFile: get("authz.m2m.client.secret.file", m2m.DefaultClientSecretFile),
 			RenewBefore:      s.seconds("authz.m2m.renew.before.seconds", 0, m2m.DefaultRenewBefore),
-			TokenFile:        get("authz.pap.client.token.file", m2m.DefaultTokenFile),
+			TokenFile:        m2m.DefaultTokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
 	}

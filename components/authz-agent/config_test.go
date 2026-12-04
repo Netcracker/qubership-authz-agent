@@ -106,7 +106,6 @@ func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
 		"authz.tenant.manager.url":                "http://tm:8080",
 		"authz.pap.client.source.url":             "http://policy-admin:18090/",
 		"authz.pap.client.pull.interval":          "2",
-		"authz.pap.client.token.file":             "/t",
 		"authz.m2m.token.url":                     "http://idp/token",
 		"authz.m2m.client.id.file":                "/id",
 		"authz.m2m.client.secret.file":            "/secret",
@@ -120,7 +119,7 @@ func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
 		t.Errorf("pull from env = %+v", cfg.Pull)
 	}
 	if cfg.M2M.TokenURL != "http://idp/token" || cfg.M2M.ClientIDFile != "/id" || cfg.M2M.ClientSecretFile != "/secret" ||
-		cfg.M2M.RenewBefore != 30*time.Second || cfg.M2M.TokenFile != "/t" {
+		cfg.M2M.RenewBefore != 30*time.Second {
 		t.Errorf("m2m from env = %+v", cfg.M2M)
 	}
 }
@@ -534,4 +533,18 @@ func integerBounds(minimum, maximum *int64) chartCheck {
 		check.accepted = append(check.accepted, "9223372036854775807")
 	}
 	return check
+}
+
+// TestLoadConfig_NetcrackerTokenFileIsFixed: the agent's token file of ADR-0096
+// has no setting, so no key moves it and no empty key clears it.
+func TestLoadConfig_NetcrackerTokenFileIsFixed(t *testing.T) {
+	for _, value := range []string{"/t", ""} {
+		cfg, err := loadConfig(fromMap(map[string]string{"authz.pap.client.token.file": value}))
+		if err != nil {
+			t.Fatalf("loadConfig with authz.pap.client.token.file=%q: %v", value, err)
+		}
+		if got, want := cfg.M2M.TokenFile, "/var/run/secrets/tokens/netcracker/token"; got != want {
+			t.Errorf("loadConfig with authz.pap.client.token.file=%q: TokenFile = %q, want %q", value, got, want)
+		}
+	}
 }

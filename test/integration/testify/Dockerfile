@@ -1,6 +1,6 @@
 # Runtime-suite image for the kind end-to-end run.
 #
-# Compiles the Testify suite once (go test -c) and ships the binary with the
+# Compiles the Testify suite (go test -c) and ships the binary with the
 # files it reads at run time: testdata/, api/openapi.yaml, and test/readme.md.
 # The image keeps the repository layout under /app because the suite resolves
 # those files by relative path from its own directory. Build with the
@@ -13,11 +13,29 @@ ARG TARGETOS
 ARG TARGETARCH
 
 WORKDIR /src/test/integration/testify
+COPY test/suitecheck/ /src/test/suitecheck/
 COPY test/integration/testify/go.mod test/integration/testify/go.sum ./
 RUN go mod download
 COPY test/integration/testify/ ./
-RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
-    go test -c -tags integration -o /out/runtime.test .
+# The suite binary has to fail a run that selects no test, with the hint of
+# test/suitecheck; one built without the integration tag or without the
+# suite's TestMain would pass it. The binary for the image targets
+# TARGETOS/TARGETARCH, and this stage, on the build platform, may not be able
+# to execute it; a second binary, built with the same flags for the build
+# platform, runs the check.
+RUN flags='-tags=integration' \
+    && CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go test -c "$flags" -o /out/runtime.test . \
+    && CGO_ENABLED=0 go test -c "$flags" -o /tmp/check.test . \
+    && if /tmp/check.test -test.run '^$' >/tmp/check.log 2>&1; then \
+         cat /tmp/check.log >&2; \
+         echo 'runtime.test passed a run that selected no test: build it with -tags=integration, and keep the TestMain that calls suitecheck.Main beside TestRuntimeSuite' >&2; \
+         exit 1; \
+       elif ! grep -q '^TestRuntimeSuite checked nothing: ' /tmp/check.log; then \
+         cat /tmp/check.log >&2; \
+         echo 'runtime.test exited non-zero on a run that selected no test but did not print the line "TestRuntimeSuite checked nothing:": see its output above; where the suite function was renamed, rename it in this check too' >&2; \
+         exit 1; \
+       fi \
+    && rm /tmp/check.test /tmp/check.log
 
 FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.1@sha256:7be670fc57c243195c63597106413e1b0365381c2d186a71cb6d12fcffc2278b
 

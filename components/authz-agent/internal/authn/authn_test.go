@@ -378,12 +378,19 @@ func TestIssuerRealm(t *testing.T) {
 		{"a realm path with a trailing slash", "https://kc.example.com/auth/realms/default/", "https://kc.example.com/auth/realms", "default", true},
 		{"a bare host", "https://login.example.com", "", "", false},
 		{"a bare host with a trailing slash", "https://login.example.com/", "", "", false},
+		{"a path of one segment", "https://kc.example.com/default", "https://kc.example.com", "default", true},
 		{"no slash", "idp", "", "", false},
 		{"a URL that does not parse", "http://[::1/realms/default", "", "", false},
 		{"a query", "https://kc.example.com/realms/a?next=/b", "", "", false},
 		{"an empty query", "https://kc.example.com/realms/a?", "", "", false},
 		{"a fragment", "https://kc.example.com/realms/a#/b", "", "", false},
 		{"a last segment that is no realm name", "https://kc.example.com/realms/de fault", "", "", false},
+		{"a last segment with a dot among letters", "https://login.microsoftonline.com/tid/v2.0", "https://login.microsoftonline.com/tid", "v2.0", true},
+		{"a last segment of dots and a hyphen", "https://kc.example.com/realms/.-.", "https://kc.example.com/realms", ".-.", true},
+		{"a last segment of dots and an underscore", "https://kc.example.com/realms/._.", "https://kc.example.com/realms", "._.", true},
+		{"a last segment of one dot", "https://kc.example.com/realms/.", "", "", false},
+		{"a last segment of two dots", "https://kc.example.com/realms/..", "", "", false},
+		{"a last segment of three dots", "https://kc.example.com/realms/...", "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			prefix, segment, ok := issuerRealm(tt.issuer)
@@ -423,11 +430,35 @@ func TestResolveIssuer_LooksUpOnlyAPathSegment(t *testing.T) {
 	}
 }
 
+// TestResolveIssuer_RefusesAnAnswerOfOnlyDots: an answer of . or .. from
+// tenant-manager leaves the issuer as configured.
+func TestResolveIssuer_RefusesAnAnswerOfOnlyDots(t *testing.T) {
+	for _, tt := range []struct {
+		name, answer, want string
+		resolved           bool
+	}{
+		{"two dots", "..", "https://kc.example.com/realms/default", false},
+		{"one dot", ".", "https://kc.example.com/realms/default", false},
+		{"a realm name with a dot", "a.b", "https://kc.example.com/realms/a.b", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tenantManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.answer + "\n"))
+			}))
+			defer tenantManager.Close()
+			got, resolved := newRealmResolver(tenantManager.URL, &http.Client{Timeout: 2 * time.Second}, quiet{}).resolveIssuer("https://kc.example.com/realms/default")
+			if got != tt.want || resolved != tt.resolved {
+				t.Errorf("resolveIssuer() with the answer %q = %q, %t, want %q, %t", tt.answer, got, resolved, tt.want, tt.resolved)
+			}
+		})
+	}
+}
+
 // TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure: with
 // no address of tenant-manager, a discovery failure for an issuer whose last
-// path segment has the shape of a realm name says that the segment was not
-// looked up; with an address, or with no such segment, the failure says
-// nothing of it.
+// path segment has the shape of a realm name ends with what to set if the
+// segment is a tenant display name; with an address, or with no such segment,
+// the failure says nothing of it.
 func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing.T) {
 	srv := idp(t)
 	tenantManager := httptest.NewServer(http.NotFoundHandler())
@@ -437,7 +468,7 @@ func TestBootstrap_NamesTheEmptyTenantManagerURLInTheDiscoveryFailure(t *testing
 	}{
 		{"no address", srv.URL + "/realms/default", "",
 			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration" +
-				", and 'default' was not looked up as a tenant display name because AUTHZ_TENANT_MANAGER_URL is empty"},
+				"; if 'default' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name"},
 		{"an address", srv.URL + "/realms/default", tenantManager.URL,
 			"unable to fetch OIDC discovery document for provider 'p' from " + srv.URL + "/realms/default/.well-known/openid-configuration"},
 		{"no address and a last segment that is no realm name", srv.URL + "/realms/de fault", "",
