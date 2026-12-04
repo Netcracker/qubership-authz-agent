@@ -88,6 +88,35 @@ clientCredentials:
   username: ''
   password: ''
 
+# PostgreSQL for authz-policy-admin, and the Secret secretName with the
+# connection properties of its database in the layout of the DBaaS Operator,
+# which the authz-policy-admin chart mounts when its
+# AUTHZ_POLICY_ADMIN_DATABASE_SECRET names it. The DBaaS Operator provides both
+# on a real stand. The data lives in an emptyDir: a new PostgreSQL Pod starts
+# with an empty database, and authz-policy-admin creates its tables at its own
+# next start. The container runs as uid 70, the postgres user of the image,
+# which the restricted SCC of OpenShift refuses.
+database:
+  enabled: false
+  name: authz-policy-admin-postgres
+  image: postgres:16.14-alpine3.24@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+  imagePullPolicy: IfNotPresent
+  secretName: authz-policy-admin-database
+  # The microserviceName of the classifier authz-policy-admin asks for: the
+  # SERVICE_NAME of its release.
+  microserviceName: authz-policy-admin
+  database: authz_policy_admin
+  username: authz_policy_admin
+  password: ''
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+      ephemeral-storage: 64Mi
+    limits:
+      memory: 256Mi
+      ephemeral-storage: 512Mi
+
 # The suite Job, a `helm test` hook: `helm test <release>` runs it once the
 # stand and the charts under test are up.
 suite:
