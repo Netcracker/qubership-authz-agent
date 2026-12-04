@@ -741,7 +741,7 @@ func BenchmarkPIPCall(b *testing.B) {
 	if len(errs) > 0 {
 		b.Fatal(errs)
 	}
-	h := &regobuiltins.HTTP{Client: &http.Client{Transport: tr}, Token: func() (string, error) { return "own", nil }}
+	h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil }}
 	ctx := in.Context(regobuiltins.WithCalls(h.Context(context.Background())))
 	for _, bc := range []struct{ name, query string }{
 		{"cache hit", "data." + DefaultOptions().Package + ".allow"},
@@ -790,7 +790,7 @@ func evalPIPCondition(t *testing.T, condition, extra, answer, body string) bool 
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	h := &regobuiltins.HTTP{Client: srv.Client(), Token: own}
+	h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 	rs, err := pq.Eval(in.Context(h.Context(regobuiltins.WithCalls(context.Background()))),
 		rego.EvalParsedInput(in.Value()))
 	if err != nil {

@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"net/http"
 	"reflect"
 	"regexp"
 	"slices"
@@ -183,7 +182,7 @@ func replayContext(t *testing.T, in *Input) context.Context {
 	if len(errs) > 0 {
 		t.Fatalf("ReplayTransport: %v", errs)
 	}
-	h := &regobuiltins.HTTP{Client: &http.Client{Transport: tr}, Token: func() (string, error) { return "own", nil }}
+	h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil }}
 	return regobuiltins.WithCalls(h.Context(context.Background()))
 }
 

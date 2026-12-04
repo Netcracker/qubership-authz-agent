@@ -265,7 +265,7 @@ func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other i
 			}
 			bodies[i] = b
 		}
-		h := &regobuiltins.HTTP{Client: &http.Client{Transport: answers}, Token: func() (string, error) { return "own", nil }}
+		h := &regobuiltins.HTTP{Transport: answers, Token: func() (string, error) { return "own", nil }}
 		ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 		return func() {
 			bulk, err := NewBulk(m, Request{Values: values})
@@ -327,7 +327,7 @@ func TestBulkCostOfASharedPIPRequestIsLinearInTheItemsAndTheRoles(t *testing.T) 
 			bodies[i], _ = ReadBody([]byte(fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i)))
 		}
 		answers := &hostAnswers{answers: map[string]fixedAnswer{"g": {http.StatusOK, `["a"]`}}, hits: map[string]int{}}
-		h := &regobuiltins.HTTP{Client: &http.Client{Transport: answers}, Token: func() (string, error) { return "own", nil }}
+		h := &regobuiltins.HTTP{Transport: answers, Token: func() (string, error) { return "own", nil }}
 		return func() {
 			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 			bulk, err := NewBulk(m, shared)

@@ -61,7 +61,7 @@ func TestASharedSourceAnswerCostsABulkRequestLinearly(t *testing.T) {
 				pip = `{"name": "subject.g", "pipType": "GENERAL", ` + fmt.Sprintf(tc.pip, srv.URL) + `}`
 			}
 			m, pq := bulkAnswerModule(t, tc.condition, pip)
-			h := &regobuiltins.HTTP{Client: srv.Client(), Token: own}
+			h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 			checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
 				ids := make([]string, n)
 				for i := range ids {

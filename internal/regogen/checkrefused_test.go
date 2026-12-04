@@ -52,7 +52,7 @@ func TestACheckOverARefusedURLLogsAndCountsTheRefusal(t *testing.T) {
 		t.Run(tc.id, func(t *testing.T) {
 			var log warnings
 			pipLog := regobuiltins.NewPIPLog(&log)
-			h := &regobuiltins.HTTP{Client: &http.Client{Transport: fixedAnswer{http.StatusOK, `["acc-7"]`}},
+			h := &regobuiltins.HTTP{Transport: fixedAnswer{http.StatusOK, `["acc-7"]`},
 				Token: func() (string, error) { return "own", nil }, Log: pipLog}
 			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 			in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"},

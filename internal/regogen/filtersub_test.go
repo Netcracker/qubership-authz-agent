@@ -370,7 +370,7 @@ func placeholderAnswer(t *testing.T, m *Module, s placeholderSetup) FilterAnswer
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	h := &regobuiltins.HTTP{Client: &http.Client{Transport: fixedAnswer{status, body}},
+	h := &regobuiltins.HTTP{Transport: fixedAnswer{status, body},
 		Token: func() (string, error) { return "own", nil }}
 	ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 	rs, err := prepareFilter(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
@@ -824,7 +824,7 @@ func TestAFilterPlaceholderOverARefusedURLNotesTheRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("pipAnswer: %v", err)
 			}
-			h := &regobuiltins.HTTP{Client: &http.Client{Transport: fixedAnswer{status, body}},
+			h := &regobuiltins.HTTP{Transport: fixedAnswer{status, body},
 				Token: func() (string, error) { return "own", nil }, Log: regobuiltins.NewPIPLog(&log)}
 			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 			in, err := Project(m, req)

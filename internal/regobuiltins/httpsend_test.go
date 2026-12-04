@@ -724,12 +724,11 @@ func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
 	}
 }
 
-// onPort443 returns a client of srv, an https server, that sends a request
-// for port 443 of its host to srv, so a test can redirect to the standard
-// https port without listening on it.
-func onPort443(srv *httptest.Server) *http.Client {
-	c := srv.Client()
-	tr := c.Transport.(*http.Transport).Clone()
+// onPort443 returns a transport of srv, an https server, that sends a
+// request for port 443 of its host to srv, so a test can redirect to the
+// standard https port without listening on it.
+func onPort443(srv *httptest.Server) http.RoundTripper {
+	tr := srv.Client().Transport.(*http.Transport).Clone()
 	addr := srv.Listener.Addr().String()
 	dial := (&net.Dialer{}).DialContext
 	tr.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
@@ -738,8 +737,7 @@ func onPort443(srv *httptest.Server) *http.Client {
 		}
 		return dial(ctx, network, to)
 	}
-	c.Transport = tr
-	return c
+	return tr
 }
 
 // A redirect that leaves the scheme, the host, or the port of the request
@@ -770,7 +768,7 @@ func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got = nil
-			ctx := (&HTTP{Client: onPort443(tlsTarget), Token: ownToken}).Context(context.Background())
+			ctx := (&HTTP{Transport: onPort443(tlsTarget), Token: ownToken}).Context(context.Background())
 
 			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
 
@@ -909,7 +907,7 @@ func TestHTTPSend_AWaiterCallsAgainWhenTheCallItWaitsOnIsAbandoned(t *testing.T)
 				return nil, context.Cause(r.Context())
 			}
 		})
-		ctx := WithCalls((&HTTP{Token: ownToken, Client: &http.Client{Transport: rt}}).Context(context.Background()))
+		ctx := WithCalls((&HTTP{Token: ownToken, Transport: rt}).Context(context.Background()))
 		req := `nc.http.send({"url": "http://pip.test/acc", "raise_error": false}).status_code`
 		leader, cancelLeader := context.WithCancel(ctx)
 		defer cancelLeader()
@@ -1170,9 +1168,8 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 
 // The warning of a call that the timeout of HTTP ends names its setting and
 // both ways out, whether the answer or its body is late. A timeout the
-// request names, a shorter Timeout of the Client, and a deadline its
-// transport reports before the timeout of HTTP passes are no setting of the
-// agent, and their warnings name none.
+// request names and a deadline its transport reports before the timeout of
+// HTTP passes are no setting of the agent, and their warnings name none.
 func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
@@ -1194,26 +1191,22 @@ func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 		return `nc.http.send({"url": "http://pip.test` + path + `", "pip": "subject.a", "raise_error": false` + own + `})`
 	}
 	for _, tc := range []struct {
-		name          string
-		call          string
-		clientTimeout time.Duration
-		want          string
+		name string
+		call string
+		want string
 	}{
-		{"no answer within the timeout of HTTP", call("/answer", ""), 0, `warn: PIP "subject.a": the call of ` +
+		{"no answer within the timeout of HTTP", call("/answer", ""), `warn: PIP "subject.a": the call of ` +
 			`http://pip.test/answer failed (no response within 50ms, the AUTHZ_PIP_TIMEOUT of the agent), so the ` +
 			`PIP fails until a call of it answers; make the service answer within 50ms, or raise AUTHZ_PIP_TIMEOUT ` +
 			`if its calls take longer`},
-		{"no complete body within the timeout of HTTP", call("/body", ""), 0, `warn: PIP "subject.a": the call ` +
+		{"no complete body within the timeout of HTTP", call("/body", ""), `warn: PIP "subject.a": the call ` +
 			`of http://pip.test/body failed (no complete response within 50ms, the AUTHZ_PIP_TIMEOUT of the ` +
 			`agent), so the PIP fails until a call of it answers; make the service answer within 50ms, or raise ` +
 			`AUTHZ_PIP_TIMEOUT if its calls take longer`},
-		{"no answer within the timeout the request names", call("/answer", "40ms"), 0, `warn: PIP "subject.a": ` +
+		{"no answer within the timeout the request names", call("/answer", "40ms"), `warn: PIP "subject.a": ` +
 			`the call of http://pip.test/answer failed (no response within 40ms), so the PIP fails until a call ` +
 			`of it answers`},
-		{"no answer within the shorter Timeout of the Client", call("/answer", ""), 30 * time.Millisecond,
-			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 30ms), so the ` +
-				`PIP fails until a call of it answers`},
-		{"a deadline of the transport before the timeout of HTTP", call("/headers", ""), 0, `warn: PIP ` +
+		{"a deadline of the transport before the timeout of HTTP", call("/headers", ""), `warn: PIP ` +
 			`"subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the PIP fails ` +
 			`until a call of it answers`},
 	} {
@@ -1221,7 +1214,7 @@ func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var log records
 				h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: 50 * time.Millisecond,
-					TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Client: &http.Client{Transport: rt, Timeout: tc.clientTimeout}}
+					TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Transport: rt}
 
 				_, _ = sendEval(t, h.Context(context.Background()), tc.call)
 
@@ -1247,7 +1240,7 @@ func TestPIPLog_WarnsOfTheSettingAfterATimeoutThatNamesNone(t *testing.T) {
 		})
 		var log records
 		h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: 50 * time.Millisecond,
-			TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Client: &http.Client{Transport: rt}}
+			TimeoutSetting: "AUTHZ_PIP_TIMEOUT", Transport: rt}
 		ctx := h.Context(context.Background())
 
 		for _, path := range []string{"/headers", "/answer"} {
@@ -1511,17 +1504,15 @@ func TestPIPLog_ACallItsQueryAbandonsHasNoOutcome(t *testing.T) {
 		deadline bool // the query has a deadline before the call's timeout
 		cancel   bool // the query is cancelled once the call is under way
 		want     string
-		client   bool // the call's timeout is the shorter Timeout of HTTP.Client
 	}{
-		{"a query cancelled while the call waits for the answer", waits, false, true, "", false},
-		{"a query cancelled while the call reads the body", reads, false, true, "", false},
-		{"a query past its deadline while the call waits for the answer", waits, true, false, "", false},
-		{"a query past its deadline while the call reads the body", reads, true, false, "", false},
-		{"the call's own timeout", waits, false, false, "timeout", false},
-		{"the call's own timeout, then the query is cancelled", times, false, false, "timeout", false},
-		{"a transport error, then the query is cancelled", breaks, false, false, "transport", false},
-		{"the shorter timeout of the client, then the query is cancelled", times, false, false, "timeout", true},
-		{"a timeout of the transport, then the query is cancelled", stalls, false, false, "timeout", false},
+		{"a query cancelled while the call waits for the answer", waits, false, true, ""},
+		{"a query cancelled while the call reads the body", reads, false, true, ""},
+		{"a query past its deadline while the call waits for the answer", waits, true, false, ""},
+		{"a query past its deadline while the call reads the body", reads, true, false, ""},
+		{"the call's own timeout", waits, false, false, "timeout"},
+		{"the call's own timeout, then the query is cancelled", times, false, false, "timeout"},
+		{"a transport error, then the query is cancelled", breaks, false, false, "transport"},
+		{"a timeout of the transport, then the query is cancelled", stalls, false, false, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1553,14 +1544,10 @@ func TestPIPLog_ACallItsQueryAbandonsHasNoOutcome(t *testing.T) {
 				pipLog := NewPIPLog(&log)
 				pipLog.now = func() time.Time { return time.Unix(0, 0).Add(recordInterval) }
 				timeout := 10 * time.Second
-				client := &http.Client{Transport: rt}
-				switch {
-				case tc.client:
-					client.Timeout = ownLimit
-				case tc.want == "timeout":
+				if tc.want == "timeout" {
 					timeout = ownLimit
 				}
-				h := &HTTP{Token: ownToken, Timeout: timeout, Log: pipLog, Client: client}
+				h := &HTTP{Token: ownToken, Timeout: timeout, Log: pipLog, Transport: rt}
 				ctx := WithCalls(h.Context(context.Background()))
 				query, cancel := context.WithCancel(ctx)
 				if tc.deadline {

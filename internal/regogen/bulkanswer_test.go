@@ -97,7 +97,7 @@ func TestTheItemsOfABulkRequestReadTheAnswerToTheirOwnCall(t *testing.T) {
 	m, pq := bulkAnswerModule(t, "subject.g CONTAINS resource.b",
 		`{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`", "requestAttributes": {"r": "${resource.a}"}}`)
 	b := serviceBulk(t, m, "")
-	h := &regobuiltins.HTTP{Client: srv.Client(), Token: own}
+	h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 	for _, tc := range []struct {
 		a, b string
@@ -135,7 +135,7 @@ func TestEachItemThatReadsTheSharedAnswerOfAFailedSourceNotesIt(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, pq := bulkAnswerModule(t, "resource.a CONTAINS ANY subject.entitledResources.of('order').as('owner')", "")
 	b := serviceBulk(t, m, srv.URL)
-	h := &regobuiltins.HTTP{Client: srv.Client(), Token: own}
+	h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 	for i := range 3 {
 		ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 		if evalBulkItem(t, pq, b, ctx, `{"operation": "read", "type": "doc", "resource": {"a": ["o1"]}}`) {

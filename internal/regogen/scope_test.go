@@ -134,7 +134,7 @@ func readScope(t *testing.T, m *Module, token func() (string, error)) *Scope {
 // the JSON id.
 func readScopeOf(t *testing.T, m *Module, token func() (string, error), id string) *Scope {
 	t.Helper()
-	h := &regobuiltins.HTTP{Client: &http.Client{}, Token: token}
+	h := &regobuiltins.HTTP{Token: token}
 	req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", id)}}
 	return m.ReadScope(regobuiltins.WithCalls(h.Context(context.Background())), &req)
 }

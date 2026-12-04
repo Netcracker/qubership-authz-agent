@@ -112,7 +112,7 @@ func TestTheItemsOfABulkRequestShareAListComparisonByItsPairOfLists(t *testing.T
 	if err != nil {
 		t.Fatalf("NewBulk: %v", err)
 	}
-	h := &regobuiltins.HTTP{Client: &http.Client{Transport: answers}, Token: own}
+	h := &regobuiltins.HTTP{Transport: answers, Token: own}
 	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 	for i := range 3 {
 		body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i)

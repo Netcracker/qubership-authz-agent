@@ -181,7 +181,7 @@ func evalEntitled(t *testing.T, url, id string, token func() (string, error)) bo
 	if err != nil {
 		t.Fatalf("PrepareForEval: %v\n%s", err, m.Text)
 	}
-	h := &regobuiltins.HTTP{Client: &http.Client{}, Token: token}
+	h := &regobuiltins.HTTP{Token: token}
 	ctx := in.Context(h.Context(regobuiltins.WithCalls(context.Background())))
 	rs, err := pq.Eval(ctx, rego.EvalParsedInput(in.Value()))
 	if err != nil {
@@ -260,7 +260,7 @@ func TestAnEntitlementsAnswerTooBigToLookUpReadsAsAFailedCall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PrepareForEval: %v\n%s", err, m.Text)
 		}
-		h := &regobuiltins.HTTP{Client: &http.Client{}, Token: own}
+		h := &regobuiltins.HTTP{Token: own}
 		rs, err := pq.Eval(in.Context(h.Context(regobuiltins.WithCalls(context.Background()))),
 			rego.EvalParsedInput(in.Value()))
 		if err != nil {

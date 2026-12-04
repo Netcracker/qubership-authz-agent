@@ -83,7 +83,7 @@ func pipSources() []pipSource {
 // sourceContext returns the context of one decision request whose calls
 // time out after timeout.
 func sourceContext(timeout time.Duration) context.Context {
-	h := &regobuiltins.HTTP{Client: &http.Client{}, Token: own, Timeout: timeout}
+	h := &regobuiltins.HTTP{Token: own, Timeout: timeout}
 	return regobuiltins.WithCalls(h.Context(context.Background()))
 }
 

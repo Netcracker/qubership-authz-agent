@@ -155,7 +155,7 @@ func checkListComparisonGrowth(t *testing.T, cond, elem string, L, R struct {
 				answers.answers[strings.TrimPrefix(s.name, "subject.")] = fixedAnswer{http.StatusOK, body}
 			}
 		}
-		h := &regobuiltins.HTTP{Client: &http.Client{Transport: answers}, Token: func() (string, error) { return "own", nil }}
+		h := &regobuiltins.HTTP{Transport: answers, Token: func() (string, error) { return "own", nil }}
 		ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 		return func() {
 			bulk, err := NewBulk(m, shared)

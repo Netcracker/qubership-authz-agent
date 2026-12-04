@@ -49,8 +49,8 @@ func TestAnOrderingComparisonWithANumberFromAGeneralPIPIsFalse(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			h := &regobuiltins.HTTP{Client: &http.Client{Transport: fixedAnswer{http.StatusOK,
-				`{"maxAmount": ` + tc.maxAmount + `}`}}, Token: func() (string, error) { return "own", nil }}
+			h := &regobuiltins.HTTP{Transport: fixedAnswer{http.StatusOK,
+				`{"maxAmount": ` + tc.maxAmount + `}`}, Token: func() (string, error) { return "own", nil }}
 			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 			body := Body{Operation: "read", ResourceType: "doc", HasResource: true,
 				Resource: mustDecode(t, `{"amount": `+tc.amount+`}`)}
