@@ -2050,8 +2050,9 @@ func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testi
 // permit under such a target is unknown wherever subject allowed over the
 // unevaluated set may hold, whatever subject.h is, and true where the
 // decision for write denies and leaves only the failed disjunct. Each target
-// is read in both orders of its disjuncts, with and without subject groups,
-// and with the rails of the leaves or the negation of a rule.
+// is read in both orders of its disjuncts and of the conjuncts in each, with
+// and without subject groups, and with the rails of the leaves or the
+// negation of a rule.
 func TestADisjunctOverAFailedPIPDecidesOnlyWhereTheOtherDisjunctsLeaveItTo(t *testing.T) {
 	const knownWrite = "resourceType == 'doc' AND operation == 'write'"
 	unevaluated := railSet("it", "true", "DENY_UNLESS_PERMIT",
@@ -2119,6 +2120,11 @@ func TestADisjunctOverAFailedPIPDecidesOnlyWhereTheOtherDisjunctsLeaveItTo(t *te
 		if c.disjuncts[1] == "" {
 			orders = orders[:1]
 		}
+		for _, d := range orders[:len(orders):len(orders)] {
+			if r := [2]string{reverseConjuncts(d[0]), reverseConjuncts(d[1])}; r != d {
+				orders = append(orders, r)
+			}
+		}
 		for _, d := range orders {
 			target := d[0]
 			if d[1] != "" {
@@ -2152,4 +2158,12 @@ func TestADisjunctOverAFailedPIPDecidesOnlyWhereTheOtherDisjunctsLeaveItTo(t *te
 			}
 		}
 	}
+}
+
+// reverseConjuncts returns condition c with the operands of its top-level
+// AND in reverse order.
+func reverseConjuncts(c string) string {
+	parts := strings.Split(c, " AND ")
+	slices.Reverse(parts)
+	return strings.Join(parts, " AND ")
 }
