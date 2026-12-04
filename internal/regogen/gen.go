@@ -1915,8 +1915,8 @@ var sequentialFactors = 16
 // -- flags --------------------------------------------------------------------
 
 // flag returns the clauses that hold exactly when bound b (lo, hi) of node n
-// is x: P permit, D deny, E a denial over a failure (bound lo), Q a permit
-// of the hi bound through an unknown decision (bound hi), or J and K, the
+// is x: P permit, D deny, E a denial over a failure (bound lo), Q a value
+// that depends on an unknown decision (bound hi), or J and K, the
 // permit and deny bounds with each target over a failed source read as
 // false.
 //
@@ -1929,8 +1929,17 @@ var sequentialFactors = 16
 // fail, under targets down to it that are not false. Such a value is the
 // decision of a set or a policy unknown by itself, or subject allowed or
 // denied over a decision that may be unknown, where a target or a rule
-// condition reads it under a target over a failed source. The hi permit
-// bound of a set, a policy, or an ALLOW rule includes it.
+// condition reads it under a target over a failed source. The value depends
+// on it in either direction: a denial that may not hold makes it as
+// uncertain as a permit that may not hold, so a child that may only deny
+// passes Q to a parent that permits beside it. The hi permit bound of an
+// ALLOW rule includes Q; that of a set, a policy, or an iterate includes it
+// where the node may permit under its own target ([gen.flagIn]).
+//
+// Q is the only flag that restores a permit the hi bound dropped under a
+// target over a failed source, so it records a denial that may not hold as
+// well: under DENY_OVERRIDES or PERMIT_UNLESS_DENY that denial decides
+// whether the parent permits.
 //
 // J and K are the permit and deny bounds with each target over a failed
 // source read as false where it is unknown through the failure: a node
@@ -2055,17 +2064,23 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		return g.product(n.tgt.notF(), union(own, kids)), nil
 	}
 	if x == "Q" {
-		// the node's own unknown decision, and a child's permit through one
-		// that the algorithm lets through, under a target that is not false
+		// the node's own unknown decision, and a child's permit or denial
+		// through one that the algorithm lets through, under a target that
+		// is not false
 		q := dnfFalse
 		if n.own != nil && !n.own.failed {
 			q = n.own.at
 		}
 		if runs := n.runs(); !runs.isFalse() && len(n.kids) > 0 {
-			// the children may permit by the algorithm, they do not for
-			// sure, and one of them has such a value: a permit for sure
-			// does not depend on it
-			inner, err := g.inner(n, "hi", "P")
+			// the children may permit or may deny by the algorithm, they
+			// neither permit nor deny for sure, and one of them has such a
+			// value: a denial that may not hold makes the value as uncertain
+			// as a permit that may not hold
+			mayPermit, err := g.inner(n, "hi", "P")
+			if err != nil {
+				return nil, err
+			}
+			mayDeny, err := g.inner(n, "lo", "D")
 			if err != nil {
 				return nil, err
 			}
@@ -2073,21 +2088,31 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 			if err != nil {
 				return nil, err
 			}
+			denies, err := g.inner(n, "hi", "D")
+			if err != nil {
+				return nil, err
+			}
 			kid, err := g.anyKid(n, "hi", "Q", false)
 			if err != nil {
 				return nil, err
 			}
-			q = union(q, prod(runs, g.productAll([]dnf{inner, g.refRule(sure, prefixAnd, true), kid})))
+			q = union(q, prod(runs, g.productAll([]dnf{union(mayPermit, mayDeny), g.refRule(sure, prefixAnd, true),
+				g.refRule(denies, prefixAnd, true), kid})))
 		}
 		q = g.product(n.tgt.notF(), q)
 		if n.underFailed && readsUndecided(n.tgt) {
-			// the node's permit under a target that is unknown through
-			// subject allowed or denied
-			in, err := g.flagIn(n, "hi", "P")
+			// the node's permit or denial under a target that is unknown
+			// through subject allowed or denied
+			mayPermit, err := g.flagIn(n, "hi", "P")
 			if err != nil {
 				return nil, err
 			}
-			q = union(q, g.productAll([]dnf{n.tgt.notFUnfailed(), g.refRule(n.tgt.T(), prefixAnd, true), in}))
+			mayDeny, err := g.flagIn(n, "lo", "D")
+			if err != nil {
+				return nil, err
+			}
+			q = union(q, g.productAll([]dnf{n.tgt.notFUnfailed(), g.refRule(n.tgt.T(), prefixAnd, true),
+				union(mayPermit, mayDeny)}))
 		}
 		return q, nil
 	}
@@ -2100,12 +2125,13 @@ func (g *gen) flagBody(n *node, b, x string) (dnf, error) {
 		// a decision unknown by itself at or below n may be permit wherever
 		// the targets down to it are not false, so a denial under a target
 		// unknown through a failed source depends on an unknown value
-		// (ADR-0098 R4, item 4)
+		// (ADR-0098 R4, item 4); where n may only deny, that value makes its
+		// denial uncertain and adds no permit of its own
 		q, err := g.flag(n, "hi", "Q")
 		if err != nil {
 			return nil, err
 		}
-		out = union(out, q)
+		out = union(out, g.product(q, in))
 	}
 	return out, nil
 }

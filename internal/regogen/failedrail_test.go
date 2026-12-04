@@ -1599,6 +1599,17 @@ func allowIterateUnder(alg, target string) string {
 		"rules": [{"ruleId": "aor", "target": ` + genJSON(target) + `, "effect": "ALLOW", "tenantId": "t1"}]}`})
 }
 
+// denyPolicyOf is a policy under DENY_OVERRIDES of the target given with one
+// DENY rule of the condition given, or of no condition where it is empty.
+func denyPolicyOf(target, condition string) string {
+	cond := ""
+	if condition != "" {
+		cond = `"condition": ` + genJSON(condition) + `, `
+	}
+	return `{"policyId": "wd", "target": ` + genJSON(target) + `, "combiningAlgorithm": "DENY_OVERRIDES",
+		"tenantId": "t1", "rules": [{"ruleId": "wdr", "target": "true", ` + cond + `"effect": "DENY", "tenantId": "t1"}]}`
+}
+
 // denyBesideAllow is a policy under alg with a DENY rule of the condition
 // given and an ALLOW rule that always applies.
 func denyBesideAllow(alg, condition string) string {
@@ -1788,38 +1799,91 @@ func TestABulkItemOverATargetUnknownInPassesAnswersAsItsRequestAlone(t *testing.
 // is unknown, as it is where the PIP answers. The same holds where a policy
 // target or a rule target reads the decision, where a DENY rule reads it in a
 // policy whose permit needs no rule to deny (PERMIT_UNLESS_DENY,
-// DENY_OVERRIDES), and where the rule's own target reads the failed PIP.
-// Where the decision is known, the failed target is read by ADR-0099 R10 and
-// the read is known.
+// DENY_OVERRIDES), and where the rule's own target reads the failed PIP. A
+// child that may only deny through such a decision makes its parent uncertain
+// too, where the parent permits beside it (a policy that always permits under
+// DENY_OVERRIDES) or permits unless it denies (PERMIT_UNLESS_DENY), whether
+// the decision is read by a policy target, a set target, or a DENY rule's
+// condition, also through a set between them or where the target of an
+// iterate reads the decision. A parent that
+// denies for sure beside it (DENY_UNLESS_PERMIT with no other child) stays
+// known. Where the decision is known, the failed target is read by ADR-0099
+// R10 and the read is known.
 func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testing.T) {
 	other := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
 	knownOther := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT", "",
 		[]string{railAllowPolicy})
 	const write = "resourceType == 'doc' AND operation == 'write'"
-	// each shape is the write set's target and its policy over a decision
-	shapes := map[string]func(decision string) (string, string){
-		"an ALLOW rule's condition": func(d string) (string, string) {
-			return write + " AND subject.g == 'x'", railStrictPolicy("wp", "true", d)
+	const writeG = write + " AND subject.g == 'x'"
+	// each shape is the write set over a decision
+	shapes := map[string]func(decision string) string{
+		"an ALLOW rule's condition": func(d string) string {
+			return railSet("w", writeG, "DENY_UNLESS_PERMIT", "", []string{railStrictPolicy("wp", "true", d)})
 		},
-		"a policy target": func(d string) (string, string) {
-			return write + " AND subject.g == 'x'", railStrictPolicy("wp", d, "")
+		"a policy target": func(d string) string {
+			return railSet("w", writeG, "DENY_UNLESS_PERMIT", "", []string{railStrictPolicy("wp", d, "")})
 		},
-		"a DENY rule's condition under PERMIT_UNLESS_DENY": func(d string) (string, string) {
-			return write + " AND subject.g == 'x'", railDenyOver(d)
+		"a DENY rule's condition under PERMIT_UNLESS_DENY": func(d string) string {
+			return railSet("w", writeG, "DENY_UNLESS_PERMIT", "", []string{railDenyOver(d)})
 		},
-		"a DENY rule's condition beside an ALLOW rule under DENY_OVERRIDES": func(d string) (string, string) {
-			return write + " AND subject.g == 'x'", denyBesideAllow("DENY_OVERRIDES", d)
+		"a DENY rule's condition beside an ALLOW rule under DENY_OVERRIDES": func(d string) string {
+			return railSet("w", writeG, "DENY_UNLESS_PERMIT", "", []string{denyBesideAllow("DENY_OVERRIDES", d)})
 		},
-		"an ALLOW rule's target": func(d string) (string, string) {
-			return write + " AND subject.g == 'x'", `{"policyId": "wp", "target": "true",
+		"a policy target over a DENY rule beside a policy that always permits, under DENY_OVERRIDES": func(
+			d string,
+		) string {
+			return railSet("w", writeG, "DENY_OVERRIDES", "", []string{railAllowPolicy, denyPolicyOf(d, "")})
+		},
+		"a set target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES": func(
+			d string,
+		) string {
+			return railSet("w", writeG, "DENY_OVERRIDES", "", []string{railAllowPolicy},
+				railSet("wn", d, "DENY_OVERRIDES", "", []string{denyPolicyOf("true", "")}))
+		},
+		"a DENY rule's condition alone in its policy beside a policy that always permits, under DENY_OVERRIDES": func(
+			d string,
+		) string {
+			return railSet("w", writeG, "DENY_OVERRIDES", "", []string{railAllowPolicy, denyPolicyOf("true", d)})
+		},
+		"a DENY rule's condition alone in its policy, under PERMIT_UNLESS_DENY": func(
+			d string,
+		) string {
+			return railSet("w", writeG, "PERMIT_UNLESS_DENY", "", []string{denyPolicyOf("true", d)})
+		},
+		"a DENY rule's condition alone in its policy, under DENY_UNLESS_PERMIT": func(d string) string {
+			return railSet("w", writeG, "DENY_UNLESS_PERMIT", "", []string{denyPolicyOf("true", d)})
+		},
+		"a DENY rule's condition alone in its policy in a set beside a policy that always permits, under DENY_OVERRIDES": func(
+			d string,
+		) string {
+			return railSet("w", writeG, "DENY_OVERRIDES", "", []string{railAllowPolicy},
+				railSet("ws", "true", "DENY_OVERRIDES", "", []string{denyPolicyOf("true", d)}))
+		},
+		"an iterate target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES": func(
+			d string,
+		) string {
+			return railSet("w", writeG, "DENY_OVERRIDES", "", []string{railAllowPolicy},
+				railSet("wi", d, "DENY_OVERRIDES",
+					`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`,
+					[]string{denyPolicyOf("true", "")}))
+		},
+		"a policy target over a DENY rule, under PERMIT_UNLESS_DENY": func(d string) string {
+			return railSet("w", writeG, "PERMIT_UNLESS_DENY", "", []string{denyPolicyOf(d, "")})
+		},
+		"a set target over a DENY policy, under PERMIT_UNLESS_DENY": func(d string) string {
+			return railSet("w", writeG, "PERMIT_UNLESS_DENY", "", nil,
+				railSet("wn", d, "DENY_OVERRIDES", "", []string{denyPolicyOf("true", "")}))
+		},
+		"an ALLOW rule's target": func(d string) string {
+			return railSet("w", writeG, "DENY_UNLESS_PERMIT", "", []string{`{"policyId": "wp", "target": "true",
 				"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "wpr", "target": ` +
-				genJSON(d) + `, "effect": "ALLOW", "tenantId": "t1"}]}`
+				genJSON(d) + `, "effect": "ALLOW", "tenantId": "t1"}]}`})
 		},
-		"the condition of an ALLOW rule whose own target reads the PIP": func(d string) (string, string) {
-			return write, `{"policyId": "wp", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"the condition of an ALLOW rule whose own target reads the PIP": func(d string) string {
+			return railSet("w", write, "DENY_UNLESS_PERMIT", "", []string{`{"policyId": "wp", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
 				"tenantId": "t1", "rules": [{"ruleId": "wpr", "target": "subject.g == 'x'", "condition": ` +
-				genJSON(d) + `, "effect": "ALLOW", "tenantId": "t1"}]}`
+				genJSON(d) + `, "effect": "ALLOW", "tenantId": "t1"}]}`})
 		},
 	}
 	for _, c := range []struct {
@@ -1851,17 +1915,55 @@ func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testi
 			other, railPIPFailed, true},
 		{"the condition of an ALLOW rule whose own target reads the PIP", "subject allowed 'other' on resource",
 			knownOther, railPIPFailed, false},
+		{"a policy target over a DENY rule beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a policy target over a DENY rule beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"a set target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a set target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"a DENY rule's condition alone in its policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a DENY rule's condition alone in its policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"a DENY rule's condition alone in its policy, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a DENY rule's condition alone in its policy, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"a DENY rule's condition alone in its policy, under DENY_UNLESS_PERMIT", "subject allowed 'other' on resource",
+			other, railPIPFailed, false},
+		{"a DENY rule's condition alone in its policy, under DENY_UNLESS_PERMIT", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"a DENY rule's condition alone in its policy in a set beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a DENY rule's condition alone in its policy in a set beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"an iterate target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"an iterate target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"an iterate target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			other, railPIPFailedInDomainsAB, true},
+		{"an iterate target over a DENY policy beside a policy that always permits, under DENY_OVERRIDES", "subject allowed 'other' on resource",
+			knownOther, railPIPFailedInDomainsAB, false},
+		{"a policy target over a DENY rule, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a policy target over a DENY rule, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
+		{"a set target over a DENY policy, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			other, railPIPFailed, true},
+		{"a set target over a DENY policy, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			knownOther, railPIPFailed, false},
 	} {
 		known := "an unknown decision"
 		if c.other == knownOther {
 			known = "a known permit"
 		}
 		t.Run(c.shape+", "+c.decision+" over "+known+", "+c.src.name, func(t *testing.T) {
-			target, policy := shapes[c.shape](c.decision)
 			read := railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",
 				[]string{railStrictPolicy("rp", "subject denied 'write' on resource", "")})
-			allow, decision, err := railAnswer(t, []string{railSet("w", target, "DENY_UNLESS_PERMIT", "",
-				[]string{policy}), c.other, read}, c.src)
+			allow, decision, err := railAnswer(t, []string{shapes[c.shape](c.decision), c.other, read}, c.src)
 			if err != nil {
 				t.Fatal(err)
 			}
