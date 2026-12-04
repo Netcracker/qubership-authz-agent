@@ -185,9 +185,10 @@ func (g *gen) predicateSources() []Rejection {
 
 // customParams records a [Failure] of the policy policy of the set set for
 // each parameter of the customPredicate of p, of the rule rule or of a
-// simplified policy where rule is empty, that denies every row of the filter
-// whatever the request holds ([substituter.param]): a parameter that is not
-// JSON, a list or an object, and text whose first word is empty.
+// simplified policy where rule is empty, that fails the filter wherever the
+// rule is reached, whatever the request holds ([substituter.param]): a
+// parameter that is not JSON, a list or an object, and text whose first
+// word is empty.
 func (g *gen) customParams(p policyir.Predicates, set, policy, rule string) {
 	if p.Custom == nil {
 		return
@@ -214,7 +215,7 @@ func (g *gen) customParams(p policyir.Predicates, set, policy, rule string) {
 		}
 		if why != "" {
 			g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(policy), Filter: true, Reason: policyir.Textf(
-				"the customPredicate parameter %s%s %s, so the filter denies every row", k, of, why)})
+				"the customPredicate parameter %s%s %s", k, of, why)})
 		}
 	}
 }

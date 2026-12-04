@@ -976,10 +976,11 @@ type cond struct {
 	fails  bool
 	t, f   dnf
 	done   bool
-	// split is set where each leaf is unknown exactly where it is on its
-	// failed rail, so the true, false, and failed rails of the leaf cover
-	// every request whose records lie at points of the leaf's operands, and
-	// no leaf reads a value an iterate's pass binds.
+	// split is set where each leaf is unknown only on its failed rail
+	// ([leafRails.failed]) or its unknown rail ([leafRails.unknown]), so its
+	// true, false, failed, and unknown rails cover every request whose
+	// records lie at points of the leaf's operands, and no leaf reads a
+	// value an iterate's pass binds.
 	split bool
 	// refs holds, for each leaf of each disjunct, the references its
 	// operands read.
@@ -1838,9 +1839,12 @@ func (c *cond) decidedWithoutFailure() dnf {
 }
 
 // notFRails returns where the condition is not false, from the rails of its
-// leaves. A leaf is not false where it is true, on its failed rail, or where
-// the record of an operand lies at no point of its domain ([gen.outside]),
-// which no rail holds. A disjunct is not false where each of its leaves is
+// leaves. A leaf is not false where it is true, where it is unknown without
+// a failure ([leafRails.unknown]), which is not false in every reading, and
+// where the record of an operand lies at no point of its domain
+// ([gen.outside]), which no rail holds. Where failed is set, it is also not
+// false on its failed rail: whether a failed leaf is not false depends on
+// the reading ([failedReading]). A disjunct is not false where each of its leaves is
 // not, and the condition where one of its disjuncts is not. With
 // Options.Groups, a subject-only leaf reads the group of its true rail; the
 // leaves that neither fail nor read a record that may lie outside its domain

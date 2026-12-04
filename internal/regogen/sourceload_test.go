@@ -367,7 +367,7 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 // the request holds is a failure of its policy, which names the rule and the
 // parameter: a list, an object, and text whose first word is empty. A
 // parameter that names a source, names none, or is a scalar fails nothing.
-func TestACustomPredicateParameterThatDeniesEveryRowFailsItsPolicy(t *testing.T) {
+func TestACustomPredicateParameterThatFailsTheFilterFailsItsPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, param, why string
 	}{
@@ -395,7 +395,7 @@ func TestACustomPredicateParameterThatDeniesEveryRowFailsItsPolicy(t *testing.T)
 			var want []Failure
 			if tc.why != "" {
 				want = []Failure{{Set: "s1", Policy: "p1", Filter: true,
-					Reason: policyir.Text("the customPredicate parameter x of rule r1 " + tc.why + ", so the filter denies every row")}}
+					Reason: policyir.Text("the customPredicate parameter x of rule r1 " + tc.why)}}
 			}
 			if !slices.Equal(m.Failures, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
