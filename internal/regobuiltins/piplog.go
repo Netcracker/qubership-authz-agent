@@ -331,7 +331,8 @@ func (r *PIPLog) body(src source, at httpclient.At) {
 // into it, is refused for why, and warns the first time it sees src refused
 // for a reason of that kind, whatever character of the value it quotes. why
 // quotes at most one character of the value, which comes from the caller,
-// or the whole value where it is . or ..
+// or the whole value where it is . or ..; of the url, it quotes what
+// [CheckURL] does.
 func (r *PIPLog) refusedURL(src source, why string) {
 	if r == nil {
 		return

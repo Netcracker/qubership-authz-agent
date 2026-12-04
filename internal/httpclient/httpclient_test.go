@@ -15,6 +15,8 @@
 package httpclient
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -915,6 +918,7 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 	closed := ln.Addr().String()
 	_ = ln.Close()
 	_, port, _ := net.SplitHostPort(closed)
+	at123 := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}
 	c := New(0, roundTrip(func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.URL.Hostname() == "127.0.0.1":
@@ -924,6 +928,17 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 				Body: http.NoBody, Request: r}, nil
 		case strings.HasPrefix(r.URL.Path, "/odd"):
 			return nil, oddError{r.URL.Host}
+		case strings.HasPrefix(r.URL.Path, "/timeout"):
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: at123, Err: os.ErrDeadlineExceeded}
+		case strings.HasPrefix(r.URL.Path, "/tls"):
+			return nil, &tls.CertificateVerificationError{Err: x509.HostnameError{
+				Certificate: &x509.Certificate{DNSNames: []string{"other.test"}}, Host: r.URL.Hostname()}}
+		case strings.HasPrefix(r.URL.Path, "/lookup"):
+			return nil, &net.DNSError{Err: "server misbehaving", Name: r.URL.Hostname(), Server: "10.0.0.1:53"}
+		case strings.HasPrefix(r.URL.Path, "/eof"):
+			return nil, fmt.Errorf("read from %s: %w", at123, io.EOF)
+		case strings.HasPrefix(r.URL.Path, "/cut"):
+			return nil, fmt.Errorf("read from %s: %w", at123, io.ErrUnexpectedEOF)
 		case strings.HasPrefix(r.URL.Path, "/broken"):
 			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://h/%zz"}},
 				Body: http.NoBody, Request: r}, nil
@@ -943,6 +958,16 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 			"the host name did not resolve", nil},
 		{"a Location that does not parse after a url with an @", "http://reader:123/broken@host",
 			"answered 302 with a Location that does not parse", nil},
+		{"a timeout at a url the agent sent with an @ in its path", "http://reader:123/timeout@host", "timeout",
+			os.ErrDeadlineExceeded},
+		{"a TLS handshake that fails at a url the agent sent with an @ in its path", "http://reader:123/tls@host",
+			"the TLS handshake failed", nil},
+		{"a DNS lookup that fails at a url the agent sent with an @ in its path", "http://reader:123/lookup@host",
+			"the DNS lookup failed", nil},
+		{"an answer that ends at once at a url the agent sent with an @ in its path", "http://reader:123/eof@host",
+			"EOF", io.EOF},
+		{"an answer cut short at a url the agent sent with an @ in its path", "http://reader:123/cut@host",
+			"unexpected EOF", io.ErrUnexpectedEOF},
 		{"an error of a type the client does not know at a url the agent sent with an @ in its path",
 			"http://reader:123/odd@host", "the request failed (httpclient.oddError)", nil},
 		{"an error of a type the client does not know at a url the agent sent that is shown", "http://pip.test/odd",

@@ -15,9 +15,11 @@
 // Package httpclient builds the HTTP clients the agent sends its own
 // requests with, and sends them. Every client [New] builds follows the
 // redirects [Check] admits (ADR-0098 R17) and fails on any other, and [Do]
-// returns the url of the request that produced the answer or the error, so
-// a message about a failed request names the address that failed, a
-// redirect target included.
+// returns the [At] of the request that produced the answer or the error, a
+// redirect target included. A message shows that url through [At.Text],
+// which hides a url that may hold a password and shows a url a redirect
+// made by its origin alone, and shows the cause of a failure through
+// [Cause], which names only the kind of failure beside a hidden url.
 //
 // [Do] accepts only a [Client] of [New], so a request sent through Do
 // follows that policy whatever [net/http.Client] the caller may hold.
@@ -451,9 +453,11 @@ func keepBody(next, first *http.Request) error {
 // after a redirect, the Location, not the url of req. A redirect c refuses
 // fails with a [*RedirectError]; any other error is the *url.Error of the
 // net/http client. Its text holds a url, which may be one a server wrote,
-// so a message shows at through [At.Text] in its place. A redirect whose
-// Location does not parse fails with an error whose text does not quote
-// the Location.
+// so a message shows at through [At.Text] in its place, and the cause of
+// the *url.Error through [Cause]: beside a hidden at, the text of a dial or
+// DNS error names the host and the port, which may hold part of a
+// password. A redirect whose Location does not parse fails with an error
+// whose text does not quote the Location.
 func Do(c *Client, req *http.Request) (resp *http.Response, at At, err error) {
 	l := &last{first: req}
 	resp, err = c.c.Do(req.WithContext(context.WithValue(req.Context(), lastKey{}, l)))

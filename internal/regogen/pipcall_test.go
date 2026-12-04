@@ -668,6 +668,11 @@ func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
 			`the url holds ${subject.id} right after a % that starts an escape, which the value would complete`},
 		{"a url of the scheme ftp", "ftp://g/${subject.id}", "u1",
 			`the url has the scheme ftp; a call is made over http or https`},
+		// a load check of the url gives its error as the reason it fails
+		{"a password read as a port, which does not parse", "http://reader:s3cret/x@host/u/${subject.id}", "u1",
+			"the url does not parse"},
+		{"a port that does not parse, with no @", "http://g:port/u/${subject.id}", "u1",
+			`the url does not parse: invalid port ":port" after host`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := callURL(tc.url, func(string) jsonvalue.Value { return tc.id })

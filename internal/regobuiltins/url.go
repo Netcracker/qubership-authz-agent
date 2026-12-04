@@ -44,8 +44,12 @@ func javaURIRefuses(r rune) bool {
 // a control from U+0080 to U+009F, or a second #; package net/url does not
 // parse it; its scheme is other than http and https; or it names no host. A
 // load check of a url calls it too, so a url that no call can reach fails at
-// load. The error names no more of s than its scheme, its port, the
-// character it refuses, or the escape that does not parse.
+// load. The error names no more of s than its scheme, the character it
+// refuses, or the part package net/url quotes where it does not parse s,
+// such as an escape. Where s holds an @ and does not parse, the error
+// names the kind of failure alone, as [httpclient.HiddenCause] does: the
+// part quoted, such as the port in http://reader:s3cret/x@host, may be part
+// of a password.
 func CheckURL(s string) error {
 	if i := strings.IndexAny(s, urlRefused); i >= 0 {
 		return fmt.Errorf("the url holds %q, which a url may not hold", s[i:i+1])
@@ -59,6 +63,9 @@ func CheckURL(s string) error {
 		return errors.New("the url holds a second #")
 	}
 	u, err := url.Parse(s)
+	if err != nil && strings.Contains(s, "@") {
+		return httpclient.HiddenCause(err)
+	}
 	if err != nil {
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			err = ue.Err

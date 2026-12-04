@@ -1363,6 +1363,38 @@ func TestPIPLog_CountsARefusedURLAndWarnsOncePerReason(t *testing.T) {
 	}
 }
 
+// A url of a PIP that holds an @ and does not parse may hold a password
+// that package net/url read as a port, as in http://reader:s3cret/x@host,
+// and its error quotes that port. The warning and the error the call
+// returns then name the kind of failure alone; a url without an @ keeps the
+// part that does not parse.
+func TestPIPLog_NamesNoPartOfAURLWithAnAtThatDoesNotParse(t *testing.T) {
+	for _, tc := range []struct{ name, url, sent, why string }{
+		{"a password read as a port", "http://reader:s3cret/x@host", httpclient.HiddenURL, "the url does not parse"},
+		{"a port that does not parse, with no @", "http://g:port/x", httpclient.HiddenURL,
+			`the url does not parse: invalid port ":port" after host`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log records
+			ctx := WithCalls((&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background()))
+
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`", "pip": "subject.a", "raise_error": false})`)
+
+			if err != nil {
+				t.Fatalf("nc.http.send(%s): %v, want a response", tc.url, err)
+			}
+			want := records{`warn: PIP "subject.a": call not made (` + tc.why + `), so the PIP fails`}
+			if !slices.Equal(log, want) {
+				t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+			}
+			message := strconv.Quote("nc.http.send GET " + tc.sent + " for PIP subject.a: " + tc.why)
+			if got := resp.Get(ast.StringTerm("error")).Get(ast.StringTerm("message")); got.String() != message {
+				t.Errorf("error message = %v, want %s", got, message)
+			}
+		})
+	}
+}
+
 // PIPLog remembers at most maxWarned keys: the maxWarned-th origin of a
 // followed redirect warns, and the next one does not.
 func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
