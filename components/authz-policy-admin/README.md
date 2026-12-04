@@ -162,13 +162,9 @@ JSON files under that directory, one file per tenant, domain, and collection:
 default tenant's files are named for the ID that
 `AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` gives it.
 
-An earlier version wrote the default tenant's files as
-`policies-<domain>.json`. At start, such a file is renamed for the default
-tenant the stub starts with. Where a file named for that tenant already
-exists for the domain, the earlier file was written for another default
-tenant: it is renamed to `policies-<domain>.json.shadowed`, or to
-`policies-<domain>.json.shadowed-2`, `-3`, and so on where that name is taken,
-which the stub does not read, and a warning names both files.
+Files written by v0.1.0 of the stub, named `policies-<domain>.json` and
+`pips-<domain>.json`, are not read: upload their collections again. The start
+leaves such a file in place and logs a warning that names it.
 
 In the Helm chart:
 

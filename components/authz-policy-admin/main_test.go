@@ -75,7 +75,7 @@ func TestBuild_ReportsWhatTheRunIs(t *testing.T) {
 	// names: a restart that silently served nothing would look the same in
 	// the log as one that loaded everything.
 	seeded := t.TempDir()
-	if err := os.WriteFile(filepath.Join(seeded, policiesFilePrefix+"PARITY_A.json"), []byte(parityAPolicies), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(seeded, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY_A")), []byte(parityAPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 	for name, dataDir := range map[string]string{"with a data directory": seeded, "with none": ""} {

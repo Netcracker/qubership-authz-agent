@@ -17,9 +17,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -365,7 +363,7 @@ func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"PARITY_A.json"), []byte(parityAPolicies), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY_A")), []byte(parityAPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 
@@ -384,7 +382,7 @@ func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
 // reading one returns an error that is not "no such file", the absent case.
 func seedUnreadable(t *testing.T, dir string) {
 	t.Helper()
-	for _, name := range []string{policiesFilePrefix + "DIR.json", pipsFilePrefix + "DIR.json", stateFileName} {
+	for _, name := range []string{scopeFileName(policiesFilePrefix, defaultTenant, "DIR"), scopeFileName(pipsFilePrefix, defaultTenant, "DIR"), stateFileName} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatalf("seed directory: %v", err)
 		}
@@ -394,7 +392,7 @@ func seedUnreadable(t *testing.T, dir string) {
 // seedUnparsable writes content no JSON decoder accepts.
 func seedUnparsable(t *testing.T, dir string) {
 	t.Helper()
-	for _, name := range []string{pipsFilePrefix + "BROKEN.json", stateFileName} {
+	for _, name := range []string{scopeFileName(pipsFilePrefix, defaultTenant, "BROKEN"), stateFileName} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("{not json"), 0o644); err != nil {
 			t.Fatalf("seed file: %v", err)
 		}
@@ -405,7 +403,7 @@ func seedUnparsable(t *testing.T, dir string) {
 // refuses.
 func seedNotADomain(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"not a domain.json"), []byte(parityAPolicies), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "not a domain")), []byte(parityAPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 }
@@ -447,7 +445,7 @@ func TestUnusableFilesInTheDataDirectoryAreSkipped(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			seed(t, dir)
-			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"PARITY_A.json"), []byte(parityAPolicies), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, scopeFileName(policiesFilePrefix, defaultTenant, "PARITY_A")), []byte(parityAPolicies), 0o644); err != nil {
 				t.Fatalf("seed file: %v", err)
 			}
 			assertOnlyTheReadableDomainSurvived(t, newTestServer(t, dir))
@@ -707,19 +705,6 @@ func TestATenantAnUploadNamesIsThatTenantID(t *testing.T) {
 	}
 }
 
-// writePolicyFile writes a data file of one policy of resourceType
-// resourceType, or the text malformed for an empty resourceType.
-func writePolicyFile(t *testing.T, dir, name, resourceType string) {
-	t.Helper()
-	body := "{not json"
-	if resourceType != "" {
-		body = `[{"component":"billing","resourceType":"` + resourceType + `","operation":"READ","roles":["ROLE_ADMIN"]}]`
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-}
-
 // exportedTargets returns the targets of the exported policy sets.
 func exportedTargets(t *testing.T, mux *http.ServeMux) []string {
 	t.Helper()
@@ -732,33 +717,15 @@ func exportedTargets(t *testing.T, mux *http.ServeMux) []string {
 	return targets
 }
 
-// A data file without a tenant in its name, which an earlier version of the
-// stub wrote for its default tenant, takes the name of the default tenant
-// the stub starts with.
-func TestAFileWithoutATenantTakesTheNameOfTheDefaultTenant(t *testing.T) {
-	dir := t.TempDir()
-	writePolicyFile(t, dir, policiesFilePrefix+"billing.json", "Old")
-	got := exportedTargets(t, newTestServerWithDefaultTenantID(t, dir, "T1"))
-	if want := []string{"T1: resourceType == 'Old'"}; fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("exported sets = %q, want %q", got, want)
-	}
-	if _, err := os.Stat(filepath.Join(dir, policiesFilePrefix+"T1@billing.json")); err != nil {
-		t.Errorf("stat of policies-T1@billing.json: %v, want the renamed file", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, policiesFilePrefix+"billing.json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("stat of policies-billing.json: %v, want it renamed", err)
-	}
-}
-
-// A file without a tenant beside the file that names the default tenant for
-// the same domain was written for another default tenant: the named file is
-// read, the other is kept aside as <name>.shadowed rather than deleted, and
-// no later upload of another tenant removes the named file.
-func TestAFileWithoutATenantBesideTheNamedOneIsKeptAside(t *testing.T) {
+// A data file whose name holds no tenant, as v0.1.0 of the stub named the
+// files of its default tenant, is left unread and in place, and the start
+// names it in a warning; the tenant's own files beside it load.
+func TestAFileWithoutATenantIsNotRead(t *testing.T) {
 	for _, prefix := range []string{policiesFilePrefix, pipsFilePrefix} {
 		t.Run(prefix, func(t *testing.T) {
+			rec := records(t)
 			dir := t.TempDir()
-			for name, body := range map[string][]byte{"billing.json": collectionFile(prefix, "Old"), "T1@billing.json": collectionFile(prefix, "New")} {
+			for name, body := range map[string][]byte{"billing.json": collectionFile(prefix, "Old"), "T1@billing.json": collectionFile(prefix, "New"), "orders.json": collectionFile(prefix, "Orders")} {
 				if err := os.WriteFile(filepath.Join(dir, prefix+name), body, 0o600); err != nil {
 					t.Fatalf("write %s: %v", name, err)
 				}
@@ -767,86 +734,19 @@ func TestAFileWithoutATenantBesideTheNamedOneIsKeptAside(t *testing.T) {
 			if got, want := exportedNames(t, mux, prefix), []string{"T1: New"}; fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Errorf("exported = %q, want %q", got, want)
 			}
-			kept, err := os.ReadFile(filepath.Join(dir, prefix+"billing.json.shadowed"))
-			if err != nil || string(kept) != string(collectionFile(prefix, "Old")) {
-				t.Errorf("read of %sbilling.json.shadowed = %q, %v; want the file without a tenant as it was", prefix, kept, err)
+			for _, name := range []string{"billing.json", "orders.json"} {
+				path := filepath.Join(dir, prefix+name)
+				if got, err := os.ReadFile(path); err != nil || len(got) == 0 {
+					t.Errorf("read of %s = %q, %v; want the file left in place", path, got, err)
+				}
+				if !rec.contains("warn", "not reading "+path) {
+					t.Errorf("the start logged %q, want a warning naming %s", rec.lines, path)
+				}
 			}
-			path := policiesPath
-			if prefix == pipsFilePrefix {
-				path = pipsPath
-			}
-			do(t, mux, http.MethodPut, path+"billing?tenant_id=default", string(collectionFile(prefix, "Other")), http.StatusOK)
-			if got, want := exportedNames(t, newTestServerWithDefaultTenantID(t, dir, "T1"), prefix),
-				[]string{"T1: New", "default: Other"}; fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Errorf("exported after an upload of tenant default and a restart = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-// A file already kept aside by an earlier start keeps its content when
-// another start keeps a second file aside for the same collection.
-func TestAFileKeptAsideDoesNotReplaceOneKeptAsideBefore(t *testing.T) {
-	dir := t.TempDir()
-	writePolicyFile(t, dir, policiesFilePrefix+"T1@billing.json", "New")
-	writePolicyFile(t, dir, policiesFilePrefix+"billing.json.shadowed", "Older")
-	writePolicyFile(t, dir, policiesFilePrefix+"billing.json", "Old")
-	newTestServerWithDefaultTenantID(t, dir, "T1")
-	for name, want := range map[string]string{"billing.json.shadowed": "Older", "billing.json.shadowed-2": "Old"} {
-		got, err := os.ReadFile(filepath.Join(dir, policiesFilePrefix+name))
-		if want := string(collectionFile(policiesFilePrefix, want)); err != nil || string(got) != want {
-			t.Errorf("read of %s%s = %q, %v; want %q", policiesFilePrefix, name, got, err, want)
-		}
-	}
-}
-
-// A file without a tenant that is still on disk, as one the start could not
-// rename is, goes away once the default tenant uploads its domain, so a later
-// loss of the named file cannot bring the old collection back.
-func TestTheDefaultTenantsUploadRemovesItsFileWithoutATenant(t *testing.T) {
-	for _, prefix := range []string{policiesFilePrefix, pipsFilePrefix} {
-		t.Run(prefix, func(t *testing.T) {
-			dir := t.TempDir()
-			mux := newTestServerWithDefaultTenantID(t, dir, "T1")
-			unnamed := filepath.Join(dir, prefix+"billing.json")
-			if err := os.WriteFile(unnamed, collectionFile(prefix, "Old"), 0o600); err != nil {
-				t.Fatalf("write %s: %v", unnamed, err)
-			}
-			path := policiesPath
-			if prefix == pipsFilePrefix {
-				path = pipsPath
-			}
-			do(t, mux, http.MethodPut, path+"billing", string(collectionFile(prefix, "New")), http.StatusOK)
-			if _, err := os.Stat(unnamed); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("stat of %s after the default tenant's upload: %v, want it removed", unnamed, err)
-			}
-		})
-	}
-}
-
-// globDomainFiles is tested on its own: a file without a tenant beside the
-// named one reaches it only when the start could not rename the file, which
-// no test can arrange without a fault in the file system.
-func TestAFileWithoutATenantIsReadOnlyWhileNoNamedFileExists(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		files []string
-		want  string
-	}{
-		{"beside the named file", []string{"T1@billing.json", "billing.json"}, "[T1@billing:policies-T1@billing.json]"},
-		{"alone", []string{"billing.json"}, "[T1@billing:policies-billing.json]"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for _, f := range tc.files {
-				writePolicyFile(t, dir, policiesFilePrefix+f, "X")
-			}
-			var got []string
-			for _, f := range globDomainFiles(dir, policiesFilePrefix, "T1") {
-				got = append(got, f.tenant+"@"+f.domain+":"+filepath.Base(f.path))
-			}
-			if fmt.Sprint(got) != tc.want {
-				t.Errorf("globDomainFiles over %q = %v, want %s", tc.files, got, tc.want)
+			for _, unexpected := range []string{".shadowed", "T1@orders.json"} {
+				if matches, _ := filepath.Glob(filepath.Join(dir, "*"+unexpected+"*")); len(matches) > 0 {
+					t.Errorf("the start wrote %v, want no file renamed", matches)
+				}
 			}
 		})
 	}
