@@ -44,13 +44,14 @@ type TenantHealth struct {
 	// Failures lists the parts of the published snapshot that the agent
 	// cannot evaluate, as [regogen.Failure] describes them: a set the legacy
 	// service never evaluates, a PIP the tenant does not declare, and the
-	// like. A resource whose answer depends on such a part is denied with a
-	// reason that starts with [ReasonUnknown]: a PIP of them is a failed
-	// value, so a rule whose condition depends on it denies the resource
-	// whatever the other rules give, and a set or a policy of them has an
-	// unknown decision, so a resource the other parts decide whatever it
-	// gives is decided by them. A part marked [Failure.Filter] is read by
-	// check/filter alone. The rest of the tenant is served.
+	// like. On check/resource, a resource whose answer depends on such a part
+	// is denied with a reason that starts with [ReasonUnknown]: a PIP of them
+	// is a failed value, so a rule whose condition depends on it denies the
+	// resource whatever the other rules give, and a set or a policy of them
+	// has an unknown decision, so a resource the other parts decide whatever
+	// it gives is decided by them. A part marked [Failure.Filter] is read by
+	// check/filter alone, which answers for it as [regogen.Failure.Filter]
+	// says. The rest of the tenant is served.
 	Failures []Failure `json:"failures,omitempty"`
 	// Rejected is the rejection of the tenant's latest candidate, nil when
 	// the published snapshot is the latest candidate.
