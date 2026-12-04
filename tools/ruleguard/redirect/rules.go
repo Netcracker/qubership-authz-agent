@@ -16,7 +16,8 @@
 
 // Package gorules holds the ruleguard rule on outgoing HTTP clients, which
 // golangci-lint runs through gocritic beside the rules of
-// tools/ruleguard/rules.go (see .github/linters/.golangci.yml). It is a
+// tools/ruleguard/rules.go and tools/ruleguard/text_rules.go (see
+// .github/linters/.golangci.yml). It is a
 // package of its own because the ruleguard analyzer loads one rule set per
 // process, and its test loads only this file.
 package gorules
