@@ -80,8 +80,12 @@ another, and a failure the same as the previous one is logged at `debug`. After 
 in which the source answers and both documents parse writes an info line such as
 `policies: pulled from http://policy-admin:8080 again after 3 failed pulls over 1m30s`; it does not say that any
 tenant got a new snapshot, which the warnings of a partial load report. An
-answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB fails the pull with
-`<url>: the response body exceeds 33554432 bytes, the limit of a policy source response`.
+answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB (33554432 bytes) fails the pull. No
+setting raises the limit, and the error says so:
+
+```text
+<url>: the response body exceeds 33554432 bytes, the limit of one policy source response, which bounds the memory a pull holds for one document; no setting raises it, so report to the maintainers of the agent that the policySets of every tenant together exceed it
+```
 
 At the default level the service reports what it could not do: a policy that failed to evaluate or a document it
 could not store. `debug` adds a line per decision, per rejected legacy request, per unmatched route and per policy
@@ -103,7 +107,9 @@ the previous load had the same one. An element is the same when its kind, its ID
 position in the document; the warning and `/health` name a set or a PIP declaration by its position in this load's
 document. A tenant keeps its previous snapshot when a new candidate is rejected; a tenant rejected on its first load is
 not ready and denies every check request. The gauge `authz_agent_policy_tenants` on `/prometheus` counts the tenants by
-the snapshot they answer from: `current`, `stale` (an earlier snapshot, after a rejected candidate), or `none`. `GET
+the snapshot they answer from: `current`, `stale` (an earlier snapshot, after a rejected candidate), or `none`. The
+gauge `authz_agent_policy_tenants_failing` counts the tenants whose snapshot has a part listed under `failures`, which
+the load warns of only when it first appears; such a tenant is counted as `current` or `stale` too. `GET
 /ready`, on the internal port, adds the policies: 503 with the same details until a load gives every tenant the source
 names a snapshot, then 200 `{"status":"ready"}`. The 503 reason is `no snapshot accepted yet for tenants <tenants>`
 while a tenant rejected on its first load holds readiness back, and `policies not loaded yet` before any load. With
@@ -168,7 +174,9 @@ The warning is written once for each PIP and kind of reason, whatever character 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
 gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under
 `failures` at load and never calls it, so every condition that reads it finds the source failed. The same holds for a
-url whose scheme is not `http` or `https`, that names no host, or that does not parse. `requestAttributes` are not
+url whose scheme is not `http` or `https`, that names no host, or that does not parse, and for a url that holds a space,
+`"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a Unicode space such as U+00A0 or U+3000, a control character from
+U+0080 to U+009F, or a second `#`: a url the legacy service would fail to call. `requestAttributes` are not
 limited this way: their values go into the JSON body of the request.
 
 ### Status codes and redirects of a PIP
@@ -197,24 +205,45 @@ that breaks a condition fails the source, with no request to its `Location`, and
 
 The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
-default tenant and an info line for a realm, names the url that failed or answered, or the `Location` it refused.
+default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
+status, the origin of the `Location`, the condition it breaks, and the setting to change, as in:
 
-`authz_agent_pip_calls_total` on `/prometheus` counts every call of a PIP, the entitlements service, and the permission
-scope by `tenant`, `pip`, and `outcome`: `ok` (status 200 with an empty body or one JSON value), `status` (any other
-status), `body` (status 200 with a body that is not JSON), `timeout`, `transport`, `too_big` (a body over 8 MiB),
-`redirect` (a redirect not followed), `no_token`, or `url` (no call made, see [The url of a PIP](#the-url-of-a-pip)).
-Every outcome but `ok` fails the source.
+```text
+http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
+```
+
+A lookup names `AUTHZ_TENANT_MANAGER_URL` instead. A pull or a lookup that fails otherwise names the url that failed.
+
+`authz_agent_pip_calls_total` on `/prometheus` counts the calls of a PIP, the entitlements service, and the permission
+scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
+request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
+body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON), `timeout`,
+`transport`, `too_big` (a body over 8 MiB), `redirect` (a redirect not followed), `no_token`, or `url` (no call made,
+see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
 not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
 does a failure of another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure
-writes the warning that section shows. A call of that PIP that answers 200 after a warning writes an informational
-record. A way of failing is the outcome, with the status code of a `status` failure and the reason of a `redirect`
-one, and the origin (scheme, host, and port) of the url that failed or, for a redirect, of its target: a 500 and a 503
-from one origin are two ways. A PIP writes at most one warning per minute for each way it fails, where the ninth and
-later ways share one, and one informational record per minute, so a PIP that keeps switching between failing and
-answering writes a bounded number of lines; a change inside that minute is written by the first call of the PIP after
-it, and the counter counts every call.
+writes the warning that section shows. The warning of a timeout that `AUTHZ_PIP_TIMEOUT` set names the setting and
+what to change:
+
+```text
+PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (no response within 2s, the AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service answer within 2s, or raise AUTHZ_PIP_TIMEOUT if its calls take longer
+```
+
+The warning of a redirect the agent does not follow names the url that answered with it, the status, and the
+`Location`:
+
+```text
+PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080/groups, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
+```
+
+A call of that PIP that answers 200 after a warning writes an informational record. A way of failing is the outcome,
+with the status code of a `status` failure and the reason of a `redirect` one, and the origin (scheme, host, and port)
+of the url that failed or, for a redirect, of its target: a 500 and a 503 from one origin are two ways. A PIP writes at
+most one warning per minute for each way it fails, where the ninth and later ways share one, and one informational
+record per minute, so a PIP that keeps switching between failing and answering writes a bounded number of lines; a
+change inside that minute is written by the first call of the PIP after it. The counter is not limited this way.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and
@@ -359,12 +388,12 @@ resources of a bulk request are decided as usual.
 
 ### The limit on the items of a request
 
-A check request asks about at most 1000 items: the elements of a `check/resource/bulk` body, or the operations of every
-item of a `bulk/operations` body together, each operation counted as one item. The agent answers a request over the
-limit with 400 before it decides any item, and its `message` reads:
+A check request asks for at most 1000 decisions: one for each element of a `check/resource/bulk` body, or one for each
+operation of every item of a `bulk/operations` body. The agent answers a request over the limit with 400 before it
+decides any item, and its `message` reads:
 
 ```text
-the request asks about more than 1000 items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time one request takes, so split the request into requests of at most 1000 items
+The request asks for more than 1000 decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or entry of a bulk/operations body. The limit bounds the memory and the time one request takes; split the request into requests of at most 1000 decisions.
 ```
 
 ## Running it
