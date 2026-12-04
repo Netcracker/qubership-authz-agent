@@ -1808,12 +1808,18 @@ func TestABulkItemOverATargetUnknownInPassesAnswersAsItsRequestAlone(t *testing.
 // iterate reads the decision. A parent that
 // denies for sure beside it (DENY_UNLESS_PERMIT with no other child) stays
 // known. Where the decision is known, the failed target is read by ADR-0099
-// R10 and the read is known.
+// R10 and the read is known; so it is where the decision is that of an
+// iterate whose pass reads the failed PIP in a target, which R10 decides.
 func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testing.T) {
 	other := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})
 	knownOther := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT", "",
 		[]string{railAllowPolicy})
+	// the decision of an iterate whose pass permits under a target over the
+	// failed PIP: R10 reads that target, so the decision is a known denial
+	failedInPass := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT",
+		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`,
+		[]string{railStrictPolicy("op", "subject.g == 'x'", "")})
 	const write = "resourceType == 'doc' AND operation == 'write'"
 	const writeG = write + " AND subject.g == 'x'"
 	// each shape is the write set over a decision
@@ -1955,10 +1961,15 @@ func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testi
 			other, railPIPFailed, true},
 		{"a set target over a DENY policy, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
 			knownOther, railPIPFailed, false},
+		{"a policy target over a DENY rule, under PERMIT_UNLESS_DENY", "subject allowed 'other' on resource",
+			failedInPass, railPIPFailed, false},
 	} {
 		known := "an unknown decision"
-		if c.other == knownOther {
+		switch c.other {
+		case knownOther:
 			known = "a known permit"
+		case failedInPass:
+			known = "an iterate whose pass permits under the failed target"
 		}
 		t.Run(c.shape+", "+c.decision+" over "+known+", "+c.src.name, func(t *testing.T) {
 			read := railSet("r", railReadOnly, "DENY_UNLESS_PERMIT", "",

@@ -1329,17 +1329,18 @@ func (g *gen) passRule(name string, body clause, share bool) dnf {
 }
 
 // denyRegion returns where n may deny on the request with its own target
-// taken as true (ADR-0099 R10); the region does not read that target. For a
-// rule it is where its condition is not false, for a DENY rule, and nowhere,
-// for an ALLOW rule; a simplified policy never denies. For a set, a policy,
-// or an iterate, or a set or a policy the agent never executes, it is the
-// part of its lo deny bound under its target ([gen.flagIn]). The lo bound
+// taken as true (ADR-0099 R10); the region does not read that target.
+//
+// A DENY rule may deny where its condition is not false. An ALLOW rule and a
+// simplified policy never deny. The region of a set, a policy, or an
+// iterate, including a set or a policy the agent never executes, is the part
+// of its lo deny bound under its own target ([gen.flagIn]). The lo bound
 // reads a child's permit only where it is certain and a child's denial
-// wherever it is possible, and combines them by the node's algorithm, so the
-// region holds where n may deny. A failed or
-// unknown value is not false, so a node over one may deny there. Under an
-// iterate the region is a function of the pass, and it is built only while
-// the pass is bound.
+// wherever it is possible, and combines them by the node's algorithm. A
+// failed or unknown value is not false, so a node over one may deny there.
+//
+// Under an iterate the region is a function of the pass, and it is built
+// only while the pass is bound.
 func (g *gen) denyRegion(n *node) dnf {
 	k := denyKey{n, g.pass}
 	if d, ok := g.denyMemo[k]; ok {
@@ -1444,8 +1445,8 @@ type denyKey struct {
 }
 
 // failedDenialBelow reports whether n or a node below it is a set, a policy,
-// or a DENY rule whose target reads a failed source. Elsewhere flags x J and
-// K of n are its permit and deny bounds.
+// an iterate, or a DENY rule whose target reads a failed source. Elsewhere
+// flags x J and K of n are its permit and deny bounds.
 func (g *gen) failedDenialBelow(n *node) bool {
 	if u, ok := g.failedDenialMemo[n]; ok {
 		return u
@@ -1945,10 +1946,11 @@ var sequentialFactors = 16
 // source read as false where it is unknown through the failure: a node
 // combines its children's J and K as the bounds combine their permit and
 // deny. Where lo is deny and K of the lo bound is not, whether the node
-// denies depends on that target ([gen.unknownDenial]). J of the hi bound of
-// a node with such a target below it adds no flag x Q of its own: it reads
-// its children's J, and a child with no such target below it reads its hi
-// permit bound, Q included.
+// denies depends on that target ([gen.unknownDenial]). Where a node at or
+// below n that may deny has such a target ([gen.failedDenialBelow]), J of
+// the hi bound of n adds no flag x Q of its own: it reads its children's J.
+// Elsewhere J is the hi permit bound, Q included, also where the only such
+// target is an ALLOW rule's.
 //
 // The hi bound of a node no unknown value reaches (uncertain) is its lo
 // bound, and reads the same clauses.
