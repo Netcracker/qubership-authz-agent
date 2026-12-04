@@ -327,14 +327,16 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # a policy the agent never executes is not on it: its bounds are deny and
 # permit, so it denies only where the answer depends on it.
 #
-# Rules: <node>_<b><x>_K holds when bound b (lo, hi) of the node equals x (P
-# permit, D deny), <node>_loE_K where failed holds at or below the node, and
-# <node>_hiQ_K where the value of the node, a permit or a denial, may depend
-# on a set or a policy the agent never executes, or on subject allowed or
-# denied over a decision that may be unknown, under targets that are not
-# false; the hi permit bound of the node reads <node>_hiQ_K only where the
-# node may permit;
-# <node>_in_<b><x>_K when its children combine to x, and
+# Rules: a rule name ends in _<suffix>, a counter or a hash of its body.
+# <node>_<b><x>_<suffix> holds when bound b (lo, hi) of the node equals x: P
+# permit, D deny, or J and K, the permit and deny bounds with each target
+# over a failed source read as false. <node>_loE_<suffix> holds where failed
+# holds at or below the node, and <node>_hiQ_<suffix> where the value of the
+# node, a permit or a denial, may depend on a set or a policy the agent never
+# executes, or on subject allowed or denied over a decision that may be
+# unknown, under targets that are not false; the hi permit bound of the node
+# reads <node>_hiQ_<suffix> only where the node may permit;
+# <node>_in_<b><x>_<suffix> when its children combine to x, and
 # <node>_any_<b><x> when some child of the node has bound b equal to x; for
 # an iterate, <node>_pass_<b><x>(p) is that bound in pass p. Where the set
 # below an iterate reads nothing that differs between the items of a bulk
