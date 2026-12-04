@@ -1,6 +1,6 @@
 [
   {
-    "_comment": "PSUITE rows 06/10: filter endpoint for PARITY_SUITE_FULL_FILTER LIST / ROLE_PARITY_READER. Covers TestRow06CheckFilterV1FullUseFilter and TestRow10CheckFilterV2FullUseFilter. Legacy and the authz-policy-admin export read only rsqlPredicate here; the top-level mongodbPredicate, sqlPredicate, and predicate are ignored and stay because the golden was recorded with them. On legacy the querydsl, MongoDB, and SQL texts and the second RSQL text come from regular/parity-suite-full.json, which the authz-agent seeder skips; see regular/README.md for the accepted divergence.",
+    "_comment": "PSUITE rows 06/10: filter endpoint for PARITY_SUITE_FULL_FILTER LIST / ROLE_PARITY_READER. Covers TestRow06CheckFilterV1FullUseFilter and TestRow10CheckFilterV2FullUseFilter. Legacy and the authz-policy-admin export read only rsqlPredicate here; the top-level mongodbPredicate, sqlPredicate, and predicate are ignored and stay because the golden was recorded with them. On legacy the querydsl, MongoDB, and SQL texts and the second RSQL text come from regular/parity-suite-full.json, which the authz-agent seeder skips. regular/README.md describes this gap of the test stand, tracked by #408.",
     "component": "PARITY",
     "reason": "Full predicate bundle: all four typed predicates from subject.id",
     "resourceType": "PARITY_SUITE_FULL_FILTER",
