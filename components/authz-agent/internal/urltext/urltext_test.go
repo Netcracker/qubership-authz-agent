@@ -17,10 +17,14 @@ package urltext
 import (
 	"errors"
 	"math/rand/v2"
+	"net"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"authz-agent/internal/httpclient"
 )
 
 func TestShown(t *testing.T) {
@@ -85,25 +89,80 @@ func TestShown_NeverShowsAPassword(t *testing.T) {
 }
 
 func TestError(t *testing.T) {
-	cause := errors.New("connection refused")
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123},
+		Err: syscall.ECONNREFUSED}
+	// the error url.Parse returns for this url
+	unparsed := &url.Error{Op: "parse", URL: "http://h:s3cret/x", Err: errors.New(`invalid port ":s3cret" after host`)}
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		name  string
+		err   error
+		cause error
+		want  string
 	}{
-		{"the url of a failed request is shown with its password masked",
-			&url.Error{Op: "Get", URL: "http://reader:***@h/x", Err: cause}, "Get http://reader:xxxxx@h/x: connection refused"},
-		{"a url that may hold a password is hidden",
-			&url.Error{Op: "Get", URL: "http://reader:#s3cret@h/x", Err: cause}, "Get " + Hidden + ": connection refused"},
-		{"an error that is not a url.Error is kept", cause, "connection refused"},
+		{"the url of a failed request is shown with its password masked and its cause whole",
+			&url.Error{Op: "Get", URL: "http://reader:***@h/x", Err: refused}, refused,
+			"Get http://reader:xxxxx@h/x: dial tcp 127.0.0.1:123: connection refused"},
+		{"a url that may hold a password is hidden, and its cause names the kind of failure alone",
+			&url.Error{Op: "Get", URL: "http://reader:123/x@h", Err: refused}, refused,
+			"Get " + Hidden + ": connection refused"},
+		{"a url that does not parse is hidden, and its cause quotes none of it", unparsed, unparsed,
+			"parse " + Hidden + ": the url does not parse"},
+		{"an error that is not a url.Error is kept", refused, refused, "dial tcp 127.0.0.1:123: connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Error(tc.err)
 			if got.Error() != tc.want {
 				t.Errorf("Error(%v) = %q, want %q", tc.err, got, tc.want)
 			}
-			if !errors.Is(got, cause) {
-				t.Errorf("Error(%v) = %v, which does not wrap %v", tc.err, got, cause)
+			if !errors.Is(got, tc.cause) {
+				t.Errorf("Error(%v) = %v, which does not wrap %v", tc.err, got, tc.cause)
+			}
+		})
+	}
+}
+
+// ErrorAt and CauseAt name the kind of a failure alone beside a url AtText
+// hides, a url the agent sent or one a redirect made, and keep the cause
+// whole beside a url it shows.
+func TestErrorAt_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
+	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: addr, Err: syscall.ECONNREFUSED}
+	reset := &net.OpError{Op: "read", Net: "tcp", Addr: addr, Err: syscall.ECONNRESET}
+	dns := &net.DNSError{Err: "no such host", Name: "reader", IsNotFound: true}
+	at := func(raw string, redirected, shown bool) httpclient.At {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return httpclient.At{URL: u, Redirected: redirected, OriginShown: shown}
+	}
+	for _, tc := range []struct {
+		name  string
+		at    httpclient.At
+		cause error
+		want  string // ErrorAt of a GET that failed with cause, then CauseAt of cause
+	}{
+		{"a url the agent sent with an @ in its path", at("http://reader:123/x@host", false, false), refused,
+			"Get " + Hidden + ": connection refused\nconnection refused"},
+		{"a url a redirect made after a url with an @", at("http://reader:123/next", true, false), dns,
+			"Get " + Hidden + ": the host name did not resolve\nthe host name did not resolve"},
+		{"a read of the answer at a url a redirect made after a url with an @", at("http://reader:123/next", true, false),
+			reset, "Get " + Hidden + ": connection reset by peer\nconnection reset by peer"},
+		{"a url the agent sent with its password masked", at("http://reader:s3cret@h/x", false, false), refused,
+			"Get http://reader:xxxxx@h/x: dial tcp 127.0.0.1:123: connection refused\n" +
+				"dial tcp 127.0.0.1:123: connection refused"},
+		{"a url a redirect made that is shown by its origin", at("http://pip.test/next", true, true), dns,
+			"Get http://pip.test: lookup reader: no such host\nlookup reader: no such host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failed := ErrorAt(&url.Error{Op: "Get", URL: tc.at.URL.String(), Err: tc.cause}, tc.at)
+			cause := CauseAt(tc.cause, tc.at)
+
+			if got := failed.Error() + "\n" + cause.Error(); got != tc.want {
+				t.Errorf("ErrorAt and CauseAt of %v at %s =\n%s\nwant\n%s", tc.cause, tc.at.URL, got, tc.want)
+			}
+			if !errors.Is(failed, tc.cause) || !errors.Is(cause, tc.cause) {
+				t.Errorf("ErrorAt = %v, CauseAt = %v; want both to wrap %v", failed, cause, tc.cause)
 			}
 		})
 	}

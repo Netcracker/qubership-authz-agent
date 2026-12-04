@@ -28,7 +28,9 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -1811,5 +1813,73 @@ func TestPIPLog_CountsARefusedCallOncePerDecisionRequest(t *testing.T) {
 			t.Errorf("after decision request %d: authz_agent_pip_calls_total{pip=\"subject.b\", outcome=\"url\"} = %v, want %v",
 				request+1, got, want)
 		}
+	}
+}
+
+// Beside a url the warning hides, the cause of a transport failure names
+// its kind alone, since the text of a DNS or dial error names the host and
+// the port, which url.Parse read from what may be a password, as in
+// http://reader:123/x@host. Beside a url it shows, the cause is kept whole.
+func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().String()
+	_ = ln.Close()
+	_, port, _ := net.SplitHostPort(closed)
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Hostname() == "127.0.0.1":
+			return http.DefaultTransport.RoundTrip(r)
+		case strings.HasPrefix(r.URL.Path, "/r"):
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/next"}},
+				Body: http.NoBody, Request: r}, nil
+		case strings.HasPrefix(r.URL.Path, "/body"):
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+				Body: io.NopCloser(iotest.ErrReader(&net.OpError{Op: "read", Net: "tcp",
+					Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}, Err: syscall.ECONNRESET}))}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: r.URL.Hostname(), IsNotFound: true}
+	})
+	failed := func(at, cause string) string {
+		return `warn: PIP "subject.a": the call of ` + at + ` failed (` + cause + `), so the PIP fails until a call of ` +
+			`it answers`
+	}
+	followed := func(from, to string) string {
+		return `warn: PIP "subject.a": ` + from + ` redirects to ` + to + `, and the agent follows it; set the url of ` +
+			`the PIP to the address that answers`
+	}
+	hidden := httpclient.HiddenURL
+	for _, tc := range []struct {
+		name, url string
+		want      records
+	}{
+		{"a DNS error at a url with an @ in its path", "http://reader:123/x@host",
+			records{failed(hidden, "the host name did not resolve")}},
+		{"a refused connection at a url with an @ in its path", "http://127.0.0.1:" + port + "/x@host",
+			records{failed(hidden, "connection refused")}},
+		{"a DNS error at a url a redirect made after a url with an @", "http://reader:123/r@host",
+			records{followed(hidden, hidden), failed(hidden, "the host name did not resolve")}},
+		{"a read of the answer at a url with an @ that breaks off", "http://reader:123/body@host",
+			records{failed(hidden, "read the response: connection reset by peer")}},
+		{"a DNS error at a url that is shown", "http://pip.test/plain",
+			records{failed("http://pip.test/plain", "lookup pip.test: no such host")}},
+		{"a refused connection at a url that is shown", "http://" + closed + "/plain",
+			records{failed("http://"+closed+"/plain", "dial tcp "+closed+": connect: connection refused")}},
+		{"a DNS error at a url a redirect made that is shown", "http://pip.test/r",
+			records{followed("http://pip.test/r", "http://pip.test"), failed("http://pip.test", "lookup pip.test: no such host")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log records
+			h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Transport: rt}
+
+			_, _ = sendEval(t, WithCalls(h.Context(context.Background())),
+				`nc.http.send({"url": "`+tc.url+`", "pip": "subject.a", "raise_error": false})`)
+
+			if !slices.Equal(log, tc.want) {
+				t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
 	}
 }

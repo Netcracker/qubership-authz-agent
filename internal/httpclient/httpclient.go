@@ -30,12 +30,17 @@ package httpclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -163,7 +168,11 @@ func (a At) Text(sent func(*url.URL) string) string {
 // host may then hold part of a password; a refused Location on another
 // host is hidden too, since nothing tells that its server did not repeat
 // that host. The resolved url alone does not tell, because net/http drops
-// a dot segment, and an @ in it, while resolving.
+// a dot segment, and an @ in it, while resolving. A client of [New] also
+// keeps the decision of each followed redirect and hides every url after a
+// hidden one, so a transport that answers each step with the same
+// *http.Response, whose Location chain then reads again, does not show an
+// origin it hid.
 func chainAt(chain []*http.Request) At {
 	last := chain[len(chain)-1]
 	if len(chain) == 1 {
@@ -177,9 +186,98 @@ func chainAt(chain []*http.Request) At {
 	return At{URL: last.URL, Redirected: true, OriginShown: shown}
 }
 
+// locationError is the error of a redirect whose Location does not parse. Its
+// text quotes none of the Location.
+type locationError struct {
+	status int
+}
+
+func (e locationError) Error() string {
+	return "answered " + strconv.Itoa(e.status) + " with a Location that does not parse"
+}
+
 // HiddenURL is the text that stands for a url [ShownURL] or [At.Text] does
 // not show.
 const HiddenURL = "<hidden: may hold a password>"
+
+// hidden reports whether a.Text(sent) shows a as [HiddenURL].
+func (a At) hidden(sent func(*url.URL) string) bool {
+	return a.Text(sent) == HiddenURL
+}
+
+// Cause returns err, the cause of a failure of a request at a, or of reading
+// its answer, as a message shows it beside a.Text(sent): err itself where a
+// is shown, and [HiddenCause] of err where a is hidden.
+func Cause(err error, a At, sent func(*url.URL) string) error {
+	if !a.hidden(sent) {
+		return err
+	}
+	return HiddenCause(err)
+}
+
+// HiddenCause returns an error that wraps err and whose text names the kind
+// of failure alone, for a message that shows the url of the request as
+// [HiddenURL]: the text of a dial, DNS, or TLS error names the host and the
+// port, which may then hold part of a password. The kinds are a url that
+// does not parse, a Location that does not parse, a timeout, a DNS lookup,
+// a system call error such as connection refused, a TLS handshake, and an
+// answer cut short; any other error is named by its type.
+func HiddenCause(err error) error {
+	return &hiddenCause{kind: causeKind(err), err: err}
+}
+
+func causeKind(err error) string {
+	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
+		return "the url does not parse"
+	}
+	if le, ok := errors.AsType[locationError](err); ok {
+		return le.Error()
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() || errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
+		if dns.IsNotFound {
+			return "the host name did not resolve"
+		}
+		return "the DNS lookup failed"
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return errno.Error()
+	}
+	if tlsFailed(err) {
+		return "the TLS handshake failed"
+	}
+	for _, eof := range []error{io.ErrUnexpectedEOF, io.EOF} {
+		if errors.Is(err, eof) {
+			return eof.Error()
+		}
+	}
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("the request failed (%T)", err)
+}
+
+func tlsFailed(err error) bool {
+	_, verify := errors.AsType[*tls.CertificateVerificationError](err)
+	_, record := errors.AsType[tls.RecordHeaderError](err)
+	_, alert := errors.AsType[tls.AlertError](err)
+	_, host := errors.AsType[x509.HostnameError](err)
+	_, authority := errors.AsType[x509.UnknownAuthorityError](err)
+	_, invalid := errors.AsType[x509.CertificateInvalidError](err)
+	return verify || record || alert || host || authority || invalid
+}
+
+// hiddenCause is the error [HiddenCause] returns.
+type hiddenCause struct {
+	kind string
+	err  error
+}
+
+func (e *hiddenCause) Error() string { return e.kind }
+
+func (e *hiddenCause) Unwrap() error { return e.err }
 
 // ShownURL returns u without its user information, query, and fragment,
 // [Clip]ped, for a message: the query and the user information may carry
@@ -243,13 +341,20 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 		transport = http.DefaultTransport
 	}
 	return &Client{&http.Client{
-		Transport: answeredBy{transport},
+		Transport: refusingUnparsedLocation{transport},
 		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			to := chainAt(append(via[:len(via):len(via)], next))
+			l, _ := next.Context().Value(lastKey{}).(*last)
+			from, to := chainAt(via), chainAt(append(via[:len(via):len(via)], next))
+			if l != nil && l.at != nil {
+				// the decision of the step before, which a header the
+				// transport rewrote since cannot undo
+				from = *l.at
+				to.OriginShown = to.OriginShown && from.OriginShown
+			}
 			var refused *RedirectError
 			if r := Check(next.URL, next.Response.StatusCode, via); r != nil {
-				refused = &RedirectError{Refusal: *r, From: chainAt(via),
+				refused = &RedirectError{Refusal: *r, From: from,
 					Status: next.Response.StatusCode, Location: to}
 			}
 			if hook != nil {
@@ -259,7 +364,7 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 				return refused
 			}
 			// before keepBody, so that a body next cannot get fails at next
-			if l, ok := next.Context().Value(lastKey{}).(*last); ok {
+			if l != nil {
 				l.at = &to
 			}
 			return keepBody(next, via[0])
@@ -267,14 +372,14 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 	}}
 }
 
-// answeredBy sends through rt and fails a redirect whose Location does not
-// parse before net/http fails it with the Location in the text of its
-// error.
-type answeredBy struct {
+// refusingUnparsedLocation sends through rt and fails a redirect whose
+// Location does not parse before net/http fails it with the Location in the
+// text of its error.
+type refusingUnparsedLocation struct {
 	rt http.RoundTripper
 }
 
-func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t refusingUnparsedLocation) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.rt.RoundTrip(req)
 	first := req
 	if l, ok := req.Context().Value(lastKey{}).(*last); ok {
@@ -288,7 +393,7 @@ func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 				if resp.Body != nil {
 					_ = resp.Body.Close()
 				}
-				return nil, fmt.Errorf("answered %d with a Location that does not parse", resp.StatusCode)
+				return nil, locationError{resp.StatusCode}
 			}
 		}
 	}
@@ -313,7 +418,7 @@ func redirects(first *http.Request, resp *http.Response) bool {
 // CancelRequest passes the cancellation of req to rt where rt has a
 // CancelRequest method, which net/http calls on a timeout: a transport that
 // watches neither the context of req nor req.Cancel stops only through it.
-func (t answeredBy) CancelRequest(req *http.Request) {
+func (t refusingUnparsedLocation) CancelRequest(req *http.Request) {
 	if c, ok := t.rt.(interface{ CancelRequest(*http.Request) }); ok {
 		c.CancelRequest(req)
 	}
@@ -354,8 +459,8 @@ func Do(c *Client, req *http.Request) (resp *http.Response, at At, err error) {
 	resp, err = c.c.Do(req.WithContext(context.WithValue(req.Context(), lastKey{}, l)))
 	at = At{URL: req.URL}
 	if l.at != nil {
-		// the At the client recorded, since a transport may answer with a
-		// Request that lost the redirect that made it
+		// the At CheckRedirect recorded for the last redirect it followed,
+		// decided over the whole chain
 		at = *l.at
 	}
 	if err == nil {

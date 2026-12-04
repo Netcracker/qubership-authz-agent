@@ -705,7 +705,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			// the text of a *url.Error holds the url, query included, and
 			// its cause may quote a value of the call
-			err = errors.New(quotedRE.ReplaceAllString(ue.Err.Error(), `"..."`))
+			err = errors.New(quotedRE.ReplaceAllString(httpclient.Cause(ue.Err, at, httpclient.ShownURL).Error(), `"..."`))
 		}
 		fail(codeTransport, err)
 		return nil, true, codeTransport, err
@@ -725,7 +725,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, true, codeTimeout, timedOut("no complete response")
 		}
-		err = fmt.Errorf("read the response: %w", err)
+		err = fmt.Errorf("read the response: %w", httpclient.Cause(err, at, httpclient.ShownURL))
 		fail(codeTransport, err)
 		return nil, true, codeTransport, err
 	}

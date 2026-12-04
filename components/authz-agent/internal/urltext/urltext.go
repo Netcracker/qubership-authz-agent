@@ -29,8 +29,9 @@ import (
 )
 
 // Hidden is the text that stands for a URL [Shown] does not show. It is not
-// quoted where it stands, so a reader does not take it for the value.
-const Hidden = "<hidden: may hold a password>"
+// quoted where it stands, so a reader does not take it for the value. It is
+// [httpclient.HiddenURL], so [httpclient.Cause] tells a url AtText hides.
+const Hidden = httpclient.HiddenURL
 
 // Reason says why [Shown] hid a URL; the zero value means it did not.
 type Reason int
@@ -103,29 +104,44 @@ func atOutsideUserinfo(raw string, u *url.URL) bool {
 // sent as [Text] shows it, and a url a redirect made as
 // [httpclient.At.Text] shows it.
 func AtText(at httpclient.At) string {
-	return at.Text(func(u *url.URL) string { return Text(u.String()) })
+	return at.Text(sentText)
+}
+
+func sentText(u *url.URL) string { return Text(u.String()) }
+
+// CauseAt returns err, the cause of a failure at at, as a message shows it
+// beside [AtText] of at: see [httpclient.Cause].
+func CauseAt(err error, at httpclient.At) error {
+	return httpclient.Cause(err, at, sentText)
 }
 
 // ErrorAt returns the text of err, an error that [httpclient.Do] returned
 // with at, for a log line or an error that wraps it: a [*url.Error] names
 // at as [AtText] shows it, in place of the url it holds, which may be one
-// a server wrote. Any other error is returned as it is.
+// a server wrote, and its cause as [CauseAt] shows it. Any other error is
+// returned as it is.
 func ErrorAt(err error, at httpclient.At) error {
 	ue, ok := err.(*url.Error)
 	if !ok {
 		return err
 	}
-	return fmt.Errorf("%s %s: %w", ue.Op, AtText(at), ue.Err)
+	return fmt.Errorf("%s %s: %w", ue.Op, AtText(at), CauseAt(ue.Err, at))
 }
 
 // Error returns the text of err, an error of an [net/http.Client] call, for a
 // log line or an error that wraps it: a [*url.Error] names its URL as
-// [Shown] shows it, without quotes. Any other error is returned as it is.
+// [Shown] shows it, without quotes, and where Shown hides it, a cause that
+// [httpclient.HiddenCause] names, since the cause of a url that does not
+// parse may quote part of it. Any other error is returned as it is.
 func Error(err error) error {
 	ue, ok := err.(*url.Error)
 	if !ok {
 		return err
 	}
-	shown, _ := Shown(ue.URL)
-	return fmt.Errorf("%s %s: %w", ue.Op, shown, ue.Err)
+	shown, hidden := Shown(ue.URL)
+	cause := ue.Err
+	if hidden != NotHidden {
+		cause = httpclient.HiddenCause(ue)
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, shown, cause)
 }

@@ -100,7 +100,7 @@ func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 	shown := urltext.AtText(at)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
-		return "", fmt.Errorf("%s: read the answer: %w", shown, err)
+		return "", fmt.Errorf("%s: read the answer: %w", shown, urltext.CauseAt(err, at))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", &AnswerError{State: fmt.Sprintf("HTTP %d", resp.StatusCode),

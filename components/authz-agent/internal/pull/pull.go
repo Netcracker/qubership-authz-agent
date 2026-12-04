@@ -512,7 +512,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))
 	if err != nil {
-		return nil, keyed(path+" read "+transportClass(err), fmt.Errorf("read response from %s: %w", shown, err))
+		return nil, keyed(path+" read "+transportClass(err), fmt.Errorf("read response from %s: %w", shown, urltext.CauseAt(err, at)))
 	}
 	if int64(len(raw)) > p.maxBody {
 		return nil, keyed(path+" too big",

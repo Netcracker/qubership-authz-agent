@@ -18,12 +18,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -831,4 +833,129 @@ func mustURL(t *testing.T, s string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// A transport may answer every step of a chain with one *http.Response and
+// rewrite its Location, so that the Location of an earlier step reads as
+// the latest one. A url the client hid at a step stays hidden after it, in
+// the hook, in the error of a refused redirect, and in the At of Do.
+func TestDo_KeepsAURLHiddenWhereTheTransportAnswersEveryStepWithOneResponse(t *testing.T) {
+	const off = "http://other.test/x"
+	hidden := HiddenURL
+	for _, tc := range []struct {
+		name      string
+		locations map[string]string // the Location of the answer to each path
+		hook      []string          // to.Text of each call of the hook
+		err       string
+	}{
+		{"the first redirect hides",
+			map[string]string{"/s": "/a@b/../c1", "/c1": "/c2", "/c2": off},
+			[]string{hidden, hidden, hidden},
+			hidden + " answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
+		{"a redirect in the middle hides",
+			map[string]string{"/s": "/c1", "/c1": "/a@b/../c2", "/c2": "/c3", "/c3": off},
+			[]string{"http://pip.test", hidden, hidden, hidden},
+			hidden + " answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
+		{"no redirect hides",
+			map[string]string{"/s": "/c1", "/c1": "/c2", "/c2": off},
+			[]string{"http://pip.test", "http://pip.test", "http://other.test"},
+			"http://pip.test answered 302 with a redirect to http://other.test, which is not followed: another host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shared := &http.Response{StatusCode: http.StatusFound, Header: http.Header{}, Body: http.NoBody}
+			var hooked []string
+			c := New(0, roundTrip(func(r *http.Request) (*http.Response, error) {
+				shared.Request = r
+				shared.Header.Set("Location", tc.locations[r.URL.Path])
+				return shared, nil
+			}), func(_ *http.Request, _ []*http.Request, to At, _ *RedirectError) {
+				hooked = append(hooked, to.Text(ShownURL))
+			})
+			req, err := http.NewRequest(http.MethodGet, "http://pip.test/s", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, at, err := Do(c, req)
+
+			if !slices.Equal(hooked, tc.hook) {
+				t.Errorf("the hook saw %q, want %q", hooked, tc.hook)
+			}
+			if err == nil || err.Error() != tc.err {
+				t.Errorf("Do: %v, want %s", err, tc.err)
+			}
+			if want := tc.hook[len(tc.hook)-1]; at.Text(ShownURL) != want {
+				t.Errorf("Do: at = %s, want %s", at.Text(ShownURL), want)
+			}
+		})
+	}
+}
+
+// Beside a url a message hides, the cause of a failure names its kind
+// alone: the text of a DNS or dial error names the host and the port, which
+// url.Parse read from what may be a password, as in
+// http://reader:123/x@host. Beside a url a message shows, the cause is
+// kept whole, and the error Cause returns wraps the error it was given.
+func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().String()
+	_ = ln.Close()
+	_, port, _ := net.SplitHostPort(closed)
+	c := New(0, roundTrip(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Hostname() == "127.0.0.1":
+			return http.DefaultTransport.RoundTrip(r)
+		case strings.HasPrefix(r.URL.Path, "/r"):
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/next"}},
+				Body: http.NoBody, Request: r}, nil
+		case strings.HasPrefix(r.URL.Path, "/broken"):
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://h/%zz"}},
+				Body: http.NoBody, Request: r}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: r.URL.Hostname(), IsNotFound: true}
+	}), nil)
+	for _, tc := range []struct {
+		name, url string
+		want      string // the text of the cause
+		is        error  // an error the cause wraps
+	}{
+		{"a DNS error at a url the agent sent with an @ in its path", "http://reader:123/x@host",
+			"the host name did not resolve", nil},
+		{"a refused connection at a url the agent sent with an @ in its path", "http://127.0.0.1:" + port + "/x@host",
+			"connection refused", syscall.ECONNREFUSED},
+		{"a DNS error at a url a redirect made after a url with an @", "http://reader:123/r@host",
+			"the host name did not resolve", nil},
+		{"a Location that does not parse after a url with an @", "http://reader:123/broken@host",
+			"answered 302 with a Location that does not parse", nil},
+		{"a DNS error at a url the agent sent that is shown", "http://pip.test/plain",
+			"lookup pip.test: no such host", nil},
+		{"a refused connection at a url the agent sent that is shown", "http://" + closed + "/plain",
+			"dial tcp " + closed + ": connect: connection refused", syscall.ECONNREFUSED},
+		{"a DNS error at a url a redirect made that is shown", "http://pip.test/r",
+			"lookup pip.test: no such host", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, tc.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, at, err := Do(c, req)
+			ue, ok := errors.AsType[*url.Error](err)
+			if !ok {
+				t.Fatalf("Do(%s): %v, want a *url.Error", tc.url, err)
+			}
+
+			got := Cause(ue.Err, at, ShownURL)
+
+			if got.Error() != tc.want {
+				t.Errorf("Cause of %v at %s = %q, want %q", ue.Err, at.Text(ShownURL), got, tc.want)
+			}
+			if !errors.Is(got, ue.Err) || tc.is != nil && !errors.Is(got, tc.is) {
+				t.Errorf("Cause of %v = %v, which does not wrap it", ue.Err, got)
+			}
+		})
+	}
 }

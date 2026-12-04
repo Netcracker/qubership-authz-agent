@@ -40,7 +40,7 @@ func TestLookup_ATransportErrorHoldsNoPassword(t *testing.T) {
 	for _, tc := range []struct{ name, base, want string }{
 		{"a password is masked", "http://reader:s3cret@" + dead, "Get http://reader:xxxxx@" + dead + LookupPath},
 		{"a password that starts with / is hidden", "http://reader:/s3cret@" + dead, "Get " + urltext.Hidden + ": "},
-		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", "parse " + urltext.Hidden + ": "},
+		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", "parse " + urltext.Hidden + ": the url does not parse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := New(tc.base, 2*time.Second, nil).Lookup(context.Background(), "acme")
