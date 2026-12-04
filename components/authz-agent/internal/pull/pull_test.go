@@ -953,7 +953,7 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 			"read response from <src>/short: unexpected EOF", []string{"Bearer agent-token"}},
 		{"another port of the host", func(*httptest.Server) string { return other.URL + "/moved" },
 			"<src>/x answered 302 with a redirect to " + other.URL + ", which is not followed: another port; " +
-				"set AUTHZ_PAP_CLIENT_SOURCE_URL to the address that answers", nil},
+				"set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var auth []string

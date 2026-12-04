@@ -91,7 +91,7 @@ func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 	}
 	resp, at, err := httpclient.Do(c.http, req)
 	if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-		return "", fmt.Errorf("%w; set AUTHZ_TENANT_MANAGER_URL to the address that answers", err)
+		return "", fmt.Errorf("%w; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect", err)
 	}
 	if err != nil {
 		return "", urltext.Error(err)

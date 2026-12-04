@@ -491,7 +491,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	resp, at, err := httpclient.Do(p.client, req)
 	if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 		return nil, keyed(path+" transport "+transportClass(err),
-			fmt.Errorf("%w; set AUTHZ_PAP_CLIENT_SOURCE_URL to the address that answers", err))
+			fmt.Errorf("%w; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", err))
 	}
 	if err != nil {
 		return nil, keyed(path+" transport "+transportClass(err), urltext.Error(err))

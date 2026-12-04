@@ -251,8 +251,8 @@ func TestDefaultTenant_WarnsOfARefusedRedirectWithTheSettingToChange(t *testing.
 	d.Run(ctx, time.Millisecond)
 
 	want := "http://tenant-manager:8080" + tenantmanager.LookupPath + " answered 302 with a redirect to " +
-		"http://tenant-manager:9090, which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to the " +
-		"address that answers; retrying"
+		"http://tenant-manager:9090, which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base " +
+		"url whose routes answer without a redirect; retrying"
 	if len(log.warns) != 1 || !strings.Contains(log.warns[0], want) {
 		t.Errorf("warnings after a lookup redirected to another port = %q, want one that contains %q", log.warns, want)
 	}
