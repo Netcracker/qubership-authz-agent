@@ -112,7 +112,9 @@ func Load(r io.Reader) (*Table, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if dec.More() {
+	// More reports false before a closing bracket too, so only the end of
+	// the input ends the document
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("%w: data after the table document", ErrInvalid)
 	}
 	if doc.SchemaVersion != SchemaVersion {

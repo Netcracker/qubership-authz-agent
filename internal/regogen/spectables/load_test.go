@@ -758,6 +758,9 @@ func TestLoadRejectsADocumentThatIsNotOneTable(t *testing.T) {
 	}{
 		{name: "malformed JSON", input: `{"schema_version": 5,`},
 		{name: "data after the table", input: string(complete) + ` {}`},
+		// json.Decoder.More reports false before a closing bracket
+		{name: "a closing bracket after the table", input: string(complete) + ` ]`},
+		{name: "a closing brace after the table", input: string(complete) + ` }`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
