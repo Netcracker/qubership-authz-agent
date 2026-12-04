@@ -366,13 +366,12 @@ func (s *substituter) generalValue(decl *policyir.PIP, expr string) (sourceValue
 	return v, nil
 }
 
-// callGeneral calls the GENERAL or FILTERED PIP decl and renders its value.
-// A call the agent does not make, and an answer without a value, take the
-// form that [noValue] gives the state of the record for a filter. A call the agent
-// does not make that fails the filter is noted as a failed call, as the
-// check path notes one ([noteFailedCall]): an anonymous request, a refused
-// url, and a subject the agent does not send to a PIP, such as a service
-// account.
+// callGeneral calls the GENERAL or FILTERED PIP decl and renders its value. A
+// call the agent does not make, and an answer without a value, take the form
+// that [noValue] gives the state of the record for a filter. A call the agent
+// does not make that fails the filter is noted as a failed call, as the check
+// path notes one ([noteFailedCall]): an anonymous request, a refused url, and a
+// subject the agent does not send to a PIP, such as a service account.
 func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue, error) {
 	kind := valUUID
 	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {

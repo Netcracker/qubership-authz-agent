@@ -405,9 +405,9 @@ func TestAFailedPartDeniesBesideAPermitAndAnUnknownOneOnlyWhereTheAnswerDependsO
 // the decision unknown where nothing else permits, so that the denial gets
 // the reason of the failed source, and a neighbour that permits still
 // decides the resource, also where the target over the source is that of a
-// set above it. A set it does not hold, or holds where it never
-// applies, is denied under that target as before, and a decision that reads
-// it stays deny.
+// set above it. A set under that target that holds no unevaluated set, or
+// holds one whose target never matches, is denied with the decision deny,
+// and a decision that reads it stays deny.
 func TestAnUnevaluatedSetUnderATargetOverAFailedSourceDeniesWithTheDecisionUnknown(t *testing.T) {
 	never := railSet("n", "resourceType == 'other'", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.roles", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}`, []string{railAllowPolicy})

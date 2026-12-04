@@ -456,9 +456,10 @@ const (
 	relWider    = "wider"    // the filter admits a row the folded check denies
 	relNarrower = "narrower" // the filter leaves out a row the check allows whatever the failed sources held
 	// relNarrowerPending is relNarrower where a rule denies over a failed
-	// source ([genTree.deniesOverFailure]) or goes once the targets that read
-	// one are known ([genTree.narrowsOnlyThroughAFailedTarget]), which awaits an
-	// owner decision
+	// source ([genTree.deniesOverFailure]), or where the narrowing goes away
+	// once the targets that read a failed source are known
+	// ([genTree.narrowsOnlyThroughAFailedTarget]); both await an owner
+	// decision.
 	relNarrowerPending = relNarrower + " (owner decision pending)"
 	relUnreadable      = "unreadable"   // the text of the filter is not one the dialect evaluators read
 	relFailureDeny     = "failure-deny" // a part that fails as a source is reached, and the filter is not DENY

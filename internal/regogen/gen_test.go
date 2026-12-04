@@ -1817,10 +1817,10 @@ func TestASubjectGroupComparesTwoLongLists(t *testing.T) {
 
 // Go evaluates a subject group whose factor lists more keys than
 // maxPlainClauses by the keys of the input, and looks a key up in a list
-// longer than eight as in a set: a key anywhere in the list, in another case,
-// which CONTAINS ANY ignores, and in a short list, and IN reads a literal
-// there. Two groups that share a factor, here the one of subject.roles, read
-// the same answer of it.
+// longer than eight as in a set. The cases put the key anywhere in the list,
+// in another letter case, which CONTAINS ANY ignores, and in a short list,
+// where IN reads a literal. Two groups that share a factor, here the one of
+// subject.roles, read the same answer of it.
 func TestASubjectGroupFindsAKeyAmongMany(t *testing.T) {
 	opt := DefaultOptions()
 	opt.Groups = true
@@ -4621,10 +4621,10 @@ func TestAScopePassTooBigToLookUpReadsAsAFailedScope(t *testing.T) {
 
 // A request with a value whose index of nested values is too big to look up
 // in linear time fails before evaluation, under every operator that reads
-// such an index: one lookup in a shape may read at most
-// 16 groups of the leaves with texts and lists of more than three such leaves
-// it scans. An index at the limit is looked up, and an index the module does
-// not read fails nothing.
+// such an index. A lookup in a shape reads every group of the shape, and
+// scans the leaves of a group of more than three leaves; it may read at most
+// 16 groups and scanned leaves in all. An index at the limit is looked up,
+// and an index the module does not read fails nothing.
 func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 	noflat := DefaultOptions()
 	noflat.Flat = false

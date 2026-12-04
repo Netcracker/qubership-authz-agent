@@ -92,10 +92,10 @@ func (b *Body) resolvePath(r *Ref) Resolved {
 // the specification's resolve_resource gives the selection under the agent
 // profile. A document without the path, a path through null or an empty
 // object, a null document, and a path that starts with a bracket are ABSENT.
-// An index past the end is INDEX_OOB; a path that selects several values and
-// none is EMPTY_SEL; one value null is NULL and an empty list EMPTY_COLL. A
-// selection the package stops as too large, which the specification does not
-// have, is ERROR.
+// An index past the end is INDEX_OOB. A path that may select several values
+// is EMPTY_SEL where it selects none. A selected value that is null is NULL,
+// and one that is an empty list is EMPTY_COLL. A selection the package stops
+// as too large, which the specification does not have, is ERROR.
 func selection(doc jsonvalue.Value, p *jsonpath.Path) Resolved {
 	if doc == nil {
 		return Resolved{State: spectables.StateAbsent}

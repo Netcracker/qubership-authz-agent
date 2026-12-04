@@ -26,18 +26,18 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// The module text carries comments that lead a reader from a line back to
-// the policy it came from. Every node of the tree has a label: the label
-// [setLabels] gives its set's ID for a top-level set or simplified group, then _sK for the K-th nested set, _pK for the
-// K-th policy, and _rK for the K-th rule, counting from 1 within the parent.
-// The label also starts the names of the node's rules. A label depends on
-// the IDs and positions inside one top-level set alone, so an edit of one
-// set leaves the labels and the rule names of the others as they were. The
-// exception is two IDs that share a short label: both then take their full
+// The module text carries comments that lead a reader from a line back to the
+// policy it came from. Every node of the tree has a label. A top-level set or a
+// simplified group gets the label that [setLabels] gives its set's ID; below
+// it, a node's label is its parent's followed by _sK for the K-th nested set,
+// _pK for the K-th policy, and _rK for the K-th rule, counting from 1 within
+// the parent. The label also starts the names of the node's rules. A label
+// depends on the IDs and positions inside one top-level set alone, so an edit
+// of one set leaves the labels and the rule names of the others as they were.
+// The exception is two IDs that share a short label: both then take their full
 // labels, so adding a set whose short label clashes renames the rules of the
-// set it clashes with. The first
-// clause that reads a node writes the node's source above it: the IDs, the
-// names, the target, and the condition.
+// set it clashes with. The first clause that reads a node writes the node's
+// source above it: the IDs, the names, the target, and the condition.
 
 // exprSrc is the leaf an expression of a condition came from.
 type exprSrc struct {
@@ -352,22 +352,25 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # is unknown: it is on the failed rail, or, where a target over a failed
 # source is on a node that may deny on the request, the decision may permit
 # once each such target is false, or two or more such targets are unknown
-# under targets that are not false, or one target below an iterate is in two
-# or more passes.
-# <node>_failed_one_<i> holds where one or more of the first i+1 such targets
-# at or below the node are; below an iterate, <node>_failed_<i>_pass(p) holds
-# where its i-th such target is in pass p, <node>_failed_<i>_deny_pass(p)
-# where it is in pass p and its node may deny in p, <node>_failed_<i> where
-# it is in some pass, <node>_failed_<i>_deny where it is in a pass where its
-# node may deny, and <node>_failed_<i>_twice, for a target whose value reads the pass,
-# where it is in two or more passes. Where such a search reads nothing that
-# differs between the items of a bulk request, it reads nc.bulk.pass(<rule>)
-# where the input holds shared_passes. and_<hash> holds a factor of an
-# AND that is not multiplied out into the clauses, rail_t_<hash> and
-# rail_f_<hash> the clauses where a condition is true and where it is false (a
-# rule reads them negated), and g_<hash> in input.subject_groups a subject
-# group; <hash> is the first 12 hex digits of the SHA-256 of what they hold,
-# so any node may read them. <rule>__body holds the clauses of a long rule.
+# under targets that are not false, or one target below an iterate is
+# unknown in two or more passes.
+# <node>_failed_one_<i> holds where one or more of the first i+1 targets at or
+# below the node that read a failed source, in tree order, are unknown through
+# it under targets that are not false; below an iterate,
+# <node>_failed_<i>_pass(p) holds where the i-th such target is unknown in
+# pass p, <node>_failed_<i>_deny_pass(p) where it is unknown in pass p and its
+# node may deny in p, <node>_failed_<i> where it is unknown in some pass,
+# <node>_failed_<i>_deny where it is unknown in a pass where its node may
+# deny, and <node>_failed_<i>_twice, for a target whose value reads the pass,
+# where it is unknown in two or more passes. Where such a search reads nothing
+# that differs between the items of a bulk request, it reads
+# nc.bulk.pass(<rule>) where the input holds shared_passes. and_<hash> holds a
+# factor of an AND that is not multiplied out into the clauses, rail_t_<hash>
+# and rail_f_<hash> the clauses where a condition is true and where it is
+# false (a rule reads them negated), and g_<hash> in input.subject_groups a
+# subject group; <hash> is the first 12 hex digits of the SHA-256 of what they
+# hold, so any node may read them. <rule>__body holds the clauses of a long
+# rule.
 #
 # input.<field>[<operand>] is a field of the value record of an operand,
 # keyed by the operand as a policy writes it: state, class, key, value_key,

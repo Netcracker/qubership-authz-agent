@@ -30,8 +30,8 @@ import (
 )
 
 // subject.entitledResources.of(<type>).as(<names>) is a function of the
-// module, ent_<Var>, which a clause binds the operand's record from where it
-// reads it, the way a GENERAL PIP's function is bound:
+// module, ent_<Var>, whose value is the operand's record; a clause that reads
+// the operand binds the record from it, as it does for a GENERAL PIP:
 //
 //	ent_<Var> := nc.ent.record(q, pip_send(q), {...}) if q := input.pip_requests[<ID>]
 //

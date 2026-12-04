@@ -271,14 +271,14 @@ type filterEval struct {
 	// vetoed holds the nodes marked passFree whose vetoes have been
 	// collected. Later passes skip them.
 	vetoed map[*fnode]bool
-	// kidsVetoed holds the nodes whose kids have had their vetoes collected
+	// kidsVetoed holds the nodes whose children have had their vetoes collected
 	// in some pass, after which a pass visits only their passKids.
 	kidsVetoed map[*fnode]bool
 	// passFreeRules holds, for each policy evaluated in a pass, what its
 	// rules marked [fnode.passFree] give, which the other passes reuse.
 	passFreeRules map[*fnode]ruleRows
 	// fixedKids holds, for each set evaluated in a pass, the union of what
-	// its kids marked passFree give ([filterEval.passFreeKids]).
+	// its children marked passFree give ([filterEval.passFreeKids]).
 	fixedKids map[*fnode]pair
 }
 
@@ -486,7 +486,7 @@ func (e *filterEval) collectVetoes(n *fnode, pass int) {
 	}
 	kids := n.kids
 	if pass >= 0 && e.kidsVetoed[n] {
-		// a later pass: the kids marked passFree registered theirs
+		// a later pass: the children marked passFree registered theirs
 		kids = n.passKids
 	} else if pass >= 0 {
 		if e.kidsVetoed == nil {
@@ -620,8 +620,8 @@ func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 	all := n.kids
 	var fixed []pair
 	if pass >= 0 {
-		// the kids marked passFree give the same pair in every pass, and the
-		// algorithms read only the union of the kids' rows
+		// the children marked passFree give the same pair in every pass, and the
+		// algorithms read only the union of the children's rows
 		p, err := e.passFreeKids(n, pass, prefix)
 		if err != nil {
 			return pair{}, err
@@ -720,7 +720,7 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 	return e.combine(n.alg, []pair{{a: a}, {d: d}}), nil
 }
 
-// passFreeKids is the union of the pairs that the kids of n marked
+// passFreeKids is the union of the pairs that the children of n marked
 // [fnode.passFree] give, computed in the first pass that asks for it.
 func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, error) {
 	if p, ok := e.fixedKids[n]; ok {

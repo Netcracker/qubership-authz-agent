@@ -32,7 +32,8 @@ import (
 )
 
 // Options select how the generator writes a module and which modules and
-// records it adds beside it. The zero value is not the default; use [DefaultOptions].
+// records it adds beside it. The zero value is not the default; use
+// [DefaultOptions].
 type Options struct {
 	// Package is the Rego package of the module; data.<Package>.allow is
 	// whether the request is allowed. [Options.Decision] adds a second module
@@ -162,7 +163,7 @@ const (
 	kindPolicy
 	kindSet
 	kindSimplified
-	kindUnknown // a set or a policy the agent never executes: it has no kids, and its decision is unknown everywhere
+	kindUnknown // a set or a policy the agent never executes: it has no children, and its decision is unknown everywhere
 	kindIterate // an iterate set: its only kid is the set evaluated in one pass
 )
 
@@ -176,7 +177,7 @@ type node struct {
 	effect string // ALLOW, DENY, NA
 	simp   []simpKid
 	// own is where the node's decision is unknown by itself, as [failureOf]
-	// decides; nil for a node whose decision its kids give.
+	// decides; nil for a node whose decision its children give.
 	own *ownFailure
 	// underFailed is set where the target of the node or of a node above it
 	// may read a failed source. There [gen.unknownBelow] counts subject
@@ -213,7 +214,7 @@ func (n *node) failedAt() dnf {
 	return n.own.at
 }
 
-// runs is where n does not fail by itself, so its kids decide it.
+// runs is where n does not fail by itself, so its children decide it.
 func (n *node) runs() dnf {
 	if n.own == nil {
 		return dnfTrue
@@ -283,7 +284,7 @@ type gen struct {
 	// underFailed is set while the generator translates the subtree of a
 	// node whose target may read a failed source ([node.underFailed]).
 	underFailed bool
-	// sharedPasses names the rules <n>_any_<b><x> that the items of a bulk
+	// sharedPasses names the rules <node>_any_<flag> that the items of a bulk
 	// request may share ([gen.anyPass]); [gen.sharedPassesOf] keeps those
 	// the emitted text calls.
 	sharedPasses []string
@@ -755,14 +756,14 @@ var (
 )
 
 // failureOf decides where the decision of a set or a policy is unknown by
-// itself, whatever its kids give. reason is why the agent never executes the
-// node, empty for a node it executes: a set legacy never evaluates or a
-// damaged export leaves unusable, and a set or a policy with a MATCH pattern
-// or an operand the agent refuses. The decision of such a node is an unknown
+// itself, whatever its children give. reason is why the agent never executes
+// the node (a set legacy never evaluates or a damaged export leaves unusable,
+// or a set or a policy with a MATCH pattern or an operand the agent refuses),
+// and empty for a node it executes. The decision of such a node is an unknown
 // value of item 5 or 7 of ADR-0098 everywhere, and not a failed value, so R2
 // alone decides a resource that depends on it. An iterate the agent executes
 // reads its permission scope, a source, so it has a failed value where that
-// scope failed. Any other node gives nil: its kids decide it.
+// scope failed. Any other node gives nil: its children decide it.
 func failureOf(reason string, iterates bool) *ownFailure {
 	switch {
 	case reason != "":
@@ -877,7 +878,7 @@ func (g *gen) target(c *policyir.Condition, place spectables.Place, unknown bool
 }
 
 // setKids translates the policies and the nested sets of s, whose node has
-// label, into the kids of n.
+// label, into the children of n.
 func (g *gen) setKids(n *node, s *policyir.PolicySet, label string) error {
 	for i, p := range s.Policies {
 		k, err := g.policy(p, fmt.Sprintf("%s_p%d", label, i+1), label)
@@ -1955,12 +1956,12 @@ func (g *gen) call(name string) string {
 	return name
 }
 
-// ruleFailed holds where a rule applies and its condition is unknown because
-// a value it reads failed ([cond.failedU]), or where a node applies that has
-// a failed value by itself ([node.failedAt]); the resource is denied there. allow reads it
-// once, beside rulePermit, which holds the clauses where the policies
-// permit: a reference in each of those clauses would cost the compiler of
-// OPA a walk of the rules of failed per clause.
+// ruleFailed holds where a rule applies and its condition is unknown because a
+// value it reads failed ([cond.failedU]), or where a node applies that has a
+// failed value by itself ([node.failedAt]); the resource is denied there. allow
+// reads it once, beside rulePermit, which holds the clauses where the policies
+// permit: a reference in each of those clauses would cost the compiler of OPA a
+// walk of the rules of failed per clause.
 const (
 	ruleFailed = "failed"
 	rulePermit = "permit"
@@ -2201,7 +2202,7 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 	// where n is unknown by itself it is [deny, permit] under a target that
 	// is not false; where that unknown value is a failed one it is [deny, not
 	// applicable] under an undefined target instead, and on the failed rail;
-	// elsewhere its kids decide it ([gen.flagIn])
+	// elsewhere its children decide it ([gen.flagIn])
 	if f == onFailedRail {
 		own := n.failedAt()
 		kids := dnfFalse

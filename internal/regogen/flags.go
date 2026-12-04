@@ -99,7 +99,8 @@ func (f nodeFlag) lo() nodeFlag {
 	return f
 }
 
-// plain returns f with each target over a failed source read as R10 does.
+// plain returns f with each target over a failed source read as ADR-0099
+// R10 reads it.
 func (f nodeFlag) plain() nodeFlag {
 	f.skipFailed = false
 	return f

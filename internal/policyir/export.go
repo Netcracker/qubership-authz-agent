@@ -116,31 +116,29 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // failing the tenant. A top-level set becomes [PolicySet.Isolated] when another
 // top-level set of the tenant has the same policySetId, whatever the status of
 // the other, or when a policy, a rule, or a nested set in it names another
-// tenant. Such a set is read only to its policySetId, name, domain,
-// externalId, and target; no other key of it fails the tenant or is listed as
-// dropped.
-// Top-level sets of one tenant and policySetId that are all identical
-// are read as the first of them, since whichever is the tenant's own decides
-// alike. A PIP name the tenant declares more than once becomes one
-// declaration with [PIP.Isolated], unless every declaration of it is
-// identical, which is then read once. A MATCH or NOT MATCH pattern whose
-// [Pattern.Regexp] package regexp does not compile, and a [RefusedSubject]
-// operand, isolate the node they stand in:
-// a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by its
-// target, and a set of simplified policies, by a condition, become
+// tenant. Such a set is read only to its policySetId, name, domain, externalId,
+// and target; no other key of it fails the tenant or is listed as dropped.
+// Top-level sets of one tenant and policySetId that are all identical are read
+// as the first of them, since whichever is the tenant's own decides alike. A
+// PIP name the tenant declares more than once becomes one declaration with
+// [PIP.Isolated], unless every declaration of it is identical, which is then
+// read once. A MATCH or NOT MATCH pattern whose [Pattern.Regexp] package regexp
+// does not compile, and a [RefusedSubject] operand, isolate the node they stand
+// in: a policy, by its target or a rule, becomes [Policy.Isolated]; a set, by
+// its target, and a set of simplified policies, by a condition, become
 // [PolicySet.Isolated]. A text field of a set, a policy, or a rule (its type,
 // status, ruleType, target, condition, combiningAlgorithm, or effect) that is
-// empty, or that holds only characters up to U+0020, isolates its node the
-// same way: such a field of a rule or a policy isolates the policy, and one of
-// a set isolates the set. Legacy fails to parse a blank target or condition
-// and answers 400 to every check of the tenant, where the agent isolates the
-// node and the tenant's other nodes decide. The same field left out of the
-// export is not blank: an absent algorithm or effect is read as
-// [AlgorithmAbsent] or [EffectAbsent], an absent type or ruleType as neither
-// SIMPLIFIED nor APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by
-// its own target gets the target true. So does a set or a policy the agent
-// does not evaluate for another reason, isolated or with [PolicySet.AlwaysFails],
-// whose target holds a form [Tree.Unsupported] lists. Each isolation is
+// empty, or that holds only characters up to U+0020, isolates its node the same
+// way: such a field of a rule or a policy isolates the policy, and one of a set
+// isolates the set. Legacy fails to parse a blank target or condition and
+// answers 400 to every check of the tenant, where the agent isolates the node
+// and the tenant's other nodes decide. The same field left out of the export is
+// not blank: an absent algorithm or effect is read as [AlgorithmAbsent] or
+// [EffectAbsent], an absent type or ruleType as neither SIMPLIFIED nor
+// APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by its
+// own target gets the target true. So does a set or a policy the agent does not
+// evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
+// target holds a form it cannot translate ([isolatedTarget]). Each isolation is
 // listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or

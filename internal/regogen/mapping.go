@@ -29,18 +29,18 @@ import (
 // the tenant's MAPPING PIPs grant the subject, as the specification's
 // permissions and resolve_subject compute them under the agent profile.
 //
-// Each key of a mapping table names a subject attribute, and each value of
-// the attribute whose text equals a key of the table ignoring case
-// ([mappingIndex.match]) grants the permissions listed under it, in the order the tables list them,
-// where a permission is left out when an earlier one has the same [pyKey].
-// productMapping counts only when no MAPPING PIP has a customMapping that is
-// an object, empty or not, or any other value Python counts true; such a
-// value grants nothing itself. A tenant without a MAPPING
-// PIP gives ABSENT, and one whose tables grant nothing EMPTY_COLL. A key
-// whose attribute is ERROR, or a list or a scalar the PIP's type does not
-// give, makes the whole value ERROR, and so does a key
-// subject.permissionScope.<key>, which has no value outside an iterate
-// (SCOPE_OUTSIDE). Any other key without a value grants nothing.
+// Each key of a mapping table names a subject attribute, and each value of the
+// attribute whose text equals a key of the table ignoring case
+// ([mappingIndex.match]) grants the permissions listed under it, in the order
+// the tables list them, where a permission is left out when an earlier one has
+// the same [pyKey]. productMapping counts only when no MAPPING PIP has a
+// customMapping that is an object, empty or not, or any other value Python
+// counts true; such a value grants nothing itself. A tenant without a MAPPING
+// PIP gives ABSENT, and one whose tables grant nothing EMPTY_COLL. A key whose
+// attribute is ERROR, or a list or a scalar the PIP's type does not give, makes
+// the whole value ERROR, and so does a key subject.permissionScope.<key>, which
+// has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
+// value grants nothing.
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,

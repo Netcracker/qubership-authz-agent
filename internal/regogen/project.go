@@ -130,11 +130,11 @@ type Record struct {
 	// of an object as the one element, and their index.
 	EqAlts  []deep
 	EqIndex deepIndex
-	// ElementAlts and ElementIndex are what IN, CONTAINS, CONTAINS ANY, and IS SUBSET
-	// compare the elements of a list, or of a value read as a list of one,
-	// by when a list or an object takes part: two elements are equal exactly
-	// when a deep of one in ElementAlts is in the ElementIndex of the other
-	// (elementAlts, elementIndex).
+	// ElementAlts and ElementIndex are what IN, CONTAINS, CONTAINS ANY, and IS
+	// SUBSET compare the elements of a list, or of a value read as a list of
+	// one, by when a list or an object takes part: two elements are equal
+	// exactly when a deep of one in ElementAlts is in the ElementIndex of the
+	// other (elementAlts, elementIndex).
 	ElementAlts  [][]deep
 	ElementIndex deepIndex
 	// Number is the number <, <=, >, and >= compare a string or a scalar by,
@@ -165,10 +165,11 @@ type Record struct {
 		value jsonvalue.Value
 		shape string
 	}
-	// outsideKind is the kind of an operand whose state its domain does not
-	// hold, and then the record holds the state alone, or, for an operand of
-	// the request body, whose class it does not hold, and then the record
-	// holds the state and the class alone ([record]).
+	// outsideKind is the kind of an operand whose state lies outside the
+	// domain of the kind, or, for an operand of the request body, whose
+	// class lies outside it; it is empty otherwise. For a state the record
+	// holds the state alone, and for a class it holds the state and the
+	// class ([record]).
 	outsideKind spectables.Kind
 }
 

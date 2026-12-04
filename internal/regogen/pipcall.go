@@ -36,18 +36,19 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// A GENERAL or FILTERED PIP is a function of the module, pip_<Var>, which a
-// clause binds the PIP's record from where it reads the PIP:
+// A GENERAL or FILTERED PIP is a function of the module, pip_<Var>, whose
+// value is the PIP's record; a clause that reads the PIP binds the record
+// from it:
 //
 //	pip_<Var> := nc.pip.record(q, pip_send(q), {...}) if q := input.pip_requests[<ID>]
 //
-// Go builds q before the query: the request nc.http.send sends, or
-// {"state": <state>} where the agent makes no call, so the network is reached only from
-// a clause that needs the PIP. nc.pip.record reads the response as the
-// specification's general_value and resolve_pip do under the agent profile
-// and returns the record. The rules of the request and of the response follow
-// the specification's knobs of the agent profile, which the export of the
-// tables does not carry; pipKnobs names each.
+// Go builds q before the query: the request nc.http.send sends, or {"state":
+// <state>} where the agent makes no call, so the network is reached only from a
+// clause that needs the PIP. nc.pip.record reads the response as the
+// specification's general_value and resolve_pip do under the agent profile and
+// returns the record. The rules of the request and of the response follow the
+// specification's knobs of the agent profile, which the export of the tables
+// does not carry; pipKnobs names each.
 
 // pipSendText is the function every module with a GENERAL or FILTERED PIP
 // carries, after a blank line.

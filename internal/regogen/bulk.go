@@ -369,7 +369,7 @@ func (b *Bulk) sharedValue() ast.Object {
 
 // sharedPasses are the rules of a module that search the passes of an
 // iterate and read nothing that differs between the items of a bulk request
-// and call no source: <n>_any_<b><x> ([gen.anyPass]) and the searches for a
+// and call no source: <node>_any_<flag> ([gen.anyPass]) and the searches for a
 // target unknown through a failed source ([gen.passRule]), so that a bulk
 // request decides each once rather than in every item, over every pass.
 type sharedPasses struct {
@@ -394,8 +394,9 @@ func (m *Module) SharedPassesQuery() (query, text string) {
 // read no part of an item. q is the prepared query of
 // [Module.SharedPassesQuery]. The first item that reads such a rule decides
 // it with q, and the other items read its answer; without SharePasses each
-// item walks the passes itself, with the same outcome. A module that shares
-// no pass needs no q, and a second call fails.
+// item walks the passes itself, with the same outcome. For a module that
+// shares no pass SharePasses does nothing and q may be nil; for any other it
+// fails on a nil q and on a second call.
 func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
 	if b.m.shared == nil {
 		return nil
@@ -412,7 +413,7 @@ func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
 }
 
 // sharedPass is the answer of one rule of [sharedPasses] in a bulk request,
-// which once decides.
+// decided once, at the first item that reads the rule.
 type sharedPass struct {
 	once  sync.Once
 	holds bool
