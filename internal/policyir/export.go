@@ -138,8 +138,9 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // APPLICABLE_FOR_FRONTEND, and an absent status applies. A node isolated by its
 // own target gets the target true. So does a set or a policy the agent does not
 // evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
-// target holds a form it cannot translate ([isolatedTarget]). Each isolation is
-// listed in [Export.Dropped].
+// target holds a form [isolatedTarget] names. The tree keeps any other target
+// of such a node, and the generator makes the target true where it does not
+// translate it. Each isolation is listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A set of

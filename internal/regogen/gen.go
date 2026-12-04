@@ -313,6 +313,9 @@ type gen struct {
 	// filter is set while the generator translates the tree for
 	// check/filter, where a comparison that reads the resource is unknown.
 	filter bool
+	// probe is the generator [gen.refuses] translates targets in; nothing
+	// reads its output.
+	probe *gen
 }
 
 // Generate translates the policy tree of a tenant into one Rego module that
@@ -852,30 +855,49 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 // target translates the target c at place of a set or a policy. Where the
 // node's own decision is an unknown value under every target (unknown), a
 // target with a form the agent does not translate is the condition true
-// (ADR-0100 R15) and rejects no tenant. The references, failures, and leaf
-// reports its translation added before the rejection are dropped with it, so
-// the module neither resolves nor calls an operand no rule reads.
+// (ADR-0100 R15) and rejects no tenant.
 func (g *gen) target(c *policyir.Condition, place spectables.Place, unknown bool) (*cond, error) {
-	if !unknown {
-		return g.cond(c, place, "")
+	if unknown {
+		refused, err := g.refuses(c, place)
+		if err != nil {
+			return nil, err
+		}
+		if refused {
+			return g.constCond(true), nil
+		}
 	}
-	refs, report := len(g.refList), len(g.report)
-	failures := slices.Clone(g.failures)
-	tgt, err := g.cond(c, place, "")
-	if rej := (*RejectedError)(nil); !errors.As(err, &rej) {
-		return tgt, err
-	}
-	for _, r := range g.refList[refs:] {
-		delete(g.refs, r.Key)
-		delete(g.vars, r.Var)
-	}
-	for _, f := range g.failures[len(failures):] {
-		f.Filter = false
-		delete(g.failureAt, f)
-	}
-	g.refList, g.report, g.failures = g.refList[:refs], g.report[:report], failures
-	return g.constCond(true), nil
+	return g.cond(c, place, "")
 }
+
+// refuses reports whether the translation of c at place rejects the tenant
+// for a form of c itself. It translates c in g.probe, so the references,
+// failures, reports, and statistics of the translation stay out of g. A
+// rejection raised while the probe builds a copy of the tree for subject
+// allowed or denied comes from another node, and refuses leaves it to g to
+// raise.
+func (g *gen) refuses(c *policyir.Condition, place spectables.Place) (bool, error) {
+	if g.probe == nil {
+		p, err := newGen(g.tree, g.tab, g.opt)
+		if err != nil {
+			return false, err
+		}
+		p.filter = g.filter
+		g.probe = p
+	}
+	p := g.probe
+	p.where, p.pass, p.underFailed = g.where, g.pass, g.underFailed
+	p.fixedOp, p.fixedDepth, p.copyPrefix = g.fixedOp, g.fixedDepth, g.copyPrefix
+	_, err := p.cond(c, place, "")
+	rej, inCopy := (*RejectedError)(nil), (*copyError)(nil)
+	return errors.As(err, &rej) && !errors.As(err, &inCopy), nil
+}
+
+// copyError is an error raised while [gen.access] translates the copy of the
+// tree for an operation.
+type copyError struct{ err error }
+
+func (e *copyError) Error() string { return e.err.Error() }
+func (e *copyError) Unwrap() error { return e.err }
 
 // setKids translates the policies and the nested sets of s, whose node has
 // label, into the children of n.
@@ -1198,6 +1220,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 			g.light[name+"_"+f.String()] = true
 		}
 		g.light[name+"_unknown"] = true
+		at := len(g.decOrder)
 		g.decOrder = append(g.decOrder, name)
 		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
 		op := a.Operation
@@ -1205,7 +1228,13 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 		tops, err := g.tops()
 		g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed = savedOp, savedDepth, savedCopy, savedUnder
 		if err != nil {
-			return leafRails{}, err
+			delete(g.decNames, key)
+			for _, f := range decisionFlags {
+				delete(g.light, name+"_"+f.String())
+			}
+			delete(g.light, name+"_unknown")
+			g.decOrder = slices.Delete(g.decOrder, at, at+1)
+			return leafRails{}, &copyError{err}
 		}
 		g.decRoots[name] = &node{kind: kindSet, id: name, alg: policyir.AlgorithmPermitOverrides,
 			tgt: g.constCond(true), kids: tops}

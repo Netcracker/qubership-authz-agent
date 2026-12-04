@@ -16,6 +16,8 @@ package regogen
 
 import (
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -235,4 +237,68 @@ func TestAnUnevaluatedNodeUnderAnIterateWithSubjectAllowedInItsTargetRejectsNoTe
 			t.Errorf("target = %#v, want subject allowed", got[0][0])
 		}
 	})
+}
+
+// A set the agent does not evaluate, whose target is refused, leaves the
+// module as a set with the target true leaves it: no reference, no read of a
+// field or an index of a reference another node reads, and no copy of the
+// tree for subject allowed. The references of the two modules are compared
+// field by field.
+func TestARefusedTargetOfAnUnevaluatedSetLeavesTheModuleAsTheTargetTrue(t *testing.T) {
+	const refused = `{"tenantId": "t1", "name": "subject.x", "pipType": "TOKEN", "claim": "groups[?(!@.off)].a"}`
+	reader := railSet("reader", "resource.b IS NOT EMPTY", "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy})
+	for _, target := range []string{
+		"resource.a CONTAINS ANY resource.b AND subject.x == 'a'",
+		"subject allowed 'write' on resource AND subject.x == 'a'",
+	} {
+		t.Run(target, func(t *testing.T) {
+			got, err := railModule(t, []string{reader, railSet("blank", target, " ", "", []string{railAllowPolicy})},
+				railPIPg+", "+refused, railOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := railModule(t, []string{reader, railSet("blank", "true", " ", "", []string{railAllowPolicy})},
+				railPIPg+", "+refused, railOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Refs, want.Refs) {
+				t.Errorf("Refs = %s, want %s", refsDump(got.Refs), refsDump(want.Refs))
+			}
+			if got.Stats.AccessCopies != want.Stats.AccessCopies {
+				t.Errorf("Stats.AccessCopies = %d, want %d", got.Stats.AccessCopies, want.Stats.AccessCopies)
+			}
+		})
+	}
+}
+
+// refsDump prints each reference with its fields, unexported ones included.
+func refsDump(refs []*Ref) string {
+	var b strings.Builder
+	for _, r := range refs {
+		fmt.Fprintf(&b, "\n\t%+v", *r)
+	}
+	return b.String()
+}
+
+// A rejection raised by another set while the generator builds the copy of
+// the tree that subject allowed reads, in the target of a set the agent does
+// not evaluate, rejects the tenant for that other set; the target of the set
+// the agent does not evaluate does not become true over it.
+func TestARejectionOfAnotherSetInTheCopyForSubjectAllowedRejectsTheTenant(t *testing.T) {
+	const target = "subject allowed 'write' on resource"
+	sets := []string{
+		railSet("blank", target, " ", "", []string{railAllowPolicy}),
+		railSet("m", target, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy}),
+		railSet("n", "subject.x == 'a'", "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy}),
+	}
+	_, err := railModule(t, sets,
+		railPIPg+`, {"tenantId": "t1", "name": "subject.x", "pipType": "TOKEN", "claim": "groups[?(!@.off)].a"}`, railOptions())
+	rej := (*RejectedError)(nil)
+	if !errors.As(err, &rej) {
+		t.Fatalf("err = %v, want a *RejectedError", err)
+	}
+	if !strings.Contains(err.Error(), `set "n"`) {
+		t.Errorf("err = %v, want a rejection of set \"n\"", err)
+	}
 }
