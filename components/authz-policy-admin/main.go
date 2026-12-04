@@ -25,7 +25,7 @@
 //   - the automated test suites: testify and parity run it on kind, SVT in
 //     Docker Compose, and all three seed it over the same upload paths;
 //   - its own Helm chart, helm-templates/authz-policy-admin, installed beside
-//     the agent's, which lets a team with no access-control installation load
+//     the agent's, which lets a team with no other policy source load
 //     policies into authz-agent through the same pull path production uses
 //     (authz-agent-ADR-0073).
 //

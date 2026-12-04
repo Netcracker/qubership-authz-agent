@@ -1,9 +1,9 @@
-# The access-control stub (authz-agent-ADR-0073).
+# authz-policy-admin, the policy stub (authz-agent-ADR-0073).
 #
-# Serves the access-control v3 config API from policies uploaded over its own
-# control surface, so a team with no access-control installation can still feed
-# authz-agent through the production pull path: the agent's
-# AUTHZ_PAP_CLIENT_SOURCE_URL points at this chart's Service.
+# Serves the v3 config API from policies uploaded over its own control surface,
+# so a team with no other policy source can still feed authz-agent through the
+# production pull path: the agent's AUTHZ_PAP_CLIENT_SOURCE_URL points at this
+# chart's Service.
 #
 # NOT a production component: the control surface has no authentication at all,
 # so anything able to reach this Service, or the internal gateway the chart

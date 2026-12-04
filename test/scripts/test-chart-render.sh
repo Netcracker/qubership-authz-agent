@@ -714,7 +714,7 @@ fi
 
 # ── The authz-policy-admin chart ─────────────────────────────────────────
 #
-# The access-control stub is a chart of its own. It renders the claim, the
+# authz-policy-admin is a chart of its own. It renders the claim, the
 # Deployment and the Service under the stub's own name, one Pod under Recreate
 # and no autoscaler, takes the platform sizing keys, and registers its upload
 # API on the mesh only where MESH_ROUTES_ENABLED.

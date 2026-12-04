@@ -239,7 +239,7 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	}
 	dir := t.TempDir()
 	mux := newTestServer(t, dir)
-	do(t, mux, http.MethodPut, pipsPath+"BSS", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
+	do(t, mux, http.MethodPut, pipsPath+"SALES", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
 	before := hashOf(t, mux)
 
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -247,7 +247,7 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	if rec := do(t, mux, http.MethodPut, pipsPath+"BSS", `[]`); rec.Code != http.StatusInternalServerError {
+	if rec := do(t, mux, http.MethodPut, pipsPath+"SALES", `[]`); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("PUT of PIPs onto a read-only data dir = %d, want 500", rec.Code)
 	}
 	if got := hashOf(t, mux); got != before {
@@ -259,9 +259,9 @@ func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
 func TestNew_ReportsTheDomainsItLoaded(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		policiesFilePrefix + "BSS.json": bssPolicies,
-		pipsFilePrefix + "BSS.json":     `[]`,
-		pipsFilePrefix + "OSS.json":     `[]`,
+		policiesFilePrefix + "SALES.json": bssPolicies,
+		pipsFilePrefix + "SALES.json":     `[]`,
+		pipsFilePrefix + "OSS.json":       `[]`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatalf("seed %s: %v", name, err)
@@ -271,7 +271,7 @@ func TestNew_ReportsTheDomainsItLoaded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(%q) = %v", dir, err)
 	}
-	if got, want := srv.Domains(), []string{"BSS", "OSS"}; !slices.Equal(got, want) {
+	if got, want := srv.Domains(), []string{"OSS", "SALES"}; !slices.Equal(got, want) {
 		t.Errorf("Domains() = %q, want %q", got, want)
 	}
 }
@@ -377,9 +377,9 @@ func seedNotADomain(t *testing.T, dir string) {
 	}
 }
 
-// assertOnlyBSSSurvived fails unless the export and the status name the one
-// domain the store could read.
-func assertOnlyBSSSurvived(t *testing.T, mux *http.ServeMux) {
+// assertOnlyTheReadableDomainSurvived fails unless the export and the status
+// name the one domain the store could read.
+func assertOnlyTheReadableDomainSurvived(t *testing.T, mux *http.ServeMux) {
 	t.Helper()
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
@@ -394,8 +394,8 @@ func assertOnlyBSSSurvived(t *testing.T, mux *http.ServeMux) {
 	if status.Revision != 0 {
 		t.Errorf("revision = %d, want 0: no state the store could read", status.Revision)
 	}
-	if len(status.Domains) != 1 || status.Domains[0] != "BSS" {
-		t.Errorf("domains = %v, want BSS alone", status.Domains)
+	if len(status.Domains) != 1 || status.Domains[0] != "SALES" {
+		t.Errorf("domains = %v, want SALES alone", status.Domains)
 	}
 }
 
@@ -414,10 +414,10 @@ func TestUnusableFilesInTheDataDirectoryAreSkipped(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			seed(t, dir)
-			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"SALES.json"), []byte(bssPolicies), 0o644); err != nil {
 				t.Fatalf("seed file: %v", err)
 			}
-			assertOnlyBSSSurvived(t, newTestServer(t, dir))
+			assertOnlyTheReadableDomainSurvived(t, newTestServer(t, dir))
 		})
 	}
 }

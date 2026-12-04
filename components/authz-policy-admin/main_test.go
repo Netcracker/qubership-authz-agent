@@ -69,8 +69,8 @@ func TestBuild_ReportsWhatTheRunIs(t *testing.T) {
 	// names: a restart that silently served nothing would look the same in
 	// the log as one that loaded everything.
 	seeded := t.TempDir()
-	policies := `[{"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
-	if err := os.WriteFile(filepath.Join(seeded, "policies-BSS.json"), []byte(policies), 0o644); err != nil {
+	policies := `[{"component":"SALES","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
+	if err := os.WriteFile(filepath.Join(seeded, "policies-SALES.json"), []byte(policies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
 	for name, dataDir := range map[string]string{"with a data directory": seeded, "with none": ""} {
@@ -121,7 +121,7 @@ func assertReportsTheRun(t *testing.T, rec *reported, dataDir string) {
 	if !rec.contains("info", dataDir) {
 		t.Errorf("the run reported %v, want the directory the policies are kept in", rec.lines)
 	}
-	if !rec.contains("info", "domains with uploads: [BSS]") {
+	if !rec.contains("info", "domains with uploads: [SALES]") {
 		t.Errorf("the run reported %v, want the domains it loaded from that directory", rec.lines)
 	}
 }
