@@ -23,9 +23,10 @@ import (
 	"authz-agent/internal/regogen"
 )
 
-// A denial that rests on the failed parts of the snapshot alone takes a
-// reason built once per snapshot, so a request pays nothing to name them.
-func TestTheReasonOfADenialOnTheFailedPartsAloneIsBuiltOnce(t *testing.T) {
+// A denial that rests on the parts of the snapshot that the agent cannot
+// evaluate alone takes a reason built once per snapshot, so a request pays
+// nothing to name them.
+func TestTheReasonOfADenialOnThePartsUnderFailuresAloneIsBuiltOnce(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
 		{Set: "s", Reason: "isolated"}, {Policy: "p", Reason: "a list"}}}}
 	unknownReason(context.Background(), s, nil)
