@@ -185,49 +185,37 @@
         "const": 8181
       }
     },
-    "AUTHZ_POLICY_ADMIN_DATA_DIR": {
-      "$id": "#/properties/AUTHZ_POLICY_ADMIN_DATA_DIR",
+    "AUTHZ_POLICY_ADMIN_DATABASE_SECRET": {
+      "$id": "#/properties/AUTHZ_POLICY_ADMIN_DATABASE_SECRET",
       "type": "string",
-      "title": "The AUTHZ_POLICY_ADMIN_DATA_DIR schema",
-      "description": "Directory where the stub keeps the uploaded policies and PIPs; it is the mount path of its volume",
-      "default": "/var/lib/authz-policy-admin",
-      "examples": [
-        "/var/lib/authz-policy-admin"
-      ],
-      "minLength": 1
-    },
-    "AUTHZ_POLICY_ADMIN_STORAGE_SIZE": {
-      "$id": "#/properties/AUTHZ_POLICY_ADMIN_STORAGE_SIZE",
-      "type": "string",
-      "title": "The AUTHZ_POLICY_ADMIN_STORAGE_SIZE schema",
-      "description": "Size of the PersistentVolumeClaim that holds the uploaded policies",
-      "default": "1Gi",
-      "examples": [
-        "1Gi"
-      ],
-      "envSpecific": true
-    },
-    "AUTHZ_POLICY_ADMIN_STORAGE_CLASS": {
-      "$id": "#/properties/AUTHZ_POLICY_ADMIN_STORAGE_CLASS",
-      "type": "string",
-      "title": "The AUTHZ_POLICY_ADMIN_STORAGE_CLASS schema",
-      "description": "StorageClass of that claim. Empty uses the cluster default",
+      "title": "The AUTHZ_POLICY_ADMIN_DATABASE_SECRET schema",
+      "description": "Name of an existing Secret with the connection properties of the database, in the layout of the DBaaS Operator; where it is set, the chart creates no DBaaS object",
       "default": "",
       "examples": [
-        "standard"
-      ],
-      "envSpecific": true
-    },
-    "AUTHZ_POLICY_ADMIN_STORAGE_RETAIN": {
-      "$id": "#/properties/AUTHZ_POLICY_ADMIN_STORAGE_RETAIN",
-      "type": "boolean",
-      "title": "The AUTHZ_POLICY_ADMIN_STORAGE_RETAIN schema",
-      "description": "Keeps the PersistentVolumeClaim with the uploaded policies when the release is uninstalled (helm.sh/resource-policy: keep)",
-      "default": true,
-      "examples": [
-        true,
-        false
+        "authz-policy-admin-database"
       ]
+    },
+    "API_DBAAS_ADDRESS": {
+      "$id": "#/properties/API_DBAAS_ADDRESS",
+      "type": "string",
+      "title": "The API_DBAAS_ADDRESS schema",
+      "description": "Address of the DBaaS aggregator; the chart reads the namespace of the DBaaS Operator from its host",
+      "default": "",
+      "examples": [
+        "http://dbaas-aggregator.dbaas:8080"
+      ],
+      "internal": true
+    },
+    "REPLICAS": {
+      "$id": "#/properties/REPLICAS",
+      "description": "Number of initially deployed pods",
+      "envSpecific": true,
+      "examples": [
+        2
+      ],
+      "internal": true,
+      "title": "The REPLICAS schema",
+      "type": "integer"
     },
     "CPU_REQUEST": {
       "$id": "#/properties/CPU_REQUEST",
