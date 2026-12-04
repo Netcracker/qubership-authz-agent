@@ -114,9 +114,8 @@ type persistedState struct {
 // volume and could collide with a hash a running agent has already applied.
 type store struct {
 	dataDir string // empty = in-memory only
-	// defaultTenant is the ID of the tenant of an upload that names none and
-	// of a data file whose name names none. The tenant of every item is the
-	// tenantId the export gives it.
+	// defaultTenant is the ID of the tenant of an upload that names none.
+	// The tenant of every item is the tenantId the export gives it.
 	defaultTenant string
 
 	mu           sync.RWMutex

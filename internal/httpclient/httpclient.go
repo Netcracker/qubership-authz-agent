@@ -150,6 +150,15 @@ func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
+// CancelRequest passes the cancellation of req to rt where rt has a
+// CancelRequest method: net/http calls it on a timeout, and a transport that
+// does not watch the context of req stops only through it.
+func (t answeredBy) CancelRequest(req *http.Request) {
+	if c, ok := t.rt.(interface{ CancelRequest(*http.Request) }); ok {
+		c.CancelRequest(req)
+	}
+}
+
 // Client is an HTTP client that follows only the redirects [Check] admits.
 // [New] builds it and [Do] alone sends with it.
 type Client struct {

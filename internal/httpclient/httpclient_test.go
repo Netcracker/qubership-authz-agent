@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // received is a request a test server got: its method, path, body, and
@@ -395,6 +396,38 @@ func TestDo_NamesTheURLThatAnsweredWhereTheTransportSetsNoRequest(t *testing.T) 
 				t.Errorf("GET %s: at = %s, want %s", tc.url, at, tc.want)
 			}
 		})
+	}
+}
+
+// cancelOnly is a transport that ignores the context of a request and
+// answers only when CancelRequest is called for it.
+type cancelOnly struct{ canceled chan struct{} }
+
+func (t cancelOnly) RoundTrip(*http.Request) (*http.Response, error) {
+	select {
+	case <-t.canceled:
+		return nil, errors.New("canceled")
+	case <-time.After(10 * time.Second):
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	}
+}
+
+func (t cancelOnly) CancelRequest(*http.Request) { close(t.canceled) }
+
+// The timeout of New reaches a transport that stops a request only through
+// its CancelRequest method.
+func TestNew_CancelsThroughTheTransportsCancelRequestOnATimeout(t *testing.T) {
+	c := New(time.Millisecond, cancelOnly{canceled: make(chan struct{})}, nil)
+	req, err := http.NewRequest(http.MethodGet, "http://pdp.example/slow", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+
+	_, _, err = Do(c, req)
+
+	if took := time.Since(start); err == nil || took > 5*time.Second {
+		t.Errorf("GET with a 1 ms timeout returned after %s with error %v; want an error before the transport's own 10 s", took, err)
 	}
 }
 
