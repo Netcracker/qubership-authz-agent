@@ -132,7 +132,7 @@ const replayEntitlements = "http://entitlements.replay"
 
 func newRegistry(tab *spectables.Table, bulkWorkers int, tr http.RoundTripper) *snapshot.Registry {
 	return snapshot.New(snapshot.Config{BulkWorkers: bulkWorkers, Entitlements: replayEntitlements,
-		HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
+		HTTP: &regobuiltins.HTTP{Transport: tr,
 			Token: func() (string, error) { return "own", nil }}}, tab, quiet{})
 }
 

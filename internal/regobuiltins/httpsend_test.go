@@ -724,12 +724,11 @@ func TestHTTPSend_FollowsARedirectOfAPOSTOnlyOn303(t *testing.T) {
 	}
 }
 
-// onPort443 returns a client of srv, an https server, that sends a request
-// for port 443 of its host to srv, so a test can redirect to the standard
-// https port without listening on it.
-func onPort443(srv *httptest.Server) *http.Client {
-	c := srv.Client()
-	tr := c.Transport.(*http.Transport).Clone()
+// onPort443 returns a transport that trusts srv, an https server, and sends
+// a request for port 443 of its host to srv, so a test can redirect to the
+// standard https port without listening on it.
+func onPort443(srv *httptest.Server) http.RoundTripper {
+	tr := srv.Client().Transport.(*http.Transport).Clone()
 	addr := srv.Listener.Addr().String()
 	dial := (&net.Dialer{}).DialContext
 	tr.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
@@ -738,8 +737,7 @@ func onPort443(srv *httptest.Server) *http.Client {
 		}
 		return dial(ctx, network, to)
 	}
-	c.Transport = tr
-	return c
+	return tr
 }
 
 // A redirect that leaves the scheme, the host, or the port of the request
@@ -770,7 +768,7 @@ func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got = nil
-			ctx := (&HTTP{Client: onPort443(tlsTarget), Token: ownToken}).Context(context.Background())
+			ctx := (&HTTP{Transport: onPort443(tlsTarget), Token: ownToken}).Context(context.Background())
 
 			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
 
@@ -909,7 +907,7 @@ func TestHTTPSend_AWaiterCallsAgainWhenTheCallItWaitsOnIsAbandoned(t *testing.T)
 				return nil, context.Cause(r.Context())
 			}
 		})
-		ctx := WithCalls((&HTTP{Token: ownToken, Client: &http.Client{Transport: rt}}).Context(context.Background()))
+		ctx := WithCalls((&HTTP{Token: ownToken, Transport: rt}).Context(context.Background()))
 		req := `nc.http.send({"url": "http://pip.test/acc", "raise_error": false}).status_code`
 		leader, cancelLeader := context.WithCancel(ctx)
 		defer cancelLeader()
@@ -1409,17 +1407,15 @@ func TestPIPLog_ACallItsQueryAbandonsHasNoOutcome(t *testing.T) {
 		deadline bool // the query has a deadline before the call's timeout
 		cancel   bool // the query is cancelled once the call is under way
 		want     string
-		client   bool // the call's timeout is the shorter Timeout of HTTP.Client
 	}{
-		{"a query cancelled while the call waits for the answer", waits, false, true, "", false},
-		{"a query cancelled while the call reads the body", reads, false, true, "", false},
-		{"a query past its deadline while the call waits for the answer", waits, true, false, "", false},
-		{"a query past its deadline while the call reads the body", reads, true, false, "", false},
-		{"the call's own timeout", waits, false, false, "timeout", false},
-		{"the call's own timeout, then the query is cancelled", times, false, false, "timeout", false},
-		{"a transport error, then the query is cancelled", breaks, false, false, "transport", false},
-		{"the shorter timeout of the client, then the query is cancelled", times, false, false, "timeout", true},
-		{"a timeout of the transport, then the query is cancelled", stalls, false, false, "timeout", false},
+		{"a query cancelled while the call waits for the answer", waits, false, true, ""},
+		{"a query cancelled while the call reads the body", reads, false, true, ""},
+		{"a query past its deadline while the call waits for the answer", waits, true, false, ""},
+		{"a query past its deadline while the call reads the body", reads, true, false, ""},
+		{"the call's own timeout", waits, false, false, "timeout"},
+		{"the call's own timeout, then the query is cancelled", times, false, false, "timeout"},
+		{"a transport error, then the query is cancelled", breaks, false, false, "transport"},
+		{"a timeout of the transport, then the query is cancelled", stalls, false, false, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1451,14 +1447,10 @@ func TestPIPLog_ACallItsQueryAbandonsHasNoOutcome(t *testing.T) {
 				pipLog := NewPIPLog(&log)
 				pipLog.now = func() time.Time { return time.Unix(0, 0).Add(recordInterval) }
 				timeout := 10 * time.Second
-				client := &http.Client{Transport: rt}
-				switch {
-				case tc.client:
-					client.Timeout = ownLimit
-				case tc.want == "timeout":
+				if tc.want == "timeout" {
 					timeout = ownLimit
 				}
-				h := &HTTP{Token: ownToken, Timeout: timeout, Log: pipLog, Client: client}
+				h := &HTTP{Token: ownToken, Timeout: timeout, Log: pipLog, Transport: rt}
 				ctx := WithCalls(h.Context(context.Background()))
 				query, cancel := context.WithCancel(ctx)
 				if tc.deadline {
