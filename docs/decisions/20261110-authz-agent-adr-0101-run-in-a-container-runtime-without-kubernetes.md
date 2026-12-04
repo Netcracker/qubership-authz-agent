@@ -41,8 +41,8 @@ kichasov
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
   ADR-0105 R16, the realm that the chart lists in `readinessRealms` by default.
 - [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md):
-  the system roots and the cluster CA; ADR-0106 R1, which has every HTTPS request of the agent verify
-  against them; and ADR-0106 R6, what the system roots hold.
+  the system roots and the cluster CA, and ADR-0106 R1, which has every HTTPS request of the agent verify against
+  them.
 - [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md):
   the checks of the agent's settings, which hold on this target as on any other, and ADR-0107 R3, the empty default of
   the address of a service.
@@ -51,9 +51,22 @@ kichasov
 
 The agent is documented to run only in Kubernetes. Some installations have no Kubernetes and run containers with Docker
 or another OCI container runtime. In Kubernetes the cluster and the chart provide facilities that the agent relies on,
-from the restart of a container that hangs to a rolling update. The image of the agent runs the agent binary as its
-entrypoint ([`Dockerfile`](../../build/authz-agent/Dockerfile)), so the agent receives `SIGTERM` from the runtime at
-once.
+from the restart of a container that hangs to a rolling update.
+
+The image of the agent is built on the platform's base image `qubership-core-base`, whose entrypoint runs the service.
+On `SIGTERM` that entrypoint waits `SIGTERM_EXIT_DELAY` seconds, 10 by default, before it forwards the signal, to avoid
+502 and 503 errors during a rollout ([the guide of the base
+image](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/agent-packages/qubership-dockerfile-usage/.apm/skills/qubership-dockerfile-usage/SKILL.md)).
+At each start of the container, it adds the CA certificates under `/tmp/cert` to the trust store of the container
+([its README](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/README.md#adding-custom-certificates)).
+Under a read-only root file system the base image needs the deployment to mount the paths its entrypoint writes
+([the guide](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/agent-packages/qubership-dockerfile-usage/.apm/skills/qubership-dockerfile-usage/SKILL.md)),
+and the image declares volumes for the directories of that trust store
+([`Dockerfile`](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/images/core-alpine/Dockerfile#L33-L38)),
+which a runtime such as Docker creates. The entrypoint never deletes a certificate it added, so on such a runtime a
+certificate removed from `/tmp/cert` stays trusted across a restart of the container and across a re-creation that keeps
+the volumes of the earlier container
+([qubership-core-base-images#388](https://github.com/Netcracker/qubership-core-base-images/issues/388)).
 
 ## Decision
 
@@ -107,7 +120,7 @@ runtime, or the operator, or record it as lost. The repository ships an example 
 - **R33** (`container`). The container page states the duty of each row of this table whose owners include the runtime
   or the operator, and the loss of each row whose owner is none:
 
-  | What Kubernetes or the chart provides | Owner on the container target | Duty |
+  | What Kubernetes, the chart, or the image provides | Owner on the container target | Duty |
   | --- | --- | --- |
   | Container hardening | Operator | Runs the container as the user of the image or as any uid in group 0 other than 0, with no new privileges, a read-only root file system, the default seccomp profile, and all capabilities dropped (R4). |
   | Restart after the process exits | Runtime | Restarts the container when the agent exits (R32). |
@@ -130,15 +143,15 @@ runtime, or the operator, or record it as lost. The repository ships an example 
   | Log collection and rotation | Operator | Collects the logs of the container and rotates them. |
   | Clock | Operator | Keeps a host clock that differs from the clocks of the token issuers by less than the leeway of ADR-0091 R44. |
   | Graceful termination | Agent and runtime | The agent stops within the time of R31, and the runtime waits for the container to exit, longer than 10 seconds after the agent receives `SIGTERM`, before it kills the container. |
-  | A pause before the stop | None | Nothing delays `SIGTERM` to the agent. |
-  | Trust in a private CA | Operator | Puts the CA certificates in PEM files directly under `/tmp/cert`, keeps `/tmp/cert` listable and those files readable to the agent's process, leaves `SSL_CERT_FILE` and `SSL_CERT_DIR` at the values of the image (ADR-0106 R6), and restarts the container after it changes the certificates. The page names a setup of the container under which the system roots hold what ADR-0106 R6 states. |
+  | A pause before the stop | Operator | Sets `SIGTERM_EXIT_DELAY` to `0`, so that nothing delays `SIGTERM` to the agent. |
+  | Trust in a private CA | Operator | Puts the CA certificates into `/tmp/cert` as the base image `qubership-core-base` documents, and after it changes them re-creates the container without the volumes of the earlier container. |
   | Replicas, their spread over nodes, autoscaling, and a rolling update | None | Nothing keeps a second agent serving while the agent is replaced or while its host is down, so an upgrade or a failure of the host stops the authorization checks for its duration, and nothing adds an agent under load. |
   | The token for the API server, the cluster CA, and the topology file | None | Nothing gives the agent a token for the API server, the cluster CA, or a topology file. With provider files that hold no provider `kubernetes`, the agent needs none of them (R5). |
 
 - **R34** (`container`). The Compose example, with its placeholders replaced by the addresses and the credentials of an
   installation, brings the agent to ready on the container target. It meets the duties of R33 for container hardening,
-  the restart after the process exits, readiness, network isolation, and graceful termination, and it uses `https` in
-  every URL it gives the agent.
+  the restart after the process exits, readiness, network isolation, the pause before the stop, and graceful
+  termination, and it uses `https` in every URL it gives the agent.
 
 #### The README files
 
@@ -154,17 +167,19 @@ would keep the agent waiting for keys that it cannot get (ADR-0104 R25, ADR-0091
 
 A runtime restarts a container only when its process exits, and kills one that outlives its stop timeout. So the agent
 exits on a failure it does not recover from (R32), and stops within 10 seconds of `SIGTERM` or Ctrl-C, a bound that the
-runtime waits out (R31, R33).
+runtime waits out (R31, R33). The pause of the entrypoint gives a rollout in Kubernetes the time to take the Pod out of
+its Services. This target has no Services to update, so the pause would only lengthen each stop, and the stop timeout of
+every runtime would have to cover the pause as well as the bound of R31; so the operator turns the pause off (R33).
 
-R33 lists what Kubernetes and the chart provide, so that nothing the agent relies on goes without an owner or a record
-of its loss. Most rows follow from one change: what the cluster held, the operator holds. The configuration becomes
-files of the host instead of ConfigMaps and Secrets behind the access control of the API server, and whoever can write a
-provider file, a CA, the environment, or the agent's token file, or controls the runtime, can make the agent trust keys
-or servers of their own; so only the operator may. Two duties have reasons a reader would not guess. A liveness check
-that counts failures from the start of the container restarts an agent that is only starting, again and again. A check
-that waits for the surfaces to open never restarts an agent that hangs before it opens them. So failures count only
-after a finite grace period. A bind mount of a single file keeps showing the file that a rename on the host replaced, so
-the token file is renewed in a way that reaches the container.
+R33 lists what Kubernetes, the chart, and the image provide, so that nothing the agent relies on goes without an owner
+or a record of its loss. Most rows follow from one change: what the cluster held, the operator holds. The configuration
+becomes files of the host instead of ConfigMaps and Secrets behind the access control of the API server, and whoever can
+write a provider file, a CA, the environment, or the agent's token file, or controls the runtime, can make the agent
+trust keys or servers of their own; so only the operator may. Two duties have reasons a reader would not guess. A
+liveness check that counts failures from the start of the container restarts an agent that is only starting, again and
+again. A check that waits for the surfaces to open never restarts an agent that hangs before it opens them. So failures
+count only after a finite grace period. A bind mount of a single file keeps showing the file that a rename on the host
+replaced, so the token file is renewed in a way that reaches the container.
 
 The public surface takes bearer tokens over plain HTTP, and TLS stays outside the agent, as the architect decided. On a
 network that another container or host can read, those tokens and the agent's own calls are exposed: with the `NET_RAW`
@@ -174,9 +189,9 @@ its ends, so the record states the property, a private path, and the container p
 TLS proxy keeps the limits of the gateways of the chart, which publish `check/filter` on the internal gateway alone
 (R33).
 
-A private CA reaches the agent only through the system roots (ADR-0106 R1), which ADR-0106 R6 builds from `/tmp/cert` at
-the start of the container. So the operator's part is the files, the variables of the image left as they are, and a
-restart after a change (R33).
+A private CA reaches the agent only through the system roots (ADR-0106 R1), and the entrypoint of the image adds the
+certificates under `/tmp/cert` to them. A removed certificate stays trusted until the container is re-created without
+its volumes (Context), so the operator re-creates it that way after each change (R33).
 
 A reader looks in the README files for how to run the agent, so both link the container page, and a sentence that ties
 the agent to Kubernetes would send that reader away (R28).
@@ -191,6 +206,10 @@ the agent to Kubernetes would send that reader away (R28).
 - **A12. Let a proxy on another host reach the public surface over the host network.** Rejected by R33: bearer tokens
   would cross the host network in clear text, and every host that reaches the published port could call the agent past
   the proxy.
+- **A13. Keep the pause of the entrypoint and have the runtime wait it out.** Rejected by R33 and R34: the pause takes
+  no client off the agent on this target, each stop would take `SIGTERM_EXIT_DELAY` seconds longer, and every runtime
+  would need a stop timeout above the pause and the bound of R31 together, where `docker stop` waits 10 seconds by
+  default.
 
 ## Consequences
 
@@ -202,7 +221,8 @@ Negative:
 - Under a runtime that restarts the container on exit, a configuration that stops the start makes the runtime start the
   agent again and again, each start ending with the same message in the logs of the container (R32, R33).
 - A change to an environment variable of the container has no effect until the operator re-creates the container, and a
-  change to a provider file or a CA has none until the operator restarts it (R33).
+  change to a provider file or a CA has none until the container starts again. A certificate removed from `/tmp/cert`
+  stays trusted until the operator re-creates the container without the volumes of the earlier container (R33).
 - Nothing keeps a second agent serving while the agent is replaced or while its host is down, so an upgrade or a failure
   of the host stops the authorization checks of the installation for its duration (R33).
 - Nothing reserves CPU or memory for the agent on the host, so the other containers of the host can slow it down (R33).

@@ -34,8 +34,8 @@ kichasov
   matches no provider.
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](https://github.com/Netcracker/qubership-authz-agent/pull/332),
   proposed in #332: ADR-0105 R3, the provider `identity-provider` that the chart derives from `IDENTITY_PROVIDER_URL`.
-- [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](https://github.com/Netcracker/qubership-authz-agent/pull/235),
-  proposed in #235: the target where no chart renders the agent variables.
+- [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md):
+  the target where no chart renders the agent variables.
 
 ## Context
 

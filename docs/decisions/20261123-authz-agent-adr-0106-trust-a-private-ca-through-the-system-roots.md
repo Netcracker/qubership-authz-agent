@@ -36,7 +36,7 @@ kichasov
   ADR-0105 R2, the provider `kubernetes` in every installation, and ADR-0105 R5, which by default loads the keys of
   that provider from the API server at an in-cluster address.
 - [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md):
-  the container target, on which R1 and R6 hold as on Kubernetes.
+  the container target, on which R1 holds as on Kubernetes.
 
 ## Context
 
@@ -77,12 +77,12 @@ joining those roots, never through a setting of the agent.
 
 #### The image
 
-- **R6** (`image`, `startup`, `container`). While the environment variables `SSL_CERT_FILE` and `SSL_CERT_DIR` of the
-  agent's container keep the values that the image sets, the system roots hold the CA certificates that the image of the
-  running container ships and the PEM certificates in the files directly in `/tmp/cert` that the agent's process can
-  list and read, as those files are when the container starts, and no other certificate. A symbolic link directly in
-  `/tmp/cert` counts as the file that it points to, and a file in a subdirectory of `/tmp/cert` counts only through a
-  symbolic link directly in `/tmp/cert` that points to it.
+- **R6** (`image`, `startup`). While the environment variables `SSL_CERT_FILE` and `SSL_CERT_DIR` of the agent's
+  container keep the values that the image sets, the system roots hold the CA certificates that the image of the running
+  container ships and the PEM certificates in the files directly in `/tmp/cert` that the agent's process can list and
+  read, as those files are when the container starts, and no other certificate. A symbolic link directly in `/tmp/cert`
+  counts as the file that it points to, and a file in a subdirectory of `/tmp/cert` counts only through a symbolic link
+  directly in `/tmp/cert` that points to it.
 
 #### The chart
 
