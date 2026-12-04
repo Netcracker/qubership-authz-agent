@@ -25,15 +25,12 @@ import (
 const redirectFollowed = "followed"
 
 // shownURL returns the url s of a request for the text of an error:
-// [httpclient.ShownURL] of s, or [hiddenURL] where s does not parse.
+// [httpclient.ShownURL] of s, or [httpclient.HiddenURL] where s does not
+// parse.
 func shownURL(s string) string {
 	u, err := url.Parse(s)
 	if err != nil {
-		return hiddenURL
+		return httpclient.HiddenURL
 	}
 	return httpclient.ShownURL(u)
 }
-
-// hiddenURL stands for a url that does not parse, whose user information
-// cannot be told from the rest of it.
-const hiddenURL = "<hidden: may hold a password>"

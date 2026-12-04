@@ -403,6 +403,65 @@ func TestRedirectError_ClipsTheURLsItNames(t *testing.T) {
 	}
 }
 
+func TestShownURL_HidesAURLWithAnAtOutsideItsUserInfo(t *testing.T) {
+	for _, tc := range []struct{ name, url, want string }{
+		{"an @ in the path", "http://reader:123/x@host", HiddenURL},
+		{"an @ in the query", "http://reader:123?x@host", HiddenURL},
+		{"an @ in the fragment", "http://reader:12#3@host", HiddenURL},
+		{"an @ in an opaque url", "http:reader@host", HiddenURL},
+		{"user information and an @ in the path", "http://u:p@host/a@b", HiddenURL},
+		{"user information alone", "http://u:p@host/a?tenant=t#f", "http://host/a"},
+		{"an @ inside the user information", "http://a@b:p@host/x", "http://host/x"},
+		{"an @ escaped as %40 in the path", "http://host/x%40y", "http://host/x%40y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ShownURL(mustURL(t, tc.url)); got != tc.want {
+				t.Errorf("ShownURL(%s) = %s, want %s", tc.url, got, tc.want)
+			}
+		})
+	}
+}
+
+// Every url in the error of a refused redirect follows the rule of
+// ShownURL, whether the agent sent it, a followed redirect reached it, or
+// the refused redirect names it.
+func TestDo_HidesEachURLOfARefusedRedirectThatHoldsAnAtOutsideItsUserInfo(t *testing.T) {
+	other := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			w.Header().Set("Location", "/p@x/next")
+		case "/p@x/next":
+			w.Header().Set("Location", other.URL+"/to")
+		case "/to-at":
+			w.Header().Set("Location", other.URL+"/x@y")
+		case "/to-fragment":
+			w.Header().Set("Location", "http://reader:12#3@host")
+		}
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ name, url, want string }{
+		{"the url the agent sent", srv.URL + "/p@x/next",
+			HiddenURL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+		{"the url a followed redirect reached", srv.URL + "/start",
+			HiddenURL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+		{"a Location with an @ in the path", srv.URL + "/to-at",
+			srv.URL + "/to-at answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
+		{"a Location with an @ in the fragment", srv.URL + "/to-fragment",
+			srv.URL + "/to-fragment answered 302 with a redirect to " + HiddenURL + ", which is not followed: another host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := send(t, http.MethodGet, tc.url, "")
+
+			if _, ok := errors.AsType[*RedirectError](err); !ok || err.Error() != tc.want {
+				t.Errorf("GET %s: error %v, want the *RedirectError %q", tc.url, err, tc.want)
+			}
+		})
+	}
+}
+
 // roundTrip is an [http.RoundTripper] made of a function.
 type roundTrip func(*http.Request) (*http.Response, error)
 

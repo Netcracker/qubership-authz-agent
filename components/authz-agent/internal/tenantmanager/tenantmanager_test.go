@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/httpclient"
 )
 
 // A lookup that fails names the URL of tenant-manager as the log does,
@@ -76,12 +77,23 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
 		}, "<tm>" + LookupPath + " answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
 			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
+		{"a route of its origin with an @ in the path that redirects to another port", func(tm *httptest.Server) string {
+			return tm.URL + "/m@x"
+		}, httpclient.HiddenURL + " answered 302 with a redirect to " + elsewhere.URL +
+			", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
+		{"another port with an @ in the path", func(*httptest.Server) string { return elsewhere.URL + "/m@x" },
+			"<tm>" + LookupPath + " answered 302 with a redirect to " + httpclient.HiddenURL +
+				", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tm *httptest.Server
 			tm = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == LookupPath {
 					http.Redirect(w, r, tc.location(tm), http.StatusFound)
+					return
+				}
+				if r.URL.Path == "/m@x" {
+					http.Redirect(w, r, elsewhere.URL+"/moved", http.StatusFound)
 					return
 				}
 				if r.URL.Path == "/short" {

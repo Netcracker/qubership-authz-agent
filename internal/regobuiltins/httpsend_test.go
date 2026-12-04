@@ -37,6 +37,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/topdown"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"authz-agent/internal/httpclient"
 	"authz-agent/internal/jsonvalue"
 )
 
@@ -1363,6 +1364,38 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 			`of the PIP to the address that answers`,
 		`warn: PIP "subject.a": ` + srv.URL + `/away answered 302 with a redirect to ` + away + `/to, and the agent ` +
 			`does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The warnings of a redirect hide each url that holds an @ outside its user
+// information, as httpclient.ShownURL does, the url of the PIP included.
+func TestPIPLog_HidesTheURLsOfARedirectThatHoldAnAtOutsideTheirUserInfo(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a@b":
+			redirecting(http.StatusFound, "/c@d")(w, r)
+		case "/plain":
+			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/e@f")(w, r)
+		default:
+			_, _ = w.Write([]byte(`1`))
+		}
+	})
+	var log records
+	ctx := (&HTTP{Token: ownToken, Log: NewPIPLog(&log)}).Context(context.Background())
+
+	for _, path := range []string{"/a@b", "/plain"} {
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false})`)
+	}
+
+	want := records{
+		`warn: PIP "subject.a": ` + httpclient.HiddenURL + ` redirects to ` + httpclient.HiddenURL + `, and the agent ` +
+			`follows it; set the url of the PIP to the address that answers`,
+		`warn: PIP "subject.a": ` + srv.URL + `/plain answered 302 with a redirect to ` + httpclient.HiddenURL +
+			`, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address ` +
+			`that answers`,
 	}
 	if !slices.Equal(log, want) {
 		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))

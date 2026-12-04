@@ -115,16 +115,30 @@ type RedirectError struct {
 // Error names From as [ShownURL] shows it, the status, the [Origin] of
 // Location, and why the redirect is not followed. No other part of
 // Location is named: the server that redirected writes it, and it may hold
-// values or a credential.
+// values or a credential. A Location that ShownURL hides is named as
+// [HiddenURL], its origin included.
 func (e *RedirectError) Error() string {
-	return ShownURL(e.From) + " answered " + strconv.Itoa(e.Status) + " with a redirect to " + Origin(e.Location) +
+	to := HiddenURL
+	if !atOutsideUserinfo(e.Location) {
+		to = Origin(e.Location)
+	}
+	return ShownURL(e.From) + " answered " + strconv.Itoa(e.Status) + " with a redirect to " + to +
 		", which is not followed: " + e.Why
 }
 
+// HiddenURL is the text that stands for a url [ShownURL] does not show.
+const HiddenURL = "<hidden: may hold a password>"
+
 // ShownURL returns u without its user information, query, and fragment,
 // [Clip]ped, for a message: the query and the user information may carry
-// a value of the caller or a credential.
+// a value of the caller or a credential. It returns [HiddenURL] where u
+// holds an @ outside its user information, in the path, the query, or the
+// fragment: such a url may hold a password that [url.Parse] read as a
+// host, as in http://reader:123/x@host, whose host is reader:123.
 func ShownURL(u *url.URL) string {
+	if atOutsideUserinfo(u) {
+		return HiddenURL
+	}
 	c := *u
 	c.User = nil
 	c.RawQuery, c.ForceQuery = "", false
@@ -132,7 +146,19 @@ func ShownURL(u *url.URL) string {
 	return Clip(c.String())
 }
 
-// Origin returns the scheme, the host, and the port of u, [Clip]ped.
+// atOutsideUserinfo reports whether u holds an @ that does not belong to
+// its user information. The host never holds one: url.Parse ends the user
+// information at the last @ of the authority.
+func atOutsideUserinfo(u *url.URL) bool {
+	c := *u
+	c.User = nil
+	return strings.Contains(c.String(), "@")
+}
+
+// Origin returns the scheme, the host, and the port of u, [Clip]ped. Where
+// u holds an @ outside its user information, the host may hold part of a
+// password, and [ShownURL] and [RedirectError.Error] show [HiddenURL] in
+// its place.
 func Origin(u *url.URL) string {
 	return Clip(u.Scheme + "://" + u.Host)
 }

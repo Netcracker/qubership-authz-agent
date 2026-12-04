@@ -206,7 +206,9 @@ that breaks a condition fails the source, with no request to its `Location`, and
 The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
-status, the origin of the `Location`, the condition it breaks, and the setting to change, as in:
+status, the origin of the `Location`, the condition it breaks, and the setting to change. A url that holds an `@`
+outside its user information, in the path, the query, or the fragment, is replaced whole, its origin too, by
+`<hidden: may hold a password>`, because the host of such a url may hold part of a password. The error reads as in:
 
 ```text
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
@@ -239,7 +241,8 @@ PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (
 ```
 
 The warning of a redirect the agent does not follow names the url that answered with it, the status, and the
-`Location`, each without its user information, query, and fragment:
+`Location`, each without its user information, query, and fragment. A url that holds an `@` outside its user
+information is shown as `<hidden: may hold a password>`:
 
 ```text
 PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080/groups, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
