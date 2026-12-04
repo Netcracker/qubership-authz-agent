@@ -65,6 +65,10 @@ type HTTP struct {
 	// Timeout bounds a call whose request names no timeout; zero means
 	// [DefaultTimeout].
 	Timeout time.Duration
+	// TimeoutSetting names the setting Timeout comes from, such as an
+	// environment variable, for the warning of a call that Timeout ends;
+	// empty for none.
+	TimeoutSetting string
 	// Log counts the calls and their redirects and writes the records of
 	// the log about them, nil for none.
 	Log *PIPLog
@@ -597,8 +601,11 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		h.Log.failed(src, codeNoToken, "", nil)
 		return nil, true, codeNoToken, fmt.Errorf("no token of the agent to present: %w", err)
 	}
+	// setting names where the timeout of the call is set, empty where the
+	// request names its own
+	setting := ""
 	if timeout == 0 {
-		timeout = h.Timeout
+		timeout, setting = h.Timeout, h.TimeoutSetting
 	}
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -659,6 +666,22 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 				src, httpclient.ShownURL(at), err)
 		})
 	}
+	// timedOut records a call that its own timeout ended, what being what
+	// did not come in time, and returns its error. The warning names the
+	// setting of the timeout, where the request names none.
+	timedOut := func(what string) error {
+		err := fmt.Errorf("%s within %s", what, timeout)
+		if setting == "" {
+			fail(codeTimeout, err)
+			return err
+		}
+		h.Log.failed(src, codeTimeout, codeTimeout+" "+httpclient.Origin(at), func() string {
+			return fmt.Sprintf("%s: the call of %s failed (%s, the %s of the agent), so the PIP fails until a call "+
+				"of it answers; make the service answer within %s, or raise %s if its calls take longer",
+				src, httpclient.ShownURL(at), err, setting, timeout, setting)
+		})
+		return err
+	}
 	if err != nil {
 		if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 			// the hook recorded it
@@ -669,9 +692,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", context.Cause(ctx))}
 		}
 		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("no response within %s", timeout)
-			fail(codeTimeout, err)
-			return nil, true, codeTimeout, err
+			return nil, true, codeTimeout, timedOut("no response")
 		}
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			// the text of a *url.Error holds the url, query included, and
@@ -695,9 +716,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", context.Cause(ctx))}
 		}
 		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("no complete response within %s", timeout)
-			fail(codeTimeout, err)
-			return nil, true, codeTimeout, err
+			return nil, true, codeTimeout, timedOut("no complete response")
 		}
 		err = fmt.Errorf("read the response: %w", err)
 		fail(codeTransport, err)

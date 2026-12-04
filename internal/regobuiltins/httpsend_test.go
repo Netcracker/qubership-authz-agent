@@ -1166,6 +1166,59 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 	}
 }
 
+// The warning of a call that the timeout of HTTP ends names its setting and
+// both ways out, whether the answer or its body is late; the timeout a
+// request names is no setting of the agent, and its warning names none.
+func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/body" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("["))
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	})
+	own := func(t *testing.T, timeout string) string {
+		return `nc.http.send({"url": "` + srv.URL + `/answer", "pip": "subject.a", "raise_error": false, "timeout": "` +
+			timeout + `"})`
+	}
+	plain := func(path string) func(*testing.T, string) string {
+		return func(*testing.T, string) string {
+			return `nc.http.send({"url": "` + srv.URL + path + `", "pip": "subject.a", "raise_error": false})`
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		call func(*testing.T, string) string
+		want string
+	}{
+		{"no answer within the timeout of HTTP", plain("/answer"), `warn: PIP "subject.a": the call of ` + srv.URL +
+			`/answer failed (no response within 50ms, the AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a ` +
+			`call of it answers; make the service answer within 50ms, or raise AUTHZ_PIP_TIMEOUT if its calls take longer`},
+		{"no complete body within the timeout of HTTP", plain("/body"), `warn: PIP "subject.a": the call of ` + srv.URL +
+			`/body failed (no complete response within 50ms, the AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails ` +
+			`until a call of it answers; make the service answer within 50ms, or raise AUTHZ_PIP_TIMEOUT if its calls ` +
+			`take longer`},
+		{"no answer within the timeout the request names", own, `warn: PIP "subject.a": the call of ` + srv.URL +
+			`/answer failed (no response within 40ms), so the PIP fails until a call of it answers`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log records
+			h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: 50 * time.Millisecond,
+				TimeoutSetting: "AUTHZ_PIP_TIMEOUT"}
+
+			_, _ = sendEval(t, h.Context(context.Background()), tc.call(t, "40ms"))
+
+			if want := (records{tc.want}); !slices.Equal(log, want) {
+				t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
 // A url nc.http.send refuses, and one the generated module refuses for a
 // value put into it, fail their PIP without a call, are counted with the
 // outcome url, and warn once for each PIP and kind of reason: two values
