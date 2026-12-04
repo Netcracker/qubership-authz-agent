@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+{"domains":["BSS","EMPTY","OSS"],"hash":"f00b04b2a6945143","pipsHash":"c138f115c0c5d44e","policiesHash":"f00b04b2a6945143","revision":6}
