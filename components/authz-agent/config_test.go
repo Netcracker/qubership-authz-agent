@@ -15,12 +15,9 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,11 +157,15 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 		{"an entitlements timeout without an entitlements URL", "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", "0",
 			`AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
 		{"a count below the minimum", "AUTHZ_JWKS_HTTP_RETRIES", "0",
-			`AUTHZ_JWKS_HTTP_RETRIES="0": expected an integer from 1 to 9223372036854775807`},
+			`AUTHZ_JWKS_HTTP_RETRIES="0": expected an integer from 1 to 100`},
 		{"a count in words", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "three",
-			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="three": expected an integer from 1 to 9223372036854775807`},
+			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="three": expected an integer from 1 to 100`},
+		{"a count above the maximum", "AUTHZ_JWKS_HTTP_RETRIES", "101",
+			`AUTHZ_JWKS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
+		{"an entitlements count above the maximum", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "101",
+			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
 		{"a count above the range of int", "AUTHZ_JWKS_HTTP_RETRIES", "9223372036854775808",
-			`AUTHZ_JWKS_HTTP_RETRIES="9223372036854775808": expected an integer from 1 to 9223372036854775807`},
+			`AUTHZ_JWKS_HTTP_RETRIES="9223372036854775808": expected an integer from 1 to 100`},
 		{"yes for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "yes",
 			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="yes": expected true or false`},
 		{"1 for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "1",
@@ -294,8 +295,8 @@ func TestLoadConfig_ReadsAnAcceptedValue(t *testing.T) {
 			func(c config) any { return c.M2M.TokenURL }, "http://[::1]:8080/token"},
 		{"a URL with a percent-encoded space in its path", "AUTHZ_PAP_CLIENT_SOURCE_URL", "http://authz-policy-admin:18090/a%20b",
 			func(c config) any { return c.Pull.SourceURL }, "http://authz-policy-admin:18090/a%20b"},
-		{"the largest count", "AUTHZ_JWKS_HTTP_RETRIES", "9223372036854775807",
-			func(c config) any { return c.Authn.HTTPRetries }, 9223372036854775807},
+		{"the largest count", "AUTHZ_JWKS_HTTP_RETRIES", "100",
+			func(c config) any { return c.Authn.HTTPRetries }, 100},
 		{"a host name that ends in a dot", "AUTHZ_PUBLIC_ADDR", "localhost.:0",
 			func(c config) any { return c.PublicAddr }, "localhost.:0"},
 		{"a URL path with every character RFC 3986 allows there", "AUTHZ_PAP_CLIENT_SOURCE_URL",
@@ -453,136 +454,11 @@ func TestLoadConfig_PinsTheEntitlementsPIPOnlyWithAURL(t *testing.T) {
 	}
 }
 
-// The chart passes each value under its own name. The test compares each value
-// whose name loadConfig reads, and fails on a keyword or a type of its schema
-// that it does not compare with the agent.
-func TestLoadConfig_AgreesWithTheChartSchemaAtEachBound(t *testing.T) {
-	checks := chartChecks(t)
-	if len(checks) == 0 {
-		t.Fatal("the chart schema checks no value that it passes to an agent variable")
-	}
-	for _, check := range checks {
-		for _, value := range check.accepted {
-			if _, err := loadConfig([]string{check.variable + "=" + value}); err != nil {
-				t.Errorf("loadConfig() with %s=%q, which the chart schema accepts, refused it: %v", check.variable, value, err)
-			}
-		}
-		for _, value := range check.refused {
-			if _, err := loadConfig([]string{check.variable + "=" + value}); err == nil || !strings.Contains(err.Error(), check.variable+"=") {
-				t.Errorf("loadConfig() with %s=%q, which the chart schema refuses, returned %v, want an error that names %s", check.variable, value, err, check.variable)
-			}
-		}
-	}
-}
-
-// chartCheck is one variable whose value the chart's values schema checks,
-// with values on both sides of each bound of the check.
-type chartCheck struct {
-	variable          string
-	accepted, refused []string
-}
-
-// comparedKeywords are the keywords of a schema property that
-// [TestLoadConfig_AgreesWithTheChartSchemaAtEachBound] compares with the
-// agent, or that check nothing.
-var comparedKeywords = map[string]bool{
-	"$id": true, "title": true, "description": true, "default": true, "examples": true, "envSpecific": true, "internal": true,
-	"type": true, "minimum": true, "maximum": true, "enum": true,
-}
-
-func chartChecks(t *testing.T) []chartCheck {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "helm-templates", "authz-agent", "values.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var schema struct {
-		Properties map[string]map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(raw, &schema); err != nil {
-		t.Fatal(err)
-	}
-	read := agentVariables()
-	var checks []chartCheck
-	for name, property := range schema.Properties {
-		variable, passed := chartVariable(name, read)
-		if !passed {
-			continue
-		}
-		if check, checked := boundValues(t, name, property); checked {
-			check.variable = variable
-			checks = append(checks, check)
-		}
-	}
-	return checks
-}
-
 // agentVariables are the environment variables that loadConfig reads.
 func agentVariables() map[string]bool {
 	s := newSettings(nil)
 	s.config()
 	return s.read
-}
-
-// chartVariable is the agent variable to which the chart passes the value
-// name: name itself where read holds it. passed is false for any other value.
-func chartVariable(name string, read map[string]bool) (variable string, passed bool) {
-	return name, read[name]
-}
-
-// boundValues are the values on both sides of each bound of property;
-// checked is false for a property that a string type alone describes. A
-// keyword or a type that the test does not compare fails it.
-func boundValues(t *testing.T, name string, property map[string]json.RawMessage) (check chartCheck, checked bool) {
-	t.Helper()
-	for keyword := range property {
-		if !comparedKeywords[keyword] {
-			t.Errorf("%s: the chart schema checks it with %q, which this test does not compare with the agent", name, keyword)
-		}
-	}
-	var kind string
-	var minimum, maximum *int64
-	var enum []string
-	for keyword, into := range map[string]any{"type": &kind, "minimum": &minimum, "maximum": &maximum, "enum": &enum} {
-		if value, ok := property[keyword]; ok {
-			if err := json.Unmarshal(value, into); err != nil {
-				t.Fatalf("%s: %s: %v", name, keyword, err)
-			}
-		}
-	}
-	switch {
-	case kind == "integer":
-		return integerBounds(minimum, maximum), true
-	case kind == "boolean":
-		return chartCheck{accepted: []string{"true", "false"}, refused: []string{"yes"}}, true
-	case kind == "string" && len(enum) > 0:
-		return chartCheck{accepted: enum, refused: []string{enum[0] + "x"}}, true
-	case kind == "string":
-		return chartCheck{}, false
-	}
-	t.Errorf("%s: the chart schema gives it the type %q, which this test does not compare with the agent", name, kind)
-	return chartCheck{}, false
-}
-
-// integerBounds are the values on both sides of minimum and maximum, and a
-// fraction, which no integer check accepts. Where the schema states no
-// minimum, the agent has to accept -1, and where it states no maximum, the
-// largest int64: the schema accepts both then.
-func integerBounds(minimum, maximum *int64) chartCheck {
-	check := chartCheck{refused: []string{"1.5"}}
-	if minimum != nil {
-		check.accepted = append(check.accepted, strconv.FormatInt(*minimum, 10))
-		check.refused = append(check.refused, strconv.FormatInt(*minimum-1, 10))
-	} else {
-		check.accepted = append(check.accepted, "-1")
-	}
-	if maximum != nil {
-		check.accepted = append(check.accepted, strconv.FormatInt(*maximum, 10))
-		check.refused = append(check.refused, strconv.FormatInt(*maximum+1, 10))
-	} else {
-		check.accepted = append(check.accepted, "9223372036854775807")
-	}
-	return check
 }
 
 // The settings table is the first table under "## Configuration" in

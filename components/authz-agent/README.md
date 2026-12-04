@@ -38,12 +38,12 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | The trusted providers; empty runs without them |
 | `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` | `true` | Strict mode: every provider has to bootstrap; `false` wants one |
 | `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | Seconds per discovery or JWKS request, at least `1` |
-| `AUTHZ_JWKS_HTTP_RETRIES` | `3` | Attempts per request, at least `1` |
+| `AUTHZ_JWKS_HTTP_RETRIES` | `3` | Attempts per request, from `1` to `100` |
 | `AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL` | `30` | Seconds between checks of the file for a change; `0` never reloads |
 | `AUTHZ_TENANT_MANAGER_URL` | empty | Base URL of tenant-manager. When discovery for a trusted provider fails, the agent looks up the last path segment of its issuer as a tenant display name and retries discovery under the realm name that tenant-manager returns. Empty disables the lookup, so a provider whose issuer ends in a tenant display name does not bootstrap, and its discovery failure ends with `if '<segment>' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default |
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
-| `AUTHZ_ENTITLEMENTS_URL`, `AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT`, `AUTHZ_ENTITLEMENTS_HTTP_RETRIES` | empty, `5`, `3` | The entitlements PIP pinned by the deployment, with its timeout in seconds, at least `1`; an empty URL adds none. `AUTHZ_ENTITLEMENTS_HTTP_RETRIES` takes an integer of at least `1` and has no effect: each call to the aggregator is one attempt |
+| `AUTHZ_ENTITLEMENTS_URL`, `AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT`, `AUTHZ_ENTITLEMENTS_HTTP_RETRIES` | empty, `5`, `3` | The entitlements PIP pinned by the deployment, with its timeout in seconds, at least `1`; an empty URL adds none. `AUTHZ_ENTITLEMENTS_HTTP_RETRIES` takes an integer from `1` to `100` and has no effect: each call to the aggregator is one attempt |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token for `netcracker` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The files that hold the client id and the client secret; empty takes the default |
 | `AUTHZ_M2M_RENEW_BEFORE_SECONDS` | `60` | Seconds before its expiry at which the token is refreshed, at least `0`; the refresh comes no earlier than half the token's lifetime |
@@ -53,12 +53,11 @@ default, and so does an empty number, an empty listen address, an empty `AUTHZ_J
 `LOG_LEVEL`.
 
 A number is an integer in decimal digits with an optional sign. A number of seconds is at most `9223372036`, about 292
-years, which is the longest duration Go holds. A count of attempts is at most `9223372036854775807`. A listen address is
-`<host>:<port>`, where the host is empty, an IP address, or a host name, and the port is from `0` to `65535`; `0` picks
-a free port. A URL is an `http` or `https` URL with a host, a port from `1` to `65535` if it has one, and no user,
-query, or fragment, written in the characters a URL allows without escaping, so a space is written as `%20`.
-`AUTHZ_JWKS_BOOTSTRAP_REQUIRED` is `true` or `false`. The scheme of a URL, `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, and
-`LOG_LEVEL` are read without regard to case.
+years, which is the longest duration Go holds. A listen address is `<host>:<port>`, where the host is empty, an IP
+address, or a host name, and the port is from `0` to `65535`; `0` picks a free port. A URL is an `http` or `https` URL
+with a host, a port from `1` to `65535` if it has one, and no user, query, or fragment, written in the characters a URL
+allows without escaping, so a space is written as `%20`. `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` is `true` or `false`. The
+scheme of a URL, `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, and `LOG_LEVEL` are read without regard to case.
 
 The agent checks the variables in the table as
 [ADR-0107](../../docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R2 states. As ADR-0107

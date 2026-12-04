@@ -61,6 +61,11 @@ var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
 // 9223372036, about 292 years.
 const maxSeconds = math.MaxInt64 / int64(time.Second)
 
+// maxRetries is the largest number of attempts per request that
+// AUTHZ_JWKS_HTTP_RETRIES and AUTHZ_ENTITLEMENTS_HTTP_RETRIES accept. The
+// chart's values schema has the same maximum.
+const maxRetries = 100
+
 // urlForm states the form of every URL setting. loadConfig ends an error that
 // refuses a URL with it, once.
 const urlForm = "each URL setting expects an http or https URL with a host, a port from 1 to 65535 if it has one, " +
@@ -121,7 +126,7 @@ func (s *settings) config() config {
 			File:             s.get("AUTHZ_TRUSTED_PROVIDERS_FILE", authn.DefaultFile),
 			Required:         s.boolean("AUTHZ_JWKS_BOOTSTRAP_REQUIRED", true),
 			HTTPTimeout:      s.seconds("AUTHZ_JWKS_HTTP_TIMEOUT", 1, authn.DefaultHTTPTimeout),
-			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, authn.DefaultHTTPRetries),
+			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, maxRetries, authn.DefaultHTTPRetries),
 			TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
 			ReloadInterval:   s.seconds("AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", 0, authn.DefaultReloadInterval),
 		},
@@ -142,7 +147,7 @@ func (s *settings) config() config {
 	// The entitlements timeout and retries are checked whether or not a URL
 	// turns the PIP on, as the chart's values schema checks them.
 	timeout := s.seconds("AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", 1, pips.DefaultEntitlementsHTTPTimeout*time.Second)
-	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, pips.DefaultEntitlementsHTTPRetries)
+	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, maxRetries, pips.DefaultEntitlementsHTTPRetries)
 	if url := strings.TrimRight(s.httpURL("AUTHZ_ENTITLEMENTS_URL"), "/"); url != "" {
 		cfg.Pull.Entitlements = &pips.EntitlementsConfig{URL: url, HTTPTimeoutSeconds: int(timeout / time.Second), HTTPRetries: retries}
 	}
@@ -180,15 +185,15 @@ func (s *settings) seconds(name string, minimum int64, fallback time.Duration) t
 	return time.Duration(n) * time.Second
 }
 
-// integer reads an integer from minimum to [math.MaxInt].
-func (s *settings) integer(name string, minimum, fallback int) int {
+// integer reads an integer from minimum to maximum.
+func (s *settings) integer(name string, minimum, maximum, fallback int) int {
 	raw := s.get(name, "")
 	if raw == "" {
 		return fallback
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n < minimum {
-		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, math.MaxInt))
+	if err != nil || n < minimum || n > maximum {
+		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, maximum))
 		return fallback
 	}
 	return n
