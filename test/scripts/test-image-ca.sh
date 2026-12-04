@@ -14,19 +14,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Runs the agent image the way the chart runs it and checks that a private CA
-# under /tmp/cert is trusted: a read-only root file system, all capabilities
-# dropped, a uid and a gid other than the image's, writable directories where
-# the chart mounts emptyDir volumes, and the CA in the layout a Secret volume
-# has (a key that links through ..data into a timestamped directory).
+# Runs the agent image under the chart's restrictions and checks which CAs it
+# trusts (ADR-0106 R6): the CA bundle of the image and the PEM certificates in
+# the files directly in /tmp/cert, as they are when the container starts. The
+# runs use a read-only root file system, drop all capabilities, and take a uid
+# and a gid other than the image's.
 #
-# The agent gets two required trusted providers: a JWKS server whose
-# certificate a test CA signed, and a public JWKS endpoint, so the run also
-# shows that the public CAs of the image stay trusted. /health answers 200 only
-# when the agent has loaded the keys of both.
+# The agent gets two required trusted providers: private-ca, a JWKS server whose
+# certificate a test CA signed, and public-ca, a public JWKS endpoint. The test
+# CA sits in /tmp/cert in the layout of a Secret volume, under a key with no
+# file name suffix. Four runs:
 #
-# The same run with the agent binary as the entrypoint must not become healthy:
-# that is what an image that bypasses the base image's entrypoint does.
+#   - The image as built loads both providers, /health answers 200, and the
+#     agent is process 1 of its container, with no entrypoint script before it.
+#   - With SSL_CERT_DIR set to the empty string, private-ca fails: the run of
+#     the image as built passes because the image points Go at /tmp/cert.
+#   - Restarted after the CA is removed from /tmp/cert, private-ca fails:
+#     nothing keeps a CA in the container across a restart.
+#   - With the bundle in the image's /etc/ssl/certs volume emptied, public-ca
+#     still loads: the agent reads the copy of the bundle outside the volumes.
+#
+# Then neither the image's uid nor a uid in the root group can write that copy.
 #
 # Usage: test/scripts/test-image-ca.sh [image]   (default: local/authz-agent:ci)
 # Needs docker, openssl, and python3, and network access to
@@ -110,12 +118,18 @@ cat >"${work}/authz/trusted-providers.json" <<EOF
 ]}
 EOF
 
-# The CA in the layout of a Secret volume: the key is a link through ..data
-# into a timestamped directory, as the kubelet writes it.
-mkdir -p "${work}/cert/..2026_01_01_00_00_00.000000001"
-cp "${work}/ca.crt" "${work}/cert/..2026_01_01_00_00_00.000000001/corporate-ca.crt"
-ln -s ..2026_01_01_00_00_00.000000001 "${work}/cert/..data"
-ln -s ..data/corporate-ca.crt "${work}/cert/corporate-ca.crt"
+# secret_dir <dir>: writes the test CA into <dir> in the layout of a Secret
+# volume: the key corporate-ca is a link through ..data into a timestamped
+# directory, as the kubelet writes it.
+secret_dir() {
+  local dir="$1"
+  mkdir -p "${dir}/..2026_01_01_00_00_00.000000001"
+  cp "${work}/ca.crt" "${dir}/..2026_01_01_00_00_00.000000001/corporate-ca"
+  ln -s ..2026_01_01_00_00_00.000000001 "${dir}/..data"
+  ln -s ..data/corporate-ca "${dir}/corporate-ca"
+}
+secret_dir "${work}/cert"
+secret_dir "${work}/cert-restart"
 chmod -R a+rX "${work}"
 
 docker network create "${network}" >/dev/null
@@ -136,16 +150,16 @@ until docker exec "${jwks}" curl -sk -o /dev/null https://localhost:8443/jwks.js
   sleep 1
 done
 
-# run_agent <label> [docker run options...]: starts the agent under the
-# chart's restrictions and prints the container id.
+# run_agent <label> <cert dir> [docker run options...]: starts the agent under
+# the chart's restrictions, with <cert dir> mounted at /tmp/cert, and prints
+# the container id.
 run_agent() {
-  local label="$1"
-  shift
+  local label="$1" cert="$2"
+  shift 2
   docker run -d --name "agent-${label}-${network}" --network "${network}" \
     --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1000770000:1000770000 \
-    --tmpfs /usr/local/share/ca-certificates:mode=1777 --tmpfs /etc/ssl/certs:mode=1777 --tmpfs /app/nss:mode=1777 \
-    -v "${work}/cert:/tmp/cert:ro" -v "${work}/authz:/etc/authz:ro" \
-    -e AUTHZ_TRUSTED_PROVIDERS_FILE=/etc/authz/trusted-providers.json -e SIGTERM_EXIT_DELAY=0 \
+    -v "${cert}:/tmp/cert:ro" -v "${work}/authz:/etc/authz:ro" \
+    -e AUTHZ_TRUSTED_PROVIDERS_FILE=/etc/authz/trusted-providers.json \
     "$@" "${IMAGE}"
 }
 
@@ -155,13 +169,14 @@ running() {
   [[ "$(docker inspect --format '{{.State.Running}}' "${container}" 2>/dev/null)" == true ]]
 }
 
-# bootstrap_line <container>: waits until the agent logs the outcome of its
-# first bootstrap and prints that line, or prints nothing once the container
-# has stopped or after WAIT_SECONDS.
+# bootstrap_line <container> [n]: waits until the agent has logged the outcome
+# of its bootstrap n times (once per start, 1 by default) and prints the nth
+# line, or prints nothing once the container has stopped or after
+# WAIT_SECONDS.
 bootstrap_line() {
-  local container="$1" deadline=$((SECONDS + WAIT_SECONDS)) line
+  local container="$1" n="${2:-1}" deadline=$((SECONDS + WAIT_SECONDS)) line
   while ((SECONDS < deadline)); do
-    line="$(docker logs "${container}" 2>&1 | grep -o 'trusted providers: [0-9]* of [0-9]* providers bootstrapped' | head -1 || true)"
+    line="$(docker logs "${container}" 2>&1 | grep -o 'trusted providers: [0-9]* of [0-9]* providers bootstrapped' | sed -n "${n}p" || true)"
     if [[ -n "${line}" ]]; then
       echo "${line}"
       return
@@ -169,6 +184,14 @@ bootstrap_line() {
     running "${container}" || return 0
     sleep 1
   done
+}
+
+# failed_providers <container>: prints the ids of the providers whose fetch the
+# agent logged as failed, separated by spaces.
+failed_providers() {
+  local container="$1"
+  docker logs "${container}" 2>&1 | grep 'trusted providers: ' | grep -o "for provider '[^']*'" |
+    sed "s/^for provider '\\(.*\\)'\$/\\1/" | sort -u | tr '\n' ' ' | sed 's/ $//' || true
 }
 
 # health <container>: prints the status /health answers, polling until the
@@ -188,31 +211,87 @@ health() {
   echo none
 }
 
-# Behind the base image's entrypoint, as the image runs by default.
-agent="$(run_agent entrypoint)"
+BOTH="trusted providers: 2 of 2 providers bootstrapped"
+ONE="trusted providers: 1 of 2 providers bootstrapped"
+
+# The image as built.
+agent="$(run_agent image "${work}/cert")"
 containers+=("${agent}")
 line="$(bootstrap_line "${agent}")"
 status="$(health "${agent}")"
-if [[ "${line}" == "trusted providers: 2 of 2 providers bootstrapped" && "${status}" == 200 ]]; then
-  pass "${IMAGE} trusts the CA under /tmp/cert and the public CAs of its image"
+if [[ "${line}" == "${BOTH}" && "${status}" == 200 ]]; then
+  pass "${IMAGE} trusts the CA in /tmp/cert and the public CAs of its image"
 else
-  fail "${IMAGE} under the chart's restrictions logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}' and /health answered ${status}, expected 2 of 2 providers and 200. A provider that failed to load is named in the log below; 'private-ca' means the CA under /tmp/cert did not reach the trust store, 'public-ca' that the image's own CAs did not or ${PUBLIC_JWKS_URI} is unreachable. Check that the image runs the base image's entrypoint (docker inspect --format '{{.Config.Entrypoint}} {{.Config.Cmd}}' ${IMAGE}) and look for 'Error updating CA certificates store' in the log:"
+  fail "${IMAGE} logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}' and /health answered ${status}, expected 2 of 2 providers and 200. The log below names the provider that failed: 'private-ca' means the CA in /tmp/cert was not trusted, 'public-ca' that the CA bundle of the image was not or ${PUBLIC_JWKS_URI} is unreachable. The image should set SSL_CERT_DIR=/tmp/cert and SSL_CERT_FILE on its bundle; check with docker inspect --format '{{.Config.Env}}' ${IMAGE}:"
   docker logs "${agent}" 2>&1 | tail -40 >&2
 fi
-
-# The same run with the binary as the entrypoint. Without the base image's
-# entrypoint nothing builds the trust store, so this run must not become
-# healthy. If it does, the check of the default run cannot detect an image that
-# bypasses the entrypoint.
-bypass="$(run_agent bypass --entrypoint /usr/local/bin/authz-agent)"
-containers+=("${bypass}")
-line="$(bootstrap_line "${bypass}")"
-status="$(health "${bypass}")"
-if [[ "${line}" != "trusted providers: 2 of 2 providers bootstrapped" && "${status}" != 200 ]]; then
-  pass "the same run without the base image's entrypoint does not become healthy"
+comm="$(docker exec "${agent}" cat /proc/1/comm 2>/dev/null || true)"
+if [[ "${comm}" == authz-agent ]]; then
+  pass "the agent is process 1 of its container"
 else
-  fail "the same run with --entrypoint /usr/local/bin/authz-agent logged '${line}' and /health answered ${status}, so the check of the default run cannot tell whether the base image's entrypoint built the trust store"
+  fail "process 1 of the container is '${comm:-unknown}', expected authz-agent. The image should have the agent binary as its ENTRYPOINT, with no entrypoint script of the base image before it; check with docker inspect --format '{{json .Config.Entrypoint}}' ${IMAGE}"
 fi
+
+# The same run with SSL_CERT_DIR set to the empty string, which Go reads as
+# unset, so it looks for certificates in its default directories only.
+no_dir="$(run_agent no-cert-dir "${work}/cert" -e SSL_CERT_DIR=)"
+containers+=("${no_dir}")
+line="$(bootstrap_line "${no_dir}")"
+failed="$(failed_providers "${no_dir}")"
+if [[ "${line}" == "${ONE}" && "${failed}" == private-ca ]]; then
+  pass "with SSL_CERT_DIR empty, the CA in /tmp/cert is not trusted"
+else
+  fail "with -e SSL_CERT_DIR= the agent logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}' and failed providers '${failed}', expected 1 of 2 and private-ca. The run of the image as built then does not show that the CA in /tmp/cert is trusted because the image sets SSL_CERT_DIR:"
+  docker logs "${no_dir}" 2>&1 | tail -40 >&2
+fi
+
+# A restart after the CA is removed from /tmp/cert, as the kubelet removes a
+# key that leaves the Secret.
+restarted="$(run_agent restart "${work}/cert-restart")"
+containers+=("${restarted}")
+before="$(bootstrap_line "${restarted}")"
+rm "${work}/cert-restart/corporate-ca"
+docker restart -t 10 "${restarted}" >/dev/null
+line="$(bootstrap_line "${restarted}" 2)"
+failed="$(failed_providers "${restarted}")"
+if [[ "${before}" == "${BOTH}" && "${line}" == "${ONE}" && "${failed}" == private-ca ]]; then
+  pass "a CA removed from /tmp/cert is no longer trusted after a restart"
+else
+  fail "the agent logged '${before:-nothing}' before the CA was removed from /tmp/cert and '${line:-nothing}' after the restart, with failed providers '${failed}', expected 2 of 2, then 1 of 2 and private-ca. A restart should trust only what /tmp/cert holds at the new start; a copy of the CA kept in a volume of the container survives the restart:"
+  docker logs "${restarted}" 2>&1 | tail -40 >&2
+fi
+
+# A run on the volumes of a container that emptied the bundle in the image's
+# /etc/ssl/certs volume. The bundle the agent reads is a copy outside the
+# volumes, so public-ca still loads.
+emptied="$(docker run -d --name "emptied-${network}" --user 0 --entrypoint /bin/sh "${IMAGE}" \
+  -c ': >/etc/ssl/certs/ca-certificates.crt')"
+containers+=("${emptied}")
+docker wait "${emptied}" >/dev/null
+volume="$(run_agent volume "${work}/cert" --volumes-from "${emptied}")"
+containers+=("${volume}")
+line="$(bootstrap_line "${volume}")"
+if [[ "${line}" == "${BOTH}" ]]; then
+  pass "an emptied bundle in the /etc/ssl/certs volume does not change what the agent trusts"
+else
+  fail "on the volumes of a container that emptied /etc/ssl/certs/ca-certificates.crt the agent logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}', expected 2 of 2. The agent should read the bundle that SSL_CERT_FILE names outside the image's volumes; check with docker inspect --format '{{.Config.Env}}' ${IMAGE}:"
+  docker logs "${volume}" 2>&1 | tail -40 >&2
+fi
+
+# The copy of the bundle that SSL_CERT_FILE names, written to by the image's uid
+# and by a uid in the root group, as OpenShift assigns one. The root file
+# system is writable here, so only the owner and the mode of the file stop the
+# write. The write runs in a subshell, because a failed redirection of the
+# special built-in : ends the shell itself.
+for user in 10001:10001 1000770000:0; do
+  # shellcheck disable=SC2016 # expanded by the container's shell
+  if docker run --rm --user "${user}" --entrypoint /bin/sh "${IMAGE}" \
+    -c '[ -n "${SSL_CERT_FILE}" ] && [ -r "${SSL_CERT_FILE}" ] && ! (: >>"${SSL_CERT_FILE}") 2>/dev/null'; then
+    pass "uid ${user%%:*} reads the bundle that SSL_CERT_FILE names and cannot write it"
+  else
+    fail "as ${user}, the bundle that SSL_CERT_FILE names is missing, unreadable, or writable. The image should set SSL_CERT_FILE to a copy of the bundle that root owns, mode 0444; check with docker run --rm --entrypoint /bin/sh ${IMAGE} -c 'ls -l \"\$SSL_CERT_FILE\"'"
+  fi
+done
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "image CA checks: ${failures} failed" >&2

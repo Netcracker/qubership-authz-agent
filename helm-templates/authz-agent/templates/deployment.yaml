@@ -1,6 +1,4 @@
 {{- include "authz-agent.validateValues" . }}
-{{- /* Read-only on Kubernetes only, as on the platform's charts. */}}
-{{- $readOnlyRoot := and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
 # The agent as one container: the policy engine, the HTTP surface the clients
 # call, and the loops that feed the engine with the trusted providers' keys,
 # the policies and PIPs, and the agent's own token, all in one process
@@ -124,26 +122,15 @@ spec:
             defaultMode: 292
         {{- end }}
         {{- if .Values.SSL_SECRET }}
-        # The CA certificates of the environment, which the agent trusts besides
-        # the image's own; the base image's entrypoint reads them from /tmp/cert.
+        # The CA certificates of the environment (ADR-0106 R4). The agent trusts
+        # every key of the Secret that holds PEM certificates, as the files are
+        # when its container starts. Every key is readable, and a whole-volume
+        # mount, unlike a subPath one, follows a change of the Secret.
         - name: ssl-secret
           secret:
             secretName: '{{ .Values.SSL_SECRET }}'
             defaultMode: 292
         {{- end }}
-        # The base image's entrypoint writes to these at every start: the CA
-        # certificates of /tmp/cert to /usr/local/share/ca-certificates, the
-        # rebuilt trust store to /etc/ssl/certs, and, for a uid with no passwd
-        # entry, a passwd file to /app/nss. They are mounted whatever the root
-        # file system: in the image those directories are writable only by uid
-        # 10001 and the root group, and not every container runtime makes the
-        # image's VOLUMEs writable under a read-only root file system.
-        - name: ca-certificates
-          emptyDir: {}
-        - name: certs
-          emptyDir: {}
-        - name: nss
-          emptyDir: {}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
           image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
@@ -239,12 +226,14 @@ spec:
               mountPath: /tmp/cert
               readOnly: true
             {{- end }}
-            - name: ca-certificates
-              mountPath: /usr/local/share/ca-certificates
-            - name: certs
-              mountPath: /etc/ssl/certs
-            - name: nss
-              mountPath: /app/nss
+          # The pause gives the Service time to drop the Pod from its endpoints
+          # before the agent gets SIGTERM and stops accepting connections. The
+          # pause takes 10 seconds and the agent's shutdown up to 10 more, so
+          # both fit in the default grace period of 30 seconds.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "10"]
           # /health answers once the trusted providers meet the bootstrap
           # rules, and /ready once the policies have loaded as well, so a Pod
           # waiting for its policy source is held out of the Service instead
@@ -275,9 +264,9 @@ spec:
               ephemeral-storage: '{{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_LIMIT }}'
           securityContext:
             allowPrivilegeEscalation: false
-            # The base image's entrypoint writes only to the ca-certificates,
-            # certs, and nss volumes, and the agent writes nothing.
-            readOnlyRootFilesystem: {{ $readOnlyRoot }}
+            # Read-only on Kubernetes only, as on the platform's charts: the
+            # container writes nothing to its file system.
+            readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
             seccompProfile:
               type: RuntimeDefault
             capabilities:

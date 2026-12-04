@@ -13,7 +13,7 @@
 #                        over the package's cases, the json-path-comparison
 #                        queries, and the calls Jayway's own tests make
 #                        (Makefile jayway-suite-calls, test-jayway)
-#   kind-e2e             the agent image run with a CA under /tmp/cert
+#   kind-e2e             the agent image run with a CA in /tmp/cert
 #                        (test/scripts/test-image-ca.sh), then the test stand
 #                        and the two charts installed on a kind cluster with
 #                        Helm 4, and the runtime suite run against them
@@ -240,7 +240,7 @@ jobs:
       - name: Build and load images
         run: make e2e-images
 
-      - name: Check that the agent image trusts a CA under /tmp/cert
+      - name: Check that the agent image trusts a CA in /tmp/cert
         run: bash test/scripts/test-image-ca.sh local/authz-agent:ci
 
       - name: Deploy the harness
