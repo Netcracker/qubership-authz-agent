@@ -596,13 +596,17 @@ func TestPolicyIsRefusedUnlessItsFieldsAreComplete(t *testing.T) {
 		{"a role that is an object", policy(`,"roles":["R",{"a":1}]`), `role 1 is {"a":1}, want a text, a number, or a boolean`},
 		{"a role that is a list", policy(`,"roles":[["R"]]`), `role 0 is ["R"], want a text, a number, or a boolean`},
 		{"a role with a single quote", policy(`,"roles":["O'Brien"]`),
-			`roles ["O'Brien"]: the agent does not read it back from the target subject.roles CONTAINS ANY 'O'Brien'`},
+			`roles ["O'Brien"]: a ' in a role ends the quoted text of the target subject.roles CONTAINS ANY 'O'Brien', ` +
+				`so the agent cannot read the value back from it; write a role without '`},
 		{"a role with a quoted comma", policy(`,"roles":["R','S"]`),
-			`roles ["R','S"]: the agent does not read it back from the target subject.roles CONTAINS ANY 'R','S'`},
+			`roles ["R','S"]: a ' in a role ends the quoted text of the target subject.roles CONTAINS ANY 'R','S', ` +
+				`so the agent cannot read the value back from it; write a role without '`},
 		{"a resourceType with a single quote", policy(`,"resourceType":"D'x"`),
-			`resourceType "D'x": the agent does not read it back from the target resourceType == 'D'x'`},
+			`resourceType "D'x": a ' in the resourceType ends the quoted text of the target resourceType == 'D'x', ` +
+				`so the agent cannot read the value back from it; write the resourceType without '`},
 		{"an operation with a single quote", policy(`,"operation":"RE'AD"`),
-			`operation "RE'AD": the agent does not read it back from the target operation == 'RE'AD'`},
+			`operation "RE'AD": a ' in the operation ends the quoted text of the target operation == 'RE'AD', ` +
+				`so the agent cannot read the value back from it; write the operation without '`},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, policiesPath+"billing", tc) })
 	}
