@@ -28,15 +28,13 @@ var tenantsDesc = prometheus.NewDesc("authz_agent_policy_tenants",
 	[]string{"snapshot"}, nil)
 
 // failingDesc answers whether a tenant serves a snapshot with a part the
-// agent cannot evaluate: a decision that depends on such a part is denied
-// with the decision unknown, and the load warns of the part only once,
-// when it first appears. It counts the tenants the public /health counts
-// as failing; such a tenant is also counted as current or stale by
-// tenantsDesc.
+// agent cannot evaluate, a [authz-agent/internal/regogen.Failure], which
+// the load warns of only once, when it first appears. It counts the
+// tenants the public /health counts as failing; such a tenant is also
+// counted as current or stale by tenantsDesc.
 var failingDesc = prometheus.NewDesc("authz_agent_policy_tenants_failing",
 	"Tenants of the last policy load whose published snapshot has a part the agent cannot evaluate, listed "+
-		"under failures on the internal /health: a decision that depends on such a part is denied with the "+
-		"decision unknown.",
+		"under failures on the internal /health.",
 	nil, nil)
 
 // Collector exports the gauges authz_agent_policy_tenants and

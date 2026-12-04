@@ -900,8 +900,9 @@ func TestAFailedConditionDeniesEveryRowUnlessAKnownOperandSettlesIt(t *testing.T
 // number on the left of the comparison. On the right, a number is unknown
 // against some classes of the row value only; the filter has no leaf for
 // those rows and leaves them to the rule. A comparison of two paths and a PIP
-// that answers a list of strings leave no row unknown, so the filter is the
-// rule's own predicate.
+// that answers a list of strings leave no row unknown, so the probe rule,
+// which has no predicate, denies no row, and the filter is the predicate of
+// the sibling rule open.
 func TestAComparisonUnknownOnEveryRowDeniesEveryRow(t *testing.T) {
 	open := answerOf("doc.allowed.eq(1)", `{"allowed": 1}`, "allowed==1", "allowed=1")
 	for _, tc := range []struct {

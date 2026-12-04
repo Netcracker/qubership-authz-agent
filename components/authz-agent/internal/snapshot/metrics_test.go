@@ -55,7 +55,7 @@ func TestTheCollectorCountsTheTenantsWithAFailure(t *testing.T) {
 	loadUnchecked(t, r, ``, set("a", "resource.a MATCH a)|(b"), set("b", broken), set("c", "true"), set("d", broken))
 
 	const want = `
-# HELP authz_agent_policy_tenants_failing Tenants of the last policy load whose published snapshot has a part the agent cannot evaluate, listed under failures on the internal /health: a decision that depends on such a part is denied with the decision unknown.
+# HELP authz_agent_policy_tenants_failing Tenants of the last policy load whose published snapshot has a part the agent cannot evaluate, listed under failures on the internal /health.
 # TYPE authz_agent_policy_tenants_failing gauge
 authz_agent_policy_tenants_failing 2
 `
