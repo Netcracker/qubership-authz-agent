@@ -16,6 +16,9 @@ package regobuiltins
 
 import "testing"
 
+// CheckURL refuses what java.net.URI of JDK 21 refuses in a url, among it
+// every Unicode space and every control from U+0080 to U+009F, and takes any
+// other character above U+007F as written.
 func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 	for _, tc := range []struct{ name, url, want string }{
 		{"an http url", "http://g/x", ""},
@@ -37,6 +40,17 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 		{"a pipe", "http://g/a|b", `the url holds "|", which a url may not hold`},
 		{"a second #", "http://g/x#a#b", "the url holds a second #"},
 		{"a % that starts no escape", "http://g/50%", `the url does not parse: invalid URL escape "%"`},
+		{"a no-break space, Zs", "http://g/a\u00a0b", `the url holds '\u00a0', which a url may not hold`},
+		{"an ideographic space in the query, Zs", "http://g/a?x=\u3000", `the url holds '\u3000', which a url may not hold`},
+		{"a line separator, Zl", "http://g/a\u2028b", `the url holds '\u2028', which a url may not hold`},
+		{"a paragraph separator, Zp", "http://g/a\u2029b", `the url holds '\u2029', which a url may not hold`},
+		{"the first control above U+007F", "http://g/a\u0080b", `the url holds '\u0080', which a url may not hold`},
+		{"a next-line control", "http://g/a\u0085b", `the url holds '\u0085', which a url may not hold`},
+		{"the last control above U+007F", "http://g/a\u009fb", `the url holds '\u009f', which a url may not hold`},
+		{"the first visible character past the controls", "http://g/a\u00a1b", ""},
+		{"a letter with an accent", "http://g/\u00e9", ""},
+		{"a zero-width space, which is a format character, not a space", "http://g/a\u200bb", ""},
+		{"a character outside the BMP", "http://g/a\U0001f600b", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ""
