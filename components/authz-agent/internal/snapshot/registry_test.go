@@ -595,8 +595,8 @@ const cannotEvaluate = `policies: tenant a: the agent cannot evaluate a part, li
 	`a decision that depends on it denies with a reason that starts with "PIP resolution failed": `
 
 // A load warns of each element the export leaves out, each element that
-// names no tenant, and each part of a published snapshot that fails
-// permanently; a later load warns only of what the previous one did not
+// names no tenant, and each part of a published snapshot that the agent
+// cannot evaluate; a later load warns only of what the previous one did not
 // have, whatever the position of the element in the export.
 func TestALoadWarnsOfWhatItLeavesOutOnce(t *testing.T) {
 	w := &warnings{}

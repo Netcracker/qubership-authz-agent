@@ -974,8 +974,8 @@ components:
         failing:
           type: integer
           description: |
-            Tenants whose published policies have a part that fails
-            permanently, which the internal /health lists under failures.
+            Tenants whose published policies have a part the agent cannot
+            evaluate, which the internal /health lists under failures.
     LegacyErrorResponse:
       type: object
       additionalProperties: false
