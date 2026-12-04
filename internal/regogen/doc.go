@@ -57,12 +57,7 @@
 //
 // # Failing as a source
 //
-// A PIP whose call failed fails as a source: a rule that applies and whose
-// condition the failed value leaves undefined denies the resource, whatever
-// the other rules give. An undeclared PIP and an iterate whose permission
-// scope failed fail in the same way where they are reached. A set or a
-// policy the agent cannot evaluate, such as a set the legacy service never
-// evaluates, does not fail as a source: its bounds are deny and permit, so
-// it denies the resource only where the answer depends on it. [Failure]
-// lists the parts of both kinds.
+// A PIP whose call failed and a permission scope that failed are failed
+// values. What a failed value, and a part the agent cannot evaluate, do to
+// a decision is the rule [Failure] states (ADR-0098 R11).
 package regogen

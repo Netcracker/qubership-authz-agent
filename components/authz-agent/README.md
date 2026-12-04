@@ -96,14 +96,8 @@ of a PIP, the entitlements service, or the permission scope carries it in `X-Req
 then. On the internal port, its `snapshots` member lists each tenant of the last policy load: whether it is `ready`, the
 snapshot it answers from, the sets, policies, and PIPs it cannot evaluate (`failures`), what the load left out
 (`dropped`), and the `rejected` reason of a candidate that was not published; its `orphans` member lists the elements
-that name no tenant. A check request whose decision depends on a part listed under `failures` is denied with a reason
-that starts with `PIP resolution failed:` and lists, sorted, the sources the denial may rest on: the PIPs whose call
-failed during the request, the sources that failed before evaluation, such as `subject.entitledResources` when no
-entitlements URL is set and no call is made, and every part under `failures` that a check request reads, a policy as
-`policy <id>` and a set as `set <id>`, as in `PIP resolution failed: policy p, subject.g`. The rest of the tenant is
-served. A part marked `"filter": true`, such as a parameter of a customPredicate, is read only by check/filter: a
-filter request that reaches it answers DENY, and a check request neither depends on it nor names it in its reason.
-A load writes a warning for each
+that name no tenant. How a request is decided over a part under `failures` is in
+[Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate). A load writes a warning for each
 element under `orphans` or `dropped`, each part under `failures`, and each tenant whose candidate is rejected, unless
 the previous load had the same one. An element is the same when its kind, its ID, and the reason match, whatever its
 position in the document; the warning and `/health` name a set or a PIP declaration by its position in this load's
@@ -229,13 +223,31 @@ warnings of followed redirects and refused urls, and up to 1024 PIPs whose failu
 bound writes no warning for a new one. A PIP that redirects at all should have its url set to the final address, the one
 that answers 200.
 
+### Parts the agent cannot evaluate
+
+The internal `/health` lists under `failures` each part of a tenant that the agent cannot evaluate, such as a PIP the
+tenant does not declare, a PIP whose url gets no value, an isolated set or policy, or a set the legacy service never
+evaluates. The rest of the tenant is served, and the part decides a check request as its kind does:
+
+- A PIP under `failures` is a failed value, as a PIP whose call failed is: a rule whose condition depends on it denies
+  the resource, whatever the other rules give.
+- A set or a policy under `failures` has an unknown decision: a resource whose answer depends on it is denied, and one
+  that the other parts decide whatever it gives is decided by them.
+
+The reason of such a denial starts with `PIP resolution failed:` and lists, sorted, the sources the denial may rest on:
+the PIPs whose call failed during the request, the sources that failed before evaluation, such as
+`subject.entitledResources` when no entitlements URL is set and no call is made, and every part under `failures` that a
+check request reads, a policy as `policy <id>` and a set as `set <id>`, as in
+`PIP resolution failed: policy p, subject.g`. A part marked `"filter": true`, such as a parameter of a customPredicate,
+is read only by check/filter: a filter request that reaches it answers DENY, and a check request neither depends on it
+nor names it in its reason.
+
 ### Policy data the agent isolates or rejects
 
 A `target`, `condition`, `combiningAlgorithm`, `effect`, `status`, `type`, or `ruleType` that is empty or holds only
 characters up to U+0020 isolates its node: a field of a rule or a policy isolates the policy, and a field of a set
-isolates the set. The node's decision is unknown: a check request whose answer depends on it is denied with the
-decision unknown, one that another node permits whatever the node gives is allowed, and `/health` lists it with the
-reason `the <field> is blank`, after the rule that holds it where a rule does, as in
+isolates the set. The node is a part the agent cannot evaluate
+([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)), and `/health` lists it with the reason `the <field> is blank`, after the rule that holds it where a rule does, as in
 `isolated: rule "r1": the condition is blank`. Leave the field out instead to get its default. Issue
 [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of legacy's answer.
 
@@ -299,8 +311,7 @@ The regular expression a pattern stands for follows the RE2 syntax of the Go `re
 pattern that this syntax refuses, such as `a)|(b` or the backreference `(a)\1`, leaves its policy out of
 the evaluation: the decision of the policy, or of the set whose target holds the pattern, is unknown under its target,
 and the tenant's other policies are evaluated as usual. A set of simplified policies with such a pattern in a condition
-has an unknown decision as a whole. A decision that depends on it is denied with a reason that starts with
-`PIP resolution failed`; one that the other policies decide whatever it gives is decided by them.
+is a part the agent cannot evaluate as a whole ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
 The tenant then counts as `failing`, and the internal `/health` names the set, the policy, and the pattern under
 `failures`.
 

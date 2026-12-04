@@ -45,11 +45,8 @@ type TenantHealth struct {
 	// cannot evaluate, as [regogen.Failure] describes them: a set the legacy
 	// service never evaluates, a PIP the tenant does not declare, and the
 	// like. On check/resource, a resource whose answer depends on such a part
-	// is denied with a reason that starts with [ReasonUnknown]. A PIP of them
-	// is a failed value: a rule whose condition depends on it denies the
-	// resource, whatever the other rules give. A set or a policy of them has
-	// an unknown decision: where the other parts decide the resource
-	// whichever decision it has, they decide it. A part marked
+	// is denied with a reason that starts with [ReasonUnknown], under the
+	// rule [regogen.Failure] states for each kind of part. A part marked
 	// [Failure.Filter] is read by check/filter alone, which answers for it as
 	// [regogen.Failure.Filter] says. The rest of the tenant is served.
 	Failures []Failure `json:"failures,omitempty"`
