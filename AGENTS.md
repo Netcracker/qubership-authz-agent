@@ -32,7 +32,9 @@ remove that cost (#432).
 
 Until the pull requests on tokens merge (#159, #168, #175, #201, #202, #203, #208, #279, #329, #330, #332, #338), a
 review of another pull request leaves out findings about the subject's token, the agent's token, and M2M: those pull
-requests change that code.
+requests change how a token is verified and what the verification returns, which every such finding depends on. A
+finding set aside this way that a change leaves unmet goes to an issue, and the description of that change names the
+issue under `Defers:`.
 
 Tests: Go `testing` from the standard library, with `testing/synctest` for code that waits on goroutines or timers. testify is used only in `test/integration/testify` and `test/parity/suite`, and go-cmp only in `test/parity/suite`; new tests elsewhere use neither. Mutation: mutago, through `make mutation-diff`.
 
