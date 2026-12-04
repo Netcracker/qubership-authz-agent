@@ -468,7 +468,9 @@ const maxSourceBody = 32 << 20
 // fetch gets path under the source URL, following the redirects
 // [httpclient.Check] admits. Its errors name the URL of the request that
 // failed or answered, a redirect target included, as [urltext.Shown] shows
-// it. A 2xx body longer than [maxSourceBody] fails the fetch.
+// it; a redirect it does not follow fails with the
+// [*httpclient.RedirectError], which names the URL that redirected, and the
+// setting to change. A 2xx body longer than [maxSourceBody] fails the fetch.
 func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.SourceURL+path, nil)
 	if err != nil {
@@ -480,6 +482,10 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, at, err := httpclient.Do(p.client, req)
+	if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		return nil, keyed(path+" transport "+transportClass(err),
+			fmt.Errorf("%w; set AUTHZ_PAP_CLIENT_SOURCE_URL to the address that answers", err))
+	}
 	if err != nil {
 		return nil, keyed(path+" transport "+transportClass(err), urltext.Error(err))
 	}

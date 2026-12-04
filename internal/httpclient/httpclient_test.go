@@ -326,10 +326,11 @@ func TestDo_NamesTheURLAtWhichTheRequestFailed(t *testing.T) {
 	}
 }
 
-// The error of a refused redirect names the Location resolved against the
-// url that answered, with its password masked, where net/http puts the
-// Location header as it came.
-func TestDo_NamesTheResolvedLocationOfARefusedRedirect(t *testing.T) {
+// The error of a refused redirect names the url that got the redirect, its
+// status, and the origin of the Location, and Do returns the Location
+// resolved against that url, where net/http names the Location header as
+// it came, relative or with a password.
+func TestDo_NamesTheRedirectingURLAndTheLocationOfARefusedRedirect(t *testing.T) {
 	// a relative Location, refused as the 6th redirect
 	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/hop", http.StatusFound)
@@ -340,21 +341,42 @@ func TestDo_NamesTheResolvedLocationOfARefusedRedirect(t *testing.T) {
 	t.Cleanup(other.Close)
 	withPassword := strings.Replace(other.URL, "http://", "http://reader:s3cret@", 1) + "/to?tenant=a"
 	moved, _ := server(t, http.StatusFound, func(*httptest.Server) string { return withPassword })
-	for _, tc := range []struct{ name, url, want string }{
-		{"a relative Location", loop.URL + "/from", loop.URL + "/hop"},
+	for _, tc := range []struct{ name, url, wantErr, wantAt string }{
+		{"a relative Location", loop.URL + "/from",
+			loop.URL + "/hop answered 302 with a redirect to " + loop.URL + ", which is not followed: more than 5 redirects",
+			loop.URL + "/hop"},
 		{"a Location with a password", moved.URL + "/from",
+			moved.URL + "/from answered 302 with a redirect to " + other.URL + ", which is not followed: another port",
 			strings.Replace(other.URL, "http://", "http://reader:xxxxx@", 1) + "/to?tenant=a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, at, err := send(t, http.MethodGet, tc.url, "")
 
-			if err == nil || !strings.Contains(err.Error(), `Get "`+tc.want+`"`) || strings.Contains(err.Error(), "s3cret") {
-				t.Errorf("GET %s: error %v; want it to name %s", tc.url, err, tc.want)
+			if _, ok := errors.AsType[*RedirectError](err); !ok || err.Error() != tc.wantErr {
+				t.Errorf("GET %s: error %v, want the *RedirectError %q", tc.url, err, tc.wantErr)
 			}
-			if at.Redacted() != tc.want {
-				t.Errorf("GET %s: at = %s, want %s", tc.url, at.Redacted(), tc.want)
+			if at.Redacted() != tc.wantAt {
+				t.Errorf("GET %s: at = %s, want %s", tc.url, at.Redacted(), tc.wantAt)
 			}
 		})
+	}
+}
+
+// The text of a RedirectError keeps each url it names to 256 bytes and
+// names neither the user information nor the query of the url that got the
+// redirect, so a server's Location of any length cannot grow a message.
+func TestRedirectError_ClipsTheURLsItNames(t *testing.T) {
+	long := strings.Repeat("h", 10000)
+	e := &RedirectError{Refusal: Refusal{Why: "another host", Outcome: OutcomeAnotherHost},
+		From:     mustURL(t, "http://reader:s3cret@pap:8080/"+strings.Repeat("p", 10000)+"?tenant=a"),
+		Status:   http.StatusFound,
+		Location: mustURL(t, "http://"+long+"/to?x=1")}
+
+	want := "http://pap:8080/" + strings.Repeat("p", MaxURLText-len("http://pap:8080/")) +
+		"... answered 302 with a redirect to http://" + long[:MaxURLText-len("http://")] +
+		"..., which is not followed: another host"
+	if got := e.Error(); got != want {
+		t.Errorf("Error() of a redirect from a 10000-byte path to a 10000-byte host =\n%.400s\nwant\n%.400s", got, want)
 	}
 }
 
@@ -455,6 +477,22 @@ func TestDo_NamesEachURLWhereTheTransportReusesAResponse(t *testing.T) {
 		if err != nil || at.String() != u {
 			t.Errorf("HEAD %s: at = %v, error %v; want %s", u, at, err, u)
 		}
+	}
+}
+
+// Clip keeps a text of 256 bytes, cuts one of 257, and drops a character
+// that the cut would split.
+func TestClip_CutsPast256BytesOnACharacter(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"256 bytes", strings.Repeat("a", 256), strings.Repeat("a", 256)},
+		{"257 bytes", strings.Repeat("a", 257), strings.Repeat("a", 256) + "..."},
+		{"a 2-byte character across byte 256", strings.Repeat("a", 255) + "é", strings.Repeat("a", 255) + "..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Clip(tc.in); got != tc.want {
+				t.Errorf("Clip(%d bytes) = %q, want %q", len(tc.in), got, tc.want)
+			}
+		})
 	}
 }
 

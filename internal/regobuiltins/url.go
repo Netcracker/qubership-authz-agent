@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+
+	"authz-agent/internal/httpclient"
 	"strings"
 )
 
@@ -51,7 +53,7 @@ func CheckURL(s string) error {
 	case u.Scheme == "":
 		return errors.New("the url has no scheme; a call is made over http or https")
 	case u.Scheme != "http" && u.Scheme != "https":
-		return fmt.Errorf("the url has the scheme %s; a call is made over http or https", clip(u.Scheme))
+		return fmt.Errorf("the url has the scheme %s; a call is made over http or https", httpclient.Clip(u.Scheme))
 	case u.Hostname() == "":
 		return errors.New("the url names no host")
 	}

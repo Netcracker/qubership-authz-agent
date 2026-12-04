@@ -742,7 +742,8 @@ func TestPull_LogsTheSourceURLWithoutItsPassword(t *testing.T) {
 }
 
 // A fetch that fails names the URL it failed at as the log does, without a
-// password: the source URL, or the target of a redirect from it.
+// password: the source URL, or the URL that answered with a redirect the
+// fetch refuses.
 func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -756,9 +757,9 @@ func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 	t.Cleanup(redirecting.Close)
 	for _, tc := range []struct{ name, source, want string }{
 		{"a source that does not answer", "http://reader:s3cret@" + dead, "Get http://reader:xxxxx@" + dead + "/x: "},
-		{"a redirect target that does not answer",
+		{"a refused redirect to a Location with a password",
 			strings.Replace(redirecting.URL, "http://", "http://reader:s3cret@", 1),
-			"Get http://other:xxxxx@" + dead + "/moved: "},
+			redirecting.URL + "/x answered 302 with a redirect to http://" + dead + ", which is not followed: "},
 		{"a source URL that does not parse", "http://reader:s3cret@h:port/",
 			"get /x from the source: the source URL does not parse"},
 		{"a password that starts with #", "http://reader:#s3cret@" + dead, "Get " + urltext.Hidden + ": "},
@@ -894,7 +895,8 @@ func TestPull_ReportsARunOfFailuresWhenItStartsChangesAndEnds(t *testing.T) {
 // A fetch follows a redirect on the origin of the source with the token,
 // and an error of the answer names the redirect target; a redirect to
 // another port of the host gets no request, so the token stays with the
-// source.
+// source, and its error names the url that redirected and the setting to
+// change.
 func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 	var elsewhere []string
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -913,7 +915,8 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 		{"a route of the source whose answer breaks off", func(src *httptest.Server) string { return src.URL + "/short" },
 			"read response from <src>/short: unexpected EOF", []string{"Bearer agent-token"}},
 		{"another port of the host", func(*httptest.Server) string { return other.URL + "/moved" },
-			"Get " + other.URL + "/moved: redirect to " + other.URL + " not followed: another port", nil},
+			"<src>/x answered 302 with a redirect to " + other.URL + ", which is not followed: another port; " +
+				"set AUTHZ_PAP_CLIENT_SOURCE_URL to the address that answers", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var auth []string

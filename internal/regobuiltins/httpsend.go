@@ -481,7 +481,7 @@ type sent struct {
 	// that still reads it fails closed.
 	abandoned bool
 	// cause is why a call that got an answer failed, empty for any other
-	// call: the condition of a [RedirectError] for a redirect the call does
+	// call: the condition of an [httpclient.RedirectError] for a redirect the call does
 	// not follow, and the status of an answer whose status [StatusRead]
 	// does not read. It names no url.
 	cause string
@@ -519,7 +519,7 @@ func send(ctx context.Context, a *ast.Term) sent {
 	}
 	r := sent{failed: true}
 	_, r.abandoned = errors.AsType[*abandonedError](err)
-	if re, ok := errors.AsType[*RedirectError](err); ok {
+	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 		r.cause = fmt.Sprintf("PIP %q: redirect not followed: %s", req.PIP, re.Why)
 	}
 	err = fmt.Errorf("nc.http.send %s %s%s: %w", req.method(), shownURL(req.URL), req.pipText(), err)
@@ -655,9 +655,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if h.Client != nil {
 		transport = h.Client.Transport
 	}
-	hc := httpclient.New(0, transport, func(next *http.Request, via []*http.Request, refused *httpclient.Refusal) {
+	hc := httpclient.New(0, transport, func(next *http.Request, via []*http.Request, refused *httpclient.RedirectError) {
 		if refused != nil {
-			h.Log.record(src, redirectError(refused, next.URL), via[0].URL, next.URL)
+			h.Log.record(src, refused, via[0].URL, next.URL)
 			return
 		}
 		h.Log.record(src, nil, via[0].URL, next.URL)
@@ -668,15 +668,15 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// fail records a call that failed in outcome at the url at, err not
 	// naming the url.
 	fail := func(outcome string, err error) {
-		h.Log.failed(src, outcome, outcome+" "+origin(at), func() string {
+		h.Log.failed(src, outcome, outcome+" "+httpclient.Origin(at), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
-				src, shownPIPURL(at), err)
+				src, httpclient.ShownURL(at), err)
 		})
 	}
 	if err != nil {
-		if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 			// the hook recorded it
-			return nil, true, codeRedirect, redirectError(&re.Refusal, re.Location)
+			return nil, true, codeRedirect, err
 		}
 		if abandoned(err) {
 			// no outcome: the PIP did nothing wrong

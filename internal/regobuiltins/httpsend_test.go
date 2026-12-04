@@ -761,12 +761,12 @@ func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 	for _, tc := range []struct {
 		name, url, want string
 	}{
-		{"another host", fromHTTP.URL, "redirect to " + otherHost + " not followed: another host"},
-		{"another port", toAnotherPort.URL, "redirect to " + target.URL + " not followed: another port"},
+		{"another host", fromHTTP.URL, " answered 302 with a redirect to " + otherHost + ", which is not followed: another host"},
+		{"another port", toAnotherPort.URL, " answered 302 with a redirect to " + target.URL + ", which is not followed: another port"},
 		{"http to https on another port", toHTTPSOnItsPort.URL,
-			"redirect to " + tlsTarget.URL + " not followed: another scheme"},
-		{"http to https on port 443", toHTTPS.URL, "redirect to https://127.0.0.1 not followed: another scheme"},
-		{"https to http", fromHTTPS.URL, "redirect to " + target.URL + " not followed: another scheme"},
+			" answered 302 with a redirect to " + tlsTarget.URL + ", which is not followed: another scheme"},
+		{"http to https on port 443", toHTTPS.URL, " answered 302 with a redirect to https://127.0.0.1, which is not followed: another scheme"},
+		{"https to http", fromHTTPS.URL, " answered 302 with a redirect to " + target.URL + ", which is not followed: another scheme"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got = nil
@@ -774,8 +774,8 @@ func TestHTTPSend_RefusesARedirectOffTheHostPortOrScheme(t *testing.T) {
 
 			_, err := sendEval(t, ctx, `nc.http.send({"url": "`+tc.url+`"})`)
 
-			if err == nil || !strings.HasSuffix(err.Error(), tc.want) {
-				t.Errorf("nc.http.send(%s) = error %v, want one that ends with %q", tc.url, err, tc.want)
+			if want := tc.url + tc.want; err == nil || !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("nc.http.send(%s) = error %v, want one that ends with %q", tc.url, err, want)
 			}
 			if len(got) != 0 {
 				t.Errorf("the Location received %+v, want no request", got)
