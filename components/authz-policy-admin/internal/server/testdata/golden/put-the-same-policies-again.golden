@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+{"count":2,"domain":"BSS","hash":"aba91e8881a54f47","revision":2,"status":"updated"}
