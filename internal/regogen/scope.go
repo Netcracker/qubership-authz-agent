@@ -169,7 +169,7 @@ func scopeAnswer(resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
 				if !ok {
 					return nil, false
 				}
-				k := firstTruthy(item, "key", "name", "scopeKey")
+				k := pyOr(item, "key", "name", "scopeKey")
 				var vals []jsonvalue.Value
 				if v := firstTruthy(item, "values", "value"); v != nil {
 					if vals, ok = pyIter(v); !ok {
@@ -192,8 +192,8 @@ func scopeAnswer(resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
 				case string:
 					a[k] = ids
 				case []jsonvalue.Value, *jsonvalue.Object:
-					// Python cannot hash a list or a dict, so the grant
-					// cannot hold the key, and the scope fails
+					// Python cannot hash a list or a dict, empty or not, so
+					// the grant cannot hold the key, and the scope fails
 					return nil, false
 				}
 				// a key of another type is no key a condition names
@@ -213,6 +213,17 @@ func firstTruthy(o *jsonvalue.Object, keys ...string) jsonvalue.Value {
 		}
 	}
 	return nil
+}
+
+// pyOr returns the value of o[keys[0]] or o[keys[1]] or ... under Python's
+// or: the first member among keys that Python counts true, else the last
+// one as it stands, nil where o has no such member.
+func pyOr(o *jsonvalue.Object, keys ...string) jsonvalue.Value {
+	if v := firstTruthy(o, keys...); v != nil {
+		return v
+	}
+	v, _ := o.Get(keys[len(keys)-1])
+	return v
 }
 
 // pyIndex returns v[key] as Python reads it on a JSON value: false for a

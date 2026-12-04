@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -39,6 +40,17 @@ func TestScopeAnswer_ReadsOneGrantPerPolicy(t *testing.T) {
 		}
 		return out
 	}
+	// withRegion is the answer of one grant that holds the key fields of
+	// keys with the value d1, and the key region with the value eu
+	withRegion := func(keys string) *ast.Term {
+		item := strings.TrimSuffix(keys, "}")
+		if item != "{" {
+			item += ", "
+		}
+		return entAnswer(200, `{"permissionScope": [{"policies": [{"scopeItems": [`+item+`"values": [{"id": "d1"}]},
+			{"key": "region", "values": [{"id": "eu"}]}]}]}]}`)
+	}
+	region := []map[string][]jsonvalue.Value{{"region": ids("eu")}}
 	for _, tc := range []struct {
 		name string
 		resp *ast.Term
@@ -88,6 +100,30 @@ func TestScopeAnswer_ReadsOneGrantPerPolicy(t *testing.T) {
 			`{"permissionScope": [{"policies": [{"scopeItems": [{"key": 5, "values": [{"id": "d1"}]},
 				{"key": "region", "values": [{"id": "eu"}]}]}]}]}`),
 			[]map[string][]jsonvalue.Value{{"region": ids("eu")}}, true},
+		// the key is the value of key or name or scopeKey under Python's or:
+		// the first operand Python counts true, else scopeKey as it stands,
+		// and a list or an object there, empty or not, fails the scope
+		{"scopeKey an empty list after a false key and name", withRegion(`{"key": false, "name": 0, "scopeKey": []}`), nil, false},
+		{"scopeKey an empty object after an empty key and a null name", withRegion(`{"key": "", "name": null, "scopeKey": {}}`), nil, false},
+		{"name a list", withRegion(`{"name": ["k"]}`), nil, false},
+		{"name an object", withRegion(`{"name": {"a": 1}}`), nil, false},
+		{"scopeKey a list", withRegion(`{"scopeKey": ["k"]}`), nil, false},
+		{"scopeKey an object", withRegion(`{"scopeKey": {"a": 1}}`), nil, false},
+		{"scopeKey an empty string", withRegion(`{"scopeKey": ""}`),
+			[]map[string][]jsonvalue.Value{{"": ids("d1"), "region": ids("eu")}}, true},
+		{"name a string", withRegion(`{"name": "s"}`),
+			[]map[string][]jsonvalue.Value{{"s": ids("d1"), "region": ids("eu")}}, true},
+		{"scopeKey null", withRegion(`{"scopeKey": null}`), region, true},
+		{"scopeKey false", withRegion(`{"scopeKey": false}`), region, true},
+		{"scopeKey zero", withRegion(`{"scopeKey": 0}`), region, true},
+		{"key an empty list alone", withRegion(`{"key": []}`), region, true},
+		{"key an empty object alone", withRegion(`{"key": {}}`), region, true},
+		{"name an empty list alone", withRegion(`{"name": []}`), region, true},
+		{"name an empty object before a zero scopeKey", withRegion(`{"name": {}, "scopeKey": 0}`), region, true},
+		{"key an empty list before a string scopeKey", withRegion(`{"key": [], "scopeKey": "s"}`),
+			[]map[string][]jsonvalue.Value{{"s": ids("d1"), "region": ids("eu")}}, true},
+		{"key a string before an empty list scopeKey", withRegion(`{"key": "s", "scopeKey": []}`),
+			[]map[string][]jsonvalue.Value{{"s": ids("d1"), "region": ids("eu")}}, true},
 		{"a value without an id", entAnswer(200,
 			`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": [{"x": 1}]}]}]}]}`), nil, false},
 		{"400", entAnswer(400, `{}`), nil, false},
