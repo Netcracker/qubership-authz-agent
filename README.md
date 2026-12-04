@@ -217,6 +217,8 @@ opa test policies/
 
 ```sh
 bash test/scripts/test-chart-render.sh
+# The agent against its chart, with the helm on PATH
+go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 ```
 
 ### Integration test suite
