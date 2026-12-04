@@ -408,8 +408,11 @@ func TestACustomPredicateParameterThatDeniesEveryRowFailsItsPolicy(t *testing.T)
 // that a condition reaches is not: an undeclared PIP that both a condition
 // and a predicate read fails once, unmarked, so check/resource still names it
 // among the causes of a denial, in either order of the condition and the
-// predicate in the rule.
+// predicate in the rule. So does a declared PIP whose url reads the resource,
+// which no call puts in: the generator checks a declaration once for a
+// predicate and once for a condition.
 func TestAFailureOfAPredicateIsMarkedAsTheFilters(t *testing.T) {
+	const resourceURL = `{"tenantId": "t1", "name": "subject.nos", "pipType": "GENERAL", "url": "http://h/${resource.a}"}`
 	rule := func(fields string) string {
 		return `{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
 			"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p1",
@@ -421,18 +424,25 @@ func TestAFailureOfAPredicateIsMarkedAsTheFilters(t *testing.T) {
 		// check and filter count the failures not marked Filter and
 		// those marked
 		check, filter int
+		// pips declares subject.nos, which is undeclared where empty
+		pips string
 	}{
-		{"a predicate", `"rsqlPredicate": "c==${subject.nos}"`, 0, 1},
-		{"a condition", `"condition": "subject.nos == 'x'"`, 1, 0},
+		{"a predicate", `"rsqlPredicate": "c==${subject.nos}"`, 0, 1, ""},
+		{"a condition", `"condition": "subject.nos == 'x'"`, 1, 0, ""},
 		{"a condition and a predicate", `"condition": "subject.nos == 'x'", "rsqlPredicate": "c==${subject.nos}"`,
-			1, 0},
+			1, 0, ""},
 		{"a predicate and a condition", `"rsqlPredicate": "c==${subject.nos}", "condition": "subject.nos == 'x'"`,
-			1, 0},
+			1, 0, ""},
 		{"a predicate and a condition in two rules", `"rsqlPredicate": "c==${subject.nos}"}, {"ruleId": "r2",
-			"target": "true", "effect": "ALLOW", "tenantId": "t1", "condition": "subject.nos == 'x'"`, 1, 0},
+			"target": "true", "effect": "ALLOW", "tenantId": "t1", "condition": "subject.nos == 'x'"`, 1, 0, ""},
+		{"a predicate over a url that reads the resource", `"rsqlPredicate": "c==${subject.nos}"`, 0, 1, resourceURL},
+		{"a condition over a url that reads the resource", `"condition": "subject.nos == 'x'"`, 1, 0, resourceURL},
+		{"a condition and a predicate over a url that reads the resource",
+			`"condition": "subject.nos == 'x'", "rsqlPredicate": "c==${subject.nos}"`, 1, 0, resourceURL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+rule(tc.fields)+`]}`), []byte(`{"pips": []}`))
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+rule(tc.fields)+`]}`),
+				[]byte(`{"pips": [`+tc.pips+`]}`))
 			if err != nil {
 				t.Fatalf("FromRegular: %v", err)
 			}
