@@ -18,6 +18,7 @@ package tenantmanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -78,8 +79,10 @@ func New(baseURL string, timeout time.Duration, transport http.RoundTripper) *Cl
 // errors name the url of the request that failed or answered, a redirect
 // target included, as [urltext.Shown] shows it: a transport error is the
 // error of [httpclient.Do] with that url, and an answer without an ID is an
-// [*AnswerError]. A redirect it does not follow fails with the
-// [*httpclient.RedirectError], which names the url that redirected.
+// [*AnswerError]. A redirect it does not follow fails with an error that
+// wraps the [*httpclient.RedirectError], which names the url that
+// redirected, and names AUTHZ_TENANT_MANAGER_URL, where the base url of
+// every Client is set.
 func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 	endpoint := fmt.Sprintf("%s%s?dns=%s", c.baseURL, LookupPath, url.QueryEscape(name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -87,6 +90,9 @@ func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 		return "", urltext.Error(err)
 	}
 	resp, at, err := httpclient.Do(c.http, req)
+	if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
+		return "", fmt.Errorf("%w; set AUTHZ_TENANT_MANAGER_URL to the address that answers", err)
+	}
 	if err != nil {
 		return "", urltext.Error(err)
 	}

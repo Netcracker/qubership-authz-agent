@@ -71,11 +71,11 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		{"a route of its origin whose answer breaks off", func(tm *httptest.Server) string { return tm.URL + "/short" },
 			"<tm>/short: read the answer: unexpected EOF"},
 		{"another port", func(*httptest.Server) string { return elsewhere.URL + "/moved" },
-			"<tm>" + LookupPath + " answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port"},
+			"<tm>" + LookupPath + " answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to the address that answers"},
 		{"another host", func(*httptest.Server) string {
 			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
 		}, "<tm>" + LookupPath + " answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
-			", which is not followed: another host"},
+			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to the address that answers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tm *httptest.Server

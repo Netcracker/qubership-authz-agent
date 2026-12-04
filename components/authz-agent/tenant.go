@@ -114,9 +114,6 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 			firstFailure = time.Now()
 		}
 		state := lookupState(err)
-		if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-			err = fmt.Errorf("%w; set AUTHZ_TENANT_MANAGER_URL to the address that answers", err)
-		}
 		switch {
 		case !warned[state]:
 			warned[state] = true
