@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // isolatedShapes are the trees of tenant t1 whose one top-level node the
@@ -300,5 +301,38 @@ func TestARejectionOfAnotherSetInTheCopyForSubjectAllowedRejectsTheTenant(t *tes
 	}
 	if !strings.Contains(err.Error(), `set "n"`) {
 		t.Errorf("err = %v, want a rejection of set \"n\"", err)
+	}
+}
+
+// Deciding whether a target is refused builds no copy of the tree for the
+// subject allowed it reads, before or after the operand it is refused for:
+// the module of a refused target reads no copy, and many such targets would
+// otherwise each build one.
+func TestDecidingATargetIsRefusedBuildsNoCopyOfTheTree(t *testing.T) {
+	const refused = `{"tenantId": "t1", "name": "subject.x", "pipType": "TOKEN", "claim": "groups[?(!@.off)].a"}`
+	for _, target := range []string{
+		"subject allowed 'write' on resource AND subject.x == 'a'",
+		"subject.x == 'a' AND subject allowed 'write' on resource",
+	} {
+		t.Run(target, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+
+				railSet("blank", target, " ", "", []string{railAllowPolicy})+`]}`),
+				[]byte(`{"pips": [`+railPIPg+", "+refused+`]}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			tree := exp.Trees["t1"]
+			g, err := newGen(tree, table(t), railOptions())
+			if err != nil {
+				t.Fatalf("newGen: %v", err)
+			}
+			refusedHere, err := g.refuses(tree.Sets[0].Target, spectables.PlaceSetTarget)
+			if err != nil || !refusedHere {
+				t.Fatalf("refuses = %v, %v; want true, nil", refusedHere, err)
+			}
+			if n := g.probe.stats.AccessCopies; n != 0 {
+				t.Errorf("the probe built %d copies of the tree, want 0", n)
+			}
+		})
 	}
 }

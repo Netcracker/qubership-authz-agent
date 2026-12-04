@@ -314,8 +314,9 @@ type gen struct {
 	// check/filter, where a comparison that reads the resource is unknown.
 	filter bool
 	// probe is the generator [gen.refuses] translates targets in; nothing
-	// reads its output.
-	probe *gen
+	// reads its output. probing is set in it.
+	probe   *gen
+	probing bool
 }
 
 // Generate translates the policy tree of a tenant into one Rego module that
@@ -870,34 +871,27 @@ func (g *gen) target(c *policyir.Condition, place spectables.Place, unknown bool
 }
 
 // refuses reports whether the translation of c at place rejects the tenant
-// for a form of c itself. It translates c in g.probe, so the references,
-// failures, reports, and statistics of the translation stay out of g. A
-// rejection raised while the probe builds a copy of the tree for subject
-// allowed or denied comes from another node, and refuses leaves it to g to
-// raise.
+// for a form of c. It translates c in g.probe, so the references, failures,
+// reports, and statistics of the translation stay out of g. The probe builds
+// no copy of the tree for subject allowed or denied ([gen.access]): a
+// rejection raised in a copy comes from another node, which g translates and
+// rejects on its own.
 func (g *gen) refuses(c *policyir.Condition, place spectables.Place) (bool, error) {
 	if g.probe == nil {
 		p, err := newGen(g.tree, g.tab, g.opt)
 		if err != nil {
 			return false, err
 		}
-		p.filter = g.filter
+		p.filter, p.probing = g.filter, true
 		g.probe = p
 	}
 	p := g.probe
 	p.where, p.pass, p.underFailed = g.where, g.pass, g.underFailed
 	p.fixedOp, p.fixedDepth, p.copyPrefix = g.fixedOp, g.fixedDepth, g.copyPrefix
 	_, err := p.cond(c, place, "")
-	rej, inCopy := (*RejectedError)(nil), (*copyError)(nil)
-	return errors.As(err, &rej) && !errors.As(err, &inCopy), nil
+	rej := (*RejectedError)(nil)
+	return errors.As(err, &rej), nil
 }
-
-// copyError is an error raised while [gen.access] translates the copy of the
-// tree for an operation.
-type copyError struct{ err error }
-
-func (e *copyError) Error() string { return e.err.Error() }
-func (e *copyError) Unwrap() error { return e.err }
 
 // setKids translates the policies and the nested sets of s, whose node has
 // label, into the children of n.
@@ -1211,6 +1205,11 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 		}
 		return leafRails{t: dnfFalse, f: dnfTrue}, nil
 	}
+	if g.probing {
+		// nothing reads the rails a probe gives, and the copy can reject only
+		// for another node
+		return leafRails{t: dnfFalse, f: dnfTrue}, nil
+	}
 	key := fmt.Sprintf("%s/%d", g.fold(a.Operation), depth)
 	name, ok := g.decNames[key]
 	if !ok {
@@ -1220,7 +1219,6 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 			g.light[name+"_"+f.String()] = true
 		}
 		g.light[name+"_unknown"] = true
-		at := len(g.decOrder)
 		g.decOrder = append(g.decOrder, name)
 		savedOp, savedDepth, savedCopy, savedUnder := g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed
 		op := a.Operation
@@ -1228,13 +1226,7 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 		tops, err := g.tops()
 		g.fixedOp, g.fixedDepth, g.copyPrefix, g.underFailed = savedOp, savedDepth, savedCopy, savedUnder
 		if err != nil {
-			delete(g.decNames, key)
-			for _, f := range decisionFlags {
-				delete(g.light, name+"_"+f.String())
-			}
-			delete(g.light, name+"_unknown")
-			g.decOrder = slices.Delete(g.decOrder, at, at+1)
-			return leafRails{}, &copyError{err}
+			return leafRails{}, err
 		}
 		g.decRoots[name] = &node{kind: kindSet, id: name, alg: policyir.AlgorithmPermitOverrides,
 			tgt: g.constCond(true), kids: tops}
