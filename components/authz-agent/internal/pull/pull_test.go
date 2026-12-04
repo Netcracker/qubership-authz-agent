@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -878,18 +879,52 @@ func TestPull_ReportsARunOfFailuresWhenItStartsChangesAndEnds(t *testing.T) {
 		"warn: policies: pull failed, keeping the previous snapshots: " + failed(500),
 		"debug: policies: pull failed again, 2 failed pulls in a row, keeping the previous snapshots: " + failed(500),
 		"debug: policies: pull failed again, 3 failed pulls in a row, keeping the previous snapshots: " + failed(500),
-		"warn: policies: pull failed, keeping the previous snapshots: " + failed(503),
+		"warn: policies: pull failed with another cause, 4 failed pulls over <duration>, keeping the previous " +
+			"snapshots: " + failed(503),
 		"debug: policies: updated from " + srv.URL,
 		"info: policies: pulled from " + srv.URL + " again after 4 failed pulls over <duration>",
 		"debug: policies: updated from " + srv.URL,
 	}
-	got := rec.snapshot()
-	for i, line := range got {
-		if before, _, ok := strings.Cut(line, " after 4 failed pulls over "); ok {
-			got[i] = before + " after 4 failed pulls over <duration>"
-		}
-	}
+	got := withoutDurations(rec.snapshot())
 	if !reflect.DeepEqual(got, want) {
+		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// withoutDurations returns lines with the duration after "failed pulls
+// over " replaced by <duration>.
+func withoutDurations(lines []string) []string {
+	duration := regexp.MustCompile(`( failed pulls? over )[0-9.a-zµ]+`)
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = duration.ReplaceAllString(line, "${1}<duration>")
+	}
+	return out
+}
+
+// A pull that fails with another cause than the first failure warns with
+// the count of failed pulls so far, 2 on the second failure.
+func TestPull_WarnsOfACauseChangeOnTheSecondFailureWithTheCount2(t *testing.T) {
+	var status atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	rec := &recorder{}
+	p := New(Config{SourceURL: srv.URL, Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, code := range []int{500, 503} {
+		status.Store(int32(code))
+		p.pull(context.Background())
+	}
+
+	want := []string{
+		fmt.Sprintf("warn: policies: pull failed, keeping the previous snapshots: fetch policySets: "+
+			"%s/access/v3/config/policySets: HTTP 500: \"{}\"", srv.URL),
+		fmt.Sprintf("warn: policies: pull failed with another cause, 2 failed pulls over <duration>, keeping the "+
+			"previous snapshots: fetch policySets: %s/access/v3/config/policySets: HTTP 503: \"{}\"", srv.URL),
+	}
+	if got := withoutDurations(rec.snapshot()); !reflect.DeepEqual(got, want) {
 		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

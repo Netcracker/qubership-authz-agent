@@ -291,11 +291,12 @@ func transportClass(err error) string {
 }
 
 // pull runs PullNow and reports its outcome as a change of state: a warning
-// when pulls start failing or fail with another cause than the previous
-// pull, a debug line for a pull that fails with the cause of the previous
-// one, and an info line, with the number of failed pulls and how long they
-// lasted, for the first pull that fetches and loads the documents after
-// them. Two failures have one cause when [failureKey] gives them one key.
+// when pulls start failing, a warning with the number of failed pulls and
+// how long they have lasted when a pull fails with another cause than the
+// previous one, a debug line for a pull that fails with the cause of the
+// previous one, and an info line, with the number of failed pulls and how
+// long they lasted, for the first pull that fetches and loads the documents
+// after them. Two failures have one cause when [failureKey] gives them one key.
 // What the load did to each tenant is reported by [Puller.PullNow].
 func (p *Puller) pull(ctx context.Context) {
 	err := p.PullNow(ctx)
@@ -323,7 +324,12 @@ func (p *Puller) pull(ctx context.Context) {
 		return
 	}
 	run.key = key
-	p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
+	if run.count == 1 {
+		p.log.Warnf("policies: pull failed, keeping the previous snapshots: %v", err)
+		return
+	}
+	p.log.Warnf("policies: pull failed with another cause, %d failed pulls over %s, keeping the previous snapshots: %v",
+		run.count, time.Since(run.since).Round(time.Millisecond), err)
 }
 
 // partialState is what [Puller.PullNow] reports of a partial load.
