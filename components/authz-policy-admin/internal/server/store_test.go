@@ -308,12 +308,20 @@ func TestNewStoreSweepsStaleTempFiles(t *testing.T) {
 }
 
 // Malformed persisted data must not take the container down, and must not take
-// the other domains with it: the file stays as evidence and its domain is empty.
+// the other domains with it: the file stays as evidence and its domain is not
+// loaded. A file that is valid JSON with one item of the wrong type counts as
+// malformed too, although the decoder fills in the items around it.
 func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
 	dir := t.TempDir()
-	bad := filepath.Join(dir, policiesFilePrefix+"BROKEN.json")
-	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
-		t.Fatalf("seed file: %v", err)
+	bad := map[string]string{
+		policiesFilePrefix + "BROKEN.json": "{not json",
+		policiesFilePrefix + "PARTIAL.json": `[{"component":"PARTIAL","resourceType":"Invoice","operation":"READ",` +
+			`"roles":["ROLE_ADMIN"]}, 5]`,
+	}
+	for name, body := range bad {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("seed file: %v", err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
 		t.Fatalf("seed file: %v", err)
@@ -325,8 +333,17 @@ func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
 	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "BSS" {
 		t.Errorf("got %+v, want only the BSS policy set", resp.PolicySets)
 	}
-	if _, err := os.Stat(bad); err != nil {
-		t.Errorf("malformed file was removed; it should be kept as evidence: %v", err)
+	var status struct {
+		Domains []string `json:"domains"`
+	}
+	decode(t, do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "").Body.Bytes(), &status)
+	if !slices.Equal(status.Domains, []string{"BSS"}) {
+		t.Errorf("domains = %q, want [BSS]", status.Domains)
+	}
+	for name := range bad {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("malformed file %s was removed; it should be kept as evidence: %v", name, err)
+		}
 	}
 }
 
