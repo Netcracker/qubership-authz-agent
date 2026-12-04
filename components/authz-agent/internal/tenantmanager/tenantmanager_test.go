@@ -84,7 +84,7 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 			"Get <tm>" + LookupPath + "?dns=acme: answered 302 with a Location that does not parse"},
 		{"a route of its origin with an @ in the path that redirects to another port", func(tm *httptest.Server) string {
 			return tm.URL + "/m@x"
-		}, httpclient.HiddenURL + " answered 302 with a redirect to " + elsewhere.URL +
+		}, httpclient.HiddenURL + " answered 302 with a redirect to " + httpclient.HiddenURL +
 			", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another port with an @ in the path", func(*httptest.Server) string { return elsewhere.URL + "/m@x" },
 			"<tm>" + LookupPath + " answered 302 with a redirect to " + httpclient.HiddenURL +

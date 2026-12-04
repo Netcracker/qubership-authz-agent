@@ -170,7 +170,7 @@ func TestPIPLog_IsACollectorOfBothCounters(t *testing.T) {
 	a := source{tenant: "A", pip: "subject.a"}
 	r.ok(a)
 	r.record(a, nil, mustURL(t, "http://pip.example/a"),
-		httpclient.At{URL: mustURL(t, "http://pip.example/b"), Location: "/b", Redirected: true})
+		httpclient.At{URL: mustURL(t, "http://pip.example/b"), Redirected: true, OriginShown: true})
 	reg := prometheus.NewPedanticRegistry()
 	if err := reg.Register(r); err != nil {
 		t.Fatalf("Register(PIPLog): %v", err)

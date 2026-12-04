@@ -316,7 +316,7 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 		from := &http.Request{Method: http.MethodGet, URL: mustParse(t, "http://tenant-manager:8080/x")}
 		return &httpclient.RedirectError{Refusal: *httpclient.Check(to, http.StatusFound, []*http.Request{from}),
 			From: httpclient.At{URL: from.URL}, Status: http.StatusFound,
-			Location: httpclient.At{URL: to, Location: location, Redirected: true}}
+			Location: httpclient.At{URL: to, Redirected: true, OriginShown: true}}
 	}
 	for _, tc := range []struct {
 		name string

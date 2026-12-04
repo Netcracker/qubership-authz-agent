@@ -16,6 +16,7 @@ package httpclient
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -393,7 +394,7 @@ func TestRedirectError_ClipsTheURLsItNames(t *testing.T) {
 	e := &RedirectError{Refusal: Refusal{Why: "another host", Outcome: OutcomeAnotherHost},
 		From:     At{URL: mustURL(t, "http://reader:s3cret@pap:8080/"+strings.Repeat("p", 10000)+"?tenant=a")},
 		Status:   http.StatusFound,
-		Location: At{URL: mustURL(t, "http://"+long+"/to?x=1"), Location: "http://" + long + "/to?x=1", Redirected: true}}
+		Location: At{URL: mustURL(t, "http://"+long+"/to?x=1"), Redirected: true, OriginShown: true}}
 
 	want := "http://pap:8080/" + strings.Repeat("p", MaxURLText-len("http://pap:8080/")) +
 		"... answered 302 with a redirect to http://" + long[:MaxURLText-len("http://")] +
@@ -422,9 +423,10 @@ func TestShownURL_HidesAURLWithAnAtOutsideItsUserInfo(t *testing.T) {
 	}
 }
 
-// Every url in the error of a refused redirect follows the rule of
-// ShownURL, whether the agent sent it, a followed redirect reached it, or
-// the refused redirect names it.
+// Every url in the error of a refused redirect is hidden where a url of
+// its chain holds an @ outside its user information, whether the agent
+// sent it, a followed redirect reached it, or the refused redirect names
+// it.
 func TestDo_HidesEachURLOfARefusedRedirectThatHoldsAnAtOutsideItsUserInfo(t *testing.T) {
 	other := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(other.Close)
@@ -444,9 +446,9 @@ func TestDo_HidesEachURLOfARefusedRedirectThatHoldsAnAtOutsideItsUserInfo(t *tes
 	t.Cleanup(srv.Close)
 	for _, tc := range []struct{ name, url, want string }{
 		{"the url the agent sent", srv.URL + "/p@x/next",
-			HiddenURL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+			HiddenURL + " answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
 		{"the url a followed redirect reached", srv.URL + "/start",
-			HiddenURL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+			HiddenURL + " answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
 		{"a Location with an @ in the path", srv.URL + "/to-at",
 			srv.URL + "/to-at answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
 		{"a Location with an @ in the fragment", srv.URL + "/to-fragment",
@@ -462,7 +464,7 @@ func TestDo_HidesEachURLOfARefusedRedirectThatHoldsAnAtOutsideItsUserInfo(t *tes
 	}
 }
 
-func TestAt_Text_ShowsAURLARedirectMadeByItsOriginAlone(t *testing.T) {
+func TestChainAt_ShowsAURLARedirectMadeByItsOriginAlone(t *testing.T) {
 	sent := func(u *url.URL) string { return "sent " + u.String() }
 	for _, tc := range []struct{ name, location, resolved, want string }{
 		{"a path", "/c?q=1", "http://h:8080/c?q=1", "http://h:8080"},
@@ -476,14 +478,68 @@ func TestAt_Text_ShowsAURLARedirectMadeByItsOriginAlone(t *testing.T) {
 		{"a Location that does not parse", "http://h/%zz", "http://h/", HiddenURL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := At{URL: mustURL(t, tc.resolved), Location: tc.location, Redirected: true}
-			if got := a.Text(sent); got != tc.want {
-				t.Errorf("At{%s, Location %q}.Text() = %s, want %s", tc.resolved, tc.location, got, tc.want)
+			first := &http.Request{URL: mustURL(t, "http://h/")}
+			next := &http.Request{URL: mustURL(t, tc.resolved),
+				Response: &http.Response{Header: http.Header{"Location": {tc.location}}}}
+			if got := chainAt([]*http.Request{first, next}).Text(sent); got != tc.want {
+				t.Errorf("Text() of %s, resolved from the Location %q = %s, want %s", tc.resolved, tc.location, got, tc.want)
 			}
 		})
 	}
-	if got, want := (At{URL: mustURL(t, "http://h/a?q=1")}).Text(sent), "sent http://h/a?q=1"; got != want {
+	first := &http.Request{URL: mustURL(t, "http://h/a?q=1")}
+	if got, want := chainAt([]*http.Request{first}).Text(sent), "sent http://h/a?q=1"; got != want {
 		t.Errorf("Text() of a url the caller sent = %s, want %s", got, want)
+	}
+}
+
+// One url of a chain that needs hiding hides every url a redirect made
+// after it, the refused Location on another host included.
+func TestDo_HidesEveryURLOfAChainAfterOneThatNeedsHiding(t *testing.T) {
+	locations := map[string]string{
+		"/a@b": "/c1", "/q": "/c1", "/f": "/c1", "/c1": "/c2", "/c2": "http://other.test/x",
+		"/d@e": "http://other.test/x", "/s@t": "/c3", "/clean": "/p@x", "/p@x": "/c3",
+		"/plain": "/c2", "/ok": "/fine",
+	}
+	c := New(0, roundTrip(func(r *http.Request) (*http.Response, error) {
+		if loc, ok := locations[r.URL.Path]; ok {
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {loc}}, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
+	}), nil)
+	refused := func(from, to string) string {
+		return from + " answered 302 with a redirect to " + to + ", which is not followed: another host"
+	}
+	for _, tc := range []struct{ name, url, wantErr, wantAt string }{
+		{"an @ in the path of the url sent, then two followed redirects and a refused one", "http://pip.test/a@b",
+			refused(HiddenURL, HiddenURL), HiddenURL},
+		{"an @ in the query of the url sent", "http://pip.test/q?mail=a@b", refused(HiddenURL, HiddenURL), HiddenURL},
+		{"an @ in the fragment of the url sent", "http://pip.test/f#a@b", refused(HiddenURL, HiddenURL), HiddenURL},
+		{"an @ in the url sent, then a refused redirect to another host", "http://pip.test/d@e",
+			refused(HiddenURL, HiddenURL), HiddenURL},
+		{"an @ in the url sent, then a followed redirect that answers 404", "http://pip.test/s@t", "", HiddenURL},
+		{"an @ in the Location of the first redirect, then another redirect", "http://pip.test/clean", "", HiddenURL},
+		{"no @ in a chain that ends in a refused redirect", "http://pip.test/plain",
+			refused("http://pip.test", "http://other.test"), "http://other.test"},
+		{"no @ in a chain that ends in an answer", "http://pip.test/ok", "", "http://pip.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, tc.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			resp, at, err := Do(c, req)
+
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if got := fmt.Sprint(err); tc.wantErr == "" && err != nil || tc.wantErr != "" && got != tc.wantErr {
+				t.Errorf("GET %s: error %s, want %q", tc.url, got, tc.wantErr)
+			}
+			if got := at.Text(ShownURL); got != tc.wantAt {
+				t.Errorf("GET %s: at.Text() = %s, want %s", tc.url, got, tc.wantAt)
+			}
+		})
 	}
 }
 

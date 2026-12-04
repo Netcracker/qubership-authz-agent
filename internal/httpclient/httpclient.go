@@ -95,11 +95,11 @@ func Check(to *url.URL, status int, via []*http.Request) *Refusal {
 }
 
 // Hook sees each redirect a client of [New] meets: next is the request the
-// redirect makes, via the requests before it, and refused the error [Do]
-// returns for the redirect, nil where the client follows it. On a redirect
-// the client follows, a Hook may set headers of next, such as a token that
-// changes between requests.
-type Hook func(next *http.Request, via []*http.Request, refused *RedirectError)
+// redirect makes, via the requests before it, to the At of next, and
+// refused the error [Do] returns for the redirect, nil where the client
+// follows it. On a redirect the client follows, a Hook may set headers of
+// next, such as a token that changes between requests.
+type Hook func(next *http.Request, via []*http.Request, to At, refused *RedirectError)
 
 // RedirectError is the error of [Do] for a redirect its client refuses.
 type RedirectError struct {
@@ -121,46 +121,60 @@ func (e *RedirectError) Error() string {
 		e.Location.Text(ShownURL) + ", which is not followed: " + e.Why
 }
 
-// At is the url of a request that [Do] sent or that a redirect made.
+// At is the url of a request that [Do] sent or that a redirect made, with
+// how a message may show it. A client of [New] builds every At of a
+// redirect; the zero OriginShown hides the url.
 type At struct {
 	// URL is the url of the request: for a request a redirect made, its
 	// Location resolved against the url that got the redirect, which
 	// net/http does with the dot segments of the path removed.
 	URL *url.URL
-	// Location is the Location header of the redirect that made the
-	// request, as the server wrote it; empty where Redirected is false.
-	Location string
 	// Redirected is set where a redirect made the request, so that the
 	// server that answered with the redirect wrote URL.
 	Redirected bool
-}
-
-// AtOf returns the At of req, a request the caller sent or one that
-// net/http made for a redirect and handed to CheckRedirect.
-func AtOf(req *http.Request) At {
-	if req.Response == nil {
-		return At{URL: req.URL}
-	}
-	return At{URL: req.URL, Location: req.Response.Header.Get("Location"), Redirected: true}
+	// OriginShown is set on a url a redirect made where no url of the chain
+	// that led to it needs hiding, as [chainAt] decides.
+	OriginShown bool
 }
 
 // Text returns a as a message shows it. A url the caller sent is shown as
 // sent shows it, so each caller keeps the rule it has for the urls it is
-// configured with. A url a redirect made is shown by its [Origin] alone:
-// the server that redirected wrote the rest, and its path may hold a value
-// such as a session. Where the Location, as
-// the server wrote it or as resolved, holds an @ outside its user
-// information, or does not parse, a is shown as [HiddenURL], since the host
-// may then hold part of a password; the resolved url alone does not tell,
-// because net/http drops a dot segment, and an @ in it, while resolving.
+// configured with. A url a redirect made is shown by its [Origin] alone,
+// where OriginShown is set: the server that redirected wrote the rest, and
+// its path may hold a value such as a session. Any other url a redirect
+// made is shown as [HiddenURL].
 func (a At) Text(sent func(*url.URL) string) string {
-	if !a.Redirected {
+	switch {
+	case !a.Redirected:
 		return sent(a.URL)
+	case a.OriginShown:
+		return Origin(a.URL)
 	}
-	if raw, err := url.Parse(a.Location); err != nil || atOutsideUserinfo(raw) || atOutsideUserinfo(a.URL) {
-		return HiddenURL
+	return HiddenURL
+}
+
+// chainAt returns the At of the last request of chain, whose first request
+// is the one the caller sent and whose every other request a redirect made.
+// Its origin is shown only where no url of chain needs hiding: neither the
+// url the caller sent nor any Location, as the server wrote it or as
+// resolved, holds an @ outside its user information, and every Location
+// parses. One url that needs hiding hides every url after it, since each
+// followed redirect keeps the origin of the first url ([Check]), whose
+// host may then hold part of a password; a refused Location on another
+// host is hidden too, since nothing tells that its server did not repeat
+// that host. The resolved url alone does not tell, because net/http drops
+// a dot segment, and an @ in it, while resolving.
+func chainAt(chain []*http.Request) At {
+	last := chain[len(chain)-1]
+	if len(chain) == 1 {
+		return At{URL: last.URL}
 	}
-	return Origin(a.URL)
+	shown := !atOutsideUserinfo(chain[0].URL)
+	for _, r := range chain[1:] {
+		raw, err := url.Parse(r.Response.Header.Get("Location"))
+		shown = shown && err == nil && !atOutsideUserinfo(raw) && !atOutsideUserinfo(r.URL)
+	}
+	return At{URL: last.URL, Redirected: true, OriginShown: shown}
 }
 
 // HiddenURL is the text that stands for a url [ShownURL] or [At.Text] does
@@ -198,7 +212,8 @@ func atOutsideUserinfo(u *url.URL) bool {
 // message prints. A message shows a url through [ShownURL] or [At.Text]:
 // where u holds an @ outside its user information, the host may hold part
 // of a password, and Origin does not hide it. At.Text alone prints Origin,
-// for a url a redirect made whose Location holds no such @.
+// for a url a redirect made where no url of the chain that led to it holds
+// such an @, as a client of [New] decides for the whole chain.
 func Origin(u *url.URL) string {
 	return Clip(u.Scheme + "://" + u.Host)
 }
@@ -231,31 +246,30 @@ func New(timeout time.Duration, transport http.RoundTripper, hook Hook) *Client 
 		Transport: answeredBy{transport},
 		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			to := chainAt(append(via[:len(via):len(via)], next))
 			var refused *RedirectError
 			if r := Check(next.URL, next.Response.StatusCode, via); r != nil {
-				refused = &RedirectError{Refusal: *r, From: AtOf(via[len(via)-1]),
-					Status: next.Response.StatusCode, Location: AtOf(next)}
+				refused = &RedirectError{Refusal: *r, From: chainAt(via),
+					Status: next.Response.StatusCode, Location: to}
 			}
 			if hook != nil {
-				hook(next, via, refused)
+				hook(next, via, to, refused)
 			}
 			if refused != nil {
 				return refused
 			}
 			// before keepBody, so that a body next cannot get fails at next
 			if l, ok := next.Context().Value(lastKey{}).(*last); ok {
-				l.req = next
+				l.at = &to
 			}
 			return keepBody(next, via[0])
 		},
 	}}
 }
 
-// answeredBy sends through rt and, where rt leaves the Request of a response
-// nil, as an [http.RoundTripper] other than [http.Transport] may, returns a
-// copy of the response whose Request is the request that got it: [Do] names
-// the url that answered from it. The copy keeps a response that rt returns
-// for more than one request from naming the first of them.
+// answeredBy sends through rt and fails a redirect whose Location does not
+// parse before net/http fails it with the Location in the text of its
+// error.
 type answeredBy struct {
 	rt http.RoundTripper
 }
@@ -277,11 +291,6 @@ func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 				return nil, fmt.Errorf("answered %d with a Location that does not parse", resp.StatusCode)
 			}
 		}
-	}
-	if resp != nil && resp.Request == nil {
-		answered := *resp
-		answered.Request = req
-		resp = &answered
 	}
 	return resp, err
 }
@@ -343,32 +352,31 @@ func keepBody(next, first *http.Request) error {
 func Do(c *Client, req *http.Request) (resp *http.Response, at At, err error) {
 	l := &last{first: req}
 	resp, err = c.c.Do(req.WithContext(context.WithValue(req.Context(), lastKey{}, l)))
+	at = At{URL: req.URL}
+	if l.at != nil {
+		// the At the client recorded, since a transport may answer with a
+		// Request that lost the redirect that made it
+		at = *l.at
+	}
 	if err == nil {
-		// the request the client recorded, since a transport may answer
-		// with a Request that lost the redirect that made it
-		if l.req != nil {
-			return resp, AtOf(l.req), nil
-		}
-		return resp, AtOf(req), nil
+		return resp, at, nil
 	}
 	if re, ok := errors.AsType[*RedirectError](err); ok {
 		return nil, re.Location, re
 	}
-	if l.req != nil {
-		return nil, AtOf(l.req), err
-	}
-	return nil, AtOf(req), err
+	return nil, at, err
 }
 
 // lastKey is the context key of the [last] of a call of [Do].
 type lastKey struct{}
 
-// last holds the request a call of [Do] sent, first, and the last request
-// that its client made for a redirect it follows, req, nil before one.
+// last holds the request a call of [Do] sent, first, and the At of the last
+// request that its client made for a redirect it follows, nil before one.
 // net/http makes those requests one after another, each with the context of
 // the request Do sent.
 type last struct {
-	first, req *http.Request
+	first *http.Request
+	at    *At
 }
 
 // asciiEqualFold reports whether a and b are equal with ASCII letters

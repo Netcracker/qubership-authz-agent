@@ -284,8 +284,9 @@ sorted list of the sources the denial may rest on: the PIPs whose call failed du
 failed before evaluation, such as `subject.entitledResources` when no entitlements URL is set and no call is made, and
 every part under `failures` that a check request reads, a policy as `policy <id>` and a set as `set <id>`, as in `PIP
 resolution failed: policy p, subject.g`. A part marked `"filter": true`, such as a parameter of a customPredicate, is
-read only by check/filter: a filter request that reaches it answers DENY, and a check request neither depends on it nor
-names it in its reason.
+read only by check/filter, and a check request neither depends on it nor names it in its reason. A filter request that
+reaches its rule under targets that hold answers DENY. Where a target on the rule's path is unknown, the rule counts as
+one whose condition is unknown, and the combining algorithms combine it with its siblings.
 
 ### Policy data the agent isolates or rejects
 

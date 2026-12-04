@@ -652,12 +652,13 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	c.count()
 	// the hook, not net/http's rule for Authorization, decides which
 	// requests carry the token
-	hc := httpclient.New(0, h.Transport, func(next *http.Request, via []*http.Request, refused *httpclient.RedirectError) {
+	hc := httpclient.New(0, h.Transport, func(next *http.Request, via []*http.Request, to httpclient.At,
+		refused *httpclient.RedirectError) {
 		if refused != nil {
-			h.Log.record(src, refused, via[0].URL, httpclient.AtOf(next))
+			h.Log.record(src, refused, via[0].URL, to)
 			return
 		}
-		h.Log.record(src, nil, via[0].URL, httpclient.AtOf(next))
+		h.Log.record(src, nil, via[0].URL, to)
 		next.Header.Set("Authorization", "Bearer "+token)
 		c.count()
 	})
