@@ -703,8 +703,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		}
 		if ue, ok := errors.AsType[*url.Error](err); ok {
 			// the text of a *url.Error holds the url, query included, and
-			// its cause may quote another, such as a Location that does
-			// not parse
+			// its cause may quote a value of the call
 			err = errors.New(quotedRE.ReplaceAllString(ue.Err.Error(), `"..."`))
 		}
 		fail(codeTransport, err)

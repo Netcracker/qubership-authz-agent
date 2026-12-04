@@ -595,6 +595,63 @@ func TestDo_ReturnsA307ThatNetHTTPDoesNotFollowWhateverItsLocation(t *testing.T)
 	}
 }
 
+// A transport whose answer net/http refuses fails the call, as net/http
+// fails it, and a redirect without a body whose Location does not parse
+// fails with an error that quotes none of it.
+func TestDo_FailsAnAnswerOfTheTransportThatNetHTTPRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp *http.Response
+		want string
+	}{
+		{"no answer and no error", nil, "returned a nil *Response with a nil error"},
+		{"a redirect without a body whose Location does not parse",
+			&http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://u:secret@h/%zz"}}},
+			`Get "http://pdp.example/a": answered 302 with a Location that does not parse`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(0, roundTrip(func(*http.Request) (*http.Response, error) { return tc.resp, nil }), nil)
+			req, err := http.NewRequest(http.MethodGet, "http://pdp.example/a", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = Do(c, req)
+
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
+				t.Errorf("GET http://pdp.example/a: error %v, want one that holds %q and no part of the Location", err, tc.want)
+			}
+		})
+	}
+}
+
+// A url a followed redirect made stays one where the transport answers it
+// with a Request that does not carry the redirect.
+func TestDo_KnowsAURLARedirectMadeWhereTheTransportAnswersWithoutTheRedirect(t *testing.T) {
+	c := New(0, roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/from" {
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/to/s3ss10n"}},
+				Body: http.NoBody, Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody,
+			Request: &http.Request{Method: r.Method, URL: r.URL}}, nil
+	}), nil)
+	req, err := http.NewRequest(http.MethodGet, "http://pdp.example/from", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, at, err := Do(c, req)
+
+	if err != nil {
+		t.Fatalf("GET http://pdp.example/from: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := at.Text(ShownURL); got != "http://pdp.example" {
+		t.Errorf("Text() of the url /from redirected to = %s, want http://pdp.example", got)
+	}
+}
+
 // roundTrip is an [http.RoundTripper] made of a function.
 type roundTrip func(*http.Request) (*http.Response, error)
 

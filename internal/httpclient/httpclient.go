@@ -266,12 +266,14 @@ func (t answeredBy) RoundTrip(req *http.Request) (*http.Response, error) {
 	if l, ok := req.Context().Value(lastKey{}).(*last); ok {
 		first = l.first
 	}
-	if err == nil && redirects(first, resp) {
+	if err == nil && resp != nil && redirects(first, resp) {
 		if loc := resp.Header.Get("Location"); loc != "" {
 			if _, perr := req.URL.Parse(loc); perr != nil {
 				// net/http would fail the same way, with the Location in
 				// the text of its error
-				_ = resp.Body.Close()
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
 				return nil, fmt.Errorf("answered %d with a Location that does not parse", resp.StatusCode)
 			}
 		}
@@ -342,7 +344,12 @@ func Do(c *Client, req *http.Request) (resp *http.Response, at At, err error) {
 	l := &last{first: req}
 	resp, err = c.c.Do(req.WithContext(context.WithValue(req.Context(), lastKey{}, l)))
 	if err == nil {
-		return resp, AtOf(resp.Request), nil
+		// the request the client recorded, since a transport may answer
+		// with a Request that lost the redirect that made it
+		if l.req != nil {
+			return resp, AtOf(l.req), nil
+		}
+		return resp, AtOf(req), nil
 	}
 	if re, ok := errors.AsType[*RedirectError](err); ok {
 		return nil, re.Location, re

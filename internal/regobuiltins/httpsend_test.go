@@ -1522,7 +1522,7 @@ func TestHTTPSend_CarriesTheRequestID(t *testing.T) {
 
 // A redirect whose Location does not parse fails the call with a warning
 // that names the status and none of the Location.
-func TestPIPLog_WarnsAboutATransportFailureWithoutTheURLsItsCauseQuotes(t *testing.T) {
+func TestPIPLog_WarnsAboutARedirectWhoseLocationDoesNotParseWithoutQuotingIt(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "http://u:secret@pip/%zz?credential=private")
 		w.WriteHeader(http.StatusFound)
