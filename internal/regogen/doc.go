@@ -44,10 +44,9 @@
 // undefined target over a failed source counts against permit in both
 // bounds, except in the hi bound of a set or a policy the agent cannot
 // evaluate, and of the nodes above it as far as their algorithms let its
-// permit through. allow
-// holds where the lo bound of the root is permit and no node is on the
-// failed rail; the decision is unknown where only the hi bound is permit, or
-// where a node is on the failed rail.
+// permit through. allow holds where the lo bound of the root is permit and
+// no node is on the failed rail; the decision is unknown where only the hi
+// bound is permit, or where a node is on the failed rail.
 //
 // # Passes
 //
@@ -57,7 +56,11 @@
 //
 // # Failing as a source
 //
-// A PIP whose call failed and a permission scope that failed are failed
-// values. What a failed value, and a part the agent cannot evaluate, do to
-// a decision is the rule [Failure] states (ADR-0098 R11).
+// A PIP whose call failed and a PIP that [Failure] lists are failed values. A
+// rule whose target is not false and whose condition a failed value leaves
+// undefined fails as a source, and so does an iterate whose target is not false
+// and whose permission scope failed. A set or a policy the agent cannot
+// evaluate, such as a set the legacy service never evaluates, does not fail as
+// a source: its decision is unknown, and it is on no failed rail. [Failure]
+// states what each part it lists does to a decision (ADR-0098 R11).
 package regogen

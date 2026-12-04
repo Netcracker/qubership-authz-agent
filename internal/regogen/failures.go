@@ -79,9 +79,10 @@ func (e *RejectedError) Error() string {
 	return "the tenant has a form the agent cannot execute: " + strings.Join(parts, "; ")
 }
 
-// Failure is a part of the tenant that the module cannot evaluate on any
-// request; the tenant stays in service, and the list is what a health check
-// reports. A part marked [Failure.Filter] is read by check/filter alone.
+// Failure is a part of the tenant that the agent cannot evaluate: the module
+// evaluates it on no request. The tenant stays in service, and the list is
+// what a health check reports. A part marked [Failure.Filter] is read by
+// check/filter alone.
 //
 // A set the legacy service never evaluates ([policyir.PolicySet.AlwaysFails]),
 // a set that a damaged export leaves unusable ([policyir.PolicySet.Isolated]),

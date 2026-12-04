@@ -29,7 +29,7 @@ var tenantsDesc = prometheus.NewDesc("authz_agent_policy_tenants",
 
 // failingDesc counts the tenants whose published snapshot has a part the
 // agent cannot evaluate, a [authz-agent/internal/regogen.Failure], which
-// the load warns of only once, when it first appears. It counts the
+// the load warns of when the previous load did not list it. It counts the
 // tenants the public /health counts as failing; such a tenant is also
 // counted as current or stale by tenantsDesc.
 var failingDesc = prometheus.NewDesc("authz_agent_policy_tenants_failing",
