@@ -48,8 +48,10 @@ type leafRails struct {
 	row bool
 	// undecided is set on subject allowed or denied over a decision that
 	// may be unknown (item 4 of ADR-0098): where the leaf is neither true
-	// nor false, it is an unknown value, not a failed one.
+	// nor false, it is an unknown value, not a failed one. unknown holds
+	// there; it is false for any other leaf.
 	undecided bool
+	unknown   dnf
 }
 
 type point struct {

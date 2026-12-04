@@ -17,9 +17,13 @@
 package regogen
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/policyir"
 )
@@ -54,6 +58,14 @@ func TestRequestCostIsLinearInTheThreeValuedRulesItsTargetsAdmit(t *testing.T) {
 				checkRuleCostGrowth(t, ruleSets(e.effect, e.algorithm, false, c.cond))
 			})
 		}
+	}
+	for _, c := range targetCases {
+		t.Run(c.name, func(t *testing.T) {
+			checkGrowth(t, 2048, 3, requestBudget, true, func(n int) func() {
+				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g)
+				return func() { evalRequest(t, m, allow, maybe, req) }
+			})
+		})
 	}
 	t.Run("simplified policies over the subject's roles", func(t *testing.T) {
 		checkRuleCostGrowth(t, ruleSets("ALLOW", "DENY_UNLESS_PERMIT", true,
@@ -127,5 +139,143 @@ func ruleSets(effect, algorithm string, simplified bool, cond func(i int) string
 		return fmt.Sprintf(`{"policySets": [{"policySetId": "s0", "name": "s0", "status": "ACTIVE", %s
 			"target": "resourceType == 'doc'", "combiningAlgorithm": %q, "tenantId": "t1",
 			"policies": [%s]}]}`, kind, algorithm, strings.Join(ps, ","))
+	}
+}
+
+// targetPolicySets returns one set of resource type doc under algorithm with
+// n policies of the target target(i), each of one rule of effect and no
+// condition; after DENY rules, a policy that permits every request; and,
+// where write is set, a set that permits write where subject.g is 'w'.
+func targetPolicySets(effect, algorithm string, write bool, target func(i int) string) func(n int) string {
+	return func(n int) string {
+		ps := make([]string, n, n+1)
+		for i := range n {
+			ps[i] = fmt.Sprintf(`{"policyId": "p%d", "target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "r%d", "target": "true", "effect": %q, "tenantId": "t1"}]}`,
+				i, target(i), i, effect)
+		}
+		if effect == "DENY" {
+			ps = append(ps, `{"policyId": "all", "target": "operation == 'read'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [{"ruleId": "all", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}`)
+		}
+		sets := []string{fmt.Sprintf(`{"policySetId": "s0", "status": "ACTIVE", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": %q, "tenantId": "t1", "policies": [%s]}`, algorithm, strings.Join(ps, ","))}
+		if write {
+			sets = append(sets, `{"policySetId": "w", "status": "ACTIVE", "target": "operation == 'write'",
+				"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "w",
+				"target": "subject.g == 'w'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+				"rules": [{"ruleId": "w", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}]}`)
+		}
+		return `{"policySets": [` + strings.Join(sets, ",") + `]}`
+	}
+}
+
+// targetCases are the trees of policies whose targets read a source that can
+// fail, with the state of the GENERAL PIP subject.g each request gets: a
+// value no target names, or a failure.
+var targetCases = []struct {
+	name  string
+	sets  func(n int) string
+	g     string // VALUE or ERROR
+	allow bool   // what the request gets
+}{
+	{"DENY_UNLESS_PERMIT policies whose targets read an answering PIP",
+		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", false, func(i int) string {
+			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
+		}), "VALUE", false},
+	{"DENY_UNLESS_PERMIT policies whose targets read a failing PIP",
+		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", false, func(i int) string {
+			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
+		}), "ERROR", false},
+	{"DENY_OVERRIDES policies of DENY rules whose targets read a failing PIP",
+		targetPolicySets("DENY", "DENY_OVERRIDES", false, func(i int) string {
+			return fmt.Sprintf("operation == 'read' AND subject.g == 'x%d'", i)
+		}), "ERROR", false},
+	{"DENY_UNLESS_PERMIT policies whose targets read subject allowed over a decision a failing PIP leaves unknown",
+		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
+			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject allowed 'write' on resource", i)
+		}), "ERROR", false},
+	{"DENY_UNLESS_PERMIT policies whose targets read subject denied over a decision a failing PIP leaves unknown",
+		targetPolicySets("ALLOW", "DENY_UNLESS_PERMIT", true, func(i int) string {
+			return fmt.Sprintf("subject.roles CONTAINS 'r%d' AND subject denied 'write' on resource", i)
+		}), "ERROR", false},
+}
+
+// targetRequest builds the module of sets and the request of the subject
+// with the role rx alone, whose GENERAL PIP subject.g is in state g ("q" for
+// VALUE), for a resource of type doc.
+func targetRequest(t *testing.T, sets string, g string) (m *Module, allow, maybe rego.PreparedEvalQuery,
+	req Request) {
+	t.Helper()
+	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": [
+		{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}]}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	tree, ok := exp.Trees["t1"]
+	if !ok {
+		t.Fatalf("FromRegular: no tree of t1; failed %v, dropped %v", exp.Failed, exp.Dropped)
+	}
+	m, err = Generate(tree, table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	allow, maybe = prepareModule(t, m)
+	b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": "zz"}}`))
+	if err != nil {
+		t.Fatalf("ReadBody: %v", err)
+	}
+	gv := resolved(t, "VALUE", `"q"`)
+	if g == "ERROR" {
+		gv = resolved(t, "ERROR", "")
+	}
+	req = Request{Body: b, Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
+		`["pip","subject.g"]`: gv}}
+	m.Resolve(b, req.Values)
+	return m, allow, maybe, req
+}
+
+// maybeRatio bounds the CPU time of maybe of a denied request over that of
+// allow of the same request, and maybeSlack is added to the bound, so that a
+// pause of the runner fails no size whose maybe is still that short.
+const (
+	maybeRatio = 3.0
+	maybeSlack = 5 * time.Millisecond
+)
+
+// maybe of a request whose policies' targets read a source that can fail
+// costs at most a few times allow of the same request, at 1024 and 4096
+// policies, with the source answering and failing: maybe reads where each
+// target is not false from the rails of its leaves, which the rule index
+// uses, as allow reads where it is true.
+func TestMaybeOfTargetsOverAFailingSourceCostsAboutWhatAllowCosts(t *testing.T) {
+	table(t)
+	for _, c := range targetCases {
+		t.Run(c.name, func(t *testing.T) {
+			for _, n := range []int{1024, 4096} {
+				m, allow, maybe, req := targetRequest(t, c.sets(n), c.g)
+				in, err := Project(m, req)
+				if err != nil {
+					t.Fatalf("Project: %v", err)
+				}
+				ctx, v := in.Context(context.Background()), in.Value()
+				eval := func(q rego.PreparedEvalQuery) func() {
+					return func() {
+						if _, err := q.Eval(ctx, rego.EvalParsedInput(v)); err != nil {
+							t.Fatalf("Eval: %v", err)
+						}
+					}
+				}
+				if got := evalRequest(t, m, allow, maybe, req); got != c.allow {
+					t.Fatalf("allow(read) at %d policies = %v, want %v", n, got, c.allow)
+				}
+				a, mb := measureInTurns(eval(allow), eval(maybe), 5)
+				t.Logf("%d policies: allow %v, maybe %v", n, a.time, mb.time)
+				if limit := time.Duration(maybeRatio*float64(a.time)) + maybeSlack; mb.time > limit {
+					t.Errorf("maybe at %d policies takes %v of CPU, allow %v: %.1f times, want at most %.1f",
+						n, mb.time, a.time, float64(mb.time)/float64(a.time), maybeRatio)
+				}
+			}
+		})
 	}
 }

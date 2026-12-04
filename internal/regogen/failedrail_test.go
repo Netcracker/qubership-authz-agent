@@ -298,7 +298,15 @@ func railAnswerWith(t *testing.T, sets []string, src railSource, h string) (allo
 	if h != "" {
 		pips += `, {"tenantId": "t1", "name": "subject.h", "pipType": "GENERAL", "url": "http://h"}`
 	}
-	return railAnswerOf(t, sets, src, pips, h)
+	return railAnswerOf(t, sets, src, pips, h, railOptions())
+}
+
+// railOptions are the options [railAnswer] generates under: the defaults with
+// groups and the decision.
+func railOptions() Options {
+	opt := DefaultOptions()
+	opt.Groups, opt.Decision = true, true
+	return opt
 }
 
 // railPIPg is the declaration of the GENERAL PIP subject.g that [railAnswer]
@@ -306,10 +314,11 @@ func railAnswerWith(t *testing.T, sets []string, src railSource, h string) (allo
 const railPIPg = `{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`
 
 // railAnswerOf is [railAnswerWith] over the PIP declarations pips, a comma-
-// separated list of JSON objects.
-func railAnswerOf(t *testing.T, sets []string, src railSource, pips, h string) (allow bool, decision any, err error) {
+// separated list of JSON objects, under opt.
+func railAnswerOf(t *testing.T, sets []string, src railSource, pips, h string, opt Options) (allow bool,
+	decision any, err error) {
 	t.Helper()
-	m, err := railModule(t, sets, pips)
+	m, err := railModule(t, sets, pips, opt)
 	if err != nil {
 		return false, nil, err
 	}
@@ -343,8 +352,8 @@ func railAnswerOf(t *testing.T, sets []string, src railSource, pips, h string) (
 }
 
 // railModule generates the module of tenant t1 of the sets given over the PIP
-// declarations pips, with groups and the decision.
-func railModule(t *testing.T, sets []string, pips string) (*Module, error) {
+// declarations pips under opt.
+func railModule(t *testing.T, sets []string, pips string, opt Options) (*Module, error) {
 	t.Helper()
 	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`),
 		[]byte(`{"pips": [`+pips+`]}`))
@@ -355,8 +364,6 @@ func railModule(t *testing.T, sets []string, pips string) (*Module, error) {
 	if !ok {
 		return nil, fmt.Errorf("no tree of t1: failed %v, dropped %v", exp.Failed, exp.Dropped)
 	}
-	opt := DefaultOptions()
-	opt.Groups, opt.Decision = true, true
 	m, err := Generate(tree, table(t), opt)
 	if err != nil {
 		return nil, fmt.Errorf("Generate: %w", err)

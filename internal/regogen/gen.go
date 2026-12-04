@@ -883,10 +883,10 @@ type cond struct {
 	// refs holds, for each leaf of each disjunct, the references its
 	// operands read.
 	refs [][][]*Ref
-	// nf is the rail where the condition is not false, once notFDone is set
-	// ([cond.notF]).
-	nf       dnf
-	notFDone bool
+	// nf holds, for each [failedReading], the rail where the condition is
+	// not false, once notFDone is set for it ([cond.notFalse]).
+	nf       [failedReadings]dnf
+	notFDone [failedReadings]bool
 	// text is the condition as its rails' comments name it.
 	text string
 	// item is set where a leaf reads an operand that differs between the
@@ -976,17 +976,14 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	return cc, nil
 }
 
-// splits reports whether the leaf l of the atom a is unknown exactly where it
-// is on its failed rail. A comparison in check/filter over the resource has
-// no true or false rail, and a three-valued subject allowed or denied is
-// unknown where its decision is, an unknown value of item 4 of ADR-0098 that
-// is on no failed rail.
+// splits reports whether the true, false, failed, and unknown rails of the
+// leaf l of the atom a hold every request but those whose records lie outside
+// their domain. A comparison in check/filter over the resource has no true or
+// false rail.
 func splits(a policyir.Atom, l leafRails) bool {
 	switch a.(type) {
 	case policyir.Compare:
 		return !l.row
-	case policyir.Access:
-		return !l.threeValued
 	}
 	return true
 }
@@ -1162,19 +1159,36 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 	// node that may deny on the request, the cases where some of them hold
 	// and others do not are not read, so the leaf is not false there either
 	// ([gen.manyFailedTargets]).
-	notP := ref(hi, true)
+	mays := []string{hi}
 	if g.failedDenialBelow(g.decRoots[name]) {
-		notP = g.productAll([]dnf{notP, ref(name+"_"+mayPermitSkipFailed.String(), true), ref(name+"_many", true)})
+		mays = append(mays, name+"_"+mayPermitSkipFailed.String(), name+"_many")
 		three = true
 	}
-	if !a.Denied {
-		return leafRails{t: g.product(ref(name+"_"+surePermit.String(), false), known), f: g.product(notP, known),
-			threeValued: three, undecided: three}, nil
+	var notP, mayP dnf
+	for i, r := range mays {
+		if i == 0 {
+			notP = ref(r, true)
+		} else {
+			notP = g.product(notP, ref(r, true))
+		}
+		mayP = union(mayP, ref(r, false))
 	}
-	// denied: deny is true, permit false, and not applicable is
-	// denied_without_decision, true
-	return leafRails{t: g.product(notP, known), f: g.product(ref(name+"_"+surePermit.String(), false), known),
-		threeValued: three, undecided: three}, nil
+	sure := ref(name+"_"+surePermit.String(), false)
+	l := leafRails{t: g.product(sure, known), f: g.product(notP, known), threeValued: three, undecided: three}
+	if three {
+		// neither true nor false: the decision failed, or it may be permit
+		// and is not permit for sure
+		l.unknown = g.product(ref(name+"_"+surePermit.String(), true), mayP)
+		if !known.isTrue() {
+			l.unknown = union(l.unknown, ref(name+"_"+onFailedRail.String(), false))
+		}
+	}
+	if a.Denied {
+		// denied: deny is true, permit false, and not applicable is
+		// denied_without_decision, true
+		l.t, l.f = l.f, l.t
+	}
+	return l, nil
 }
 
 // fails reports whether n or a node below it may have a failed value by
@@ -1544,9 +1558,9 @@ func (g *gen) rowTarget(t *cond) bool {
 // unknown is itself an unknown value there, not a failed one (item 4 of
 // ADR-0098), so the hi bound reads it as true for a permit and as false for
 // a denial: mayPermit and mayPermitSkipFailed hold where the target is not
-// false and not unknown through a failed source ([cond.notFKnown]), or where
+// false and not unknown through a failed source ([failedFalse]), or where
 // a disjunct is not false and none of its leaves failed on the request
-// ([cond.notFUnfailed]); sureDeny holds only where the target is true or
+// ([failedFalseInDisjunct]); sureDeny holds only where the target is true or
 // unknown through a failed source (R10), and sureDenySkipFailed only where
 // it is true.
 func (g *gen) targetRail(t *cond, f nodeFlag) dnf {
@@ -1559,7 +1573,7 @@ func (g *gen) targetRail(t *cond, f nodeFlag) dnf {
 	if f.hi && readsUndecided(t) {
 		switch f {
 		case mayPermit, mayPermitSkipFailed:
-			return union(t.notFKnown(), t.notFUnfailed())
+			return union(t.notFalse(failedFalse), t.notFalse(failedFalseInDisjunct))
 		case sureDeny:
 			return union(t.T(), t.failedU())
 		}
@@ -1569,7 +1583,7 @@ func (g *gen) targetRail(t *cond, f nodeFlag) dnf {
 		return t.T()
 	}
 	if f.out == outDeny && f.skipFailed && t.fails {
-		return t.notFKnown()
+		return t.notFalse(failedFalse)
 	}
 	return t.notF()
 }
@@ -1635,27 +1649,115 @@ func (c *cond) build() {
 	c.f = g.productAll(alts)
 }
 
-// notF returns where the condition is not false. A three-valued condition
-// whose leaves split every request between their rails and read no pass's
-// value ([cond.split]) reads
-// it from those rails ([cond.notFRails]), and any other reads the negation of
-// its false rail. The negation of a rule gives the rule index nothing, so a
-// request would evaluate the false rail of every rule its targets admit. The
-// rails of the leaves keep the expressions the index uses, and [gen.product]
-// moves a product past Options.ProductLimit into a helper rule.
-func (c *cond) notF() dnf {
+// failedReading is how [cond.notFalse] reads a leaf on its failed rail
+// ([leafRails.failed]).
+type failedReading int
+
+const (
+	// failedNotFalse reads a leaf on its failed rail as not false.
+	failedNotFalse failedReading = iota
+	// failedFalse reads the condition as false wherever its value depends on
+	// a value that failed ([cond.failedU]).
+	failedFalse
+	// failedFalseInDisjunct reads a disjunct with a leaf on its failed rail as
+	// false, so that the condition may be true whatever the failed values
+	// are.
+	failedFalseInDisjunct
+	failedReadings
+)
+
+// notF returns where the condition is not false, a leaf on its failed rail
+// included: [cond.notFalse] under failedNotFalse.
+func (c *cond) notF() dnf { return c.notFalse(failedNotFalse) }
+
+// notFalse returns where the condition is not false, with a leaf on its
+// failed rail read as r says. A three-valued condition whose leaves split
+// every request between their rails and read no pass's value ([cond.split])
+// reads it from those rails ([cond.notFRails]), and any other reads the
+// negation of a rule. The negation of a rule gives the rule index nothing,
+// so a request would evaluate that rule for every condition its targets
+// admit. The rails of the leaves keep the expressions the index uses, and
+// [gen.product] moves a product past Options.ProductLimit into a helper rule.
+func (c *cond) notFalse(r failedReading) dnf {
 	if !c.three {
 		return c.T()
 	}
-	if !c.notFDone {
-		c.notFDone = true
-		if c.split && !c.g.opt.negateNotF {
-			c.nf = c.notFRails()
-		} else {
-			c.nf = c.railRule(c.F(), spectables.OutcomeF)
-		}
+	if !c.fails {
+		// no leaf has a failed rail, so the readings agree
+		r = failedNotFalse
 	}
-	return c.nf
+	if c.notFDone[r] {
+		return c.nf[r]
+	}
+	c.notFDone[r] = true
+	g := c.g
+	var d dnf
+	switch split := c.split && !g.opt.negateNotF; {
+	case r == failedNotFalse && split:
+		d = c.notFRails(true)
+	case r == failedNotFalse:
+		d = c.railRule(c.F(), spectables.OutcomeF)
+	case r == failedFalseInDisjunct && split, r == failedFalse && split && len(c.groups) == 1:
+		d = c.notFRails(false)
+	case r == failedFalse && split:
+		d = union(c.T(), g.product(c.notFRails(false), c.decidedWithoutFailure()))
+	case r == failedFalse:
+		d = g.refRule(union(c.F(), c.failedU()), prefixRailF, true)
+	default:
+		parts := make([]dnf, len(c.groups))
+		for i, grp := range c.groups {
+			out := []dnf{c.disjunctF(grp)}
+			for _, l := range grp {
+				out = append(out, l.failed)
+			}
+			parts[i] = g.refRule(union(out...), prefixRailF, true)
+		}
+		d = union(parts...)
+	}
+	c.nf[r] = d
+	return d
+}
+
+// disjunctF is the false rail of the disjunct of the leaves grp in the form
+// [cond.build] gives it, so a subject-only leaf is read through its subject
+// group.
+func (c *cond) disjunctF(grp []leafRails) dnf {
+	if c.g.opt.Groups {
+		return c.g.groupedF(grp)
+	}
+	lf := make([]dnf, len(grp))
+	for j, l := range grp {
+		lf[j] = l.f
+	}
+	return union(lf...)
+}
+
+// decidedWithoutFailure holds where each disjunct of a split condition that
+// has a leaf on its failed rail also has a false leaf, so that no failed
+// value decides whether the condition is unknown. A leaf is off its failed
+// rail where it is true, false, unknown without a failure, or reads a record
+// outside its domain.
+func (c *cond) decidedWithoutFailure() dnf {
+	g := c.g
+	var fs []dnf
+	for i, grp := range c.groups {
+		var off []dnf
+		for j, l := range grp {
+			if l.failed.isFalse() {
+				continue
+			}
+			u := union(l.t, l.f, l.unknown)
+			for _, r := range c.refs[i][j] {
+				u = union(u, g.outside(r))
+			}
+			off = append(off, g.refRule(u, prefixAnd, false))
+		}
+		if off == nil {
+			continue
+		}
+		fs = append(fs, g.refRule(union(g.productAll(off), c.disjunctF(grp)), prefixAnd, false))
+	}
+	return g.productAll(fs)
 }
 
 // notFRails returns where the condition is not false, from the rails of its
@@ -1666,13 +1768,16 @@ func (c *cond) notF() dnf {
 // Options.Groups, a subject-only leaf reads the group of its true rail; the
 // leaves that neither fail nor read a record that may lie outside its domain
 // share one group of their true rails, as [gen.groupedT] does.
-func (c *cond) notFRails() dnf {
+func (c *cond) notFRails(failed bool) dnf {
 	g := c.g
 	ds := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
 		var sub, fs []dnf
 		for j, l := range grp {
-			u := l.failed
+			u := l.unknown
+			if failed {
+				u = union(u, l.failed)
+			}
 			for _, r := range c.refs[i][j] {
 				u = union(u, g.outside(r))
 			}
@@ -1719,41 +1824,6 @@ func (c *cond) railRule(d dnf, o spectables.Outcome) dnf {
 		}
 	}
 	return r
-}
-
-// notFKnown holds where the condition is not false and its value does not
-// depend on a value that failed: the negation of its false rail and of
-// [cond.failedU].
-func (c *cond) notFKnown() dnf {
-	return c.g.refRule(union(c.F(), c.failedU()), prefixRailF, true)
-}
-
-// notFUnfailed holds where a disjunct is not false and none of its leaves
-// failed on the request, so that the condition may be true whatever the
-// failed values are.
-func (c *cond) notFUnfailed() dnf {
-	g := c.g
-	parts := make([]dnf, len(c.groups))
-	for i, grp := range c.groups {
-		// the false rail of the disjunct in the form [cond.build] gives it,
-		// so a subject-only leaf is read through its subject group
-		var f dnf
-		if g.opt.Groups {
-			f = g.groupedF(grp)
-		} else {
-			lf := make([]dnf, len(grp))
-			for j, l := range grp {
-				lf[j] = l.f
-			}
-			f = union(lf...)
-		}
-		out := []dnf{f}
-		for _, l := range grp {
-			out = append(out, l.failed)
-		}
-		parts[i] = g.refRule(union(out...), prefixRailF, true)
-	}
-	return union(parts...)
 }
 
 // failedU holds where the condition is unknown and its value depends on a
@@ -2138,7 +2208,7 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 			if err != nil {
 				return nil, err
 			}
-			q = union(q, g.productAll([]dnf{n.tgt.notFUnfailed(), g.refRule(n.tgt.T(), prefixAnd, true),
+			q = union(q, g.productAll([]dnf{n.tgt.notFalse(failedFalseInDisjunct), g.refRule(n.tgt.T(), prefixAnd, true),
 				union(canPermit, canDeny)}))
 		}
 		return q, nil
@@ -2206,10 +2276,10 @@ func (n *node) undecided() bool {
 func (g *gen) ruleDependsOnUnknown(t, c *cond) dnf {
 	var q []dnf
 	if readsUndecided(c) {
-		q = append(q, g.productAll([]dnf{t.notF(), c.notFUnfailed(), g.refRule(c.T(), prefixAnd, true)}))
+		q = append(q, g.productAll([]dnf{t.notF(), c.notFalse(failedFalseInDisjunct), g.refRule(c.T(), prefixAnd, true)}))
 	}
 	if readsUndecided(t) {
-		q = append(q, g.productAll([]dnf{t.notFUnfailed(), g.refRule(t.T(), prefixAnd, true), c.notF()}))
+		q = append(q, g.productAll([]dnf{t.notFalse(failedFalseInDisjunct), g.refRule(t.T(), prefixAnd, true), c.notF()}))
 	}
 	return union(q...)
 }

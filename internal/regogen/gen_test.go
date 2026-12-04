@@ -2824,14 +2824,16 @@ func TestTheModuleWritesASourceOnceAndALabelOncePerRun(t *testing.T) {
 // A rule that holds a rail of a condition names the condition above it, and
 // its prefix, rail_t_ or rail_f_, says whether it holds where the condition is
 // true or false, so a reader of "not rail_f_<hash>" in a DENY rule learns which
-// outcome the negation leaves. The DENY rule reads the negation because
-// subject allowed is unknown where the decision it reads is uncertain, which
-// no rail of the leaf holds. The false rail holds, among others, where the key
-// of subject.g is not "x".
+// outcome the negation leaves. The DENY rule reads the negation under
+// Options.negateNotF, as a condition does whose leaves' rails leave some
+// request uncovered. The false rail holds, among others, where the key of
+// subject.g is not "x".
 func TestAConditionRailNamesTheConditionAndTheOutcomeItHoldsAt(t *testing.T) {
+	opt := DefaultOptions()
+	opt.negateNotF = true
 	m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY",
 		"subject.g == 'x' AND subject allowed 'read' on resource",
-		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`), table(t), DefaultOptions())
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`), table(t), opt)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}

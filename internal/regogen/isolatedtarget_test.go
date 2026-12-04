@@ -137,7 +137,7 @@ func TestAnUnevaluatedNodeWhoseTargetReadsARefusedSourceRejectsNoTenant(t *testi
 					{"beside a set that permits", append([]string{railAllowSet}, iso.sets...), true, "permit"},
 					{"alone", iso.sets, false, "unknown"},
 				} {
-					allow, decision, err := railAnswerOf(t, c.sets, railAnswered, pips, "")
+					allow, decision, err := railAnswerOf(t, c.sets, railAnswered, pips, "", railOptions())
 					if err != nil {
 						t.Fatalf("%s: %v", c.name, err)
 					}
@@ -146,7 +146,7 @@ func TestAnUnevaluatedNodeWhoseTargetReadsARefusedSourceRejectsNoTenant(t *testi
 							c.allow, c.decision)
 					}
 				}
-				m, err := railModule(t, iso.sets, pips)
+				m, err := railModule(t, iso.sets, pips, railOptions())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -160,7 +160,7 @@ func TestAnUnevaluatedNodeWhoseTargetReadsARefusedSourceRejectsNoTenant(t *testi
 		}
 		t.Run(src.name+", control: a set the agent evaluates", func(t *testing.T) {
 			_, err := railModule(t, []string{railSet("s", target, "DENY_UNLESS_PERMIT", "", []string{railAllowPolicy})},
-				pips)
+				pips, railOptions())
 			if rej := (*RejectedError)(nil); !errors.As(err, &rej) {
 				t.Errorf("Generate: err = %v, want a *RejectedError", err)
 			}
