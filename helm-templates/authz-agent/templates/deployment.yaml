@@ -133,7 +133,7 @@ spec:
               containerPort: 8181
               protocol: TCP
           env:
-            - name: LOGGING_LEVEL_ROOT
+            - name: LOG_LEVEL
               value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_PUBLIC_ADDR
               value: "0.0.0.0:8080"

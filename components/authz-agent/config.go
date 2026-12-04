@@ -22,9 +22,11 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
@@ -33,8 +35,8 @@ import (
 )
 
 // config is what the service needs to start. Every value that a setting
-// controls comes from an environment variable, which [variable] names for
-// each key: AUTHZ_HTTP_ADDR for authz.http.addr, and so on. Pull.HTTPTimeout
+// controls comes from an environment variable that loadConfig reads by its
+// exact name, such as AUTHZ_HTTP_ADDR for Addr. Pull.HTTPTimeout,
 // M2M.WatchInterval, and M2M.TokenFile are fixed.
 type config struct {
 	// Addr is the listen address of the internal surface: the probes, the
@@ -51,119 +53,150 @@ type config struct {
 	M2M m2m.Config
 }
 
-// lookup reads one configuration key: [get] in main, a map in tests.
-type lookup func(key, fallback string) string
-
-// logLevels are the values of LOGGING_LEVEL_ROOT the platform logger reads.
+// logLevels are the values of LOG_LEVEL, the level names the platform logger
+// reads.
 var logLevels = []string{"debug", "info", "warn", "error", "fatal"}
-
-// rootLevelKey and logLevelKey are the keys under which the platform logger
-// reads the root log level, from LOGGING_LEVEL_ROOT and from LOG_LEVEL.
-const (
-	rootLevelKey = "logging.level.root"
-	logLevelKey  = "log.level"
-)
 
 // maxSeconds is the largest whole number of seconds a [time.Duration] holds:
 // 9223372036, about 292 years.
 const maxSeconds = math.MaxInt64 / int64(time.Second)
 
-// loadConfig builds the configuration from the environment. A number, a
-// boolean, a log level, or a listen address that is empty takes its default,
-// as an unset one does, and an empty URL turns its feature off. A file path is
-// used as set, empty included, without a check. LOGGING_LEVEL_ROOT and
-// LOG_LEVEL are only checked: the platform logger reads them itself. The error
-// names every variable whose value is not of its form or out of its range,
-// with the values that variable accepts. It also names LOG_LEVEL whenever
-// that variable is not empty.
-func loadConfig(get lookup) (config, error) {
-	s := settings{get: get}
+// urlForm states the form of every URL setting. loadConfig ends an error that
+// refuses a URL with it, once.
+const urlForm = "each URL setting expects an http or https URL with a host, a port from 1 to 65535 if it has one, " +
+	"and no user, query, or fragment, in the characters RFC 3986 allows"
+
+// loadConfig builds the configuration from environ, whose entries have the
+// form NAME=value, as [os.Environ] returns them. It checks the value of each
+// setting that it reads, LOG_LEVEL included, as ADR-0107 R2 states, and
+// refuses every other variable that ADR-0107 R6 refuses. The error names each refused
+// variable. For a refused value it adds the values the variable accepts, and
+// quotes the value, except a URL, which can hold a password: for a URL it
+// names the rule the value breaks, and states the URL form once at the end.
+func loadConfig(environ []string) (config, error) {
+	s := newSettings(environ)
+	cfg := s.config()
+	s.refuseOthers(environ)
+	if len(s.refused) == 0 {
+		return cfg, nil
+	}
+	if s.urlRefused {
+		s.refused = append(s.refused, urlForm)
+	}
+	return config{}, errors.New(strings.Join(s.refused, "; "))
+}
+
+// settings reads the variables of environ by their exact names. It records
+// each name it reads, and each refusal as one part of the error that
+// [loadConfig] returns. A method that checks a value returns its fallback
+// where the value is empty or refused, except httpURL, which returns "", and
+// fromList, which returns nothing.
+type settings struct {
+	values     map[string]string
+	read       map[string]bool
+	refused    []string
+	urlRefused bool
+}
+
+// newSettings indexes environ by name. Where a name occurs twice, the first
+// entry wins, as it does for [os.Getenv].
+func newSettings(environ []string) *settings {
+	s := &settings{values: map[string]string{}, read: map[string]bool{}}
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		if _, seen := s.values[name]; !seen {
+			s.values[name] = value
+		}
+	}
+	return s
+}
+
+// config reads every setting of the agent. It reads each one whatever the
+// values of the others, so that s.read holds every setting's name afterwards.
+func (s *settings) config() config {
 	cfg := config{
-		Addr:       s.address("authz.http.addr", "0.0.0.0:8181"),
-		PublicAddr: s.address("authz.public.addr", "0.0.0.0:8080"),
+		Addr:       s.address("AUTHZ_HTTP_ADDR", "0.0.0.0:8181"),
+		PublicAddr: s.address("AUTHZ_PUBLIC_ADDR", "0.0.0.0:8080"),
 		Authn: authn.Config{
-			File:             get("authz.trusted.providers.file", authn.DefaultFile),
-			Required:         s.boolean("authz.jwks.bootstrap.required", true),
-			HTTPTimeout:      s.seconds("authz.jwks.http.timeout", 1, authn.DefaultHTTPTimeout),
-			HTTPRetries:      s.integer("authz.jwks.http.retries", 1, authn.DefaultHTTPRetries),
-			TenantManagerURL: s.httpURL("authz.tenant.manager.url"),
-			ReloadInterval:   s.seconds("authz.trusted.providers.reload.interval", 0, authn.DefaultReloadInterval),
+			File:             s.get("AUTHZ_TRUSTED_PROVIDERS_FILE", authn.DefaultFile),
+			Required:         s.boolean("AUTHZ_JWKS_BOOTSTRAP_REQUIRED", true),
+			HTTPTimeout:      s.seconds("AUTHZ_JWKS_HTTP_TIMEOUT", 1, authn.DefaultHTTPTimeout),
+			HTTPRetries:      s.integer("AUTHZ_JWKS_HTTP_RETRIES", 1, authn.DefaultHTTPRetries),
+			TenantManagerURL: s.httpURL("AUTHZ_TENANT_MANAGER_URL"),
+			ReloadInterval:   s.seconds("AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", 0, authn.DefaultReloadInterval),
 		},
 		Pull: pull.Config{
-			SourceURL:   strings.TrimRight(s.httpURL("authz.pap.client.source.url"), "/"),
-			Interval:    s.seconds("authz.pap.client.pull.interval", 0, pull.DefaultInterval),
+			SourceURL:   strings.TrimRight(s.httpURL("AUTHZ_PAP_CLIENT_SOURCE_URL"), "/"),
+			Interval:    s.seconds("AUTHZ_PAP_CLIENT_PULL_INTERVAL", 0, pull.DefaultInterval),
 			HTTPTimeout: pull.DefaultHTTPTimeout,
 		},
 		M2M: m2m.Config{
-			TokenURL:         s.httpURL("authz.m2m.token.url"),
-			ClientIDFile:     get("authz.m2m.client.id.file", m2m.DefaultClientIDFile),
-			ClientSecretFile: get("authz.m2m.client.secret.file", m2m.DefaultClientSecretFile),
-			RenewBefore:      s.seconds("authz.m2m.renew.before.seconds", 0, m2m.DefaultRenewBefore),
+			TokenURL:         s.httpURL("AUTHZ_M2M_TOKEN_URL"),
+			ClientIDFile:     s.get("AUTHZ_M2M_CLIENT_ID_FILE", m2m.DefaultClientIDFile),
+			ClientSecretFile: s.get("AUTHZ_M2M_CLIENT_SECRET_FILE", m2m.DefaultClientSecretFile),
+			RenewBefore:      s.seconds("AUTHZ_M2M_RENEW_BEFORE_SECONDS", 0, m2m.DefaultRenewBefore),
 			TokenFile:        m2m.DefaultTokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
 	}
 	// The entitlements timeout and retries are checked whether or not a URL
 	// turns the PIP on, as the chart's values schema checks them.
-	timeout := s.seconds("authz.entitlements.http.timeout", 1, pips.DefaultEntitlementsHTTPTimeout*time.Second)
-	retries := s.integer("authz.entitlements.http.retries", 1, pips.DefaultEntitlementsHTTPRetries)
-	if url := strings.TrimRight(s.httpURL("authz.entitlements.url"), "/"); url != "" {
+	timeout := s.seconds("AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", 1, pips.DefaultEntitlementsHTTPTimeout*time.Second)
+	retries := s.integer("AUTHZ_ENTITLEMENTS_HTTP_RETRIES", 1, pips.DefaultEntitlementsHTTPRetries)
+	if url := strings.TrimRight(s.httpURL("AUTHZ_ENTITLEMENTS_URL"), "/"); url != "" {
 		cfg.Pull.Entitlements = &pips.EntitlementsConfig{URL: url, HTTPTimeoutSeconds: int(timeout / time.Second), HTTPRetries: retries}
 	}
-	// The platform logger reads LOGGING_LEVEL_ROOT itself and falls back to
-	// info where the value is not a level name; fromList refuses such a value.
-	s.fromList(rootLevelKey, logLevels)
-	// The logger falls back to LOG_LEVEL where LOGGING_LEVEL_ROOT is unset or
-	// empty. To keep one name for the root level, a non-empty LOG_LEVEL is
-	// refused even beside a valid LOGGING_LEVEL_ROOT.
-	if raw := s.get(logLevelKey, ""); raw != "" {
-		s.refuse(logLevelKey, raw, "no value, "+rootLevelRefusal)
-	}
-	if len(s.refused) > 0 {
-		return config{}, errors.New(strings.Join(s.refused, "; "))
-	}
-	return cfg, nil
+	// The platform logger applies LOG_LEVEL itself, and runs at info where the
+	// value is not a level name; fromList refuses such a value instead. Of the
+	// names that the platform logger reads, the check reads only LOG_LEVEL
+	// (ADR-0107 R5).
+	s.fromList("LOG_LEVEL", logLevels)
+	return cfg
 }
 
-// settings reads the values that loadConfig checks, and records each value
-// that it refuses. For an empty or refused value, a method returns its
-// fallback; httpURL returns "", and fromList returns nothing.
-type settings struct {
-	get     lookup
-	refused []string
+// get returns the value of the variable name, the empty string included, or
+// fallback where name is unset. The caller decides what an empty value means:
+// an empty AUTHZ_TRUSTED_PROVIDERS_FILE runs the service without trusted
+// providers.
+func (s *settings) get(name, fallback string) string {
+	s.read[name] = true
+	if value, ok := s.values[name]; ok {
+		return value
+	}
+	return fallback
 }
 
 // seconds reads a whole number of seconds from minimum to [maxSeconds].
-func (s *settings) seconds(key string, minimum int64, fallback time.Duration) time.Duration {
-	raw := s.get(key, "")
+func (s *settings) seconds(name string, minimum int64, fallback time.Duration) time.Duration {
+	raw := s.get(name, "")
 	if raw == "" {
 		return fallback
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < minimum || n > maxSeconds {
-		s.refuse(key, raw, fmt.Sprintf("an integer number of seconds from %d to %d", minimum, maxSeconds))
+		s.refuse(name, raw, fmt.Sprintf("an integer number of seconds from %d to %d", minimum, maxSeconds))
 		return fallback
 	}
 	return time.Duration(n) * time.Second
 }
 
 // integer reads an integer from minimum to [math.MaxInt].
-func (s *settings) integer(key string, minimum, fallback int) int {
-	raw := s.get(key, "")
+func (s *settings) integer(name string, minimum, fallback int) int {
+	raw := s.get(name, "")
 	if raw == "" {
 		return fallback
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < minimum {
-		s.refuse(key, raw, fmt.Sprintf("an integer from %d to %d", minimum, math.MaxInt))
+		s.refuse(name, raw, fmt.Sprintf("an integer from %d to %d", minimum, math.MaxInt))
 		return fallback
 	}
 	return n
 }
 
 // boolean reads true or false without regard to case.
-func (s *settings) boolean(key string, fallback bool) bool {
-	raw := s.get(key, "")
+func (s *settings) boolean(name string, fallback bool) bool {
+	raw := s.get(name, "")
 	switch {
 	case raw == "":
 		return fallback
@@ -172,14 +205,14 @@ func (s *settings) boolean(key string, fallback bool) bool {
 	case strings.EqualFold(raw, "false"):
 		return false
 	}
-	s.refuse(key, raw, "true or false")
+	s.refuse(name, raw, "true or false")
 	return fallback
 }
 
 // fromList refuses a non-empty value that is not one of values without
 // regard to case.
-func (s *settings) fromList(key string, values []string) {
-	raw := s.get(key, "")
+func (s *settings) fromList(name string, values []string) {
+	raw := s.get(name, "")
 	if raw == "" {
 		return
 	}
@@ -188,19 +221,19 @@ func (s *settings) fromList(key string, values []string) {
 			return
 		}
 	}
-	s.refuse(key, raw, "one of "+strings.Join(values, ", "))
+	s.refuse(name, raw, "one of "+strings.Join(values, ", "))
 }
 
 // address reads a listen address <host>:<port>, whose host is empty, an IP
 // address, or a host name, and whose port is from 0 to 65535.
-func (s *settings) address(key, fallback string) string {
-	raw := s.get(key, "")
+func (s *settings) address(name, fallback string) string {
+	raw := s.get(name, "")
 	if raw == "" {
 		return fallback
 	}
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil || !listenHost(host) || !listenPort(port) {
-		s.refuse(key, raw, "<host>:<port>, with the host empty, an IP address, or a host name and the port from 0 to 65535, such as "+fallback)
+		s.refuse(name, raw, "<host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as "+fallback)
 		return fallback
 	}
 	return raw
@@ -237,28 +270,28 @@ func listenPort(port string) bool {
 	return err == nil
 }
 
-// httpURL reads an http or https URL and returns it as given. The URL has a
-// host, a port from 1 to 65535 where it has a port, and no user, query, or
-// fragment, and uses only the characters RFC 3986 allows. The scheme is read
-// without regard to case. httpURL returns "" for an empty or refused value. A
-// refusal names the rule the value breaks and leaves the value out, because a
-// URL can hold a password.
-func (s *settings) httpURL(key string) string {
-	raw := s.get(key, "")
+// httpURL reads an http or https URL in the form [urlForm] states, and
+// returns it as given. The scheme is read without regard to case. httpURL
+// returns "" for an empty or refused value.
+func (s *settings) httpURL(name string) string {
+	raw := s.get(name, "")
 	if raw == "" {
 		return ""
 	}
 	if problem := urlProblem(raw); problem != "" {
-		s.refused = append(s.refused, fmt.Sprintf("%s %s: expected an http or https URL with a host, "+
-			"a port from 1 to 65535 if it has one, and no user, query, or fragment, in the characters RFC 3986 allows",
-			variable(key), problem))
+		s.refused = append(s.refused, name+" "+problem)
+		s.urlRefused = true
 		return ""
 	}
 	return raw
 }
 
-// urlProblem names the first rule of the URL form that raw breaks, or
-// returns "" for an http or https URL that keeps them all.
+// urlProblem names the first rule of [urlForm] that raw breaks, or returns ""
+// for a URL that keeps them all. The result quotes no part of a value that
+// holds an @, since the part before the @ can be a password. For a character
+// outside RFC 3986 it gives the 1-based position, and the character itself
+// where raw holds no @; for a value that does not parse, it adds the reason
+// [url.Parse] gives where raw holds no @.
 func urlProblem(raw string) string {
 	if strings.Contains(raw, "?") {
 		return "has a query"
@@ -266,11 +299,20 @@ func urlProblem(raw string) string {
 	if strings.Contains(raw, "#") {
 		return "has a fragment"
 	}
-	if !urlText.MatchString(raw) {
-		return "holds a space or another character outside RFC 3986"
+	secret := strings.Contains(raw, "@")
+	if i := strings.IndexFunc(raw, func(r rune) bool { return !urlRune(r) }); i >= 0 {
+		position := utf8.RuneCountInString(raw[:i]) + 1
+		if secret {
+			return fmt.Sprintf("has a character that RFC 3986 does not allow at position %d", position)
+		}
+		r, _ := utf8.DecodeRuneInString(raw[i:])
+		return fmt.Sprintf("has %q at position %d, which RFC 3986 does not allow", string(r), position)
 	}
 	u, err := url.Parse(raw)
+	var parseError *url.Error
 	switch {
+	case !secret && errors.As(err, &parseError):
+		return fmt.Sprintf("does not parse as a URL (%v)", parseError.Err)
 	case err != nil:
 		return "does not parse as a URL"
 	case u.Scheme != "http" && u.Scheme != "https":
@@ -285,9 +327,11 @@ func urlProblem(raw string) string {
 	return ""
 }
 
-// urlText matches the characters RFC 3986 allows in a URI, except ? and #,
-// which start a query and a fragment.
-var urlText = regexp.MustCompile(`^[A-Za-z0-9\-._~:/\[\]@!$&'()*+,;=%]*$`)
+// urlRune reports whether RFC 3986 allows r in a URI, except ? and #, which
+// start a query and a fragment.
+func urlRune(r rune) bool {
+	return strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/[]@!$&'()*+,;=%", r)
+}
 
 // urlPort reports whether port, as [url.URL.Port] returns it, is empty or a
 // decimal number from 1 to 65535.
@@ -299,41 +343,39 @@ func urlPort(port string) bool {
 	return err == nil && n > 0
 }
 
-func (s *settings) refuse(key, raw, accepted string) {
-	s.refused = append(s.refused, fmt.Sprintf("%s=%q: expected %s", variable(key), raw, accepted))
+func (s *settings) refuse(name, raw, accepted string) {
+	s.refused = append(s.refused, fmt.Sprintf("%s=%q: expected %s", name, raw, accepted))
 }
 
-// rootLevelRefusal is the reason a variable other than LOGGING_LEVEL_ROOT
-// may not set the root log level.
-const rootLevelRefusal = "since the agent reads the root log level from LOGGING_LEVEL_ROOT alone"
-
-// otherRootLevelNames returns a refusal for each variable in environ that
-// changes what the platform logger reads as the root log level, except
-// LOGGING_LEVEL_ROOT and LOG_LEVEL, which loadConfig checks itself. Each entry
-// of environ has the form NAME=value. The logger reads the level through
-// configloader, which folds a name to lower case and its underscores to dots.
-// So the logger reads log_level as it reads LOG_LEVEL, and configloader nests
-// a name that adds an underscore and a suffix to another, such as
-// LOGGING_LEVEL_ROOT_X, under the key of the shorter one, which then holds no
-// value. Such a variable is refused whatever its value, the empty string
-// included, since configloader keeps only one of two names that fold onto
-// one key.
-func otherRootLevelNames(environ []string) []string {
-	var refused []string
+// refuseOthers refuses, in the order of their names, the variables of environ
+// that ADR-0107 R6 refuses: a name that begins with AUTHZ_ once folded to upper
+// case, unless s read it by that exact name, or it is a service or a
+// policy-admin variable. It names the variable and not its value. It runs
+// after [settings.config], when s.read holds the name of every setting.
+func (s *settings) refuseOthers(environ []string) {
+	var names []string
 	for _, entry := range environ {
-		name, value, _ := strings.Cut(entry, "=")
-		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
-		root := key == logLevelKey || key == rootLevelKey || strings.HasPrefix(key, rootLevelKey+".")
-		if !root || name == "LOG_LEVEL" || name == "LOGGING_LEVEL_ROOT" {
+		name, _, _ := strings.Cut(entry, "=")
+		folded := strings.ToUpper(name)
+		if !strings.HasPrefix(folded, "AUTHZ_") || s.read[name] || serviceVariable(folded) ||
+			strings.HasPrefix(folded, "AUTHZ_POLICY_ADMIN_") || slices.Contains(names, name) {
 			continue
 		}
-		refused = append(refused, fmt.Sprintf("%s=%q: expected no variable of this name, %s", name, value, rootLevelRefusal))
+		names = append(names, name)
 	}
-	return refused
+	slices.Sort(names)
+	for _, name := range names {
+		expected := "a setting's name, or a name that contains _SERVICE_ or _PORT_, ends in _PORT, or begins with AUTHZ_POLICY_ADMIN_"
+		if s.read[strings.ToUpper(name)] {
+			expected = strings.ToUpper(name)
+		}
+		s.refused = append(s.refused, fmt.Sprintf("%s is set, but the agent has no setting of this name: expected %s", name, expected))
+	}
 }
 
-// variable is the environment variable that holds key: AUTHZ_HTTP_ADDR for
-// authz.http.addr.
-func variable(key string) string {
-	return strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+// serviceVariable reports whether folded, a name already folded to upper
+// case, is the name of a service variable: one that contains _SERVICE_ or
+// _PORT_, or ends in _PORT, as Kubernetes names the variables of a Service.
+func serviceVariable(folded string) bool {
+	return strings.Contains(folded, "_SERVICE_") || strings.Contains(folded, "_PORT_") || strings.HasSuffix(folded, "_PORT")
 }

@@ -23,7 +23,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -52,20 +51,16 @@ var logger logging.Logger
 func init() {
 	// The environment is the only property source: the image ships no
 	// application.yaml, and the chart configures the service through
-	// AUTHZ_* variables.
+	// environment variables.
 	configloader.Init(configloader.EnvPropertySource())
 	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
 	logger = logging.GetLogger("authz-agent")
 }
 
 func main() {
-	cfg, err := loadConfig(get)
-	refused := otherRootLevelNames(os.Environ())
+	cfg, err := loadConfig(os.Environ())
 	if err != nil {
-		refused = append([]string{err.Error()}, refused...)
-	}
-	if len(refused) > 0 {
-		logStop("configuration: %s", strings.Join(refused, "; "))
+		logStop("configuration: %v", err)
 		os.Exit(1)
 	}
 	modules, err := policies.Modules()
@@ -214,28 +209,13 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 	return failed.Load()
 }
 
-// get returns the value of the environment variable that [variable] names
-// for key, the empty string included, or fallback where that variable is
-// unset. The caller decides what an empty value means: an empty
-// AUTHZ_TRUSTED_PROVIDERS_FILE runs the service without trusted providers.
-// get reads the variable itself rather than through configloader, which
-// nests a name that adds an underscore and a suffix to another, such as
-// LOG_LEVEL_PACKAGE_AUTHZ-AGENT, under the key of the shorter one, LOG_LEVEL,
-// and then returns no value for LOG_LEVEL.
-func get(key, fallback string) string {
-	if value, ok := os.LookupEnv(variable(key)); ok {
-		return value
-	}
-	return fallback
-}
-
 // logStop logs an error after which the agent exits with status 1. Where the
 // agent's logger is at the level fatal, which drops error lines, logStop first
 // raises the level to error, so that the line that says why the agent stops
 // is logged. Fatal is the only level the logger numbers below
-// [logging.LvlError], so every other level stays as it is, and a surface that
-// fails at run time keeps the warnings of the shutdown that follows, where
-// the level logs them.
+// [logging.LvlError], so logStop leaves every other level as it is: after a
+// surface fails at run time, the warnings of the shutdown that follows are
+// logged at every level that logs warnings.
 func logStop(format string, args ...any) {
 	if logger.GetLevel() < logging.LvlError {
 		logger.SetLevel(logging.LvlError)

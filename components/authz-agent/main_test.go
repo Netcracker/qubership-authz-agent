@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 
 	"authz-agent/components/authz-agent/internal/authn"
@@ -192,10 +191,10 @@ func m2mToken(t *testing.T, eng *engine.Engine) string {
 }
 
 // The agent runs as a child process of this test binary, which calls main
-// when AUTHZ_AGENT_TEST_RUN_MAIN is 1. The child reads no trusted providers
-// file and no token file, so that only the value under test stops it.
+// when TEST_RUN_AGENT_MAIN is 1. Its AUTHZ_TRUSTED_PROVIDERS_FILE is empty,
+// so it fetches no keys before it opens its listeners.
 func TestStart_StopsAndNamesTheVariable(t *testing.T) {
-	if os.Getenv("AUTHZ_AGENT_TEST_RUN_MAIN") == "1" {
+	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
 		main()
 		return
 	}
@@ -210,11 +209,10 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
 		{"an invalid value at the log level fatal", []string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s"}, "fatal",
 			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
-		{"a root log level under log_level", []string{"log_level=debug"}, "",
-			`configuration: log_level="debug": expected no variable of this name, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
-		{"an invalid value beside a root log level under log_level", []string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s", "log_level=debug"}, "",
-			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036; ` +
-				`log_level="debug": expected no variable of this name, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
+		{"a setting in lower case", []string{"authz_pap_client_pull_interval=2s"}, "",
+			`configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL`},
+		{"a setting in lower case at the log level fatal", []string{"authz_pap_client_pull_interval=2s"}, "fatal",
+			`configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL`},
 		{"a public address in use at the default log level", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "",
 			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
 		{"a public address in use at the log level fatal", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "fatal",
@@ -226,9 +224,8 @@ func TestStart_StopsAndNamesTheVariable(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_StopsAndNamesTheVariable$")
-			agent.Env = append(childEnvironment(), "AUTHZ_AGENT_TEST_RUN_MAIN=1", "LOGGING_LEVEL_ROOT="+tt.level,
-				"AUTHZ_HTTP_ADDR=127.0.0.1:0", "AUTHZ_PUBLIC_ADDR=127.0.0.1:0",
-				"AUTHZ_TRUSTED_PROVIDERS_FILE=", "AUTHZ_PAP_CLIENT_TOKEN_FILE=")
+			agent.Env = append(childEnvironment(), "TEST_RUN_AGENT_MAIN=1", "LOG_LEVEL="+tt.level,
+				"AUTHZ_HTTP_ADDR=127.0.0.1:0", "AUTHZ_PUBLIC_ADDR=127.0.0.1:0", "AUTHZ_TRUSTED_PROVIDERS_FILE=")
 			agent.Env = append(agent.Env, tt.env...)
 			out, err := agent.CombinedOutput()
 			var exit *exec.ExitError
@@ -276,57 +273,6 @@ func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
 			logStop("logStop test line")
 			if got := logger.GetLevel(); got != tt.wantLevel {
 				t.Errorf("logger level after logStop() at %v = %v, want %v", tt.level, got, tt.wantLevel)
-			}
-		})
-	}
-}
-
-func TestGet(t *testing.T) {
-	t.Run("an empty variable is returned empty", func(t *testing.T) {
-		t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "")
-		if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "" {
-			t.Errorf("get() with AUTHZ_TRUSTED_PROVIDERS_FILE empty = %q, want empty", got)
-		}
-	})
-	t.Run("an unset variable takes the fallback", func(t *testing.T) {
-		if got := get("authz.agent.test.unset", "fallback"); got != "fallback" {
-			t.Errorf("get() with AUTHZ_AGENT_TEST_UNSET unset = %q, want the fallback", got)
-		}
-	})
-	t.Run("a set variable is returned as set", func(t *testing.T) {
-		t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "/p.json")
-		if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "/p.json" {
-			t.Errorf("get() with AUTHZ_TRUSTED_PROVIDERS_FILE=/p.json = %q, want /p.json", got)
-		}
-	})
-}
-
-// Where one variable's name adds an underscore and a suffix to another's, as
-// LOG_LEVEL_PACKAGE_AUTHZ-AGENT does to LOG_LEVEL, configloader, which main
-// initializes from the environment, nests the longer one under the key of the
-// shorter one. Each test initializes it again after setting the variables, so
-// that a get that read through configloader would see them.
-func TestLoadConfig_RefusesAValueBesideAVariableThatExtendsItsName(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		env  map[string]string
-		want string
-	}{
-		{"LOG_LEVEL alone", map[string]string{"LOG_LEVEL": "debug"},
-			`LOG_LEVEL="debug": expected no value, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
-		{"LOG_LEVEL beside a package log level", map[string]string{"LOG_LEVEL": "debug", "LOG_LEVEL_PACKAGE_AUTHZ-AGENT": "info"},
-			`LOG_LEVEL="debug": expected no value, since the agent reads the root log level from LOGGING_LEVEL_ROOT alone`},
-		{"a pull interval beside a longer variable", map[string]string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL": "2s", "AUTHZ_PAP_CLIENT_PULL_INTERVAL_X": "1"},
-			`AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Cleanup(func() { configloader.Init(configloader.EnvPropertySource()) })
-			for name, value := range tt.env {
-				t.Setenv(name, value)
-			}
-			configloader.Init(configloader.EnvPropertySource())
-			if _, err := loadConfig(get); err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("loadConfig(get) with %v in the environment = %v, want an error with %q", tt.env, err, tt.want)
 			}
 		})
 	}

@@ -244,7 +244,7 @@
       "$id": "#/properties/LOG_LEVEL",
       "type": "string",
       "title": "The LOG_LEVEL schema",
-      "description": "Root log level of the service, passed to the container as LOGGING_LEVEL_ROOT",
+      "description": "Root log level of the service, passed to the container as LOG_LEVEL",
       "default": "info",
       "examples": [
         "info",

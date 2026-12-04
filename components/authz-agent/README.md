@@ -32,7 +32,7 @@ The chart assembles the agent Pod as this one container.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LOGGING_LEVEL_ROOT` | `info` | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`; the chart sets it from its `LOG_LEVEL` value. An environment variable named `LOG_LEVEL`, which the chart does not set, stops the start when it is not empty. Any other variable that the platform logger reads as either name, such as `log_level`, or that hides `LOGGING_LEVEL_ROOT` from it, such as `LOGGING_LEVEL_ROOT_X`, stops the start whatever its value |
+| `LOG_LEVEL` | `info` | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. The agent checks no other variable that the logger reads |
 | `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | Listen address of the public surface |
 | `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | Listen address of the internal surface: the probes, the metrics, and `/api-version` |
 | `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | The trusted providers; empty runs without them |
@@ -50,20 +50,28 @@ The chart assembles the agent Pod as this one container.
 
 A variable set to the empty string switches its feature off where the table says so. An unset variable takes the
 default, and so does an empty number, an empty listen address, an empty `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, and an empty
-`LOGGING_LEVEL_ROOT`.
+`LOG_LEVEL`.
 
-A number is an integer in decimal digits with an optional sign. A number of seconds is at most `9223372036`, and a count
-of attempts at most `9223372036854775807`. A listen address is `<host>:<port>`, where the host is empty, an IP address,
-or a host name, and the port is from `0` to `65535`; `0` picks a free port. A URL is an `http` or `https` URL with a
-host, a port from `1` to `65535` if it has one, and no user, query, or fragment, written in the characters a URL allows
-without escaping, so a space is written as `%20`. `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` is `true` or `false`. The scheme of a
-URL, `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, and `LOGGING_LEVEL_ROOT` are read without regard to case. A value of another form
-or outside its range stops the start: the agent logs one line, at any log level, that names each such variable with the
-values it accepts, and exits with status 1 before it listens. For a URL, the line names the rule the value breaks in
-place of the value, which can hold a password. For example:
+A number is an integer in decimal digits with an optional sign. A number of seconds is at most `9223372036`, about 292
+years, which is the longest duration Go holds. A count of attempts is at most `9223372036854775807`. A listen address is
+`<host>:<port>`, where the host is empty, an IP address, or a host name, and the port is from `0` to `65535`; `0` picks
+a free port. A URL is an `http` or `https` URL with a host, a port from `1` to `65535` if it has one, and no user,
+query, or fragment, written in the characters a URL allows without escaping, so a space is written as `%20`.
+`AUTHZ_JWKS_BOOTSTRAP_REQUIRED` is `true` or `false`. The scheme of a URL, `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, and
+`LOG_LEVEL` are read without regard to case.
+
+The agent checks the variables in the table as
+[ADR-0107](../../docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R2 states. As ADR-0107
+R6 states, it also refuses a variable whose name begins with `AUTHZ_` in any case and is none of them, such as a setting
+spelled in lower case; the variables of a Kubernetes Service and those of authz-policy-admin are exempt. A refusal stops
+the start: the agent logs one line, at any log level, and exits with status 1 before it listens. The line names each
+refused variable with the values it accepts. For a URL it names the rule the value breaks in place of the value, which
+can hold a password, and states the URL form once at the end. For example:
 
 ```text
 configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036
+configuration: AUTHZ_PAP_CLIENT_SOURCE_URL has a query; each URL setting expects an http or https URL with a host, a port from 1 to 65535 if it has one, and no user, query, or fragment, in the characters RFC 3986 allows
+configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL
 ```
 
 A listen address can have that form and still fail to bind, for example when its host name does not resolve or its port
