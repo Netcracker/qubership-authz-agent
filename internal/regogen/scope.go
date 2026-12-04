@@ -188,10 +188,15 @@ func scopeAnswer(resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
 					}
 					ids = append(ids, id)
 				}
-				if s, ok := k.(string); ok {
-					// a key that is not a string is no key a condition names
-					a[s] = ids
+				switch k := k.(type) {
+				case string:
+					a[k] = ids
+				case []jsonvalue.Value, *jsonvalue.Object:
+					// Python cannot hash a list or a dict, so the grant
+					// cannot hold the key, and the scope fails
+					return nil, false
 				}
+				// a key of another type is no key a condition names
 			}
 			out = append(out, a)
 		}
