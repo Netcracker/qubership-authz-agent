@@ -936,7 +936,7 @@ func pipServer(t *testing.T, status int, body string) (*httptest.Server, *atomic
 
 func pipRegistry(t *testing.T) *Registry {
 	t.Helper()
-	return New(Config{HTTP: &regobuiltins.HTTP{
+	return New(Config{HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 }
 
@@ -968,7 +968,7 @@ func TestTheItemsOfABulkRequestShareOneCall(t *testing.T) {
 // ending the process on the worker.
 func TestAPanicInABulkItemReachesTheCaller(t *testing.T) {
 	srv, _ := pipServer(t, http.StatusOK, `["x"]`)
-	r := New(Config{BulkWorkers: 4, HTTP: &regobuiltins.HTTP{
+	r := New(Config{BulkWorkers: 4, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { panic("token exploded") }}}, tab(t), quiet{})
 	load(t, r, generalPIP(srv.URL, ``), set("a", "subject.g == 'x'"))
 
@@ -1027,7 +1027,7 @@ func TestTheItemsOfABulkRequestDeniedOnAFailedPIPShareOneReason(t *testing.T) {
 	for _, workers := range []int{1, 2, 4} {
 		t.Run(fmt.Sprintf("%d workers", workers), func(t *testing.T) {
 			srv, _ := pipServer(t, http.StatusInternalServerError, `oops`)
-			r := New(Config{BulkWorkers: workers, HTTP: &regobuiltins.HTTP{
+			r := New(Config{BulkWorkers: workers, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 				Token: func() (string, error) { return "t", nil }}}, tab(t), quiet{})
 			pip := func(name string) string {
 				return `{"tenantId": "a", "name": "` + name + `", "pipType": "GENERAL", "url": "` + srv.URL +
@@ -1312,7 +1312,7 @@ func TestADenialOnAPIPThatFailedWithoutACallNamesIt(t *testing.T) {
 // agent does not call the entitlements service, names the service.
 func TestADenialOnEntitlementsNotCalledForWantOfAnIDNamesThem(t *testing.T) {
 	srv, calls := pipServer(t, http.StatusOK, `{"entitlements": []}`)
-	r := New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{
+	r := New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 	load(t, r, ``, set("a", "subject.entitledResources.of('doc').as('owner') CONTAINS resource.a"))
 	req := readDoc(t, "a", "y", 1)
@@ -1330,7 +1330,7 @@ func TestADenialOnEntitlementsNotCalledForWantOfAnIDNamesThem(t *testing.T) {
 // failed call of it does.
 func TestADenialOnEntitlementsWhoseAnswerCannotBeWalkedNamesThem(t *testing.T) {
 	srv, calls := pipServer(t, http.StatusOK, `["x"]`)
-	r := New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{
+	r := New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 	load(t, r, ``, set("a", "subject.entitledResources.of('doc').as('owner') CONTAINS resource.a"))
 
@@ -1684,7 +1684,7 @@ const entitled = "subject.entitledResources.of('doc').as('owner') CONTAINS 'e1'"
 func failedEntitlementsRegistry(t *testing.T) *Registry {
 	t.Helper()
 	srv, _ := countingServer(t, "/nowhere", ``)
-	return New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{
+	return New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 }
 
@@ -1810,7 +1810,7 @@ func countingServer(t *testing.T, path, body string) (*httptest.Server, func() [
 func TestTheEntitlementsServiceIsCalledOncePerRequest(t *testing.T) {
 	srv, calls := countingServer(t, "/api/v3/user-entitlements/user/u1", `{"entitlements": [{"resourceType": "doc",
 		"references": [{"name": "owner", "resources": [{"resourceId": "y"}]}]}]}`)
-	r := New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{
+	r := New(Config{Entitlements: srv.URL, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 	load(t, r, ``, set("a", "subject.entitledResources.of('doc').as('owner') CONTAINS resource.a"))
 
@@ -1833,7 +1833,7 @@ func TestTheEntitlementsServiceIsCalledOncePerRequest(t *testing.T) {
 // over an empty scope, denies.
 func TestAPermissionScopeOf404Fails(t *testing.T) {
 	srv, calls := countingServer(t, "/nowhere", ``)
-	r := New(Config{HTTP: &regobuiltins.HTTP{
+	r := New(Config{HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 	load(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "`+srv.URL+`"}`,
 		`{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "a",
@@ -1856,7 +1856,7 @@ func TestAPermissionScopeOf404Fails(t *testing.T) {
 func TestThePermissionScopeIsReadOncePerRequest(t *testing.T) {
 	srv, calls := countingServer(t, "/api/v1/permission-scope/user/u1/policies",
 		`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": [{"id": "y"}]}]}]}]}`)
-	r := New(Config{HTTP: &regobuiltins.HTTP{
+	r := New(Config{HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 		Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 	load(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "`+srv.URL+`"}`,
 		scopeSet("a"))

@@ -231,7 +231,7 @@ func answerBundle(b bundle, o options) ([]record, timings) {
 	var tm timings
 	tr := &replay{known: o.known}
 	r := snapshot.New(snapshot.Config{Entitlements: "http://entitlements.replay", FilterFirstApproximation: o.approx,
-		HTTP: &regobuiltins.HTTP{Transport: tr,
+		HTTP: &regobuiltins.HTTP{Client: &http.Client{Transport: tr},
 			Token: func() (string, error) { return "own", nil }}}, o.tab, quiet{})
 	decide := o.decide
 	if decide == nil {

@@ -202,7 +202,7 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 	} {
 		key := t.Name() + "/" + tc.name
 		t.Run(tc.name, func(t *testing.T) {
-			r := New(Config{Entitlements: tc.entitlements, HTTP: &regobuiltins.HTTP{
+			r := New(Config{Entitlements: tc.entitlements, HTTP: &regobuiltins.HTTP{Client: &http.Client{},
 				Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 			load(t, r, tc.pips, tc.set)
 			req := readDoc(t, "a", "", 0)

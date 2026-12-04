@@ -102,7 +102,7 @@ func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
 		t.Fatalf("Project: %v", err)
 	}
 	tr := &hostAnswers{answers: answers, hits: map[string]int{}}
-	h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil }}
+	h := &regobuiltins.HTTP{Client: &http.Client{Transport: tr}, Token: func() (string, error) { return "own", nil }}
 	ctx := regobuiltins.WithCalls(h.Context(context.Background()))
 	rs, err := prepareFilter(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
 	if err != nil {

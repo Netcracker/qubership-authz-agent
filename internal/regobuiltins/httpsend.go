@@ -51,13 +51,17 @@ const DefaultTimeout = 2 * time.Second
 // response, and as that Answer.
 const maxResponseBody = 8 << 20
 
-// HTTP is how nc.http.send reaches the network: the transport, the agent's
-// own token, and the timeout of a call. A query reaches the network only through
+// HTTP is how nc.http.send reaches the network: the client, the agent's own
+// token, and the timeout of a call. A query reaches the network only through
 // the HTTP that [HTTP.Context] put into its context; without one, every call
 // fails.
 type HTTP struct {
-	// Transport sends the calls, [http.DefaultTransport] where it is nil.
-	Transport http.RoundTripper
+	// Client gives the calls its Transport and Timeout, nil for neither. Its
+	// Timeout, where shorter than the timeout of a call, bounds the call in
+	// its place.
+	// Its CheckRedirect is not used: a call follows the redirects
+	// [httpclient.Check] admits and fails on any other.
+	Client *http.Client
 	// Token returns the agent's own token, which every call presents in
 	// Authorization. When it returns an error, the call is not made and
 	// fails with that error.
@@ -611,6 +615,12 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	// a shorter Timeout of the Client is the call's own: one timer ends the
+	// call, so a call that timer ends counts as a timeout of the PIP even
+	// where its query ends right after
+	if h.Client != nil && h.Client.Timeout > 0 && h.Client.Timeout < timeout {
+		timeout = h.Client.Timeout
+	}
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errCallTimeout)
 	defer cancel()
 	// abandoned reports whether err, an error of the call, is the end of
@@ -649,7 +659,11 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	c.count()
 	// the hook, not net/http's rule for Authorization, decides which
 	// requests carry the token
-	hc := httpclient.New(0, h.Transport, func(next *http.Request, via []*http.Request, refused *httpclient.RedirectError) {
+	var transport http.RoundTripper
+	if h.Client != nil {
+		transport = h.Client.Transport
+	}
+	hc := httpclient.New(0, transport, func(next *http.Request, via []*http.Request, refused *httpclient.RedirectError) {
 		if refused != nil {
 			h.Log.record(src, refused, via[0].URL, next.URL)
 			return

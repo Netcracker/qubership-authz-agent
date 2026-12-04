@@ -741,7 +741,7 @@ func BenchmarkPIPCall(b *testing.B) {
 	if len(errs) > 0 {
 		b.Fatal(errs)
 	}
-	h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil }}
+	h := &regobuiltins.HTTP{Client: &http.Client{Transport: tr}, Token: func() (string, error) { return "own", nil }}
 	ctx := in.Context(regobuiltins.WithCalls(h.Context(context.Background())))
 	for _, bc := range []struct{ name, query string }{
 		{"cache hit", "data." + DefaultOptions().Package + ".allow"},
