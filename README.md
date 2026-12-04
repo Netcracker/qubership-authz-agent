@@ -219,6 +219,16 @@ opa test policies/
 bash test/scripts/test-chart-render.sh
 ```
 
+### Private CA in the agent image
+
+Runs the agent image under the chart's restrictions and checks which CAs it trusts: the CA bundle of the image, and the
+certificates in `/tmp/cert` as they are when the container starts. Needs Docker, `openssl`, `python3`, HTTPS access to
+`www.googleapis.com`, and the image `make e2e-images` builds.
+
+```sh
+bash test/scripts/test-image-ca.sh local/authz-agent:ci
+```
+
 ### Integration test suite
 
 Runs the Testify suite as a Job inside a kind cluster, against the Helm chart.

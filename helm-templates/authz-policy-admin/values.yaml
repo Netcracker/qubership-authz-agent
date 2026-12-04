@@ -18,10 +18,7 @@ DEPLOYMENT_VERSION: ''
 APPLICATION_NAME: 'Platform-Core-Security'
 # Read-only root file system for the container, on Kubernetes; on OpenShift the
 # template leaves it writable, as the platform's charts do. Safe at any value:
-# every write of the stub lands on its mounted volume, and the base image's
-# entrypoint rebuilds the CA store only when it finds certificate files under
-# /tmp/cert or the service-account mount, neither of which this chart provides
-# (the Pod mounts no service-account token).
+# every write of the stub lands on its mounted volume.
 READONLY_CONTAINER_FILE_SYSTEM_ENABLED: true
 # The app.kubernetes.io/managed-by label of every object but the Pod template.
 # Cloud-Deployer overrides it (argocd installs set `argocd`).
