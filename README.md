@@ -10,7 +10,8 @@ that feed the engine (authz-agent-ADR-0080).  See
 
 `authz-policy-admin`, the primary policy source, is a service of its own with
 its own chart, `helm-templates/authz-policy-admin`: a Deployment with its
-Service, keeping its policies in a PostgreSQL database from DBaaS.  Its image
+Service, HorizontalPodAutoscaler, and mesh route, keeping its policies in a
+PostgreSQL database from DBaaS.  Its image
 name has no `authz-agent-` prefix because it is not a container of the agent
 Pod.
 
