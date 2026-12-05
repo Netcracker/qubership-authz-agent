@@ -6,8 +6,9 @@ teams without a platform access-control installation can load policies into the
 agent through the same pull path that production uses.
 
 It has a Helm chart of its own, `helm-templates/authz-policy-admin`: a
-Deployment with its Service, and the objects that ask the DBaaS Operator for its
-database (see [Database](#database)).  Install it beside the agent's chart
+Deployment with its Service and HorizontalPodAutoscaler, the mesh route of its
+upload API, and the objects that ask the DBaaS Operator for its database (see
+[Database](#database)).  Install it beside the agent's chart
 and point the agent's `AUTHZ_PAP_CLIENT_SOURCE_URL` at its Service,
 `http://authz-policy-admin:18090` with the chart's defaults. The chart takes
 its sizing from one of its resource profiles, `resource-profiles/dev.yaml` for
@@ -152,9 +153,6 @@ With neither value set, the install fails with
 An address whose host has no second label fails with
 `API_DBAAS_ADDRESS "<value>" names no namespace. Set it to http://<aggregator>.<namespace>:<port>.`
 
-`REPLICAS` sets the number of Pods: 1 without a resource profile, 2 in the
-`dev-ha` and `prod` profiles, and 0 stops the service.
-
 ### Upgrading from release v0.1.0
 
 The chart of release v0.1.0 kept the policies on the PersistentVolumeClaim
@@ -172,6 +170,38 @@ claim in place. The database does not take the policies over:
    ```bash
    kubectl delete pvc authz-policy-admin-data
    ```
+
+## Replicas and autoscaling
+
+`REPLICAS` sets the number of Pods an install starts with: 1 without a resource
+profile, 2 in the `dev-ha` and `prod` profiles. With the autoscaler on, the
+autoscaler then keeps the count between `HPA_MIN_REPLICAS` and
+`HPA_MAX_REPLICAS`. `REPLICAS` 0 stops the service, with the autoscaler on or
+off.
+
+The Helm chart renders a HorizontalPodAutoscaler on every install, with the
+keys of the `authz-agent` chart. It is off without a profile and in the `dev`
+profile: `HPA_ENABLED` is unset or false, and the autoscaler never scales. The
+`dev-ha`, `prod-nonha`, and `prod` profiles turn it on. In them,
+`HPA_MIN_REPLICAS` equals the profile's `REPLICAS`, and `HPA_MAX_REPLICAS` is 5.
+The autoscaler keeps the Pods' average CPU use at
+`HPA_AVG_CPU_UTILIZATION_TARGET_PERCENT` of `CPU_LIMIT`, which is 75 in the
+profiles. Where `HPA_MIN_REPLICAS` is not set, the floor is `REPLICAS`. Where
+`HPA_SCALING_DOWN_STABILIZATION_WINDOW_SECONDS` is not set, the scale-down
+window is 300 seconds; a window of 0 is kept as 0.
+
+`CPU_REQUEST` and `CPU_LIMIT` are written in cores, such as `1` or `0.5`, or in
+millicores, such as `500m`. The install fails on:
+
+- another unit, with
+  `CPU_LIMIT is 500000u: the HorizontalPodAutoscaler reads CPU only in cores, such as 1 or 0.5, or in millicores, such as 500m.`;
+- `HPA_ENABLED` true and a `CPU_REQUEST` of 0, with
+  `HPA_ENABLED=true requires CPU_REQUEST above 0: the autoscaler's CPU target is a share of CPU_REQUEST. Set CPU_REQUEST above 0, or set HPA_ENABLED to false.`
+  With the autoscaler off, a request of 0 is accepted;
+- `HPA_ENABLED` true without `HPA_MAX_REPLICAS`, with
+  `HPA_ENABLED=true requires HPA_MAX_REPLICAS: …`;
+- a scaling policy's `*_VALUE` without its `*_PERIOD_SECONDS`, with
+  `HPA_SCALING_UP_PODS_VALUE is set without HPA_SCALING_UP_PODS_PERIOD_SECONDS: …`.
 
 ## Image
 
