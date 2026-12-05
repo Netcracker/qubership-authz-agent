@@ -28,7 +28,7 @@ type Health struct {
 	LoadedAt string `json:"loadedAt,omitempty"`
 	// Tenants holds every tenant the last export named, by tenant ID order.
 	Tenants []TenantHealth `json:"tenants"`
-	// Orphans lists the elements of the export that name no tenant, one line
+	// Orphans lists [authz-agent/internal/policyir.Export.Orphans], one line
 	// per element.
 	Orphans []string `json:"orphans,omitempty"`
 }

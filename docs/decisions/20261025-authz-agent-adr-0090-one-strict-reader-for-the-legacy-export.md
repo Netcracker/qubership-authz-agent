@@ -83,9 +83,10 @@ follows five rules.
    list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it in
    `Export.Dropped`, except in a top-level set isolated as rule 2 says, whose other keys the reader does not read.
 2. **Legacy invariants are checked once, when the export is read.** A top-level set or a PIP declaration without a
-   usable `tenantId` belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes
-   the tenant of its top-level set. Where the export breaks the tenant properties above, the reader isolates the damaged
-   element, and the tenant keeps the rest of its tree. A top-level set that holds an element of another tenant, or whose
+   usable `tenantId` belongs to no tree and is reported in `Export.Orphans`, except a top-level set whose `status` does
+   not apply, which the reader skips. A nested element without `tenantId` takes the tenant of its top-level set. Where
+   the export breaks the tenant properties above, the reader isolates the damaged element, and the tenant keeps the rest
+   of its tree. A top-level set that holds an element of another tenant, or whose
    `policySetId` the tenant has more than once among its top-level sets whose `status` applies, becomes an isolated
    set: its decision is an unknown value of ADR-0098 under its target, and it holds nothing else. Where the agent cannot
    translate that target, the target is `true`. The

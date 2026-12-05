@@ -1834,6 +1834,22 @@ func TestFromRegularReportsAnElementWithNoTenant(t *testing.T) {
 	}
 }
 
+func TestFromRegularListsATopLevelSetWithNoTenantAsAnOrphanOnlyWhereItApplies(t *testing.T) {
+	t.Parallel()
+
+	e := fromRegular(t, `[{"policySetId": "inactive", "status": "INACTIVE"},
+		{"policySetId": "inactive-empty", "tenantId": "", "status": "INACTIVE"},
+		{"policySetId": "active", "status": "ACTIVE"}]`, `[]`)
+
+	var got []string
+	for _, o := range e.Orphans {
+		got = append(got, o.ID)
+	}
+	if want := []string{"active"}; !slices.Equal(got, want) {
+		t.Errorf("orphans %v, want %v", got, want)
+	}
+}
+
 func TestFromRegularRefusesADocumentWithoutItsArray(t *testing.T) {
 	t.Parallel()
 

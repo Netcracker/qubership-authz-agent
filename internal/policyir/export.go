@@ -38,7 +38,8 @@ type Export struct {
 	// of the export is an *ElementError that names the element.
 	Failed map[string]error
 	// Orphans lists the elements that name no tenant, which belong to no
-	// tree.
+	// tree, except a top-level set that does not apply, which is listed
+	// nowhere.
 	Orphans []Element
 	// Dropped maps a tenant ID to what its tree leaves out by the rules of
 	// [FromRegular], one element per dropped set, unknown key, isolated set,
@@ -146,8 +147,8 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A
 // top-level set that does not apply is dropped before anything else of it is
-// read: it fails no tenant, refuses none, and isolates no set that shares its
-// policySetId. A set of
+// read: it fails no tenant, refuses none, isolates no set that shares its
+// policySetId, and is no orphan where it names no tenant. A set of
 // type SIMPLIFIED in the shape the PAP writes for simplified policies becomes
 // a [SimplifiedGroup] again. That shape is a set with the target
 // resourceType == 'T', never true, the algorithm DENY_UNLESS_PERMIT, and neither iterate
@@ -224,6 +225,9 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 	for i, raw := range *setsDoc.PolicySets {
 		heads[i] = readHead(raw)
 		applies[i] = topLevelApplies(heads[i].Status)
+		if !applies[i] && (heads[i].TenantID == nil || *heads[i].TenantID == "") {
+			continue
+		}
 		if t := get("policy set", i, heads[i].ID, heads[i]); t != nil && applies[i] {
 			t.setCount[heads[i].ID]++
 			k := setKey{*heads[i].TenantID, heads[i].ID}
