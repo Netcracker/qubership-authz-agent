@@ -66,7 +66,7 @@ type Config struct {
 	// number of CPUs of the node does not.
 	Workers int
 	// BulkWorkers bounds the items of one bulk request evaluated at once;
-	// zero or less means 4.
+	// zero or less means [defaultBulkWorkers].
 	BulkWorkers int
 	// Entitlements is the base URL of the entitlements service, which
 	// subject.entitledResources calls; empty fails every such operand.
@@ -181,6 +181,12 @@ type Registry struct {
 	cur  atomic.Pointer[state]
 }
 
+// defaultBulkWorkers is how many items of one bulk request a registry
+// decides at a time when [Config.BulkWorkers] is not positive.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const defaultBulkWorkers = 4
+
 // New returns a registry with no tenant; tab is the specification table the
 // generator reads.
 func New(cfg Config, tab *spectables.Table, log Logger) *Registry {
@@ -188,7 +194,7 @@ func New(cfg Config, tab *spectables.Table, log Logger) *Registry {
 		cfg.Workers = max(1, runtime.GOMAXPROCS(0)/4)
 	}
 	if cfg.BulkWorkers <= 0 {
-		cfg.BulkWorkers = 4
+		cfg.BulkWorkers = defaultBulkWorkers
 	}
 	opt := regogen.DefaultOptions()
 	opt.Groups, opt.Decision = true, true

@@ -55,6 +55,8 @@ var (
 // bulk/operations body together. A production bulk request carries 20 to 50
 // items, and the agent holds every item of a request in memory until it
 // answers.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxItems = 1000
 
 // errTooManyItems refuses a request of more than [maxItems] items. It

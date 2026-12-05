@@ -47,6 +47,8 @@ import (
 )
 
 // MaxRedirects is the most redirects one request follows.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const MaxRedirects = 5
 
 // Outcomes of a refused redirect, the values of [Refusal.Outcome].
@@ -96,7 +98,7 @@ func Check(to *url.URL, status int, via []*http.Request) *Refusal {
 		return &Refusal{fmt.Sprintf("%s answered %d, and only a 303 of a request other than GET is followed",
 			method, status), OutcomeMethod}
 	case len(via) > MaxRedirects:
-		return &Refusal{"more than 5 redirects", OutcomeTooMany}
+		return &Refusal{fmt.Sprintf("more than %d redirects", MaxRedirects), OutcomeTooMany}
 	}
 	return nil
 }
@@ -319,6 +321,8 @@ func Origin(u *url.URL) string {
 }
 
 // MaxURLText is the most bytes of a url that [Clip] keeps.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const MaxURLText = 256
 
 // Clip returns s cut to [MaxURLText] bytes, with "..." in place of the

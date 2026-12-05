@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +40,18 @@ const LookupPath = "/api/v4/tenant-manager/registration/tenants"
 // which is input: the ID becomes a URL path segment of a discovery request
 // and a key of the policy data. The realm resolver also requires it of the
 // realm segment it sends as a name.
-var id = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+var id = regexp.MustCompile(`^[A-Za-z0-9._-]{1,` + strconv.Itoa(maxIDLength) + `}$`)
+
+// maxIDLength is the most bytes of an ID that [Lookup] accepts.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxIDLength = 128
+
+// maxAnswer is the most bytes of tenant-manager's answer that [Lookup]
+// reads; a longer answer is cut there and is then no ID.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxAnswer = 4096
 
 // ValidID reports whether s has the shape [Lookup] accepts for an ID.
 func ValidID(s string) bool { return id.MatchString(s) }
@@ -98,7 +110,7 @@ func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	shown := urltext.AtText(at)
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
 		return "", fmt.Errorf("%s: read the answer: %w", shown, urltext.CauseAt(err, at))
 	}

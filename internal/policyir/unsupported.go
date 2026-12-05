@@ -64,6 +64,8 @@ var forms = []Form{FormJSONPath, FormSyntax, FormNestedIterate, FormNestedSets, 
 // exponentially with the depth. ADR-0099 R12 also has check/filter answer DENY
 // past this depth; since the load refuses every deeper set, that DENY fires on
 // no loaded tree.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const MaxSetDepth = 8
 
 // Unsupported stands for an atom or an operand the agent cannot execute yet.

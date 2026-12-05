@@ -47,7 +47,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. It may not be empty |
-| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds 8 MiB, or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
+| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
 | `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed` |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from `AUTHZ_PAP_CLIENT_TOKEN_FILE` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
@@ -76,16 +76,11 @@ invalid configuration: AUTHZ_PAP_CLIENT_SOURCE_URL is <hidden: may hold a passwo
 
 The policy source is the only way policies reach the agent. A pull that fails keeps the published snapshots and is
 retried on the next tick. The first failure writes a warning with its cause, a failure with another cause writes
-another, and a failure the same as the previous one is logged at `debug`. After a run of failed pulls, the first pull
-in which the source answers and both documents parse writes an info line such as
-`policies: pulled from http://policy-admin:8080 again after 3 failed pulls over 1m30s`; it does not say that any
-tenant got a new snapshot, which the warnings of a partial load report. An
-answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB (33554432 bytes) fails the pull. No
-setting raises the limit, and the error says so, with `<document>` either `policySets` or `pips`:
-
-```text
-fetch <document>: <url>: the response body exceeds 33554432 bytes, the limit of one policy source response, which bounds the memory a pull holds for one document; no setting raises it, so report to the maintainers of the agent that the <document> of every tenant together exceed it
-```
+another, and a failure the same as the previous one is logged at `debug`. After a run of failed pulls, the first pull in
+which the source answers and both documents parse writes an info line such as `policies: pulled from
+http://policy-admin:8080 again after 3 failed pulls over 1m30s`; it does not say that any tenant got a new snapshot,
+which the warnings of a partial load report. A pull also fails when a document is larger than the policy source response
+allows ([Limits](#limits)).
 
 At the default level the service reports what it could not do: a policy that failed to evaluate or a document it
 could not store. `debug` adds a line per decision, per rejected legacy request, per unmatched route and per policy
@@ -145,7 +140,8 @@ packets, a request waits up to about
 ```
 
 - `items` is the number of items in a bulk request, with each operation of a bulk/operations item counted as one item,
-  and 1 for `check/resource` and `check/filter`. The agent evaluates up to 4 items of one request at a time.
+  and 1 for `check/resource` and `check/filter`. The agent evaluates up to 4 items of one request at a time
+  ([Limits](#limits)).
 - `per-item calls` is the largest number of PIP calls one item makes whose request differs from item to item, such as
   a FILTERED PIP or `requestAttributes` that carry resource values. An item makes these calls one after another.
 - `shared calls` counts the calls made once per request: the entitlements service, the permission scope, and each PIP
@@ -181,20 +177,19 @@ reason under `failures` names the character, as in `the url holds '\u00a0', whic
 
 ### Status codes and redirects of a PIP
 
-A PIP, the entitlements service, and the permission scope are read only from an answer with status 200. Any other
-status fails the source, 204 and every other 2xx included: a DENY rule over a failed PIP applies, an operand on
+A PIP, the entitlements service, and the permission scope are read only from an answer with status 200. Any other status
+fails the source, 204 and every other 2xx included: a DENY rule over a failed PIP applies, an operand on
 `subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
-the source after `PIP resolution failed`, then the status, for example
-`PIP resolution failed: subject.g; PIP "subject.g" answered 204; only 200 is read`. The reason reaches the caller and
-names no url: the url, without its user information, query, and fragment and cut to 256 bytes, is in a warning of the
-agent's log.
+the source after `PIP resolution failed`, then the status, for example `PIP resolution failed: subject.g; PIP
+"subject.g" answered 204; only 200 is read`. The reason reaches the caller and names no url: the url, without its user
+information, query, and fragment and cut to the length [Limits](#limits) gives, is in a warning of the agent's log.
 
 A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all of these hold:
 
 - the `Location` names the host of the url the call started from;
 - the `Location` keeps the scheme and the port of that url, so a move from `http` to `https` is not followed;
 - the request it answers is a GET, or the redirect is a 303;
-- the redirect is at most the 5th of the call.
+- the call has not yet followed as many redirects as [Limits](#limits) allows.
 
 The agent sends its token on each request it follows. A request that follows a redirect is a GET with the body and the
 `Content-Type` of the call, so a POST answered 303 sends its `requestAttributes` again to the `Location`. A redirect
@@ -233,8 +228,8 @@ fetches both documents and fails to load them reports `load snapshots:` and the 
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON), `timeout`,
-`transport`, `too_big` (a body over 8 MiB), `redirect` (a redirect not followed), `no_token`, or `url` (no call made,
-see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
+`transport`, `too_big` (a body over the limit of a PIP response), `redirect` (a redirect not followed), `no_token`, or
+`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
 not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
@@ -259,16 +254,16 @@ A call of that PIP that answers 200 after a warning writes an informational reco
 the origin (scheme, host, and port) of the url that failed or, for a redirect, of its target. Within one outcome, the
 ways also differ by the status code of a `status` failure, the reason of a `redirect` one, and whether the timer of
 `AUTHZ_PIP_TIMEOUT` ended a `timeout` one: a 500 and a 503 from one origin are two ways. A PIP writes at most one
-warning per minute for each way it fails, where the ninth and later ways share one, and one informational record per
-minute, so a PIP that keeps switching between failing and answering writes a bounded number of lines; a change inside
-that minute is written by the first call of the PIP after it. The counter is not limited this way.
+warning per interval for each way it fails, where the ways past the limit share one, and one informational record per
+interval, so a PIP that keeps switching between failing and answering writes a bounded number of lines; a change inside
+that interval is written by the first call of the PIP after it. The counter is not limited this way.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and
-port) that the call follows writes a warning that names both urls without their queries. The agent remembers up to 1024
-warnings of followed redirects and refused urls, and up to 1024 PIPs whose failures it has warned about, and past either
-bound writes no warning for a new one. A PIP that redirects at all should have its url set to the final address, the one
-that answers 200.
+port) that the call follows writes a warning that names both urls without their queries. The agent remembers a bounded
+number of warnings of followed redirects and refused urls, and of PIPs whose failures it has warned about, and past
+either bound writes no warning for a new one. [Limits](#limits) gives the interval and both bounds. A PIP that redirects
+at all should have its url set to the final address, the one that answers 200.
 
 ### Parts the agent cannot evaluate
 
@@ -300,26 +295,21 @@ rule that holds it where a rule does, as in `isolated: rule "r1": the condition 
 to get its default. Issue [#406](https://github.com/Netcracker/qubership-authz-agent/issues/406) asks for goldens of
 legacy's answer.
 
-A tenant whose policy sets nest more than 8 levels deep, a top-level set being at level 1, is rejected whole, for
-check/resource and check/filter alike: it keeps its previous snapshot, or is not ready if it has none, and `/health`
-names the first set at level 9 with the form `nested-sets` and the text `a set at depth 9, deeper than 8`. The
-legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 levels or fewer.
-
 A warning of the tree and a form of a rejected candidate in `/health` name the node by its path from the top-level set
 down, as in `set "a" > set "b" > set "c" > set "d" > policy "p" > rule "r"`. A form of a comparison the agent cannot
-translate, or of a PIP that a condition reads, names only the innermost set, the policy, and the rule, as in
-`set "d" > policy "p" > rule "r" > rule_condition`; a form of a PIP declaration names the PIP, as in
-`pip "subject.g"`. An element under `dropped` names it by the same path in its own notation, as in
-`policy set 0 "a": policy set "b": policy "p"`. Nothing inside a set deeper than 8 levels is noted.
+translate, or of a PIP that a condition reads, names only the innermost set, the policy, and the rule, as in `set "d" >
+policy "p" > rule "r" > rule_condition`; a form of a PIP declaration names the PIP, as in `pip "subject.g"`. An element
+under `dropped` names it by the same path in its own notation, as in `policy set 0 "a": policy set "b": policy "p"`.
+Nothing inside a set deeper than the limit ([The depth of policy sets](#the-depth-of-policy-sets)) is noted.
 
 An entry under `failures` names only the ID of the node's own set, and of its policy or its PIP where it has one,
 unquoted, as in `{"set": "b", "policy": "p", "reason": "isolated: ..."}`. The warning a load writes for such a part
 names it the same way: `policy set b: policy p: isolated: ...`.
 
-In all of these, an ID or a name longer than 64 bytes is cut and followed by `…`, after the closing quote where the ID
-is quoted. A condition, a jsonPath, or an error that a reason or a form quotes keeps, where longer than 512 bytes, its
-start and its end, with ` … ` between them. The reason of a failure and the text of a form are at most 4096 bytes in
-all. The `rejected` reason of a candidate is not cut: it names every form the candidate holds.
+In all of these, an ID or a name longer than its limit ([Limits](#limits)) is cut and followed by `…`, after the closing
+quote where the ID is quoted. A condition, a jsonPath, or an error that a reason or a form quotes keeps, where longer
+than its limit, its start and its end, with ` … ` between them. The reason of a failure and the text of a form are cut
+at their limit too. The `rejected` reason of a candidate is not cut: it names every form the candidate holds.
 
 ## The tenant of a request
 
@@ -381,6 +371,65 @@ A rule with no `effect` counts as `NOT_APPLICABLE`: it neither permits nor denie
 resource it was written to deny is allowed. The internal `/health` lists each such rule under the tenant's `warnings`.
 The load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is
 inserted before it.
+
+## Limits
+
+The agent bounds what one request, one PIP call, and one pull may cost, and what it writes about them. Of the limits
+in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
+
+| Limit | Value | Setting | Over the limit | Constant |
+| --- | --- | --- | --- | --- |
+| Body of one response of the policy source, `policySets` or `pips` | 32 MiB | none | The pull fails, and every tenant keeps its snapshot: [The size of a policy source response](#the-size-of-a-policy-source-response) | `components/authz-agent/internal/pull.maxSourceBody` |
+| Wait for one response of the policy source | 30 s | none | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
+| Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | none | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
+| Levels of nested policy sets, a top-level set being at level 1 | 8 | none | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
+| Body of a request to either port | 32 MiB | none | 413 | `components/authz-agent.maxRequestBody` |
+| Decisions one check request asks for | 1000 | none | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
+| Levels of nested lists and objects in a JSON value: the resource of a check request, or the answer of a PIP, the entitlements service, or the permission scope | 10000 | none | 400 with the message `bad request` for a resource; a failed source, with the outcome `body`, for an answer | `internal/jsonvalue.MaxDepth` |
+| Items of one request the agent decides at a time | 4 | none | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
+| Steps of looking a value up among the elements of a list | 16 | none | 400 for a value the request carries, a failed source for one a source gives: [The limit on looking up nested values](#the-limit-on-looking-up-nested-values) | `internal/regogen.maxLookup` |
+| Spellings of equal elements that the 400 of a lookup names | 4 | none | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
+| Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | none | The rest is left out | `internal/regogen.maxElementText` |
+| Work of one jsonPath selection over the resource, as a multiple of the size of the resource | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
+| Work of one jsonPath selection over a resource of any size, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
+| Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
+| Body of a response of a PIP, the entitlements service, or the permission scope | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Redirects one call follows: of a PIP, the entitlements service, the permission scope, the policy source, or tenant-manager | 5 | none | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
+| Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | none | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
+| Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
+| Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | none | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |
+| A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | none | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
+| PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | none | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
+| Time between two warnings of one PIP that fails the same way | 60 s | none | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
+| Ways of failing of one PIP that get an interval of their own | 8 | none | The further ways share one interval | `internal/regobuiltins.maxWays` |
+| An ID or a name in `/health` or in a warning of a load | 64 bytes | none | The rest is left out, and `…` follows | `internal/policyir.maxQuoted` |
+| A condition, a jsonPath, or an error that a reason or a form quotes | 512 bytes | none | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
+| The reason of a failure or the text of a form | 4096 bytes | none | The rest is left out | `internal/policyir.MaxText` |
+
+A size in MiB is 1048576 bytes. The length of a condition, of a jsonPath, and of a policy, the number of tenants, sets,
+policies, and PIPs, and the number of PIP calls one request makes are not limited, other than by the size of a policy
+source response.
+
+Two kinds of limit stay outside the table. The request line and the headers of a request to either port fit in 10240
+bytes, the default of the server library, which `HTTP_BUFFER_HEADER_MAX_SIZE` changes; a longer header is answered 431.
+The calls to the trusted providers wait `AUTHZ_JWKS_HTTP_TIMEOUT` and make `AUTHZ_JWKS_HTTP_RETRIES` attempts
+([Configuration](#configuration)); their other limits, and those of the call for the M2M token, are not listed here.
+
+### The size of a policy source response
+
+An answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 MiB (33554432 bytes) fails the pull. No
+setting raises the limit, and the error says so, with `<document>` either `policySets` or `pips`:
+
+```text
+fetch <document>: <url>: the response body exceeds 33554432 bytes, the limit of one policy source response, which bounds the memory a pull holds for one document; no setting raises it, so report to the maintainers of the agent that the <document> of every tenant together exceed it
+```
+
+### The depth of policy sets
+
+A tenant whose policy sets nest more than 8 levels deep, a top-level set being at level 1, is rejected whole, for
+check/resource and check/filter alike: it keeps its previous snapshot, or is not ready if it has none, and `/health`
+names the first set at level 9 with the form `nested-sets` and the text `a set at depth 9, deeper than 8`. The
+legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 levels or fewer.
 
 ### The limit on looking up nested values
 

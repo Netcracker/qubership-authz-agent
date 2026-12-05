@@ -243,9 +243,16 @@ var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal a
 	"everywhere, stays below it", maxLookup)
 
 // maxNamedElements is how many of the elements that make a value too big
-// [Record.err] names, and maxElementText how many bytes of the JSON text of
-// each.
-const maxNamedElements, maxElementText = 4, 40
+// [Record.err] names.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxNamedElements = 4
+
+// maxElementText is how many bytes of the JSON text of each element that
+// [Record.err] names it quotes.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxElementText = 40
 
 // namedElements lists the first maxNamedElements spellings among es as JSON,
 // each once, and then "and N more", where N counts the other spellings. An

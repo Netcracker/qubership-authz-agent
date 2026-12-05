@@ -74,6 +74,8 @@ func (o *Object) Len() int {
 
 // MaxDepth is the deepest nesting of lists and objects that [Decode] accepts,
 // the limit encoding/json sets on Unmarshal.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const MaxDepth = 10000
 
 // Decode parses one JSON document. Numbers keep their text and object members

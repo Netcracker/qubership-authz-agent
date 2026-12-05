@@ -41,7 +41,11 @@ import (
 
 // Defaults of Config.
 const (
-	DefaultInterval    = 30 * time.Second
+	DefaultInterval = 30 * time.Second
+	// DefaultHTTPTimeout bounds one fetch of the policy source, from the
+	// connection attempt to the end of the response body.
+	//
+	// The Limits section of components/authz-agent/README.md lists this limit.
 	DefaultHTTPTimeout = 30 * time.Second
 	// defaultTokenWait bounds how long the first pull waits for the m2m
 	// token.
@@ -465,11 +469,15 @@ func (p *Puller) pullOnce(ctx context.Context) error {
 
 // maxErrorBody is the most bytes of the body of an answer other than 2xx
 // that an error of [Puller.fetch] quotes.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxErrorBody = 256
 
 // maxSourceBody is the largest body of a 2xx answer of the policy source
 // that [Puller.fetch] reads, 32 MiB (33554432 bytes); a longer body fails
 // the fetch. It bounds the memory one pull holds for one document.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxSourceBody = 32 << 20
 
 // fetch gets path under the source URL, following the redirects

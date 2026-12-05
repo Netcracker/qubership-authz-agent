@@ -52,10 +52,16 @@ type tenantLog interface {
 	Warnf(format string, args ...any)
 }
 
+// defaultTenantLookupTimeout bounds one lookup of the default tenant in
+// tenant-manager, from the connection attempt to the end of the answer.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const defaultTenantLookupTimeout = 10 * time.Second
+
 func newDefaultTenant(name, tenantManagerURL string, log tenantLog) *defaultTenant {
 	baseURL := strings.TrimRight(strings.TrimSpace(tenantManagerURL), "/")
 	d := &defaultTenant{name: name, baseURL: baseURL,
-		lookup: tenantmanager.New(baseURL, 10*time.Second, nil), log: log}
+		lookup: tenantmanager.New(baseURL, defaultTenantLookupTimeout, nil), log: log}
 	d.id.Store(&name)
 	return d
 }
