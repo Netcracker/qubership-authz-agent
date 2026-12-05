@@ -15,6 +15,7 @@
 package httpclient
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -930,6 +931,11 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 			return nil, oddError{r.URL.Host}
 		case strings.HasPrefix(r.URL.Path, "/timeout"):
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: at123, Err: os.ErrDeadlineExceeded}
+		case strings.HasPrefix(r.URL.Path, "/deadline-wrapped"):
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: at123,
+				Err: fmt.Errorf("connect: %w", context.DeadlineExceeded)}
+		case strings.HasPrefix(r.URL.Path, "/deadline"):
+			return nil, context.DeadlineExceeded
 		case strings.HasPrefix(r.URL.Path, "/tls"):
 			return nil, &tls.CertificateVerificationError{Err: x509.HostnameError{
 				Certificate: &x509.Certificate{DNSNames: []string{"other.test"}}, Host: r.URL.Hostname()}}
@@ -960,6 +966,10 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 			"answered 302 with a Location that does not parse", nil},
 		{"a timeout at a url the agent sent with an @ in its path", "http://reader:123/timeout@host", "timeout",
 			os.ErrDeadlineExceeded},
+		{"a deadline of the context at a url the agent sent with an @ in its path", "http://reader:123/deadline@host",
+			"timeout", context.DeadlineExceeded},
+		{"a deadline of the context under a dial error that is no timeout at a url the agent sent with an @ in its path",
+			"http://reader:123/deadline-wrapped@host", "timeout", context.DeadlineExceeded},
 		{"a TLS handshake that fails at a url the agent sent with an @ in its path", "http://reader:123/tls@host",
 			"the TLS handshake failed", nil},
 		{"a DNS lookup that fails at a url the agent sent with an @ in its path", "http://reader:123/lookup@host",
