@@ -127,14 +127,14 @@ func TestStart_RepeatsAnAttemptASilentServerEnded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 		}
 	}()
 	silent, err := pgx.ParseConfig("postgres://u:p@" + listener.Addr().String() + "/db?sslmode=disable")

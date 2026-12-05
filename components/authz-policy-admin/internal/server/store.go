@@ -199,7 +199,7 @@ func documents(ctx context.Context, q querier, kind string) ([]document, error) 
 	if err != nil {
 		return nil, fmt.Errorf("reading the documents: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var docs []document
 	for rows.Next() {
 		var d document

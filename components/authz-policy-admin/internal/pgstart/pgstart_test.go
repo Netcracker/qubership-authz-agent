@@ -92,7 +92,7 @@ func applied(t *testing.T, config *pgx.ConnConfig) []string {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	rows, err := conn.Query(context.Background(), "SELECT name FROM bun_migrations ORDER BY name")
 	if err != nil {
 		t.Fatalf("read applied migrations: %v", err)
@@ -110,7 +110,7 @@ func tableExists(t *testing.T, config *pgx.ConnConfig, table string) bool {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	var exists bool
 	if err := conn.QueryRow(context.Background(), "SELECT to_regclass($1) IS NOT NULL", table).Scan(&exists); err != nil {
 		t.Fatalf("look up %s: %v", table, err)
@@ -236,7 +236,7 @@ func TestFence_RefusesNewConnectionsOnlyAfterTheLock(t *testing.T) {
 	var refused, sessions int
 	cfg.afterLock = func(ctx context.Context, db *bun.DB) error {
 		other := stdlib.OpenDB(*config, cfg.Fence.Option())
-		defer other.Close()
+		defer func() { _ = other.Close() }()
 		for range 10 {
 			if err := other.PingContext(ctx); errors.Is(err, ErrFenced) {
 				refused++
@@ -339,7 +339,7 @@ func TestRun_StopsWhenAnotherSessionHoldsTheLockPastTheWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect the holder: %v", err)
 	}
-	defer holder.Close(context.Background())
+	defer func() { _ = holder.Close(context.Background()) }()
 	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock(4242)"); err != nil {
 		t.Fatalf("hold the lock: %v", err)
 	}
@@ -532,7 +532,7 @@ func silentServer(t *testing.T) *pgx.ConnConfig {
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 		}
 	}()
 	config, err := pgx.ParseConfig("postgres://u:p@" + listener.Addr().String() + "/db?sslmode=disable")
@@ -699,7 +699,7 @@ func lockProxy(t *testing.T, config *pgx.ConnConfig, call string, delay time.Dur
 			mu.Unlock()
 			var stopped atomic.Bool
 			go func() {
-				defer server.Close()
+				defer func() { _ = server.Close() }()
 				buf := make([]byte, 32*1024)
 				for {
 					n, err := client.Read(buf)

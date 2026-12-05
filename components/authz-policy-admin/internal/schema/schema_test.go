@@ -129,7 +129,7 @@ func state(t *testing.T, conn *pgx.Conn) string {
 			if err != nil {
 				t.Fatalf("%s: %v", q, err)
 			}
-			b.WriteString(fmt.Sprintln(values...))
+			fmt.Fprintln(&b, values...)
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatalf("%s: %v", q, err)
