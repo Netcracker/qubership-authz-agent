@@ -52,6 +52,12 @@ import (
 
 var logger logging.Logger
 
+// maxRequestBody is the largest body, in bytes, of a request to either
+// surface; the server answers a longer one with 413.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxRequestBody = 32 << 20
+
 func init() {
 	// The environment is the only property source: the image ships no
 	// application.yaml, and the chart configures the service through
@@ -125,7 +131,7 @@ func main() {
 	// buffer the server reuses for the next request.
 	internal, err := fiberserver.New(fiber.Config{
 		Immutable:             true,
-		BodyLimit:             32 << 20,
+		BodyLimit:             maxRequestBody,
 		DisableStartupMessage: true,
 	}).WithPrometheus("/prometheus").Process()
 	if err != nil {
@@ -136,7 +142,7 @@ func main() {
 	// case-sensitive, and without a trailing slash.
 	public, err := fiberserver.New(fiber.Config{
 		Immutable:             true,
-		BodyLimit:             32 << 20,
+		BodyLimit:             maxRequestBody,
 		StrictRouting:         true,
 		CaseSensitive:         true,
 		DisableStartupMessage: true,

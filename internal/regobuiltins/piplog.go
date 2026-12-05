@@ -61,14 +61,20 @@ type Logger interface {
 // PIPs whose failures and recoveries it records, and the warnings it writes
 // once for the life of the process. Past either bound a key it has not seen
 // gets no record, and the counters still count.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxWarned = 1024
 
 // recordInterval is the shortest time between two warnings of one PIP that
 // fails in the same way, and between two records that it answers again.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const recordInterval = time.Minute
 
 // maxWays bounds how many ways of failing of one source get a rate limit of
 // their own; any further way shares a single one.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxWays = 8
 
 // source is a PIP of a tenant, the key of the state and the records of

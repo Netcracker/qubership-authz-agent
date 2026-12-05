@@ -24,13 +24,19 @@ import (
 
 // maxQuoted is the most bytes of an ID, a name, or a key of the export that
 // [Clip] and [Quote] copy.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxQuoted = 64
 
 // maxExcerpt is the most bytes of a condition, a reason, or an error message
 // that [Excerpt] copies.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxExcerpt = 512
 
 // MaxText is the most bytes a [Text] holds.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const MaxText = 4096
 
 // Text is text that a load keeps about a part of an export: a path, a reason,

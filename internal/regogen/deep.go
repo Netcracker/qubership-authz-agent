@@ -158,13 +158,15 @@ type textEntry struct {
 	ids   []int
 }
 
-// The bounds of a deep index of a request's value: the leaves of a group whose
-// subsets it holds, and the groups and scanned deeps one lookup in a shape
-// reads.
-const (
-	maxSubsetLeaves = 3
-	maxLookup       = 16
-)
+// maxSubsetLeaves bounds a deep index of a request's value: the leaves of a
+// group whose subsets it holds.
+const maxSubsetLeaves = 3
+
+// maxLookup bounds a deep index of a request's value: the groups and scanned
+// deeps one lookup in a shape reads.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxLookup = 16
 
 // add files the deep d.
 func (ix deepIndex) add(d deep) {

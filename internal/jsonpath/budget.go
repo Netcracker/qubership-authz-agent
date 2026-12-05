@@ -26,8 +26,16 @@ import (
 // keeps the work of Select, and of a caller that writes the selection out,
 // linear in the size of the document.
 const (
+	// budgetFactor is how many times the weight of the document one Select
+	// may work.
+	//
+	// The Limits section of components/authz-agent/README.md lists this limit.
 	budgetFactor = 4
-	budgetFloor  = 4096
+	// budgetFloor is the work one Select may do over any document, however
+	// light.
+	//
+	// The Limits section of components/authz-agent/README.md lists this limit.
+	budgetFloor = 4096
 )
 
 // budget counts the work of one Select in the units weight measures a value

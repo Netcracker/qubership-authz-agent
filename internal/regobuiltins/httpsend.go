@@ -42,6 +42,8 @@ import (
 
 // DefaultTimeout bounds a call of nc.http.send whose request names no
 // timeout, where [HTTP.Timeout] is zero.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const DefaultTimeout = 2 * time.Second
 
 // maxResponseBody is the largest body of a response nc.http.send reads, in
@@ -49,6 +51,8 @@ const DefaultTimeout = 2 * time.Second
 // three times for the whole decision request: as raw_body, which also keys
 // the decoded [Answer] that [ReadAnswer] gives each reader, as body of the
 // response, and as that Answer.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBody = 8 << 20
 
 // HTTP is how nc.http.send reaches the network: the transport, the agent's
@@ -339,7 +343,7 @@ const (
 // answer with a status other than 200 is not read: raw_body is empty, since
 // no source reads that body ([StatusRead]).
 //
-// The call follows the redirects [httpclient.Check] admits, up to 5, and
+// The call follows the redirects [httpclient.Check] admits, up to [httpclient.MaxRedirects], and
 // presents the agent's token on each; the answer at the end of them is the
 // response, which the cache of [WithCalls] keeps under the request the call
 // started with.

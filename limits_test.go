@@ -1,0 +1,239 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package authzagent
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// limitsDoc is the page whose Limits section lists every limit, and
+// limitsMarker the sentence in the doc comment of each constant it lists.
+const (
+	limitsDoc    = "components/authz-agent/README.md"
+	limitsMarker = "The Limits section of components/authz-agent/README.md lists this limit."
+)
+
+// limitRow is a row of the Limits table: the constant it names, as an
+// import path relative to the module and the constant's name, and the
+// value it states.
+type limitRow struct {
+	constant string
+	value    string
+}
+
+// limitRows reads the table of the Limits section of [limitsDoc].
+func limitRows(t *testing.T) []limitRow {
+	t.Helper()
+	raw, err := os.ReadFile(limitsDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(raw), "\n## Limits\n")
+	if !ok {
+		t.Fatalf("%s has no section ## Limits", limitsDoc)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	var header []string
+	var rows []limitRow
+	for line := range strings.SplitSeq(section, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			if header != nil {
+				break
+			}
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+		}
+		switch {
+		case header == nil:
+			header = cells
+		case strings.HasPrefix(cells[0], "---"):
+		default:
+			if len(cells) != len(header) {
+				t.Fatalf("%s: a row of the Limits table has %d cells, the header %d: %s", limitsDoc, len(cells), len(header), line)
+			}
+			rows = append(rows, limitRow{
+				constant: strings.Trim(cells[slices.Index(header, "Constant")], "`"),
+				value:    cells[slices.Index(header, "Value")],
+			})
+		}
+	}
+	if !slices.Contains(header, "Constant") || !slices.Contains(header, "Value") {
+		t.Fatalf("%s: the Limits table has no Value or Constant column: %q", limitsDoc, header)
+	}
+	return rows
+}
+
+// splitConstant splits a constant as the table names it into the import
+// path of its package and its name.
+func splitConstant(c string) (pkgPath, name string) {
+	dot := strings.LastIndex(c, ".")
+	if dot < 0 {
+		return "", c
+	}
+	return "authz-agent/" + c[:dot], c[dot+1:]
+}
+
+var limitValue = regexp.MustCompile(`^(\d+)(?: (MiB|bytes|s|each))?$`)
+
+// TestLimitsTableStatesTheValueOfEachConstant fails when a row of the Limits
+// table names a constant that does not exist or states a value other than
+// the constant's. The row gives a size in MiB or bytes, a duration in
+// seconds, or a count.
+func TestLimitsTableStatesTheValueOfEachConstant(t *testing.T) {
+	rows := limitRows(t)
+	var paths []string
+	for _, r := range rows {
+		p, _ := splitConstant(r.constant)
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	pkgs, err := packages.Load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
+	}, paths...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]*types.Package{}
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			t.Fatalf("load %s: %v", p.PkgPath, p.Errors)
+		}
+		byPath[p.PkgPath] = p.Types
+	}
+	for _, r := range rows {
+		t.Run(r.constant, func(t *testing.T) {
+			p, name := splitConstant(r.constant)
+			pkg := byPath[p]
+			if pkg == nil {
+				t.Fatalf("%s: no package %s", limitsDoc, p)
+			}
+			c, ok := pkg.Scope().Lookup(name).(*types.Const)
+			if !ok {
+				t.Fatalf("%s: package %s has no constant %s", limitsDoc, p, name)
+			}
+			got, exact := constant.Int64Val(c.Val())
+			if !exact {
+				t.Fatalf("%s = %s, not an integer", r.constant, c.Val())
+			}
+			m := limitValue.FindStringSubmatch(r.value)
+			if m == nil {
+				t.Fatalf("%s: the value %q of %s is not a count, a size in MiB or bytes, or seconds", limitsDoc, r.value, r.constant)
+			}
+			want, err := strconv.ParseInt(m[1], 10, 64)
+			scale := map[string]int64{"MiB": 1 << 20, "s": 1e9}[m[2]]
+			if scale == 0 {
+				scale = 1
+			}
+			if err != nil || want > math.MaxInt64/scale {
+				t.Fatalf("%s: the value %q of %s overflows an int64", limitsDoc, r.value, r.constant)
+			}
+			want *= scale
+			duration := types.TypeString(c.Type(), nil) == "time.Duration"
+			if duration != (m[2] == "s") {
+				t.Errorf("%s: %s is %s and the table gives %q", limitsDoc, r.constant, c.Type(), r.value)
+			}
+			if got != want {
+				t.Errorf("%s = %d, and the Limits table of %s gives %q", r.constant, got, limitsDoc, r.value)
+			}
+		})
+	}
+}
+
+// hasMarker reports whether doc holds [limitsMarker], however its lines
+// wrap.
+func hasMarker(doc *ast.CommentGroup) bool {
+	return doc != nil && strings.Contains(strings.Join(strings.Fields(doc.Text()), " "), limitsMarker)
+}
+
+// TestLimitsTableListsEveryMarkedConstant fails when a constant whose doc
+// comment says the Limits section lists it is missing from the table, or
+// when the table names a constant without that sentence. The sentence is
+// how a new limit asks to be listed.
+func TestLimitsTableListsEveryMarkedConstant(t *testing.T) {
+	var marked []string
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "test" || d.Name() == "tools") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.ParseComments)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			g, ok := decl.(*ast.GenDecl)
+			if !ok || (g.Tok != token.CONST && g.Tok != token.VAR) {
+				continue
+			}
+			for _, spec := range g.Specs {
+				v := spec.(*ast.ValueSpec)
+				if !hasMarker(v.Doc) && !hasMarker(g.Doc) {
+					continue
+				}
+				for _, n := range v.Names {
+					marked = append(marked, filepath.ToSlash(filepath.Dir(p))+"."+n.Name)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, r := range limitRows(t) {
+		listed = append(listed, r.constant)
+	}
+	slices.Sort(marked)
+	slices.Sort(listed)
+	for _, c := range marked {
+		if !slices.Contains(listed, c) {
+			t.Errorf("%s says the Limits section lists it, and the table of %s has no row for it", c, limitsDoc)
+		}
+	}
+	for _, c := range listed {
+		if !slices.Contains(marked, c) {
+			t.Errorf("the Limits table of %s lists %s, whose doc comment lacks %q", limitsDoc, c, limitsMarker)
+		}
+	}
+}
