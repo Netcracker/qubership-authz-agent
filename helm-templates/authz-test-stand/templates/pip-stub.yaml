@@ -60,7 +60,11 @@ spec:
               port: http
             periodSeconds: 2
           securityContext:
-            {{- include "authz-test-stand.containerSecurityContext" true | nindent 12 }}
+            allowPrivilegeEscalation: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           {{- $resources := $.Values.pipStub.resources }}
           {{- if hasKey $instance "resources" }}
           {{- $resources = $instance.resources }}
