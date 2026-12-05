@@ -150,8 +150,9 @@ a tenant whose policy sets nest deeper than 8 levels.
   8, where a top-level set is at level 1, is rejected whole, as R1 rejects one, and is reported under R2, naming the
   first such set, with the reason `nested-sets` and the text `a set at depth 9, deeper than 8`. The tenant keeps its
   previous snapshot under ADR-0093 R21, which allows more under R7, or, where it has none, is not served under ADR-0093
-  R18 and not ready under ADR-0093 R19. Every set counts, whatever its target, its `status`, or its `iterate`. Legacy
-  evaluates a set at any depth. The list of R5 names this bound with the forms the agent cannot evaluate.
+  R18 and not ready under ADR-0093 R19. A top-level set whose `status` is INACTIVE, DRAFT, or ARCHIVED is dropped before
+  any check. Every other set counts, whatever its target, its `status`, or its `iterate`. Legacy evaluates a set at any
+  depth. The list of R5 names this bound with the forms the agent cannot evaluate.
 - **R15** (`translate`, `snapshot`). A node isolated for a reason other than blank text in its own target, under R10,
   R13, or ADR-0090 rule 2, keeps its target, except that a target holding a form the agent does not translate, one that
   the agent refuses or lists as unsupported, becomes `true` and matches every request that reaches the node. Such a
@@ -196,8 +197,9 @@ a fault.
 The text of a `check/filter` answer doubles with every two levels whose algorithms alternate between `DENY_OVERRIDES`
 and `PERMIT_OVERRIDES` or `DENY_UNLESS_PERMIT`, so it grows exponentially with the depth. The owner decided on
 2026-11-30 that the load limit and the bound of ADR-0099 R12 item 1 are both 8 levels. Refusing the tenant at load
-refuses `check/resource` with it, so one bound decides both endpoints, and every set counts because the load cannot
-know which targets a request makes true (R14).
+refuses `check/resource` with it, so one bound decides both endpoints, and every set that applies counts because the
+load cannot know which targets a request makes true (R14). The owner decided on 2026-12-05 that a top-level set of
+status INACTIVE, DRAFT, or ARCHIVED never reaches policy evaluation, so no check reads it, this bound included (R14).
 
 The decision of an isolated node is unknown whatever its target is, so a wider target can make the node deny more and
 never makes it allow. The owner decided on 2026-12-02 that a target the agent does not translate becomes `true` rather
