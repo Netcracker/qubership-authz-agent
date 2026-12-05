@@ -76,6 +76,9 @@ func limitRows(t *testing.T) []limitRow {
 		switch {
 		case header == nil:
 			header = cells
+			if !slices.Contains(header, "Constant") || !slices.Contains(header, "Value") {
+				t.Fatalf("%s: the Limits table has no Value or Constant column: %q", limitsDoc, header)
+			}
 		case strings.HasPrefix(cells[0], "---"):
 		default:
 			if len(cells) != len(header) {
@@ -87,8 +90,8 @@ func limitRows(t *testing.T) []limitRow {
 			})
 		}
 	}
-	if !slices.Contains(header, "Constant") || !slices.Contains(header, "Value") {
-		t.Fatalf("%s: the Limits table has no Value or Constant column: %q", limitsDoc, header)
+	if header == nil {
+		t.Fatalf("%s: the Limits section has no table", limitsDoc)
 	}
 	return rows
 }
@@ -176,12 +179,20 @@ func hasMarker(doc *ast.CommentGroup) bool {
 	return doc != nil && strings.Contains(strings.Join(strings.Fields(doc.Text()), " "), limitsMarker)
 }
 
-// TestLimitsTableListsEveryMarkedConstant fails when a constant whose doc
-// comment says the Limits section lists it is missing from the table, or
-// when the table names a constant without that sentence. The sentence is
-// how a new limit asks to be listed.
-func TestLimitsTableListsEveryMarkedConstant(t *testing.T) {
-	var marked []string
+// declared is a constant or a variable of the module's own code, named
+// as the Limits table names it, and whether its doc comment holds
+// [limitsMarker].
+type declared struct {
+	name   string
+	tok    token.Token
+	marked bool
+}
+
+// declarations lists the constants and variables declared outside test
+// files, skipping test/ and tools/, which hold modules of their own.
+func declarations(t *testing.T) []declared {
+	t.Helper()
+	var all []declared
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -207,11 +218,12 @@ func TestLimitsTableListsEveryMarkedConstant(t *testing.T) {
 			}
 			for _, spec := range g.Specs {
 				v := spec.(*ast.ValueSpec)
-				if !hasMarker(v.Doc) && !hasMarker(g.Doc) {
-					continue
-				}
 				for _, n := range v.Names {
-					marked = append(marked, filepath.ToSlash(filepath.Dir(p))+"."+n.Name)
+					all = append(all, declared{
+						name:   filepath.ToSlash(filepath.Dir(p)) + "." + n.Name,
+						tok:    g.Tok,
+						marked: hasMarker(v.Doc) || hasMarker(g.Doc),
+					})
 				}
 			}
 		}
@@ -219,6 +231,19 @@ func TestLimitsTableListsEveryMarkedConstant(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	return all
+}
+
+// TestLimitsTableListsEveryMarkedConstant fails when a constant whose doc
+// comment says the Limits section lists it is missing from the table, or
+// when the table names a constant without that sentence.
+func TestLimitsTableListsEveryMarkedConstant(t *testing.T) {
+	var marked []string
+	for _, d := range declarations(t) {
+		if d.marked {
+			marked = append(marked, d.name)
+		}
 	}
 	var listed []string
 	for _, r := range limitRows(t) {
@@ -234,6 +259,64 @@ func TestLimitsTableListsEveryMarkedConstant(t *testing.T) {
 	for _, c := range listed {
 		if !slices.Contains(marked, c) {
 			t.Errorf("the Limits table of %s lists %s, whose doc comment lacks %q", limitsDoc, c, limitsMarker)
+		}
+	}
+}
+
+// limitName is the name of a constant that reads as a limit.
+var limitName = regexp.MustCompile(`^(?:[mM]ax[A-Z0-9_]|Default\w*Timeout$)`)
+
+// notListed are the constants named as a limit that the Limits table
+// leaves out, each with the reason.
+var notListed = map[string]string{
+	"components/authz-agent.maxSeconds":                        "the largest value of a setting in seconds, which the error of the setting states",
+	"components/authz-policy-admin.maxBodyBytes":               "a limit of authz-policy-admin, not of the agent",
+	"internal/costcheck.MaxStack":                              "the stack of a test subprocess",
+	"internal/jsonvalue.maxExponent":                           "the exponent of a decimal, far past any value a client or a policy writes",
+	"internal/regobuiltins.maxPaths":                           "a cache of compiled paths that empties when full; nothing fails",
+	"internal/regogen.maxEscaped":                              "an ID in a comment of the generated module",
+	"internal/regogen.maxSubsetLeaves":                         "a choice of the index of a request's value; nothing fails",
+	"internal/regogen.maxPlainClauses":                         "a choice of how the generated module evaluates a factor; nothing fails",
+	"internal/regogen/spectables.maxProblems":                  "the problems one load of the embedded specification table reports",
+	"internal/tenant.maxResponseBytes":                         "a package no binary imports",
+	"internal/tenant.maxNameBytes":                             "a package no binary imports",
+	"internal/tenant.maxRetryDelay":                            "a package no binary imports",
+	"components/authz-agent/internal/authn.DefaultHTTPTimeout": "the trusted providers, documented with AUTHZ_JWKS_HTTP_TIMEOUT; token limits wait for the pull requests on tokens",
+	"components/authz-agent/internal/m2m.maxBackoff":           "the M2M token; token limits wait for the pull requests on tokens",
+	"internal/token/keys.maxResponseBytes":                     "token limits wait for the pull requests on tokens",
+	"internal/token/keys.DefaultHTTPTimeout":                   "token limits wait for the pull requests on tokens",
+	"internal/token/keys.DefaultStartupTimeout":                "token limits wait for the pull requests on tokens",
+	"internal/token/keys.maxRetryDelay":                        "token limits wait for the pull requests on tokens",
+	"internal/token/outbound.DefaultHTTPTimeout":               "token limits wait for the pull requests on tokens",
+	"internal/token/outbound.maxBackoff":                       "token limits wait for the pull requests on tokens",
+	"internal/token/outbound.maxTokenResponseBytes":            "token limits wait for the pull requests on tokens",
+	"internal/token/outbound.maxExp":                           "token limits wait for the pull requests on tokens",
+	"internal/token/verify.maxNumericDate":                     "token limits wait for the pull requests on tokens",
+}
+
+// TestEveryConstantNamedAsALimitIsListedOrExcused fails when a constant
+// whose name starts with max or Max, or reads Default...Timeout, neither
+// carries [limitsMarker] nor appears in [notListed], so a new limit cannot
+// stay out of the table by leaving out the marker.
+func TestEveryConstantNamedAsALimitIsListedOrExcused(t *testing.T) {
+	seen := map[string]bool{}
+	for _, d := range declarations(t) {
+		_, name := splitConstant(d.name)
+		if d.tok != token.CONST || !limitName.MatchString(name) {
+			continue
+		}
+		seen[d.name] = true
+		_, excused := notListed[d.name]
+		switch {
+		case d.marked && excused:
+			t.Errorf("%s carries the marker of the Limits table and is in notListed too; keep one", d.name)
+		case !d.marked && !excused:
+			t.Errorf("%s is named as a limit: add a row for it to the Limits table of %s and %q to its doc comment, or add it to notListed with the reason", d.name, limitsDoc, limitsMarker)
+		}
+	}
+	for c := range notListed {
+		if !seen[c] {
+			t.Errorf("notListed names %s, which is no constant named as a limit", c)
 		}
 	}
 }

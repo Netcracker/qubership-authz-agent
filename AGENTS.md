@@ -9,7 +9,8 @@ caller and PIPs. Reading a byte once per nesting level or per item of another ar
 keeps it linear. Cost should stay polynomial in policy size. Input too big or too deep fails its request or load, not
 the process.
 
-The Limits section of `components/authz-agent/README.md` lists every limit a client or an operator meets. A new limit is a named constant whose doc comment ends with the sentence `The Limits section of components/authz-agent/README.md lists this limit.`, and a row of that table names the constant and its value; `go test .` at the module root fails when the two disagree.
+The Limits section of `components/authz-agent/README.md` lists every limit a client or an operator meets. A new limit is a named constant whose doc comment ends with the sentence `The Limits section of components/authz-agent/README.md lists this limit.`, and a row of that table names the constant and its value. `go test .` at the module root fails when the two disagree.
+It also fails when a constant named `max…`, `Max…`, or `Default…Timeout` has neither the sentence nor an entry with its reason in `notListed` of `limits_test.go`.
 
 A test that measures how that cost grows with the size of the input builds only under `//go:build unix && complexity`.
 `make complexity-tests` runs it, and `go test ./...` leaves it out.
