@@ -807,7 +807,10 @@ done
 # 300, and the target 75% of the 400m limit over the 350m request.
 stub_hpa_of() { helm template t "${STUB_CHART_DIR}" -f "${SIZING}" "$@" --show-only templates/horizontalpodautoscaler.yaml 2>&1 || true; }
 # The two stabilization windows of an autoscaler, scale-up first.
-windows_of() { grep 'stabilizationWindowSeconds:' <<<"$1" | awk '{print $2}' | paste -sd/ - || true; }
+windows_of() {
+  local hpa="$1"
+  grep 'stabilizationWindowSeconds:' <<<"${hpa}" | awk '{print $2}' | paste -sd/ - || true
+}
 stub_plain_hpa="$(stub_hpa_of)"
 stub_plain="min=$(field "${stub_plain_hpa}" minReplicas:) max=$(field "${stub_plain_hpa}" maxReplicas:) target=$(field "${stub_plain_hpa}" averageUtilization:) windows=$(windows_of "${stub_plain_hpa}") disabled=$(grep -c 'selectPolicy: Disabled' <<<"${stub_plain_hpa}" || true) policies=$(grep -c 'type: P' <<<"${stub_plain_hpa}" || true)"
 if [[ "${stub_plain}" == "min=1 max=9999 target=85 windows=0/300 disabled=2 policies=0" ]]; then
