@@ -180,7 +180,7 @@ E2E_IMAGES := authz-agent authz-policy-admin pip-stub tenant-manager \
               authz-runtime-suite authz-parity-suite
 TEST_STAND_CHART := helm-templates/authz-test-stand
 
-e2e: e2e-cluster e2e-images e2e-harness e2e-install e2e-suite
+e2e: e2e-cluster e2e-images e2e-harness e2e-install e2e-suite e2e-policy-admin-storage
 
 e2e-cluster:
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --name $(KIND_CLUSTER) --wait 2m
@@ -214,9 +214,27 @@ test-stand-files:
 # $(3) is restarted. The check reads the cluster rather than what this upgrade
 # changed, so a retry after a failed upgrade that replaced Keycloak still
 # restarts the agent. RFC 3339 timestamps in UTC sort as text.
+# A new PostgreSQL Pod of the test stand starts with an empty database, and
+# authz-policy-admin creates its tables only when it starts: until it is
+# restarted, it stays Ready and answers 500. Before the agent, an installed
+# authz-policy-admin that mounts the database Secret, with a container older
+# than the newest PostgreSQL container, is restarted in the same way. One that
+# does not mount it comes from an earlier chart, which keeps its policies on a
+# volume; e2e-install upgrades it, and a restart before that would start the
+# current image with the settings of the earlier chart.
 # $(1) is kubectl, $(2) is helm.
 define upgrade-test-stand
 $(2) upgrade authz-test-stand $(TEST_STAND_CHART) $(4) --wait --timeout 10m
+	started='{range .items[*]}{range .status.containerStatuses[*]}{.state.running.startedAt}{"\n"}{end}{end}'; \
+	pg=$$($(1) get pods -l app=authz-policy-admin-postgres -o jsonpath="$$started" | sed '/^$$/d' | sort | tail -n 1); \
+	stub=$$($(1) get pods -l name=authz-policy-admin -o jsonpath="$$started" | sed '/^$$/d' | sort | head -n 1); \
+	mounts=$$($(1) get deploy/authz-policy-admin --ignore-not-found \
+		-o jsonpath='{.spec.template.spec.volumes[?(@.name=="database")].name}'); \
+	if [ -n "$$mounts" ] && [ -n "$$pg" ] && [ -n "$$stub" ] && [ "$$stub" != "$$pg" ] && \
+	   [ "$$(printf '%s\n%s\n' "$$stub" "$$pg" | sort | head -n 1)" = "$$stub" ]; then \
+		echo "authz-policy-admin started at $$stub, before its database was replaced at $$pg; restarting authz-policy-admin."; \
+		$(1) rollout restart deploy/authz-policy-admin && $(1) rollout status deploy/authz-policy-admin --timeout=3m; \
+	fi
 	started='{range .items[*]}{range .status.containerStatuses[*]}{.state.running.startedAt}{"\n"}{end}{end}'; \
 	idp=$$($(1) get pods -l app=$(3) -o jsonpath="$$started" | sed '/^$$/d' | sort | tail -n 1); \
 	agent=$$($(1) get pods -l name=authz-agent -o jsonpath="$$started" | sed '/^$$/d' | sort | head -n 1); \
@@ -233,8 +251,10 @@ given = $(filter command line environment override,$(origin $(1)))
 
 # The test stand of test/k8s/test-stand-values.yaml: Keycloak with the realms
 # of test/k8s/authn/, the two stubs, the tenant-manager emulator, the M2M
-# client-credentials Secret the chart expects the platform to provision, and
-# the runtime suite Job, which e2e-suite runs.
+# client-credentials Secret the chart expects the platform to provision,
+# PostgreSQL with the database Secret of authz-policy-admin, which the DBaaS
+# Operator provides on a real stand, and the runtime suite Job, which
+# e2e-suite runs.
 e2e-harness: test-stand-files
 	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install --create-namespace -f test/k8s/test-stand-values.yaml --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
@@ -294,6 +314,12 @@ ifneq ($(call given,E2E_BASE_URL),)
 endif
 	$(call run-suite,$(E2E_KUBECTL),$(E2E_HELM),runtime-suite,$(E2E_SUITE_TIMEOUT))
 
+# Checks that authz-policy-admin keeps what it stores across a restart and
+# serves the same content from two replicas; see the script. Run it after
+# e2e-suite: it restarts and scales the release.
+e2e-policy-admin-storage:
+	KUBECTL='$(E2E_KUBECTL)' test/k8s/policy-admin-storage.sh
+
 # `make e2e-images` rebuilds the local images under the same tags, and a
 # running Pod keeps the old content: the kubelet never re-reads a tag it
 # already has. Restart every Deployment that runs a local image and wait until
@@ -329,8 +355,8 @@ parity: e2e-cluster e2e-images parity-harness parity-install parity-suite
 # realms of test/k8s/parity/idp-seed/ and the users of
 # test/parity/suite/testdata/realm/, pip-mock,
 # entitlements-mock, the M2M client-credentials Secret for the parity-m2m
-# client of the cloud-common realm, and the parity suite Job, which
-# parity-suite runs.
+# client of the cloud-common realm, PostgreSQL with the database Secret of
+# authz-policy-admin, and the parity suite Job, which parity-suite runs.
 parity-harness: test-stand-files
 	$(call upgrade-test-stand,$(PARITY_KUBECTL),$(PARITY_HELM),idp,--install --create-namespace -f test/k8s/parity/test-stand-values.yaml --set suite.env.PARITY_AC_BASE_URL=$(PARITY_AC_BASE_URL) $(PARITY_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
@@ -357,4 +383,4 @@ parity-logs:
 	kind export logs --name $(KIND_CLUSTER) $(E2E_ARTIFACTS)/parity/cluster
 	$(PARITY_KUBECTL) get events --sort-by=.lastTimestamp > $(E2E_ARTIFACTS)/parity/events.txt
 
-.PHONY: lint install-hooks test-jayway jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs
+.PHONY: lint install-hooks test-jayway jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-policy-admin-storage e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs

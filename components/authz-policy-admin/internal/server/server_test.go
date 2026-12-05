@@ -15,31 +15,37 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 )
 
+// /health answers 200 whether the replica is ready or not; /ready answers
+// 200 only once it is.
 func TestInternalRoutes_AnswerWhileTheProcessServes(t *testing.T) {
-	mux := Mux(InternalRoutes())
 	for _, tt := range []struct {
-		path string
-		want string
+		ready      bool
+		path       string
+		wantStatus int
+		wantBody   string
 	}{
-		{"/health", "{\"status\":\"healthy\"}\n"},
-		{"/ready", "{\"status\":\"ready\"}\n"},
+		{false, "/health", http.StatusOK, "{\"status\":\"healthy\"}\n"},
+		{false, "/ready", http.StatusServiceUnavailable, "{\"status\":\"starting\"}\n"},
+		{true, "/health", http.StatusOK, "{\"status\":\"healthy\"}\n"},
+		{true, "/ready", http.StatusOK, "{\"status\":\"ready\"}\n"},
 	} {
-		t.Run(tt.path, func(t *testing.T) {
-			rec := do(t, mux, http.MethodGet, tt.path, "")
-			if rec.Code != http.StatusOK || rec.Body.String() != tt.want {
-				t.Errorf("GET %s = %d %q, want 200 %q", tt.path, rec.Code, rec.Body.String(), tt.want)
+		t.Run(fmt.Sprintf("%s when ready is %v", tt.path, tt.ready), func(t *testing.T) {
+			rec := do(t, Mux(InternalRoutes(func() bool { return tt.ready })), http.MethodGet, tt.path, "")
+			if rec.Code != tt.wantStatus || rec.Body.String() != tt.wantBody {
+				t.Errorf("GET %s = %d %q, want %d %q", tt.path, rec.Code, rec.Body.String(), tt.wantStatus, tt.wantBody)
 			}
 		})
 	}
 }
 
 func TestInternalRoutes_ServeTheMetricsOfTheProcess(t *testing.T) {
-	rec := do(t, Mux(InternalRoutes()), http.MethodGet, "/prometheus", "")
+	rec := do(t, Mux(InternalRoutes(func() bool { return true })), http.MethodGet, "/prometheus", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "go_goroutines ") {
 		t.Errorf("GET /prometheus = %d, want 200 with the metric go_goroutines; body:\n%.500s", rec.Code, rec.Body.String())
 	}

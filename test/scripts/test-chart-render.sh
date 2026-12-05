@@ -30,11 +30,14 @@ STUB_CHART_DIR="${ROOT_DIR}/helm-templates/authz-policy-admin"
 # MEMORY_LIMIT. Every render below therefore takes the agent's dev sizing as
 # its first values file, which a profile or a --set given after it overrides.
 # The profile checks and the refusal of an install without the sizing keys are
-# the renders that go without it.
+# the renders that go without it. The file also carries the DBaaS address that
+# the authz-policy-admin chart needs to render its database, and that the
+# agent's chart does not read.
+DBAAS_ADDRESS='http://dbaas-aggregator.dbaas-ns:8080'
 SIZING="$(mktemp)"
 sentinel="$(mktemp)"
 trap 'rm -f "${SIZING}" "${sentinel}"' EXIT
-printf 'CPU_REQUEST: 350m\nCPU_LIMIT: 400m\nMEMORY_REQUEST: 364Mi\nMEMORY_LIMIT: 700Mi\n' >"${SIZING}"
+printf 'CPU_REQUEST: 350m\nCPU_LIMIT: 400m\nMEMORY_REQUEST: 364Mi\nMEMORY_LIMIT: 700Mi\nAPI_DBAAS_ADDRESS: %s\n' "${DBAAS_ADDRESS}" >"${SIZING}"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -222,16 +225,24 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   fi
 done
 
-# Each of the stub's profiles validates against the schema on its own and sizes
-# the container, applied over a memory limit no profile carries.
-for row in "dev:128Mi" "dev-ha:128Mi" "prod:512Mi" "prod-nonha:512Mi"; do
-  IFS=: read -r profile mem_limit <<<"${row}"
-  if ! rendered="$(helm template t "${STUB_CHART_DIR}" -f "${sentinel}" -f "${STUB_CHART_DIR}/resource-profiles/${profile}.yaml" 2>&1)"; then
+# Each of the stub's profiles validates against the schema on its own, sizes
+# the container, applied over a memory limit no profile carries, and sets the
+# number of Pods: two in the HA profiles.
+for row in "dev:128Mi:1" "dev-ha:128Mi:2" "prod:512Mi:2" "prod-nonha:512Mi:1"; do
+  IFS=: read -r profile mem_limit replicas <<<"${row}"
+  if ! rendered="$(helm template t "${STUB_CHART_DIR}" -f "${sentinel}" -f "${STUB_CHART_DIR}/resource-profiles/${profile}.yaml" --set "API_DBAAS_ADDRESS=${DBAAS_ADDRESS}" 2>&1)"; then
     fail "the stub's ${profile} profile does not render: $(head -3 <<<"${rendered}")"
-  elif [[ "${rendered}" == *"memory: '${mem_limit}'"* ]]; then
+    continue
+  fi
+  if [[ "${rendered}" == *"memory: '${mem_limit}'"* ]]; then
     pass "the stub's ${profile} profile sizes its container (memory limit ${mem_limit})"
   else
     fail "the stub's ${profile} profile does not set the memory limit ${mem_limit}; the render has: $(grep -E '^ +memory: ' <<<"${rendered}" | tr -d ' ' | paste -sd, - || true)"
+  fi
+  if [[ "$(field "${rendered}" replicas:)" == "${replicas}" ]]; then
+    pass "the stub's ${profile} profile runs ${replicas} Pods"
+  else
+    fail "the stub's ${profile} profile renders replicas $(field "${rendered}" replicas:), expected ${replicas}"
   fi
 done
 
@@ -714,21 +725,34 @@ fi
 
 # ── The authz-policy-admin chart ─────────────────────────────────────────
 #
-# authz-policy-admin is a chart of its own. It renders the claim, the
-# Deployment and the Service under the stub's own name, one Pod under Recreate
-# and no autoscaler, takes the platform sizing keys, and registers its upload
-# API on the mesh only where MESH_ROUTES_ENABLED.
+# authz-policy-admin is a chart of its own. It renders the Deployment and the
+# Service under the stub's own name, the DBaaS objects of its database,
+# REPLICAS Pods under RollingUpdate and no autoscaler, takes the platform
+# sizing keys, and registers its upload API on the mesh only where
+# MESH_ROUTES_ENABLED.
 
 stub_manifests="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" 2>&1 || true)"
 stub_deployment="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --show-only templates/deployment.yaml 2>&1 || true)"
 stub_summary="kinds=$(kinds_of "${stub_manifests}") replicas=$(field "${stub_deployment}" replicas:) strategy=$(field "${stub_deployment}" type:) route=$(grep -c 'prefix: /access/v1/simplifiedPolicies' <<<"${stub_manifests}" || true)"
-if [[ "${stub_summary}" == "kinds=kind:Deployment,kind:Mesh,kind:PersistentVolumeClaim,kind:Service replicas=1 strategy=Recreate route=1" ]]; then
-  pass "the stub chart renders its claim, Deployment, Service and mesh route, one Pod under Recreate (${stub_summary})"
+stub_expected="kinds=kind:DatabaseSecretClaim,kind:Deployment,kind:InternalDatabase,kind:Mesh,kind:Service replicas=1 strategy=RollingUpdate route=1"
+if [[ "${stub_summary}" == "${stub_expected}" ]]; then
+  pass "the stub chart renders its database, Deployment, Service and mesh route, one Pod under RollingUpdate (${stub_summary})"
 else
-  fail "the stub chart renders ${stub_summary}, expected kinds=kind:Deployment,kind:Mesh,kind:PersistentVolumeClaim,kind:Service replicas=1 strategy=Recreate route=1"
+  fail "the stub chart renders ${stub_summary}, expected ${stub_expected}"
 fi
+# REPLICAS 0 stops the stub. Without REPLICAS it runs one Pod, which the
+# stub_summary check of the default render covers.
+for row in "3:3" "0:0"; do
+  IFS=: read -r value replicas <<<"${row}"
+  got="$(field "$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set "REPLICAS=${value}" --show-only templates/deployment.yaml 2>&1 || true)" replicas:)"
+  if [[ "${got}" == "${replicas}" ]]; then
+    pass "the stub chart renders replicas ${replicas} for REPLICAS=${value}"
+  else
+    fail "the stub chart renders replicas '${got}' for REPLICAS=${value}, expected ${replicas}"
+  fi
+done
 
-for named in "name: 'authz-policy-admin'" "name: 'authz-policy-admin-data'" "claimName: 'authz-policy-admin-data'" "endpoint: 'http://authz-policy-admin:18090'"; do
+for named in "name: 'authz-policy-admin'" "name: 'authz-policy-admin-postgresql-service-db'" "name: 'authz-policy-admin-postgresql-service-default-claim'" "secretName: 'authz-policy-admin-postgresql-service-default-credentials'" "endpoint: 'http://authz-policy-admin:18090'"; do
   if [[ "${stub_manifests}" == *"${named}"* ]]; then
     pass "the stub chart names its objects after its own service name (${named})"
   else
@@ -738,10 +762,10 @@ done
 
 
 stub_no_mesh_kinds="$(kinds_of "$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=false 2>&1 || true)")"
-if [[ "${stub_no_mesh_kinds}" == "kind:Deployment,kind:PersistentVolumeClaim,kind:Service" ]]; then
+if [[ "${stub_no_mesh_kinds}" == "kind:DatabaseSecretClaim,kind:Deployment,kind:InternalDatabase,kind:Service" ]]; then
   pass "the stub chart drops the mesh route, and only it, with MESH_ROUTES_ENABLED false"
 else
-  fail "the stub chart renders ${stub_no_mesh_kinds} with MESH_ROUTES_ENABLED false, expected kind:Deployment,kind:PersistentVolumeClaim,kind:Service"
+  fail "the stub chart renders ${stub_no_mesh_kinds} with MESH_ROUTES_ENABLED false, expected kind:DatabaseSecretClaim,kind:Deployment,kind:InternalDatabase,kind:Service"
 fi
 
 # Probed with values no profile carries, as for the agent.
@@ -804,17 +828,116 @@ else
   fail "the stub Pod must set automountServiceAccountToken: false"
 fi
 
-if [[ "${stub_manifests}" != *"storageClassName"* ]]; then
-  pass "the stub chart renders no storageClassName while AUTHZ_POLICY_ADMIN_STORAGE_CLASS is empty"
+# ── The database of authz-policy-admin (authz-agent-ADR-0109 R2, R3) ─────
+#
+# The stub keeps its state in the PostgreSQL database that the DBaaS client
+# finds through a Secret mounted under /etc/secrets/dbaas-secrets: by default
+# the Secret the chart's DatabaseSecretClaim asks the DBaaS Operator for, or an
+# existing one that AUTHZ_POLICY_ADMIN_DATABASE_SECRET names, in which case no
+# DBaaS object renders. No volume claim renders in either case.
+
+# The section of a render between the line that matches $2 and the next line
+# indented no deeper than it.
+block_of() {
+  local render="$1" start="$2"
+  awk -v start="${start}" '
+    found && match($0, /^ */) && RLENGTH <= depth && $0 !~ /^ *$/ {exit}
+    found {print}
+    !found && $0 ~ start {found = 1; match($0, /^ */); depth = RLENGTH; print}
+  ' <<<"${render}"
+}
+# The volume named database, its mount, and the two MICROSERVICE_ variables
+# of a Deployment, joined into one comma-separated line without spaces and
+# quotes. A part the
+# render lacks, or a render that failed, gives a shorter line rather than
+# ending the run.
+database_wiring_of() {
+  local deployment="$1"
+  {
+    block_of "${deployment}" '^        - name: database$' | grep 'secretName:' || true
+    block_of "${deployment}" '^            - name: database$' | grep -E 'mountPath:|readOnly:' || true
+    block_of "${deployment}" '^            - name: MICROSERVICE_NAME$' | grep 'value:' || true
+    block_of "${deployment}" '^            - name: MICROSERVICE_NAMESPACE$' | grep 'fieldPath:' || true
+  } | tr -d " '" | paste -sd, -
+}
+
+# The claim asks for the Secret the Pod mounts, and both DBaaS objects carry
+# the classifier the DBaaS client looks the Secret up by: the service name in
+# MICROSERVICE_NAME, and the namespace of the release, which is the Pod's, in
+# MICROSERVICE_NAMESPACE. Each object goes to the DBaaS Operator in the
+# namespace of API_DBAAS_ADDRESS.
+dbaas_render="$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set SERVICE_NAME=svc-x 2>&1 || true)"
+dbaas_wiring="$(database_wiring_of "$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set SERVICE_NAME=svc-x --show-only templates/deployment.yaml 2>&1 || true)")"
+expected_wiring="secretName:svc-x-postgresql-service-default-credentials,mountPath:/etc/secrets/dbaas-secrets/svc-x-postgresql-service-default-credentials,readOnly:true,value:svc-x,fieldPath:metadata.namespace"
+if [[ "${dbaas_wiring}" == "${expected_wiring}" ]]; then
+  pass "the stub Pod mounts the claimed Secret under /etc/secrets/dbaas-secrets and names its service and namespace to the DBaaS client"
 else
-  fail "the stub chart renders a storageClassName with AUTHZ_POLICY_ADMIN_STORAGE_CLASS empty: $(grep storageClassName <<<"${stub_manifests}" | tr -d ' ')"
+  fail "the stub Pod renders ${dbaas_wiring}, expected ${expected_wiring}"
 fi
-classed="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set AUTHZ_POLICY_ADMIN_STORAGE_CLASS=fast 2>&1 || true)"
-if [[ "$(field "${classed}" storageClassName:)" == "'fast'" ]]; then
-  pass "the stub chart renders storageClassName from AUTHZ_POLICY_ADMIN_STORAGE_CLASS"
+for kind in InternalDatabase DatabaseSecretClaim; do
+  object="$(awk -v kind="kind: ${kind}" '/^---/ {if (keep) exit; buf = ""; next} {buf = buf $0 "\n"} $0 == kind {keep = 1} END {if (keep) printf "%s", buf}' <<<"${dbaas_render}")"
+  spec="$(grep -E '^ +(operatorNamespace|microserviceName|namespace|scope|type|userRole|secretName):|^  name:|app.kubernetes.io/name:' <<<"${object}" | tr -d " '\"" | paste -sd, - || true)"
+  case "${kind}" in
+    InternalDatabase) expected="name:svc-x-postgresql-service-db,app.kubernetes.io/name:svc-x,operatorNamespace:dbaas-ns,microserviceName:svc-x,namespace:ns1,scope:service,type:postgresql" ;;
+    DatabaseSecretClaim) expected="name:svc-x-postgresql-service-default-claim,app.kubernetes.io/name:svc-x,operatorNamespace:dbaas-ns,microserviceName:svc-x,namespace:ns1,scope:service,type:postgresql,secretName:svc-x-postgresql-service-default-credentials" ;;
+  esac
+  if [[ "${spec}" == "${expected}" ]]; then
+    pass "the stub's ${kind} asks the DBaaS Operator of API_DBAAS_ADDRESS for the service database of the release"
+  else
+    fail "the stub's ${kind} renders ${spec}, expected ${expected}"
+  fi
+done
+
+# With an existing Secret named, the Pod mounts it and no DBaaS object
+# renders, whether the deployer passes a DBaaS address, as it does on the
+# platform, or none.
+expected_existing="secretName:pg-x,mountPath:/etc/secrets/dbaas-secrets/pg-x,readOnly:true,value:authz-policy-admin,fieldPath:metadata.namespace"
+for address in kept cleared; do
+  address_value="${DBAAS_ADDRESS}"
+  [[ "${address}" == cleared ]] && address_value=""
+  existing="$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set "API_DBAAS_ADDRESS=${address_value}" --set AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x 2>&1 || true)"
+  if [[ "${address}" == kept ]]; then existing_kept="${existing}"; else existing_cleared="${existing}"; fi
+  existing_wiring="$(database_wiring_of "$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set "API_DBAAS_ADDRESS=${address_value}" --set AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x --show-only templates/deployment.yaml 2>&1 || true)")"
+  if [[ "$(kinds_of "${existing}")" == "kind:Deployment,kind:Mesh,kind:Service" && "${existing_wiring}" == "${expected_existing}" ]]; then
+    pass "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET the stub mounts that Secret and renders no DBaaS object (DBaaS address ${address})"
+  else
+    fail "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x and the DBaaS address ${address} the stub renders kinds '$(kinds_of "${existing}")' and '${existing_wiring}', expected kind:Deployment,kind:Mesh,kind:Service and ${expected_existing}; the render begins: $(head -2 <<<"${existing}" | paste -sd ' ' -)"
+  fi
+done
+
+# With neither, the render stops and names both ways to give the stub its
+# database, rather than installing a Pod that waits for a Secret nobody writes.
+if no_database="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set API_DBAAS_ADDRESS= 2>&1)"; then
+  fail "the stub chart must refuse an install with neither API_DBAAS_ADDRESS nor AUTHZ_POLICY_ADMIN_DATABASE_SECRET, and it rendered"
+elif [[ "${no_database}" == *"API_DBAAS_ADDRESS is empty and AUTHZ_POLICY_ADMIN_DATABASE_SECRET is not set"* ]]; then
+  pass "the stub chart refuses an install without a database and names both values that give it one"
 else
-  fail "expected storageClassName 'fast' from AUTHZ_POLICY_ADMIN_STORAGE_CLASS, got '$(field "${classed}" storageClassName:)'"
+  fail "the stub chart refuses an install without a database for another reason: $(head -3 <<<"${no_database}")"
 fi
+
+# An address whose host names no namespace stops the render too, rather than
+# sending the DBaaS objects to an operator in a namespace the chart guessed.
+if no_namespace="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set API_DBAAS_ADDRESS=http://dbaas-aggregator:8080 2>&1)"; then
+  fail "the stub chart must refuse an API_DBAAS_ADDRESS whose host names no namespace, and it rendered"
+elif [[ "${no_namespace}" == *"names no namespace"* ]]; then
+  pass "the stub chart refuses an API_DBAAS_ADDRESS whose host names no namespace"
+else
+  fail "the stub chart refuses http://dbaas-aggregator:8080 for another reason: $(head -3 <<<"${no_namespace}")"
+fi
+
+# The store is the database: no volume claim, storage class, or data
+# directory renders, with either source of the Secret.
+for render_name in default kept cleared; do
+  render="${stub_manifests}"
+  [[ "${render_name}" == kept ]] && render="${existing_kept}"
+  [[ "${render_name}" == cleared ]] && render="${existing_cleared}"
+  leftovers="$(grep -E 'PersistentVolumeClaim|persistentVolumeClaim|storageClassName|AUTHZ_POLICY_ADMIN_DATA_DIR' <<<"${render}" | tr -d ' ' | paste -sd, - || true)"
+  if [[ -z "${leftovers}" ]]; then
+    pass "the stub chart renders no volume claim and no data directory (render: ${render_name})"
+  else
+    fail "the stub chart renders ${leftovers} (render: ${render_name})"
+  fi
+done
 
 # ── Platform conventions shared by both charts ───────────────────────────
 #

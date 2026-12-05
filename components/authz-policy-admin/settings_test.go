@@ -26,9 +26,8 @@ func TestReadSettings_Accepts(t *testing.T) {
 		want settings
 	}{
 		{"nothing set", []string{"PATH=/bin"}, settings{publicPort: "18090"}},
-		{"empty values", []string{"AUTHZ_POLICY_ADMIN_PORT=", "AUTHZ_POLICY_ADMIN_DATA_DIR=", "LOG_LEVEL="}, settings{publicPort: "18090"}},
-		{"a port and a data directory", []string{"AUTHZ_POLICY_ADMIN_PORT=19000", "AUTHZ_POLICY_ADMIN_DATA_DIR=/data"},
-			settings{publicPort: "19000", dataDir: "/data"}},
+		{"empty values", []string{"AUTHZ_POLICY_ADMIN_PORT=", "LOG_LEVEL="}, settings{publicPort: "18090"}},
+		{"a port", []string{"AUTHZ_POLICY_ADMIN_PORT=19000"}, settings{publicPort: "19000"}},
 		{"the lowest port", []string{"AUTHZ_POLICY_ADMIN_PORT=1"}, settings{publicPort: "1"}},
 		{"the highest port", []string{"AUTHZ_POLICY_ADMIN_PORT=65535"}, settings{publicPort: "65535"}},
 		{"the port below the internal port", []string{"AUTHZ_POLICY_ADMIN_PORT=8180"}, settings{publicPort: "8180"}},
@@ -46,7 +45,7 @@ func TestReadSettings_Accepts(t *testing.T) {
 		{"a variable of the agent", []string{"AUTHZ_PUBLIC_ADDR=0.0.0.0:8080"}, settings{publicPort: "18090"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := readSettings(tt.env)
+			got, err := readSettings(append(tt.env, identity...))
 			if err != nil {
 				t.Fatalf("readSettings(%q) = %v", tt.env, err)
 			}
@@ -82,14 +81,46 @@ func TestReadSettings_Refuses(t *testing.T) {
 		{"an unknown log level", []string{"LOG_LEVEL=verbose"}, []string{"LOG_LEVEL accepts debug, info, warn, error, fatal"}},
 		{"a misspelled name", []string{"AUTHZ_POLICY_ADMIN_DATADIR=s3cr3t"},
 			[]string{"AUTHZ_POLICY_ADMIN_DATADIR is not a variable of authz-policy-admin"}},
-		{"a name of the table in lower case", []string{"authz_policy_admin_data_dir=s3cr3t"},
+		{"an unknown name in lower case", []string{"authz_policy_admin_data_dir=s3cr3t"},
 			[]string{"authz_policy_admin_data_dir is not a variable of authz-policy-admin"}},
 		{"an unknown name with an empty value", []string{"AUTHZ_POLICY_ADMIN_TIMEOUT="},
 			[]string{"AUTHZ_POLICY_ADMIN_TIMEOUT is not a variable of authz-policy-admin"}},
-		{"an unknown name beside a name of the table", []string{"AUTHZ_POLICY_ADMIN_DATA_DIR=/data", "AUTHZ_POLICY_ADMIN_TIMEOUT=5"},
+		{"an unknown name beside a name of the table", []string{"AUTHZ_POLICY_ADMIN_PORT=19000", "AUTHZ_POLICY_ADMIN_TIMEOUT=5"},
 			[]string{"AUTHZ_POLICY_ADMIN_TIMEOUT is not a variable of authz-policy-admin"}},
 		{"two variables", []string{"AUTHZ_POLICY_ADMIN_PORT=web", "AUTHZ_POLICY_ADMIN_DATADIR=/data"},
 			[]string{"AUTHZ_POLICY_ADMIN_PORT accepts", "AUTHZ_POLICY_ADMIN_DATADIR is not a variable"}},
+		{"the data directory of the file store", []string{"AUTHZ_POLICY_ADMIN_DATA_DIR=/data"},
+			[]string{"AUTHZ_POLICY_ADMIN_DATA_DIR is not a variable of authz-policy-admin"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := readSettings(append(tt.env, identity...))
+			if err == nil {
+				t.Fatalf("readSettings(%q) = nil, want an error with %q", tt.env, tt.want)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("readSettings(%q) = %q, want it to contain %q", tt.env, err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "s3cr3t") {
+				t.Errorf("readSettings(%q) = %q, which carries the value of the variable", tt.env, err)
+			}
+		})
+	}
+}
+
+// The DBaaS client needs the name and the namespace of the service, and
+// panics without them, so the start refuses an unset or empty one first.
+func TestReadSettings_RefusesAMissingIdentity(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{"neither", nil, []string{"MICROSERVICE_NAME is not set", "MICROSERVICE_NAMESPACE is not set"}},
+		{"no name", []string{"MICROSERVICE_NAMESPACE=authz-test"}, []string{"MICROSERVICE_NAME is not set"}},
+		{"an empty namespace", []string{"MICROSERVICE_NAME=authz-policy-admin", "MICROSERVICE_NAMESPACE="},
+			[]string{"MICROSERVICE_NAMESPACE is not set"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := readSettings(tt.env)
@@ -101,8 +132,8 @@ func TestReadSettings_Refuses(t *testing.T) {
 					t.Errorf("readSettings(%q) = %q, want it to contain %q", tt.env, err, want)
 				}
 			}
-			if strings.Contains(err.Error(), "s3cr3t") {
-				t.Errorf("readSettings(%q) = %q, which carries the value of the variable", tt.env, err)
+			if n := strings.Count(err.Error(), "is not set"); n != len(tt.want) {
+				t.Errorf("readSettings(%q) = %q, which refuses %d variables as unset, want %d", tt.env, err, n, len(tt.want))
 			}
 		})
 	}

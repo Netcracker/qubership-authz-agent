@@ -10,8 +10,9 @@ that feed the engine (authz-agent-ADR-0080).  See
 
 `authz-policy-admin`, the primary policy source, is a service of its own with
 its own chart, `helm-templates/authz-policy-admin`: a Deployment with its
-Service and PersistentVolumeClaim.  Its image name has no `authz-agent-` prefix
-because it is not a container of the agent Pod.
+Service, keeping its policies in a PostgreSQL database from DBaaS.  Its image
+name has no `authz-agent-` prefix because it is not a container of the agent
+Pod.
 
 ## Maturity
 
@@ -92,6 +93,7 @@ verified from a clean clone on public images.
 - Go 1.24+
 - [OPA CLI](https://www.openpolicyagent.org/docs/latest/#1-download-opa) (for Rego tests; `mise install` installs the version `mise.toml` pins)
 - Docker, `kind`, and `kubectl` (for the integration and parity suites, which run on kind)
+- `curl` (for the storage check of authz-policy-admin at the end of `make e2e`)
 - Docker Compose (for the load suite only)
 - `helm` 3.19 or later, or 4.x (for the chart render test, and to install the test stand and run the suites on kind); see
   [docs/local-integration-tests.md](docs/local-integration-tests.md#2-prerequisites) for the versions the kind targets
@@ -223,15 +225,16 @@ bash test/scripts/test-chart-render.sh
 
 Runs the Testify suite as a Job inside a kind cluster, against the Helm chart.
 This is the check CI runs (`.github/workflows/integration-tests.yaml`).
-Requires Docker, `kind`, `kubectl`, and `helm`.
+Requires Docker, `kind`, `kubectl`, `helm`, and `curl`.
 
 ```sh
-make e2e          # cluster, images, harness, chart, suite
+make e2e          # cluster, images, harness, chart, suite, storage check
 make e2e-logs     # container logs and events into test/artifacts/kind/
 make e2e-down     # delete the cluster
 ```
 
-Expected: every group passes, including the two catalog coverage checks. See
+Expected: every group passes, including the two catalog coverage checks, and so
+does the storage check of authz-policy-admin. See
 [test/k8s/README.md](test/k8s/README.md) for the individual targets and
 [docs/local-integration-tests.md](docs/local-integration-tests.md) for a
 walkthrough from a clean machine.

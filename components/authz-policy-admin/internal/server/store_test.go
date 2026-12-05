@@ -15,15 +15,22 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/uptrace/bun"
+
+	"authz-agent/components/authz-policy-admin/internal/pgtest"
 )
 
 const (
@@ -39,37 +46,12 @@ const ossPolicies = `[
   {"component":"OSS","resourceType":"Ticket","operation":"UPDATE","roles":["ROLE_ENGINEER"]}
 ]`
 
-// discardLog drops every line.
-type discardLog struct{}
-
-func (discardLog) Infof(string, ...any)  {}
-func (discardLog) Warnf(string, ...any)  {}
-func (discardLog) Errorf(string, ...any) {}
-
-func newTestServer(t *testing.T, dataDir string) *http.ServeMux {
-	t.Helper()
-	srv, err := New(dataDir, discardLog{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	return Mux(srv.PublicRoutes())
-}
-
-func do(t *testing.T, mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer test")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	return rec
-}
-
 // Uploading one domain must not disturb another. This is the whole reason the
 // store is keyed by the domain from the request path rather than holding one flat
 // list: access-control scopes `PUT .../domainPolicies/BSS` to BSS, and the export
 // the agent pulls is the union.
 func TestDomainsAreIndependentAndExportIsTheUnion(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 
 	if rec := do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies); rec.Code != http.StatusOK {
 		t.Fatalf("BSS upload: got %d, body %s", rec.Code, rec.Body.String())
@@ -106,7 +88,7 @@ func TestDomainsAreIndependentAndExportIsTheUnion(t *testing.T) {
 // An unknown domain reads as an empty collection, which is what access-control
 // answers for a domain nobody has uploaded yet.
 func TestUnknownDomainReadsEmpty(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 	rec := do(t, mux, http.MethodGet, policiesPath+"NOPE", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d, want 200", rec.Code)
@@ -118,47 +100,10 @@ func TestUnknownDomainReadsEmpty(t *testing.T) {
 	}
 }
 
-// A restart must serve exactly the same policies under exactly the same hash:
-// the puller caches the hash it applied, so a hash that changed for no reason
-// costs a needless re-push, and a hash that repeated over different data would
-// hide a real change.
-func TestStoreReloadsPersistedDomainsWithSameHash(t *testing.T) {
-	dir := t.TempDir()
-
-	first := newTestServer(t, dir)
-	do(t, first, http.MethodPut, policiesPath+"BSS", bssPolicies)
-	do(t, first, http.MethodPut, policiesPath+"OSS", ossPolicies)
-	do(t, first, http.MethodPut, pipsPath+"BSS", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
-	do(t, first, http.MethodPut, pipsPath+"OSS", `[{"name":"region","pipType":"TOKEN","claim":"region"}]`)
-	before := hashOf(t, first)
-	pipsBefore := pipsOf(t, first)
-
-	second := newTestServer(t, dir)
-	if got := hashOf(t, second); got != before {
-		t.Errorf("hash changed across restart: %q → %q", before, got)
-	}
-	if got := pipsOf(t, second); got != pipsBefore {
-		t.Errorf("PIPs changed across restart:\n got %s\nwant %s", got, pipsBefore)
-	}
-	var resp v3PolicySetsResponse
-	decode(t, do(t, second, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
-	if len(resp.PolicySets) != 2 {
-		t.Errorf("reloaded %d policy sets, want 2 (one per domain)", len(resp.PolicySets))
-	}
-
-	raw, err := os.ReadFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"))
-	if err != nil {
-		t.Fatalf("read persisted file: %v", err)
-	}
-	if string(raw) != bssPolicies {
-		t.Errorf("persisted file is not the uploaded body verbatim:\n%s", raw)
-	}
-}
-
 // The hash identifies content, not upload count: re-uploading the same policies
 // formatted differently must not make the puller re-apply them.
 func TestHashIsContentBased(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 
 	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies)
 	original := hashOf(t, mux)
@@ -179,7 +124,7 @@ func TestHashIsContentBased(t *testing.T) {
 // Policies and PIPs carry independent hashes, so a PIP upload does not make the
 // puller believe the policy set changed.
 func TestPolicyAndPIPHashesAreIndependent(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 
 	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies)
 	policiesHash := hashOf(t, mux)
@@ -196,236 +141,10 @@ func TestPolicyAndPIPHashesAreIndependent(t *testing.T) {
 	}
 }
 
-// An upload that cannot be persisted must be reported as a failure and must
-// leave the served content untouched — a 200 whose data disappears on the next
-// restart is the failure mode this ordering exists to prevent.
-func TestFailedPersistKeepsPreviousContent(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-	dir := t.TempDir()
-	mux := newTestServer(t, dir)
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies)
-	before := hashOf(t, mux)
-
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-
-	if rec := do(t, mux, http.MethodPut, policiesPath+"BSS", `[]`); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("got %d, want 500 when the data dir is read-only", rec.Code)
-	}
-	if got := hashOf(t, mux); got != before {
-		t.Errorf("served content changed despite the failed write: %q → %q", before, got)
-	}
-	// A brand-new domain must not linger in memory either.
-	if rec := do(t, mux, http.MethodPut, policiesPath+"FRESH", ossPolicies); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("got %d for a new domain, want 500", rec.Code)
-	}
-	var items []simplifiedPolicy
-	decode(t, do(t, mux, http.MethodGet, policiesPath+"FRESH", "").Body.Bytes(), &items)
-	if len(items) != 0 {
-		t.Errorf("failed upload of a new domain left %d policies behind", len(items))
-	}
-}
-
-// The PIP upload owes the same promise as the policy upload: a write that
-// does not reach disk is a failure, and what the agent pulls is what the last
-// upload that did reach disk left.
-func TestFailedPIPPersistKeepsPreviousContent(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-	dir := t.TempDir()
-	mux := newTestServer(t, dir)
-	do(t, mux, http.MethodPut, pipsPath+"SALES", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
-	before := hashOf(t, mux)
-
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-
-	if rec := do(t, mux, http.MethodPut, pipsPath+"SALES", `[]`); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("PUT of PIPs onto a read-only data dir = %d, want 500", rec.Code)
-	}
-	if got := hashOf(t, mux); got != before {
-		t.Errorf("served content changed despite the failed write: %q -> %q", before, got)
-	}
-}
-
-// A domain counts once whether it has policies, PIPs, or both.
-func TestNew_ReportsTheDomainsItLoaded(t *testing.T) {
-	dir := t.TempDir()
-	for name, body := range map[string]string{
-		policiesFilePrefix + "SALES.json": bssPolicies,
-		pipsFilePrefix + "SALES.json":     `[]`,
-		pipsFilePrefix + "OSS.json":       `[]`,
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatalf("seed %s: %v", name, err)
-		}
-	}
-	srv, err := New(dir, discardLog{})
-	if err != nil {
-		t.Fatalf("New(%q) = %v", dir, err)
-	}
-	if got, want := srv.Domains(), []string{"OSS", "SALES"}; !slices.Equal(got, want) {
-		t.Errorf("Domains() = %q, want %q", got, want)
-	}
-}
-
-func TestNewRejectsUnwritableDir(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-
-	if _, err := New(dir, discardLog{}); err == nil {
-		t.Fatal("New accepted a read-only data dir; the Pod must fail fast instead")
-	}
-}
-
-// A SIGKILL between CreateTemp and Rename leaves a temp file behind. On a small
-// PVC these would accumulate for the lifetime of the volume.
-func TestNewStoreSweepsStaleTempFiles(t *testing.T) {
-	dir := t.TempDir()
-	stale := filepath.Join(dir, ".acstub-deadbeef.json")
-	if err := os.WriteFile(stale, []byte("{}"), 0o644); err != nil {
-		t.Fatalf("seed stale file: %v", err)
-	}
-	if _, err := newStore(dir, discardLog{}); err != nil {
-		t.Fatalf("newStore: %v", err)
-	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Errorf("stale temp file survived startup: %v", err)
-	}
-}
-
-// Malformed persisted data must not take the container down, and must not take
-// the other domains with it: the file stays as evidence and its domain is not
-// loaded. A file that is valid JSON with one item of the wrong type counts as
-// malformed too, although the decoder fills in the items around it.
-func TestMalformedDomainFileSkipsOnlyThatDomain(t *testing.T) {
-	dir := t.TempDir()
-	bad := map[string]string{
-		policiesFilePrefix + "BROKEN.json": "{not json",
-		policiesFilePrefix + "PARTIAL.json": `[{"component":"PARTIAL","resourceType":"Invoice","operation":"READ",` +
-			`"roles":["ROLE_ADMIN"]}, 5]`,
-	}
-	for name, body := range bad {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatalf("seed file: %v", err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"BSS.json"), []byte(bssPolicies), 0o644); err != nil {
-		t.Fatalf("seed file: %v", err)
-	}
-
-	mux := newTestServer(t, dir)
-	var resp v3PolicySetsResponse
-	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
-	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "BSS" {
-		t.Errorf("got %+v, want only the BSS policy set", resp.PolicySets)
-	}
-	var status struct {
-		Domains []string `json:"domains"`
-	}
-	decode(t, do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "").Body.Bytes(), &status)
-	if !slices.Equal(status.Domains, []string{"BSS"}) {
-		t.Errorf("domains = %q, want [BSS]", status.Domains)
-	}
-	for name := range bad {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Errorf("malformed file %s was removed; it should be kept as evidence: %v", name, err)
-		}
-	}
-}
-
-// seedUnreadable puts a directory where each kind of file belongs, so that
-// reading one returns an error that is not "no such file", the absent case.
-func seedUnreadable(t *testing.T, dir string) {
-	t.Helper()
-	for _, name := range []string{policiesFilePrefix + "DIR.json", pipsFilePrefix + "DIR.json", stateFileName} {
-		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
-			t.Fatalf("seed directory: %v", err)
-		}
-	}
-}
-
-// seedUnparsable writes content no JSON decoder accepts.
-func seedUnparsable(t *testing.T, dir string) {
-	t.Helper()
-	for _, name := range []string{pipsFilePrefix + "BROKEN.json", stateFileName} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("{not json"), 0o644); err != nil {
-			t.Fatalf("seed file: %v", err)
-		}
-	}
-}
-
-// seedNotADomain writes a file whose name holds something the domain pattern
-// refuses.
-func seedNotADomain(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"not a domain.json"), []byte(bssPolicies), 0o644); err != nil {
-		t.Fatalf("seed file: %v", err)
-	}
-}
-
-// assertOnlyTheReadableDomainSurvived fails unless the export and the status
-// name the one domain the store could read.
-func assertOnlyTheReadableDomainSurvived(t *testing.T, mux *http.ServeMux) {
-	t.Helper()
-	var resp v3PolicySetsResponse
-	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
-	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "BSS" {
-		t.Errorf("the export holds %+v, want only the BSS policy set the store could read", resp.PolicySets)
-	}
-	var status struct {
-		Revision int      `json:"revision"`
-		Domains  []string `json:"domains"`
-	}
-	decode(t, do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "").Body.Bytes(), &status)
-	if status.Revision != 0 {
-		t.Errorf("revision = %d, want 0: no state the store could read", status.Revision)
-	}
-	if len(status.Domains) != 1 || status.Domains[0] != "SALES" {
-		t.Errorf("domains = %v, want SALES alone", status.Domains)
-	}
-}
-
-// A restart reads whatever the volume holds, which is the last run's files
-// plus anything an operator put there by hand. Each kind of unusable file is
-// reported and skipped, and the domains the store can read still load: a stub
-// that refused to start over one bad file would take the namespace's whole
-// policy surface with it.
-func TestUnusableFilesInTheDataDirectoryAreSkipped(t *testing.T) {
-	cases := map[string]func(t *testing.T, dir string){
-		"a file the store cannot read":     seedUnreadable,
-		"a file the store cannot parse":    seedUnparsable,
-		"a file name that is not a domain": seedNotADomain,
-	}
-	for name, seed := range cases {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			seed(t, dir)
-			if err := os.WriteFile(filepath.Join(dir, policiesFilePrefix+"SALES.json"), []byte(bssPolicies), 0o644); err != nil {
-				t.Fatalf("seed file: %v", err)
-			}
-			assertOnlyTheReadableDomainSurvived(t, newTestServer(t, dir))
-		})
-	}
-}
-
-// The domain lands in a file name, so anything that could escape the data
-// directory is refused rather than sanitised into a different domain.
+// A domain outside the pattern of domain names is refused rather than changed
+// into a domain the caller did not name.
 func TestInvalidDomainIsRejected(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 
 	// Reach the handler and fail validation.
 	for _, domain := range []string{"has%20space", "sub%2Fdir", "quote%27", strings.Repeat("x", 65)} {
@@ -436,7 +155,7 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 	}
 
 	// `.` and `..` never reach the handler: net/http cleans the path first and
-	// answers a redirect. Either way no file is written for them.
+	// answers a redirect. Either way nothing is stored for them.
 	for _, domain := range []string{".", ".."} {
 		rec := do(t, mux, http.MethodPut, policiesPath+domain, bssPolicies)
 		if rec.Code == http.StatusOK {
@@ -448,7 +167,7 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 // access-control serves POST / PATCH / DELETE on the PIP path. This stub does
 // not, and says so with 405 and an Allow header instead of a silent 404.
 func TestUnsupportedMethodsAnswer405(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, pipsPath + "BSS"},
 		{http.MethodPatch, pipsPath + "BSS"},
@@ -468,7 +187,7 @@ func TestUnsupportedMethodsAnswer405(t *testing.T) {
 // The v3 export is the agent's entry point and must keep rejecting an anonymous
 // caller, because the real access-control does.
 func TestV3ExportRequiresAuthorizationHeader(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
+	mux := newTestServer(t)
 	for _, p := range []string{"/access/v3/config/policySets", "/access/v3/config/pips"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
@@ -478,25 +197,395 @@ func TestV3ExportRequiresAuthorizationHeader(t *testing.T) {
 	}
 }
 
-// In-memory mode (no AUTHZ_POLICY_ADMIN_DATA_DIR) is what the Compose test stacks run:
-// uploads must work with no data directory at all.
-func TestInMemoryModeServesUploads(t *testing.T) {
-	mux := newTestServer(t, "")
-	if rec := do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies); rec.Code != http.StatusOK {
-		t.Fatalf("upload: got %d, body %s", rec.Code, rec.Body.String())
+// A new server over the database of an earlier one, as after a restart or on
+// another replica, serves the same documents under the same hashes and
+// revision. The puller keeps the hash it applied, so a hash that changed
+// with no change of the documents makes it fetch again for nothing.
+func TestRestart_ServesWhatTheDatabaseHolds(t *testing.T) {
+	config := migratedDatabase(t)
+	first := serverOn(t, config, discardLog{})
+	for path, body := range map[string]string{
+		policiesPath + "SALES": bssPolicies,
+		policiesPath + "OSS":   ossPolicies,
+		pipsPath + "SALES":     `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`,
+		pipsPath + "OSS":       `[{"name":"region","pipType":"TOKEN","claim":"region"}]`,
+	} {
+		if rec := do(t, first, http.MethodPut, path, body); rec.Code != http.StatusOK {
+			t.Fatalf("PUT %s = %d %s", path, rec.Code, rec.Body)
+		}
 	}
+	before := snapshot(t, first)
+
+	if got := snapshot(t, serverOn(t, config, discardLog{})); got != before {
+		t.Errorf("a new server answers\n%s\nwant what the first one answered\n%s", got, before)
+	}
+
+	var body string
+	if err := pgtest.Connect(t, config).QueryRow(context.Background(),
+		`SELECT convert_from(body, 'UTF8') FROM stub_domain_documents WHERE kind = 'policies' AND domain = 'SALES'`,
+	).Scan(&body); err != nil {
+		t.Fatalf("read the stored body: %v", err)
+	}
+	if body != bssPolicies {
+		t.Errorf("stored body = %q, want the body of the PUT byte for byte, %q", body, bssPolicies)
+	}
+}
+
+// Two servers on one database, as two replicas are, write at the same time.
+// Each PUT gets a revision of its own, none is lost, and both servers then
+// report the same state, whatever isolation level the database defaults to.
+func TestReplicas_WritingTogetherLoseNoRevision(t *testing.T) {
+	for _, isolation := range []string{"read committed", "serializable"} {
+		t.Run(isolation, func(t *testing.T) {
+			config := migratedDatabase(t)
+			config.RuntimeParams["default_transaction_isolation"] = isolation
+			writeTogether(t, config)
+		})
+	}
+}
+
+func writeTogether(t *testing.T, config *pgx.ConnConfig) {
+	const putsPerReplica = 20
+	replicas := []*http.ServeMux{serverOn(t, config, discardLog{}), serverOn(t, config, discardLog{})}
+
+	var (
+		mu        sync.Mutex
+		revisions []int64
+		wg        sync.WaitGroup
+	)
+	for r, mux := range replicas {
+		for i := range putsPerReplica {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				path := fmt.Sprintf("%sR%d-%d", policiesPath, r, i)
+				rec := do(t, mux, http.MethodPut, path, bssPolicies)
+				var got struct {
+					Revision int64 `json:"revision"`
+				}
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+					t.Errorf("PUT %s = %d %s", path, rec.Code, rec.Body)
+					return
+				}
+				mu.Lock()
+				revisions = append(revisions, got.Revision)
+				mu.Unlock()
+			}()
+		}
+	}
+	wg.Wait()
+
+	slices.Sort(revisions)
+	want := make([]int64, 2*putsPerReplica)
+	for i := range want {
+		want[i] = int64(i + 1)
+	}
+	if !slices.Equal(revisions, want) {
+		t.Errorf("the PUTs answered revisions %v, want each of 1 to %d once", revisions, len(want))
+	}
+	first, second := statusOf(t, replicas[0]), statusOf(t, replicas[1])
+	if first != second {
+		t.Errorf("the replicas report different states:\n%s\n%s", first, second)
+	}
+	var st struct {
+		Revision int64    `json:"revision"`
+		Domains  []string `json:"domains"`
+	}
+	decode(t, []byte(first), &st)
+	if st.Revision != int64(len(want)) || len(st.Domains) != len(want) {
+		t.Errorf("status = %s, want revision %d and %d domains", first, len(want), len(want))
+	}
+}
+
+// GET /authz-policy-admin/hash reads the revision and the documents with two
+// queries, and reports the state of one moment when a PUT commits between
+// them: its revision, its hashes, and its domains all leave the PUT out.
+func TestHash_ReportsOneCommittedState(t *testing.T) {
+	config := migratedDatabase(t)
+	writer := serverOn(t, config, discardLog{})
+	if rec := do(t, writer, http.MethodPut, policiesPath+"SALES", bssPolicies); rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	srv := New(poolOn(t, config), discardLog{})
+	reader := Mux(srv.PublicRoutes())
+	before := statusOf(t, reader)
+
+	var once sync.Once
+	srv.st.afterRevision = func() {
+		once.Do(func() {
+			if rec := do(t, writer, http.MethodPut, pipsPath+"OSS", `[]`); rec.Code != http.StatusOK {
+				t.Errorf("PUT between the two queries = %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+	if got := statusOf(t, reader); got != before {
+		t.Errorf("with a PUT committed between its queries, the status route answered\n%s\nwant the state before the PUT\n%s",
+			got, before)
+	}
+	srv.st.afterRevision = nil
+	if got := statusOf(t, reader); got == before {
+		t.Errorf("after the PUT the status route still answers %s", got)
+	}
+}
+
+// A PUT whose transaction fails, at the write of the document after the
+// revision was incremented or at its COMMIT, answers 500, and the database
+// keeps the documents and the revision it held before the PUT. Another
+// server, which has none of the first one's memory, reports the earlier
+// state.
+func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
+	failures := map[string]func(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig{
+		"the write of the document is refused": func(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
+			return asRole(t, config, "nowrite",
+				"GRANT SELECT ON stub_domain_documents TO {role}",
+				"GRANT SELECT, UPDATE ON stub_state TO {role}")
+		},
+		"the commit is refused": func(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
+			admin := pgtest.Connect(t, config)
+			for _, s := range []string{
+				`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+				 BEGIN RAISE EXCEPTION 'refused at commit'; END $$`,
+				`CREATE CONSTRAINT TRIGGER refuse_at_commit AFTER INSERT OR UPDATE ON stub_domain_documents
+				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`,
+			} {
+				if _, err := admin.Exec(context.Background(), s); err != nil {
+					t.Fatalf("%s: %v", s, err)
+				}
+			}
+			return config
+		},
+	}
+	for name, failure := range failures {
+		for _, path := range []string{policiesPath + "SALES", policiesPath + "FRESH", pipsPath + "SALES", pipsPath + "FRESH"} {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				config := migratedDatabase(t)
+				healthy := serverOn(t, config, discardLog{})
+				do(t, healthy, http.MethodPut, policiesPath+"SALES", bssPolicies)
+				do(t, healthy, http.MethodPut, pipsPath+"SALES", `[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"}]`)
+				before := snapshot(t, healthy)
+
+				failing := serverOn(t, failure(t, config), discardLog{})
+				rec := do(t, failing, http.MethodPut, path, ossPolicies)
+				if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
+					t.Errorf("PUT %s = %d %q, want 500 %q", path, rec.Code, rec.Body, internalErrorBody)
+				}
+				if got := snapshot(t, serverOn(t, config, discardLog{})); got != before {
+					t.Errorf("after the failed PUT the database holds\n%s\nwant the state before it\n%s", got, before)
+				}
+			})
+		}
+	}
+}
+
+// internalErrorBody is the whole body of a 500 the store caused.
+const internalErrorBody = "{\"error\":\"internal error\"}\n"
+
+// A route whose store call fails answers 500 with a body that carries no text
+// of the error, and logs the error. The failure is a query PostgreSQL
+// refuses, a pool that cannot be had at all, or a pool lookup that ends only
+// with the request.
+func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
+	routes := []route{
+		{http.MethodGet, policiesPath + "SALES", ""},
+		{http.MethodPut, policiesPath + "SALES", bssPolicies},
+		{http.MethodGet, pipsPath + "SALES", ""},
+		{http.MethodPut, pipsPath + "SALES", `[]`},
+		{http.MethodGet, "/access/v3/config/policySets", ""},
+		{http.MethodGet, "/access/v3/config/pips", ""},
+		{http.MethodGet, "/authz-policy-admin/hash", ""},
+	}
+	failures := map[string]struct {
+		open   func(t *testing.T) Open
+		logHas string
+		// deadline, when set, ends the context of each request.
+		deadline time.Duration
+	}{
+		"PostgreSQL refuses the query": {
+			open: func(t *testing.T) Open {
+				return poolOn(t, asRole(t, migratedDatabase(t), "noaccess"))
+			},
+			logHas: "permission denied",
+		},
+		"PostgreSQL refuses the documents but not the revision": {
+			open: func(t *testing.T) Open {
+				return poolOn(t, asRole(t, migratedDatabase(t), "stateonly", "GRANT SELECT, UPDATE ON stub_state TO {role}"))
+			},
+			logHas: "permission denied",
+		},
+		"no pool": {
+			open: func(*testing.T) Open {
+				return func(context.Context) (*bun.DB, error) { return nil, errors.New("no pool in this test") }
+			},
+			logHas: "no pool in this test",
+		},
+		"the pool lookup outlasts the request": {
+			open: func(*testing.T) Open {
+				return func(ctx context.Context) (*bun.DB, error) {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(5 * time.Second):
+						return nil, errors.New("the context of the request did not reach Open")
+					}
+				}
+			},
+			logHas:   "context deadline exceeded",
+			deadline: 500 * time.Millisecond,
+		},
+	}
+	for name, failure := range failures {
+		t.Run(name, func(t *testing.T) {
+			log := &recordLog{}
+			answer500(t, Mux(New(failure.open(t), log).PublicRoutes()), log, routes, failure.logHas, failure.deadline)
+		})
+	}
+}
+
+// A read of the documents that fails after its first row came, here at the
+// rows of OSS, which a row-level security policy refuses after those of CRM,
+// answers 500 rather than the rows before the failure.
+func TestRoutes_AReadThatFailsMidwayAnswers500(t *testing.T) {
+	config := migratedDatabase(t)
+	admin := pgtest.Connect(t, config)
+	for _, s := range []string{
+		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('` + kindPolicies + `', 'CRM', '[]'), ('` +
+			kindPIPs + `', 'CRM', '[]'), ('` + kindPolicies + `', 'OSS', '[]'), ('` + kindPIPs + `', 'OSS', '[]')`,
+		`CREATE FUNCTION refuse_row(domain text) RETURNS boolean LANGUAGE plpgsql AS $$
+		 BEGIN
+		   IF domain = 'OSS' THEN RAISE EXCEPTION 'refused row'; END IF;
+		   RETURN true;
+		 END $$`,
+		`ALTER TABLE stub_domain_documents ENABLE ROW LEVEL SECURITY`,
+		`CREATE POLICY reads ON stub_domain_documents FOR SELECT USING (refuse_row(domain))`,
+		`CREATE POLICY inserts ON stub_domain_documents FOR INSERT WITH CHECK (true)`,
+		`CREATE POLICY updates ON stub_domain_documents FOR UPDATE USING (true)`,
+	} {
+		if _, err := admin.Exec(context.Background(), s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	reader := asRole(t, config, "midway",
+		"GRANT SELECT, INSERT, UPDATE ON stub_domain_documents TO {role}",
+		"GRANT SELECT, UPDATE ON stub_state TO {role}")
+	log := &recordLog{}
+	answer500(t, serverOn(t, reader, log), log, []route{
+		{http.MethodGet, "/access/v3/config/policySets", ""},
+		{http.MethodGet, "/access/v3/config/pips", ""},
+		{http.MethodGet, "/authz-policy-admin/hash", ""},
+		{http.MethodPut, policiesPath + "SALES", ossPolicies},
+	}, "refused row", 0)
+}
+
+type route struct{ method, path, body string }
+
+// answer500 sends each of routes to mux and fails t unless each answers 500
+// with [internalErrorBody] and log holds one error line for each. Every line
+// must contain logHas. Where deadline is not zero, the context of each request
+// ends after it.
+func answer500(t *testing.T, mux *http.ServeMux, log *recordLog, routes []route, logHas string,
+	deadline time.Duration) {
+	t.Helper()
+	for _, r := range routes {
+		ctx, cancel := context.Background(), context.CancelFunc(func() {})
+		if deadline != 0 {
+			ctx, cancel = context.WithTimeout(ctx, deadline)
+		}
+		rec := doContext(ctx, t, mux, r.method, r.path, r.body)
+		cancel()
+		if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
+			t.Errorf("%s %s = %d %q, want 500 %q", r.method, r.path, rec.Code, rec.Body, internalErrorBody)
+		}
+	}
+	lines := log.lines()
+	if len(lines) != len(routes) {
+		t.Errorf("logged %d errors for %d failed requests: %q", len(lines), len(routes), lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, logHas) {
+			t.Errorf("logged %q, want the error, with %q", line, logHas)
+		}
+	}
+}
+
+// A stored body that does not parse takes only its own domain out of what the
+// server serves: the export, the domains of the status route, and a GET of
+// the domain, which reads as an empty array. A body that is valid JSON with
+// one item of the wrong type counts as malformed too, although the decoder
+// fills in the items around it.
+func TestMalformedStoredBodySkipsOnlyThatDomain(t *testing.T) {
+	config := migratedDatabase(t)
+	admin := pgtest.Connect(t, config)
+	for _, row := range []struct{ kind, domain, body string }{
+		{kindPolicies, "SALES", `[{"component":"SALES","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
+		{kindPolicies, "BROKEN", "{not json"},
+		{kindPolicies, "PARTIAL", `[{"component":"PARTIAL","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}, 5]`},
+		{kindPIPs, "BROKEN", "{not json"},
+	} {
+		if _, err := admin.Exec(context.Background(),
+			`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ($1, $2, $3)`,
+			row.kind, row.domain, []byte(row.body)); err != nil {
+			t.Fatalf("seed %s of %s: %v", row.kind, row.domain, err)
+		}
+	}
+	log := &recordLog{}
+	mux := serverOn(t, config, log)
+
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
-	if len(resp.PolicySets) != 1 {
-		t.Errorf("got %d policy sets, want 1", len(resp.PolicySets))
+	if len(resp.PolicySets) != 1 || resp.PolicySets[0].Domain != "SALES" {
+		t.Errorf("the export holds %+v, want only the SALES policy set", resp.PolicySets)
 	}
+	var st struct {
+		Domains []string `json:"domains"`
+	}
+	decode(t, []byte(statusOf(t, mux)), &st)
+	if !slices.Equal(st.Domains, []string{"SALES"}) {
+		t.Errorf("domains = %q, want [SALES]", st.Domains)
+	}
+	for _, path := range []string{policiesPath + "PARTIAL", pipsPath + "BROKEN"} {
+		if rec := do(t, mux, http.MethodGet, path, ""); rec.Code != http.StatusOK || rec.Body.String() != "[]\n" {
+			t.Errorf("GET %s = %d %q, want 200 []", path, rec.Code, rec.Body)
+		}
+	}
+	if lines := log.lines(); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), `domain "PARTIAL"`) {
+		t.Errorf("logged %q, want a line that names the domain PARTIAL", lines)
+	}
+}
+
+// statusOf returns the body of GET /authz-policy-admin/hash.
+func statusOf(t *testing.T, mux *http.ServeMux) string {
+	t.Helper()
+	rec := do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /authz-policy-admin/hash = %d %s", rec.Code, rec.Body)
+	}
+	return rec.Body.String()
+}
+
+// snapshot returns what every read route of mux answers for the domains SALES,
+// OSS, and FRESH, with the time of the v3 answers removed.
+func snapshot(t *testing.T, mux *http.ServeMux) string {
+	t.Helper()
+	var b strings.Builder
+	for _, path := range []string{
+		"/authz-policy-admin/hash", "/access/v3/config/policySets", "/access/v3/config/pips",
+		policiesPath + "SALES", policiesPath + "OSS", policiesPath + "FRESH",
+		pipsPath + "SALES", pipsPath + "OSS", pipsPath + "FRESH",
+	} {
+		rec := do(t, mux, http.MethodGet, path, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body)
+		}
+		b.WriteString(path + " " + goldenTimestamp.ReplaceAllString(rec.Body.String(), "") + "\n")
+	}
+	return b.String()
 }
 
 // The status route reports the domains the store holds, which is the first
 // thing anyone debugging "my policies did not arrive" wants to see.
 func TestHashEndpointListsDomains(t *testing.T) {
-	mux := newTestServer(t, t.TempDir())
-	do(t, mux, http.MethodPut, policiesPath+"BSS", bssPolicies)
+	mux := newTestServer(t)
+	do(t, mux, http.MethodPut, policiesPath+"SALES", ossPolicies)
 	do(t, mux, http.MethodPut, pipsPath+"OSS", `[]`)
 
 	var status struct {
@@ -504,8 +593,8 @@ func TestHashEndpointListsDomains(t *testing.T) {
 		Hash    string   `json:"hash"`
 	}
 	decode(t, do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "").Body.Bytes(), &status)
-	if fmt.Sprint(status.Domains) != "[BSS OSS]" {
-		t.Errorf("domains %v, want [BSS OSS]", status.Domains)
+	if fmt.Sprint(status.Domains) != "[OSS SALES]" {
+		t.Errorf("domains %v, want [OSS SALES]", status.Domains)
 	}
 	if status.Hash == "" {
 		t.Error("hash is empty")
@@ -517,20 +606,6 @@ func hashOf(t *testing.T, mux *http.ServeMux) string {
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)
 	return resp.Hash
-}
-
-// pipsOf returns the PIP export of mux without its time of last change, which
-// a restart sets anew.
-func pipsOf(t *testing.T, mux *http.ServeMux) string {
-	t.Helper()
-	var resp v3PIPsResponse
-	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/pips", "").Body.Bytes(), &resp)
-	resp.LastModificationTimestamp = ""
-	raw, err := json.Marshal(resp)
-	if err != nil {
-		t.Fatalf("encode PIPs: %v", err)
-	}
-	return string(raw)
 }
 
 func decode(t *testing.T, raw []byte, into any) {

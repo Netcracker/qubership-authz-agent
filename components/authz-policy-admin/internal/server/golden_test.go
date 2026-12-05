@@ -52,7 +52,7 @@ type goldenRequest struct {
 // After a deliberate change of a response, rerun with -update and review the
 // diff of testdata/golden.
 func TestRoutesAnswerAsRecorded(t *testing.T) {
-	mux := newTestServer(t, "")
+	mux := newTestServer(t)
 
 	requests := []goldenRequest{
 		{name: "hash-of-an-empty-store", method: http.MethodGet, path: "/authz-policy-admin/hash"},
