@@ -3240,6 +3240,137 @@ func TestAPolicyWithAPatternRegexpRefusesFailsUnderItsTargetOnly(t *testing.T) {
 	}
 }
 
+// A top-level set whose status is INACTIVE is dropped before the agent reads
+// it, so nothing in it can refuse, fail, or isolate anything: the tenant
+// loads and decides as it does without the set. The same set ACTIVE is a
+// control that does take effect: a set nested deeper than
+// [policyir.MaxSetDepth] and a condition the generator cannot translate
+// refuse the tenant, a DENY rule over an undeclared PIP fails, and a second
+// set with the policySetId of the tenant's other set isolates both.
+func TestATopLevelInactiveSetIsDroppedBeforeAnyCheck(t *testing.T) {
+	const permitDoc = `{"policySetId": "ok", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"rules": [{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}]}`
+	// policies is a policy of tenant t1 under DENY_OVERRIDES with one rule
+	// of effect over condition
+	policies := func(effect, condition string) string {
+		return `"policies": [{"policyId": "q", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES",
+			"tenantId": "t1", "rules": [{"ruleId": "x", "target": "true", "effect": "` + effect + `",
+			"condition": "` + condition + `", "tenantId": "t1"}]}]`
+	}
+	// deep is a chain of sets with the status at the top, nested to one past
+	// the deepest a set may be
+	deep := func(status string) string {
+		var b strings.Builder
+		for i := 1; i <= policyir.MaxSetDepth+1; i++ {
+			st := "ACTIVE"
+			if i == 1 {
+				st = status
+			}
+			fmt.Fprintf(&b, `{"policySetId": "d%d", "status": %q, "target": "true",
+				"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "policySets": [`, i, st)
+		}
+		b.WriteString(`], ` + policies("ALLOW", "true") + `}`)
+		b.WriteString(strings.Repeat(`]}`, policyir.MaxSetDepth))
+		return b.String()
+	}
+	// set is a top-level set of tenant t1 with id, status, target, and the
+	// policies rest
+	set := func(id, status, target, rest string) string {
+		return fmt.Sprintf(`{"policySetId": %q, "status": %q, "target": %q,
+			"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", %s}`, id, status, target, rest)
+	}
+	// generate translates the sets of tenant t1 with a table that names no
+	// template for <, so that a comparison by < is one the generator cannot
+	// translate
+	generate := func(t *testing.T, sets ...string) (*Module, error) {
+		t.Helper()
+		exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ", ")+`]}`),
+			[]byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		if err := exp.Failed["t1"]; err != nil {
+			return nil, err
+		}
+		tree, ok := exp.Trees["t1"]
+		if !ok {
+			t.Fatalf("FromRegular: no tree of t1")
+		}
+		return Generate(tree, relAsArrayEq(t), DefaultOptions())
+	}
+	// allows answers a read of doc and of other, with resource.a and
+	// resource.b set so that a comparison of the two has a value
+	allows := func(t *testing.T, m *Module) [2]bool {
+		t.Helper()
+		var out [2]bool
+		for i, rt := range []string{"doc", "other"} {
+			body := Body{Operation: "read", ResourceType: rt, Resource: mustDecode(t, `{"a": 1, "b": 2}`),
+				HasResource: true}
+			values := map[string]Resolved{}
+			m.Resolve(body, values)
+			out[i] = evalModule(t, m, Request{Body: body, Values: values})
+		}
+		return out
+	}
+	base, err := generate(t, permitDoc)
+	if err != nil {
+		t.Fatalf("Generate without the set: %v", err)
+	}
+	want := allows(t, base)
+	for _, tc := range []struct {
+		name string
+		set  func(status string) string
+		// active says what the ACTIVE set does to the tenant
+		active string
+		// refusal is a part of the error that refuses the tenant
+		refusal string
+	}{
+		{"a set nested deeper than the limit", deep, "refused", string(policyir.FormNestedSets)},
+		{"a condition the generator cannot translate", func(status string) string {
+			return set("c", status, "resourceType == 'doc'", policies("DENY", "resource.a < resource.b"))
+		}, "refused", "has no template"},
+		{"a DENY rule over an undeclared PIP", func(status string) string {
+			return set("f", status, "resourceType == 'doc'", policies("DENY", "subject.x == 'a'"))
+		}, "fails", ""},
+		{"a second set of the policySetId of the tenant's other set", func(status string) string {
+			return set("ok", status, "resourceType == 'other'", policies("ALLOW", "true"))
+		}, "isolates", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := generate(t, permitDoc, tc.set("INACTIVE"))
+			if err != nil {
+				t.Fatalf("Generate with the set INACTIVE: %v", err)
+			}
+			if len(m.Failures) != 0 {
+				t.Errorf("Failures with the set INACTIVE = %+v, want none", m.Failures)
+			}
+			if got := allows(t, m); got != want {
+				t.Errorf("allow(read doc, read other) with the set INACTIVE = %v, want %v as without the set", got, want)
+			}
+
+			m, err = generate(t, permitDoc, tc.set("ACTIVE"))
+			switch tc.active {
+			case "refused":
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Errorf("Generate with the set ACTIVE: error %v, want the tenant refused with %q", err, tc.refusal)
+				}
+			case "fails", "isolates":
+				if err != nil {
+					t.Fatalf("Generate with the set ACTIVE: %v", err)
+				}
+				if len(m.Failures) == 0 {
+					t.Errorf("Failures with the set ACTIVE = none, want the set listed")
+				}
+				if got := allows(t, m); got[0] {
+					t.Errorf("allow(read doc) with the set ACTIVE = true, want false: the set %s", tc.active)
+				}
+			}
+		})
+	}
+}
+
 // A condition that reads a PIP the tenant declares more than once
 // differently, or not at all, reads a failed source: the comparison is
 // undefined, so an ALLOW rule does not permit, and the module lists the PIP

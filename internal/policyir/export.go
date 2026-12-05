@@ -114,8 +114,8 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // tenant under its own tenantId, and nothing in the export tells them apart
 // from the tenant's own. The tree keeps such an element apart instead of
 // failing the tenant. A top-level set becomes [PolicySet.Isolated] when another
-// top-level set of the tenant has the same policySetId, whatever the status of
-// the other, or when a policy, a rule, or a nested set in it names another
+// top-level set of the tenant that applies has the same policySetId, or when a
+// policy, a rule, or a nested set in it names another
 // tenant. Such a set is read only to its policySetId, name, domain, externalId,
 // and target; no other key of it fails the tenant or is listed as dropped.
 // Top-level sets of one tenant and policySetId that are all identical are read
@@ -144,7 +144,10 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // translate it. Each isolation is listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
-// ARCHIVED, whatever its type; a nested set applies in any status. A set of
+// ARCHIVED, whatever its type; a nested set applies in any status. A
+// top-level set that does not apply is dropped before anything else of it is
+// read: it fails no tenant, refuses none, and isolates no set that shares its
+// policySetId. A set of
 // type SIMPLIFIED in the shape the PAP writes for simplified policies becomes
 // a [SimplifiedGroup] again. That shape is a set with the target
 // resourceType == 'T', never true, the algorithm DENY_UNLESS_PERMIT, and neither iterate
@@ -186,8 +189,9 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		pips       []*PIP
 		// pipCount counts the declarations of each PIP name.
 		pipCount map[string]int
-		// setCount counts the top-level sets of each policySetId, except
-		// that it is 1 for sets that are read once as identical.
+		// setCount counts the top-level sets of each policySetId that
+		// apply, except that it is 1 for sets that are read once as
+		// identical.
 		setCount map[string]int
 		vars     int
 		err      error
@@ -211,11 +215,16 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 	}
 
 	heads := make([]*exportHead, len(*setsDoc.PolicySets))
+	// applies holds for a top-level set whose status lets it apply. A set
+	// that does not apply is dropped before any check of the export reads
+	// it, so it counts toward no policySetId either.
+	applies := make([]bool, len(*setsDoc.PolicySets))
 	type setKey struct{ tenant, id string }
 	sameID := map[setKey][]int{}
 	for i, raw := range *setsDoc.PolicySets {
 		heads[i] = readHead(raw)
-		if t := get("policy set", i, heads[i].ID, heads[i]); t != nil {
+		applies[i] = topLevelApplies(heads[i].Status)
+		if t := get("policy set", i, heads[i].ID, heads[i]); t != nil && applies[i] {
 			t.setCount[heads[i].ID]++
 			k := setKey{*heads[i].TenantID, heads[i].ID}
 			sameID[k] = append(sameID[k], i)
@@ -242,7 +251,7 @@ func FromRegular(policySets, pips []byte) (*Export, error) {
 		if t.err != nil {
 			continue
 		}
-		if !topLevelApplies(head.Status) {
+		if !applies[i] {
 			id := *head.TenantID
 			out.Dropped[id] = append(out.Dropped[id], setElement(i, head, "status "+clip(head.Status)))
 			continue

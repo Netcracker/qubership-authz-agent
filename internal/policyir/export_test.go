@@ -672,9 +672,9 @@ func TestFromRegularIsolatesASetWithAnElementOfAnotherTenant(t *testing.T) {
 // The export can show a tenant a set of another tenant under the tenant's own
 // tenantId and with the policySetId of the tenant's own set, and nothing in it
 // tells the two apart. A top-level set that applies is isolated when the tenant
-// has another top-level set of its policySetId, whatever the status of the
-// other, unless every such set is identical to the first, which is then read
-// alone. Identical means equal in every field and in the unknown keys, with the
+// has another top-level set of its policySetId that applies, unless every such
+// set is identical to the first, which is then read alone; a set whose status
+// drops it is not read and isolates nothing. Identical means equal in every field and in the unknown keys, with the
 // spaces around a text cut. A set of the same policySetId in another tenant is
 // read as usual.
 func TestFromRegularIsolatesTheSetsOfAPolicySetIdATenantHasTwice(t *testing.T) {
@@ -697,9 +697,8 @@ func TestFromRegularIsolatesTheSetsOfAPolicySetIdATenantHasTwice(t *testing.T) {
 			[]string{`policy set 0 "s": isolated: ` + reason, `policy set 1 "s": isolated: ` + reason}},
 		{"a set that applies and an inactive one", `{"tenantId": "t", "policySetId": "s", "status": "INACTIVE",
 			"target": "resourceType == 'R2'"}`,
-			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  isolated: \"" + reason + "\"\n" +
-				"  target[set_target]: resourceType EQ \"R1\"\n",
-			[]string{`policy set 0 "s": isolated: ` + reason, `policy set 1 "s": status INACTIVE`}},
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  target[set_target]: resourceType EQ \"R1\"\n",
+			[]string{`policy set 1 "s": status INACTIVE`}},
 		{"two identical sets", `{"tenantId": "t", "policySetId": "s", "status": "ACTIVE",
 			"target": "resourceType == 'R1'"}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  target[set_target]: resourceType EQ \"R1\"\n",
@@ -715,6 +714,12 @@ func TestFromRegularIsolatesTheSetsOfAPolicySetIdATenantHasTwice(t *testing.T) {
 				"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  isolated: \"" + reason + "\"\n" +
 				"  target[set_target]: resourceType EQ \"R1\"\n",
 			[]string{`policy set 0 "s": isolated: ` + reason, `policy set 1 "s": isolated: ` + reason}},
+		{"two identical sets and an inactive one that differs", `{"tenantId": "t", "policySetId": "s",
+			"status": "ACTIVE", "target": "resourceType == 'R1'"}, {"tenantId": "t", "policySetId": "s",
+			"status": "INACTIVE", "target": "resourceType == 'R2'"}`,
+			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  target[set_target]: resourceType EQ \"R1\"\n",
+			[]string{`policy set 1 "s": identical to the first top-level set of this policySetId, read once`,
+				`policy set 2 "s": status INACTIVE`}},
 		{"two identical sets and a third that differs", `{"tenantId": "t", "policySetId": "s", "status": "ACTIVE",
 			"target": "resourceType == 'R1'"}, {"tenantId": "t", "policySetId": "s", "target": "resourceType == 'R2'"}`,
 			"set \"s\" name=\"\" domain=\"\" algorithm=absent\n  isolated: \"" + reason3 + "\"\n" +

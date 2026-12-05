@@ -86,8 +86,9 @@ follows five rules.
    usable `tenantId` belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes
    the tenant of its top-level set. Where the export breaks the tenant properties above, the reader isolates the damaged
    element, and the tenant keeps the rest of its tree. A top-level set that holds an element of another tenant, or whose
-   `policySetId` the tenant has more than once, becomes an isolated set: its decision is an unknown value of ADR-0098
-   under its target, and it holds nothing else. Where the agent cannot translate that target, the target is `true`. The
+   `policySetId` the tenant has more than once among its top-level sets whose `status` applies, becomes an isolated
+   set: its decision is an unknown value of ADR-0098 under its target, and it holds nothing else. Where the agent cannot
+   translate that target, the target is `true`. The
    reader reads such a set only to its `policySetId`, `name`, `domain`, `externalId`, and `target`, and ignores every
    other key of it, so no other key fails the tenant or is listed in `Export.Dropped`. Where every top-level set of that
    `policySetId` in the tenant is identical, the tenant's own set is one of them, so the reader reads the first and
