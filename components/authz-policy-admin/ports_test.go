@@ -142,31 +142,15 @@ type call struct{ method, path string }
 
 // callsWithoutARoute returns, for each pattern of p without a method, a
 // request in each method that no pattern of the same path lists, at each path
-// the pattern matches: the path itself for an exact pattern; for a pattern
-// that ends in a slash, a path below it and each of samples that begins with
-// it. A wildcard segment becomes BSS.
+// that pathsMatchedBy gives for the pattern.
 func callsWithoutARoute(p port, samples ...string) []call {
-	listed := map[string][]string{}
-	for _, r := range p.routes {
-		if method, path, ok := strings.Cut(r.Pattern, " "); ok {
-			listed[path] = append(listed[path], method)
-		}
-	}
+	listed := listedMethods(p)
 	var calls []call
 	for _, r := range p.routes {
 		if strings.Contains(r.Pattern, " ") {
 			continue
 		}
-		path := wildcardsAsBSS(strings.TrimSuffix(r.Pattern, "{$}"))
-		paths := []string{path}
-		if strings.HasSuffix(r.Pattern, "/") {
-			paths = []string{path + "unlisted"}
-			for _, sample := range samples {
-				if strings.HasPrefix(sample, path) {
-					paths = append(paths, sample)
-				}
-			}
-		}
+		paths := pathsMatchedBy(r.Pattern, samples)
 		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodPatch} {
 			if slices.Contains(listed[r.Pattern], method) {
 				continue
@@ -177,6 +161,36 @@ func callsWithoutARoute(p port, samples ...string) []call {
 		}
 	}
 	return calls
+}
+
+// listedMethods returns the methods that the patterns of p list, by the path
+// of the pattern.
+func listedMethods(p port) map[string][]string {
+	listed := map[string][]string{}
+	for _, r := range p.routes {
+		if method, path, ok := strings.Cut(r.Pattern, " "); ok {
+			listed[path] = append(listed[path], method)
+		}
+	}
+	return listed
+}
+
+// pathsMatchedBy returns paths that pattern, a pattern without a method,
+// matches: the path itself for an exact pattern; for a pattern that ends in a
+// slash, a path below it and each of samples that begins with it. A wildcard
+// segment becomes BSS.
+func pathsMatchedBy(pattern string, samples []string) []string {
+	path := wildcardsAsBSS(strings.TrimSuffix(pattern, "{$}"))
+	if !strings.HasSuffix(pattern, "/") {
+		return []string{path}
+	}
+	paths := []string{path + "unlisted"}
+	for _, sample := range samples {
+		if strings.HasPrefix(sample, path) {
+			paths = append(paths, sample)
+		}
+	}
+	return paths
 }
 
 // wildcardsAsBSS returns pattern with each {wildcard} or {wildcard...} segment
