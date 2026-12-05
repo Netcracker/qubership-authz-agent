@@ -28,8 +28,11 @@ kichasov
   before the default tenant is translated.
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   ADR-0094 R14, R16 to R18, and R25, the refusals of a Kubernetes token.
+- [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
+  ADR-0097 R6, under which R19 adds a check that legacy does not make.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
-  ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed.
+  ADR-0099 R1, which R18 keeps for a request whose `Incoming-Token` failed, and the unknown target that its Terms
+  define, which a target over the roles of a token that R19 refuses would be.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
   ADR-0103 R1, the denial of every resource on each check route, which R18 uses.
 
@@ -38,6 +41,14 @@ kichasov
 A check request carries a caller's token, optionally a user's token, and a tenant. ADR-0091 to ADR-0094 decide how each
 is verified and what each may reach, and each of them can refuse the request. The tenant depends on the verified
 `Incoming-Token`, and the check of a caller depends on the tenant, so the steps need one order.
+
+Policies read the roles of the subject from the claim `realm_access.roles`, which Keycloak writes as a list of strings.
+Legacy refuses an `Incoming-Token` whose claim is a string and allows nothing for it on any check route
+(`check-resource-v1-outcome/regular/ic72-roles-string/`). For a token in `Authorization` whose claim is a string, legacy
+evaluates the policies and fails the decision when a policy reads the roles
+(`check-resource-v1-outcome/regular/ts69-scalar-roles/`). Legacy evaluates a token whose claim is a list with a `null`
+element in either header. The translator gives a target over the roles of such a token a value that is neither true
+nor false, so it has to prepare that case on every target that names roles, whether or not such a token ever arrives.
 
 ## Decision
 
@@ -54,8 +65,8 @@ and the reason code in the audit and a metric.
 #### The steps before policy evaluation
 
 - **R1** (`handler`). The agent runs these steps in this order:
-  1. Read and verify the token in `Authorization`: ADR-0092 R1 and the checks of ADR-0091 and ADR-0094.
-  2. Verify the token in `Incoming-Token`.
+  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091 and ADR-0094, and R19.
+  2. Verify the token in `Incoming-Token`, R19 included.
   3. Take the tenant of the decision (ADR-0093 R1) and log a mismatch (ADR-0093 R8).
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
   5. Choose the policies of that tenant and evaluate them.
@@ -70,6 +81,15 @@ and the reason code in the audit and a metric.
 - **R5** (`handler`). In step 5 a tenant without data or with a rejected snapshot gets the deny of ADR-0093 R16 or R18
   from Go. The exception is a request that ADR-0093 R22 refuses in step 5 with a 503 for
   `DEFAULT_TENANT_NOT_TRANSLATED`.
+
+#### The roles of a token
+
+- **R19** (`verify`, `handler`). A token in `Authorization` or in `Incoming-Token` fails with `TOKEN_ROLES_INVALID` when
+  its claim `realm_access.roles` is a string, or a list with a `null` element. Any other value of the claim, a missing
+  claim included, passes this check. A token in `Authorization` that fails it is refused under R2, and a request whose
+  `Incoming-Token` fails it gets the denial of R18. Legacy evaluates the policies for a token in `Authorization` whose
+  claim is a string, and for a token in either header whose claim is a list with a `null` element: for these tokens the
+  check is new behavior under ADR-0097 R6.
 
 #### Refusals
 
@@ -110,9 +130,16 @@ and the reason code in the audit and a metric.
   | 401 | `TOKEN_IAT_MISSING`, `TOKEN_IAT_INVALID` | ADR-0091 R46, R47, R48 |
   | 401 | `TOKEN_NAMESPACE_NOT_ALLOWED` | ADR-0094 R25 |
   | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16 |
+  | 401 | `TOKEN_ROLES_INVALID` | R19 |
   | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4 |
   | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R37, R38, for either header |
   | 503 | `DEFAULT_TENANT_NOT_TRANSLATED` | ADR-0093 R22 |
+
+### Implementation notes
+
+Adds no requirement. Under R19, the roles of a token that reaches policy evaluation are neither a string nor a list
+with a `null` element. The translator may therefore assume that `subject.roles` never holds such a value, and build no
+branch in which a target over the roles is an unknown target, as ADR-0099 Terms define it.
 
 ### Justification
 
@@ -133,6 +160,18 @@ One denial on every check route keeps `check/filter` from admitting a row that `
 request, which ADR-0099 R1 requires. The denial takes the forms of ADR-0103 R1, so a caller sees no answer it does not
 already handle.
 
+A string or a `null` element in `realm_access.roles` comes from a token that Keycloak did not issue in that form, such
+as one built by hand or by a broken protocol mapper, so no project can rely on how legacy evaluates it (R19). A file
+token of ADR-0092 is checked the same way: the translator can drop the unknown case only if no kind of token brings
+these forms into policy evaluation.
+
+Keeping these forms makes the translator build, for each target over the roles, a branch where that target is unknown,
+and more branches for a node with two or more such targets. On 1113 real policy sets, a translation that leaves the
+two forms out had these effects. The worst time to evaluate whether a target is unknown fell from 27.7 ms to 1.06 ms.
+The rule bodies for nodes with two or more unknown targets fell from 56744 to 5968. The decision modules shrank by
+17%. None of the answers to 4280 requests changed. A refused request gets no resource, so R19 allows nothing that
+legacy denies.
+
 ### Alternatives considered
 
 - **A1. Carry `reasonCode` in the response body.** Rejected by R6: a caller gains nothing it can act on, and the error
@@ -150,6 +189,9 @@ already handle.
 - **A6. Answer a failed `Incoming-Token` with a 401.** Rejected by R18: a 401 is the status of a bad token in
   `Authorization` (R2). The caller's own token is good, and a client that reacts to a 401 by fetching a new token and
   retrying gets the same answer.
+- **A7. Evaluate a token whose `realm_access.roles` is a string or a list with a `null` element, with each target over
+  the roles unknown.** Rejected by R19: every target that names roles would keep a branch for the unknown case, at the
+  cost that the Justification measures, for tokens that Keycloak does not issue.
 
 ## Consequences
 
@@ -161,7 +203,19 @@ Negative:
 - A request whose `Incoming-Token` fails a check gets a denial on every check route (R18), where legacy access-control
   reads the claims of any token that decodes and decides by them. The goldens
   `check-resource-v1-outcome/regular/it72-signed/`, `it72-alg-none/`, and `it72-expired/` record the legacy answer.
+- A token in `Authorization` whose `realm_access.roles` is a string, and a token in either header whose claim is a
+  list with a `null` element, are refused, or the request denied (R19), where legacy evaluates the policies. The
+  golden `check-resource-v1-outcome/regular/ts69-scalar-roles/token-accepted.json` records the legacy answer for a
+  string in `Authorization`.
 
 Follow-ups:
 
 - When this record is accepted, the status of ADR-0080 names the statement it supersedes.
+
+## Open points
+
+- **O1.** Whether R19 also refuses a token whose `realm_access.roles` is not a list, such as a number, a boolean, or
+  an object, or is a list with a list or an object among its elements. Keycloak issues neither form, and R19 lets both
+  pass. The measurement in the Justification keeps both forms, so refusing them
+  gains no speed and only makes the check stricter. The owner of the policy decision code (`vlsi`) decides. The point
+  affects R19.
