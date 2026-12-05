@@ -72,9 +72,9 @@ fail() {
 # forward starts kubectl port-forward to port of the target $1 on a free local
 # port, and sets forward_port to that port once kubectl prints it.
 forward() {
-  local log pid
+  local target="$1" log pid
   log="$(mktemp)"
-  "${kubectl[@]}" port-forward "$1" ":${port}" >"${log}" 2>&1 &
+  "${kubectl[@]}" port-forward "${target}" ":${port}" >"${log}" 2>&1 &
   pid=$!
   forward_pids+=("${pid}")
   for _ in $(seq 1 100); do
@@ -86,7 +86,7 @@ forward() {
     sleep 0.2
   done
   cat "${log}" >&2
-  fail "kubectl port-forward $1 :${port} printed no local port within 20 seconds"
+  fail "kubectl port-forward ${target} :${port} printed no local port within 20 seconds"
 }
 
 # request sends the method $2 to the path $3 on the forwarded port, with the
@@ -95,18 +95,18 @@ forward() {
 # seconds. The stub writes the same bytes for the same stored content, so the
 # bodies compare as text.
 request() {
-  local args out status
-  args=(-sS --max-time 10 -X "$2" -w '\n%{http_code}')
+  local who="$1" method="$2" path="$3" body="${4-}" args out status
+  args=(-sS --max-time 10 -X "${method}" -w '\n%{http_code}')
   if [[ $# -ge 4 ]]; then
-    args+=(-H 'Content-Type: application/json' --data "$4")
+    args+=(-H 'Content-Type: application/json' --data "${body}")
   fi
-  if ! out="$(curl "${args[@]}" "http://127.0.0.1:${forward_port}$3" 2>&1)"; then
-    fail "$1: $2 $3 got no answer: ${out}"
+  if ! out="$(curl "${args[@]}" "http://127.0.0.1:${forward_port}${path}" 2>&1)"; then
+    fail "${who}: ${method} ${path} got no answer: ${out}"
   fi
   status="${out##*$'\n'}"
   out="${out%$'\n'*}"
   if [[ "${status}" != 2?? ]]; then
-    fail "$1: $2 $3 answered ${status} with
+    fail "${who}: ${method} ${path} answered ${status} with
 ${out}"
   fi
   printf '%s' "${out}"
@@ -115,13 +115,13 @@ ${out}"
 # same fails unless the body of GET $2 on the forwarded port is $3, naming the
 # Pod or the moment $1.
 same() {
-  local got
-  got="$(request "$1" GET "$2")"
-  if [[ "${got}" != "$3" ]]; then
-    fail "$1 answers GET $2 with
+  local who="$1" path="$2" want="$3" got
+  got="$(request "${who}" GET "${path}")"
+  if [[ "${got}" != "${want}" ]]; then
+    fail "${who} answers GET ${path} with
 ${got}
 where the Pod that stored it answered
-$3"
+${want}"
   fi
 }
 

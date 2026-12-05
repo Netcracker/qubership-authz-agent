@@ -335,25 +335,8 @@ func TestHash_ReportsOneCommittedState(t *testing.T) {
 // state.
 func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 	failures := map[string]func(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig{
-		"the write of the document is refused": func(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
-			return asRole(t, config, "nowrite",
-				"GRANT SELECT ON stub_domain_documents TO {role}",
-				"GRANT SELECT, UPDATE ON stub_state TO {role}")
-		},
-		"the commit is refused": func(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
-			admin := pgtest.Connect(t, config)
-			for _, s := range []string{
-				`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-				 BEGIN RAISE EXCEPTION 'refused at commit'; END $$`,
-				`CREATE CONSTRAINT TRIGGER refuse_at_commit AFTER INSERT OR UPDATE ON stub_domain_documents
-				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`,
-			} {
-				if _, err := admin.Exec(context.Background(), s); err != nil {
-					t.Fatalf("%s: %v", s, err)
-				}
-			}
-			return config
-		},
+		"the write of the document is refused": refuseDocumentWrites,
+		"the commit is refused":                refuseCommits,
 	}
 	for name, failure := range failures {
 		for _, path := range []string{policiesPath + "SALES", policiesPath + "FRESH", pipsPath + "SALES", pipsPath + "FRESH"} {
@@ -375,6 +358,31 @@ func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 			})
 		}
 	}
+}
+
+// refuseDocumentWrites returns a configuration for config's database whose
+// role may read the documents but not write them.
+func refuseDocumentWrites(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
+	return asRole(t, config, "nowrite",
+		"GRANT SELECT ON stub_domain_documents TO {role}",
+		"GRANT SELECT, UPDATE ON stub_state TO {role}")
+}
+
+// refuseCommits makes config's database refuse to commit a transaction that
+// inserted or updated a document, and returns config.
+func refuseCommits(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
+	admin := pgtest.Connect(t, config)
+	for _, s := range []string{
+		`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+		 BEGIN RAISE EXCEPTION 'refused at commit'; END $$`,
+		`CREATE CONSTRAINT TRIGGER refuse_at_commit AFTER INSERT OR UPDATE ON stub_domain_documents
+		 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`,
+	} {
+		if _, err := admin.Exec(context.Background(), s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	return config
 }
 
 // internalErrorBody is the whole body of a 500 the store caused.

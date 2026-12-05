@@ -261,76 +261,95 @@ func TestFence_RefusesNewConnectionsOnlyAfterTheLock(t *testing.T) {
 // marked.
 func TestRun_StopsWhenTheLockedSessionEnds(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		step     string
-		dropAt   func(t *testing.T, cfg *Config)
-		applied  bool // whether the table of the migration exists after the stop
-		wantStep string
+		name      string
+		dropAt    func(t *testing.T, cfg *Config)
+		tableKept bool // whether the table of the migration exists after the stop
+		wantStep  string
 	}{
-		{name: "before the migrator's init", wantStep: "migrator init", dropAt: func(t *testing.T, cfg *Config) {
-			cfg.afterLock = func(ctx context.Context, db *bun.DB) error {
-				pid, err := backendPID(ctx, db)
-				if err == nil {
-					terminate(t, pid)
-				}
-				return err
-			}
-		}},
-		{name: "inside the migration", wantStep: "migrate: 20260101000001_items: up: ", dropAt: func(t *testing.T, cfg *Config) {
-			cfg.Migrations = migrations(migrate.Migration{Name: createItems.Name,
-				Up: func(ctx context.Context, migrator *migrate.Migrator, _ *migrate.Migration) error {
-					return migrator.DB().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-						if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS items (id int PRIMARY KEY)"); err != nil {
-							return err
-						}
-						var pid int
-						if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
-							return err
-						}
-						terminate(t, pid)
-						_, err := tx.ExecContext(ctx, "SELECT 1")
-						return err
-					})
-				}})
-		}},
+		{name: "before the migrator's init", wantStep: "migrator init", dropAt: endSessionAfterLock},
+		{name: "inside the migration", wantStep: "migrate: 20260101000001_items: up: ", dropAt: endSessionInsideMigration},
 		{name: "between the migration's commit and its mark", wantStep: "migrate: 20260101000001_items: marking it applied: ",
-			applied: true, dropAt: func(t *testing.T, cfg *Config) {
-				cfg.Migrations = migrations(migrate.Migration{Name: createItems.Name,
-					Up: func(ctx context.Context, migrator *migrate.Migrator, m *migrate.Migration) error {
-						if err := inTx("CREATE TABLE IF NOT EXISTS items (id int PRIMARY KEY)")(ctx, migrator, m); err != nil {
-							return err
-						}
-						pid, err := backendPID(ctx, migrator.DB())
-						if err == nil {
-							terminate(t, pid)
-						}
-						return err
-					}})
-			}},
+			tableKept: true, dropAt: endSessionBeforeMark},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			config := pgtest.Database(t)
-			cfg := testConfig(config, migrations(createItems))
-			tt.dropAt(t, &cfg)
-			err := Run(context.Background(), cfg)
-			if err == nil || !strings.HasPrefix(err.Error(), tt.wantStep) {
-				t.Fatalf("run = %v, want an error that begins with %q", err, tt.wantStep)
-			}
-			if errors.Is(err, ErrUnreachable) {
-				t.Errorf("run = %v, which the caller would retry", err)
-			}
-			if got := tableExists(t, config, "items"); got != tt.applied {
-				t.Errorf("table items exists = %v after the stop, want %v", got, tt.applied)
-			}
-			if err := Run(context.Background(), testConfig(config, migrations(createItems))); err != nil {
-				t.Fatalf("the next start: %v", err)
-			}
-			if got := applied(t, config); len(got) != 1 {
-				t.Errorf("applied migrations after the next start = %q, want one", got)
-			}
-			t.Logf("stopped with: %v", err)
+			stopAndStartAgain(t, tt.dropAt, tt.tableKept, tt.wantStep)
 		})
 	}
+}
+
+// stopAndStartAgain runs a start whose locked session dropAt ends, and checks
+// that it stops at wantStep with an error the caller does not retry, that the
+// table of the migration exists after the stop exactly when tableKept, and that
+// the next start applies the migration once.
+func stopAndStartAgain(t *testing.T, dropAt func(t *testing.T, cfg *Config), tableKept bool, wantStep string) {
+	config := pgtest.Database(t)
+	cfg := testConfig(config, migrations(createItems))
+	dropAt(t, &cfg)
+	err := Run(context.Background(), cfg)
+	if err == nil || !strings.HasPrefix(err.Error(), wantStep) {
+		t.Fatalf("run = %v, want an error that begins with %q", err, wantStep)
+	}
+	if errors.Is(err, ErrUnreachable) {
+		t.Errorf("run = %v, which the caller would retry", err)
+	}
+	if got := tableExists(t, config, "items"); got != tableKept {
+		t.Errorf("table items exists = %v after the stop, want %v", got, tableKept)
+	}
+	if err := Run(context.Background(), testConfig(config, migrations(createItems))); err != nil {
+		t.Fatalf("the next start: %v", err)
+	}
+	if got := applied(t, config); len(got) != 1 {
+		t.Errorf("applied migrations after the next start = %q, want one", got)
+	}
+	t.Logf("stopped with: %v", err)
+}
+
+// endSessionAfterLock ends the session of the migrator right after it takes
+// the lock, before the migrator's init.
+func endSessionAfterLock(t *testing.T, cfg *Config) {
+	cfg.afterLock = func(ctx context.Context, db *bun.DB) error {
+		pid, err := backendPID(ctx, db)
+		if err == nil {
+			terminate(t, pid)
+		}
+		return err
+	}
+}
+
+// endSessionInsideMigration ends the session of the migrator inside the
+// transaction of the migration, after it creates the table.
+func endSessionInsideMigration(t *testing.T, cfg *Config) {
+	cfg.Migrations = migrations(migrate.Migration{Name: createItems.Name,
+		Up: func(ctx context.Context, migrator *migrate.Migrator, _ *migrate.Migration) error {
+			return migrator.DB().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+				if _, err := tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS items (id int PRIMARY KEY)"); err != nil {
+					return err
+				}
+				var pid int
+				if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					return err
+				}
+				terminate(t, pid)
+				_, err := tx.ExecContext(ctx, "SELECT 1")
+				return err
+			})
+		}})
+}
+
+// endSessionBeforeMark ends the session of the migrator after the migration
+// commits and before the migrator marks it applied.
+func endSessionBeforeMark(t *testing.T, cfg *Config) {
+	cfg.Migrations = migrations(migrate.Migration{Name: createItems.Name,
+		Up: func(ctx context.Context, migrator *migrate.Migrator, m *migrate.Migration) error {
+			if err := inTx("CREATE TABLE IF NOT EXISTS items (id int PRIMARY KEY)")(ctx, migrator, m); err != nil {
+				return err
+			}
+			pid, err := backendPID(ctx, migrator.DB())
+			if err == nil {
+				terminate(t, pid)
+			}
+			return err
+		}})
 }
 
 func TestRun_StopsWhenAnotherSessionHoldsTheLockPastTheWait(t *testing.T) {
@@ -698,43 +717,52 @@ func lockProxy(t *testing.T, config *pgx.ConnConfig, call string, delay time.Dur
 			conns = append(conns, client, server)
 			mu.Unlock()
 			var stopped atomic.Bool
-			go func() {
-				defer func() { _ = server.Close() }()
-				buf := make([]byte, 32*1024)
-				for {
-					n, err := client.Read(buf)
-					if err != nil {
-						return
-					}
-					if strings.Contains(string(buf[:n]), call) {
-						if delay == frozen {
-							stopped.Store(true)
-						} else {
-							time.Sleep(delay)
-						}
-					}
-					if stopped.Load() {
-						continue
-					}
-					if _, err := server.Write(buf[:n]); err != nil {
-						return
-					}
-				}
-			}()
-			go func() {
-				buf := make([]byte, 32*1024)
-				for {
-					n, err := server.Read(buf)
-					if err != nil || stopped.Load() {
-						return
-					}
-					if _, err := client.Write(buf[:n]); err != nil {
-						return
-					}
-				}
-			}()
+			go forwardToServer(client, server, call, delay, &stopped)
+			go forwardToClient(server, client, &stopped)
 		}
 	}()
 	addr := listener.Addr().(*net.TCPAddr)
 	return "127.0.0.1", uint16(addr.Port)
+}
+
+// forwardToServer copies what client sends to server. A chunk whose text
+// contains call is forwarded after delay; with [frozen], it sets stopped, and
+// neither that chunk nor any after it is forwarded. It closes server when
+// client stops sending.
+func forwardToServer(client, server net.Conn, call string, delay time.Duration, stopped *atomic.Bool) {
+	defer func() { _ = server.Close() }()
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := client.Read(buf)
+		if err != nil {
+			return
+		}
+		if strings.Contains(string(buf[:n]), call) {
+			if delay == frozen {
+				stopped.Store(true)
+			} else {
+				time.Sleep(delay)
+			}
+		}
+		if stopped.Load() {
+			continue
+		}
+		if _, err := server.Write(buf[:n]); err != nil {
+			return
+		}
+	}
+}
+
+// forwardToClient copies what server sends to client until stopped is set.
+func forwardToClient(server, client net.Conn, stopped *atomic.Bool) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := server.Read(buf)
+		if err != nil || stopped.Load() {
+			return
+		}
+		if _, err := client.Write(buf[:n]); err != nil {
+			return
+		}
+	}
 }

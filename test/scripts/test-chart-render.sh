@@ -880,6 +880,10 @@ for kind in InternalDatabase DatabaseSecretClaim; do
   case "${kind}" in
     InternalDatabase) expected="name:svc-x-postgresql-service-db,app.kubernetes.io/name:svc-x,operatorNamespace:dbaas-ns,microserviceName:svc-x,namespace:ns1,scope:service,type:postgresql" ;;
     DatabaseSecretClaim) expected="name:svc-x-postgresql-service-default-claim,app.kubernetes.io/name:svc-x,operatorNamespace:dbaas-ns,microserviceName:svc-x,namespace:ns1,scope:service,type:postgresql,secretName:svc-x-postgresql-service-default-credentials" ;;
+    *)
+      fail "the DBaaS check has no expected spec for ${kind}"
+      continue
+      ;;
   esac
   if [[ "${spec}" == "${expected}" ]]; then
     pass "the stub's ${kind} asks the DBaaS Operator of API_DBAAS_ADDRESS for the service database of the release"
