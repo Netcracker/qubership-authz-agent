@@ -32,6 +32,8 @@ import (
 	"strconv"
 	"strings"
 
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/open-policy-agent/opa/v1/util"
 
 	"authz-agent/internal/badrequest"
@@ -62,6 +64,18 @@ var errTooManyItems = &RequestError{Message: "The request asks for more than " +
 	" decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or " +
 	"entry of a bulk/operations body. The limit bounds the memory and the time one request takes; split the " +
 	"request into requests of at most " + strconv.Itoa(maxItems) + " decisions."}
+
+// decode reads a request body, or a part of one, into v. A field takes
+// the value of the key spelled exactly as its tag, so "Type" and "TYPE" are
+// not the type, and keys no field names are ignored, as legacy does. A key
+// that appears twice in one object, at any depth, is an error, where legacy
+// takes the last value: a proxy in front of the agent may read the first, and
+// the two would then decide about different resources. The same key in two
+// different objects is not a repeat. Invalid UTF-8, and an escape that is half
+// of a surrogate pair, are errors too.
+func decode(raw []byte, v any) error {
+	return jsonv2.Unmarshal(raw, v)
+}
 
 // errEmpty is the refusal of a required field that carries no value, in the
 // words legacy uses for it.
@@ -149,7 +163,7 @@ func CheckResource(body []byte) ([]Resource, *RequestError) {
 		return nil, errBadRequest
 	}
 	var it checkItem
-	if err := json.Unmarshal(body, &it); err != nil {
+	if err := decode(body, &it); err != nil {
 		return nil, errBadRequest
 	}
 	r, err := it.resource()
@@ -173,7 +187,7 @@ func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it checkItem
-		if json.Unmarshal(raw, &it) != nil {
+		if decode(raw, &it) != nil {
 			return nil, nil, errBadRequest
 		}
 		r, err := it.resource()
@@ -212,7 +226,7 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it operationsItem
-		if json.Unmarshal(raw, &it) != nil {
+		if decode(raw, &it) != nil {
 			return nil, nil, errBadRequest
 		}
 		if err := required("type", it.Type); err != nil {
@@ -250,7 +264,7 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 		return nil, nil, errBadRequest
 	}
 	var b v2Body
-	if json.Unmarshal(body, &b) != nil {
+	if decode(body, &b) != nil {
 		return nil, nil, errBadRequest
 	}
 	if err := required("type", b.Type); err != nil {
@@ -275,7 +289,7 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var e v2Entry
-		if json.Unmarshal(raw, &e) != nil {
+		if decode(raw, &e) != nil {
 			return nil, nil, errBadRequest
 		}
 		ops, err := operations(e.Operations, maxItems-seen)
@@ -410,31 +424,32 @@ func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil, errBadRequest
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	if _, err := dec.Token(); err != nil {
+	// the decoder reads each element under the rules of [decode]
+	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
+	if _, err := dec.ReadToken(); err != nil {
 		return nil, errBadRequest
 	}
 	items := []json.RawMessage{}
-	for dec.More() {
+	for dec.PeekKind() != ']' {
 		if len(items) == limit {
 			// one more element makes the request too big; a comma with no
 			// element after it makes it malformed
-			var extra json.RawMessage
-			if dec.Decode(&extra) != nil {
+			if _, err := dec.ReadValue(); err != nil {
 				return nil, errBadRequest
 			}
 			return nil, errTooManyItems
 		}
-		var item json.RawMessage
-		if dec.Decode(&item) != nil {
+		item, err := dec.ReadValue()
+		if err != nil {
 			return nil, errBadRequest
 		}
-		items = append(items, item)
+		// item points into the decoder's buffer, which the next read reuses
+		items = append(items, json.RawMessage(item.Clone()))
 	}
-	if _, err := dec.Token(); err != nil {
+	if _, err := dec.ReadToken(); err != nil {
 		return nil, errBadRequest
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		return nil, errBadRequest
 	}
 	return items, nil
@@ -467,7 +482,7 @@ func text(raw json.RawMessage) string {
 	}
 	if strings.HasPrefix(s, `"`) {
 		var decoded string
-		if json.Unmarshal(raw, &decoded) == nil {
+		if decode(raw, &decoded) == nil {
 			return decoded
 		}
 	}
