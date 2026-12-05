@@ -227,10 +227,14 @@ done
 
 # Each of the stub's profiles validates against the schema on its own, sizes
 # the container, applied over a memory limit no profile carries, and sets the
-# number of Pods: two in the HA profiles.
-for row in "dev:128Mi:1" "dev-ha:128Mi:2" "prod:512Mi:2" "prod-nonha:512Mi:1"; do
-  IFS=: read -r profile mem_limit replicas <<<"${row}"
-  if ! rendered="$(helm template t "${STUB_CHART_DIR}" -f "${sentinel}" -f "${STUB_CHART_DIR}/resource-profiles/${profile}.yaml" --set "API_DBAAS_ADDRESS=${DBAAS_ADDRESS}" 2>&1)"; then
+# number of Pods: two in the HA profiles. The autoscaler is the profile's, with
+# the agent's bounds, windows, and policies: off in dev, on in the others. The
+# target is 75% of CPU_LIMIT over CPU_REQUEST, so 150 for 100m over 50m and
+# 375 for 500m over 100m.
+for row in "dev:128Mi:1:1:9999:150:off" "dev-ha:128Mi:2:2:5:150:on" "prod:512Mi:2:2:5:375:on" "prod-nonha:512Mi:1:1:5:375:on"; do
+  IFS=: read -r profile mem_limit replicas floor ceiling target mode <<<"${row}"
+  stub_profile_values=(-f "${sentinel}" -f "${STUB_CHART_DIR}/resource-profiles/${profile}.yaml" --set "API_DBAAS_ADDRESS=${DBAAS_ADDRESS}")
+  if ! rendered="$(helm template t "${STUB_CHART_DIR}" "${stub_profile_values[@]}" 2>&1)"; then
     fail "the stub's ${profile} profile does not render: $(head -3 <<<"${rendered}")"
     continue
   fi
@@ -243,6 +247,24 @@ for row in "dev:128Mi:1" "dev-ha:128Mi:2" "prod:512Mi:2" "prod-nonha:512Mi:1"; d
     pass "the stub's ${profile} profile runs ${replicas} Pods"
   else
     fail "the stub's ${profile} profile renders replicas $(field "${rendered}" replicas:), expected ${replicas}"
+  fi
+  hpa="$(helm template t "${STUB_CHART_DIR}" "${stub_profile_values[@]}" --show-only templates/horizontalpodautoscaler.yaml 2>&1 || true)"
+  summary="min=$(field "${hpa}" minReplicas:) max=$(field "${hpa}" maxReplicas:) target=$(field "${hpa}" averageUtilization:)"
+  if [[ "${summary}" == "min=${floor} max=${ceiling} target=${target}" ]]; then
+    pass "the stub's ${profile} profile renders the autoscaler ${summary}"
+  else
+    fail "the stub's ${profile} profile renders the autoscaler ${summary}, expected min=${floor} max=${ceiling} target=${target}"
+  fi
+  if [[ "${mode}" == "on" ]]; then
+    expected_behavior="${behavior_on}"
+  else
+    expected_behavior="${behavior_off}"
+  fi
+  got_behavior="$(sed -n '/^  behavior:/,$p' <<<"${hpa}")"
+  if [[ "${got_behavior}" == "${expected_behavior}" ]]; then
+    pass "the stub's ${profile} profile renders the scaling behavior with the autoscaler ${mode}"
+  else
+    fail "the stub's ${profile} profile renders another scaling behavior: $(diff <(echo "${expected_behavior}") <(echo "${got_behavior}") || true)"
   fi
 done
 
@@ -727,16 +749,16 @@ fi
 #
 # authz-policy-admin is a chart of its own. It renders the Deployment and the
 # Service under the stub's own name, the DBaaS objects of its database,
-# REPLICAS Pods under RollingUpdate and no autoscaler, takes the platform
-# sizing keys, and registers its upload API on the mesh only where
+# REPLICAS Pods under RollingUpdate, and the platform's autoscaler, takes the
+# platform sizing keys, and registers its upload API on the mesh only where
 # MESH_ROUTES_ENABLED.
 
 stub_manifests="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" 2>&1 || true)"
 stub_deployment="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --show-only templates/deployment.yaml 2>&1 || true)"
 stub_summary="kinds=$(kinds_of "${stub_manifests}") replicas=$(field "${stub_deployment}" replicas:) strategy=$(field "${stub_deployment}" type:) route=$(grep -c 'prefix: /access/v1/simplifiedPolicies' <<<"${stub_manifests}" || true)"
-stub_expected="kinds=kind:DatabaseSecretClaim,kind:Deployment,kind:InternalDatabase,kind:Mesh,kind:Service replicas=1 strategy=RollingUpdate route=1"
+stub_expected="kinds=kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Mesh,kind:Service replicas=1 strategy=RollingUpdate route=1"
 if [[ "${stub_summary}" == "${stub_expected}" ]]; then
-  pass "the stub chart renders its database, Deployment, Service and mesh route, one Pod under RollingUpdate (${stub_summary})"
+  pass "the stub chart renders its database, Deployment, autoscaler, Service and mesh route, one Pod under RollingUpdate (${stub_summary})"
 else
   fail "the stub chart renders ${stub_summary}, expected ${stub_expected}"
 fi
@@ -762,10 +784,10 @@ done
 
 
 stub_no_mesh_kinds="$(kinds_of "$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=false 2>&1 || true)")"
-if [[ "${stub_no_mesh_kinds}" == "kind:DatabaseSecretClaim,kind:Deployment,kind:InternalDatabase,kind:Service" ]]; then
+if [[ "${stub_no_mesh_kinds}" == "kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Service" ]]; then
   pass "the stub chart drops the mesh route, and only it, with MESH_ROUTES_ENABLED false"
 else
-  fail "the stub chart renders ${stub_no_mesh_kinds} with MESH_ROUTES_ENABLED false, expected kind:DatabaseSecretClaim,kind:Deployment,kind:InternalDatabase,kind:Service"
+  fail "the stub chart renders ${stub_no_mesh_kinds} with MESH_ROUTES_ENABLED false, expected kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Service"
 fi
 
 # Probed with values no profile carries, as for the agent.
@@ -778,6 +800,130 @@ for line in "cpu: '123m'" "cpu: '456m'" "memory: '111Mi'" "memory: '999Mi'" "eph
     fail "the stub chart does not render ${line}"
   fi
 done
+
+# The stub's autoscaler is the agent's template with the stub's names. With
+# only the sizing it is disabled: bounds 1 and 9999, selectPolicy Disabled in
+# both directions, no policy, the scale-up window 0 and the scale-down window
+# 300, and the target 75% of the 400m limit over the 350m request.
+stub_hpa_of() { helm template t "${STUB_CHART_DIR}" -f "${SIZING}" "$@" --show-only templates/horizontalpodautoscaler.yaml 2>&1 || true; }
+# The two stabilization windows of an autoscaler, scale-up first.
+windows_of() { grep 'stabilizationWindowSeconds:' <<<"$1" | awk '{print $2}' | paste -sd/ - || true; }
+stub_plain_hpa="$(stub_hpa_of)"
+stub_plain="min=$(field "${stub_plain_hpa}" minReplicas:) max=$(field "${stub_plain_hpa}" maxReplicas:) target=$(field "${stub_plain_hpa}" averageUtilization:) windows=$(windows_of "${stub_plain_hpa}") disabled=$(grep -c 'selectPolicy: Disabled' <<<"${stub_plain_hpa}" || true) policies=$(grep -c 'type: P' <<<"${stub_plain_hpa}" || true)"
+if [[ "${stub_plain}" == "min=1 max=9999 target=85 windows=0/300 disabled=2 policies=0" ]]; then
+  pass "the stub chart with only the sizing renders a disabled autoscaler (${stub_plain})"
+else
+  fail "the stub chart with only the sizing renders the autoscaler ${stub_plain}, expected min=1 max=9999 target=85 windows=0/300 disabled=2 policies=0"
+fi
+if [[ "${stub_plain_hpa}" == *"name: 'authz-policy-admin'"*"app.kubernetes.io/part-of: 'Platform-Core-Security'"*"kind: Deployment"*"name: 'authz-policy-admin'"* && "${stub_plain_hpa}" != *"sessionId"* ]]; then
+  pass "the stub's autoscaler is named after the stub, carries the chart's part-of label and no session label, and scales the stub's Deployment"
+else
+  fail "the stub's autoscaler names or labels are off: $(grep -E "name:|part-of|sessionId|kind: Deployment" <<<"${stub_plain_hpa}" | tr -d ' ' | paste -sd, - || true)"
+fi
+stub_labelled="$(stub_hpa_of --set APPLICATION_NAME=billing --set DEPLOYMENT_SESSION_ID=s-42)"
+if [[ "${stub_labelled}" == *"app.kubernetes.io/part-of: 'billing'"* && "${stub_labelled}" == *"deployment.netcracker.com/sessionId: 's-42'"* ]]; then
+  pass "the stub's autoscaler takes part-of from APPLICATION_NAME and the session label from DEPLOYMENT_SESSION_ID"
+else
+  fail "the stub's autoscaler labels do not follow APPLICATION_NAME and DEPLOYMENT_SESSION_ID: $(grep -E 'part-of|sessionId' <<<"${stub_labelled}" | tr -d ' ' | paste -sd, - || true)"
+fi
+
+# minReplicas is HPA_MIN_REPLICAS and falls back to REPLICAS where nothing
+# sets it, and an explicit scale-down window of 0 renders 0, not the 300 that
+# applies when the key is absent.
+stub_enabled_hpa="$(stub_hpa_of --set HPA_ENABLED=true --set HPA_MAX_REPLICAS=5 --set REPLICAS=3 --set HPA_SCALING_DOWN_STABILIZATION_WINDOW_SECONDS=0)"
+stub_enabled="min=$(field "${stub_enabled_hpa}" minReplicas:) max=$(field "${stub_enabled_hpa}" maxReplicas:) windows=$(windows_of "${stub_enabled_hpa}")"
+if [[ "${stub_enabled}" == "min=3 max=5 windows=0/0" ]]; then
+  pass "an enabled stub autoscaler without HPA_MIN_REPLICAS takes its floor from REPLICAS, and a scale-down window of 0 renders 0"
+else
+  fail "the enabled stub autoscaler renders ${stub_enabled}, expected min=3 max=5 windows=0/0"
+fi
+got="$(field "$(stub_hpa_of --set HPA_ENABLED=true --set HPA_MAX_REPLICAS=5 --set REPLICAS=3 --set HPA_MIN_REPLICAS=4)" minReplicas:)"
+if [[ "${got}" == "4" ]]; then
+  pass "an enabled stub autoscaler takes its floor from HPA_MIN_REPLICAS over REPLICAS"
+else
+  fail "the enabled stub autoscaler renders minReplicas '${got}' for HPA_MIN_REPLICAS 4 and REPLICAS 3, expected 4"
+fi
+
+# The target is a share of CPU_LIMIT converted into a share of CPU_REQUEST,
+# with both written in cores or in millicores: 75 of 1 core over 350m is 214,
+# whether the core count is a string, as a profile writes "1", or a number;
+# 75 of 400m over 0.5 cores is 60, and over .5 cores, the same quantity
+# without its leading zero, also 60.
+for row in "--set-string CPU_LIMIT=1:214" "--set CPU_LIMIT=1:214" "--set-string CPU_REQUEST=0.5:60" "--set-string CPU_REQUEST=.5:60"; do
+  IFS=: read -r flag target <<<"${row}"
+  read -r -a cpu_flags <<<"${flag}"
+  got="$(field "$(stub_hpa_of "${cpu_flags[@]}")" averageUtilization:)"
+  if [[ "${got}" == "${target}" ]]; then
+    pass "the stub's autoscaler converts the target for ${flag} (${target})"
+  else
+    fail "the stub's autoscaler renders the target '${got}' for ${flag}, expected ${target}"
+  fi
+done
+
+# A CPU request of 0 is valid for the Pod, so the stub renders it with the
+# autoscaler off, and the target then renders unconverted, as 75. With the
+# autoscaler on, the target has no request to be a share of, and the render
+# stops. The full chart is rendered, so the check also shows that the refusal
+# comes before any other template reads the values. 0, 0m, and 0.0 are the
+# forms of 0 that the conversion reads.
+for request in "--set CPU_REQUEST=0" "--set-string CPU_REQUEST=0m" "--set-string CPU_REQUEST=0.0"; do
+  read -r -a request_flags <<<"${request}"
+  got="$(field "$(stub_hpa_of "${request_flags[@]}")" averageUtilization:)"
+  if [[ "${got}" == "75" ]]; then
+    pass "the stub chart renders ${request#--set* } with the autoscaler off and the target 75"
+  else
+    fail "the stub chart renders the target '${got}' for ${request#--set* } with the autoscaler off, expected 75"
+  fi
+  if zero_on="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" "${request_flags[@]}" --set HPA_ENABLED=true --set HPA_MAX_REPLICAS=5 2>&1)"; then
+    fail "the stub chart must refuse ${request#--set* } with HPA_ENABLED=true, and it rendered"
+  elif [[ "${zero_on}" == *"HPA_ENABLED=true requires CPU_REQUEST above 0"* ]]; then
+    pass "the stub chart refuses ${request#--set* } with HPA_ENABLED=true"
+  else
+    fail "the stub chart refuses ${request#--set* } with HPA_ENABLED=true for another reason: $(head -3 <<<"${zero_on}")"
+  fi
+done
+
+# The conversion reads only cores and millicores, and a quantity in another
+# unit would convert to 0. Such a value stops the render, with the autoscaler
+# off, and the message names the key and the value.
+for pair in "CPU_REQUEST:100000u" "CPU_LIMIT:500000u"; do
+  key="${pair%%:*}"
+  value="${pair#*:}"
+  if other_unit="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set-string "${key}=${value}" 2>&1)"; then
+    fail "the stub chart must refuse ${key}=${value}, and it rendered"
+  elif [[ "${other_unit}" == *"${key} is ${value}: the HorizontalPodAutoscaler reads CPU only in cores"* ]]; then
+    pass "the stub chart refuses ${key}=${value} and names the units it reads"
+  else
+    fail "the stub chart refuses ${key}=${value} for another reason: $(head -3 <<<"${other_unit}")"
+  fi
+done
+
+# The agent's two refusals hold for the stub too: maxReplicas has no default,
+# so a bare HPA_ENABLED=true is refused, and a policy value without its period
+# is refused with the autoscaler off.
+for row in "HPA_ENABLED=true:HPA_ENABLED=true requires HPA_MAX_REPLICAS" "HPA_SCALING_DOWN_PERCENT_VALUE=10:HPA_SCALING_DOWN_PERCENT_VALUE is set without HPA_SCALING_DOWN_PERCENT_PERIOD_SECONDS"; do
+  setting="${row%%:*}"
+  message="${row#*:}"
+  if refused="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set "${setting}" 2>&1)"; then
+    fail "the stub chart must refuse ${setting} alone, and it rendered"
+  elif [[ "${refused}" == *"${message}"* ]]; then
+    pass "the stub chart refuses ${setting} alone"
+  else
+    fail "the stub chart refuses ${setting} alone for another reason: $(head -3 <<<"${refused}")"
+  fi
+done
+
+# The stub's schema entries for REPLICAS and the HPA_* keys are copies of the
+# agent's, so that the platform deployer reads the same entry in both charts.
+schema_diff="$(jq -n --slurpfile agent "${CHART_DIR}/values.schema.json" --slurpfile stub "${STUB_CHART_DIR}/values.schema.json" '
+  [$agent[0].properties | keys[] | select(startswith("HPA_") or . == "REPLICAS")] as $keys
+  | [$keys[] | select($agent[0].properties[.] != $stub[0].properties[.])] + (if ($keys | length) == 17 then [] else ["\($keys | length) keys in the agent"] end)
+  | join(",")' -r)"
+if [[ -z "${schema_diff}" ]]; then
+  pass "the stub's schema entries for REPLICAS and the 16 HPA_* keys equal the agent's"
+else
+  fail "the stub's schema entries differ from the agent's: ${schema_diff}"
+fi
 
 # The platform logger reads LOGGING_LEVEL_ROOT before LOG_LEVEL. If the chart
 # set LOGGING_LEVEL_ROOT, the stub would log at that level and ignore the
@@ -846,31 +992,32 @@ block_of() {
     !found && $0 ~ start {found = 1; match($0, /^ */); depth = RLENGTH; print}
   ' <<<"${render}"
 }
-# The volume named database, its mount, and the two MICROSERVICE_ variables
-# of a Deployment, joined into one comma-separated line without spaces and
-# quotes. A part the
-# render lacks, or a render that failed, gives a shorter line rather than
+# The Secret and the file mode of the volume named database, its mount, and
+# the two MICROSERVICE_ variables of a Deployment, joined into one
+# comma-separated line without spaces and quotes. A part the render lacks, or
+# a render that failed, gives a shorter line rather than
 # ending the run.
 database_wiring_of() {
   local deployment="$1"
   {
-    block_of "${deployment}" '^        - name: database$' | grep 'secretName:' || true
+    block_of "${deployment}" '^        - name: database$' | grep -E 'secretName:|defaultMode:' || true
     block_of "${deployment}" '^            - name: database$' | grep -E 'mountPath:|readOnly:' || true
     block_of "${deployment}" '^            - name: MICROSERVICE_NAME$' | grep 'value:' || true
     block_of "${deployment}" '^            - name: MICROSERVICE_NAMESPACE$' | grep 'fieldPath:' || true
   } | tr -d " '" | paste -sd, -
 }
 
-# The claim asks for the Secret the Pod mounts, and both DBaaS objects carry
+# The claim asks for the Secret the Pod mounts, with mode 0444 (292), since the
+# Pod sets no fsGroup and the files belong to root. Both DBaaS objects carry
 # the classifier the DBaaS client looks the Secret up by: the service name in
 # MICROSERVICE_NAME, and the namespace of the release, which is the Pod's, in
 # MICROSERVICE_NAMESPACE. Each object goes to the DBaaS Operator in the
 # namespace of API_DBAAS_ADDRESS.
 dbaas_render="$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set SERVICE_NAME=svc-x 2>&1 || true)"
 dbaas_wiring="$(database_wiring_of "$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set SERVICE_NAME=svc-x --show-only templates/deployment.yaml 2>&1 || true)")"
-expected_wiring="secretName:svc-x-postgresql-service-default-credentials,mountPath:/etc/secrets/dbaas-secrets/svc-x-postgresql-service-default-credentials,readOnly:true,value:svc-x,fieldPath:metadata.namespace"
+expected_wiring="secretName:svc-x-postgresql-service-default-credentials,defaultMode:292,mountPath:/etc/secrets/dbaas-secrets/svc-x-postgresql-service-default-credentials,readOnly:true,value:svc-x,fieldPath:metadata.namespace"
 if [[ "${dbaas_wiring}" == "${expected_wiring}" ]]; then
-  pass "the stub Pod mounts the claimed Secret under /etc/secrets/dbaas-secrets and names its service and namespace to the DBaaS client"
+  pass "the stub Pod mounts the claimed Secret readable by all under /etc/secrets/dbaas-secrets and names its service and namespace to the DBaaS client"
 else
   fail "the stub Pod renders ${dbaas_wiring}, expected ${expected_wiring}"
 fi
@@ -895,17 +1042,17 @@ done
 # With an existing Secret named, the Pod mounts it and no DBaaS object
 # renders, whether the deployer passes a DBaaS address, as it does on the
 # platform, or none.
-expected_existing="secretName:pg-x,mountPath:/etc/secrets/dbaas-secrets/pg-x,readOnly:true,value:authz-policy-admin,fieldPath:metadata.namespace"
+expected_existing="secretName:pg-x,defaultMode:292,mountPath:/etc/secrets/dbaas-secrets/pg-x,readOnly:true,value:authz-policy-admin,fieldPath:metadata.namespace"
 for address in kept cleared; do
   address_value="${DBAAS_ADDRESS}"
   [[ "${address}" == cleared ]] && address_value=""
   existing="$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set "API_DBAAS_ADDRESS=${address_value}" --set AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x 2>&1 || true)"
   if [[ "${address}" == kept ]]; then existing_kept="${existing}"; else existing_cleared="${existing}"; fi
   existing_wiring="$(database_wiring_of "$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set "API_DBAAS_ADDRESS=${address_value}" --set AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x --show-only templates/deployment.yaml 2>&1 || true)")"
-  if [[ "$(kinds_of "${existing}")" == "kind:Deployment,kind:Mesh,kind:Service" && "${existing_wiring}" == "${expected_existing}" ]]; then
-    pass "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET the stub mounts that Secret and renders no DBaaS object (DBaaS address ${address})"
+  if [[ "$(kinds_of "${existing}")" == "kind:Deployment,kind:HorizontalPodAutoscaler,kind:Mesh,kind:Service" && "${existing_wiring}" == "${expected_existing}" ]]; then
+    pass "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET the stub mounts that Secret readable by all and renders no DBaaS object (DBaaS address ${address})"
   else
-    fail "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x and the DBaaS address ${address} the stub renders kinds '$(kinds_of "${existing}")' and '${existing_wiring}', expected kind:Deployment,kind:Mesh,kind:Service and ${expected_existing}; the render begins: $(head -2 <<<"${existing}" | paste -sd ' ' -)"
+    fail "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x and the DBaaS address ${address} the stub renders kinds '$(kinds_of "${existing}")' and '${existing_wiring}', expected kind:Deployment,kind:HorizontalPodAutoscaler,kind:Mesh,kind:Service and ${expected_existing}; the render begins: $(head -2 <<<"${existing}" | paste -sd ' ' -)"
   fi
 done
 
