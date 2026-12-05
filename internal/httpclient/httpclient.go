@@ -290,7 +290,7 @@ func (e *hiddenCause) Unwrap() error { return e.err }
 // fragment: such a url may hold a password that [url.Parse] read as a
 // host, as in http://reader:123/x@host, whose host is reader:123.
 func ShownURL(u *url.URL) string {
-	if atOutsideUserinfo(u) {
+	if Hidden(u) {
 		return HiddenURL
 	}
 	c := *u
@@ -298,6 +298,16 @@ func ShownURL(u *url.URL) string {
 	c.RawQuery, c.ForceQuery = "", false
 	c.Fragment, c.RawFragment = "", ""
 	return Clip(c.String())
+}
+
+// Hidden reports whether [ShownURL] shows u as [HiddenURL]: u holds an @
+// that does not belong to its user information. Such a url may hold a
+// password that url.Parse read as another part: as the host in
+// http://reader:123/x@host, or as the scheme and the opaque part in
+// reader:s3cret@host/x, where reader is the user. A message that names any
+// part of u, such as its scheme, names none where Hidden reports true.
+func Hidden(u *url.URL) bool {
+	return atOutsideUserinfo(u)
 }
 
 // atOutsideUserinfo reports whether u holds an @ that does not belong to
