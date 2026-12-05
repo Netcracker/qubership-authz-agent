@@ -187,33 +187,50 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		})
 	}
 
+	t.Run("store-failure", func(t *testing.T) {
+		answerFromAFailingStore(t, c, answered)
+	})
+
+	for _, pair := range listedResponses(c.doc) {
+		if !answered[pair] {
+			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)
+		}
+	}
+}
+
+// answerFromAFailingStore sends a request to each operation of a server whose
+// store cannot be opened, checks that each answers a 500 the document states,
+// and records each operation and status in answered.
+func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[string]bool) {
 	failing := Mux(New(func(context.Context) (*bun.DB, error) {
 		return nil, errors.New("the database is unreachable")
 	}, discardLog{}).PublicRoutes())
-	t.Run("store-failure", func(t *testing.T) {
-		for _, r := range []goldenRequest{
-			{method: http.MethodGet, path: policiesPath + "SALES"},
-			{method: http.MethodPut, path: policiesPath + "SALES", body: `[]`},
-			{method: http.MethodGet, path: pipsPath + "SALES"},
-			{method: http.MethodPut, path: pipsPath + "SALES", body: `[]`},
-			{method: http.MethodGet, path: "/access/v3/config/policySets"},
-			{method: http.MethodGet, path: "/access/v3/config/pips"},
-			{method: http.MethodGet, path: "/authz-policy-admin/hash"},
-		} {
-			rec := send(failing, r)
-			if rec.Code != http.StatusInternalServerError {
-				t.Errorf("%s %s on a failing store answered %d, want 500", r.method, r.path, rec.Code)
-			}
-			if got, operation := c.check(t, r, rec); got != matches {
-				t.Errorf("%s %s %s, want it to be one that %s", r.method, r.path, got, matches)
-			} else {
-				answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
-			}
+	for _, r := range []goldenRequest{
+		{method: http.MethodGet, path: policiesPath + "SALES"},
+		{method: http.MethodPut, path: policiesPath + "SALES", body: `[]`},
+		{method: http.MethodGet, path: pipsPath + "SALES"},
+		{method: http.MethodPut, path: pipsPath + "SALES", body: `[]`},
+		{method: http.MethodGet, path: "/access/v3/config/policySets"},
+		{method: http.MethodGet, path: "/access/v3/config/pips"},
+		{method: http.MethodGet, path: "/authz-policy-admin/hash"},
+	} {
+		rec := send(failing, r)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s %s on a failing store answered %d, want 500", r.method, r.path, rec.Code)
 		}
-	})
+		if got, operation := c.check(t, r, rec); got != matches {
+			t.Errorf("%s %s %s, want it to be one that %s", r.method, r.path, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+		}
+	}
+}
 
+// listedResponses returns each operation of doc with each status it lists,
+// as "operationId status", sorted.
+func listedResponses(doc *openapi3.T) []string {
 	var listed []string
-	for _, item := range c.doc.Paths.Map() {
+	for _, item := range doc.Paths.Map() {
 		for _, operation := range item.Operations() {
 			for status := range operation.Responses.Map() {
 				listed = append(listed, operation.OperationID+" "+status)
@@ -221,11 +238,7 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		}
 	}
 	slices.Sort(listed)
-	for _, pair := range listed {
-		if !answered[pair] {
-			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)
-		}
-	}
+	return listed
 }
 
 // The DomainName parameter takes exactly the names the stub stores: 1 to 64
