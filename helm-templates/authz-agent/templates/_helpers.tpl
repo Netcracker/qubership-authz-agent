@@ -74,8 +74,8 @@ covers the preview bulk-operations route. This is the same prefix set
 access-control registers on its public and private gateways, minus everything
 this agent does not serve (its whole management surface).
 
-These go to port 8080, the agent's public listener, which answers each legacy
-route in the shape access-control's clients expect.
+These go to port 8080, the agent's public listener, which returns the decision
+of each check route in the response shape of that route.
 */}}
 {{- define "authz-agent.meshCheckRules" -}}
 - match:

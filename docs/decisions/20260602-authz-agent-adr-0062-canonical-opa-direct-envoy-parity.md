@@ -13,8 +13,8 @@ named `internal`. That decision endpoint and that parity test are in
 turn superseded by the removal of `POST /access/v1/authorize` in
 [PR #109](https://github.com/Netcracker/qubership-authz-agent/pull/109).
 The canonical request and response envelopes of decisions 3, 4, and 11
-no longer reach a client, and the agent's clients call the check routes
-of the access-control API on port 8080.
+no longer reach a client, and the agent's clients call the routes of the
+check API on port 8080.
 
 ## Context
 

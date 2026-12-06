@@ -5,8 +5,8 @@
 Accepted. The part of the Decision that keeps the slice of OPA's REST data API, and the Consequences that follow from
 it, are superseded by [authz-agent-ADR-0081](20261019-authz-agent-adr-0081-remove-the-data-api.md). The parts that
 keep `POST /access/v1/authorize` and its canonical contract are superseded by the removal of that route in
-[PR #109](https://github.com/Netcracker/qubership-authz-agent/pull/109): on port 8080 the agent serves the check routes
-of the access-control API, `/api-version`, `/health`, and `/internal/v1/decision-logs`.
+[PR #109](https://github.com/Netcracker/qubership-authz-agent/pull/109): on port 8080 the agent serves the routes
+of the check API, `/api-version`, `/health`, and `/internal/v1/decision-logs`.
 The policy mount mode named in the Decision, `AUTHZ_POLICY_MOUNT_DIR` in the agent and `AUTHZ_POLICY_CONFIGMAP` in the
 chart, was removed in [PR #115](https://github.com/Netcracker/qubership-authz-agent/pull/115): policies reach the agent
 only through the pull from the policy source.
@@ -42,7 +42,7 @@ The agent Pod runs four containers and two init containers. Envoy serves 13 rout
 lines in total with a hand-written JSON parser, which rewrite every legacy check request into the OPA input envelope
 and the OPA result back into the legacy response. OPA runs as the upstream image in server mode, with its REST data
 API, a `system.authz` policy, and a shared write secret. `pap-client` (3.4 k lines of Go) bootstraps the JWKS, pulls
-policies and PIPs from the access-control v3 API and pushes them into OPA over HTTP, keeps the M2M token fresh in
+policies and PIPs from the v3 API of the policy source and pushes them into OPA over HTTP, keeps the M2M token fresh in
 OPA, reloads trusted providers, serves the health endpoint, and proxies decision logs. `decision-log-collector`
 receives OPA's decision logs and strips JWT signatures. `token-fetcher` obtains a Keycloak client-credentials token
 for the pull loop.
@@ -53,10 +53,10 @@ in the test suite, an ephemeral container that signals the OPA process because t
 configuration exists twice (the chart template and the SVT copy) and drifts. Every decision crosses two HTTP hops with
 JSON serialization on each.
 
-What the agent implements is the decision subset of the access-control API: `POST /access/v1/authorize`, nine
+What the agent implements is the decision subset of the check API: `POST /access/v1/authorize`, nine
 check-family routes (`/access/v1/check/*`, `/access/v2/check/*`, `/preview/*`), `GET /api-version`, `GET /health`,
 and `GET /internal/v1/decision-logs`, as declared in `api/openapi.yaml`. The management and configuration API
-stays in access-control, which is also the source the pull loop reads.
+stays in the policy source that the pull loop reads.
 
 The decision logic is seven Rego packages (about 3.5 k lines without tests) using `io.jwt.decode_verify`,
 `http.send` for PIP and entitlement calls, and regex, json, and glob builtins over the data documents `authn`,
