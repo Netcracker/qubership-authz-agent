@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+{"hash":"4f53cda18c2baa0c","lastModificationTimestamp":"<timestamp>","policySets":null}
