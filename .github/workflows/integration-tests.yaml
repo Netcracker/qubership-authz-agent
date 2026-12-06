@@ -14,8 +14,9 @@
 #                        queries, and the calls Jayway's own tests make
 #                        (Makefile jayway-suite-calls, test-jayway)
 #   kind-e2e             the test stand and the two charts installed on a kind
-#                        cluster with Helm 4, and the runtime suite run against
-#                        them (Makefile e2e-* targets, see test/k8s/README.md)
+#                        cluster with Helm 4, the runtime suite run against
+#                        them, and the storage check of authz-policy-admin
+#                        (Makefile e2e-* targets, see test/k8s/README.md)
 #   kind-parity          the same on kind with Helm 3, in its own namespace,
 #                        with the parity replay suite (Makefile parity-* targets);
 #                        not part of ci-gate until #205 merges
@@ -245,6 +246,9 @@ jobs:
 
       - name: Run the runtime suite
         run: make e2e-suite
+
+      - name: Check the storage of authz-policy-admin
+        run: make e2e-policy-admin-storage
 
       - name: Collect logs
         if: always()

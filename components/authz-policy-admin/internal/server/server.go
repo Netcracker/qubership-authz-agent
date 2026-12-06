@@ -46,16 +46,21 @@ func Mux(routes []Route) *http.ServeMux {
 	return mux
 }
 
-// InternalRoutes returns the routes of the internal port: GET /health and
-// GET /ready, which answer 200 while the process serves, and GET /prometheus,
-// the metrics of the default Prometheus registry.
-func InternalRoutes() []Route {
+// InternalRoutes returns the routes of the internal port: GET /health, which
+// answers 200 while the process serves; GET /ready, which answers 200 once
+// ready returns true and 503 until then; and GET /prometheus, the metrics of
+// the default Prometheus registry.
+func InternalRoutes(ready func() bool) []Route {
 	metrics := promhttp.Handler()
 	return []Route{
 		{"GET /health", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy"})
 		}},
 		{"GET /ready", func(w http.ResponseWriter, _ *http.Request) {
+			if !ready() {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 		}},
 		{"GET /prometheus", metrics.ServeHTTP},

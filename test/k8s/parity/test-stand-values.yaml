@@ -19,6 +19,12 @@ pipStub:
     entitlements-mock:
       port: 8080
 
+# The database of authz-policy-admin, which policy-admin-values.yaml mounts
+# through its Secret.
+database:
+  enabled: true
+  password: authz-policy-admin-test
+
 # The parity-m2m client of the cloud-common realm in idp-seed/.
 clientCredentials:
   enabled: true

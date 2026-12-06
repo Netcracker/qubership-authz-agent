@@ -36,21 +36,10 @@ type Server struct {
 	st *store
 }
 
-// New opens the store under dataDir and returns the server over it. An empty
-// dataDir keeps the policies in memory. New returns an error when dataDir
-// cannot be created or written to.
-func New(dataDir string, log Logger) (*Server, error) {
-	st, err := newStore(dataDir, log)
-	if err != nil {
-		return nil, err
-	}
-	return &Server{st: st}, nil
-}
-
-// Domains returns, sorted, every domain that policies or PIPs were uploaded
-// for, including an upload of an empty array.
-func (s *Server) Domains() []string {
-	return s.st.Domains()
+// New returns the server whose store runs its queries on the pool that open
+// returns.
+func New(open Open, log Logger) *Server {
+	return &Server{st: &store{open: open, log: log}}
 }
 
 // PublicRoutes returns the routes of the public port.
@@ -83,51 +72,37 @@ func (s *Server) PublicRoutes() []Route {
 // ── Simplified-policy API ─────────────────────────────────────────────────────
 
 func (s *Server) handleGetDomainPolicies(w http.ResponseWriter, r *http.Request) {
-	domain, ok := pathDomain(w, r)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, s.st.DomainPolicies(domain))
+	handleGetDomain[simplifiedPolicy](s, kindPolicies, w, r)
 }
 
 func (s *Server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request) {
-	domain, ok := pathDomain(w, r)
-	if !ok {
-		return
-	}
-	raw, ok := readBody(w, r)
-	if !ok {
-		return
-	}
-	var items []simplifiedPolicy
-	if err := json.Unmarshal(raw, &items); err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadRequest)
-		return
-	}
-	if err := s.st.SetDomainPolicies(domain, items, raw); err != nil {
-		// The upload did not reach disk, so it is not committed in memory
-		// either. Telling the caller beats a 200 that quietly evaporates on
-		// the next restart.
-		s.st.log.Errorf("policy upload for domain %q rejected: %v", domain, err)
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
-		return
-	}
-	policiesHash, _, revision := s.st.Status()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "updated", "domain": domain, "count": len(items),
-		"hash": policiesHash, "revision": revision,
-	})
+	handlePutDomain[simplifiedPolicy](s, kindPolicies, w, r)
 }
 
 func (s *Server) handleGetDomainPIPs(w http.ResponseWriter, r *http.Request) {
+	handleGetDomain[simplifiedPIP](s, kindPIPs, w, r)
+}
+
+func (s *Server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
+	handlePutDomain[simplifiedPIP](s, kindPIPs, w, r)
+}
+
+func handleGetDomain[T any](s *Server, kind string, w http.ResponseWriter, r *http.Request) {
 	domain, ok := pathDomain(w, r)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.st.DomainPIPs(domain))
+	items, err := domainItems[T](r.Context(), s.st, kind, domain)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
 }
 
-func (s *Server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
+// handlePutDomain answers 200 only once the transaction that stored the body
+// has committed.
+func handlePutDomain[T any](s *Server, kind string, w http.ResponseWriter, r *http.Request) {
 	domain, ok := pathDomain(w, r)
 	if !ok {
 		return
@@ -136,20 +111,19 @@ func (s *Server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var items []simplifiedPIP
+	var items []T
 	if err := json.Unmarshal(raw, &items); err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadRequest)
 		return
 	}
-	if err := s.st.SetDomainPIPs(domain, items, raw); err != nil {
-		s.st.log.Errorf("PIP upload for domain %q rejected: %v", domain, err)
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+	hash, revision, err := put[T](r.Context(), s.st, kind, domain, raw)
+	if err != nil {
+		s.internalError(w, err)
 		return
 	}
-	_, pipsHash, revision := s.st.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "updated", "domain": domain, "count": len(items),
-		"hash": pipsHash, "revision": revision,
+		"hash": hash, "revision": revision,
 	})
 }
 
@@ -160,7 +134,11 @@ func (s *Server) handleV3PolicySets(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
 		return
 	}
-	policies, hash := s.st.Policies()
+	policies, hash, err := export[simplifiedPolicy](r.Context(), s.st, kindPolicies)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, v3PolicySetsResponse{
 		Hash:                      hash,
 		LastModificationTimestamp: timestamp(),
@@ -173,7 +151,11 @@ func (s *Server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
 		return
 	}
-	pips, hash := s.st.PIPs()
+	pips, hash, err := export[simplifiedPIP](r.Context(), s.st, kindPIPs)
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, v3PIPsResponse{
 		Hash:                      hash,
 		LastModificationTimestamp: timestamp(),
@@ -184,16 +166,27 @@ func (s *Server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
 // ── Status ────────────────────────────────────────────────────────────────────
 
 func (s *Server) handleHash(w http.ResponseWriter, r *http.Request) {
-	policiesHash, pipsHash, revision := s.st.Status()
+	st, err := s.st.status(r.Context())
+	if err != nil {
+		s.internalError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		// `hash` is kept for callers written against the single-counter version
 		// of this stub.
-		"hash":         policiesHash,
-		"policiesHash": policiesHash,
-		"pipsHash":     pipsHash,
-		"revision":     revision,
-		"domains":      s.st.Domains(),
+		"hash":         st.policiesHash,
+		"policiesHash": st.policiesHash,
+		"pipsHash":     st.pipsHash,
+		"revision":     st.revision,
+		"domains":      st.domains,
 	})
+}
+
+// internalError logs err and answers 500 with a body that carries none of its
+// text, so no detail of the database reaches the caller.
+func (s *Server) internalError(w http.ResponseWriter, err error) {
+	s.st.log.Errorf("answering 500: %v", err)
+	http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
 }
 
 func handleNotFound(w http.ResponseWriter, r *http.Request) {
@@ -209,9 +202,8 @@ func methodNotAllowed(allow string) http.HandlerFunc {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// pathDomain extracts and validates `{domainName}`. The value ends up in a file
-// name, so anything outside the allowed character set is refused instead of
-// being sanitised into a different domain than the caller named.
+// pathDomain returns `{domainName}` of the request, or answers 400 when the
+// name does not match domainPattern.
 func pathDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
 	domain := r.PathValue("domainName")
 	if !validDomain(domain) {
