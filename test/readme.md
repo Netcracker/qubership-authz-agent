@@ -215,7 +215,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 The minimum CI gate for compatibility-sensitive changes should run:
 
 1. `test/scripts/test-opa.sh`
-2. `test/scripts/test-chart-render.sh`
+2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
 3. `make e2e` (the Testify suite on kind)
 4. `make parity` (the parity replay on kind)
 

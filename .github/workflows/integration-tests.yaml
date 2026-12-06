@@ -3,8 +3,9 @@
 #
 # Everything the Build workflow (go-build.yaml) does not cover:
 #   rego                 Rego policy tests with the OPA CLI
-#   chart                helm lint of the three charts and the chart-render
-#                        assertions, on Helm 3 and on Helm 4; hadolint over the
+#   chart                helm lint of the three charts, the chart-render
+#                        assertions, and TestChart_RendersWhatTheAgentReads,
+#                        on Helm 3 and on Helm 4; hadolint over the
 #                        Dockerfiles, kubeconform over the rendered charts, and
 #                        trivy config over the rendered product charts
 #   integration-compile  go vet with -tags integration, so a broken integration
@@ -83,6 +84,14 @@ jobs:
       - name: Generate the test-stand files
         run: make test-stand-files
 
+      # TestChart_RendersWhatTheAgentReads renders the agent's chart with the
+      # Helm on the PATH and loads each rendered environment as the agent does,
+      # so it runs once per Helm below.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
       # The charts support Helm 3.19 or later and Helm 4, so both lint and
       # render them. renovate.json keeps the Helm 3 pin on the latest 3.19.x
       # and the Helm 4 pin on the latest 4.x. lint-images-and-charts.sh holds
@@ -97,6 +106,9 @@ jobs:
           bash test/scripts/lint-images-and-charts.sh --lint-only
           bash test/scripts/test-chart-render.sh
 
+      - name: Check the agent's chart against the agent with Helm 3
+        run: go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+
       - name: Set up Helm 4
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -106,6 +118,9 @@ jobs:
         run: |
           bash test/scripts/lint-images-and-charts.sh --lint-only
           bash test/scripts/test-chart-render.sh
+
+      - name: Check the agent's chart against the agent with Helm 4
+        run: go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 
       # Installs hadolint, kubeconform, and trivy at the versions mise.toml pins.
       - name: Install hadolint, kubeconform, and trivy
