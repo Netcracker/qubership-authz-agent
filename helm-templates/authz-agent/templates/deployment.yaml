@@ -121,6 +121,16 @@ spec:
             secretName: '{{ .Values.SERVICE_NAME }}-client-credentials'
             defaultMode: 292
         {{- end }}
+        {{- if .Values.SSL_SECRET }}
+        # The CA certificates of the environment (ADR-0106 R4). The agent trusts
+        # every key of the Secret that holds PEM certificates, as the files are
+        # when its container starts. Every key is readable, and a whole-volume
+        # mount, unlike a subPath one, follows a change of the Secret.
+        - name: ssl-secret
+          secret:
+            secretName: '{{ .Values.SSL_SECRET }}'
+            defaultMode: 292
+        {{- end }}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
           image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
@@ -192,6 +202,12 @@ spec:
             - name: AUTHZ_ENTITLEMENTS_HTTP_RETRIES
               value: {{ .Values.AUTHZ_ENTITLEMENTS_HTTP_RETRIES | int64 | quote }}
             {{- end }}
+            {{- if .Values.SSL_SECRET }}
+            # An upgrade that passes a new CERTIFICATE_BUNDLE_MD5SUM changes the
+            # Pod template, so the Pods are recreated and trust the new bundle.
+            - name: 'CERTIFICATE_BUNDLE_{{ .Values.SSL_SECRET }}_MD5SUM'
+              value: '{{ .Values.CERTIFICATE_BUNDLE_MD5SUM }}'
+            {{- end }}
           volumeMounts:
             - name: trusted-providers
               mountPath: /etc/authz
@@ -205,6 +221,19 @@ spec:
               mountPath: /etc/secret
               readOnly: true
             {{- end }}
+            {{- if .Values.SSL_SECRET }}
+            - name: ssl-secret
+              mountPath: /tmp/cert
+              readOnly: true
+            {{- end }}
+          # The pause gives the Service time to drop the Pod from its endpoints
+          # before the agent gets SIGTERM and stops accepting connections. The
+          # pause takes 10 seconds and the agent's shutdown up to 10 more, so
+          # both fit in the default grace period of 30 seconds.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "10"]
           # /health answers once the trusted providers meet the bootstrap
           # rules, and /ready once the policies have loaded as well, so a Pod
           # waiting for its policy source is held out of the Service instead
