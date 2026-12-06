@@ -46,10 +46,10 @@ Policies read the roles of the subject from the claim `realm_access.roles`, whic
 Legacy refuses an `Incoming-Token` whose claim is a string and allows nothing for it on any check route
 (`check-resource-v1-outcome/regular/ic72-roles-string/`). For a token in `Authorization` whose claim is a string, legacy
 evaluates the policies and fails the decision when a policy reads the roles
-(`check-resource-v1-outcome/regular/ts69-scalar-roles/`). Legacy evaluates a token whose claim is a list with a `null`,
-a list, or an object among its elements, in either header. The translator gives a target over the roles of a token with
-a string or a `null` element a value that is neither true nor false, so it has to prepare that case on every target that
-names roles, whether or not such a token ever arrives.
+(`check-resource-v1-outcome/regular/ts69-scalar-roles/`). Legacy evaluates a token whose claim is a number, a boolean,
+or an object, or a list with a `null`, a list, or an object among its elements, in either header. The translator gives a
+target over the roles of a token with a string or a `null` element a value that is neither true nor false, so it has to
+prepare that case on every target that names roles, whether or not such a token ever arrives.
 
 ## Decision
 
@@ -86,11 +86,11 @@ and the reason code in the audit and a metric.
 #### The roles of a token
 
 - **R19** (`verify`, `handler`). A token in `Authorization` or in `Incoming-Token` fails with `TOKEN_ROLES_INVALID` when
-  its claim `realm_access.roles` is a string, or a list with a `null`, a list, or an object among its elements. Any
-  other value of the claim, a missing claim included, passes this check. A token in `Authorization` that fails it is
-  refused under R2, and a request whose `Incoming-Token` fails it gets the denial of R18. Legacy evaluates the policies
-  for a token in `Authorization` whose claim is a string, and for a token in either header whose claim is a list with a
-  `null`, a list, or an object among its elements: for these tokens the check is new behavior under ADR-0097 R6.
+  its claim `realm_access.roles` is a string, a number, a boolean, or an object, or a list with a `null`, a list, or an
+  object among its elements. A missing claim, a claim whose value is `null`, and a list without such an element pass
+  this check. A token in `Authorization` that fails it is refused under R2, and a request whose `Incoming-Token` fails
+  it gets the denial of R18. Legacy refuses only an `Incoming-Token` whose claim is a string, and evaluates the policies
+  for every other token that fails this check: for these tokens the check is new behavior under ADR-0097 R6.
 
 #### Refusals
 
@@ -138,10 +138,10 @@ and the reason code in the audit and a metric.
 
 ### Implementation notes
 
-Adds no requirement. Under R19, the roles of a token that reaches policy evaluation are neither a string nor a list with
-a `null`, a list, or an object among its elements. The translator may therefore leave these forms out of the values that
-`subject.roles` can take, and build no branch in which a target over the roles is an unknown target, as ADR-0099 Terms
-define it.
+Adds no requirement. Under R19, the roles of a token that reaches policy evaluation are missing, `null`, or a list
+without a `null`, a list, or an object among its elements. The translator may therefore leave every other form out of
+the values that `subject.roles` can take, and build no branch in which a target over the roles is an unknown target, as
+ADR-0099 Terms define it.
 
 ### Justification
 
@@ -162,19 +162,19 @@ One denial on every check route keeps `check/filter` from admitting a row that `
 request, which ADR-0099 R1 requires. The denial takes the forms of ADR-0103 R1, so a caller sees no answer it does not
 already handle.
 
-A string in `realm_access.roles`, or a `null`, a list, or an object among its elements, comes from a token that Keycloak
-did not issue in that form, such as one built by hand or by a broken protocol mapper, so no project can rely on how
-legacy evaluates it (R19). A file token of ADR-0092 is checked the same way: the translator can drop these forms only if
-no kind of token brings them into policy evaluation.
+A string, a number, a boolean, or an object in `realm_access.roles`, or a `null`, a list, or an object among its
+elements, comes from a token that Keycloak did not issue in that form, such as one built by hand or by a broken protocol
+mapper, so no project can rely on how legacy evaluates it (R19). A file token of ADR-0092 is checked the same way: the
+translator can drop these forms only if no kind of token brings them into policy evaluation.
 
 Keeping these forms makes the translator build, for each target over the roles, a branch where that target is unknown,
 and more branches for a node with two or more such targets. On 1113 real policy sets, a translation that leaves out the
 string and the `null` element had these effects. The worst time to evaluate whether a target is unknown fell from
 27.7 ms to 1.06 ms. The rule bodies for nodes with two or more unknown targets fell from 56744 to 5968. The decision
 modules shrank by 17%. None of the answers to 4280 requests changed. A refused request gets no resource, so R19 allows
-nothing that legacy denies. The measurement keeps a list or an object among the elements, so refusing that form gains no
-speed; the owner chose to refuse it so that the roles reach policy evaluation only as a flat list, as Keycloak issues
-them.
+nothing that legacy denies. The measurement keeps a claim that is a number, a boolean, or an object, and a list or an
+object among the elements, so refusing these forms gains no speed. The owner chose to refuse them so that the roles
+reach policy evaluation only as a flat list, as Keycloak issues them.
 
 ### Alternatives considered
 
@@ -193,9 +193,9 @@ them.
 - **A6. Answer a failed `Incoming-Token` with a 401.** Rejected by R18: a 401 is the status of a bad token in
   `Authorization` (R2). The caller's own token is good, and a client that reacts to a 401 by fetching a new token and
   retrying gets the same answer.
-- **A7. Evaluate a token whose `realm_access.roles` is a string or a list with a `null`, a list, or an object among its
-  elements, as legacy does.** Rejected by R19: every target that names roles would keep a branch for the unknown case,
-  at the cost that the Justification measures, for tokens that Keycloak does not issue.
+- **A7. Evaluate a token whose `realm_access.roles` is not a list, or a list with a `null`, a list, or an object among
+  its elements, as legacy does.** Rejected by R19: every target that names roles would keep a branch for the unknown
+  case, at the cost that the Justification measures, for tokens that Keycloak does not issue.
 
 ## Consequences
 
@@ -207,18 +207,12 @@ Negative:
 - A request whose `Incoming-Token` fails a check gets a denial on every check route (R18), where legacy access-control
   reads the claims of any token that decodes and decides by them. The goldens
   `check-resource-v1-outcome/regular/it72-signed/`, `it72-alg-none/`, and `it72-expired/` record the legacy answer.
-- A token in `Authorization` whose `realm_access.roles` is a string, and a token in either header whose claim is a list
-  with a `null`, a list, or an object among its elements, are refused, or the request denied (R19), where legacy
-  evaluates the policies. The golden `check-resource-v1-outcome/regular/ts69-scalar-roles/token-accepted.json` records
-  the legacy answer for a string in `Authorization`.
+- A token in `Authorization` whose `realm_access.roles` is a string, and a token in either header whose claim is a
+  number, a boolean, or an object, or a list with a `null`, a list, or an object among its elements, are refused, or
+  the request denied (R19), where legacy evaluates the policies. The golden
+  `check-resource-v1-outcome/regular/ts69-scalar-roles/token-accepted.json` records the legacy answer for a string in
+  `Authorization`.
 
 Follow-ups:
 
 - When this record is accepted, the status of ADR-0080 names the statement it supersedes.
-
-## Open points
-
-- **O1.** Whether R19 also refuses a token whose `realm_access.roles` is not a list, such as a number, a boolean, or an
-  object, which the agent reads as a subject without roles. Keycloak does not issue this form, and R19 lets it pass. The
-  measurement in the Justification keeps this form, so refusing it gains no speed and only makes the check stricter. The
-  owner of the policy decision code (`vlsi`) decides. The point affects R19.
