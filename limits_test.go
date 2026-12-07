@@ -40,15 +40,17 @@ const (
 	limitsMarker = "The Limits section of components/authz-agent/README.md lists this limit."
 )
 
-// limitRow is a row of the Limits table: the constant it names, as an
-// import path relative to the module and the constant's name, and the
-// value it states.
+// limitRow is a constant a row of a Limits table names, as an import path
+// relative to the module and the constant's name, and the value the row
+// states for it.
 type limitRow struct {
 	constant string
 	value    string
 }
 
-// limitRows reads the table of the Limits section of [limitsDoc].
+// limitRows reads the tables of the Limits section of [limitsDoc]. A row
+// that names several constants, separated by commas, states their values
+// in the same order, separated by semicolons.
 func limitRows(t *testing.T) []limitRow {
 	t.Helper()
 	raw, err := os.ReadFile(limitsDoc)
@@ -60,13 +62,14 @@ func limitRows(t *testing.T) []limitRow {
 		t.Fatalf("%s has no section ## Limits", limitsDoc)
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
+	// the tables of the section come before its subsections
+	section, _, _ = strings.Cut(section, "\n### ")
 	var header []string
 	var rows []limitRow
+	tables := 0
 	for line := range strings.SplitSeq(section, "\n") {
 		if !strings.HasPrefix(line, "|") {
-			if header != nil {
-				break
-			}
+			header = nil
 			continue
 		}
 		cells := strings.Split(strings.Trim(line, "|"), "|")
@@ -76,6 +79,7 @@ func limitRows(t *testing.T) []limitRow {
 		switch {
 		case header == nil:
 			header = cells
+			tables++
 			if !slices.Contains(header, "Constant") || !slices.Contains(header, "Value") {
 				t.Fatalf("%s: the Limits table has no Value or Constant column: %q", limitsDoc, header)
 			}
@@ -84,13 +88,18 @@ func limitRows(t *testing.T) []limitRow {
 			if len(cells) != len(header) {
 				t.Fatalf("%s: a row of the Limits table has %d cells, the header %d: %s", limitsDoc, len(cells), len(header), line)
 			}
-			rows = append(rows, limitRow{
-				constant: strings.Trim(cells[slices.Index(header, "Constant")], "`"),
-				value:    cells[slices.Index(header, "Value")],
-			})
+			constants := strings.Split(cells[slices.Index(header, "Constant")], ", ")
+			values := strings.Split(cells[slices.Index(header, "Value")], "; ")
+			if len(constants) != len(values) {
+				t.Fatalf("%s: a row of the Limits tables names %d constants and states %d values: %s", limitsDoc,
+					len(constants), len(values), line)
+			}
+			for i, c := range constants {
+				rows = append(rows, limitRow{constant: strings.Trim(c, "`"), value: values[i]})
+			}
 		}
 	}
-	if header == nil {
+	if tables == 0 {
 		t.Fatalf("%s: the Limits section has no table", limitsDoc)
 	}
 	return rows

@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -367,5 +368,46 @@ func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("registered families = %q, want %q", got, want)
+	}
+}
+
+// A request to either port with a body of 4 MiB reaches its handler, and one
+// byte more gets 413.
+func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
+	for name, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		for _, tc := range []struct {
+			size int
+			want int
+		}{{maxRequestBody, http.StatusOK}, {maxRequestBody + 1, http.StatusRequestEntityTooLarge}} {
+			t.Run(fmt.Sprintf("%s, %d bytes", name, tc.size), func(t *testing.T) {
+				app := fiber.New(cfg)
+				app.Post("/echo", func(c *fiber.Ctx) error { return c.SendString(fmt.Sprint(len(c.Body()))) })
+				socket, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() { _ = app.Listener(socket) }()
+				t.Cleanup(func() { _ = app.Shutdown() })
+				conn, err := net.Dial("tcp", socket.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				// the server may answer 413 and close before it reads the
+				// body, so the body is written apart from the answer read
+				go func() {
+					_, _ = fmt.Fprintf(conn, "POST /echo HTTP/1.1\r\nHost: agent\r\nContent-Length: %d\r\n\r\n%s",
+						tc.size, strings.Repeat("a", tc.size))
+				}()
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				if resp.StatusCode != tc.want {
+					t.Errorf("status of a body of %d bytes = %d, want %d", tc.size, resp.StatusCode, tc.want)
+				}
+			})
+		}
 	}
 }

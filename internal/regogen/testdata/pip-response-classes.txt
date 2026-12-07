@@ -106,17 +106,17 @@ body/truncated                 jsonPath      ERROR
 body/truncated                 entitlements  ERROR
 body/truncated                 scope         ERROR
 
-body/8MiB                      GENERAL       VALUE "x"
-body/8MiB                      FILTERED      VALUE "x"
-body/8MiB                      jsonPath      VALUE "x"
-body/8MiB                      entitlements  VALUE ["x"]
-body/8MiB                      scope         PASSES [VALUE ["x"]]
+body/at-limit                  GENERAL       VALUE "x"
+body/at-limit                  FILTERED      VALUE "x"
+body/at-limit                  jsonPath      VALUE "x"
+body/at-limit                  entitlements  VALUE ["x"]
+body/at-limit                  scope         PASSES [VALUE ["x"]]
 
-body/over-8MiB                 GENERAL       ERROR
-body/over-8MiB                 FILTERED      ERROR
-body/over-8MiB                 jsonPath      ERROR
-body/over-8MiB                 entitlements  ERROR
-body/over-8MiB                 scope         ERROR
+body/over-limit                GENERAL       ERROR
+body/over-limit                FILTERED      ERROR
+body/over-limit                jsonPath      ERROR
+body/over-limit                entitlements  ERROR
+body/over-limit                scope         ERROR
 
 body/null                      GENERAL       PIP_NULL
 body/null                      FILTERED      PIP_NULL
@@ -220,8 +220,8 @@ encoding/x-unknown             jsonPath      ERROR
 encoding/x-unknown             entitlements  ERROR
 encoding/x-unknown             scope         ERROR
 
-encoding/gzip-over-8MiB        GENERAL       ERROR
-encoding/gzip-over-8MiB        FILTERED      ERROR
-encoding/gzip-over-8MiB        jsonPath      ERROR
-encoding/gzip-over-8MiB        entitlements  ERROR
-encoding/gzip-over-8MiB        scope         ERROR
+encoding/gzip-over-limit       GENERAL       ERROR
+encoding/gzip-over-limit       FILTERED      ERROR
+encoding/gzip-over-limit       jsonPath      ERROR
+encoding/gzip-over-limit       entitlements  ERROR
+encoding/gzip-over-limit       scope         ERROR

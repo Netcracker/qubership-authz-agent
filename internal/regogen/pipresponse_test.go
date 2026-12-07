@@ -42,6 +42,10 @@ import (
 // pipTableFile holds the state each source reads for each response class.
 const pipTableFile = "testdata/pip-response-classes.txt"
 
+// maxPIPBody is the limit of internal/regobuiltins.maxResponseBody, the
+// largest body of a source the agent reads, 2 MiB.
+const maxPIPBody = 2 << 20
+
 // pipTableKnown lists the cells of pipTableFile the agent does not read yet,
 // by "<class> <source>". The file holds the state the cell must have; the
 // agent's state today is logged.
@@ -316,13 +320,13 @@ func pipClasses() []pipClass {
 		{name: "body/truncated", base: func(t *testing.T, s pipSource) string {
 			return answering(t, http.StatusOK, "", []byte(s.answer[:len(s.answer)-1]))
 		}},
-		{name: "body/8MiB", base: func(t *testing.T, s pipSource) string {
+		{name: "body/at-limit", base: func(t *testing.T, s pipSource) string {
 			// the answer, then whitespace up to the limit
-			return answering(t, http.StatusOK, "", []byte(s.answer+strings.Repeat(" ", 8<<20-len(s.answer))))
+			return answering(t, http.StatusOK, "", []byte(s.answer+strings.Repeat(" ", maxPIPBody-len(s.answer))))
 		}},
-		{name: "body/over-8MiB", base: func(t *testing.T, s pipSource) string {
+		{name: "body/over-limit", base: func(t *testing.T, s pipSource) string {
 			// the answer, which reads as a value, then whitespace past the limit
-			return answering(t, http.StatusOK, "", []byte(s.answer+strings.Repeat(" ", 8<<20)))
+			return answering(t, http.StatusOK, "", []byte(s.answer+strings.Repeat(" ", maxPIPBody)))
 		}},
 	}
 	for _, text := range []string{`null`, `false`, `true`, `0`, `1`, `""`, `"x"`, `[]`, `["x"]`, `{}`, `{"k": "v"}`} {
@@ -333,9 +337,9 @@ func pipClasses() []pipClass {
 			return answering(t, http.StatusOK, c, encode(t, c, []byte(s.answer)))
 		}})
 	}
-	classes = append(classes, pipClass{name: "encoding/gzip-over-8MiB", base: func(t *testing.T, s pipSource) string {
+	classes = append(classes, pipClass{name: "encoding/gzip-over-limit", base: func(t *testing.T, s pipSource) string {
 		// small on the wire, over the limit once decompressed
-		return answering(t, http.StatusOK, "gzip", encode(t, "gzip", []byte(s.answer+strings.Repeat(" ", 8<<20))))
+		return answering(t, http.StatusOK, "gzip", encode(t, "gzip", []byte(s.answer+strings.Repeat(" ", maxPIPBody))))
 	}})
 	return classes
 }

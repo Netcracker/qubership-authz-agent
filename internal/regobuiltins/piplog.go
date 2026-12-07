@@ -186,8 +186,8 @@ func NewPIPLog(log Logger) *PIPLog {
 				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
 				"value), status (any other status), body (status 200 with a body that is not JSON, or a permission " +
 				"scope of a shape the agent cannot read), timeout, transport (no connection or a broken response), " +
-				"too_big (a body over 8 MiB, answers past 128 MiB of memory in one decision request, or a " +
-				"permission scope over the policies or values the agent reads), redirect (a redirect not followed), " +
+				"too_big (a body over 2 MiB, answers past 128 MiB of memory in one decision request, or a " +
+				"permission scope over the policies the agent reads), redirect (a redirect not followed), " +
 				"no_token (the agent has no token to present), or url (no call made, for a url or a value in it the " +
 				"agent refuses). Every outcome but ok fails the source; what the agent refuses of an ok answer " +
 				"is counted in authz_agent_pip_answers_refused_total. Equal calls of one decision request count " +

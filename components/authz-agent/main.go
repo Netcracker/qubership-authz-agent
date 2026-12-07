@@ -52,11 +52,33 @@ import (
 
 var logger logging.Logger
 
-// maxRequestBody is the largest body, in bytes, of a request to either
-// surface; the server answers a longer one with 413.
+// maxRequestBody is the largest body of a request to either surface, 4 MiB
+// (4194304 bytes); the server answers a longer one with 413. The agent
+// decodes the whole body before it reads a value, which takes up to about 60
+// times its size for a body of many small objects.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
-const maxRequestBody = 32 << 20
+const maxRequestBody = 4 << 20
+
+// internalConfig is the configuration of the server of the internal port.
+// Immutable: strings handed out by the request context must not alias the
+// buffer the server reuses for the next request.
+func internalConfig() fiber.Config {
+	return fiber.Config{
+		Immutable:             true,
+		BodyLimit:             maxRequestBody,
+		DisableStartupMessage: true,
+	}
+}
+
+// publicConfig is the configuration of the server of the public port, as
+// [internalConfig], with the public routes matched the way Envoy's path
+// matches did: exact, case-sensitive, and without a trailing slash.
+func publicConfig() fiber.Config {
+	cfg := internalConfig()
+	cfg.StrictRouting, cfg.CaseSensitive = true, true
+	return cfg
+}
 
 func init() {
 	// The environment is the only property source: the image ships no
@@ -127,26 +149,12 @@ func main() {
 		DefaultTenantResolved: func() bool { return tenant.Unresolved() == "" },
 	}
 
-	// Immutable: strings handed out by the request context must not alias the
-	// buffer the server reuses for the next request.
-	internal, err := fiberserver.New(fiber.Config{
-		Immutable:             true,
-		BodyLimit:             maxRequestBody,
-		DisableStartupMessage: true,
-	}).WithPrometheus("/prometheus").Process()
+	internal, err := fiberserver.New(internalConfig()).WithPrometheus("/prometheus").Process()
 	if err != nil {
 		logger.Errorf("fiber: %v", err)
 		os.Exit(1)
 	}
-	// The public routes match the way Envoy's path matches did: exact,
-	// case-sensitive, and without a trailing slash.
-	public, err := fiberserver.New(fiber.Config{
-		Immutable:             true,
-		BodyLimit:             maxRequestBody,
-		StrictRouting:         true,
-		CaseSensitive:         true,
-		DisableStartupMessage: true,
-	}).Process()
+	public, err := fiberserver.New(publicConfig()).Process()
 	if err != nil {
 		logger.Errorf("fiber: %v", err)
 		os.Exit(1)

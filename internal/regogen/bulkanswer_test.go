@@ -379,7 +379,7 @@ func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) 
 
 // TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce checks two
 // items that miss one key at the same time: the second item to finish
-// returns the record the first kept and gives its own charge back, so the
+// returns the record the first kept and charges nothing of its own, so the
 // request is charged one record. The second build runs inside the first, so
 // that the inner call keeps its record first.
 func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) {

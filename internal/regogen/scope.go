@@ -48,10 +48,11 @@ const ScopePIP = "subject.permissionScope"
 //   - on a failed call, and on any status but 200, 204 and 404 included;
 //   - on a body the specification cannot walk, such as no body or one without
 //     permissionScope;
-//   - on an answer of more than [maxScopePasses] policies;
-//   - on an answer whose policies times the scope keys the conditions of the
-//     module read ([Ref.Pass]) are more than [maxScopeValues]. A key that only
-//     a filter predicate or a customPredicate parameter reads does not count.
+//   - on an answer of more than [maxScopePasses] policies.
+//
+// The records of the pass values count against the memory of the answers of
+// the decision request ([regobuiltins.Charge]) where [Project] builds them,
+// and a scope whose records do not fit fails there.
 //
 // The call of an answer of status 200 that fails the scope counts under the
 // outcome too_big where the answer is over a limit and under body where its
@@ -87,7 +88,7 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	// why; read holds what the check found
 	var read *scopeRead
 	check := func(ans regobuiltins.Answer) *regobuiltins.Unread {
-		r := readScopeAnswer(ans, len(refs))
+		r := readScopeAnswer(ans)
 		read = &r
 		return r.unread.of()
 	}
@@ -101,14 +102,16 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		if err != nil || ans.Failed {
 			return failed
 		}
-		r := readScopeAnswer(ans, len(refs))
+		r := readScopeAnswer(ans)
 		read = &r
 	}
 	if !read.ok {
 		return failed
 	}
 	grants := read.grants
-	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants}
+	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants,
+		charge:  func(n int) bool { return regobuiltins.Charge(ctx, n) },
+		release: func(n int) { regobuiltins.Uncharge(ctx, n) }}
 	for _, g := range grants {
 		pass := make(map[string]Resolved, len(refs))
 		for _, r := range refs {
@@ -135,30 +138,20 @@ type scopeRead struct {
 	unread scopeUnread
 }
 
-// readScopeAnswer reads ans, an answer of status 200 of the scope service,
-// for a module whose conditions read refs scope keys ([Ref.Pass]): its grants
-// ([scopeGrants]), and a failure where they make more than [maxScopeValues]
-// values.
-func readScopeAnswer(ans regobuiltins.Answer, refs int) scopeRead {
+// readScopeAnswer reads ans, an answer of status 200 of the scope service:
+// its grants ([scopeGrants]), or why the scope cannot read them.
+func readScopeAnswer(ans regobuiltins.Answer) scopeRead {
 	grants, ok, unread := scopeGrants(ans)
-	if !ok {
-		return scopeRead{unread: unread}
-	}
-	if values := len(grants) * refs; values > maxScopeValues {
-		return scopeRead{unread: scopeUnread{way: "values", what: fmt.Sprintf("%d policies, which make %d values "+
-			"over the %d scope keys the conditions of the tenant's iterates read, more than %d",
-			len(grants), values, refs, maxScopeValues)}}
-	}
-	return scopeRead{grants: grants, ok: true}
+	return scopeRead{grants: grants, ok: ok, unread: unread}
 }
 
 // scopeUnread says why an answer of the scope service with status 200 fails
-// the scope: way is the kind of reason, shape, passes, or values, and what
+// the scope: way is the kind of reason, shape or passes, and what
 // the part of the answer at fault. The zero value is no such answer.
 type scopeUnread struct{ way, what string }
 
-// of returns u as nc.http.send counts it ([regobuiltins.Unread]): passes and
-// values under too_big, shape under body, with the warning that names what
+// of returns u as nc.http.send counts it ([regobuiltins.Unread]): passes
+// under too_big, shape under body, with the warning that names what
 // the operator can change; nil for the zero value.
 func (u scopeUnread) of() *regobuiltins.Unread {
 	var remedy string
@@ -167,13 +160,9 @@ func (u scopeUnread) of() *regobuiltins.Unread {
 		return nil
 	case "shape":
 		remedy = `make the service answer {"permissionScope": [{"policies": [{"scopeItems": [...]}]}]}`
-	case "passes":
+	default:
 		remedy = fmt.Sprintf("the agent reads at most %d policies of one answer, so make the service answer "+
 			"fewer policies for a subject", maxScopePasses)
-	default:
-		remedy = fmt.Sprintf("the agent reads at most %d values of one answer, the policies times the scope keys "+
-			"the conditions of the tenant's iterates read, so make the service answer fewer policies for a "+
-			"subject, or read fewer scope keys in the conditions of the iterates", maxScopeValues)
 	}
 	return &regobuiltins.Unread{Way: "scope " + u.way, TooBig: u.way != "shape",
 		Why: "the permission scope service answered 200 with " + u.what +
@@ -225,14 +214,6 @@ const (
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxScopePasses = 10000
-
-// maxScopeValues is how many pass values a request builds of the answer of
-// the permission scope service: its policies times the scope keys the
-// conditions of the module read ([Ref.Pass]), each a record of the input. An
-// answer of more fails the scope before a pass is built.
-//
-// The Limits section of components/authz-agent/README.md lists this limit.
-const maxScopeValues = 100000
 
 // scopeFault says why every call of the permission scope service fails,
 // whatever the request holds; "" where the request decides. decl is the

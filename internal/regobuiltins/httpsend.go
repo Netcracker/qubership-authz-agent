@@ -47,8 +47,8 @@ import (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const DefaultTimeout = 2 * time.Second
 
-// maxResponseBody is the largest body of a response nc.http.send reads, in
-// bytes. A PIP answers with attributes, and an answer of status 200 is held
+// maxResponseBody is the largest body of a response nc.http.send reads, 2 MiB
+// (2097152 bytes). A PIP answers with attributes, and an answer of status 200 is held
 // twice until the decision request ends: as text, the raw_body of the
 // response and the key of the decoded [Answer] that [ReadAnswer] gives each
 // reader, and as that Answer. The Answer is larger than the body: about 8
@@ -58,7 +58,7 @@ const DefaultTimeout = 2 * time.Second
 // together.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
-const maxResponseBody = 8 << 20
+const maxResponseBody = 2 << 20
 
 // maxRequestDecoded is the most heap, in bytes, that the answers nc.http.send
 // keeps under the cache of one decision request ([WithCalls]) may take
@@ -450,7 +450,7 @@ const (
 // response, which the cache of [WithCalls] keeps under the request the call
 // started with.
 // A failed call (a url [CheckURL] refuses, no token, a timeout, a transport
-// error, a redirect the call does not follow, a body over 8 MiB, or a body
+// error, a redirect the call does not follow, a body over 2 MiB, or a body
 // whose estimated memory would take the answers of the decision request past
 // [maxRequestDecoded]) is an error of the function, or,
 // with raise_error false, a response with status_code 0 and error {code,

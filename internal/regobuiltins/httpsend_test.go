@@ -523,7 +523,7 @@ func gzipped(b []byte) []byte {
 	return buf.Bytes()
 }
 
-// TestHTTPSend_AResponseOverTheLimitFails: a body of 8 MiB is a response,
+// TestHTTPSend_AResponseOverTheLimitFails: a body of 2 MiB is a response,
 // and one byte more is a transport failure. The limit applies to a gzip body
 // once decompressed.
 func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
@@ -615,14 +615,20 @@ func TestDecodedCost_CountsTheTextTwiceAndEachValue(t *testing.T) {
 // alone. An answer read again from the cache adds nothing, and the same
 // 1-byte call in the next decision request is an answer.
 func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
-	// A JSON string of n bytes costs 2n+costScalar: seven strings of
-	// maxResponseBody bytes and one of the rest fill maxRequestDecoded.
+	// A JSON string of n bytes costs 2n+costScalar: as many strings of
+	// maxResponseBody bytes as fit, and one of the rest, fill
+	// maxRequestDecoded.
 	full := 2*maxResponseBody + costScalar
-	rest := (maxRequestDecoded - 7*full - costScalar) / 2
-	if 7*full+2*rest+costScalar != maxRequestDecoded {
+	n := (maxRequestDecoded - costScalar) / full
+	rest := (maxRequestDecoded - n*full - costScalar) / 2
+	if n*full+2*rest+costScalar != maxRequestDecoded || rest > maxResponseBody {
 		t.Fatalf("the bodies of the test do not sum to maxRequestDecoded")
 	}
-	paths := []string{"/a1", "/a2", "/a3", "/a4", "/a5", "/a6", "/a7", "/b"}
+	var paths []string
+	for i := range n {
+		paths = append(paths, fmt.Sprintf("/a%d", i+1))
+	}
+	paths = append(paths, "/b")
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/c":
@@ -682,12 +688,12 @@ func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
 }
 
 // A body that does not decode keeps its text alone under the cache of its
-// decision request, so it counts as its length: after a broken body of 7
-// MiB whose estimate would fill the budget, a call of another url whose
-// string body of 1 MiB fits is an answer. After the same body closed, which
-// decodes and keeps its estimate, that call fails with too_big.
+// decision request, so it counts as its length: after a broken body whose
+// estimate would fill what is left of the budget, a call of another url
+// whose string body of 1 MiB fits is an answer. After the same body closed,
+// which decodes and keeps its estimate, that call fails with too_big.
 func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
-	dense := "[" + strings.Repeat("[],", (7<<20)/3) + "[]"
+	dense := "[" + strings.Repeat("[],", (maxResponseBody-4)/3) + "[]"
 	for _, tc := range []struct {
 		name, first string
 		wantStatus  string
@@ -696,8 +702,10 @@ func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
 		{"the same body closed", dense + "]", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if decodedCost([]byte(tc.first))+decodedCost([]byte(`"`+strings.Repeat("a", 1<<20)+`"`)) <= maxRequestDecoded {
-				t.Fatalf("the bodies of the test fit in maxRequestDecoded together; the test shows nothing")
+			// earlier answers leave the estimate of the first body
+			left := decodedCost([]byte(tc.first))
+			if left <= len(tc.first)+decodedCost([]byte(`"`+strings.Repeat("a", 1<<20)+`"`)) {
+				t.Fatalf("the estimate of the first body fits the second body beside its text; the test shows nothing")
 			}
 			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/first" {
@@ -707,6 +715,9 @@ func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
 				_, _ = w.Write([]byte(`"` + strings.Repeat("a", 1<<20) + `"`))
 			})
 			ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+			if !Charge(ctx, maxRequestDecoded-left) {
+				t.Fatalf("Charge of the earlier answers refused")
+			}
 			call := func(path string) (status, msg string) {
 				t.Helper()
 				resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+path+`", "pip": "subject`+
@@ -2123,15 +2134,13 @@ func sendAt(t *testing.T, ctx context.Context, url, pip string) *ast.Term {
 
 // A body equal to one a call of another url got before under the same
 // cache counts once and is not decoded again, whatever PIP called: of two
-// calls that get the same body, which takes over half of
-// maxRequestDecoded, both are answers, where a body that differs in one
-// byte fails with too_big. Each call records its own outcome, so a broken
+// calls that get the same body, which takes over half of what earlier
+// answers left of maxRequestDecoded, both are answers, where a body that
+// differs in one byte fails with too_big. Each call records its own outcome, so a broken
 // body that two PIPs get warns of each.
 func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
-	half := "[" + strings.Repeat("[],", (5<<20)/3) + "[]]"
-	if decodedCost([]byte(half)) <= maxRequestDecoded/2 || decodedCost([]byte(half)) > maxRequestDecoded {
-		t.Fatalf("decodedCost of the body = %d, want over half of maxRequestDecoded and within it", decodedCost([]byte(half)))
-	}
+	half := "[" + strings.Repeat("[],", (maxResponseBody-4)/3) + "[]]"
+	cost := decodedCost([]byte(half))
 	bodies := map[string]string{"/a": half, "/b": half, "/c": strings.Replace(half, "[]]", "[0]]", 1),
 		"/bad1": "<html>", "/bad2": "<html>"}
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -2148,6 +2157,10 @@ func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
 	h := &HTTP{Token: ownToken, Log: NewPIPLog(&log)}
 
 	ctx := WithCalls(h.Context(context.Background()))
+	// earlier answers leave one and a half bodies of the budget
+	if !Charge(ctx, maxRequestDecoded-cost-cost/2) {
+		t.Fatalf("Charge of the earlier answers refused")
+	}
 	for _, path := range []string{"/a", "/b"} {
 		if code := sendAt(t, ctx, srv.URL+path, "subject"+strings.ReplaceAll(path, "/", ".")).Get(ast.StringTerm("status_code")); code == nil || code.String() != "200" {
 			t.Errorf("call of %s after an equal body: status %v, want 200", path, code)
@@ -2177,11 +2190,12 @@ func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
 
 // Two calls of distinct urls that get equal bodies while one of them is
 // decoding share that decoding: the body is decoded once and counted once,
-// so a body over half of maxRequestDecoded answers both calls, both
+// so a body over half of what earlier answers left of maxRequestDecoded
+// answers both calls, both
 // responses hold one string, and each call records its own outcome. A body
 // that does not decode counts as its length.
 func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
-	dense := "[" + strings.Repeat("[],", (5<<20)/3) + "[]"
+	dense := "[" + strings.Repeat("[],", (maxResponseBody-4)/3) + "[]"
 	for _, tc := range []struct {
 		name, body, outcome string
 	}{
@@ -2190,12 +2204,11 @@ func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cost := decodedCost([]byte(tc.body))
-			if cost <= maxRequestDecoded/2 || cost > maxRequestDecoded {
-				t.Fatalf("decodedCost of the body = %d, want over half of maxRequestDecoded and within it", cost)
-			}
-			want := cost
+			// earlier answers leave one and a half bodies of the budget
+			earlier := maxRequestDecoded - cost - cost/2
+			want := earlier + cost
 			if answerOf([]byte(tc.body)).Failed {
-				want = len(tc.body)
+				want = earlier + len(tc.body)
 			}
 			synctest.Test(t, func(t *testing.T) {
 				send := make(chan struct{})
@@ -2216,6 +2229,9 @@ func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
 				// discards; the counters show each outcome
 				pipLog := NewPIPLog(discard{})
 				ctx := WithCalls((&HTTP{Token: ownToken, Transport: rt, Log: pipLog}).Context(context.Background()))
+				if !Charge(ctx, earlier) {
+					t.Fatalf("Charge of the earlier answers refused")
+				}
 
 				pips := []string{"subject.a", "subject.b"}
 				resps := make([]*ast.Term, len(pips))
@@ -2243,7 +2259,7 @@ func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
 					t.Errorf("decodings of the body = %d, want 1", n)
 				}
 				if c := ctx.Value(callsKey{}).(*calls); c.decoded != want {
-					t.Errorf("budget taken = %d, want %d, the cost of one body", c.decoded, want)
+					t.Errorf("budget taken = %d, want %d, the earlier answers and the cost of one body", c.decoded, want)
 				}
 				var texts []string
 				for i, resp := range resps {

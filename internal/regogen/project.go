@@ -89,6 +89,24 @@ type Scope struct {
 	// grants holds each pass's values by scope key, which a placeholder of
 	// a filter predicate reads.
 	grants []map[string][]jsonvalue.Value
+	// charge counts n bytes of the records of the pass values against the
+	// memory of the answers of the decision request ([regobuiltins.Charge])
+	// and reports whether they fit; release gives n bytes back. A scope
+	// without them, one not read from a call, admits every record.
+	charge  func(n int) bool
+	release func(n int)
+}
+
+// admit counts the n bytes of a record of a pass value against the memory of
+// the decision request of s, and reports whether they fit.
+func (s *Scope) admit(n int) bool { return s.charge == nil || s.charge(n) }
+
+// giveBack returns the n bytes admit counted for the records of passes the
+// input dropped.
+func (s *Scope) giveBack(n int) {
+	if s.release != nil {
+		s.release(n)
+	}
 }
 
 // Record is the value record of a reference, as the module reads it.
@@ -342,8 +360,8 @@ const maxValueElements = 10000
 
 // maxTextBytes bounds the bytes of each string, member key, and number of a
 // value that a record is built of. A record keeps the text of an element
-// several times over, in its terms and in the keys of its indexes, so one
-// string of 32 MiB built a record that took about 235 MB at its peak.
+// several times over, in its terms and in the keys of its indexes, so a
+// record took about 7 times the bytes of one long string at its peak.
 // Conditions compare names, identifiers, and codes, which stay far below it.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
@@ -352,8 +370,8 @@ const maxTextBytes = 64 << 10
 // maxValueText bounds the bytes of all the strings, member keys, and numbers
 // of a value that a record is built of, counted at every level of nesting.
 // Without it, a value within maxValueElements and maxTextBytes, such as
-// 10000 strings of 3 KiB in a body of 32 MiB, built a record that kept about
-// 151 MB and allocated 401 MB; at the bound the worst shape measured, 10000
+// 10000 strings of 3 KiB, built a record that kept about 151 MB and
+// allocated 401 MB; at the bound the worst shape measured, 10000
 // strings of 100 bytes, keeps about 18 MB and allocates 34 MB. 10000 UUIDs
 // take about 360 KB of it.
 //
@@ -1048,6 +1066,10 @@ func Project(m *Module, req Request) (*Input, error) {
 			return nil, fmt.Errorf("no permission scope for the iterate of the module")
 		}
 		in.ScopeFailed = req.Scope.Failed
+		// the records of the passes count against the memory of the
+		// answers of the request once, here, and the items of a bulk
+		// request share them ([NewBulk])
+		charged := 0
 	passes:
 		for i, values := range req.Scope.Passes {
 			pass := map[string]Record{}
@@ -1060,16 +1082,25 @@ func Project(m *Module, req Request) (*Input, error) {
 					return nil, fmt.Errorf("no resolved value of %s (%s) in pass %d", r.Key, r.ID, i)
 				}
 				rec := record(r, v)
+				var refused *refusal
 				if rec.TooBig {
+					rf := rec.refusal()
+					refused = &rf
+				} else if err := rec.err(r.ID); err != nil {
+					return nil, err
+				} else if cost := termCost(rec.term()); !req.Scope.admit(cost) {
+					refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
+				} else {
+					charged += cost
+				}
+				if refused != nil {
 					// the permission scope is a source too, and an answer
-					// too big to compare reads as one that failed
+					// too big to compare or to keep reads as one that failed
+					req.Scope.giveBack(charged)
 					in.ScopeFailed, in.Passes = true, nil
 					in.failSource(ScopePIP)
-					in.refused.add(ScopePIP, rec.refusal())
+					in.refused.add(ScopePIP, *refused)
 					break passes
-				}
-				if err := rec.err(r.ID); err != nil {
-					return nil, err
 				}
 				pass[r.ID] = rec
 			}

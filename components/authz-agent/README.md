@@ -235,7 +235,7 @@ request ended first, cancelled or past its deadline, is not counted. The outcome
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON, or a permission
 scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit of a PIP response, one
 whose estimated memory would take the answers of the decision request past their limit, or a permission scope over
-the policies or values the agent reads, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`, or
+the policies the agent reads, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`, or
 `url` (no call made, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source, and the
 warning for a permission scope names what is at fault.
 
@@ -405,50 +405,88 @@ inserted before it.
 
 ## Limits
 
-The agent bounds what one request, one PIP call, and one pull may cost, and what it writes about them. Of the limits
-in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
+The agent bounds what one request, one source call, and one pull may cost, and what it writes about them. Of the limits
+in the tables, only the wait for a source has a setting, `AUTHZ_PIP_TIMEOUT`. The limits fall into groups by what they
+protect. The bodies, the limits on a value, and the memory of the answers bound the memory one decision request takes.
+The other limits bound the time of a decision, the shape of what the agent reads, the pull, and the text it writes.
 
-| Limit | Value | Setting | Over the limit | Constant |
-| --- | --- | --- | --- | --- |
-| Body of one response of the policy source, `policySets` or `pips` | 32 MiB | none | The pull fails, and every tenant keeps its snapshot: [The size of a policy source response](#the-size-of-a-policy-source-response) | `components/authz-agent/internal/pull.maxSourceBody` |
-| Wait for one response of the policy source | 30 s | none | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
-| Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | none | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
-| Levels of nested policy sets, a top-level set being at level 1 | 8 | none | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
-| Body of a request to either port | 32 MiB | none | 413 | `components/authz-agent.maxRequestBody` |
-| Decisions one check request asks for | 1000 | none | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
-| Levels of nested lists and objects in a JSON value: the resource of a check request, or the answer of a PIP, the entitlements service, or the permission scope; also the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | none | 400 with the message that lists the rules of a readable body, for a resource; a failed source, with the outcome `body`, for an answer; a predicate nested deeper is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
-| Items of one request the agent decides at a time | 4 | none | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
-| Steps of looking a value up among the elements of a list | 16 | none | 400 for a value the request carries, a failed source for one a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up nested values](#the-limit-on-looking-up-nested-values) | `internal/regogen.maxLookup` |
-| Spellings of equal elements that the 400 of a lookup names | 4 | none | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
-| Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | none | The rest is left out | `internal/regogen.maxElementText` |
-| Elements of one value a condition reads, counted at every level of nesting: a value of the request body, a token, or a header, the roles of the token where a simplified policy names a role, the permissions of the MAPPING tables, the answer of a PIP or of the entitlements service, or the value of one pass of the permission scope | 10000 | none | 400 for a value the request carries, a failed source for one a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxValueElements` |
-| Bytes of each string, member key, and number of one value a condition reads, at every level of nesting; the values are those the elements limit counts | 65536 bytes | none | 400 for a value the request carries, a failed source for one a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxTextBytes` |
-| Bytes of all the strings, member keys, and numbers of one value a condition reads, counted at every level of nesting; the values are those the elements limit counts | 1 MiB | none | 400 for a value the request carries, a failed source for one a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxValueText` |
-| Work of one jsonPath selection over the resource, as a multiple of the weight of the resource: one for each value, plus the length of each string, member key, and number | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
-| Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
-| Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
-| Body of a response of a PIP, the entitlements service, or the permission scope. The agent holds each answer until the decision request ends, decoded, which takes from about 8 times the size of the body for a list of objects of a few strings up to about 60 times for a body of many small objects | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
-| Memory that the answers of PIPs, the entitlements service, and the permission scope that one decision request keeps take together, as the agent estimates it from each body before decoding it: twice the size of the body, plus a fixed amount for each value in it; a body equal to one kept, or to one that another call is decoding, counts once, whichever call got it. The records the agent derives from these answers count too, once for each answer and way of reading it, however many items of a bulk request read it | 128 MiB | none | The call whose body takes the sum past the limit fails its source for this decision request, with the outcome `too_big`; the answers kept before it stand. Of several calls made at once, the one that fails is the one that reserves its estimate when too little of the limit is left, which depends on when each call ends reading its body, not on the order in which the bodies arrive. A body the limit refuses is not counted, and a body that does not decode counts as its size. While a body is decoded it counts its whole estimate, so a call of a different body read in that time can fail where it would fit once the decoding fails. A record that would take the sum past the limit fails its source for each item that reads it, counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_record` once for each call whose answer it is, and writes a warning; items that build one record at the same time decide once whether it fits. The record of a call that failed holds no value and takes none of the limit | `internal/regobuiltins.maxRequestDecoded` |
-| Policies of one answer of the permission scope, each one pass of every iterate | 10000 | none | The permission scope fails, so an iterate over it fails; the call counts under the outcome `too_big`, and the agent writes a warning | `internal/regogen.maxScopePasses` |
-| Values of one answer of the permission scope: its policies times the scope keys the conditions of the tenant's iterates read. A key that only a filter predicate or a `customPredicate` parameter reads does not count | 100000 | none | The permission scope fails before any pass is built, so an iterate over it fails; the call counts under the outcome `too_big`, and the agent writes a warning | `internal/regogen.maxScopeValues` |
-| Redirects one call follows: of a PIP, the entitlements service, the permission scope, the policy source, or tenant-manager | 5 | none | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
-| Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | none | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
-| Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
-| Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | none | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |
-| A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | none | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
-| Ways a failing lookup of `AUTHZ_DEFAULT_TENANT` is warned of | 16 | none | A new way of failing logs at `debug` instead of a warning | `components/authz-agent.maxWarnedStates` |
-| PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | none | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
-| Time between two warnings of one PIP that fails the same way | 60 s | none | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
-| Ways of failing of one PIP that get an interval of their own | 8 | none | The further ways share one interval | `internal/regobuiltins.maxWays` |
-| An ID or a name in `/health` or in a warning of a load | 64 bytes | none | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
-| A condition, a jsonPath, or an error that a reason or a form quotes | 512 bytes | none | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
-| The reason of a failure or the text of a form | 4096 bytes | none | The rest is left out | `internal/policyir.MaxText` |
+**A request.** The body bounds the memory of the decoded request: a body of many small objects takes up to about 60
+times its size once decoded. The agent projects every item of a bulk request before it decides any, and decides a few
+at a time.
 
-A size in MiB is 1048576 bytes. The length of a condition, of a jsonPath, and of a policy, the number of tenants, sets,
-policies, and PIPs, and the number of PIP calls one request makes are not limited, other than by the size of a policy
-source response.
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Body of a request to either port | 4 MiB | 413 | `components/authz-agent.maxRequestBody` |
+| Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
+| Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
 
-Two kinds of limit stay outside the table. The request line and the headers of a request to either port fit in 10240
+**A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
+the value comes from: the request body, a token claim, a header, the roles of the token, the permissions of the
+MAPPING tables, the answer of a PIP or of the entitlements service, or one pass of the permission scope.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Elements of one value, counted at every level of nesting; bytes of each string, member key, and number in it; bytes of all of them | 10000; 65536 bytes; 1 MiB | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxValueElements`, `internal/regogen.maxTextBytes`, `internal/regogen.maxValueText` |
+
+**The answers of the sources.** A source is a PIP, the entitlements service, or the permission scope service. The
+body of a response bounds one answer, and the memory of one request bounds how many answers and records it keeps.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Body of a response of a source | 2 MiB | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Memory of the answers one decision request keeps, and of the records the agent derives from them, the passes of the permission scope included | 128 MiB | The source whose answer or record would take the sum past the limit fails for this request, with the outcome `too_big` or the refusal `too_big_record`; what was kept before it stands: [The memory of the answers of a request](#the-memory-of-the-answers-of-a-request) | `internal/regobuiltins.maxRequestDecoded` |
+| Policies of one answer of the permission scope, each one pass of every iterate. The body of 2 MiB comes first where the policies take over about 200 bytes each | 10000 | The permission scope fails, with the outcome `too_big`, so an iterate over it fails, and the agent writes a warning | `internal/regogen.maxScopePasses` |
+| Wait for one call of a source | 2 s | The source fails; `AUTHZ_PIP_TIMEOUT` sets the wait, 1 second or more: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
+| Redirects one call follows: of a source, the policy source, or tenant-manager | 5 | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
+
+**The work of evaluating.** These limits bound the time of a decision, not its memory.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Steps of looking a value up among the elements of a list | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up nested values](#the-limit-on-looking-up-nested-values) | `internal/regogen.maxLookup` |
+| Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
+
+**The shape of what the agent reads.** These limits refuse a document nested too deep to be a real one.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Levels of nested lists and objects in a JSON value: the resource of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a resource; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
+| Levels of nested policy sets, a top-level set being at level 1 | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
+
+**The pull and the default tenant.** These limits bound the work outside a decision request.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| Body of one response of the policy source, `policySets` or `pips` | 32 MiB | The pull fails, and every tenant keeps its snapshot: [The size of a policy source response](#the-size-of-a-policy-source-response) | `components/authz-agent/internal/pull.maxSourceBody` |
+| Wait for one response of the policy source | 30 s | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
+| Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
+| Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
+| Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |
+
+**Text the agent cuts, and warnings it limits.** These limits bound what a response, a reason, or the log quotes, and
+how often the agent warns. Nothing fails over them.
+
+| Limit | Value | Over the limit | Constant |
+| --- | --- | --- | --- |
+| A condition, a jsonPath, or an error that a reason or a form quotes | 512 bytes | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
+| The reason of a failure or the text of a form | 4096 bytes | The rest is left out | `internal/policyir.MaxText` |
+| An ID or a name in `/health` or in a warning of a load | 64 bytes | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
+| Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
+| A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
+| Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
+| Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The rest is left out | `internal/regogen.maxElementText` |
+| PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
+| Time between two warnings of one PIP that fails the same way | 60 s | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
+| Ways of failing of one PIP that get an interval of their own | 8 | The further ways share one interval | `internal/regobuiltins.maxWays` |
+| Ways a failing lookup of `AUTHZ_DEFAULT_TENANT` is warned of | 16 | A new way of failing logs at `debug` instead of a warning | `components/authz-agent.maxWarnedStates` |
+
+A value with two or more limits lists them in the order of their constants, separated by `;`.
+
+A size in MiB is 1048576 bytes. The length of a condition, of a jsonPath, and of a policy, and the number of tenants,
+sets, policies, and PIPs, and the number of source calls one request makes are not limited, other than by the size of a
+policy source response.
+
+Two kinds of limit stay outside the tables. The request line and the headers of a request to either port fit in 10240
 bytes, the default of the server library, which `HTTP_BUFFER_HEADER_MAX_SIZE` changes; a longer header is answered 431.
 The calls to the trusted providers wait `AUTHZ_JWKS_HTTP_TIMEOUT` and make `AUTHZ_JWKS_HTTP_RETRIES` attempts
 ([Configuration](#configuration)); their other limits, and those of the call for the M2M token, are not listed here.
@@ -501,10 +539,9 @@ counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. Each string,
 most 64 KiB long, and all of them together at most 1 MiB, counted in bytes. To compare a value, the agent builds a
 record that takes about 1.5 KB of memory for each element where the conditions read every index, and several times the
 bytes of each string, member key, and number. Within the three limits the largest record measured, of 10000 strings
-of 100 bytes, keeps about 18 MB and takes 34 MB while it is built; without the limit on the total, a body of 32 MiB of
-strings of 3 KiB kept about 151 MB. 10000 UUIDs take about 360 KB of the 1 MiB. The limits are the same wherever the
-value comes from. They also apply to the roles of the token where a simplified policy names a role, as they do where a
-condition reads `subject.roles`.
+of 100 bytes, keeps about 18 MB and takes 34 MB while it is built. 10000 UUIDs take about 360 KB of the 1 MiB. The
+limits are the same wherever the value comes from. They also apply to the roles of the token where a simplified policy
+names a role, as they do where a condition reads `subject.roles`.
 
 The limits bound each value, not the request: a condition that reads several values of the request can take that
 memory for each of them.
@@ -534,6 +571,31 @@ A value a source gives over a limit does not fail the request: the condition rea
 value too big to look up ([The limit on looking up nested values](#the-limit-on-looking-up-nested-values)). The refusal
 counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`, and writes a warning that names
 the limit.
+
+### The memory of the answers of a request
+
+The agent keeps the answer of each source call until the decision request ends, decoded, which takes from about 8 times
+the size of the body for a list of objects of a few strings up to about 60 times for a body of many small objects. It
+estimates that memory from each body before decoding it: twice the size of the body, plus a fixed amount for each value
+in it. A body equal to one kept, or to one that another call is decoding, counts once, whichever call got it. A body the
+limit refuses is not counted, and a body that does not decode counts as its size.
+
+The call whose body takes the sum past 128 MiB fails its source for this decision request, with the outcome `too_big`,
+and the answers kept before it stand. Of several calls made at once, the one that fails is the one that reserves its
+estimate when too little of the limit is left, which depends on when each call ends reading its body, not on the order
+in which the bodies arrive. While a body is decoded it counts its whole estimate, so a call of a different body read in
+that time can fail where it would fit once the decoding fails.
+
+The records the agent derives from the answers count too, once for each answer and way of reading it, however many items
+of a bulk request read it; items that build one record at the same time decide once whether it fits. A record that would
+take the sum past the limit fails its source for each item that reads it, counts under
+`authz_agent_pip_answers_refused_total` with the reason `too_big_record` once for each call whose answer it is, and
+writes a warning. The record of a call that failed holds no value and takes none of the limit.
+
+The records of the passes of the permission scope count once for the request, however many items of a bulk request read
+them.
+Where they do not fit, the permission scope fails for the request, so an iterate over it fails, and the refusal counts
+under `too_big_record` with the PIP `subject.permissionScope`.
 
 ### The limit on the items of a request
 

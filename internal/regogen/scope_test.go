@@ -353,8 +353,8 @@ func TestAConditionOverAPermissionScopePIPByItsNameFailsItsLeaf(t *testing.T) {
 }
 
 // An answer of status 200 that fails the scope writes one warning that names
-// what is at fault: a body the agent cannot read as a permission scope, more
-// than maxScopePasses policies, or more than maxScopeValues pass values. The
+// what is at fault: a body the agent cannot read as a permission scope, or more
+// than maxScopePasses policies. The
 // call counts under the outcome that names the fault, body for the shape and
 // too_big for a limit (ADR-0098 R14), and a second request with the same
 // answer writes no second warning. A failed status writes only the warning
@@ -374,7 +374,6 @@ func TestReadScope_CountsAndWarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T)
 		}
 		return strings.Join(ors, " OR ")
 	}
-	perKeys := maxScopeValues / 10000
 	for _, tc := range []struct {
 		name, condition, body string
 		status                int
@@ -386,9 +385,8 @@ func TestReadScope_CountsAndWarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T)
 			"with a body with no member permissionScope", "body"},
 		{"one policy more than the limit", keys(1), policies(maxScopePasses + 1), http.StatusOK, true,
 			fmt.Sprintf("with more than %d policies", maxScopePasses), "too_big"},
-		{"one scope key more than the values allow", keys(perKeys + 1), policies(10000), http.StatusOK, true,
-			fmt.Sprintf("with 10000 policies, which make %d values", 10000*(perKeys+1)), "too_big"},
-		{"as many values as allowed", keys(perKeys), policies(10000), http.StatusOK, false, "", "ok"},
+		{"as many policies as allowed, each read for 11 scope keys", keys(11), policies(maxScopePasses),
+			http.StatusOK, false, "", "ok"},
 		{"as many policies as allowed and no scope key read", "resource.domain == 'd'", policies(maxScopePasses),
 			http.StatusOK, false, "", "ok"},
 		{"status 503", keys(1), `{}`, http.StatusServiceUnavailable, true, "", "status"},

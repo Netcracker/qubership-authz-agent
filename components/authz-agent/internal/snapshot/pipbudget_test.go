@@ -24,11 +24,11 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
-// denseBody is a JSON list of about n bytes of empty lists ending in "x"
-// and name: a body whose decoded answer is many times its size, about 54
-// MiB by the estimate of the agent for n of 3 MiB.
+// denseBody is a JSON list of about n bytes of empty objects ending in "x"
+// and name: a body whose decoded answer is many times its size, about 59
+// MiB by the estimate of the agent for n of 1.5 MiB.
 func denseBody(n int, name string) string {
-	return "[" + strings.Repeat("[],", (n-6)/3) + `"x","` + name + `"]`
+	return "[" + strings.Repeat("{},", (n-6)/3) + `"x","` + name + `"]`
 }
 
 // budgetPIPs declares the GENERAL PIPs subject.p1 to subject.p3 of tenant a,
@@ -62,8 +62,8 @@ func TestTheAnswersOfABulkRequestShareOneMemoryBudget(t *testing.T) {
 		size            int
 		wantFailed      bool
 	}{
-		{"three answers past the budget", all, 3 << 20, true},
-		{"two answers within the budget", "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x'", 3 << 20, false},
+		{"three answers past the budget", all, 3 << 19, true},
+		{"two answers within the budget", "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x'", 3 << 19, false},
 		{"three small answers", all, 30 << 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
