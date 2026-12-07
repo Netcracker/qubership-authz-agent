@@ -50,6 +50,59 @@ var (
 	errDuplicateID = &RequestError{Message: "Duplicate resource id in bulk request: resource ids must be unique"}
 )
 
+// errRepeatedKey, errInvalidText, and errNotJSON refuse a request body that
+// [decode], or the decoder of [array], cannot read. Each names the rule the
+// body breaks and quotes none of the body. A body that is not JSON keeps the
+// message "bad request", and the debug line of the refusal names the rule
+// through Err.
+var (
+	errRepeatedKey = &RequestError{Message: "The request body repeats a key within one JSON object. Send each key " +
+		"once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and " +
+		"the agent could decide about different resources."}
+	errInvalidText = &RequestError{Message: "The request body is not valid UTF-8, or it holds a \\u escape that " +
+		"is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic " +
+		"Multilingual Plane as a pair of \\u escapes."}
+	errNotJSON = &RequestError{Message: "bad request",
+		Err: errors.New("the request body is not JSON, or it nests deeper than 10000 levels")}
+)
+
+// malformed is the refusal of raw, a request body or a part of one that the
+// route cannot read: err is the error of [decode] or a [jsontext.Decoder]
+// that failed on it, or nil where the route refuses raw before reading it.
+// It names the first fault a strict JSON reader meets in raw: a repeated
+// key, or else invalid UTF-8 or a lone surrogate escape where raw is
+// otherwise JSON. JSON of a kind the route does not read, such as an array
+// where it reads an object, is "bad request".
+func malformed(raw []byte, err error) *RequestError {
+	if errors.Is(err, jsontext.ErrDuplicateName) {
+		return errRepeatedKey
+	}
+	fault := firstFault(raw)
+	switch {
+	case fault == nil:
+		return errBadRequest
+	case errors.Is(fault, jsontext.ErrDuplicateName):
+		return errRepeatedKey
+	case jsontext.Value(raw).IsValid(jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true)):
+		// the first fault is not a repeated key, so it is the text
+		return errInvalidText
+	}
+	return errNotJSON
+}
+
+// firstFault is the error of a strict JSON reader at the first fault of raw,
+// nil when raw is one JSON value.
+func firstFault(raw []byte) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.ReadValue(); err != nil {
+		return err
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return errors.Join(errors.New("more than one JSON value"), err)
+	}
+	return nil
+}
+
 // maxItems is the most items one check request may ask about: the elements
 // of a check/resource/bulk body, or the operations of every item of a
 // bulk/operations body together. A production bulk request carries 20 to 50
@@ -154,11 +207,12 @@ type v2Entry struct {
 }
 
 // CheckResource parses the body of the check/resource routes: an object
-// with type and operation, and an optional resource. A body that is
-// empty, or JSON that is neither an object nor null, is refused as "bad
-// request"; a type or operation that is absent, null, or "" is refused by
-// [required] with the name of the field, so a null body is refused for its
-// type. Only the top-level fields
+// with type and operation, and an optional resource. A body it cannot read
+// is refused as [malformed] says, which names a repeated key and invalid
+// text; an empty body, and any other value that is neither an object nor
+// null, is refused as "bad request". A type or operation that is absent,
+// null, or "" is refused by [required] with the name of the field, so a null
+// body is refused for its type. Only the top-level fields
 // count: a type inside the resource is not the type.
 func CheckResource(body []byte) ([]Resource, *RequestError) {
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -166,7 +220,7 @@ func CheckResource(body []byte) ([]Resource, *RequestError) {
 	}
 	var it checkItem
 	if err := decode(body, &it); err != nil {
-		return nil, errBadRequest
+		return nil, malformed(body, err)
 	}
 	r, err := it.resource()
 	if err != nil {
@@ -189,8 +243,8 @@ func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it checkItem
-		if decode(raw, &it) != nil {
-			return nil, nil, errBadRequest
+		if err := decode(raw, &it); err != nil {
+			return nil, nil, malformed(raw, err)
 		}
 		r, err := it.resource()
 		if err != nil {
@@ -228,8 +282,8 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var it operationsItem
-		if decode(raw, &it) != nil {
-			return nil, nil, errBadRequest
+		if err := decode(raw, &it); err != nil {
+			return nil, nil, malformed(raw, err)
 		}
 		if err := required("type", it.Type); err != nil {
 			return nil, nil, err
@@ -266,8 +320,8 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 		return nil, nil, errBadRequest
 	}
 	var b v2Body
-	if decode(body, &b) != nil {
-		return nil, nil, errBadRequest
+	if err := decode(body, &b); err != nil {
+		return nil, nil, malformed(body, err)
 	}
 	if err := required("type", b.Type); err != nil {
 		return nil, nil, err
@@ -291,8 +345,8 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	rawIDs := make([]json.RawMessage, 0, len(items))
 	for _, raw := range items {
 		var e v2Entry
-		if decode(raw, &e) != nil {
-			return nil, nil, errBadRequest
+		if err := decode(raw, &e); err != nil {
+			return nil, nil, malformed(raw, err)
 		}
 		ops, err := operations(e.Operations, maxItems-seen)
 		if err != nil {
@@ -418,18 +472,22 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 
 // array splits a JSON array into its elements, of which it keeps at most
 // limit: an array of more is refused with [errTooManyItems] after reading at
-// most one element past the limit, and a malformed one there is refused as
-// "bad request". Any other value, including an empty one, is refused as
-// "bad request".
+// most one element past the limit. A value it cannot read, up to that
+// element, is refused as [malformed] says, which names a repeated key and
+// invalid text; an empty value, and any other value that is not an array,
+// are refused as "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
+	if len(trimmed) == 0 {
 		return nil, errBadRequest
+	}
+	if trimmed[0] != '[' {
+		return nil, malformed(trimmed, nil)
 	}
 	// the decoder reads each element under the rules of [decode]
 	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
 	if _, err := dec.ReadToken(); err != nil {
-		return nil, errBadRequest
+		return nil, malformed(trimmed, err)
 	}
 	items := []json.RawMessage{}
 	for dec.PeekKind() != ']' {
@@ -437,22 +495,22 @@ func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 			// one more element makes the request too big; a comma with no
 			// element after it makes it malformed
 			if _, err := dec.ReadValue(); err != nil {
-				return nil, errBadRequest
+				return nil, malformed(trimmed, err)
 			}
 			return nil, errTooManyItems
 		}
 		item, err := dec.ReadValue()
 		if err != nil {
-			return nil, errBadRequest
+			return nil, malformed(trimmed, err)
 		}
 		// item points into the decoder's buffer, which the next read reuses
 		items = append(items, json.RawMessage(item.Clone()))
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return nil, errBadRequest
+		return nil, malformed(trimmed, err)
 	}
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, errBadRequest
+		return nil, malformed(trimmed, err)
 	}
 	return items, nil
 }

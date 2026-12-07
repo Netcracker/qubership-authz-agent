@@ -15,14 +15,17 @@
 package pull
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -30,10 +33,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
+
+	"authz-agent/internal/httpclient"
 )
 
 // policySets is a v3 policy-sets response; the puller hands it on as sent.
@@ -816,7 +822,7 @@ func TestPull_AFailedAnswerQuotesTheStartOfItsBody(t *testing.T) {
 // names the limit, rather than a cut document that fails to parse; an answer
 // of exactly the limit is read whole.
 func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
-	const limit = 64
+	const limit = 1 << 20
 	for _, path := range []string{"/access/v3/config/policySets", "/access/v3/config/pips"} {
 		for _, tc := range []struct {
 			size    int
@@ -837,10 +843,10 @@ func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
 				p.maxBody = limit
 				err := p.PullOnce(context.Background())
 				name := strings.TrimPrefix(path, "/access/v3/config/")
-				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds %d bytes, the limit of one policy "+
-					"source response, which bounds the memory a pull holds for one document; no setting raises it, so "+
-					"report to the maintainers of the agent that the %s of every tenant together exceed it",
-					name, srv.URL, path, limit, name)
+				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds 1 MiB (1048576 bytes), the limit of "+
+					"one policy source response. The limit bounds the memory one pull holds for one document, and no "+
+					"setting raises it. Report to the maintainers of the agent that the %s of all tenants together "+
+					"exceed it", name, srv.URL, path, name)
 				if tc.wantErr {
 					if err == nil || err.Error() != want || snaps.count() != 0 {
 						t.Errorf("PullOnce() = %v, %d loads; want %q and no load", err, snaps.count(), want)
@@ -1003,6 +1009,52 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 	}
 }
 
+// A read error of an answer at a url fetch hides names the kind of the
+// cause, not its text, which names the address and the port url.Parse took
+// from the part of the url that may hold a password: at a url a redirect
+// made, and at a configured url whose password holds a slash, so that its @
+// lies outside the user information.
+func TestPull_FetchNamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp",
+		Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 40000},
+		Addr:   &net.TCPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 123},
+		Err:    &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}
+	for _, tc := range []struct {
+		name, source, redirect string
+	}{
+		{"a url a redirect made", "http://pap:8080", "/m@x"},
+		{"a configured url with an @ outside the user information", "http://u:123/ss@pap:8080", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Config{SourceURL: tc.source, Interval: time.Hour}, nil, &recorder{})
+			p.client = httpclient.New(2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+				if tc.redirect != "" && strings.HasSuffix(r.URL.Path, "/x") {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.redirect}},
+						Body: http.NoBody, Request: r}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(failingReader{reset}), Request: r}, nil
+			}), nil)
+
+			_, err := p.fetch(context.Background(), "/x", "agent-token")
+
+			const want = "read response from " + httpclient.HiddenURL + ": connection reset by peer"
+			if err == nil || err.Error() != want {
+				t.Errorf("fetch of an answer that breaks off at %s%s: %v, want %q", tc.source, tc.redirect, err, want)
+			}
+		})
+	}
+}
+
+// roundTripper is an [http.RoundTripper] that answers every request with f.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// failingReader is a body whose every read fails with err.
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
 // Two failures have one cause when they fail at one step for one class of
 // cause, whatever the source wrote in its body: a 503 whose body carries a
 // fresh request id is one cause, a 503 after a refused connection another.
@@ -1073,21 +1125,51 @@ func TestPull_WarnsForEachLoadCauseAndKeysAnAnswerByItsOrigin(t *testing.T) {
 	}
 }
 
-// transportClass tells a name that is not found, a lookup that timed out,
-// and another DNS failure apart, so a change between them warns again.
-func TestTransportClassTellsTheDNSFailuresApart(t *testing.T) {
-	for _, tc := range []struct {
-		err  *net.DNSError
-		want string
-	}{
-		{&net.DNSError{Err: "no such host", Name: "a", IsNotFound: true}, "dns not found"},
-		{&net.DNSError{Err: "i/o timeout", Name: "a", IsTimeout: true}, "dns timeout"},
-		{&net.DNSError{Err: "server misbehaving", Name: "a"}, "dns"},
-	} {
-		if got := transportClass(fmt.Errorf("get: %w", tc.err)); got != tc.want {
-			t.Errorf("transportClass(%v) = %q, want %q", tc.err, got, tc.want)
-		}
+// A connection closed before the answer and a malformed answer are two
+// causes, and so are an answer cut short and a broken chunk; two malformed
+// answers that differ in their first bytes are one.
+func TestPull_TellsBrokenAnswersApartByTheirCause(t *testing.T) {
+	cut := "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"
+	chunked := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+	rec := &recorder{}
+	p := New(Config{Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, reply := range []string{"", "garbage\r\n\r\n", "rubbish\r\n\r\n", cut, chunked} {
+		p.cfg.SourceURL = rawServer(t, reply)
+		p.pull(context.Background())
 	}
+
+	var levels []string
+	for _, line := range rec.snapshot() {
+		level, _, _ := strings.Cut(line, ":")
+		levels = append(levels, level)
+	}
+	want := []string{"warn", "warn", "debug", "warn", "warn"}
+	if !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
+	}
+}
+
+// rawServer is the url of a TCP server that reads the head of each request,
+// writes reply as it is, and closes the connection.
+func rawServer(t *testing.T, reply string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = http.ReadRequest(bufio.NewReader(conn))
+			_, _ = io.WriteString(conn, reply)
+			_ = conn.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
 }
 
 // Two failures of one cause give one key however the source spells them: a

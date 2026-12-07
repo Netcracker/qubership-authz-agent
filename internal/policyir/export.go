@@ -114,11 +114,12 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // The export can show a tenant the sets and the PIP declarations of another
 // tenant under its own tenantId, and nothing in the export tells them apart
 // from the tenant's own. The tree keeps such an element apart instead of
-// failing the tenant. A top-level set becomes [PolicySet.Isolated] when another
-// top-level set of the tenant that applies has the same policySetId, or when a
-// policy, a rule, or a nested set in it names another
-// tenant. Such a set is read only to its policySetId, name, domain, externalId,
-// and target; no other key of it fails the tenant or is listed as dropped.
+// failing the tenant. A top-level set that applies becomes
+// [PolicySet.Isolated] when the tenant has another top-level set that applies
+// and has the same policySetId, or when a policy, a rule, or a nested set in it
+// names another tenant. Such a set is read only to its policySetId, name,
+// domain, externalId, and target; no other key of it fails the tenant or is
+// listed as dropped.
 // Top-level sets of one tenant and policySetId that are all identical are read
 // as the first of them, since whichever is the tenant's own decides alike. A
 // PIP name the tenant declares more than once becomes one declaration with
@@ -140,9 +141,9 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // own target gets the target true. So does a set or a policy the agent does not
 // evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
 // target holds a form [Tree.Unsupported] would list or a condition form the
-// reader refuses. The tree keeps any other target
-// of such a node, and the generator makes the target true where it does not
-// translate it. Each isolation is listed in [Export.Dropped].
+// reader refuses. The tree keeps any other target of such a node, and the
+// generator makes the target true where it does not translate it. Each
+// isolation is listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A
@@ -733,10 +734,26 @@ func blankReason(field string) string {
 	return "the " + field + " is blank"
 }
 
+// expected lists the values a field of the export accepts, as an error that
+// refuses another value ends: "expected A, B, or C". The empty value, which
+// stands for a field left out, is not listed.
+func expected[T ~string](values []T) string {
+	var names []string
+	for _, v := range values {
+		if v != "" {
+			names = append(names, string(v))
+		}
+	}
+	if len(names) > 1 {
+		names[len(names)-1] = "or " + names[len(names)-1]
+	}
+	return "expected " + strings.Join(names, ", ")
+}
+
 // algorithmOf reads the name of a combining algorithm.
 func algorithmOf(a string) (Algorithm, error) {
 	if !slices.Contains(algorithms, Algorithm(a)) {
-		return "", fmt.Errorf("combiningAlgorithm %s unknown", quoted(a))
+		return "", fmt.Errorf("combiningAlgorithm %s unknown; %s", quoted(a), expected(algorithms))
 	}
 	return Algorithm(a), nil
 }
@@ -918,7 +935,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		case it.CombiningAlgorithm == "":
 			ps.AlwaysFails = "iterate without a combiningAlgorithm"
 		case err != nil:
-			ps.AlwaysFails = "iterate " + clip(err.Error())
+			ps.AlwaysFails = "iterate " + middle(err.Error(), maxExcerpt)
 		default:
 			*cb.vars++
 			inner = fmt.Sprintf("iterate%d", *cb.vars)
@@ -1011,7 +1028,8 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 		r := &p.Rules[i]
 		effect := Effect(textOf(r.Effect))
 		if !slices.Contains(effects, effect) {
-			return nil, fmt.Errorf("rule %s: effect %s unknown", quoted(r.RuleID), quoted(string(effect)))
+			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.RuleID), quoted(string(effect)),
+				expected(effects))
 		}
 		preds := predicates(r)
 		out.Rules = append(out.Rules, &Rule{
@@ -1356,7 +1374,8 @@ func readPIP(raw json.RawMessage) (p *PIP, unknown []string, err error) {
 		p.Type = PIPGeneral
 	}
 	if !slices.Contains(pipTypes, p.Type) {
-		return nil, nil, fmt.Errorf("%s: pipType %s unknown", quoted(p.Name), quoted(string(p.Type)))
+		return nil, nil, fmt.Errorf("%s: pipType %s unknown; %s", quoted(p.Name), quoted(string(p.Type)),
+			expected(pipTypes))
 	}
 	var unsupported []string
 	switch h := present(e.Headers); {

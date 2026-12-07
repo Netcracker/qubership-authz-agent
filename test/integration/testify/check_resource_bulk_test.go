@@ -90,13 +90,14 @@ func (s *RuntimeSuite) TestCheckResourceBulk() {
 	})
 
 	// The agent refuses a check request of more than 1000 items, a limit
-	// legacy does not have.
+	// legacy does not have. The step checks that the message names the limit,
+	// not its wording, which the unit tests of the agent pin.
 	s.Step("check_resource_bulk.over_1000.400", func() {
 		h := incomingTokenHeader(s.validAdminToken)
 		code, b := s.postRaw("/access/v1/check/resource/bulk", h, bulkOpen(1001))
 		s.Require().Equal(400, code)
 		msg, _ := jsonObj(b)["message"].(string)
-		s.Assert().Contains(msg, "more than 1000 items", "got: %s", msg)
+		s.Assert().Regexp(`(^|\D)1000(\D|$)`, msg, "the refusal of 1001 items names the limit; got: %s", msg)
 	})
 
 	s.Step("check_resource_bulk.no_token.401", func() {

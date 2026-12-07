@@ -16,11 +16,14 @@ package tenantmanager
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -51,11 +54,55 @@ func TestLookup_ATransportErrorHoldsNoPassword(t *testing.T) {
 	}
 }
 
+// A read error of an answer at a url the lookup hides names the kind of the
+// cause, not its text, which names the address and the port url.Parse took
+// from the part of the url that may hold a password: at a url a redirect
+// made, and at a configured url whose password holds a slash, so that its @
+// lies outside the user information.
+func TestLookup_NamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp",
+		Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 40000},
+		Addr:   &net.TCPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 123},
+		Err:    &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}
+	for _, tc := range []struct {
+		name, base, redirect string
+	}{
+		{"a url a redirect made", "http://tenant-manager:8080", "/m@x"},
+		{"a configured url with an @ outside the user information", "http://u:123/ss@tenant-manager:8080", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := New(tc.base, 2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+				if tc.redirect != "" && r.URL.Path == LookupPath {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.redirect}},
+						Body: http.NoBody, Request: r}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(failingReader{reset}), Request: r}, nil
+			}))
+
+			id, err := client.Lookup(context.Background(), "acme")
+
+			const want = httpclient.HiddenURL + ": read the answer: connection reset by peer"
+			if err == nil || err.Error() != want {
+				t.Errorf("Lookup of an answer that breaks off at %s%s = %q, %v; want %q", tc.base, tc.redirect, id, err, want)
+			}
+		})
+	}
+}
+
+// roundTripper is an [http.RoundTripper] that answers every request with f.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// failingReader is a body whose every read fails with err.
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
 // A lookup follows a redirect on the origin of the configured url, and its
-// error names the url that answered, by its origin where a redirect made
-// it; a redirect to another host or port
-// gets no request and fails the lookup with an error that names the
-// configured url that redirected.
+// error names the url that answered, by its origin where a redirect made it;
+// a redirect to another host or port gets no request and fails the lookup
+// with an error that names the configured url that redirected.
 func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *testing.T) {
 	var other atomic.Int32
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

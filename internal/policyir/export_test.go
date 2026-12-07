@@ -674,9 +674,9 @@ func TestFromRegularIsolatesASetWithAnElementOfAnotherTenant(t *testing.T) {
 // tells the two apart. A top-level set that applies is isolated when the tenant
 // has another top-level set of its policySetId that applies, unless every such
 // set is identical to the first, which is then read alone; a set whose status
-// drops it is not read and isolates nothing. Identical means equal in every field and in the unknown keys, with the
-// spaces around a text cut. A set of the same policySetId in another tenant is
-// read as usual.
+// drops it is not read and isolates nothing. Identical means equal in every
+// field and in the unknown keys, with the spaces around a text cut. A set of
+// the same policySetId in another tenant is read as usual.
 func TestFromRegularIsolatesTheSetsOfAPolicySetIdATenantHasTwice(t *testing.T) {
 	t.Parallel()
 
@@ -1396,7 +1396,8 @@ func TestFromRegularNamesTheNodesAroundABadElement(t *testing.T) {
 	e := fromRegular(t, `[{"tenantId": "t", "policySetId": "top", "policySets": [{"policySetId": "mid",
 		"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "PERMIT"}]}]}]}]`, `[]`)
 
-	want := `policy set 0 "top": policy set "mid": policy "p": rule "r": effect "PERMIT" unknown`
+	want := `policy set 0 "top": policy set "mid": policy "p": rule "r": effect "PERMIT" unknown; ` +
+		`expected ALLOW, DENY, NOT_APPLICABLE, or USE_FILTER_CONDITION`
 	if err := e.Failed["t"]; err == nil || err.Error() != want {
 		t.Errorf("Failed[t] = %v, want %s", err, want)
 	}
@@ -1720,7 +1721,8 @@ func TestFromRegularMarksAnIterateLegacyNeverEvaluates(t *testing.T) {
 			`iterate foreach "subject.roles"`},
 		{"no algorithm", `{"foreach": "subject.permissionScope"}`, "iterate without a combiningAlgorithm"},
 		{"an unknown algorithm", `{"foreach": "subject.permissionScope", "combiningAlgorithm": "FIRST"}`,
-			`iterate combiningAlgorithm "FIRST" unknown`},
+			`iterate combiningAlgorithm "FIRST" unknown; expected DENY_OVERRIDES, PERMIT_OVERRIDES, ` +
+				`DENY_UNLESS_PERMIT, or PERMIT_UNLESS_DENY`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1762,7 +1764,8 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		wantErr string
 	}{
 		{"an unknown set algorithm", `[{"tenantId": "bad", "combiningAlgorithm": "FIRST_APPLICABLE"}]`, `[]`,
-			`combiningAlgorithm "FIRST_APPLICABLE" unknown`},
+			`combiningAlgorithm "FIRST_APPLICABLE" unknown; expected DENY_OVERRIDES, PERMIT_OVERRIDES, ` +
+				`DENY_UNLESS_PERMIT, or PERMIT_UNLESS_DENY`},
 		{"an unknown effect", `[{"tenantId": "bad", "policies": [{"rules": [{"effect": "PERMIT"}]}]}]`, `[]`,
 			`effect "PERMIT" unknown`},
 		{"a target that is not a string", `[{"tenantId": "bad", "target": 5}]`, `[]`, "target"},
@@ -1773,7 +1776,7 @@ func TestFromRegularFailsOnlyTheTenantOfABadElement(t *testing.T) {
 		{"a policy target that is an array", `[{"tenantId": "bad", "policies": [{"target": [true]}]}]`, `[]`,
 			"policies.target"},
 		{"an unknown pipType", `[]`, `[{"tenantId": "bad", "name": "subject.x", "pipType": "ENTITLEMENT"}]`,
-			`pipType "ENTITLEMENT" unknown`},
+			`pipType "ENTITLEMENT" unknown; expected GENERAL, FILTERED, HEADER, TOKEN, MAPPING, or PERMISSION_SCOPE`},
 		{"a PIP name shorter than subject.", `[]`, `[{"tenantId": "bad", "name": "x", "pipType": "TOKEN"}]`,
 			"lacks the subject. prefix"},
 		{"a PIP with no name", `[]`, `[{"tenantId": "bad", "pipType": "TOKEN"}]`, "no name"},
@@ -2014,7 +2017,7 @@ func TestFromRegularCutsTheIDsAndValuesTheErrorOfATenantQuotes(t *testing.T) {
 		"policies": [{"policyId": "`+long("p")+`", "combiningAlgorithm": "DENY_OVERRIDES",
 		"rules": [{"ruleId": "`+long("r")+`", "effect": "`+long("E")+`"}]}]}]}]`, `[]`)
 	want := `policy set 0 "s": policy set ` + cut("n") + `: policy ` + cut("p") + `: rule ` + cut("r") +
-		`: effect ` + cut("E") + ` unknown`
+		`: effect ` + cut("E") + ` unknown; expected ALLOW, DENY, NOT_APPLICABLE, or USE_FILTER_CONDITION`
 	if err, ok := e.Failed["t"]; !ok || err.Error() != want {
 		t.Errorf("Failed[t] = %v, want %s", err, want)
 	}

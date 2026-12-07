@@ -196,17 +196,17 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input)
 	return Result{Reason: ReasonDenied}, false, nil
 }
 
-// unknownReason names the sources a denial may rest on, in three groups: the
-// PIPs whose call failed anywhere in this decision request; the parts of the
-// snapshot that the agent cannot evaluate, except those only check/filter
-// reads;
-// and the sources in unread, which failed before evaluation. unread holds the
-// missing entitlements URL, a missing PERMISSION_SCOPE PIP, a failed read of
-// the scope, and the sources [regogen.Input.FailedSources] names. Called after
-// every item of a bulk request is done, it gives each item denied on an
-// unknown operand the same PIPs, whether or not that item read them. After the
-// names, separated by semicolons, come the causes of the calls that failed with
-// an answer ([regobuiltins.FailureCauses]).
+// unknownReason names the sources a denial may rest on, in one sorted list
+// without duplicates: the PIPs whose call failed anywhere in this decision
+// request, the parts of the snapshot that the agent cannot evaluate, except
+// those only check/filter reads, and the sources in unread, which failed
+// before evaluation. unread holds the missing entitlements URL, a missing
+// PERMISSION_SCOPE PIP, a failed read of the scope, and the sources
+// [regogen.Input.FailedSources] names. Called after every item of a bulk
+// request is done, it gives each item denied on an unknown operand the same
+// PIPs, whether or not that item read them. After the names, separated by
+// semicolons, come the causes of the calls that failed with an answer
+// ([regobuiltins.FailureCauses]).
 func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
 	names := slices.Concat(regobuiltins.FailedPIPs(ctx), unread)
 	causes := regobuiltins.FailureCauses(ctx)
