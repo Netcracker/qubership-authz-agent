@@ -91,8 +91,10 @@ func entRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
+			return answerRecord(bctx, EntRecordDecl.Name, q, resp, opts, func(failed func()) (Record, error) {
 				return sourceRecord(r, entResolve(bctx, resp, string(typ), as), failed), nil
+			}, func(failed func()) (Record, error) {
+				return sourceRecord(r, Resolved{State: spectables.StateError}, failed), nil
 			})
 		})
 }

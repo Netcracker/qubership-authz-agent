@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"unsafe"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -56,8 +57,8 @@ type Bulk struct {
 	mu    sync.Mutex
 	views map[any]*resourceView
 	// answers holds the record of each answer of a source the items have
-	// read, by the call and the options of the record ([answerRecord]); mu
-	// guards it.
+	// read, by the body of the answer, or by the call where it has none, and
+	// by the options of the record ([answerRecord]); mu guards it.
 	answers map[string]sharedAnswer
 	// keys holds the key of answers for each pair of a call and its options
 	// that the items have passed as objects ([Bulk.callKey]); mu guards it.
@@ -99,36 +100,138 @@ func (b *Bulk) callKey(q, opts *ast.Term) string {
 	return k
 }
 
+// recordKey returns the key of [Bulk.answers] for the record the built-in
+// fn reads with opts of resp, the answer to the call q. An answer of status
+// 200 with a body is named by the address and length of the text of its
+// body, which the calls under one cache that get equal bodies share
+// ([regobuiltins.Send]), so their items share one record; body is that text,
+// which the record keeps. Any other answer is named by its call, as
+// [Bulk.callKey] names it, and body is empty.
+func (b *Bulk) recordKey(fn string, q, resp, opts *ast.Term) (key, body string) {
+	if text, ok := answerBody(resp); ok {
+		return fmt.Sprintf("%s\x00body %p %d\x00", fn, unsafe.StringData(text), len(text)) + opts.String(), text
+	}
+	return fn + "\x00" + b.callKey(q, opts), ""
+}
+
+// answerBody returns the raw_body of resp, a response of nc.http.send, where
+// it is an answer of status 200 with a body that is not empty.
+func answerBody(resp *ast.Term) (string, bool) {
+	o, ok := resp.Value.(ast.Object)
+	if !ok || o.Get(ast.InternedTerm("error")) != nil {
+		return "", false
+	}
+	if st := o.Get(ast.InternedTerm("status_code")); st == nil || !st.Equal(ast.InternedTerm(200)) {
+		return "", false
+	}
+	t := o.Get(ast.InternedTerm("raw_body"))
+	if t == nil {
+		return "", false
+	}
+	text, ok := t.Value.(ast.String)
+	return string(text), ok && text != ""
+}
+
+// The heap, in bytes, that [termCost] counts for each part of a term beside
+// the bytes of its strings and numbers. With them termCost was measured,
+// once and by hand with runtime.ReadMemStats, at 1.3 to 1.9 times the heap of sets, arrays, and objects of 200000 strings or
+// numbers, short and long, and at 1.9 times the heap of the record of a list
+// of 5000 strings.
+const (
+	recordScalar  = 64
+	recordElement = 64
+	recordObject  = 256
+)
+
+// termCost estimates the heap t keeps: the bytes of each string and number,
+// recordScalar for each term, recordElement more for each element of an
+// array, a set, or an object, and recordObject for each set and object. A
+// term that t holds more than once, as the indexes of a record hold the
+// terms of its keys, counts once.
+func termCost(t *ast.Term) int {
+	seen := map[*ast.Term]bool{}
+	var cost func(t *ast.Term) int
+	cost = func(t *ast.Term) int {
+		if seen[t] {
+			return 0
+		}
+		seen[t] = true
+		n := recordScalar
+		switch v := t.Value.(type) {
+		case ast.String:
+			n += len(v)
+		case ast.Number:
+			n += len(v)
+		case *ast.Array:
+			v.Foreach(func(e *ast.Term) { n += recordElement + cost(e) })
+		case ast.Set:
+			n += recordObject
+			v.Foreach(func(e *ast.Term) { n += recordElement + cost(e) })
+		case ast.Object:
+			n += recordObject
+			v.Foreach(func(k, e *ast.Term) { n += recordElement + cost(k) + cost(e) })
+		}
+		return n
+	}
+	return cost(t)
+}
+
 // sharedAnswer is the record of an answer of a source as a term, and
-// whether the source failed, which every item that reads it notes.
+// whether the source failed, which every item that reads it notes. body is
+// the text of the answer where the key of the record names it by its
+// address, so that the address stays its own while the key is kept.
 type sharedAnswer struct {
 	term   *ast.Term
 	failed bool
+	body   string
 }
 
 // answer returns the term of the record of the answer key names, which
-// build makes and the items of a bulk request then share: the items that
-// send the same call receive the same answer, so its record does not depend
-// on the item. Items that read key at the same time before any record is
-// kept each run build, and every run gives the same record. failed runs for
-// each item that reads the answer of a failed source. An error of build is
-// returned and nothing is kept.
-func (b *Bulk) answer(key string, failed func(), build func(failed func()) (Record, error)) (*ast.Term, error) {
+// build makes and the items of a bulk request then share: the items whose
+// calls receive the same answer get the same record, so it does not depend on
+// the item. A new record counts against the memory of the answers of the
+// decision request of ctx ([regobuiltins.Charge]); one the limit refuses is
+// replaced by the record refused makes, which fails the source. Items that
+// read key at the same time before any record is kept each build one, and
+// the first kept serves them all: a later run gives its charge back and
+// returns the kept record, so the readers of one key agree on whether the
+// limit refused it. failed runs for each
+// item that reads the answer of a failed source. An error of build is
+// returned and nothing is kept. body is kept with the record ([sharedAnswer]).
+func (b *Bulk) answer(ctx context.Context, key, body, pip string, failed func(),
+	build, refused func(failed func()) (Record, error)) (*ast.Term, error) {
 	b.mu.Lock()
 	a, ok := b.answers[key]
 	b.mu.Unlock()
 	if !ok {
+		a.body = body
 		rec, err := build(func() { a.failed = true })
 		if err != nil {
 			return nil, err
 		}
 		a.term = rec.term()
-		b.mu.Lock()
-		if b.answers == nil {
-			b.answers = make(map[string]sharedAnswer)
+		charged := termCost(a.term)
+		if !regobuiltins.Charge(ctx, pip, charged) {
+			charged = 0
+			a.failed = false
+			rec, err = refused(func() { a.failed = true })
+			if err != nil {
+				return nil, err
+			}
+			a.term = rec.term()
 		}
-		b.answers[key] = a
+		b.mu.Lock()
+		if kept, ok := b.answers[key]; ok {
+			a = kept
+		} else {
+			charged = 0
+			if b.answers == nil {
+				b.answers = make(map[string]sharedAnswer)
+			}
+			b.answers[key] = a
+		}
 		b.mu.Unlock()
+		regobuiltins.Uncharge(ctx, charged)
 	}
 	if a.failed {
 		failed()
