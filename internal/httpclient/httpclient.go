@@ -294,10 +294,12 @@ func (e *hiddenCause) Unwrap() error { return e.err }
 
 // ShownURL returns u without its user information, query, and fragment,
 // [Clip]ped, for a message: the query and the user information may carry
-// a value of the caller or a credential. It returns [HiddenURL] where u
-// holds an @ outside its user information, in the path, the query, or the
-// fragment: such a url may hold a password that [url.Parse] read as a
-// host, as in http://reader:123/x@host, whose host is reader:123.
+// a value of the caller or a credential. It returns [HiddenURL] where
+// [Hidden] reports u: where u holds an @ outside its user information, in
+// the path, the query, or the fragment, since such a url may hold a
+// password that [url.Parse] read as a host, as in http://reader:123/x@host,
+// whose host is reader:123; and where u holds user information under a
+// scheme other than http and https, which this rule does not parse.
 func ShownURL(u *url.URL) string {
 	if Hidden(u) {
 		return HiddenURL

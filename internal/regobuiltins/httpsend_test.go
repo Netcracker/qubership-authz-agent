@@ -27,12 +27,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -594,6 +596,11 @@ func TestDecodedCost_CountsTheTextTwiceAndEachValue(t *testing.T) {
 		{`{ "a" : null }`, 28 + costObject + costMap + 2*costScalar + costMember},
 		{`[{},{"":[]}]`, 24 + costArray + 2*costObject + costMap + costScalar + costMember + costArray},
 		{`"abc`, 8 + costScalar},
+		{"\"\xff\xff\"", 8 + 2*2 + costScalar},
+		{"\"\xc3\"", 6 + 2 + costScalar},
+		{`"é"`, 8 + costScalar},
+		{`"\udc00"`, 16 + costScalar},
+		{"{\"\xff\":1}", 14 + 2 + costObject + costMap + 2*costScalar + costMember},
 	} {
 		if got := decodedCost([]byte(tc.raw)); got != tc.want {
 			t.Errorf("decodedCost(%s) = %d, want %d", tc.raw, got, tc.want)
@@ -623,7 +630,9 @@ func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
 		case "/b":
 			_, _ = w.Write([]byte(`"` + strings.Repeat("a", rest-2) + `"`))
 		default:
-			_, _ = w.Write([]byte(`"` + strings.Repeat("a", maxResponseBody-2) + `"`))
+			// the path in each body keeps the bodies distinct, so that none
+			// counts once for two calls
+			_, _ = w.Write([]byte(`"` + r.URL.Path + strings.Repeat("a", maxResponseBody-2-len(r.URL.Path)) + `"`))
 		}
 	})
 	var log records
@@ -2101,3 +2110,130 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 type oddError struct{ host string }
 
 func (e oddError) Error() string { return "odd failure at " + e.host }
+
+// sendAt is Send of a call of pip at url under ctx, with raise_error false.
+func sendAt(t *testing.T, ctx context.Context, url, pip string) *ast.Term {
+	t.Helper()
+	resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+url+`", "pip": "`+pip+`", "raise_error": false}`))
+	if err != nil {
+		t.Fatalf("Send %s: %v", url, err)
+	}
+	return resp
+}
+
+// A body equal to one a call of another url got before under the same
+// cache counts once and is not decoded again, whatever PIP called: of two
+// calls that get the same body, which takes over half of
+// maxRequestDecoded, both are answers, where a body that differs in one
+// byte fails with too_big. Each call records its own outcome, so a broken
+// body that two PIPs get warns of each.
+func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
+	half := "[" + strings.Repeat("[],", (5<<20)/3) + "[]]"
+	if decodedCost([]byte(half)) <= maxRequestDecoded/2 || decodedCost([]byte(half)) > maxRequestDecoded {
+		t.Fatalf("decodedCost of the body = %d, want over half of maxRequestDecoded and within it", decodedCost([]byte(half)))
+	}
+	bodies := map[string]string{"/a": half, "/b": half, "/c": strings.Replace(half, "[]]", "[0]]", 1),
+		"/bad1": "<html>", "/bad2": "<html>"}
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(bodies[r.URL.Path]))
+	})
+	var decodes atomic.Int32
+	decode := decodeBody
+	decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+		decodes.Add(1)
+		return decode(raw)
+	}
+	t.Cleanup(func() { decodeBody = decode })
+	var log records
+	h := &HTTP{Token: ownToken, Log: NewPIPLog(&log)}
+
+	ctx := WithCalls(h.Context(context.Background()))
+	for _, path := range []string{"/a", "/b"} {
+		if code := sendAt(t, ctx, srv.URL+path, "subject"+strings.ReplaceAll(path, "/", ".")).Get(ast.StringTerm("status_code")); code == nil || code.String() != "200" {
+			t.Errorf("call of %s after an equal body: status %v, want 200", path, code)
+		}
+	}
+	if n := decodes.Load(); n != 1 {
+		t.Errorf("decodings of two equal bodies = %d, want 1", n)
+	}
+	if e := sendAt(t, ctx, srv.URL+"/c", "subject.c").Get(ast.StringTerm("error")); e == nil ||
+		!strings.Contains(e.String(), "would take over 128 MiB") {
+		t.Errorf("call of /c, whose body differs in one byte: error %v, want too_big", e)
+	}
+
+	log = nil
+	ctx = WithCalls(h.Context(context.Background()))
+	sendAt(t, ctx, srv.URL+"/bad1", "subject.bad1")
+	sendAt(t, ctx, srv.URL+"/bad2", "subject.bad2")
+	for _, pip := range []string{"subject.bad1", "subject.bad2"} {
+		if !slices.ContainsFunc(log, func(r string) bool { return strings.HasPrefix(r, `warn: PIP "`+pip+`"`) }) {
+			t.Errorf("records =\n%s\nwant a warning of %s", strings.Join(log, "\n"), pip)
+		}
+	}
+	if got := FailedPIPs(ctx); !slices.Equal(got, []string{"subject.bad1", "subject.bad2"}) {
+		t.Errorf("FailedPIPs = %q, want both PIPs that got the broken body", got)
+	}
+}
+
+// Two calls of distinct urls that get equal bodies at once both decode them,
+// and the cache keeps one text and one answer: the call that keeps its body
+// second takes back its whole estimate, so the budget holds the estimate of
+// one body, or the length of one body that does not decode, and both
+// responses hold one string.
+func TestHTTPSend_KeepsOneOfEqualBodiesDecodedAtOnce(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"a body that decodes", `["x", ["y"]]`},
+		{"a body that does not decode", `["x", <html>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+			want := decodedCost([]byte(tc.body))
+			if answerOf([]byte(tc.body)).Failed {
+				want = len(tc.body)
+			}
+			var arrived sync.WaitGroup
+			arrived.Add(2)
+			decode := decodeBody
+			decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+				// both calls are in the decoder before either keeps its body
+				arrived.Done()
+				arrived.Wait()
+				return decode(raw)
+			}
+			t.Cleanup(func() { decodeBody = decode })
+			ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+
+			resps := make([]*ast.Term, 2)
+			var done sync.WaitGroup
+			for i, path := range []string{"/a", "/b"} {
+				done.Go(func() {
+					resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false}`))
+					if err != nil {
+						t.Errorf("Send %s: %v", path, err)
+					}
+					resps[i] = resp
+				})
+			}
+			done.Wait()
+
+			c := ctx.Value(callsKey{}).(*calls)
+			if c.decoded != want {
+				t.Errorf("budget taken = %d, want %d, the cost of one body", c.decoded, want)
+			}
+			text := func(resp *ast.Term) string {
+				if resp == nil {
+					return ""
+				}
+				s, _ := resp.Get(ast.StringTerm("raw_body")).Value.(ast.String)
+				return string(s)
+			}
+			a, b := text(resps[0]), text(resps[1])
+			if a != tc.body || b != tc.body || unsafe.StringData(a) != unsafe.StringData(b) {
+				t.Errorf("raw_body of the calls = %q at %p and %q at %p, want %q in one string",
+					a, unsafe.StringData(a), b, unsafe.StringData(b), tc.body)
+			}
+		})
+	}
+}
