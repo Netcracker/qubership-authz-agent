@@ -71,7 +71,7 @@ func TestCheckResource(t *testing.T) {
 		{"an empty body is a bad request", ``, nil, "bad request"},
 		{"a blank body is a bad request", " \n\t", nil, "bad request"},
 		{"an array body is a bad request", `[{"type":"ORDER","operation":"READ"}]`, nil, "bad request"},
-		{"a truncated body is a bad request", `{"type":"ORDER","operation":"READ"`, nil, "bad request"},
+		{"a truncated body cannot be read", `{"type":"ORDER","operation":"READ"`, nil, errUnreadable.Message},
 		{"a null body has no type", `null`, nil, "The request 'type' cannot be empty"},
 		{"an absent type is missing", `{"operation":"READ"}`, nil, "The request 'type' cannot be empty"},
 		{"an empty type is missing", `{"type":"","operation":"READ"}`, nil, "The request 'type' cannot be empty"},
@@ -145,7 +145,7 @@ func TestCheckResourceBulk(t *testing.T) {
 		{"an object body is a bad request", `{"type":"ORDER","operation":"READ"}`, nil, 0, "bad request"},
 		{"a null body is a bad request", `null`, nil, 0, "bad request"},
 		{"an empty body is a bad request", ``, nil, 0, "bad request"},
-		{"a truncated array is a bad request", `[{"type":"ORDER","operation":"READ"}`, nil, 0, "bad request"},
+		{"a truncated array cannot be read", `[{"type":"ORDER","operation":"READ"}`, nil, 0, errUnreadable.Message},
 		{"a capitalized ID is not the id", `[{"id":"a","type":"ORDER","operation":"READ"},{"ID":"a","type":"ORDER","operation":"READ"}]`,
 			[]string{"a", ""}, 2, ""},
 		{"a repeated key in an element is refused for the repeat",
@@ -335,46 +335,78 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 	}
 }
 
-// A body a route cannot read is refused for the first fault a strict JSON
-// reader meets in it, a repeated key included, whatever kind of value the
-// route reads; a value the strict reader accepts and the route does not read
-// is "bad request".
-func TestCheckResource_RefusesAnUnreadableBodyForItsFirstFault(t *testing.T) {
+// A body a route cannot read is refused for a repeated key, or for invalid
+// text, only where it breaks that rule alone; any other unreadable body is
+// refused with the message that lists every rule, whatever kind of value the
+// route reads. A value every rule allows and the route does not read is "bad
+// request".
+func TestCheckResource_NamesTheFaultOfABodyOnlyWhereItIsTheOnlyKind(t *testing.T) {
 	deep := strings.Repeat("[", 10001) + strings.Repeat("]", 10001)
 	cases := []struct {
 		name string
 		body string
 		want *RequestError
 	}{
-		{"a repeated key and then invalid UTF-8", "{\"a\":1,\"a\":\"\xff\"}", errRepeatedKey},
-		{"invalid UTF-8 and then a repeated key", "{\"a\":\"\xff\",\"b\":1,\"b\":2}", errInvalidText},
-		{"a repeated key and then a syntax error", `{"a":1,"a":2,]`, errRepeatedKey},
-		{"invalid UTF-8 and then a syntax error", "{\"a\":\"\xff\",]", errInvalidText},
-		{"a lone surrogate and then a syntax error", `{"a":"\ud800",]`, errInvalidText},
-		{"invalid UTF-8 and then an invalid escape in one string", "{\"a\":\"x\xff\\q\"}", errInvalidText},
-		{"an invalid escape and then invalid UTF-8 in one string", "{\"a\":\"\\qx\xff\"}", errNotJSON},
-		{"a lone surrogate that repeats an earlier key once replaced", `{"�":1,"\udc00":2}`, errInvalidText},
-		{"invalid UTF-8 that repeats an earlier key once replaced", "{\"�\":1,\"\xff\":2}", errInvalidText},
-		{"a repeated key and then a key that repeats one once replaced", "{\"a\":1,\"a\":2,\"�\":3,\"\xff\":4}", errRepeatedKey},
-		{"a body that ends inside a surrogate escape", `{"a":"\ud800`, errNotJSON},
-		{"a body that ends inside a UTF-8 sequence", "{\"a\":\"\xe2\x82", errNotJSON},
-		{"a body that ends after a lone low surrogate", `{"a":"\udc00`, errNotJSON},
-		{"a lone surrogate and then the end of the body", `{"a":"\ud800"`, errInvalidText},
-		{"a value after the body", "{} \"\xff\"", errNotJSON},
-		{"a syntax error and then a repeated key", `[1 2, {"a":1,"a":2}]`, errNotJSON},
-		{"a syntax error and then invalid UTF-8", "[1 2, \"\xff\"]", errNotJSON},
+		{"a repeated key", `{"a":1,"a":2}`, errRepeatedKey},
+		{"repeated keys in two objects", `{"a":{"b":1,"b":2},"c":3,"c":4}`, errRepeatedKey},
+		{"invalid UTF-8", "{\"a\":\"\xff\"}", errInvalidText},
+		{"a lone surrogate escape", `{"a":"\ud800"}`, errInvalidText},
+		{"invalid UTF-8 and a lone surrogate escape", "{\"a\":\"\xff\",\"b\":\"\\udc00\"}", errInvalidText},
 		{"a repeated key inside an array", `[{"a":1,"a":2}]`, errRepeatedKey},
 		{"a lone surrogate inside an array", `["\ud800"]`, errInvalidText},
+		{"a repeated key and then a syntax error", `{"a":1,"a":2,]`, errUnreadable},
+		{"a syntax error and then a repeated key", `[1 2, {"a":1,"a":2}]`, errUnreadable},
+		{"invalid UTF-8 and then a syntax error", "{\"a\":\"\xff\",]", errUnreadable},
+		{"a syntax error and then invalid UTF-8", "[1 2, \"\xff\"]", errUnreadable},
+		{"a lone surrogate and then a syntax error", `{"a":"\ud800",]`, errUnreadable},
+		{"a repeated key and then invalid UTF-8", "{\"a\":1,\"a\":\"\xff\"}", errUnreadable},
+		{"invalid UTF-8 and then a repeated key", "{\"a\":\"\xff\",\"b\":1,\"b\":2}", errUnreadable},
+		{"a lone surrogate that repeats an earlier key once replaced", `{"\uFFFD":1,"\udc00":2}`, errUnreadable},
+		{"a body that ends inside a string", `{"a":"b`, errUnreadable},
+		{"a body that ends inside a surrogate escape", `{"a":"\ud800`, errUnreadable},
+		{"a body that ends inside a UTF-8 sequence", "{\"a\":\"\xe2\x82", errUnreadable},
+		{"a lone low surrogate and then a cut escape", `{"a":"\udc00\u`, errUnreadable},
+		{"two JSON values", `{} {}`, errUnreadable},
+		{"text that is not JSON", `xyz`, errUnreadable},
+		{"an array nested deeper than 10000 levels", deep, errUnreadable},
 		{"an array of valid JSON", `[{"a":1}]`, errBadRequest},
-		{"two JSON values", `{} {}`, errNotJSON},
-		{"text that is not JSON", `xyz`, errNotJSON},
-		{"an array nested deeper than 10000 levels", deep, errNotJSON},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := CheckResource([]byte(tc.body))
 			if err != tc.want {
 				t.Errorf("CheckResource(%.40q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
+			}
+		})
+	}
+}
+
+// The bulk route skips only the whitespace JSON allows before its array, and
+// refuses the body it received: a vertical tab before a repeated key is a
+// body that is not JSON, as on the routes that read an object. A body of
+// other whitespace is not JSON on every route, not an empty body.
+func TestCheckResourceBulk_ClassifiesTheBodyItReceived(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want *RequestError
+	}{
+		{"a vertical tab before a repeated key", "\v[{\"a\":1,\"a\":2}]", errUnreadable},
+		{"JSON whitespace before a repeated key", " \t\n\r[{\"a\":1,\"a\":2}]", errRepeatedKey},
+		{"a body of JSON whitespace", " \t\n\r", errBadRequest},
+		{"a body of a vertical tab", "\v", errUnreadable},
+		{"a body of a no-break space", "\u00a0", errUnreadable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := CheckResourceBulk([]byte(tc.body)); err != tc.want {
+				t.Errorf("CheckResourceBulk(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
+			}
+			if _, err := CheckResource([]byte(tc.body)); tc.want != errBadRequest && err != tc.want {
+				t.Errorf("CheckResource(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
+			}
+			if _, _, err := CheckResourceBulkOperationsV2([]byte(tc.body)); tc.want != errBadRequest && err != tc.want {
+				t.Errorf("CheckResourceBulkOperationsV2(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
 		})
 	}
@@ -687,8 +719,8 @@ func TestArrayRefusesATextThatIsNotOneArray(t *testing.T) {
 	atLimit := `[` + repeat(`{"type":"T","operation":"R"}`, maxItems)
 	for _, body := range []string{`[{"type":"T","operation":"R"}] [1]`, `[{"type":"T","operation":"R"}`, `[1 2]`, `[1,]`,
 		atLimit + `,]`} {
-		if _, _, err := CheckResourceBulk([]byte(body)); message(err) != "bad request" {
-			t.Errorf("CheckResourceBulk(%.80s) error = %q, want %q", body, message(err), "bad request")
+		if _, _, err := CheckResourceBulk([]byte(body)); err != errUnreadable {
+			t.Errorf("CheckResourceBulk(%.80s) error = %v, want %v", body, describe(err), describe(errUnreadable))
 		}
 	}
 }
