@@ -902,7 +902,7 @@ func (in *Input) Value() ast.Value {
 	if in.bulk != nil {
 		return in.bulk.value(in)
 	}
-	o := fieldMaps(in.refs, func(r *Ref) (Record, bool) {
+	o := fieldMaps(in.refs, recordFields, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
 		return rec, ok && !r.Network && !r.Pass
 	})
@@ -933,11 +933,22 @@ func (in *Input) resourceMember() bool {
 // scope_passes, and scope_failed of the input's Value.
 func (in *Input) subjectMembers() [][2]*ast.Term {
 	passes := make([]*ast.Term, len(in.Passes))
-	for i, pass := range in.Passes {
-		passes[i] = ast.NewTerm(fieldMaps(in.refs, func(r *Ref) (Record, bool) {
-			rec, ok := pass[r.ID]
-			return rec, ok
-		}))
+	if len(in.Passes) > 0 {
+		// a pass holds the records of pass values alone, so it gets the
+		// maps of the fields the module reads of them and no other
+		var refs []*Ref
+		for _, r := range in.refs {
+			if r.Pass {
+				refs = append(refs, r)
+			}
+		}
+		fields := emittedFields(refs)
+		for i, pass := range in.Passes {
+			passes[i] = ast.NewTerm(fieldMaps(refs, fields, func(r *Ref) (Record, bool) {
+				rec, ok := pass[r.ID]
+				return rec, ok
+			}))
+		}
 	}
 	return [][2]*ast.Term{
 		{strTerm(memberFoldedRoles), strsTerm(in.FoldedRoles)},
@@ -948,11 +959,11 @@ func (in *Input) subjectMembers() [][2]*ast.Term {
 	}
 }
 
-// fieldMaps returns the object of the maps from a reference ID to a field of
-// its record, for each reference whose record rec gives.
-func fieldMaps(refs []*Ref, rec func(*Ref) (Record, bool)) ast.Object {
+// fieldMaps returns the object of the maps named fields from a reference ID
+// to a field of its record, for each reference whose record rec gives.
+func fieldMaps(refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) ast.Object {
 	o := ast.NewObject()
-	for f, v := range fieldObjects(refs, rec) {
+	for f, v := range fieldObjects(refs, fields, rec) {
 		o.Insert(strTerm(f), ast.NewTerm(v))
 	}
 	return o
@@ -1093,18 +1104,36 @@ func (r *Ref) parts() legacyvalue.Parts {
 }
 
 // fieldObjects returns the maps of [fieldMaps] by their names.
-func fieldObjects(refs []*Ref, rec func(*Ref) (Record, bool)) map[string]ast.Object {
-	fields := make(map[string]ast.Object, len(recordFields))
-	for _, f := range recordFields {
-		fields[f] = ast.NewObject()
+func fieldObjects(refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) map[string]ast.Object {
+	out := make(map[string]ast.Object, len(fields))
+	for _, f := range fields {
+		out[f] = ast.NewObject()
 	}
 	for _, r := range refs {
 		if rec, ok := rec(r); ok {
 			id := strTerm(r.ID)
-			rec.fields(r.emit, func(f string, v *ast.Term) { fields[f].Insert(id, v) })
+			rec.fields(r.emit, func(f string, v *ast.Term) {
+				if o, ok := out[f]; ok {
+					o.Insert(id, v)
+				}
+			})
 		}
 	}
-	return fields
+	return out
+}
+
+// emittedFields returns the names of recordFields that the module reads of
+// at least one of refs ([markEmitted]). A field the module reads with no
+// index is emitted for every reference, so the module finds every entry of
+// refs it reads in the map of such a field.
+func emittedFields(refs []*Ref) []string {
+	var out []string
+	for _, f := range recordFields {
+		if slices.ContainsFunc(refs, func(r *Ref) bool { return r.emit.has(f) }) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // fields calls put with each entry of the record that goes in a map of

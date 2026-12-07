@@ -136,7 +136,7 @@ func readEntitlements(t *testing.T, base string, timeout time.Duration) string {
 	if err != nil {
 		t.Fatalf("nc.http.send(%v): %v", q, err)
 	}
-	return resolvedText(entResolve(resp, "doc", []string{"r"}))
+	return resolvedText(entResolve(rego.BuiltinContext{}, resp, "doc", []string{"r"}))
 }
 
 // readPermissionScope reads the permission scope with ReadScope and returns

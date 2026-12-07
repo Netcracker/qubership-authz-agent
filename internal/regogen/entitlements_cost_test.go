@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-policy-agent/opa/v1/rego"
+
 	"authz-agent/internal/jsonvalue"
 )
 
@@ -52,7 +54,7 @@ func TestEntResolve_TimeGrowsLinearlyWithTheIDsOfTheAnswer(t *testing.T) {
 				best := time.Duration(math.MaxInt64)
 				for range 3 {
 					start := time.Now()
-					got := entResolve(resp, "doc", []string{"owner"})
+					got := entResolve(rego.BuiltinContext{}, resp, "doc", []string{"owner"})
 					best = min(best, time.Since(start))
 					if l, _ := got.Value.([]jsonvalue.Value); got.State != "VALUE" || len(l) != n {
 						t.Fatalf("entResolve over %d ids = %s with %d ids, want VALUE with %d", n, got.State, len(l), n)

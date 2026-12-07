@@ -3084,6 +3084,62 @@ func TestAFormTheAgentCannotExecuteRejectsTheTenant(t *testing.T) {
 	}
 }
 
+// The error of a tenant rejected for many forms names their count and the
+// first of them, and stays within one bounded text; /health lists them all.
+func TestTheErrorOfARejectedTenantNamesTheFirstFormAndTheCount(t *testing.T) {
+	generate := func(rules int) error {
+		var rs []string
+		for i := range rules {
+			rs = append(rs, fmt.Sprintf(`{"ruleId": "r%d", "target": "true",
+				"condition": "resource.a[(@.length-1)] == 'x'", "effect": "ALLOW", "tenantId": "t1"}`, i))
+		}
+		sets := `{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+			"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "rules": [` + strings.Join(rs, ",") + `]}]}]}`
+		exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		_, err = Generate(exp.Trees["t1"], table(t), DefaultOptions())
+		return err
+	}
+	t.Run("one form", func(t *testing.T) {
+		want := `the tenant has a form the agent cannot execute: set "s1" > policy "p1" > rule "r0" > ` +
+			`condition: jsonpath: resource.a[(@.length-1)]`
+		if err := generate(1); err == nil || err.Error() != want {
+			t.Errorf("Generate error = %v, want %s", err, want)
+		}
+	})
+	t.Run("2000 forms", func(t *testing.T) {
+		err := generate(2000)
+		var rej *RejectedError
+		if !errors.As(err, &rej) {
+			t.Fatalf("Generate error = %v, want a *RejectedError", err)
+		}
+		if len(rej.Rejections) != 2000 {
+			t.Errorf("len(Rejections) = %d, want 2000", len(rej.Rejections))
+		}
+		want := `the tenant has 2000 forms the agent cannot execute, listed under rejected.forms in /health; ` +
+			`the first is set "s1" > policy "p1" > rule "r0" > condition: jsonpath: resource.a[(@.length-1)]`
+		if got := err.Error(); got != want {
+			t.Errorf("Error() of %d bytes = %.300s, want %s", len(got), got, want)
+		}
+	})
+	for _, n := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d forms of %d bytes", n, 3*policyir.MaxText), func(t *testing.T) {
+			long := policyir.Text(strings.Repeat("x", 3*policyir.MaxText))
+			rej := &RejectedError{}
+			for range n {
+				rej.Rejections = append(rej.Rejections, Rejection{Where: "set \"s1\"", Form: policyir.FormJSONPath, Text: long})
+			}
+			if got := len(rej.Error()); got > policyir.MaxText {
+				t.Errorf("len(Error()) = %d, want at most %d", got, policyir.MaxText)
+			}
+		})
+	}
+}
+
 // A set nested deeper than 8 levels rejects the tenant in the module and in
 // the filter alike, and a chain of 8 sets generates.
 func TestASetNestedTooDeepRejectsTheTenant(t *testing.T) {

@@ -313,29 +313,23 @@ func (g *gen) operandKind(o policyir.Operand) (kind spectables.Kind, network, de
 		}
 		return resourceKind(specPath(o)), false, true, nil
 	case policyir.Subject:
+		if o.Attr == policyir.SubjectPermissions {
+			if rej := g.readMappings(g.conditionSite()); len(rej) > 0 {
+				return "", false, true, &RejectedError{Rejections: rej}
+			}
+		}
 		return spectables.Kind("subj." + string(o.Attr)), false, true, nil
 	case policyir.Entitled:
 		return spectables.KindEntitled, true, true, nil
 	case policyir.PIPRef:
-		pip, ok := g.tree.PIP(o.Name)
-		switch {
-		case !ok:
-			g.fail(Failure{Set: policyir.Clip(g.where.set), PIP: policyir.Clip(o.Name), Reason: "not declared"})
-			return "", false, false, nil
-		case pip.Isolated != "":
-			g.fail(Failure{Set: policyir.Clip(g.where.set), PIP: policyir.Clip(o.Name),
-				Reason: policyir.Excerpt("isolated: " + pip.Isolated)})
-			return "", false, false, nil
-		case pip.Type == policyir.PIPPermissionScope:
-			// a PERMISSION_SCOPE PIP gives its grants to an iterate and no
-			// value to a reference, which reads it as a failed PIP
-			g.fail(Failure{Set: policyir.Clip(g.where.set), PIP: policyir.Clip(o.Name),
-				Reason: "a condition reads a PERMISSION_SCOPE PIP only by a key, as subject.permissionScope.<key>"})
+		fit, declared, rej := g.readOperand(o.Name)
+		if !declared {
 			return "", false, false, nil
 		}
-		if rej := g.pipSource(pip, g.where.set, g.whereText()); len(rej) > 0 {
+		if len(rej) > 0 {
 			return "", false, true, &RejectedError{Rejections: rej}
 		}
+		pip := fit.decl
 		switch pip.Type {
 		case policyir.PIPGeneral, "":
 			return spectables.KindPIPGeneral, true, true, nil

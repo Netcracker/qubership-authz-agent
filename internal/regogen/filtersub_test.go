@@ -612,7 +612,7 @@ func TestACustomParameterFailsTheFilterWhereItsSourceIsInError(t *testing.T) {
 			[]jsonvalue.Value{"r"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &substituter{req: &Request{Values: map[string]Resolved{specKey("subj", "roles"): tc.roles}}}
+			s := &substituter{m: &Module{}, req: &Request{Values: map[string]Resolved{specKey("subj", "roles"): tc.roles}}}
 			got, err := s.param(`"subject.roles"`, -1)
 			if !errors.Is(err, tc.wantErr) || !reflect.DeepEqual(got, tc.want) {
 				t.Errorf(`param("subject.roles") = %v, %v, want %v, %v`, got, err, tc.want, tc.wantErr)

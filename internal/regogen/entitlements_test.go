@@ -86,7 +86,7 @@ func TestEntResolve_ReadsTheIDsOfTheNamedReferences(t *testing.T) {
 			ast.Item(ast.StringTerm("error"), ast.ObjectTerm())), Resolved{State: "ERROR"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := entResolve(tc.resp, "order", []string{"owner"}); !reflect.DeepEqual(got, tc.want) {
+			if got := entResolve(rego.BuiltinContext{}, tc.resp, "order", []string{"owner"}); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("entResolve = %+v, want %+v", got, tc.want)
 			}
 		})

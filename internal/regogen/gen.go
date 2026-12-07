@@ -23,7 +23,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 
@@ -128,13 +127,10 @@ type Module struct {
 	// PIP, whose url [Module.ReadScope] calls; nil for none.
 	mappings []*policyir.PIP
 	scopePIP *policyir.PIP
-	// mapIx indexes the tables of mappings, built at the first request that
-	// reads them ([Module.permissions]).
-	mapOnce sync.Once
-	mapIx   *mappingIndex
-
-	ixOnce sync.Once
-	ix     *groupIndex
+	// mapIx indexes the tables of mappings, and ix the subject groups; both
+	// are built with the module, so a request only reads them.
+	mapIx *mappingIndex
+	ix    *groupIndex
 
 	// filter is the tree a module of [GenerateFilter] answers the statuses
 	// of; nil for a module of [Generate].
@@ -296,8 +292,14 @@ type gen struct {
 	failures []Failure
 	// failureAt indexes failures by the Failure with Filter unset.
 	failureAt map[Failure]int
-	// pipFits holds what fitPIP found in each declaration.
+	// pipFits holds what fitPIP found in each declaration, and mapFit what
+	// fitMappings found in the mapping tables, nil until a place reads them.
 	pipFits map[pipFitKey]pipFit
+	mapFit  *pipFit
+	// mapIx indexes the tenant's mapping tables ([gen.mappingIndex]).
+	mapIx *mappingIndex
+	// hasMapping caches [gen.mapped].
+	hasMapping *bool
 
 	uncertainMemo    map[*node]bool
 	failsMemo        map[*node]bool
@@ -562,16 +564,8 @@ func (g *gen) decisions() error {
 func (g *gen) newModule() *Module {
 	tree := g.tree
 	m := &Module{Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
-		Failures: g.failures, pips: tree.PIP}
-	for _, p := range tree.PIPs {
-		switch {
-		case p.Isolated != "":
-		case p.Type == policyir.PIPMapping:
-			m.mappings = append(m.mappings, p)
-		case p.Type == policyir.PIPPermissionScope && m.scopePIP == nil:
-			m.scopePIP = p
-		}
-	}
+		Failures: g.failures, pips: tree.PIP, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
+		mapIx: g.mappingIndex(), ix: newGroupIndex(g.groups)}
 	for _, r := range g.refList {
 		if r.pip == nil {
 			continue
@@ -824,6 +818,7 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 		// the passes combine by the iterate's: the set's node is the one kid
 		// of the iterate's node, and its subtree reads the pass.
 		g.stats.Iterates++
+		g.readScope(s.ID)
 		saved := g.pass
 		g.pass = true
 		defer func() { g.pass = saved }()
@@ -1617,8 +1612,8 @@ func (g *gen) rowTarget(t *cond) bool {
 // false and not unknown through a failed source ([failedFalse]), or where
 // a disjunct is not false and none of its leaves failed on the request
 // ([failedFalseInDisjunct]); sureDeny holds only where the target is true or
-// unknown through a failed source (R10), and sureDenySkipFailed only where
-// it is true.
+// unknown through a failed source (ADR-0099 R10), and sureDenySkipFailed
+// only where it is true.
 func (g *gen) targetRail(t *cond, f nodeFlag) dnf {
 	if f.hi && g.rowTarget(t) {
 		if f.out == outPermit {
@@ -1692,15 +1687,7 @@ func (c *cond) build() {
 	}
 	c.t = union(ts...)
 	for i, grp := range c.groups {
-		if g.opt.Groups {
-			alts[i] = g.groupedF(grp)
-			continue
-		}
-		lf := make([]dnf, len(grp))
-		for j, l := range grp {
-			lf[j] = l.f
-		}
-		alts[i] = union(lf...)
+		alts[i] = c.disjunctF(grp)
 	}
 	c.f = g.productAll(alts)
 }
@@ -1774,9 +1761,9 @@ func (c *cond) notFalse(r failedReading) dnf {
 	return d
 }
 
-// disjunctF is the false rail of the disjunct of the leaves grp in the form
-// [cond.build] gives it, so a subject-only leaf is read through its subject
-// group.
+// disjunctF is the false rail of the disjunct of the leaves grp: the union
+// of their false rails, with [Options.Groups] read through one subject group
+// for the subject-only leaves ([gen.groupedF]).
 func (c *cond) disjunctF(grp []leafRails) dnf {
 	if c.g.opt.Groups {
 		return c.g.groupedF(grp)

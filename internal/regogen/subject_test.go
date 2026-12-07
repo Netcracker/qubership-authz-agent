@@ -353,9 +353,9 @@ func TestSubjectApplyFeedsTheModule(t *testing.T) {
 
 // A claim the legacy service reads as no value decides a rule as that value
 // does: a name that is a number is NULL to an ALLOW rule and to a DENY rule,
-// a null sub is NULL to an ALLOW rule, and missing or null roles fail IS EMPTY
-// and IS NOT EMPTY in a DENY rule, while an empty role list makes IS NOT EMPTY
-// false there.
+// a null sub is NULL to an ALLOW rule, and in a DENY rule roles without
+// realm_access fail IS EMPTY and null roles fail IS NOT EMPTY, while an
+// empty role list makes IS NOT EMPTY false there.
 func TestSubjectApplyDecidesAClaimWithoutAValue(t *testing.T) {
 	for _, tc := range []struct {
 		name, algorithm, effect, condition, claims string

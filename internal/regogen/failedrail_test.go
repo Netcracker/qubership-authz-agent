@@ -1439,7 +1439,7 @@ func TestATargetOverAFailedPIPInTwoPassesMakesTheDecisionUnknown(t *testing.T) {
 	// and the pass in domain b permits only where the target holds there,
 	// so the read is permitted where the target holds only in domain b. It
 	// is unknown where the target reads the failed PIP in two passes, and
-	// the denial of R10 where it reads it in one
+	// the denial of ADR-0099 R10 where it reads it in one
 	read := railSet("w", railReadOnly, "DENY_OVERRIDES",
 		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "PERMIT_OVERRIDES"}`, nil,
 		railSet("s", "true", "DENY_UNLESS_PERMIT", "", nil, inner))
@@ -1863,7 +1863,8 @@ func TestARuleConditionOverAnUnknownDecisionUnderAFailedTargetMayPermit(t *testi
 	knownOther := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT", "",
 		[]string{railAllowPolicy})
 	// the decision of an iterate whose pass permits under a target over the
-	// failed PIP: R10 reads that target, so the decision is a known denial
+	// failed PIP: ADR-0099 R10 reads that target, so the decision is a known
+	// denial
 	failedInPass := railSet("o", "resourceType == 'doc' AND operation == 'other'", "DENY_UNLESS_PERMIT",
 		`{"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"}`,
 		[]string{railStrictPolicy("op", "subject.g == 'x'", "")})

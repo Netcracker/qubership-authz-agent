@@ -270,50 +270,39 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	return v, err
 }
 
-// resolve is [substituter.source] without the cache.
+// resolve is [substituter.source] without the cache. What the declarations
+// decide about the source of expr is [placeholderSource]'s; a source they
+// leave to the request is read from it.
 func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
-	if expr == "resourceType" {
+	fit, kind := placeholderSource(expr, pass >= 0, len(s.m.mappings) > 0, s.m.pips)
+	if fit.state != "" {
+		return filterValue(fit.src, Resolved{State: fit.state}, kind, expr)
+	}
+	switch fit.src {
+	case nvResourceType:
 		return sourceValue{kind: valScalar, text: legacyvalue.FilterText(s.req.Body.ResourceType)}, nil
-	}
-	name, ok := strings.CutPrefix(expr, "subject.")
-	if !ok {
-		return filterValue(nvUndeclared, Resolved{State: spectables.StateAbsent}, valScalar, expr)
-	}
-	switch name {
-	case "id", "name", "type":
-		return filterValue(nvSubjectScalar, s.req.Values[specKey("subj", name)], valScalar, expr)
-	case "roles":
-		return filterValue(nvSubjectRoles, s.req.Values[specKey("subj", name)], valList, expr)
-	case "scopes":
-		return filterValue(nvSubjectScopes, s.req.Values[specKey("subj", name)], valList, expr)
-	case "permissions":
+	case nvPermissions:
 		if s.permissions == nil {
 			v := s.m.permissions(s.req)
 			s.permissions = &v
 		}
-		sv, err := filterValue(nvPermissions, *s.permissions, valUUID, expr)
+		sv, err := filterValue(nvPermissions, *s.permissions, kind, expr)
 		sv.items = dedupe(sv.items)
 		return sv, err
-	}
-	if key, ok := strings.CutPrefix(name, "permissionScope."); ok {
-		sv, err := filterValue(nvScopeKey, s.req.Scope.key(pass, key), valList, expr)
+	case nvScopeKey:
+		sv, err := filterValue(nvScopeKey, s.req.Scope.key(pass, strings.TrimPrefix(expr, "subject.permissionScope.")),
+			kind, expr)
 		sv.items = dedupe(sv.items)
 		return sv, err
+	case nvHeader:
+		return filterValue(nvHeader, headerPIP(fit.decl, s.req.Headers), kind, expr)
+	case nvToken:
+		return filterValue(nvToken, tokenPIP(fit.decl, s.req.Claims), kind, expr)
+	case nvRemote:
+		return s.generalValue(fit.decl, expr)
 	}
-	decl, ok := s.m.pips(expr)
-	if !ok || decl.Isolated != "" {
-		return filterValue(nvUndeclared, Resolved{State: spectables.StateAbsent}, valScalar, expr)
-	}
-	switch decl.Type {
-	case policyir.PIPHeader:
-		return filterValue(nvHeader, headerPIP(decl, s.req.Headers), valUUID, expr)
-	case policyir.PIPToken:
-		return filterValue(nvToken, tokenPIP(decl, s.req.Claims), valUUID, expr)
-	case policyir.PIPGeneral, policyir.PIPFiltered:
-		return s.generalValue(decl, expr)
-	}
-	// a MAPPING PIP by its own name reads as ABSENT, as in a condition
-	return filterValue(nvUndeclared, Resolved{State: spectables.StateAbsent}, valScalar, expr)
+	// an attribute of the subject itself
+	return filterValue(fit.src, s.req.Values[specKey("subj", strings.TrimPrefix(expr, "subject."))], kind, expr)
 }
 
 // filterValue is the value of the placeholder expr, whose source src the
@@ -461,11 +450,12 @@ func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 
 // paramWord returns the placeholder that the customPredicate parameter
 // written as raw reads, as [substituter.param] reads it, or, where it reads
-// none, an empty word and the value it goes in as.
+// none, an empty word and the value it goes in as. A parameter that fails
+// the filter wherever its rule is reached gives a [paramFault].
 func paramWord(raw string) (word string, v jsonvalue.Value, err error) {
 	v, err = jsonvalue.Decode([]byte(raw))
 	if err != nil {
-		return "", nil, errDenyAll
+		return "", nil, paramFault("is not JSON")
 	}
 	var src string
 	switch x := v.(type) {
@@ -475,13 +465,15 @@ func paramWord(raw string) (word string, v jsonvalue.Value, err error) {
 		src = string(x)
 	case string:
 		src = x
+	case []jsonvalue.Value:
+		return "", nil, paramFault("is a list")
 	default:
-		return "", nil, errDenyAll
+		return "", nil, paramFault("is an object")
 	}
 	word, _, _ = strings.Cut(src, " ")
 	switch {
 	case word == "":
-		return "", nil, errDenyAll
+		return "", nil, paramFault("has an empty first word, which names no source")
 	case word == "resource":
 		return "", word, nil
 	case !strings.HasPrefix(word, "subject.") && word != "resourceType":
@@ -489,6 +481,16 @@ func paramWord(raw string) (word string, v jsonvalue.Value, err error) {
 	}
 	return word, nil, nil
 }
+
+// paramFault says why a customPredicate parameter fails the filter wherever
+// its rule is reached, as the end of a sentence that names the parameter. It
+// matches [errDenyAll] under [errors.Is].
+type paramFault string
+
+func (f paramFault) Error() string { return string(f) }
+
+// Is reports whether target is errDenyAll.
+func (f paramFault) Is(target error) bool { return target == errDenyAll }
 
 // renderValue is the text of v in dialect d.
 func renderValue(v sourceValue, d policyir.Dialect) string {

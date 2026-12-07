@@ -15,9 +15,6 @@
 package regogen
 
 import (
-	"fmt"
-	"strings"
-
 	"authz-agent/internal/policyir"
 )
 
@@ -71,12 +68,19 @@ type RejectedError struct {
 	Rejections []Rejection
 }
 
+// Error names the one rejection, or the count of rejections and the first
+// of them; Rejections lists them all. The text holds at most
+// [policyir.MaxText] bytes, however many forms the tenant has.
 func (e *RejectedError) Error() string {
-	parts := make([]string, len(e.Rejections))
-	for i, r := range e.Rejections {
-		parts[i] = fmt.Sprintf("%s: %s: %s", r.Where, r.Form, r.Text)
+	if len(e.Rejections) == 0 {
+		return "the tenant has a form the agent cannot execute"
 	}
-	return "the tenant has a form the agent cannot execute: " + strings.Join(parts, "; ")
+	r := e.Rejections[0]
+	if len(e.Rejections) == 1 {
+		return string(policyir.Textf("the tenant has a form the agent cannot execute: %s: %s: %s", r.Where, r.Form, r.Text))
+	}
+	return string(policyir.Textf("the tenant has %d forms the agent cannot execute, listed under rejected.forms in "+
+		"/health; the first is %s: %s: %s", len(e.Rejections), r.Where, r.Form, r.Text))
 }
 
 // Failure is a part of the tenant that the agent cannot evaluate: the module

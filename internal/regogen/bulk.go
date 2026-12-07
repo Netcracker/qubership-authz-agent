@@ -344,7 +344,7 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 		}
 	}
 	b.fields = make(map[string]*ast.Term, len(recordFields))
-	for f, o := range fieldObjects(m.Refs, func(r *Ref) (Record, bool) {
+	for f, o := range fieldObjects(m.Refs, recordFields, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
 		return rec, ok && !r.Network && !r.Pass
 	}) {

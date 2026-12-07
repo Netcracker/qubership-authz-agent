@@ -310,7 +310,7 @@ names it the same way: `policy set b: policy p: isolated: ...`.
 In all of these, an ID or a name longer than its limit ([Limits](#limits)) is cut and followed by `…`, after the closing
 quote where the ID is quoted. A condition, a jsonPath, or an error that a reason or a form quotes keeps, where longer
 than its limit, its start and its end, with ` … ` between them. The reason of a failure and the text of a form are cut
-at their limit too. The `rejected` reason of a candidate is not cut: it names every form the candidate holds.
+at their limit too. The `rejected` reason of a candidate names how many forms the candidate holds and the first of them, cut at its limit; `rejected.forms` lists every form.
 
 ## The tenant of a request
 
@@ -395,6 +395,7 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
 | Body of a response of a PIP, the entitlements service, or the permission scope | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Policies of one answer of the permission scope, each one pass of every iterate | 10000 | none | The permission scope fails, so an iterate over it fails; the call counts under the outcome `ok` and writes no warning | `internal/regogen.maxScopePasses` |
 | Redirects one call follows: of a PIP, the entitlements service, the permission scope, the policy source, or tenant-manager | 5 | none | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
 | Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | none | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
 | Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
