@@ -890,7 +890,7 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		return rec.term(), nil
 	}
 	key, body := recordKey(fn, resp, opts)
-	return rs.answer(bctx.Context, key, q.String(), body, string(pip), failed, build, refused)
+	return rs.answer(bctx.Context, key, regobuiltins.CallKey(bctx.Context, q), body, string(pip), failed, build, refused)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of

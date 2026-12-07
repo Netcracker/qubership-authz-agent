@@ -113,6 +113,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v1/check/resource/bulk:
@@ -194,6 +196,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v1/check/resource/bulk/operations:
@@ -276,6 +280,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /preview/v1/check/resource/bulk/operations:
@@ -351,6 +357,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v1/check/filter:
@@ -430,6 +438,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v2/check/resource:
@@ -508,6 +518,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v2/check/resource/bulk/operations:
@@ -584,6 +596,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /preview/v2/check/resource/bulk/operations:
@@ -655,6 +669,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /access/v2/check/filter:
@@ -730,6 +746,8 @@ paths:
                   value: { "message": "Authorization token is missing" }
         '403':
           $ref: '#/components/responses/CallerTenantMismatch'
+        '413':
+          $ref: '#/components/responses/RequestBodyTooLarge'
         '503':
           $ref: '#/components/responses/DefaultTenantNotTranslated'
   /api-version:
@@ -787,6 +805,16 @@ components:
       scheme: bearer
       bearerFormat: JWT
   responses:
+    RequestBodyTooLarge:
+      description: |
+        The request body is longer than 4194304 bytes (4 MiB). The agent
+        answers before it reads the token or decodes the body, so no other check
+        runs. Send a smaller resource, or fewer items in one bulk request.
+      content:
+        text/plain:
+          schema:
+            type: string
+          example: Request Entity Too Large
     CallerTenantMismatch:
       description: |
         The token in `Authorization` is not an M2M token, and it may not ask
