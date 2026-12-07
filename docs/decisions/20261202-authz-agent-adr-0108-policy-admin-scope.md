@@ -92,7 +92,9 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
 - **R4** (`policy-admin`). authz-policy-admin serves `GET /api-version`.
 - **R5** (`policy-admin`). On a request with a method and a path under `/access/` or `/template/` that R2 and R3 do not
   list, authz-policy-admin changes no tenant configuration and answers with status 404 or 405. This holds on every
-  port of authz-policy-admin. A `HEAD` request to a path that R2 or R3 lists with `GET` is outside this rule.
+  port of authz-policy-admin. A `HEAD` request to a path that R2 or R3 lists with `GET` is outside this rule, and so is
+  a request that the HTTP server of authz-policy-admin refuses before it selects a route, because the request exceeds
+  a limit that the server applies to every request or because the server cannot read it as an HTTP request.
 
 #### Tenant configuration
 
@@ -121,8 +123,8 @@ The distribution routes stay because in-process evaluators stay, and they are th
 routes of R2 can set every element of a tenant configuration, so layers and templates would be a second way to change
 it, with storage and tests of their own (R6, R7). Writing in the background needs one writer among the replicas, and an
 installation without Kubernetes has no Kubernetes objects to read (R7, R8). A request that changes every tenant lets one
-write token erase them all (R9). One repository builds both services from one version of the reader and of the token
-packages (R1).
+write token erase them all (R9). A request that the HTTP server refuses before it selects a route reaches no route and
+changes nothing (R5). One repository builds both services from one version of the reader and of the token packages (R1).
 
 ### Alternatives considered
 
@@ -148,7 +150,8 @@ Positive:
 
 Negative:
 
-- A caller of a route under `/access/` or `/template/` that R2 and R3 do not list gets status 404 or 405 (R5).
+- A caller of a route under `/access/` or `/template/` that R2 and R3 do not list gets status 404 or 405, unless the
+  HTTP server refuses the request before it selects a route (R5).
 - A new tenant has no configuration until a service or a configuration tool loads one, and the agent denies its requests
   until then (R7, R8).
 - A change that should reach every tenant goes to each tenant configuration through a route of R2 (R7, R8).
