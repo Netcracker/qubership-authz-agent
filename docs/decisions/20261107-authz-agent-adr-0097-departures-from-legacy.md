@@ -124,13 +124,20 @@ meaning and only toward less access, and record every other departure in an ADR 
 #### The body of a check request
 
 - **R13** (`handler`). A body of `check/resource`, `check/resource/bulk`, or `check/resource/bulk/operations`, in v1
-  and in v2, is refused with 400 and the message `bad request`, before any decision is made, when it holds a key that appears
-  twice in one object at any depth, bytes that are not valid UTF-8, or a `\u` escape that is one half of a surrogate
-  pair without the other. The same key in two different objects is not a repeat. Keys are compared exactly, so `type`
-  and `Type` are two keys, and a repeated key is refused whether or not it names a field of the request. Legacy decides
-  a body with a repeated key on the last value of that key; the refusal is a check legacy does not make, under R6. The
-  goldens do not record the legacy answer to invalid UTF-8 or to an unpaired surrogate escape. A body that R12 refuses
-  too gets 400 with the message of either rule.
+  and in v2, is refused with 400, before any decision is made, when it holds a key that appears twice in one object at
+  any depth, bytes that are not valid UTF-8, or a `\u` escape that is one half of a surrogate pair without the other.
+  The same key in two different objects is not a repeat. Keys are compared exactly, so `type` and `Type` are two keys,
+  and a repeated key is refused whether or not it names a field of the request. Legacy decides a body with a repeated
+  key on the last value of that key; the refusal is a check legacy does not make, under R6. The goldens do not record
+  the legacy answer to invalid UTF-8 or to an unpaired surrogate escape.
+
+  The message of the 400 names the first fault a strict JSON reader meets in the body. A repeated key gets `The
+  request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated
+  key they read, so a proxy in front of the agent and the agent could decide about different resources.` Invalid
+  UTF-8 or an unpaired surrogate escape gets `The request body is not valid UTF-8, or it holds a \u escape that is
+  half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a
+  pair of \u escapes.` where the body is JSON apart from that text, and `bad request` otherwise. A body whose first
+  fault is a syntax error gets `bad request`. A body that R12 refuses too gets 400 with the message of either rule.
 
 ### Justification
 
