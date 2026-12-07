@@ -71,9 +71,10 @@ var (
 //
 // It names a repeated key, or invalid text (invalid UTF-8 or a lone surrogate
 // escape), only where raw breaks that rule alone: a reader that allows that
-// kind of fault reads raw whole as one JSON value. Any other raw that cannot be read gets
-// [errUnreadable], which lists every rule. JSON of a kind the route does not
-// read, such as an array where it reads an object, is "bad request".
+// kind of fault reads raw whole as one JSON value. Any other raw that cannot
+// be read gets [errUnreadable], which lists every rule. JSON of a kind the
+// route does not read, such as an array where it reads an object, is "bad
+// request".
 func malformed(raw []byte) *RequestError {
 	switch {
 	case reads(raw):
@@ -314,8 +315,8 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 // CheckResourceBulkOperationsV2 parses the body of the v2 bulk/operations
 // routes: an object with type and an entries array, each entry with a
 // non-empty operations array and an optional id and resource. The
-// resources and entries follow the v1 rules of
-// [CheckResourceBulkOperations] with the one type shared.
+// resources and entries follow the v1 rules of [CheckResourceBulkOperations]
+// with the one type shared.
 func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestError) {
 	if len(trimJSONSpace(body)) == 0 {
 		return nil, nil, errBadRequest
@@ -476,8 +477,8 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 // most one element past the limit.
 //
 // Where reading fails before that point, [malformed] chooses the refusal by
-// reading the whole of raw. An empty value, and any other value that is not an array,
-// is refused as "bad request".
+// reading the whole of raw. An empty value, and any other value that is not
+// an array, is refused as "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	trimmed := trimJSONSpace(raw)
 	if len(trimmed) == 0 {
