@@ -203,9 +203,11 @@ func TestTheItemsOfABulkRequestShareTheRecordOfAnEqualBody(t *testing.T) {
 // The records the inputs of a decision request keep count against the
 // memory of its answers: once the records of large distinct answers fill
 // it, the next input whose record would not fit is denied, its source noted
-// as failed, with a warning, while the inputs before it stand. This holds
-// for the items of a bulk request and for single inputs ([Project]) under
-// one cache of calls.
+// as failed, with a warning, while the inputs before it stand. The refused
+// record counts in authz_agent_pip_answers_refused_total under the reason
+// too_big_record, and every call of the source stays counted under the
+// outcome ok. This holds for the items of a bulk request and for single
+// inputs ([Project]) under one cache of calls.
 func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
 	keys := make([]string, 5000)
 	for i := range keys {
@@ -243,7 +245,43 @@ func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
 			if warned.Load() == 0 {
 				t.Errorf("warnings after input %d = 0, want one that the records do not fit", denied)
 			}
+			if got := refusedCount(t, h.Log, "", "subject.g", regobuiltins.RefusedTooBigRecord); got != 1 {
+				t.Errorf(`authz_agent_pip_answers_refused_total{pip="subject.g", reason="too_big_record"} = %v, want 1`, got)
+			}
+			if got := pipCallCount(t, h.Log, "subject.g", "ok"); got != float64(denied+1) {
+				t.Errorf(`authz_agent_pip_calls_total{pip="subject.g", outcome="ok"} = %v, want %d`, got, denied+1)
+			}
+			if got := pipCallCount(t, h.Log, "subject.g", "too_big"); got != 0 {
+				t.Errorf(`authz_agent_pip_calls_total{pip="subject.g", outcome="too_big"} = %v, want 0`, got)
+			}
 		})
+	}
+}
+
+// Two items that build the record of one answer at the same time and both
+// find a value of it too big to look up count one refusal: only the run
+// whose record is kept counts what was refused of it.
+func TestItemsThatRefuseOneAnswerAtOnceCountOneRefusal(t *testing.T) {
+	pipLog := regobuiltins.NewPIPLog(nil)
+	h := &regobuiltins.HTTP{Token: own, Log: pipLog}
+	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+	b := &records{}
+	refused := func(func(), func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
+	build := func(failed, tooBig func()) (Record, error) {
+		tooBig()
+		failed()
+		return Record{State: string(spectables.StateError)}, nil
+	}
+	if _, err := b.answer(ctx, "k", "", "subject.g", func() {}, func(f, tooBig func()) (Record, error) {
+		if _, err := b.answer(ctx, "k", "", "subject.g", func() {}, build, refused); err != nil {
+			return Record{}, err
+		}
+		return build(f, tooBig)
+	}, refused); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusedCount(t, pipLog, "", "subject.g", regobuiltins.RefusedIndex); got != 1 {
+		t.Errorf(`authz_agent_pip_answers_refused_total{pip="subject.g", reason="index"} = %v, want 1`, got)
 	}
 }
 
@@ -348,16 +386,16 @@ func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) 
 	const limit = 128 << 20
 	ctx := regobuiltins.WithCalls(context.Background())
 	b := &records{}
-	refused := func(func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
-	build := func(func()) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
+	refused := func(func(), func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
+	build := func(func(), func()) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
 	var inner *ast.Term
-	outer, err := b.answer(ctx, "k", "", "subject.g", func() {}, func(f func()) (Record, error) {
+	outer, err := b.answer(ctx, "k", "", "subject.g", func() {}, func(f, tooBig func()) (Record, error) {
 		var err error
 		inner, err = b.answer(ctx, "k", "", "subject.g", func() {}, build, refused)
 		if err != nil {
 			return Record{}, err
 		}
-		return build(f)
+		return build(f, tooBig)
 	}, refused)
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +404,7 @@ func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) 
 		t.Errorf("records of the two items = %v at %p and %v at %p, want the one kept first", outer, outer, inner, inner)
 	}
 	cost := termCost(inner)
-	if !regobuiltins.Charge(ctx, "subject.g", limit-cost) {
+	if !regobuiltins.Charge(ctx, limit-cost) {
 		t.Errorf("the rest of the limit after the two items, %d bytes, was refused: the record was charged more than once", limit-cost)
 	}
 }

@@ -55,6 +55,19 @@ const (
 	outcomeURL = "url"
 )
 
+// Reasons the agent refuses what it derives from an answer of a source after
+// the call counted under the outcome ok, the reason label of the refusals
+// counter of [PIPLog] ([NoteRefusedAnswer]). Each fails the source for the
+// decision request.
+const (
+	// RefusedTooBigRecord is a record that would take what the decision
+	// request keeps past [maxRequestDecoded] ([Charge]).
+	RefusedTooBigRecord = "too_big_record"
+	// RefusedIndex is a value whose index is too big to look up in linear
+	// time.
+	RefusedIndex = "index"
+)
+
 // Logger writes the records of [PIPLog] to the log of the service.
 type Logger interface {
 	Infof(format string, args ...any)
@@ -143,6 +156,7 @@ type sourceState struct {
 // A PIPLog is a [prometheus.Collector]; a nil *PIPLog records nothing.
 type PIPLog struct {
 	calls     *prometheus.CounterVec
+	refusals  *prometheus.CounterVec
 	redirects *prometheus.CounterVec
 	log       Logger
 	// now is [time.Now] outside tests.
@@ -172,9 +186,19 @@ func NewPIPLog(log Logger) *PIPLog {
 				"too_big (a body over 8 MiB, answers past 128 MiB of memory in one decision request, or a " +
 				"permission scope over the policies or values the agent reads), redirect (a redirect not followed), " +
 				"no_token (the agent has no token to present), or url (no call made, for a url or a value in it the " +
-				"agent refuses). Every outcome but ok fails the source. Equal calls of one decision request count " +
+				"agent refuses). Every outcome but ok fails the source; what the agent refuses of an ok answer " +
+				"is counted in authz_agent_pip_answers_refused_total. Equal calls of one decision request count " +
 				"once; a call whose decision request ended first, cancelled or past its deadline, is not counted.",
 		}, []string{"tenant", "pip", "outcome"}),
+		refusals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "authz_agent_pip_answers_refused_total",
+			Help: "Values of a PIP, the entitlements service, the permission scope, or the mapping tables that " +
+				"the agent read and then refused, which fails the source for the decision request though its " +
+				"call counted ok, by tenant, PIP, and reason: too_big_record (a record that would take what one " +
+				"decision request keeps past 128 MiB of memory) or index (a list of elements that are equal and " +
+				"written differently, too big to look up in linear time). Tells a source whose calls succeed " +
+				"from one whose answers the agent cannot use.",
+		}, []string{"tenant", "pip", "reason"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",
 			Help: "Redirects in answers of a PIP, the entitlements service, or the permission scope service, by " +
@@ -193,12 +217,14 @@ func NewPIPLog(log Logger) *PIPLog {
 // Describe implements [prometheus.Collector].
 func (r *PIPLog) Describe(ch chan<- *prometheus.Desc) {
 	r.calls.Describe(ch)
+	r.refusals.Describe(ch)
 	r.redirects.Describe(ch)
 }
 
 // Collect implements [prometheus.Collector].
 func (r *PIPLog) Collect(ch chan<- prometheus.Metric) {
 	r.calls.Collect(ch)
+	r.refusals.Collect(ch)
 	r.redirects.Collect(ch)
 }
 
@@ -298,12 +324,17 @@ func (r *PIPLog) due(src source, way string, report bool) bool {
 	return true
 }
 
-// unreadAnswer warns that src answered a call with status 200 and an answer
-// its caller cannot read, of the kind way, for why ([PIPLog.due]). It counts
-// nothing, since the call was counted ok, and leaves what the last record of
-// src reported as it is, so the next ok call writes no record of recovery.
-func (r *PIPLog) unreadAnswer(src source, way, why string) {
-	if r == nil || r.log == nil || !r.due(src, "answer "+way, false) {
+// refused counts what the agent refused of an answer of src for reason,
+// and warns of why at most once per recordInterval for each reason
+// ([PIPLog.due]). The call stays counted ok, and what the last record of src
+// reported stays as it is: the next ok call is not a recovery, since the
+// call that brought the refused answer was ok too.
+func (r *PIPLog) refused(src source, reason, why string) {
+	if r == nil {
+		return
+	}
+	r.refusals.WithLabelValues(src.tenant, src.pip, reason).Inc()
+	if r.log == nil || !r.due(src, "refused "+reason, false) {
 		return
 	}
 	r.log.Warnf("%s: %s", src, why)
@@ -343,16 +374,16 @@ func (r *PIPLog) unread(src source, u Unread) {
 	r.failed(src, outcome, "unread "+u.Way, func() string { return src.String() + ": " + u.Why })
 }
 
-// NoteUnreadAnswer notes under ctx that pip answered a call with status 200
-// and an answer its caller cannot read, so the caller fails pip: the
-// [PIPLog] of the [HTTP] in ctx warns, at most once per recordInterval for
-// each pip and way. way names the kind of reason and is one of a few fixed
-// texts the caller chooses; why is the warning after the name of the source,
-// with what the operator can change. The call stays counted under the
-// outcome ok, as [Send] counted it.
-func NoteUnreadAnswer(ctx context.Context, pip, way, why string) {
+// NoteRefusedAnswer notes under ctx that the caller refused, for reason
+// ([RefusedTooBigRecord], [RefusedIndex]), a value it read from pip, so
+// the caller fails pip for the decision request: the [PIPLog] of the [HTTP]
+// in ctx counts it and warns, at most once per recordInterval for each pip
+// and reason. why is the warning after the name of the source, with what the
+// operator can change. The call that brought the value stays counted under
+// the outcome ok, as [Send] counted it.
+func NoteRefusedAnswer(ctx context.Context, pip, reason, why string) {
 	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
-		h.Log.unreadAnswer(sourceOf(ctx, pip), way, why)
+		h.Log.refused(sourceOf(ctx, pip), reason, why)
 	}
 }
 

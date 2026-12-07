@@ -359,6 +359,7 @@ func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"authz_agent_handler_panics_total",
+		"authz_agent_pip_answers_refused_total",
 		"authz_agent_pip_calls_total",
 		"authz_agent_pip_redirects_total",
 		"authz_agent_policy_tenants",

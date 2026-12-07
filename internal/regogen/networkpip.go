@@ -27,5 +27,6 @@ type inputKey struct{}
 // share a list comparison among those items; and nc.bulk.pass, to read the
 // answer of an iterate pass those items share.
 func (in *Input) Context(ctx context.Context) context.Context {
+	in.refused.note(ctx)
 	return context.WithValue(in.docs.Context(ctx), inputKey{}, in)
 }

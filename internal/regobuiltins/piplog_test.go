@@ -267,10 +267,11 @@ func TestPIPLog_WarnsForNoNewSourcePastMaxWarned(t *testing.T) {
 	}
 }
 
-// An answer of status 200 that the caller cannot read warns at most once per
-// recordInterval for each way, counts no call, and leaves the state of the
-// PIP alone: the next ok call writes no record that the PIP answers again.
-func TestPIPLog_WarnsOfAnUnreadAnswerOncePerIntervalAndWay(t *testing.T) {
+// A value the agent refuses after its call counted ok counts under its
+// reason each time, warns at most once per recordInterval for each reason,
+// and leaves the state of the PIP alone: the next ok call writes no record
+// that the PIP answers again.
+func TestPIPLog_CountsARefusedAnswerAndWarnsOncePerIntervalAndReason(t *testing.T) {
 	var log records
 	r := NewPIPLog(&log)
 	advance := stoppedClock(r)
@@ -278,20 +279,25 @@ func TestPIPLog_WarnsOfAnUnreadAnswerOncePerIntervalAndWay(t *testing.T) {
 
 	for range 100 {
 		r.ok(a)
-		r.unreadAnswer(a, "passes", "too many policies")
-		r.unreadAnswer(a, "shape", "no body")
+		r.refused(a, RefusedIndex, "a list too big to look up")
+		r.refused(a, RefusedTooBigRecord, "records past the limit")
 	}
 	advance(recordInterval)
 	r.ok(a)
-	r.unreadAnswer(a, "passes", "too many policies")
+	r.refused(a, RefusedIndex, "a list too big to look up")
 
 	want := records{
-		`warn: PIP "subject.permissionScope": too many policies`,
-		`warn: PIP "subject.permissionScope": no body`,
-		`warn: PIP "subject.permissionScope": too many policies`,
+		`warn: PIP "subject.permissionScope": a list too big to look up`,
+		`warn: PIP "subject.permissionScope": records past the limit`,
+		`warn: PIP "subject.permissionScope": a list too big to look up`,
 	}
 	if !slices.Equal(log, want) {
 		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+	for reason, want := range map[string]float64{RefusedIndex: 101, RefusedTooBigRecord: 100} {
+		if got := testutil.ToFloat64(r.refusals.WithLabelValues("", a.pip, reason)); got != want {
+			t.Errorf(`authz_agent_pip_answers_refused_total{reason=%q} = %v, want %v`, reason, got, want)
+		}
 	}
 	if got := testutil.CollectAndCount(r.calls); got != 1 {
 		t.Errorf("series of authz_agent_pip_calls_total = %d, want 1 (outcome ok)", got)

@@ -179,32 +179,39 @@ type sharedAnswer struct {
 // the first kept serves them all: a later run gives its charge back and
 // returns the kept record, so the readers of one key agree on whether the
 // limit refused it. failed runs for each
-// item that reads the answer of a failed source. An error of build is
-// returned and nothing is kept. body is kept with the record ([sharedAnswer]).
+// item that reads the answer of a failed source. build calls tooBig where it
+// refuses a value of the answer as too big to look up. The run whose record
+// is kept counts what was refused of it, a value too big to look up or a
+// record over the limit, once under pip ([regobuiltins.NoteRefusedAnswer]);
+// a run whose record is dropped counts nothing, since the record kept is the
+// one its readers get. An error of build is returned and nothing is kept.
+// body is kept with the record ([sharedAnswer]).
 func (b *records) answer(ctx context.Context, key, body, pip string, failed func(),
-	build, refused func(failed func()) (Record, error)) (*ast.Term, error) {
+	build, refused func(failed, tooBig func()) (Record, error)) (*ast.Term, error) {
 	b.mu.Lock()
 	a, ok := b.answers[key]
 	b.mu.Unlock()
 	if !ok {
 		a.body = body
-		rec, err := build(func() { a.failed = true })
+		var tooBig, tooBigRecord bool
+		rec, err := build(func() { a.failed = true }, func() { tooBig = true })
 		if err != nil {
 			return nil, err
 		}
 		a.term = rec.term()
 		charged := termCost(a.term)
-		if !regobuiltins.Charge(ctx, pip, charged) {
-			charged = 0
+		if !regobuiltins.Charge(ctx, charged) {
+			charged, tooBig, tooBigRecord = 0, false, true
 			a.failed = false
-			rec, err = refused(func() { a.failed = true })
+			rec, err = refused(func() { a.failed = true }, func() {})
 			if err != nil {
 				return nil, err
 			}
 			a.term = rec.term()
 		}
 		b.mu.Lock()
-		if kept, ok := b.answers[key]; ok {
+		kept, ok := b.answers[key]
+		if ok {
 			a = kept
 		} else {
 			charged = 0
@@ -215,6 +222,13 @@ func (b *records) answer(ctx context.Context, key, body, pip string, failed func
 		}
 		b.mu.Unlock()
 		regobuiltins.Uncharge(ctx, charged)
+		switch {
+		case ok:
+		case tooBig:
+			regobuiltins.NoteRefusedAnswer(ctx, pip, regobuiltins.RefusedIndex, refusedIndex)
+		case tooBigRecord:
+			regobuiltins.NoteTooBigRecord(ctx, pip)
+		}
 	}
 	if a.failed {
 		failed()
@@ -295,7 +309,7 @@ func (b *Bulk) view(res jsonvalue.Value) *resourceView {
 
 func (b *Bulk) newView(res jsonvalue.Value) *resourceView {
 	v := &resourceView{resource: res, docs: regobuiltins.NewDocuments(), records: map[string]Record{}}
-	probe := &Input{resource: res, refs: b.in.refs}
+	probe := &Input{resource: res, refs: b.in.refs, refused: b.in.refused}
 	if v.err = probe.checkPaths(); v.err != nil {
 		return v
 	}
@@ -582,6 +596,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		Passes:        b.in.Passes,
 		ScopeFailed:   b.in.ScopeFailed,
 		failed:        slices.Clip(b.in.failed),
+		refused:       b.in.refused,
 		refs:          b.in.refs,
 		docs:          regobuiltins.NewDocuments(),
 		bulk:          b,

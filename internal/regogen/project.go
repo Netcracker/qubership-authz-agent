@@ -15,11 +15,13 @@
 package regogen
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -212,6 +214,46 @@ type Input struct {
 	// failed names the sources whose value failed in the projection
 	// ([Input.FailedSources]).
 	failed []string
+	// refused holds the values of sources the projection refused, which
+	// [Input.Context] counts once per decision request; the items of a bulk
+	// request share it with the input of their subject.
+	refused *refusals
+}
+
+// refusals are the sources whose values a projection refused for
+// [regobuiltins.RefusedIndex] before the ctx of their decision request is
+// known, one entry per value, and how many of them [refusals.note] counted.
+// A nil *refusals holds none.
+type refusals struct {
+	mu    sync.Mutex
+	list  []string
+	noted int
+}
+
+// add adds the refusal of a value of the source pip; a nil rs, of an input
+// that [Project] did not build, drops it.
+func (rs *refusals) add(pip string) {
+	if rs == nil {
+		return
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.list = append(rs.list, pip)
+}
+
+// note counts under ctx each refusal of rs it has not counted yet
+// ([regobuiltins.NoteRefusedAnswer]).
+func (rs *refusals) note(ctx context.Context) {
+	if rs == nil {
+		return
+	}
+	rs.mu.Lock()
+	todo := rs.list[rs.noted:]
+	rs.noted = len(rs.list)
+	rs.mu.Unlock()
+	for _, pip := range todo {
+		regobuiltins.NoteRefusedAnswer(ctx, pip, regobuiltins.RefusedIndex, refusedIndex)
+	}
 }
 
 // class is the class of a value in state VALUE that is not null: the class
@@ -435,10 +477,12 @@ func (in *Input) checkPaths() error {
 // the module calls does not depend on whether evaluation reaches the call,
 // and the items of a bulk request that do not read the value are decided as
 // usual. Where the record ends in state ERROR, whatever made it so, it calls
-// failed, which names the source in the reason of a denial.
-func sourceRecord(r *Ref, v Resolved, failed func()) Record {
+// failed, which names the source in the reason of a denial; where the value
+// was too big, it calls refused first, which counts the refusal.
+func sourceRecord(r *Ref, v Resolved, failed func(), refused func()) Record {
 	rec := record(r, v)
 	if rec.TooBig {
+		refused()
 		rec = record(r, Resolved{State: spectables.StateError})
 	}
 	if rec.State == string(spectables.StateError) {
@@ -447,6 +491,15 @@ func sourceRecord(r *Ref, v Resolved, failed func()) Record {
 	return rec
 }
 
+// refusedIndex is the warning of a value of a source refused for
+// [regobuiltins.RefusedIndex], after the name of the source. It names no
+// element: the elements come from the source, and the log is not the place
+// for its data.
+var refusedIndex = fmt.Sprintf("a value of the source holds a list whose elements are equal and written "+
+	"differently, such as the numbers \"1\" and \"1.0\" written as strings, so looking a value up among them "+
+	"would take more than %d steps, and the source fails for this decision request; make the source write "+
+	"equal elements the same way", maxLookup)
+
 // projectRecord is the record of r the projection builds before evaluation,
 // or the error of a request with a value too big to compare or a state
 // outside the domain of r's kind. A source whose record ends in state ERROR
@@ -454,7 +507,7 @@ func sourceRecord(r *Ref, v Resolved, failed func()) Record {
 func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
 	var rec Record
 	if fromSource(r) {
-		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) })
+		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func() { in.refused.add(sourceName(r)) })
 	} else {
 		rec = record(r, v)
 	}
@@ -704,6 +757,7 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // caller's error ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
 	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments(),
+		refused: &refusals{},
 		records: &records{}}
 	if req.Body.HasResource {
 		in.resource = req.Body.Resource
@@ -764,6 +818,7 @@ func Project(m *Module, req Request) (*Input, error) {
 					// too big to compare reads as one that failed
 					in.ScopeFailed, in.Passes = true, nil
 					in.failSource(ScopePIP)
+					in.refused.add(ScopePIP)
 					break passes
 				}
 				if err := rec.err(r.ID); err != nil {

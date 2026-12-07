@@ -952,21 +952,25 @@ func (c *calls) answer(query context.Context, raw []byte) (kept, bool, error) {
 }
 
 // Charge adds n bytes, the memory of what a caller derives from an answer
-// of pip and keeps until the decision request ends, to what the cache of
-// calls of ctx counts against [maxRequestDecoded], and reports whether the
-// sum stays within it. n that would take it past is not added, and the
-// [PIPLog] of the [HTTP] in ctx warns that pip fails for the request, as
-// [NoteUnreadAnswer] does. A ctx without such a cache admits every n.
-func Charge(ctx context.Context, pip string, n int) bool {
+// and keeps until the decision request ends, to what the cache of calls of
+// ctx counts against [maxRequestDecoded], and reports whether the sum stays
+// within it. n that would take it past is not added; the caller that then
+// fails the source for the request notes it ([NoteTooBigRecord]). A ctx
+// without such a cache admits every n.
+func Charge(ctx context.Context, n int) bool {
 	c, _ := ctx.Value(callsKey{}).(*calls)
-	if c.admit(n) {
-		return true
-	}
-	NoteUnreadAnswer(ctx, pip, "too_big record", fmt.Sprintf("the records the agent derives from the answers of "+
+	return c.admit(n)
+}
+
+// NoteTooBigRecord notes under ctx that a record derived from an answer of
+// pip did not fit what [Charge] admits, so pip fails for the decision
+// request: it counts under [RefusedTooBigRecord] and warns
+// ([NoteRefusedAnswer]).
+func NoteTooBigRecord(ctx context.Context, pip string) {
+	NoteRefusedAnswer(ctx, pip, RefusedTooBigRecord, fmt.Sprintf("the records the agent derives from the answers of "+
 		"this decision request would take over %d MiB of memory together, so the PIP fails for this request; "+
 		"make the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer items "+
 		"in one bulk request", maxRequestDecoded>>20))
-	return false
 }
 
 // Uncharge takes n bytes that [Charge] added under ctx back from the sum,

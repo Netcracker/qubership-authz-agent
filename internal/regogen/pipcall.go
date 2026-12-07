@@ -838,16 +838,16 @@ func pipRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.pip.record: %w", err)
 			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func() {}).term(), nil
 			}
-			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, func(failed func()) (rec Record, err error) {
+			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, func(failed, tooBig func()) (rec Record, err error) {
 				v, err := pipResolve(bctx, resp, jp)
 				if err != nil {
 					return rec, err
 				}
-				return sourceRecord(r, v, failed), nil
-			}, func(failed func()) (Record, error) {
-				return sourceRecord(r, Resolved{State: spectables.StateError}, failed), nil
+				return sourceRecord(r, v, failed, tooBig), nil
+			}, func(failed, tooBig func()) (Record, error) {
+				return sourceRecord(r, Resolved{State: spectables.StateError}, failed, tooBig), nil
 			})
 		})
 }
@@ -860,10 +860,15 @@ func pipRecordFunction() func(*rego.Rego) {
 // that fails where it does not fit. build may run more than once when items
 // miss it at the same time. An input that [Project] or [Bulk.Item] did not
 // build keeps no record and counts none. build and refused are given what
-// notes the source as failed.
+// notes the source as failed, and what counts a value of the answer refused
+// as too big to look up ([records.answer]).
 func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
-	build, refused func(failed func()) (Record, error)) (*ast.Term, error) {
+	build, refused func(failed, tooBig func()) (Record, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
+	var pip ast.String
+	if t := q.Get(ast.StringTerm("pip")); t != nil {
+		pip, _ = t.Value.(ast.String)
+	}
 	in, _ := bctx.Context.Value(inputKey{}).(*Input)
 	var rs *records
 	switch {
@@ -874,15 +879,13 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		rs = in.records
 	}
 	if rs == nil {
-		rec, err := build(failed)
+		rec, err := build(failed, func() {
+			regobuiltins.NoteRefusedAnswer(bctx.Context, string(pip), regobuiltins.RefusedIndex, refusedIndex)
+		})
 		if err != nil {
 			return nil, err
 		}
 		return rec.term(), nil
-	}
-	var pip ast.String
-	if t := q.Get(ast.StringTerm("pip")); t != nil {
-		pip, _ = t.Value.(ast.String)
 	}
 	key, body := recordKey(fn, resp, opts)
 	return rs.answer(bctx.Context, key, body, string(pip), failed, build, refused)
