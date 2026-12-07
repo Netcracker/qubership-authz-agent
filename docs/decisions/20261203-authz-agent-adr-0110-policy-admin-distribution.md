@@ -19,7 +19,7 @@ kichasov
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the distribution routes (R3), `GET /api-version` (R4), and the write routes that change a tenant configuration (R2,
   R8).
-- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
+- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
   the database that all replicas share, and the transaction of a write (R7).
 
 ## Context
@@ -39,7 +39,7 @@ polls.
 ## Decision
 
 We will serve one snapshot of all tenants per collection with one hash, answer every request from the state the database
-has committed, and hold a poll that has nothing new until a change or a time limit, as R1 to R12 state.
+has committed, and hold a poll that has nothing new until a change or a time limit, as R1 to R13 state.
 
 ### Terms
 
@@ -50,6 +50,10 @@ has committed, and hold a poll that has nothing new until a change or a time lim
 - **distributed content**: what R1 and R3 select for a collection with no `resource_types` filter, with every
   expression as it is stored.
 - **poll**: a request to `GET /access/v3/config/polling`.
+- **blank**: a character whose code point is U+0020 or lower.
+- **whitespace character**: a space, a tab, a line feed, a vertical tab, a form feed, or a carriage return.
+- **quoted value**: a `'`, any characters other than `'`, and a `'`; its content is the characters between the two `'`.
+- **list of quoted values**: one or more quoted values separated by commas.
 - **current hash**: the hash of a collection in the committed state that a replica reads under R8 for the comparison at
   hand.
 
@@ -67,10 +71,51 @@ has committed, and hold a poll that has nothing new until a change or a time lim
   merged from the obligations of every domain of that tenant, so that no obligation of one domain replaces one of
   another. The entry for a resource type also contains the obligations of that tenant and role that apply to any
   resource type.
-- **R4** (`policy-admin`). `GET /access/v3/config/policySets` and `GET /access/v1/config/export/all/active` return
-  every condition on an M2M subject in its role form: `subject.isM2M` as `subject.roles CONTAINS 'ROLE_M2M'`, and a
-  condition on a service account as a condition on the role `ROLE_<service account>`. `GET /access/v4/config/policySets`
-  returns every expression as it is stored.
+- **R4** (`policy-admin`). `GET /access/v3/config/policySets` and `GET /access/v1/config/export/all/active` return the
+  `target` of each policy set, policy, and rule and the `condition` of each rule, at every depth, as these steps make it
+  from the stored expression and as R13 then changes it, and leave out a `target` or a `condition` that the stored
+  element does not have:
+  1. The expression is scanned from its start for ` OR `. It is split at each match where the text before the match
+     holds as many `(` as `)`. A match begins after the end of the previous one, and counts also inside a quoted value
+     and inside `GREATER THAN OR EQUAL TO` and `LESS THAN OR EQUAL TO`. Blanks at both ends of each term are removed,
+     and an empty term is left out.
+  2. A service account is named by a term `subject.serviceAccount EQUALS '<s>'` with a non-empty `<s>`, and by a term
+     `subject.serviceAccount IN <list>`, which names each value of the list.
+  3. A term `subject.roles CONTAINS 'ROLE_M2M'` is left out where a term of the expression is `subject.isM2M`, and a
+     term `subject.roles CONTAINS 'ROLE_<s>'` is left out where step 2 names the service account `<s>`. The same roles
+     are removed from the values of a term `subject.roles CONTAINS ANY <list>`. A term from which no value is removed
+     stays as it is; otherwise, where one value remains, the term becomes `subject.roles CONTAINS '<role>'`, where two
+     or more remain, it becomes `subject.roles CONTAINS ANY` with the remaining values in their order, and where none
+     remains, it is left out. Values are counted with their repeats.
+  4. A term `subject.isM2M` becomes `subject.roles CONTAINS 'ROLE_M2M'`, a term of step 2 with `EQUALS` becomes
+     `subject.roles CONTAINS 'ROLE_<s>'`, and a term of step 2 with `IN` becomes `subject.roles CONTAINS ANY` with
+     `'ROLE_<s>'` for each value `<s>`.
+  5. The terms are joined with ` OR ` in their order, and a term equal to an earlier term is left out.
+
+  Steps 2, 3, and 4 compare a term, without the blanks at its ends, with the forms they name character for character,
+  where `<s>` and `<role>` stand for the content of a quoted value and `<list>` for a list of quoted values. The words
+  of a form stand one space apart, as written, except that in step 2 one or more whitespace characters stand between
+  `subject.serviceAccount`, the operator, and the value or the list. Around each comma of a list stand any number of
+  whitespace characters, or none. A list that steps 3 and 4 write is the quoted values joined by `,` with no spaces.
+
+  Step 4 rewrites only a whole term, so `subject.isM2M` or `subject.serviceAccount EQUALS '<s>'` in a term that joins it
+  to another condition by ` AND ` stays as it is, and so do a comparison written with `==` or `=`, a comparison with the
+  value on the left, and a pattern match on `subject.serviceAccount`, except as R13 states.
+  `GET /access/v4/config/policySets` returns every expression as it is stored.
+- **R13** (`policy-admin`). The two routes of R4 rewrite a negated condition on a service account in the text that the
+  steps of R4 make. The text is scanned from its start and split into conditions at each ` OR ` and ` AND ` that stands
+  outside a quoted value and outside square brackets; a match begins after the end of the previous one. A `'` outside
+  square brackets opens a quoted value where it begins the text or follows a space, a `,`, or a `(`, and the next `'`
+  closes it. Outside a quoted value, each `[` raises the bracket depth by one and each `]` lowers it, never below zero.
+
+  A condition that, without the blanks at its ends, is `subject.serviceAccount NOT EQUALS '<s>'`,
+  `subject.serviceAccount != '<s>'`, `'<s>' NOT EQUALS subject.serviceAccount`, or `'<s>' != subject.serviceAccount`
+  becomes `subject.roles NOT CONTAINS 'ROLE_<s>'`, and a condition `subject.serviceAccount NOT IN <list>` becomes
+  `subject.roles NOT CONTAINS ANY` with `'ROLE_<s>'` for each value `<s>`, the values joined by `,` with no spaces. Here
+  `<s>` stands for the content of a quoted value and `<list>` for a list of quoted values, the words of a form stand one
+  space apart, and around each comma of a list stand any number of spaces, or none. The replacement keeps the blanks at
+  the ends of the condition, the rest of the text stays as it is, and a term that the replacement makes equal to another
+  term stays.
 - **R5** (`policy-admin`). `GET /api-version` lists the major versions 1, 2, 3, and 4 for `/access`, and no other.
 - **R6** (`policy-admin`). The OpenAPI document of authz-policy-admin in this repository states the request and
   response formats of the routes of ADR-0108 R3, and contract tests check the responses of authz-policy-admin against
@@ -112,9 +157,12 @@ example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to th
 ### Justification
 
 Clients hold every tenant and pick one per request (R1), and read obligations by tenant, role, and resource type (R3);
-clients that predate the M2M expressions read only the role form (R4). A hash of the distributed content makes a client
-fetch only when what it receives has changed, and answers from the committed state keep replicas in agreement (R7, R8).
-Clients poll again at once on `204` and wait 10 seconds after any other answer (R10, R11).
+clients that predate the M2M expressions read only the role form (R4). R4 gives every expression the text that v3
+clients already receive for it, so that a client and its tests see no change. A client that reads only the role form
+cannot evaluate a negated condition on a service account, so R13 rewrites it into the role form. A hash of the
+distributed content makes a client fetch only when what it receives has changed, and answers from the committed state
+keep replicas in agreement (R7, R8). Clients poll again at once on `204` and wait 10 seconds after any other answer
+(R10, R11).
 
 ### Alternatives considered
 
@@ -128,6 +176,10 @@ Clients poll again at once on `204` and wait 10 seconds after any other answer (
   clients.
 - **A5. State the response formats as JSON Schema in this record.** Rejected by R6: a format change would then take a
   new record, where the OpenAPI document changes with the code.
+- **A6. Return every condition on an M2M subject in its role form wherever it stands, such as `subject.isM2M` joined to
+  another condition by ` AND ` and a comparison written with `==`.** Rejected by R4: v3 clients would get another text
+  for expressions they already receive, and a pattern match or a null test on `subject.serviceAccount` would still have
+  no counterpart among the conditions on `subject.roles`.
 
 ## Consequences
 
@@ -144,6 +196,16 @@ Negative:
 - A change to the stored form that does not change the role form makes v3 clients fetch an unchanged payload (R7).
 - The way the hash is computed cannot change between adjacent releases without a step that keeps both ways (R7).
 - authz-policy-admin keeps the role form of M2M conditions for as long as clients read v3 (R4).
+- A v3 client that reads only the role form cannot evaluate a condition on an M2M subject that R4 and R13 do not
+  rewrite; it gets that condition as the steps of R4 leave it (R4, R13).
+- A v3 response holds the terms of an expression without the blanks at their ends, and R4 leaves out a repeated term,
+  also in an expression with no condition on an M2M subject; a term that R13 makes equal to another stays. Where ` OR `
+  stands inside a quoted value or inside `GREATER THAN OR EQUAL TO` or `LESS THAN OR EQUAL TO`, step 1 of R4 splits
+  there too, so the blanks and a repeated piece are lost at that point (R4).
+- R13 reads quoted values and square brackets by the characters around them, not by the grammar of an operand. After an
+  operand with an unbalanced `[`, with a `'` after a `(` or a `,`, or with a `]` inside a quoted part within square
+  brackets, a negated condition can stay as R4 leaves it, and text inside such an operand or in a quoted value after it
+  can be rewritten as a negated condition, which can leave an expression that no longer parses (R13).
 
 Follow-ups:
 
