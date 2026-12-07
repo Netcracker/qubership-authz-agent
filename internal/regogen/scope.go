@@ -40,19 +40,25 @@ const ScopePIP = "subject.permissionScope"
 // agent's token and once per decision request. Each policy of the answer
 // is one pass, which reads the ids under each key of its scopeItems.
 //
-// The scope is read from an answer of status 200 alone. It fails without a
-// PERMISSION_SCOPE PIP; where nc.http.send refuses the url of the call, which
-// it records as a refused url; without a subject.id value, for which the agent
-// makes no call (ADR-0098 R18); on a failed call; on any other status, 204
-// and 404 included; and on a body the specification cannot walk, such as no
-// body or one without permissionScope; on an answer of more than
-// [maxScopePasses] policies; and on one whose policies times the scope keys
-// the conditions of the module read ([Ref.Pass]) are more than
-// [maxScopeValues], where a key that only a filter predicate or a
-// customPredicate parameter reads does not count. An answer of status 200
-// that fails the scope writes a warning ([scopeUnread.note]). It is empty on
-// the body null. Read as the specification's _scope_call reads it under the agent profile:
-// scope_without_pip=http500, scope_error_empty=none,
+// The scope is read from an answer of status 200 alone, and it fails:
+//   - without a PERMISSION_SCOPE PIP;
+//   - where nc.http.send refuses the url of the call, which it records as a
+//     refused url;
+//   - without a subject.id value, for which the agent makes no call
+//     (ADR-0098 R18);
+//   - on a failed call, and on any status but 200, 204 and 404 included;
+//   - on a body the specification cannot walk, such as no body or one without
+//     permissionScope;
+//   - on an answer of more than [maxScopePasses] policies;
+//   - on an answer whose policies times the scope keys the conditions of the
+//     module read ([Ref.Pass]) are more than [maxScopeValues]. A key that only
+//     a filter predicate or a customPredicate parameter reads does not count.
+//
+// An answer of status 200 that fails the scope writes a warning
+// ([scopeUnread.note]). The body null is an empty scope.
+//
+// ReadScope reads the answer as the specification's _scope_call reads it
+// under the agent profile: scope_without_pip=http500, scope_error_empty=none,
 // scope_blank_body=json_null, scope_empty_list=empty,
 // scope_scalar_values=http500, scope_value_trim=false, scope_cache=request,
 // scope_missing_key=ABSENT, scope_empty_key=EMPTY_COLL. The profile still
@@ -183,8 +189,8 @@ const maxScopePasses = 10000
 
 // maxScopeValues is how many pass values a request builds of the answer of
 // the permission scope service: its policies times the scope keys the
-// iterates of the module read, each a record of the input. An answer of more
-// fails the scope before a pass is built.
+// conditions of the module read ([Ref.Pass]), each a record of the input. An
+// answer of more fails the scope before a pass is built.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxScopeValues = 100000
@@ -224,8 +230,8 @@ func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
 // scopeAnswer returns the grants of the scope service's response resp, one
 // per policy, each mapping a key to its values; false where the scope
 // fails, and then, for an answer of status 200, why in unread. It reads the
-// answer that nc.http.send kept under the calls of bctx
-// ([regobuiltins.ReadAnswer]) rather than decoding the body again.
+// answer that nc.http.send kept under the calls of bctx rather than decoding
+// the body again ([regobuiltins.ReadAnswer]).
 func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) (_ []map[string][]jsonvalue.Value, ok bool, unread scopeUnread) {
 	bad := func(what string) ([]map[string][]jsonvalue.Value, bool, scopeUnread) {
 		return nil, false, scopeUnread{way: "shape", what: what}
