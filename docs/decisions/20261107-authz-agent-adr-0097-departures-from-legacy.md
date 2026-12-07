@@ -126,18 +126,31 @@ meaning and only toward less access, and record every other departure in an ADR 
 - **R13** (`handler`). A body of `check/resource`, `check/resource/bulk`, or `check/resource/bulk/operations`, in v1
   and in v2, is refused with 400, before any decision is made, when it holds a key that appears twice in one object at
   any depth, bytes that are not valid UTF-8, or a `\u` escape that is one half of a surrogate pair without the other.
-  The same key in two different objects is not a repeat. Keys are compared exactly, so `type` and `Type` are two keys,
-  and a repeated key is refused whether or not it names a field of the request. Legacy decides a body with a repeated
-  key on the last value of that key; the refusal is a check legacy does not make, under R6. The goldens do not record
-  the legacy answer to invalid UTF-8 or to an unpaired surrogate escape.
+  The same key in two different objects is not a repeat. Keys are compared after their escapes are decoded, so `"a"`
+  and `"\u0061"` are one key and `type` and `Type` are two, and a repeated key is refused whether or not it names a
+  field of the request. Legacy decides a body with a repeated key on the last value of that key; the refusal is a
+  check legacy does not make, under R6. The goldens do not record the legacy answer to invalid UTF-8, to an unpaired
+  surrogate escape, or to a body that is not JSON; the three messages of 400 that follow are the agent's own.
 
-  The message of the 400 depends on the fault that comes first in the body, by byte offset. A repeated key gets `The
-  request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated
-  key they read, so a proxy in front of the agent and the agent could decide about different resources.` Invalid
-  UTF-8 or an unpaired surrogate escape gets `The request body is not valid UTF-8, or it holds a \u escape that is
-  half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a
-  pair of \u escapes.` Any other fault, such as a syntax error, a second JSON value after the first, or nesting
-  deeper than 10000 levels, gets `bad request`. A body that R12 refuses too gets 400 with the message of either rule.
+  A body is readable when it is one JSON value nested at most 10000 levels deep, with no key repeated within one
+  object, with text that is valid UTF-8 and holds no `\u` escape that is half of a surrogate pair, and with nothing but
+  space, tab, line feed, or carriage return before or after the value. A body that is empty or holds only those four
+  characters gets `bad request`. Any other body that is not readable gets 400 with one of three messages:
+
+  1. A body that would be readable if a key could repeat gets `The request body repeats a key within one JSON object.
+     Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent
+     and the agent could decide about different resources.`
+  2. A body that would be readable if each byte that is not part of valid UTF-8 and each unpaired surrogate escape
+     were replaced with U+FFFD gets `The request body is not valid UTF-8, or it holds a \u escape that is half of a
+     surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of
+     \u escapes.`
+  3. Every other body that is not readable gets `The request body cannot be read. Send one JSON value, nested at most
+     10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \u escape that is half
+     of a surrogate pair.` Examples are a body that is not JSON, is cut off, holds two values, nests deeper than 10000
+     levels, holds both a repeated key and invalid text, or holds either of those together with a syntax error.
+
+  A readable body of a kind the route does not read, such as an array where the route reads an object, gets `bad
+  request`. A body that R12 refuses too gets 400 with the message of either rule.
 
 ### Justification
 
@@ -180,6 +193,11 @@ same gap, because JSON parsers differ in whether they replace such text, keep it
 leaves one reading of every body the agent decides, and it allows nothing that legacy denies. The owner decided on
 2026-12-07 to keep the refusal (R13).
 
+A body that a parser reads whole once one kind of fault is allowed gets a message that names that kind, so the client
+can fix the body. Every other unreadable body gets one message that lists every rule: which fault a parser reports
+first depends on how it recovers from the faults before it, so a message chosen by the first fault would change with
+the parser (R13).
+
 ### Alternatives considered
 
 - **A1. Fix every legacy defect the team finds, including those that allow less than intended.** Rejected by R1 and
@@ -200,6 +218,8 @@ Negative:
 - A check request that asks about more than 1000 items gets 400, where legacy answers it (R12).
 - A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body with
   invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it.
+  A body that is not JSON, is cut off, nests deeper than 10000 levels, or breaks several of these rules gets 400 with
+  a message of the agent's own; the goldens do not record the legacy answer to such a body (R13).
 - A predicate value with special characters can still change the structure of the predicate, as it does in legacy
   (ADR-0099 R13).
 - A parity case whose legacy answer depends on the order of operands or on which source failed gets a different answer
