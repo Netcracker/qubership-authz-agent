@@ -406,7 +406,8 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Steps of looking a value up among the elements of a list | 16 | none | 400 for a value the request carries, a failed source for one a source gives: [The limit on looking up nested values](#the-limit-on-looking-up-nested-values) | `internal/regogen.maxLookup` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | none | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | none | The rest is left out | `internal/regogen.maxElementText` |
-| Elements of one value a condition reads, counted at every level of nesting: a value of the request body, a token, or a header, the permissions of the MAPPING tables, the answer of a PIP or of the entitlements service, or the value of one pass of the permission scope | 10000 | none | 400 for a value the request carries, a failed source for one a source gives: [The limit on the elements of a value](#the-limit-on-the-elements-of-a-value) | `internal/regogen.maxValueElements` |
+| Elements of one value a condition reads, counted at every level of nesting: a value of the request body, a token, or a header, the roles of the token where a simplified policy names a role, the permissions of the MAPPING tables, the answer of a PIP or of the entitlements service, or the value of one pass of the permission scope | 10000 | none | 400 for a value the request carries, a failed source for one a source gives: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxValueElements` |
+| Bytes of each string, member key, and number of one value a condition reads, at every level of nesting; the values are those the elements limit counts | 65536 bytes | none | 400 for a value the request carries, a failed source for one a source gives: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxTextBytes` |
 | Work of one jsonPath selection over the resource, as a multiple of the weight of the resource: one for each value, plus the length of each string, member key, and number | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
 | Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
@@ -477,25 +478,34 @@ limit does not fail the request. The condition reads its source as failed, as it
 whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
 resources of a bulk request are decided as usual.
 
-### The limit on the elements of a value
+### The limits on the size of a value
 
 A value that a condition reads holds at most 10000 elements: the elements of its lists and the members of its objects,
-counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. To compare a value, the agent builds a record that
-takes about 1.5 KB of memory for each element where the conditions read every index, plus memory that grows with the
-bytes of the value. The limit bounds the part that grows with the elements, whatever the shape of the value; the part
-that grows with the bytes, such as that of one long string, it does not bound. The limit is the same wherever the
-value comes from.
+counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. Each string, member key, and number in it is at
+most 64 KiB long, counted in bytes. To compare a value, the agent builds a record that takes about 1.5 KB of memory for
+each element where the conditions read every index, and several times the bytes of each string, member key, and
+number: one string of 32 MiB took about 235 MB to compare. The bytes of the whole value are bounded only by the body
+that carries it: a body of 32 MiB of strings within both limits keeps about 4.5 times its size while the request runs.
+Both limits are the same wherever the value comes from. They also apply to the roles of the token where a simplified
+policy names a role, as they do where a condition reads `subject.roles`.
 
-A value the request carries over the limit, in the body, a token claim, or a header, fails the request with 400, as a
-malformed body does, and one such item refuses a whole bulk request. The `message` of the response names the operand,
-as in:
+A value the request carries over either limit, in the body, a token claim, or a header, fails the request with 400, as
+a malformed body does, and one such item refuses a whole bulk request. So does the `defaultValue` of a HEADER or
+TOKEN PIP over either limit, which the agent reads as the header or claim where the request omits it: shorten the
+`defaultValue` in the PIP declaration. The `message` of the response names the operand, as in:
 
 ```text
 the value of resource.b: a value a condition reads holds more than 10000 elements, counting the elements of nested lists and the members of objects; the limit bounds the memory that comparing a value takes
 ```
 
-A value a source gives over the limit does not fail the request: the condition reads its source as failed, as it does a
-value too big to look up ([The limit on looking up nested values](#the-limit-on-looking-up-nested-values)).
+or, for a string, a member key, or a number of more than 64 KiB:
+
+```text
+the value of resource.b: a value a condition reads holds a string, a member key, or a number of more than 65536 bytes; the limit bounds the memory that comparing a value takes
+```
+
+A value a source gives over either limit does not fail the request: the condition reads its source as failed, as it
+does a value too big to look up ([The limit on looking up nested values](#the-limit-on-looking-up-nested-values)).
 
 ### The limit on the items of a request
 

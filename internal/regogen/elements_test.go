@@ -15,13 +15,21 @@
 package regogen
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/rego"
+
 	"authz-agent/internal/badrequest"
+	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
+	"authz-agent/internal/regobuiltins"
 )
 
 // nestedElements is a JSON list of n objects {"k": [i, i]}, each of which
@@ -190,25 +198,382 @@ func TestAPIPAnswerOfTooManyElementsReadsAsAFailedPIP(t *testing.T) {
 	}
 }
 
-func TestOverElementsCountsEveryLevel(t *testing.T) {
+// A value the request carries fails the request with a 400 where a string, a
+// member key, or a number in it, at any level, is longer than 64 KiB. A value
+// whose texts are 64 KiB long is compared.
+func TestARequestWithAValueOfATooLongTextFails(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", "resource.b == resource.c"), table(t),
+		DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	project := func(b string) (*Input, error) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z", "b": ` + b + `}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		req := Request{Body: body, Values: map[string]Resolved{}}
+		m.Resolve(body, req.Values)
+		return Project(m, req)
+	}
+	long := func(n int) string { return strings.Repeat("y", n) }
+	digits := func(n int) string { return "1" + strings.Repeat("0", n-1) }
 	for _, tc := range []struct {
-		name, value string
-		limit       int
-		want        bool
+		name string
+		// value returns resource.b with its longest text n bytes long
+		value func(n int) string
 	}{
-		{"scalar", `"x"`, 0, false},
-		{"list at the limit", `[1, 2]`, 2, false},
-		{"list over the limit", `[1, 2, 3]`, 2, true},
-		{"object members", `{"a": 1, "b": 2, "c": 3}`, 2, true},
-		{"nested list", `[[1, 2]]`, 2, true},
-		{"list in an object", `{"a": [1, 2]}`, 2, true},
-		{"object in a list", `[{"a": 1}]`, 2, false},
-		{"object in a list over", `[{"a": 1, "b": 2}]`, 2, true},
+		{"a string", func(n int) string { return `"` + long(n) + `"` }},
+		{"a string in a list in an object", func(n int) string { return `{"k": ["x", "` + long(n) + `"]}` }},
+		{"a member key", func(n int) string { return `[{"` + long(n) + `": 1}]` }},
+		{"a number", func(n int) string { return `[` + digits(n) + `]` }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := overElements(resolved(t, "VALUE", tc.value).Value, tc.limit); got != tc.want {
-				t.Errorf("overElements(%s, %d) = %v, want %v", tc.value, tc.limit, got, tc.want)
+			in, err := project(tc.value(64 << 10))
+			if err != nil {
+				t.Fatalf("Project at 65536 bytes: %v, want no error", err)
+			}
+			if got := evalInput(t, m, in, "allow"); got != true {
+				t.Errorf("allow at 65536 bytes = %v, want true: resource.b differs from resource.c", got)
+			}
+			_, err = project(tc.value(64<<10 + 1))
+			if !errors.Is(err, errTextTooLong) {
+				t.Fatalf("Project at 65537 bytes: err = %v, want errTextTooLong", err)
+			}
+			var br *badrequest.Error
+			if !errors.As(err, &br) {
+				t.Fatalf("Project at 65537 bytes: err = %#v, want a *badrequest.Error", err)
+			}
+			if want := "the value of resource.b: " + errTextTooLong.Error(); br.Message != want {
+				t.Errorf("message = %q, want %q", br.Message, want)
 			}
 		})
+	}
+}
+
+// A string longer than 64 KiB at a jsonPath of the resource fails the request
+// before evaluation, though the comparison reads no index of it.
+func TestARequestWithAPathOfATooLongTextFails(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", "resource.x == '1' OR resource.a[0] == 'z'"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	project := func(n int) (*Input, error) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": ["` +
+			strings.Repeat("y", n) + `"]}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		req := Request{Body: body, Values: map[string]Resolved{}}
+		m.Resolve(body, req.Values)
+		return Project(m, req)
+	}
+	in, err := project(64 << 10)
+	if err != nil {
+		t.Fatalf("Project at 65536 bytes: %v, want no error", err)
+	}
+	if got := evalInput(t, m, in, "allow"); got != false {
+		t.Errorf("allow at 65536 bytes = %v, want false: resource.x is 1", got)
+	}
+	_, err = project(64<<10 + 1)
+	if !errors.Is(err, errTextTooLong) {
+		t.Fatalf("Project at 65537 bytes: err = %v, want errTextTooLong", err)
+	}
+}
+
+// An answer of a GENERAL PIP with a string longer than 64 KiB reads as a PIP
+// that failed rather than failing the request. An answer whose strings are
+// 64 KiB long is compared.
+func TestAPIPAnswerOfATooLongTextReadsAsAFailedPIP(t *testing.T) {
+	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a CONTAINS ANY subject.g",
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`)
+	opt := DefaultOptions()
+	opt.Decision = true
+	m, err := Generate(tree, table(t), opt)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	decision := func(g Resolved) any {
+		return evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
+			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g}}, "decision")
+	}
+	answer := func(n int) Resolved { return resolved(t, "VALUE", `["z", "`+strings.Repeat("y", n)+`"]`) }
+	failed := decision(resolved(t, "ERROR", ""))
+	if got := decision(answer(64 << 10)); got != "permit" {
+		t.Errorf("decision with an answer of a 65536-byte string that holds z = %v, want permit", got)
+	}
+	if got := decision(answer(64<<10 + 1)); got != failed {
+		t.Errorf("decision with an answer of a 65537-byte string = %v, want %v as with a failed PIP", got, failed)
+	}
+}
+
+func TestOverLimitsCountsEveryLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name, value    string
+		elements, text int
+		want           overLimit
+	}{
+		{"scalar", `"x"`, 0, 1, withinLimits},
+		{"list at the limit", `[1, 2]`, 2, 1, withinLimits},
+		{"list over the limit", `[1, 2, 3]`, 2, 1, overElements},
+		{"object members", `{"a": 1, "b": 2, "c": 3}`, 2, 1, overElements},
+		{"nested list", `[[1, 2]]`, 2, 1, overElements},
+		{"list in an object", `{"a": [1, 2]}`, 2, 1, overElements},
+		{"object in a list", `[{"a": 1}]`, 2, 1, withinLimits},
+		{"object in a list over", `[{"a": 1, "b": 2}]`, 2, 1, overElements},
+		{"string at the limit", `"xy"`, 2, 2, withinLimits},
+		{"string over the limit", `"xyz"`, 2, 2, overText},
+		{"nested string over the limit", `[{"a": ["xyz"]}]`, 4, 2, overText},
+		{"key over the limit", `{"abc": 1}`, 2, 2, overText},
+		{"number over the limit", `[123]`, 2, 2, overText},
+		{"bool and null", `[true, null]`, 2, 2, withinLimits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := overLimits(resolved(t, "VALUE", tc.value).Value, tc.elements, tc.text); got != tc.want {
+				t.Errorf("overLimits(%s, %d, %d) = %v, want %v", tc.value, tc.elements, tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// The roles of a request that a simplified policy reads fail the request with
+// a 400 over the limits, as the record of subject.roles does in a condition:
+// more than 10000 roles, or a role of more than 64 KiB. A module whose
+// policies read no role leaves the roles alone.
+func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) {
+	simplified := `{"policySets": [{"policySetId": "s", "name": "s", "status": "ACTIVE", "type": "SIMPLIFIED",
+		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"policies": [{"policyId": "p", "target": "operation == 'read'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "t1", "rules": [{"ruleId": "r", "target": "subject.roles CONTAINS ANY 'reader'",
+				"effect": "ALLOW", "tenantId": "t1"}]}]}]}`
+	exp, err := policyir.FromRegular([]byte(simplified), []byte(`{"pips": []}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	reads, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	ignores, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.c == 'z'"), table(t),
+		DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	many := make([]string, 10000)
+	for i := range many {
+		many[i] = fmt.Sprintf("r%d", i)
+	}
+	many[0] = "reader"
+	long := strings.Repeat("y", 64<<10)
+	for _, tc := range []struct {
+		name  string
+		roles []string
+		want  error
+	}{
+		{"10000 roles", many, nil},
+		{"10001 roles", append(slices.Clone(many), "x"), errTooManyElements},
+		{"a role of 65536 bytes", []string{"reader", long}, nil},
+		{"a role of 65537 bytes", []string{"reader", long + "y"}, errTextTooLong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: tc.roles,
+				Values: map[string]Resolved{}}
+			in, err := Project(reads, req)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Project: %v, want no error", err)
+				}
+				if got := evalInput(t, reads, in, "allow"); got != true {
+					t.Errorf("allow = %v, want true: the roles hold reader", got)
+				}
+			} else {
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("Project: err = %v, want %v", err, tc.want)
+				}
+				var br *badrequest.Error
+				if !errors.As(err, &br) || !strings.HasPrefix(br.Message, "the value of subject.roles: ") {
+					t.Errorf("Project: err = %#v, want a *badrequest.Error about subject.roles", err)
+				}
+			}
+			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z"}}`))
+			if err != nil {
+				t.Fatalf("ReadBody: %v", err)
+			}
+			other := Request{Body: body, Roles: tc.roles, Values: map[string]Resolved{}}
+			ignores.Resolve(body, other.Values)
+			if _, err := Project(ignores, other); err != nil {
+				t.Errorf("Project of a module that reads no role: %v, want no error", err)
+			}
+		})
+	}
+}
+
+// A number of more than 64 KiB is not the repeat of a shorter spelling of
+// the same value, for either way of dropping repeats, so a list keeps it in
+// either order and its record is refused, nor are two long numbers of
+// different values one element. A spelling of 64 KiB is still the repeat of
+// a shorter one.
+func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
+	long := jsonvalue.Number("1." + strings.Repeat("0", 64<<10))
+	for _, l := range [][]jsonvalue.Value{{jsonvalue.Number("1"), long}, {long, jsonvalue.Number("1")}} {
+		if got := dedupe(l); len(got) != 2 {
+			t.Errorf("dedupe([%.6s…, %.6s…]) kept %d elements, want 2", l[0], l[1], len(got))
+		}
+	}
+	if pyKey(jsonvalue.Number("1")) == pyKey(long) {
+		t.Errorf("pyKey(1) = pyKey(1.000…), want them to differ for a number of more than 65536 bytes")
+	}
+	other := jsonvalue.Number("2." + strings.Repeat("0", 64<<10))
+	if got := dedupe([]jsonvalue.Value{long, other}); len(got) != 2 {
+		t.Errorf("dedupe of two long numbers of different values kept %d elements, want 2", len(got))
+	}
+	if pyKey(long) == pyKey(other) {
+		t.Errorf("pyKey(1.000…) = pyKey(2.000…), want them to differ")
+	}
+	atLimit := jsonvalue.Number("1." + strings.Repeat("0", 64<<10-2))
+	for _, short := range [][]jsonvalue.Value{
+		{jsonvalue.Number("1"), jsonvalue.Number("1.0")},
+		{jsonvalue.Number("1"), atLimit},
+	} {
+		if got := dedupe(short); len(got) != 1 {
+			t.Errorf("dedupe([%.6s…, %.6s… of %d bytes]) kept %d elements, want 1", short[0], short[1],
+				len(short[1].(jsonvalue.Number)), len(got))
+		}
+		if pyKey(short[0]) != pyKey(short[1]) {
+			t.Errorf("pyKey(%.6s…) != pyKey(%.6s… of %d bytes), want one key", short[0], short[1],
+				len(short[1].(jsonvalue.Number)))
+		}
+	}
+}
+
+// A GENERAL PIP answer or an entitlements answer that holds a number of more
+// than 64 KiB reads as a failed source whether or not a shorter spelling of
+// the same number comes first. Compared, the answer would allow, since the
+// resource holds 1.
+func TestASourceWithALongSpellingOfANumberFailsInEitherOrder(t *testing.T) {
+	long := "1." + strings.Repeat("0", 64<<10)
+	for _, order := range []string{"1, " + long, long + ", 1"} {
+		t.Run("GENERAL "+order[:6], func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("[" + order + "]"))
+			}))
+			t.Cleanup(srv.Close)
+			if allowedWithSource(t, "resource.a CONTAINS ANY subject.g",
+				`{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`"}`, "") {
+				t.Errorf("allow over an answer [%.6s…] = true, want false as with a failed PIP", order)
+			}
+		})
+		t.Run("entitlements "+order[:6], func(t *testing.T) {
+			ids := strings.ReplaceAll(`{"resourceId": `+order+`}`, ", ", `}, {"resourceId": `)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"entitlements": [{"resourceType": "order", "references": [{"name": "owner",
+					"resources": [` + ids + `]}]}]}`))
+			}))
+			t.Cleanup(srv.Close)
+			if allowedWithSource(t, "resource.a CONTAINS ANY subject.entitledResources.of('order').as('owner')", "",
+				srv.URL) {
+				t.Errorf("allow over resource IDs [%.6s…] = true, want false as with a failed call", order)
+			}
+		})
+	}
+}
+
+// allowedWithSource evaluates allow for a resource whose a is [1], under a
+// rule of the condition given, the PIPs given, and the entitlements service at
+// ent.
+func allowedWithSource(t *testing.T, condition, pips, ent string) bool {
+	t.Helper()
+	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pips), table(t),
+		DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	req := Request{Entitlements: ent, Body: Body{Operation: "read", ResourceType: "doc", HasResource: true,
+		Resource: mustDecode(t, `{"a": [1]}`)}, Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+	m.Resolve(req.Body, req.Values)
+	m.ResolveSubject(&req)
+	in, err := Project(m, req)
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	pq, err := rego.New(append([]func(*rego.Rego){rego.Query("data." + DefaultOptions().Package + ".allow"),
+		rego.Module("gen.rego", m.Text)}, Builtins()...)...).PrepareForEval(context.Background())
+	if err != nil {
+		t.Fatalf("PrepareForEval: %v", err)
+	}
+	h := &regobuiltins.HTTP{Token: own}
+	rs, err := pq.Eval(in.Context(h.Context(regobuiltins.WithCalls(context.Background()))),
+		rego.EvalParsedInput(in.Value()))
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	return len(rs) == 1 && rs[0].Expressions[0].Value == true
+}
+
+// A token claim, a header, and the defaultValue of a TOKEN or HEADER PIP that
+// stands in for an absent claim or header fail the request with a 400 where
+// they hold a text of more than 64 KiB: the agent reads all of them as values
+// the request carries.
+func TestATokenOrHeaderValueOfATooLongTextFails(t *testing.T) {
+	long := strings.Repeat("y", 64<<10+1)
+	for _, tc := range []struct {
+		name, pip, claims string
+		headers           map[string]string
+	}{
+		{"a token claim", `{"name": "subject.v", "pipType": "TOKEN", "claim": "c"}`, `{"c": "` + long + `"}`, nil},
+		{"a header", `{"name": "subject.v", "pipType": "HEADER", "header": "X-H"}`, `{}`,
+			map[string]string{"x-h": long}},
+		{"the defaultValue of a TOKEN PIP",
+			`{"name": "subject.v", "pipType": "TOKEN", "claim": "c", "defaultValue": "` + long + `"}`, `{}`, nil},
+		{"the defaultValue of a HEADER PIP",
+			`{"name": "subject.v", "pipType": "HEADER", "header": "X-H", "defaultValue": "` + long + `"}`, `{}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.v == 'x'", tc.pip),
+				table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: map[string]Resolved{},
+				Claims: mustDecode(t, tc.claims).(*jsonvalue.Object), Headers: tc.headers}
+			m.ResolveSubject(&req)
+			_, err = Project(m, req)
+			if !errors.Is(err, errTextTooLong) {
+				t.Fatalf("Project: err = %v, want errTextTooLong", err)
+			}
+			var br *badrequest.Error
+			if !errors.As(err, &br) {
+				t.Errorf("Project: err = %#v, want a *badrequest.Error", err)
+			}
+		})
+	}
+}
+
+// A pass of the permission scope with a string of more than 64 KiB reads as a
+// permission scope that failed.
+func TestAScopePassOfATooLongTextReadsAsAFailedScope(t *testing.T) {
+	const domain = `["subj","permissionScope.domain"]`
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", "resource.a CONTAINS ANY subject.permissionScope.domain"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, tc := range []struct {
+		n      int
+		failed bool
+	}{{64 << 10, false}, {64<<10 + 1, true}} {
+		scope := Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE",
+			`["z", "`+strings.Repeat("y", tc.n)+`"]`)}}}
+		in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: &scope,
+			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`)}})
+		if err != nil {
+			t.Fatalf("Project: %v", err)
+		}
+		if in.ScopeFailed != tc.failed {
+			t.Errorf("ScopeFailed with a string of %d bytes = %v, want %v", tc.n, in.ScopeFailed, tc.failed)
+		}
 	}
 }

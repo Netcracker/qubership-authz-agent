@@ -978,13 +978,16 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 // other element is one by [typedKey]. Legacy keys every element, a number
 // included, by its JSON type and text, so for it a GENERAL answer [5, 5.0]
 // is two values, where for the agent it is the one value 5. The value kept
-// is the first spelling as written, not a normalized number.
+// is the first spelling as written, not a normalized number. A number longer
+// than maxTextBytes is one element by its text, so it is not dropped as the
+// repeat of a shorter spelling and its record is refused ([record]) whichever
+// comes first.
 func dedupe(l []jsonvalue.Value) []jsonvalue.Value {
 	seen := make(map[string]bool, len(l))
 	out := make([]jsonvalue.Value, 0, len(l))
 	for _, e := range l {
 		k := ""
-		if n, ok := e.(jsonvalue.Number); ok {
+		if n, ok := e.(jsonvalue.Number); ok && len(n) <= maxTextBytes {
 			if d, ok := jsonvalue.ParseDecimal(string(n)); ok {
 				k = "n" + d.String()
 			}

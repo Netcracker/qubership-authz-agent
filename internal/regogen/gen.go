@@ -132,6 +132,10 @@ type Module struct {
 	// built with the module, so a request only reads them.
 	mapIx *mappingIndex
 	ix    *groupIndex
+	// readsRoles is set where a simplified policy of the module names a role:
+	// the module then reads the roles of the request, and [Project] checks
+	// them ([checkRoles]).
+	readsRoles bool
 	// plans holds the plan of the call of each GENERAL or FILTERED PIP a
 	// condition or a filter predicate of the tenant reads ([gen.plan]); a module
 	// of [Generate] holds the plans of PIPs only a predicate reads too, and
@@ -235,6 +239,9 @@ type gen struct {
 	tree  *policyir.Tree
 	opt   Options
 	nodes spectables.Nodes
+	// readsRoles is set once a simplified policy names a role
+	// ([Module.readsRoles]).
+	readsRoles bool
 
 	refs    map[string]*Ref
 	refList []*Ref
@@ -581,7 +588,7 @@ func (g *gen) newModule() *Module {
 	tree := g.tree
 	m := &Module{Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: tree.PIP, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
-		ix: newGroupIndex(g.groups)}
+		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	var decls []*policyir.PIP
 	for _, r := range g.refList {
 		if r.pip != nil {
@@ -765,6 +772,7 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 		}
 		var roles dnf
 		for _, r := range p.Roles {
+			g.readsRoles = true
 			roles = append(roles, clause{{cls: clsIndexIn, text: lit(g.fold(r)) + " in input." + memberFoldedRoles,
 				test: &test{kind: "has", ref: memberFoldedRoles, val: g.fold(r)}, src: simpSrc("role " + lit(r))}})
 		}

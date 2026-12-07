@@ -104,8 +104,13 @@ func writePyScalar(b *strings.Builder, v jsonvalue.Value) {
 // integer literal as an exact int, any other literal as the nearest float,
 // zero or infinite past the float range. A value a float holds exactly is keyed by
 // that float, so the int 5 and the float 5.0 share a key, and an int no float
-// holds, such as 9007199254740993, is keyed by its digits.
+// holds, such as 9007199254740993, is keyed by its digits. A literal longer
+// than maxTextBytes is keyed by its text, so that a record that drops repeats
+// by the key keeps it and is refused ([record]) whichever spelling comes first.
 func pyNumberKey(s string) string {
+	if len(s) > maxTextBytes {
+		return "x" + strconv.Quote(s)
+	}
 	if strings.ContainsAny(s, ".eE") {
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil && !errors.Is(err, strconv.ErrRange) {

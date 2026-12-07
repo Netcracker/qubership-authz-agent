@@ -56,9 +56,9 @@ func TestAValueOverTheElementLimitIsRefusedBeforeItsRecordIsBuilt(t *testing.T) 
 				runtime.ReadMemStats(&before)
 				rec := record(&Ref{}, Resolved{State: spectables.StateValue, Value: tc.value})
 				runtime.ReadMemStats(&after)
-				if !rec.TooBig || !rec.tooBig.manyElements {
-					t.Fatalf("record of %s of a million strings: TooBig = %v, manyElements = %v; want both true",
-						tc.name, rec.TooBig, rec.tooBig.manyElements)
+				if !rec.TooBig || rec.tooBig.over != overElements {
+					t.Fatalf("record of %s of a million strings: TooBig = %v, over = %v; want true and %v",
+						tc.name, rec.TooBig, rec.tooBig.over, overElements)
 				}
 				least = min(least, after.TotalAlloc-before.TotalAlloc)
 			}
