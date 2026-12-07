@@ -23,7 +23,7 @@ vlsi
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   ADR-0095 R19, a check of the roles claim that legacy does not make, a narrowing departure under R6.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the departure for a failed source.
+  the departure for a failed source, and ADR-0098 R19 item 2, an exception to R3.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
   the departures of `check/filter`, and the exceptions to R7 there.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
@@ -71,7 +71,9 @@ meaning and only toward less access, and record every other departure in an ADR 
   departure. A departure that removes a defect of meaning and allows more than legacy is governed by R5.
 - **R3** (`translate`). The answer does not depend on the order of the operands of an `AND` or an `OR`. The agent
   evaluates every operand that can change the result, and does not reproduce the point at which legacy stops evaluating
-  a condition.
+  a condition. ADR-0098 R19 item 2 is the exception: when the answers of one decision request pass the limit of that
+  item, which source fails can depend on when each call finishes reading its body and when each item of a bulk
+  request derives its records.
 
 #### Departures that need a decision
 

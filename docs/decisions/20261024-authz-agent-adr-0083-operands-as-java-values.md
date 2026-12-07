@@ -23,7 +23,8 @@ is reviewed.
 - [authz-agent-ADR-0097: Answer as legacy access-control, and depart from it only to narrow access or by a recorded decision](20261107-authz-agent-adr-0097-departures-from-legacy.md):
   ADR-0097 R3 and R5, under which R12 departs from legacy.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
-  the unknown values, which R12 leaves to ADR-0098 R1.
+  the unknown values, which R12 leaves to ADR-0098 R1, and item 9 of them, the lists from a source or the MAPPING
+  tables that are over the limit of R13.
 
 ## Context
 
@@ -134,10 +135,11 @@ that number alone.
   ADR-0097 R5.
 - **R13** (`translate`). Where a list holds elements that are equal under this record and written differently, such as
   the numbers `"1"`, `"1.0"`, and `"01"` written as strings, or a list and a string with the same text, so that looking
-  a value up among its elements would take more than 16 steps, the agent does not evaluate the request. A list that
-  the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
-  with `a list holds too many elements that are equal and written differently`. A list that a source returns is a
-  source failure of ADR-0098. Legacy evaluates such a list.
+  a value up among its elements would take more than 16 steps, the agent does not look a value up in the list. A list
+  that the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
+  with `a list holds too many elements that are equal and written differently`. A list that a source returns, or that
+  the tenant's MAPPING tables grant as the subject's permissions, is a failed value of ADR-0098 (item 9 of its unknown
+  values). Legacy evaluates such a list.
 
 ### Justification
 
