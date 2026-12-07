@@ -24,14 +24,16 @@ PIP response, the tenants that requests name, or the realms in `iss` claims, nee
 
 Four known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose ids
 share their first 64 bytes show as one entry; a `policySetId` in the export is a 36-character UUID, so only ids legacy
-never writes can collide. A bulk request whose iterate over the permission scope compares the pass with the item's
-resource costs its items times the passes: 50 items and 32 passes take about 16 ms against the 5 ms budget. An index of
-the passes by value would remove that cost (#421). A request to `/check/resource/bulk/operations` whose policy
-compares two lists of the resource walks them once per operation: two lists of 1200 elements take about 18 ms for one
-operation and 0.9 s for 50. A cache of the comparison per resource would remove that cost (#430). A bulk
-request whose target ORs `subject allowed` with a failed PIP and a comparison of two subject lists reads the comparison
-once per item: 50 items and 1200 permissions take about 54 ms. A membership form the OPA rule index does not walk would
-remove that cost (#432).
+never writes can collide. The same merging by the text cut to 64 bytes holds for the other failures of that list, such
+as two undeclared PIPs whose names share their first 64 bytes. A fault of a mapping table is the exception: where the
+cut shortens the name of its MAPPING PIP or its key, a SHA-256 suffix of the whole follows, so two such faults do not
+merge. A bulk request whose iterate over the permission scope compares the pass with the item's resource costs its items
+times the passes: 50 items and 32 passes take about 16 ms against the 5 ms budget. An index of the passes by value would
+remove that cost (#421). A request to `/check/resource/bulk/operations` whose policy compares two lists of the resource
+walks them once per operation: two lists of 1200 elements take about 18 ms for one operation and 0.9 s for 50. A cache
+of the comparison per resource would remove that cost (#430). A bulk request whose target ORs `subject allowed` with a
+failed PIP and a comparison of two subject lists reads the comparison once per item: 50 items and 1200 permissions take
+about 54 ms. A membership form the OPA rule index does not walk would remove that cost (#432).
 
 Until the pull requests on tokens merge (#159, #168, #175, #201, #202, #203, #208, #279, #329, #330, #332, #338), a
 review of another pull request leaves out findings about the subject's token, the agent's token, and M2M: those pull
