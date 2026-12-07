@@ -66,7 +66,8 @@ func tooBigLists(item func(list string) string) string {
 // holds for each place the agent reads such a value: the answer of a GENERAL
 // PIP, of the entitlements service, a pass of the permission scope, also
 // read by the items of a bulk request, a value the request resolved before
-// the projection, and the mapping tables, which make no call. The refusal is
+// the projection, and the mapping tables, which make no call, also where two
+// comparisons read them. The refusal is
 // counted under the tenant of the request. The same source with a value it
 // can read counts no refusal.
 func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
@@ -158,6 +159,28 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 			}
 			evalAllowTwice(t, m, req, requestContext(h))
 		}},
+		{"a value of the mapping tables read by two comparisons", "subject.permissions", 0,
+			func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
+				perms := `[["z"]]`
+				if refused != nil {
+					perms = refused(plain)
+				}
+				m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW",
+					"resource.a == subject.permissions OR resource.b CONTAINS ANY subject.permissions",
+					mapping(`{"subject.roles": {"admin": `+perms+`}}`, `null`)), table(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
+					Claims: mustDecode(t, roles(`["admin"]`)).(*jsonvalue.Object),
+					Values: map[string]Resolved{keyA: resolved(t, "VALUE", `[["z"]]`),
+						`["res",".b"]`: resolved(t, "VALUE", `["z"]`)}}
+				SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+				if unread := m.ResolveSubject(&req); len(unread) != 0 {
+					t.Fatalf("ResolveSubject left %v unread, want none", unread)
+				}
+				evalAllowTwice(t, m, req, requestContext(h))
+			}},
 	} {
 		for _, kind := range []struct {
 			reason  string

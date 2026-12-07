@@ -15,6 +15,8 @@
 package regogen
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,7 +24,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/rego"
+
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -101,7 +107,17 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 // fault there wherever the request fails on it: it refuses the tenant with a
 // rejection that names the source, where legacy reads a value the agent
 // cannot (a claim or jsonPath outside the subset), or lists a failure of the
-// source under the set that reads it.
+// source under the set that reads it. Of a tenant the load accepts, one
+// request fails no source the load does not name, and each source the load
+// names fails on it ([requestFails]): a source the request reads is in state
+// ERROR or named as failed, and of a source the module decides without
+// reading it, such as an undeclared PIP folded to a failed leaf, the request
+// is denied.
+//
+// Beside the PIPs of the faults below, a place may read a HEADER PIP, a
+// MAPPING PIP by its name, a permission scope key outside an iterate, and
+// the type of the resource, whose declarations decide nothing about a value
+// or decide one the place reads as failed.
 //
 // The places are the operand of a condition, a placeholder of a filter
 // predicate, a parameter of a customPredicate, a placeholder of the
@@ -127,31 +143,46 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 //     no url, or the url built from it is refused whatever the subject's id.
 func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 	const outside = "groups[?(!@.off)].n" // a filter the jsonPath subset does not read
-	type fault struct{ name, pips string }
+	type fault struct {
+		name, pips string
+		// expr is what the place reads, subject.x where it is empty
+		expr string
+	}
 	general := func(fields string) string {
 		return `{"name": "subject.x", "pipType": "GENERAL", "url": "http://g/x"` + fields + `}`
 	}
 	var (
-		fit         = fault{"a TOKEN PIP whose claim is inside the subset", `{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}`}
-		claimOut    = fault{"a TOKEN PIP whose claim is outside the subset", `{"name": "subject.x", "pipType": "TOKEN", "claim": "` + outside + `"}`}
-		claimBlank  = fault{"a TOKEN PIP whose claim is blank", `{"name": "subject.x", "pipType": "TOKEN", "claim": "  "}`}
-		isolated    = fault{"a TOKEN PIP declared twice differently", `{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "b"}`}
-		undeclared  = fault{"an undeclared PIP", ``}
-		ftp         = fault{"a GENERAL PIP whose url has the scheme ftp", `{"name": "subject.x", "pipType": "GENERAL", "url": "ftp://g/x"}`}
-		resURL      = fault{"a GENERAL PIP whose url reads the resource", `{"name": "subject.x", "pipType": "GENERAL", "url": "http://g/${resource.id}"}`}
-		method      = fault{"a GENERAL PIP whose httpMethod is not a token", general(`, "httpMethod": "GE T"`)}
-		methodLF    = fault{"a FILTERED PIP whose httpMethod ends in a line feed", `{"name": "subject.x", "pipType": "FILTERED", "url": "http://g/x", "httpMethod": "POST\n"}`}
-		pathOut     = fault{"a GENERAL PIP whose jsonPath is outside the subset", general(`, "type": "JSON", "jsonPath": "` + outside + `"`)}
-		fitGeneral  = fault{"a GENERAL PIP whose httpMethod is a token in lower case", general(`, "httpMethod": "get"`)}
-		scopeByName = fault{"a PERMISSION_SCOPE PIP", `{"name": "subject.x", "pipType": "PERMISSION_SCOPE", "url": "http://s"}`}
+		fit         = fault{name: "a TOKEN PIP whose claim is inside the subset", pips: `{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}`}
+		claimOut    = fault{name: "a TOKEN PIP whose claim is outside the subset", pips: `{"name": "subject.x", "pipType": "TOKEN", "claim": "` + outside + `"}`}
+		claimBlank  = fault{name: "a TOKEN PIP whose claim is blank", pips: `{"name": "subject.x", "pipType": "TOKEN", "claim": "  "}`}
+		isolated    = fault{name: "a TOKEN PIP declared twice differently", pips: `{"name": "subject.x", "pipType": "TOKEN", "claim": "a"}, {"name": "subject.x", "pipType": "TOKEN", "claim": "b"}`}
+		undeclared  = fault{name: "an undeclared PIP", pips: ``}
+		ftp         = fault{name: "a GENERAL PIP whose url has the scheme ftp", pips: `{"name": "subject.x", "pipType": "GENERAL", "url": "ftp://g/x"}`}
+		resURL      = fault{name: "a GENERAL PIP whose url reads the resource", pips: `{"name": "subject.x", "pipType": "GENERAL", "url": "http://g/${resource.id}"}`}
+		method      = fault{name: "a GENERAL PIP whose httpMethod is not a token", pips: general(`, "httpMethod": "GE T"`)}
+		methodLF    = fault{name: "a FILTERED PIP whose httpMethod ends in a line feed", pips: `{"name": "subject.x", "pipType": "FILTERED", "url": "http://g/x", "httpMethod": "POST\n"}`}
+		pathOut     = fault{name: "a GENERAL PIP whose jsonPath is outside the subset", pips: general(`, "type": "JSON", "jsonPath": "` + outside + `"`)}
+		fitGeneral  = fault{name: "a GENERAL PIP whose httpMethod is a token in lower case", pips: general(`, "httpMethod": "get"`)}
+		scopeByName = fault{name: "a PERMISSION_SCOPE PIP", pips: `{"name": "subject.x", "pipType": "PERMISSION_SCOPE", "url": "http://s"}`}
+		header      = fault{name: "a HEADER PIP", pips: `{"name": "subject.x", "pipType": "HEADER", "header": "X-H"}`}
+		mapByName   = fault{name: "a MAPPING PIP read by its name", pips: `{"name": "subject.x", "pipType": "MAPPING",
+			"customMapping": {"subject.roles": {"admin": ["p"]}}}`}
+		scopeKey = fault{name: "a permission scope key outside an iterate", expr: "subject.permissionScope.k",
+			pips: `{"name": "subject.s", "pipType": "PERMISSION_SCOPE", "url": "http://s"}`}
+		resType = fault{name: "the type of the resource", expr: "resourceType"}
 	)
-	type site struct{ name, set, rule, pips string }
+	type site struct {
+		name, set, rule, pips string
+		// body is set where only requestAttributes read the source, which
+		// put a value in state ERROR into the call as null
+		body bool
+	}
 	var (
 		condition = site{name: "the operand of a condition", rule: `"condition": "subject.x == 'x'"`}
 		predicate = site{name: "a placeholder of a predicate", rule: `"rsqlPredicate": "c==${subject.x}"`}
 		param     = site{name: "a parameter of a customPredicate",
 			rule: `"customPredicate": {"predicate": "owner", "params": {"p": "subject.x"}}`}
-		attrs = site{name: "a placeholder of requestAttributes", rule: `"condition": "subject.g == 'x'"`,
+		attrs = site{name: "a placeholder of requestAttributes", rule: `"condition": "subject.g == 'x'"`, body: true,
 			pips: `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
 				"requestAttributes": {"a": "${subject.x}"}}`}
 		mapping = `{"name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.x": {"a": ["p"]}}}`
@@ -159,11 +190,11 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 			rule: `"condition": "subject.permissions CONTAINS 'p'"`, pips: mapping}
 		keyPred = site{name: "a mapping key read by a predicate",
 			rule: `"rsqlPredicate": "c=in=(${subject.permissions})"`, pips: mapping}
-		keyBody = site{name: "a mapping key read by requestAttributes", rule: `"condition": "subject.g == 'x'"`,
+		keyBody = site{name: "a mapping key read by requestAttributes", rule: `"condition": "subject.g == 'x'"`, body: true,
 			pips: mapping + `, {"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
 				"requestAttributes": {"a": "${subject.permissions}"}}`}
 		keyBodyPred = site{name: "a mapping key read by requestAttributes for a predicate",
-			rule: `"rsqlPredicate": "c==${subject.g}"`, pips: keyBody.pips}
+			rule: `"rsqlPredicate": "c==${subject.g}"`, pips: keyBody.pips, body: true}
 	)
 	for _, tc := range []struct {
 		fault fault
@@ -244,14 +275,71 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{scopeByName, keyCond, failed("subject.permissions")},
 		{scopeByName, keyPred, failed("subject.permissions")},
 		{scopeByName, keyBody, clean},
+
+		{header, condition, clean},
+		{header, predicate, clean},
+		{header, param, clean},
+		{header, attrs, clean},
+		{header, keyCond, clean},
+		{header, keyPred, clean},
+		{header, keyBody, clean},
+
+		{mapByName, condition, clean},
+		{mapByName, predicate, failed("subject.x")},
+		{mapByName, param, failed("subject.x")},
+		{mapByName, attrs, clean},
+		{mapByName, keyCond, clean},
+		{mapByName, keyPred, clean},
+		{mapByName, keyBody, clean},
+
+		{scopeKey, condition, clean},
+		{scopeKey, predicate, failed("subject.permissionScope.k")},
+		{scopeKey, param, failed("subject.permissionScope.k")},
+		{scopeKey, attrs, clean},
+		{scopeKey, keyCond, failed("subject.permissions")},
+		{scopeKey, keyPred, failed("subject.permissions")},
+		{scopeKey, keyBody, clean},
+
+		{resType, condition, clean},
+		{resType, predicate, clean},
+		{resType, param, clean},
+		{resType, attrs, clean},
+		{resType, keyCond, clean},
+		{resType, keyPred, clean},
+		{resType, keyBody, clean},
 	} {
 		t.Run(tc.fault.name+" read by "+tc.site.name, func(t *testing.T) {
-			pips := tc.fault.pips
-			if tc.site.pips != "" {
-				pips = strings.TrimPrefix(pips+", "+tc.site.pips, ", ")
+			rule, sitePIPs := tc.site.rule, tc.site.pips
+			if tc.fault.expr != "" {
+				rule = strings.ReplaceAll(rule, "subject.x", tc.fault.expr)
+				sitePIPs = strings.ReplaceAll(sitePIPs, "subject.x", tc.fault.expr)
 			}
-			if got := loadGives(t, tc.site.set, tc.site.rule, pips, tc.want); got != "" {
+			pips := tc.fault.pips
+			if sitePIPs != "" {
+				pips = strings.TrimPrefix(pips+", "+sitePIPs, ", ")
+			}
+			if got := loadGives(t, tc.site.set, rule, pips, tc.want); got != "" {
 				t.Error(got)
+			}
+			request, load, read, denied, refused := requestFails(t, tc.site.set, rule, pips, tc.site.body)
+			if refused {
+				return
+			}
+			for _, n := range request {
+				if !slices.Contains(load, n) {
+					t.Errorf("a request fails %s, which the load does not name (the load names %q)", n, load)
+				}
+			}
+			for _, n := range load {
+				switch {
+				case slices.Contains(request, n):
+				case slices.Contains(read, n):
+					t.Errorf("a request reads %s and does not fail it, though the load names it (the request "+
+						"fails %q)", n, request)
+				case !denied:
+					t.Errorf("the load names %s, which the module decides without reading it, and a request "+
+						"is not denied", n)
+				}
 			}
 		})
 	}
@@ -679,4 +767,98 @@ func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requestFails returns the names of the sources that one request of the
+// tenant of [sourceTreeOf] reads as failed, sorted, and the names of the
+// sources the load of the same module lists as failures under the set s1. A
+// rule with a filter predicate is answered by check/filter, and any other by
+// check. The subject u1 has the claim a, the header X-H, and the role admin,
+// and every PIP the module calls answers "x". It returns refused for a
+// tenant the load refuses, where no request is answered.
+func requestFails(t *testing.T, set, rule, pips string, body bool) (request, load, read []string, denied, refused bool) {
+	t.Helper()
+	tree, err := sourceTreeOf(t, set, rule, pips)
+	if err != nil {
+		return nil, nil, nil, false, true
+	}
+	filter := strings.Contains(rule, "Predicate")
+	gen := Generate
+	if filter {
+		gen = GenerateFilter
+	}
+	m, err := gen(tree, table(t), DefaultOptions())
+	var rej *RejectedError
+	if errors.As(err, &rej) {
+		return nil, nil, nil, false, true
+	}
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for _, f := range m.Failures {
+		if f.Set.String() == "s1" && !slices.Contains(load, f.PIP.String()) {
+			load = append(load, f.PIP.String())
+		}
+	}
+	claims := mustDecode(t, `{"sub": "u1", "a": "x", "roles": ["admin"]}`).(*jsonvalue.Object)
+	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Claims: claims,
+		Headers: map[string]string{"x-h": "x"}}
+	SubjectOf(claims, false, DefaultSubjectRules).Apply(&req)
+	m.ResolveSubject(&req)
+	status, answer, err := pipAnswer(resolved(t, "VALUE", `"x"`), "")
+	if err != nil {
+		t.Fatalf("pipAnswer: %v", err)
+	}
+	h := &regobuiltins.HTTP{Transport: fixedAnswer{status, answer}, Token: own, Log: regobuiltins.NewPIPLog(nil)}
+	ctx := regobuiltins.WithCalls(h.Context(context.Background()))
+	in, err := Project(m, req)
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if filter {
+		rs, err := prepareFilter(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+		if err != nil {
+			t.Fatalf("Eval: %v", err)
+		}
+		st, err := ReadStatuses(rs[0].Expressions[0].Value)
+		if err != nil {
+			t.Fatalf("ReadStatuses: %v", err)
+		}
+		fa, err := m.Filter(ctx, st, &req)
+		if err != nil {
+			t.Fatalf("Filter: %v", err)
+		}
+		denied = fa.Result == FilterDeny
+	} else {
+		query := fmt.Sprintf("data.%s.allow", DefaultOptions().Package)
+		rs, err := rego.New(append(Builtins(), rego.Query(query), rego.Module("gen.rego", m.Text),
+			rego.ParsedInput(in.Value()))...).Eval(in.Context(ctx))
+		if err != nil || len(rs) != 1 {
+			t.Fatalf("Eval(%s) = %v, %v", query, rs, err)
+		}
+		denied = rs[0].Expressions[0].Value != true
+	}
+	for _, n := range append(regobuiltins.FailedPIPs(ctx), in.FailedSources()...) {
+		if !slices.Contains(request, n) {
+			request = append(request, n)
+		}
+	}
+	for k, v := range req.Values {
+		var key []string
+		if err := json.Unmarshal([]byte(k), &key); err != nil || len(key) != 2 || key[0] != "subj" {
+			continue
+		}
+		if n := "subject." + key[1]; v.State == spectables.StateError && !body && !slices.Contains(request, n) {
+			request = append(request, n)
+			read = append(read, n)
+		} else if v.State != "" {
+			read = append(read, n)
+		}
+	}
+	for _, r := range m.Refs {
+		read = append(read, r.ID)
+	}
+	slices.Sort(request)
+	slices.Sort(load)
+	return request, load, read, denied, false
 }

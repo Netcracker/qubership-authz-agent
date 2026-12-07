@@ -26,6 +26,11 @@ type inputKey struct{}
 // source's answer among the items of a bulk request; nc.list.compare, to
 // share a list comparison among those items; and nc.bulk.pass, to read the
 // answer of an iterate pass those items share.
+//
+// Context also counts under the [regobuiltins.HTTP] of ctx each value the
+// projection of in refused that no earlier call of Context counted
+// ([refusal.note]), so a query context built another way leaves them
+// uncounted.
 func (in *Input) Context(ctx context.Context) context.Context {
 	in.refused.note(ctx)
 	return context.WithValue(in.docs.Context(ctx), inputKey{}, in)

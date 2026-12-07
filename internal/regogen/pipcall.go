@@ -673,55 +673,132 @@ func mapAttrPlaceholders(v jsonvalue.Value, f func(expr string) jsonvalue.Value)
 // placeholderValue returns the value expr, which starts with subject. or
 // resource, puts into the requestAttributes of a call, nil for none, as the
 // specification's lookup_placeholder reads it; false where req has no value
-// of the subject's operand. A PIP that [attrPIP] names gives the value as its
-// declaration reads it; any other subject placeholder reads the subject as a
-// condition does ([subjectPlaceholder]).
+// of the subject's operand. [bodySource] decides what expr reads: a PIP that
+// [attrPIP] names gives the value as its declaration reads it; any other
+// subject placeholder reads the subject as a condition does
+// ([subjectPlaceholder]).
 func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PIP, bool)) (jsonvalue.Value, bool) {
+	ph := bodySource(expr, pips)
+	switch ph.kind {
+	case bodySubject:
+		return subjectPlaceholder(expr, req)
+	case bodyResourceType:
+		return "${resourceType}", true
+	case bodyResource:
+		val := bodyValue(nvResource, ph.resource(req.Body))
+		if o, ok := val.(*jsonvalue.Object); ok && o != nil {
+			return nil, true
+		}
+		return val, true
+	}
+	fit, p := ph.fit, ph.fit.decl
+	if fit.state != "" {
+		// an isolated declaration, which gives no value
+		return bodyValue(fit.src, Resolved{State: fit.state}), true
+	}
+	if p.Type == policyir.PIPHeader {
+		// the header as it stands, unsplit, or the default
+		if h := req.Headers[strings.ToLower(p.Header)]; h != "" {
+			return h, true
+		}
+		noHeader := bodyValue(nvHeader, Resolved{State: spectables.StatePIPEmpty})
+		if p.DefaultValue == "" {
+			return noHeader, true
+		}
+		d, err := jsonvalue.Decode([]byte(p.DefaultValue))
+		if err != nil {
+			return noHeader, true
+		}
+		return d, true
+	}
+	// the claim, whether or not a condition reads the PIP; a claim path
+	// that selects no element, without a default, is an empty selection
+	// (request_attr_token_empty_selection=empty)
+	v := tokenPIP(p, req.Claims)
+	if _, applies := tokenDefault(p); !applies {
+		if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {
+			if l, _ := sel.Value.([]jsonvalue.Value); len(l) == 0 {
+				v = Resolved{State: spectables.StateEmptySel}
+			}
+		}
+	}
+	return bodyValue(nvToken, v), true
+}
+
+// bodyKind is what a placeholder of requestAttributes reads ([bodySource]).
+type bodyKind int
+
+const (
+	// bodySubject reads the subject, as a condition does.
+	bodySubject bodyKind = iota
+	// bodyPIP reads a PIP that [attrPIP] names.
+	bodyPIP
+	// bodyResourceType puts in the placeholder ${resourceType} as written.
+	bodyResourceType
+	// bodyResource reads a path of the resource, or the whole resource.
+	bodyResource
+)
+
+// bodyFit is what the declarations decide about a placeholder of
+// requestAttributes ([bodySource]).
+type bodyFit struct {
+	kind bodyKind
+	// fit is what [declSource] gives for the PIP a bodyPIP placeholder reads.
+	fit sourceFit
+	// path is the compiled path of a bodyResource placeholder, nil for the
+	// whole resource and for a path outside the subset.
+	path *jsonpath.Path
+	// err is set where the path of a bodyResource placeholder, or the claim
+	// of the TOKEN PIP a bodyPIP placeholder reads, is outside the subset
+	// package jsonpath reads.
+	err error
+	// whole is set for the placeholder ${resource}, which reads the whole
+	// resource.
+	whole bool
+}
+
+// bodySource is the declaration half of [placeholderValue]: what the
+// declarations decide about the placeholder expr of requestAttributes, which
+// starts with subject. or resource. A subject placeholder reads the PIP that
+// [attrPIP] names, as [declSource] gives it, and the subject otherwise. A
+// TOKEN PIP that is not isolated reads its claim through [claimPath], and a
+// resource placeholder its path through [regobuiltins.CompilePath].
+func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 	switch {
 	case strings.HasPrefix(expr, "subject."):
 		p, ok := attrPIP(expr, pips)
 		if !ok {
-			return subjectPlaceholder(expr, req)
+			return bodyFit{kind: bodySubject}
 		}
-		if fit := declSource(expr, pips); fit.state != "" {
-			// an isolated declaration, which gives no value
-			return bodyValue(fit.src, Resolved{State: fit.state}), true
+		out := bodyFit{kind: bodyPIP, fit: declSource(expr, pips)}
+		if out.fit.state == "" && p.Type == policyir.PIPToken {
+			_, out.err = claimPath(p)
 		}
-		if p.Type == policyir.PIPHeader {
-			// the header as it stands, unsplit, or the default
-			if h := req.Headers[strings.ToLower(p.Header)]; h != "" {
-				return h, true
-			}
-			noHeader := bodyValue(nvHeader, Resolved{State: spectables.StatePIPEmpty})
-			if p.DefaultValue == "" {
-				return noHeader, true
-			}
-			d, err := jsonvalue.Decode([]byte(p.DefaultValue))
-			if err != nil {
-				return noHeader, true
-			}
-			return d, true
-		}
-		// the claim, whether or not a condition reads the PIP; a claim path
-		// that selects no element, without a default, is an empty selection
-		// (request_attr_token_empty_selection=empty)
-		v := tokenPIP(p, req.Claims)
-		if _, applies := tokenDefault(p); !applies {
-			if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {
-				if l, _ := sel.Value.([]jsonvalue.Value); len(l) == 0 {
-					v = Resolved{State: spectables.StateEmptySel}
-				}
-			}
-		}
-		return bodyValue(nvToken, v), true
+		return out
 	case expr == "resourceType":
-		return "${resourceType}", true
+		return bodyFit{kind: bodyResourceType}
 	}
-	val := bodyValue(nvResource, resourcePlaceholder(strings.TrimPrefix(expr, "resource"), req.Body))
-	if o, ok := val.(*jsonvalue.Object); ok && o != nil {
-		return nil, true
+	path := strings.TrimPrefix(expr, "resource")
+	if path == "" {
+		return bodyFit{kind: bodyResource, whole: true}
 	}
-	return val, true
+	c, err := regobuiltins.CompilePath(readPath(path))
+	return bodyFit{kind: bodyResource, path: c, err: err}
+}
+
+// resource returns the value of the bodyResource placeholder ph over the
+// resource of b: ABSENT where b carries none or the path is outside the
+// subset.
+func (ph bodyFit) resource(b Body) Resolved {
+	switch {
+	case !b.HasResource:
+		return Resolved{State: spectables.StateAbsent}
+	case ph.whole:
+		return Resolved{State: spectables.StateValue, Value: b.Resource}
+	case ph.err != nil:
+		return Resolved{State: spectables.StateAbsent}
+	}
+	return selection(b.Resource, ph.path)
 }
 
 // attrPIP returns the PIP that the placeholder expr of requestAttributes
@@ -776,23 +853,6 @@ func bodyValue(src nvSource, v Resolved) jsonvalue.Value {
 		return []jsonvalue.Value{}
 	}
 	return nil
-}
-
-// resourcePlaceholder returns the value of the resource path p over the
-// resource of b, read as [readPath] reads it, ABSENT for a path outside the
-// subset [jsonpath] accepts.
-func resourcePlaceholder(p string, b Body) Resolved {
-	if !b.HasResource {
-		return Resolved{State: spectables.StateAbsent}
-	}
-	if p == "" {
-		return Resolved{State: spectables.StateValue, Value: b.Resource}
-	}
-	c, err := regobuiltins.CompilePath(readPath(p))
-	if err != nil {
-		return Resolved{State: spectables.StateAbsent}
-	}
-	return selection(b.Resource, c)
 }
 
 // jsonTerm returns the term of a JSON value.

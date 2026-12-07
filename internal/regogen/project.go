@@ -797,7 +797,9 @@ func (in *Input) failSource(name string) {
 // of in read in state ERROR, before evaluation: a value too big to compare
 // reads as ERROR, and subject.permissions is also ERROR where the mapping
 // tables could not read a key. The permission scope is named where a pass is
-// too big to compare. A source the module calls during evaluation is named
+// too big to compare or its records do not fit the memory of the answers of
+// the decision request ([regobuiltins.Charge]). A source the module calls
+// during evaluation is named
 // through [regobuiltins.NoteFailed] instead.
 func (in *Input) FailedSources() []string {
 	return in.failed
