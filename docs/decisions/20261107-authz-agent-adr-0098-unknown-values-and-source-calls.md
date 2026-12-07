@@ -65,8 +65,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
-  open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, or R19 reads as
-  a failure, or a call that R16 or R18 does not make.
+  open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, R19, or R20
+  reads as a failure, or a call that R16 or R18 does not make.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure;
   2. a value of a PIP that the tenant's policy data does not declare;
@@ -81,8 +81,8 @@ it, answer 200, and read each value from its source at most once per request and
      operator that legacy cannot apply to an attribute of the resource that is `null`. A comparison under `<`, `<=`,
      `>`, or `>=` with a number or a boolean that a GENERAL PIP returned is not an unknown value of this item:
      ADR-0083 R12 decides it;
-  9. a list over the lookup limit of ADR-0083 R13, which a source returned or the tenant's MAPPING tables grant as
-     the subject's permissions.
+  9. a value over a limit of R20, or a list over the lookup limit of ADR-0083 R13, which a source other than the
+     permission scope service returned or the tenant's MAPPING tables grant as the subject's permissions.
 - **Failed value**: an unknown value of item 1, 2, 6, 8, or 9 of the list above. Items 4, 5, and 7 are unknown values
   that are not failed values: R2 alone decides a resource that depends on them.
 - **Key**: a source together with the request it sends: the URL, the method, the headers, and the body.
@@ -115,7 +115,7 @@ it, answer 200, and read each value from its source at most once per request and
 - **R4** (`translate`). A resource denied under R2 because of an unknown value, under R11, or under ADR-0099 R10
   because a target is an unknown target through a failed value, gets the denial reason `PIP resolution failed`, with
   the names of the sources that failed, of the policies and policy sets of item 5 or 7 whose decision it depends on,
-  of the operator and the operand of item 8, or of the source or the operand `subject.permissions` that gave a list of
+  of the operator and the operand of item 8, or of the source or the operand `subject.permissions` that gave a value of
   item 9.
 - **R12** (`translate`). These departures can allow a resource that legacy denies, and they are departures that allow
   more under ADR-0097 R5:
@@ -138,10 +138,10 @@ it, answer 200, and read each value from its source at most once per request and
 - **R14** (`client`, `translate`). The agent counts the calls to sources by the tenant, the source, and the outcome,
   where the outcome is success or the kind of failure, one outcome per call. A second counter counts, by the tenant, the
   source, and the reason, the values that the agent read from a successful call, or that the tenant's MAPPING tables
-  grant under the source `subject.permissions`, and then refused: a record over the limit of R19 item 2, or a list of
-  item 9 of the unknown values. The rate of failed calls of a source is computable from the first counter, and the
-  share of its successful calls whose value was refused from the two together. Together they answer how often a source
-  fails.
+  grant under the source `subject.permissions`, and then refused: a record over the limit of R19 item 2, a value over a
+  limit of R20, or a list over the lookup limit of ADR-0083 R13. The rate of failed calls of a source is computable from
+  the first counter, and the share of its successful calls whose value was refused from the two together. Together they
+  answer how often a source fails.
 
 #### Reading a source
 
@@ -149,8 +149,10 @@ it, answer 200, and read each value from its source at most once per request and
   reads as an error is a source failure. A class that legacy reads as a value is a source failure only where the
   contract of the source shows that the class means a failure: a golden of the source, a recorded answer of a released
   version of it, or an answer of the team that owns it. R15, R17, and R19 are the exceptions: each makes a response a
-  source failure without such a contract. ADR-0083 R13 departs from the first sentence too: a list in a
-  response with status 200 that is over its lookup limit is a failed value of item 9, not a source failure.
+  source failure without such a contract. R20 and ADR-0083 R13 depart from the first sentence too: a value in
+  a response with status 200 that is over a limit of R20, or a list over the lookup limit of ADR-0083 R13, is a failed
+  value of item 9, not a source failure, except in an answer of the permission scope service, which R20 makes a source
+  failure.
 - **R6** (`client`). A 404 from the permission scope service is a source failure. Legacy reads it as an empty scope.
 - **R15** (`client`). A GENERAL PIP response is a value only when its status is 200. A response with status 200 whose
   body is not empty and is not one JSON value, such as plain text, an HTML page, or a truncated document, is a source
@@ -188,19 +190,27 @@ it, answer 200, and read each value from its source at most once per request and
 - **R19** (`client`, `translate`). A response with status 200 of a PIP, the permission scope service, or the
   entitlements service that exceeds a limit of the agent is a source failure. No setting changes the limits. The goldens
   do not record the legacy answer to such a response. The limits are:
-  1. a body longer than 8 MiB (8388608 bytes) after decompression;
+  1. a body longer than 2 MiB (2097152 bytes) after decompression;
   2. a body that would take the memory of the answers one decision request keeps, and of the records the agent
      derives from them, past 128 MiB (134217728 bytes). The agent estimates an answer from its body before decoding
      it, and counts a record when an item of the request first derives it. The call whose body takes the sum past the
      limit fails for that decision request, and the answers kept before it stay values, so a body that fits on its own
      can fail after earlier calls of the request. A record that would take the sum past the limit fails its source for
      each item of the request that reads it. Which source fails, and with it the answer, can depend on when each call
-     of the request finishes reading its body and when each item of a bulk request derives its records. This item is
-     an exception to ADR-0097 R3;
+     of the request finishes reading its body and when each item of a bulk request derives its records. The records
+     of the passes of the permission scope count once for the decision request, and where they do not fit, the
+     permission scope fails for the decision request. This item is an exception to ADR-0097 R3;
   3. a body whose lists and objects are nested more than 10000 levels deep;
-  4. an answer of the permission scope service with more than 10000 policies;
-  5. an answer of the permission scope service whose policies times the scope keys that the conditions of the tenant's
-     iterates read are more than 100000.
+  4. an answer of the permission scope service with more than 10000 policies.
+- **R20** (`translate`). A value that a condition reads, which a source returned or the tenant's MAPPING tables grant
+  as the subject's permissions, is a failed value of item 9 when it is over one of these limits. A value of a pass of
+  the permission scope over one of them, or over the lookup limit of ADR-0083 R13, is instead a source failure of the
+  permission scope service for the decision request, so every iterate over the scope fails. No setting changes the
+  limits. The goldens do not record the legacy answer to such a value. The limits are:
+  1. more than 10000 elements, counting the elements of its lists and the members of its objects at every level of
+     nesting;
+  2. a string, a member key, or a number longer than 65536 bytes;
+  3. more than 1048576 bytes of strings, member keys, and numbers in all, at every level of nesting.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
@@ -286,11 +296,13 @@ owner decided on 2026-12-02 that this holds for the entitlements service too, wh
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request
 until the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a
 source that answers 200 with a large or deeply nested body could make one request take the memory of the process.
-Bounding the body, its nesting, the answers of one request, and the passes and values of the scope turns such an answer
-into a source failure that affects only the resources that read it (R19). The owner decided on 2026-12-07 that the limit
-on the answers of one request may make the answer depend on when each call finishes reading its body and when each item
-of a bulk request derives its records, against ADR-0097 R3: the limit is a guard of the memory of the process, reached
-only by a request whose answers the agent estimates at more than 128 MiB.
+Bounding the body, its nesting, the answers of one request, and the passes of the scope turns such an answer into a
+source failure that affects only the resources that read it (R19). Comparing a value takes a record several times its
+size, more for many small elements, so a value that a condition reads is bounded too, and only the conditions that read
+it fail, except in the permission scope, whose passes the agent builds for every iterate at once (R20). The owner
+decided on 2026-12-07 that the limit on the answers of one request may make the answer depend on when each call finishes
+reading its body and when each item of a bulk request derives its records, against ADR-0097 R3: the limit is a guard of
+the memory of the process, reached only by a request whose answers the agent estimates at more than 128 MiB.
 
 A call without a timeout can hold a request for as long as the source does not answer, so every call has one, and its
 expiry is a failure like any other (R7). An undeclared PIP is a configuration error that lasts until someone fixes the
@@ -335,10 +347,10 @@ Negative:
   With the PIP answering the text `v`, `subject.x IS NULL OR resource.a == 'y'` allows a resource with `a` equal to
   `n` in legacy and denies it in the agent; with `a` equal to `y` both allow. The parity case
   `isolated/q15-a-text-body-is-null/true-value` of `check-resource-v1-outcome` records the legacy answer.
-- A source that answers 200 with a body over 8 MiB, a body that would take the answers of the decision request past
-  128 MiB, a body nested more than 10000 levels deep, or a permission scope of more than 10000 policies or whose
-  policies times the scope keys the iterates read are more than 100000, has a source failure (R19). The goldens do not
-  record the legacy answer to such a response.
+- A source that answers 200 with a body over 2 MiB, a body that would take the answers of the decision request past
+  128 MiB, a body nested more than 10000 levels deep, or a permission scope of more than 10000 policies, has a source
+  failure (R19). A value over a limit of R20 fails the conditions that read it, and one in the permission scope fails
+  the scope. The goldens do not record the legacy answer to either.
 - When the answers of one decision request pass 128 MiB, which source fails, and with it the answer, can depend on when
   each call finishes reading its body and when each item of a bulk request derives its records (R19 item 2).
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source

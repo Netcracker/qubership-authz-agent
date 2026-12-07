@@ -139,7 +139,7 @@ that number alone.
   that the request carries, in its body, its token, or its headers, fails the request with 400 and a message that starts
   with `a list holds too many elements that are equal and written differently`. A list that a source returns, or that
   the tenant's MAPPING tables grant as the subject's permissions, is a failed value of ADR-0098 (item 9 of its unknown
-  values). Legacy evaluates such a list.
+  values), and ADR-0098 R20 states the answer for one in the permission scope. Legacy evaluates such a list.
 
 ### Justification
 
