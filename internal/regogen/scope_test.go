@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -275,9 +276,11 @@ func TestReadScope_FailsWithoutAPIPOrAToken(t *testing.T) {
 }
 
 // A url of the PERMISSION_SCOPE PIP that the agent refuses fails the scope,
-// and the refusal is counted under the outcome url and warned of, as for any
-// call refused for its url. A PIP without a url fails the scope with no call
-// to count, and a url the agent takes is not refused.
+// and the refusal is counted under the outcome url, warned of, and names the
+// PIP as failed, as for any call refused for its url. A request without a
+// subject.id makes no call, so its refused url counts nothing. A PIP without
+// a url fails the scope with no call to count, and a url the agent takes is
+// not refused.
 func TestReadScope_CountsARefusedURL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"permissionScope": []}`))
@@ -285,27 +288,40 @@ func TestReadScope_CountsARefusedURL(t *testing.T) {
 	t.Cleanup(srv.Close)
 	for _, tc := range []struct {
 		name, url string
+		noID      bool
 		failed    bool
 		refused   float64
 	}{
-		{"a url with the scheme ftp", "ftp://scope", true, 1},
-		{"no url", "", true, 0},
-		{"a url the agent takes", srv.URL, false, 0},
+		{"a url with the scheme ftp", "ftp://scope", false, true, 1},
+		{"a url with the scheme ftp, without a subject.id", "ftp://scope", true, true, 0},
+		{"no url", "", false, true, 0},
+		{"a url the agent takes", srv.URL, false, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log warnings
 			pipLog := regobuiltins.NewPIPLog(&log)
 			h := &regobuiltins.HTTP{Token: own, Log: pipLog}
 			req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+			if tc.noID {
+				req.Values = map[string]Resolved{}
+			}
 			tree := iterateTree(t, "DENY_UNLESS_PERMIT", "subject.permissionScope.domain CONTAINS resource.domain")
 			tree.PIPs = append(tree.PIPs, &policyir.PIP{Name: ScopePIP, Type: policyir.PIPPermissionScope, URL: tc.url})
 			m, err := Generate(tree, table(t), DefaultOptions())
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			s := m.ReadScope(regobuiltins.WithCalls(h.Context(context.Background())), &req)
+			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
+			s := m.ReadScope(ctx, &req)
 			if s.Failed != tc.failed {
 				t.Errorf("ReadScope = %+v, want failed %t", s, tc.failed)
+			}
+			var wantFailed []string
+			if tc.refused > 0 {
+				wantFailed = []string{ScopePIP}
+			}
+			if got := regobuiltins.FailedPIPs(ctx); !slices.Equal(got, wantFailed) {
+				t.Errorf("FailedPIPs = %q, want %q", got, wantFailed)
 			}
 			if got := pipCallCount(t, pipLog, ScopePIP, "url"); got != tc.refused {
 				t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"url\"} = %v, want %v", ScopePIP, got, tc.refused)

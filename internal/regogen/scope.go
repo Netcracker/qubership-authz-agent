@@ -35,14 +35,15 @@ const ScopePIP = "subject.permissionScope"
 // ReadScope reads the permission scope the iterates of m run over for the
 // subject of req: the [subjectCall] of the url of the tenant's first
 // PERMISSION_SCOPE PIP followed by /api/v1/permission-scope/user/<id>/policies,
-// sent by nc.http.send under the calls and the HTTP of ctx, so with the
-// agent's token and once per decision request. Each policy of the answer
-// is one pass, which reads the ids under each key of its scopeItems.
+// sent by nc.http.send under the calls and the [regobuiltins.HTTP] of ctx, so
+// with the agent's token and once per decision request. Each policy of the
+// answer is one pass, which reads the ids under each key of its scopeItems.
 //
 // The scope is read from an answer of status 200 alone, and it fails:
-//   - without a PERMISSION_SCOPE PIP;
-//   - where nc.http.send refuses the url of the call, which it records as a
-//     refused url;
+//   - where [scopeFault] gives a reason, the one the load names: without a
+//     PERMISSION_SCOPE PIP, without its url, or with a url refused whatever
+//     the subject's id, which it records as nc.http.send records a refused
+//     url where the request has a subject.id;
 //   - without a subject.id value, for which the agent makes no call
 //     (ADR-0098 R18);
 //   - on a failed call, and on any status but 200, 204 and 404 included;
@@ -69,11 +70,18 @@ const ScopePIP = "subject.permissionScope"
 // and an empty list, so a 404 comes from a url that does not reach it.
 func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	failed := &Scope{Failed: true}
-	if m.scopePIP == nil {
+	why, urlErr := scopeFault(m.scopePIP)
+	if why != "" && urlErr == nil {
 		return failed
 	}
 	q := subjectCall(req, ScopePIP, m.scopePIP.URL, scopeBefore, scopeAfter)
 	if _, noCall, _ := callState(q); noCall {
+		return failed
+	}
+	if urlErr != nil {
+		// a call that would be made, noted as nc.http.send notes a url it
+		// refuses
+		noteFailedCall(ctx, refusedCall(ScopePIP, urlErr.Error(), regobuiltins.CallDigest(m.scopePIP.URL)))
 		return failed
 	}
 	type passRef struct{ key, scopeKey string }
@@ -217,23 +225,24 @@ const maxScopePasses = 10000
 
 // scopeFault says why every call of the permission scope service fails,
 // whatever the request holds; "" where the request decides. decl is the
-// tenant's first PERMISSION_SCOPE PIP that is not isolated ([scopePIPOf]),
-// and the load names the reason for an iterate. The scope fails without such
-// a PIP, without its url, and where [regobuiltins.CheckURL] refuses the url
-// of the call, as nc.http.send refuses it on the request. A subject's id goes
-// in as one escaped path segment, which decides no part of the url that
-// CheckURL checks, so a url refused for one id is refused for every id.
-func scopeFault(decl *policyir.PIP) string {
+// tenant's first PERMISSION_SCOPE PIP that is not isolated ([scopePIPOf]).
+// [Module.ReadScope] fails the scope of a request for the reason, and the
+// load names it for an iterate. The scope fails without such a PIP, without
+// its url, and where [regobuiltins.CheckURL] refuses the url of the call,
+// whose error is urlErr. A subject's id goes in as one escaped path segment,
+// which decides no part of the url that CheckURL checks, so a url refused for
+// one id is refused for every id.
+func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	switch {
 	case decl == nil:
-		return "the tenant declares no PERMISSION_SCOPE PIP"
+		return "the tenant declares no PERMISSION_SCOPE PIP", nil
 	case decl.URL == "":
-		return "the PERMISSION_SCOPE PIP " + decl.Name + " has no url"
+		return "the PERMISSION_SCOPE PIP " + decl.Name + " has no url", nil
 	}
 	if err := regobuiltins.CheckURL(subjectURL(decl.URL, scopeBefore, "v", scopeAfter)); err != nil {
-		return "the url of the PERMISSION_SCOPE PIP " + decl.Name + ": " + err.Error()
+		return "the url of the PERMISSION_SCOPE PIP " + decl.Name + ": " + err.Error(), err
 	}
-	return ""
+	return "", nil
 }
 
 // scopePIPOf returns the first PERMISSION_SCOPE PIP of pips that is not

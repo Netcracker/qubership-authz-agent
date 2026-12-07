@@ -24,7 +24,6 @@ import (
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
-	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -35,18 +34,17 @@ import (
 // they decide one: [declSource] for a PIP read by its name, [placeholderSource]
 // for a placeholder of a filter predicate, [mappingKeySource] for the key of a
 // mapping table, [claimPath] for the claim of a TOKEN PIP, [planCall] and
-// [callURL] for the call of a GENERAL or FILTERED PIP. The reader calls its
-// half on every request, and the load calls the same half at every place of the tree
-// that reads the source: a condition's operand, a placeholder of a filter
-// predicate, a parameter of a customPredicate, a placeholder of the
-// requestAttributes or the url of a PIP, the key of a mapping table, and the
-// permission scope of an iterate. The load names what the half decides: a
-// state that fails the reader is a [Failure], and a claim, jsonPath, or
-// resource path outside the subset package jsonpath reads is a [Rejection],
-// since legacy reads a value there and the agent cannot. The permission scope
-// is the one exception: the request hands its url to nc.http.send, which
-// refuses and counts it as for any call, and the load names the same refusal
-// through [scopeFault].
+// [callURL] for the call of a GENERAL or FILTERED PIP, [bodySource] for a
+// placeholder of its requestAttributes, and [scopeFault] for the permission
+// scope. The reader calls its half on every request, and the load calls the
+// same half at every place of the tree that reads the source: a condition's
+// operand, a placeholder of a filter predicate, a parameter of a
+// customPredicate, a placeholder of the requestAttributes or the url of a
+// PIP, the key of a mapping table, and the permission scope of an iterate.
+// The load names what the half decides: a state that fails the reader is a
+// [Failure], and a claim, jsonPath, or resource path outside the subset
+// package jsonpath reads is a [Rejection], since legacy reads a value there
+// and the agent cannot.
 
 // sourceFit is what the declarations of a tenant decide about the source a
 // name reads.
@@ -296,11 +294,11 @@ type pipFit struct {
 // [planCall] refuses every call or [callURL] refuses the url whatever the
 // subject's id, and is refused for a jsonPath outside the subset
 // ([pipPath]). The placeholders of its requestAttributes are checked only
-// where a call sends them ([callPlan].body), as [placeholderValue] reads
-// them: a resource path outside the subset is refused where the request
-// carries a resource, a TOKEN claim outside the subset is refused, and a
-// source that gives no value fails nothing, since it goes in as null and
-// the call is made.
+// where a call sends them ([callPlan].body), through [bodySource], the half
+// [placeholderValue] reads them by: a resource path outside the subset is
+// refused where the request carries a resource, a TOKEN claim outside the
+// subset is refused, and a source that gives no value fails nothing, since it
+// goes in as null and the call is made.
 func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	var out pipFit
 	var refused []policyir.Text
@@ -334,22 +332,16 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 				return nil
 			}
 			seen[expr] = true
-			if p, ok := strings.CutPrefix(expr, "resource"); ok && p != "" && expr != "resourceType" {
-				if _, err := regobuiltins.CompilePath(readPath(p)); resource && err != nil {
-					refused = append(refused,
-						policyir.Textf("requestAttributes %s of PIP %s: ${%s}: %s", policyir.Quote(a.key), decl.Name, expr, err))
-				}
-				return nil
-			}
-			p, ok := attrPIP(expr, g.tree.PIP)
-			if !ok {
+			ph := bodySource(expr, g.tree.PIP)
+			switch {
+			case ph.kind == bodySubject:
 				out.permissions = out.permissions || expr == pipNamePermissions
-				return nil
-			}
-			if p.Isolated == "" && p.Type == policyir.PIPToken {
-				if _, err := claimPath(p); err != nil {
-					refused = append(refused, policyir.Excerpt(err.Error()))
-				}
+			case ph.kind == bodyResource && !resource:
+			case ph.kind == bodyResource && ph.err != nil:
+				refused = append(refused,
+					policyir.Textf("requestAttributes %s of PIP %s: ${%s}: %s", policyir.Quote(a.key), decl.Name, expr, ph.err))
+			case ph.err != nil:
+				refused = append(refused, policyir.Excerpt(ph.err.Error()))
 			}
 			return nil
 		})
@@ -523,7 +515,7 @@ func (g *gen) mappingIndex() *mappingIndex {
 // reads: where [scopeFault] gives a reason, it is a failure of
 // subject.permissionScope under set.
 func (g *gen) readScope(set string) {
-	if why := scopeFault(scopePIPOf(g.tree.PIPs)); why != "" {
+	if why, _ := scopeFault(scopePIPOf(g.tree.PIPs)); why != "" {
 		g.failAt(readSite{set: set}, ScopePIP, policyir.Excerpt(why))
 	}
 }
