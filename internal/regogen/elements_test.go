@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -312,37 +313,154 @@ func TestAPIPAnswerOfATooLongTextReadsAsAFailedPIP(t *testing.T) {
 
 func TestOverLimitsCountsEveryLevel(t *testing.T) {
 	for _, tc := range []struct {
-		name, value    string
-		elements, text int
-		want           overLimit
+		name, value           string
+		elements, text, total int
+		want                  overLimit
 	}{
-		{"scalar", `"x"`, 0, 1, withinLimits},
-		{"list at the limit", `[1, 2]`, 2, 1, withinLimits},
-		{"list over the limit", `[1, 2, 3]`, 2, 1, overElements},
-		{"object members", `{"a": 1, "b": 2, "c": 3}`, 2, 1, overElements},
-		{"nested list", `[[1, 2]]`, 2, 1, overElements},
-		{"list in an object", `{"a": [1, 2]}`, 2, 1, overElements},
-		{"object in a list", `[{"a": 1}]`, 2, 1, withinLimits},
-		{"object in a list over", `[{"a": 1, "b": 2}]`, 2, 1, overElements},
-		{"string at the limit", `"xy"`, 2, 2, withinLimits},
-		{"string over the limit", `"xyz"`, 2, 2, overText},
-		{"nested string over the limit", `[{"a": ["xyz"]}]`, 4, 2, overText},
-		{"key over the limit", `{"abc": 1}`, 2, 2, overText},
-		{"number over the limit", `[123]`, 2, 2, overText},
-		{"bool and null", `[true, null]`, 2, 2, withinLimits},
+		{"scalar", `"x"`, 0, 1, 1, withinLimits},
+		{"list at the limit", `[1, 2]`, 2, 1, 9, withinLimits},
+		{"list over the limit", `[1, 2, 3]`, 2, 1, 9, overElements},
+		{"object members", `{"a": 1, "b": 2, "c": 3}`, 2, 1, 9, overElements},
+		{"nested list", `[[1, 2]]`, 2, 1, 9, overElements},
+		{"list in an object", `{"a": [1, 2]}`, 2, 1, 9, overElements},
+		{"object in a list", `[{"a": 1}]`, 2, 1, 9, withinLimits},
+		{"object in a list over", `[{"a": 1, "b": 2}]`, 2, 1, 9, overElements},
+		{"string at the limit", `"xy"`, 2, 2, 9, withinLimits},
+		{"string over the limit", `"xyz"`, 2, 2, 9, overText},
+		{"nested string over the limit", `[{"a": ["xyz"]}]`, 4, 2, 9, overText},
+		{"key over the limit", `{"abc": 1}`, 2, 2, 9, overText},
+		{"number over the limit", `[123]`, 2, 2, 9, overText},
+		{"bool and null", `[true, null]`, 2, 2, 0, withinLimits},
+		{"texts at the total", `["ab", "cd"]`, 2, 2, 4, withinLimits},
+		{"texts over the total", `["ab", "cd", "e"]`, 3, 2, 4, overTotal},
+		{"keys and numbers count to the total", `{"ab": 12, "c": 3}`, 2, 2, 5, overTotal},
+		{"nested texts count to the total", `[{"a": ["bc"]}, "d"]`, 4, 2, 3, overTotal},
+		{"a text over its limit before the total", `["abc"]`, 1, 2, 1, overText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := overLimits(resolved(t, "VALUE", tc.value).Value, tc.elements, tc.text); got != tc.want {
-				t.Errorf("overLimits(%s, %d, %d) = %v, want %v", tc.value, tc.elements, tc.text, got, tc.want)
+			l := valueLimits{elements: tc.elements, text: tc.text, total: tc.total}
+			if got := overLimits(resolved(t, "VALUE", tc.value).Value, l); got != tc.want {
+				t.Errorf("overLimits(%s, %+v) = %v, want %v", tc.value, l, got, tc.want)
 			}
 		})
 	}
 }
 
+// textList is a JSON list that starts with the string first and continues
+// with distinct strings of at most 64 KiB, so that its strings take total
+// bytes in all.
+func textList(first string, total int) string {
+	elems := []string{fmt.Sprintf("%q", first)}
+	left := total - len(first)
+	for i := 0; left > 0; i++ {
+		n := min(left, 64<<10)
+		elems = append(elems, `"`+fmt.Sprintf("%05d", i)[:min(n, 5)]+strings.Repeat("y", max(n-5, 0))+`"`)
+		left -= n
+	}
+	return "[" + strings.Join(elems, ",") + "]"
+}
+
+// A value the request carries fails the request with a 400 where its strings,
+// member keys, and numbers take more than 1 MiB in all, though each is within
+// 64 KiB. A value of 1 MiB of strings is compared.
+func TestARequestWithAValueOfTooMuchTextFails(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", "resource.b == resource.c"), table(t),
+		DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	project := func(b string) (*Input, error) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z", "b": ` + b + `}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		req := Request{Body: body, Values: map[string]Resolved{}}
+		m.Resolve(body, req.Values)
+		return Project(m, req)
+	}
+	in, err := project(textList("x", 1<<20))
+	if err != nil {
+		t.Fatalf("Project at 1 MiB of strings: %v, want no error", err)
+	}
+	if got := evalInput(t, m, in, "allow"); got != true {
+		t.Errorf("allow at 1 MiB of strings = %v, want true: resource.b differs from resource.c", got)
+	}
+	_, err = project(textList("x", 1<<20+1))
+	if !errors.Is(err, errTooMuchText) {
+		t.Fatalf("Project at 1 MiB and 1 byte of strings: err = %v, want errTooMuchText", err)
+	}
+	var br *badrequest.Error
+	if !errors.As(err, &br) {
+		t.Fatalf("Project: err = %#v, want a *badrequest.Error", err)
+	}
+	if want := "the value of resource.b: " + errTooMuchText.Error(); br.Message != want {
+		t.Errorf("message = %q, want %q", br.Message, want)
+	}
+}
+
+// A value at a jsonPath of the resource whose strings take more than 1 MiB
+// in all fails the request before evaluation, though the comparison reads no
+// index of it and an alternative of an OR ahead of it holds.
+func TestARequestWithAPathOfTooMuchTextFails(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", "resource.x == '1' OR resource.a[0] == 'z'"),
+		table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	project := func(total int) (*Input, error) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": [` +
+			textList("z", total) + `]}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		req := Request{Body: body, Values: map[string]Resolved{}}
+		m.Resolve(body, req.Values)
+		return Project(m, req)
+	}
+	in, err := project(1 << 20)
+	if err != nil {
+		t.Fatalf("Project at 1 MiB of strings: %v, want no error", err)
+	}
+	if got := evalInput(t, m, in, "allow"); got != false {
+		t.Errorf("allow at 1 MiB of strings = %v, want false: resource.x is 1", got)
+	}
+	_, err = project(1<<20 + 1)
+	if !errors.Is(err, errTooMuchText) {
+		t.Fatalf("Project at 1 MiB and 1 byte of strings: err = %v, want errTooMuchText", err)
+	}
+}
+
+// An answer of a GENERAL PIP whose strings take more than 1 MiB in all reads
+// as a PIP that failed. An answer of 1 MiB of strings is compared.
+func TestAPIPAnswerOfTooMuchTextReadsAsAFailedPIP(t *testing.T) {
+	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a CONTAINS ANY subject.g",
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`)
+	opt := DefaultOptions()
+	opt.Decision = true
+	m, err := Generate(tree, table(t), opt)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	decision := func(g Resolved) any {
+		return evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
+			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g}}, "decision")
+	}
+	failed := decision(resolved(t, "ERROR", ""))
+	if got := decision(resolved(t, "VALUE", textList("z", 1<<20))); got != "permit" {
+		t.Errorf("decision with an answer of 1 MiB of strings that holds z = %v, want permit", got)
+	}
+	if got := decision(resolved(t, "VALUE", textList("z", 1<<20+1))); got != failed {
+		t.Errorf("decision with an answer of 1 MiB and 1 byte of strings = %v, want %v as with a failed PIP",
+			got, failed)
+	}
+}
+
 // The roles of a request that a simplified policy reads fail the request with
 // a 400 over the limits, as the record of subject.roles does in a condition:
-// more than 10000 roles, or a role of more than 64 KiB. A module whose
-// policies read no role leaves the roles alone.
+// more than 10000 roles, a role of more than 64 KiB, or roles of more than
+// 1 MiB in all. A module whose policies read no role leaves the roles alone.
 func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) {
 	simplified := `{"policySets": [{"policySetId": "s", "name": "s", "status": "ACTIVE", "type": "SIMPLIFIED",
 		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
@@ -368,6 +486,15 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 	}
 	many[0] = "reader"
 	long := strings.Repeat("y", 64<<10)
+	// rolesOf returns reader followed by roles of at most 64 KiB each, whose
+	// bytes come to total
+	rolesOf := func(total int) []string {
+		var roles []string
+		if err := json.Unmarshal([]byte(textList("reader", total)), &roles); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		return roles
+	}
 	for _, tc := range []struct {
 		name  string
 		roles []string
@@ -377,6 +504,8 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 		{"10001 roles", append(slices.Clone(many), "x"), errTooManyElements},
 		{"a role of 65536 bytes", []string{"reader", long}, nil},
 		{"a role of 65537 bytes", []string{"reader", long + "y"}, errTextTooLong},
+		{"roles of 1 MiB in all", rolesOf(1 << 20), nil},
+		{"roles of 1 MiB and 1 byte in all", rolesOf(1<<20 + 1), errTooMuchText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: tc.roles,

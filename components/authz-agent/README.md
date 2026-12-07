@@ -408,6 +408,7 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | none | The rest is left out | `internal/regogen.maxElementText` |
 | Elements of one value a condition reads, counted at every level of nesting: a value of the request body, a token, or a header, the roles of the token where a simplified policy names a role, the permissions of the MAPPING tables, the answer of a PIP or of the entitlements service, or the value of one pass of the permission scope | 10000 | none | 400 for a value the request carries, a failed source for one a source gives: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxValueElements` |
 | Bytes of each string, member key, and number of one value a condition reads, at every level of nesting; the values are those the elements limit counts | 65536 bytes | none | 400 for a value the request carries, a failed source for one a source gives: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxTextBytes` |
+| Bytes of all the strings, member keys, and numbers of one value a condition reads, counted at every level of nesting; the values are those the elements limit counts | 1 MiB | none | 400 for a value the request carries, a failed source for one a source gives: [The limits on the size of a value](#the-limits-on-the-size-of-a-value) | `internal/regogen.maxValueText` |
 | Work of one jsonPath selection over the resource, as a multiple of the weight of the resource: one for each value, plus the length of each string, member key, and number | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
 | Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
@@ -482,16 +483,20 @@ resources of a bulk request are decided as usual.
 
 A value that a condition reads holds at most 10000 elements: the elements of its lists and the members of its objects,
 counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. Each string, member key, and number in it is at
-most 64 KiB long, counted in bytes. To compare a value, the agent builds a record that takes about 1.5 KB of memory for
-each element where the conditions read every index, and several times the bytes of each string, member key, and
-number: one string of 32 MiB took about 235 MB to compare. The bytes of the whole value are bounded only by the body
-that carries it: a body of 32 MiB of strings within both limits keeps about 4.5 times its size while the request runs.
-Both limits are the same wherever the value comes from. They also apply to the roles of the token where a simplified
-policy names a role, as they do where a condition reads `subject.roles`.
+most 64 KiB long, and all of them together at most 1 MiB, counted in bytes. To compare a value, the agent builds a
+record that takes about 1.5 KB of memory for each element where the conditions read every index, and several times the
+bytes of each string, member key, and number. Within the three limits the largest record measured, of 10000 strings
+of 100 bytes, keeps about 18 MB and takes 34 MB while it is built; without the limit on the total, a body of 32 MiB of
+strings of 3 KiB kept about 151 MB. 10000 UUIDs take about 360 KB of the 1 MiB. The limits are the same wherever the
+value comes from. They also apply to the roles of the token where a simplified policy names a role, as they do where a
+condition reads `subject.roles`.
 
-A value the request carries over either limit, in the body, a token claim, or a header, fails the request with 400, as
-a malformed body does, and one such item refuses a whole bulk request. So does the `defaultValue` of a HEADER or
-TOKEN PIP over either limit, which the agent reads as the header or claim where the request omits it: shorten the
+The limits bound each value, not the request: a condition that reads several values of the request can take that
+memory for each of them.
+
+A value the request carries over any of the limits, in the body, a token claim, or a header, fails the request with 400,
+as a malformed body does, and one such item refuses a whole bulk request. So does the `defaultValue` of a HEADER or
+TOKEN PIP over a limit, which the agent reads as the header or claim where the request omits it: shorten the
 `defaultValue` in the PIP declaration. The `message` of the response names the operand, as in:
 
 ```text
@@ -504,7 +509,13 @@ or, for a string, a member key, or a number of more than 64 KiB:
 the value of resource.b: a value a condition reads holds a string, a member key, or a number of more than 65536 bytes; the limit bounds the memory that comparing a value takes
 ```
 
-A value a source gives over either limit does not fail the request: the condition reads its source as failed, as it
+or, for more than 1 MiB of strings, member keys, and numbers in all:
+
+```text
+the value of resource.b: a value a condition reads holds more than 1048576 bytes of strings, member keys, and numbers in all, counting those of nested lists and objects; the limit bounds the memory that comparing a value takes
+```
+
+A value a source gives over a limit does not fail the request: the condition reads its source as failed, as it
 does a value too big to look up ([The limit on looking up nested values](#the-limit-on-looking-up-nested-values)).
 
 ### The limit on the items of a request

@@ -152,11 +152,10 @@ type Record struct {
 	// of a bulk and the one on the right differs per item ([sharedLeft],
 	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
-	// TooBig is set where the value holds more than maxValueElements
-	// elements or a text longer than maxTextBytes ([overLimits]), or where an
-	// index of it the module reads is too big to look up in linear time
-	// ([deepIndex.overShape]). The record then holds only its state and what
-	// [Record.err] names. Where the request carries the value, the request
+	// TooBig is set where the value is over a limit of recordLimits
+	// ([overLimits]), or where an index of it the module reads is too big to
+	// look up in linear time ([deepIndex.overShape]). The record then holds
+	// only its state and what [Record.err] names. Where the request carries the value, the request
 	// fails with [Record.err]; any other value comes from a source, which then
 	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
 	// the permission scope).
@@ -259,8 +258,9 @@ var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal a
 // every level of nesting. A record keeps several terms for each element, about
 // 1.5 KB in all where the module reads every index, so without the bound a
 // request body or a PIP answer of a few MiB would build a record of
-// gigabytes. maxTextBytes bounds the memory that grows with the bytes of each
-// element. A subject's 1200 permissions stay far below it.
+// gigabytes. maxTextBytes and maxValueText bound the memory that grows with
+// the bytes of its texts. A subject's 1200 permissions stay far below
+// maxValueElements.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxValueElements = 10000
@@ -268,12 +268,22 @@ const maxValueElements = 10000
 // maxTextBytes bounds the bytes of each string, member key, and number of a
 // value that a record is built of. A record keeps the text of an element
 // several times over, in its terms and in the keys of its indexes, so one
-// string of 32 MiB built a record that took about 235 MB at its peak. The
-// bytes of the whole value stay bounded only by the body that carries it.
+// string of 32 MiB built a record that took about 235 MB at its peak.
 // Conditions compare names, identifiers, and codes, which stay far below it.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxTextBytes = 64 << 10
+
+// maxValueText bounds the bytes of all the strings, member keys, and numbers
+// of a value that a record is built of, counted at every level of nesting.
+// Without it, a value within maxValueElements and maxTextBytes, such as
+// 10000 strings of 3 KiB in a body of 32 MiB, built a record that kept about
+// 151 MB and allocated 401 MB; at the bound the worst shape measured, 10000
+// strings of 100 bytes, keeps about 18 MB and allocates 34 MB. 10000 UUIDs
+// take about 360 KB of it.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxValueText = 1 << 20
 
 // errTooManyElements fails a request that carries a value of more than
 // maxValueElements elements. [Record.err] wraps it.
@@ -286,6 +296,13 @@ var errTooManyElements = fmt.Errorf("a value a condition reads holds more than %
 var errTextTooLong = fmt.Errorf("a value a condition reads holds a string, a member key, or a number of more "+
 	"than %d bytes; the limit bounds the memory that comparing a value takes", maxTextBytes)
 
+// errTooMuchText fails a request that carries a value whose strings, member
+// keys, and numbers take more than maxValueText bytes in all. [Record.err]
+// wraps it.
+var errTooMuchText = fmt.Errorf("a value a condition reads holds more than %d bytes of strings, member keys, "+
+	"and numbers in all, counting those of nested lists and objects; the limit bounds the memory that "+
+	"comparing a value takes", maxValueText)
+
 // overLimit names the limit of a value that a record is not built of.
 type overLimit int
 
@@ -297,40 +314,62 @@ const (
 	// overText is a value with a string, a member key, or a number longer
 	// than the limit allows.
 	overText
+	// overTotal is a value whose strings, member keys, and numbers are longer
+	// in all than the limit allows.
+	overTotal
 )
 
-// overLimits reports which limit v is over: more than elements elements, the
-// elements of its lists and the members of its objects at every level of
-// nesting, or a string, a member key, or a number of more than text bytes. It
-// stops at the first limit it finds v over, so its cost is bounded by
-// elements and not by the size of v.
-func overLimits(v jsonvalue.Value, elements, text int) overLimit {
-	n := 0
+// valueLimits are the limits of a value that a record is built of.
+type valueLimits struct {
+	// elements bounds the elements of its lists and the members of its
+	// objects, text the bytes of each string, member key, and number, and
+	// total the bytes of all of them, each counted at every level of nesting.
+	elements, text, total int
+}
+
+// recordLimits are the limits of every value that a record is built of.
+var recordLimits = valueLimits{elements: maxValueElements, text: maxTextBytes, total: maxValueText}
+
+// overLimits reports which of the limits in l the value v is over, checking
+// the length of each text before it adds the text to the total. It stops at the first limit it
+// finds v over, so its cost is bounded by l.elements and not by the size of
+// v.
+func overLimits(v jsonvalue.Value, l valueLimits) overLimit {
+	n, total := 0, 0
+	addText := func(size int) overLimit {
+		if size > l.text {
+			return overText
+		}
+		if total += size; total > l.total {
+			return overTotal
+		}
+		return withinLimits
+	}
 	pending := []jsonvalue.Value{v}
 	for len(pending) > 0 {
 		x := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		switch x := x.(type) {
 		case string:
-			if len(x) > text {
-				return overText
+			if over := addText(len(x)); over != withinLimits {
+				return over
 			}
 		case jsonvalue.Number:
-			if len(x) > text {
-				return overText
+			if over := addText(len(x)); over != withinLimits {
+				return over
 			}
 		case []jsonvalue.Value:
-			if n += len(x); n > elements {
+			if n += len(x); n > l.elements {
 				return overElements
 			}
 			pending = append(pending, x...)
 		case *jsonvalue.Object:
-			if n += x.Len(); n > elements {
+			if n += x.Len(); n > l.elements {
 				return overElements
 			}
 			for _, k := range x.Keys() {
-				if len(k) > text {
-					return overText
+				if over := addText(len(k)); over != withinLimits {
+					return over
 				}
 				e, _ := x.Get(k)
 				pending = append(pending, e)
@@ -437,14 +476,13 @@ func inDomain(r *Ref, s spectables.State) bool {
 // state that r may not hold ([inDomain]), or a class outside the domain of an
 // operand the request body holds ([resourceOperand]), gives a record that
 // holds the state and the class alone and fails the request ([Record.err]).
-// A value over maxValueElements or maxTextBytes ([overLimits]) is TooBig
-// before any of its record is built, so the limits hold the memory of the
-// build too.
+// A value over a limit of recordLimits ([overLimits]) is TooBig before any
+// of its record is built, so the limits hold the memory of the build too.
 func record(r *Ref, v Resolved) Record {
 	if !inDomain(r, v.State) {
 		return Record{State: string(v.State), outsideKind: r.Kind}
 	}
-	if over := overLimits(v.Value, maxValueElements, maxTextBytes); over != withinLimits {
+	if over := overLimits(v.Value, recordLimits); over != withinLimits {
 		big := Record{State: string(v.State), TooBig: true}
 		big.tooBig.over = over
 		return big
@@ -476,10 +514,11 @@ func record(r *Ref, v Resolved) Record {
 
 // err is the error of a request that holds rec, read as name. It is nil for
 // a valid rec. For a TooBig rec, a value the request carries, it is a
-// [badrequest.Error] that wraps errTooManyElements or errTextTooLong, or one
-// that wraps errIndexTooBig and names the elements that made the index too
-// big. For a state outside the domain of its kind, or the class of an operand
-// of the request body outside it, it wraps errOutsideDomain.
+// [badrequest.Error] that wraps errTooManyElements, errTextTooLong, or
+// errTooMuchText, or one that wraps errIndexTooBig and names the elements
+// that made the index too big. For a state outside the domain of its kind, or
+// the class of an operand of the request body outside it, it wraps
+// errOutsideDomain.
 func (rec Record) err(name string) error {
 	if rec.outsideKind != "" && rec.Class != "" {
 		return fmt.Errorf("the value of %s is of class %s, outside the domain of kind %s: %w",
@@ -491,8 +530,11 @@ func (rec Record) err(name string) error {
 	}
 	if rec.tooBig.over != withinLimits {
 		limit := errTooManyElements
-		if rec.tooBig.over == overText {
+		switch rec.tooBig.over {
+		case overText:
 			limit = errTextTooLong
+		case overTotal:
+			limit = errTooMuchText
 		}
 		err := fmt.Errorf("the value of %s: %w", name, limit)
 		return &badrequest.Error{Message: err.Error(), Err: err}
@@ -506,17 +548,31 @@ func (rec Record) err(name string) error {
 }
 
 // checkRoles fails where the roles of the request, which a simplified policy
-// reads without a record, are over maxValueElements or maxTextBytes, as the
-// record of subject.roles would be in a condition.
+// reads without a record, are over a limit of recordLimits, as the record of
+// subject.roles would be in a condition.
 func checkRoles(roles []string) error {
 	var rec Record
-	switch {
-	case len(roles) > maxValueElements:
-		rec.tooBig.over = overElements
-	case slices.ContainsFunc(roles, func(r string) bool { return len(r) > maxTextBytes }):
-		rec.tooBig.over = overText
-	}
+	rec.tooBig.over = overRoleLimits(roles)
 	return rec.err("subject.roles")
+}
+
+// overRoleLimits is [overLimits] of the roles of a request as a list of
+// strings, counted without building the list.
+func overRoleLimits(roles []string) overLimit {
+	if len(roles) > recordLimits.elements {
+		return overElements
+	}
+	total := 0
+	for _, r := range roles {
+		total += len(r)
+		switch {
+		case len(r) > recordLimits.text:
+			return overText
+		case total > recordLimits.total:
+			return overTotal
+		}
+	}
+	return withinLimits
 }
 
 // pathKey is a lazily read path and the fields the module reads of it.
@@ -526,7 +582,7 @@ type pathKey struct {
 }
 
 // checkPaths fails where the value at a lazily read path of the resource is
-// over maxValueElements or maxTextBytes ([overLimits]), or has an index the
+// over a limit of recordLimits ([overLimits]), or has an index the
 // module reads that is too big to look up. It keeps the record of each path
 // whose index the module reads, and the selected value of every other path,
 // so that nc.resource_path does not select a path again and builds no record
@@ -545,7 +601,7 @@ func (in *Input) checkPaths() error {
 		}
 		v := selection(in.resource, p)
 		if !r.reads(fieldEqIndex, fieldElementIndex, fieldSubsetIndex, fieldEqIDs, fieldSubsetIDs) &&
-			overLimits(v.Value, maxValueElements, maxTextBytes) == withinLimits {
+			overLimits(v.Value, recordLimits) == withinLimits {
 			if in.selections == nil {
 				in.selections = map[string]Resolved{}
 			}
@@ -836,7 +892,7 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // request lacks the resolved value of an operand the module reads, or the
 // permission scope of a module that iterates. A GENERAL or FILTERED PIP
 // needs no value, since the module calls it. A value the request carries
-// over maxValueElements or maxTextBytes ([overLimits]), or whose index is
+// over a limit of recordLimits ([overLimits]), or whose index is
 // too big to look up, fails it with a [badrequest.Error], the caller's error
 // ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
