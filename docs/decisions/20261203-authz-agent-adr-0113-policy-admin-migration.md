@@ -95,10 +95,10 @@ distribution routes of both services, and copy it back the same way for a rollba
 - **R9** (`policy-admin`). A `copy`, a `dry-run`, and a `reverse` print a report with the number of policy sets, PIP
   declarations, obligation domains, and obligations they read for each tenant. A `copy` and a `dry-run` also report
   every element that ADR-0112 R1, R2, R4, or R10 would refuse, with the code of ADR-0112 R15, every limit of ADR-0112
-  R11 to R13 and R16 that the copied configurations exceed, every element whose tenant in the source service was
-  another, and every PIP declaration copied without its layers. A tenant that the migration cannot read or write is
-  named in the report, the migration goes on with the next tenant, and it exits with a non-zero status. A `dry-run`
-  writes nothing, the schema included.
+  R11 to R13 and R16 that the tenant configurations of all tenants exceed after a `copy`, or would exceed after a `copy`
+  run in place of a `dry-run`, every element whose tenant in the source service was another, and every PIP declaration
+  copied without its layers. A tenant that the migration cannot read or write is named in the report, the migration
+  goes on with the next tenant, and it exits with a non-zero status. A `dry-run` writes nothing, the schema included.
 
 #### Verify and roll back
 
