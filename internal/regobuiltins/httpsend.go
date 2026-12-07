@@ -150,7 +150,7 @@ func decodedCost(raw []byte) int {
 
 // HTTP is how nc.http.send reaches the network: the transport, the agent's
 // own token, and the timeout of a call. A query reaches the network only
-// through the HTTP that [HTTP.Context] put into its context; without one,
+// through the [HTTP] that [HTTP.Context] put into its context; without one,
 // every call fails.
 type HTTP struct {
 	// Transport sends the calls, [http.DefaultTransport] where it is nil. A
@@ -522,6 +522,20 @@ func NoteFailed(ctx context.Context, pip string) {
 	}
 }
 
+// CallKey returns the key under which the nc.http.send cache of ctx files
+// the request q; requests with equal members get one key. The cache computes
+// it once for each request object, so a request that the items of a bulk
+// request share costs its length once. Under a ctx with no cache, or for a
+// request the cache cannot key, it is the text of q.
+func CallKey(ctx context.Context, q *ast.Term) string {
+	if c, ok := ctx.Value(callsKey{}).(*calls); ok {
+		if k, err := c.key(q); err == nil {
+			return k
+		}
+	}
+	return q.String()
+}
+
 // firstRefusal reports whether call is the first refused call of its key
 // under c; a call with no key is.
 func (c *calls) firstRefusal(call *ast.Term) bool {
@@ -694,7 +708,7 @@ func (r *sendRequest) pipText() string {
 	return " for PIP " + r.PIP
 }
 
-// do sends req within timeout, or within the timeout of the HTTP in ctx
+// do sends req within timeout, or within the timeout of the [HTTP] in ctx
 // where timeout is zero, and returns its response and whether it failed,
 // as [ReadAnswer] reads it or the check of [WithAnswerCheck] refuses it, or
 // the code and the error of a failed call.

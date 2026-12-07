@@ -201,6 +201,45 @@ func TestTheItemsOfABulkRequestShareTheRecordOfAnEqualBody(t *testing.T) {
 	}
 }
 
+// Items of a bulk request whose calls differ and get one refused body share
+// its record, and the refusal counts once for each call: five calls answered
+// a value over the element limit count five, while five items that make one
+// call count one.
+func TestTheItemsThatShareARefusedRecordCountItsRefusalOnceForEachCall(t *testing.T) {
+	ids := make([]string, maxValueElements+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf(`"k%d"`, i)
+	}
+	refused := "[" + strings.Join(ids, ",") + "]"
+	for _, tc := range []struct {
+		name string
+		a    func(i int) string
+		want float64
+	}{
+		{"five calls", func(i int) string { return fmt.Sprintf("r%d", i) }, 5},
+		{"one call", func(int) string { return "r0" }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, pq, h := echoBulk(t, "subject.g CONTAINS resource.b", func(string) string { return refused })
+			h.Log = regobuiltins.NewPIPLog(nil)
+			ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+			for i := range 5 {
+				body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": %q, "b": "k1"}}`, tc.a(i))
+				if evalBulkItem(t, pq, b, ctx, body) {
+					t.Errorf("allow of the item %s = true, want false: its source fails", body)
+				}
+			}
+			if got := len(b.records.answers); got != 1 {
+				t.Errorf("records the bulk request keeps = %d, want 1", got)
+			}
+			if got := refusedCount(t, h.Log, "", "subject.g", regobuiltins.RefusedTooBigValue); got != tc.want {
+				t.Errorf(`authz_agent_pip_answers_refused_total{pip="subject.g", reason="too_big_value"} = %v, want %v`,
+					got, tc.want)
+			}
+		})
+	}
+}
+
 // The records the inputs of a decision request keep count against the
 // memory of its answers: once the records of large distinct answers fill
 // it, the next input whose record would not fit is denied, its source noted

@@ -247,7 +247,10 @@ type Input struct {
 
 // refusals are the sources whose values a projection refused before the ctx
 // of their decision request is known, one entry per value, and how many of
-// them [refusals.note] counted. A nil *refusals holds none.
+// them [refusals.note] counted. A nil *refusals holds none. Only
+// [Input.Context] counts them, so where [Project] fails after a refusal,
+// such as on a value of the request over a limit, the refusal is never
+// counted: no decision reads the source.
 type refusals struct {
 	mu    sync.Mutex
 	list  []refusedSource

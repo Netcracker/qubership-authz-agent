@@ -160,7 +160,7 @@ func TestHTTPSend_FailsWithoutACall(t *testing.T) {
 		// url replaces the url of the PIP server where set
 		url     string
 		timeout string
-		// httpTimeout is the Timeout of the HTTP of the query
+		// httpTimeout is the Timeout of the [HTTP] of the query
 		httpTimeout time.Duration
 		code        string
 		calls       int32
@@ -182,7 +182,7 @@ func TestHTTPSend_FailsWithoutACall(t *testing.T) {
 			timeout: "50ms", code: codeTimeout, calls: 1, message: "no response within 50ms",
 		},
 		{
-			name: "no response within the timeout of the HTTP, where the request names none", token: ownToken,
+			name: "no response within HTTP.Timeout, where the request names none", token: ownToken,
 			handler: stall, httpTimeout: 50 * time.Millisecond, code: codeTimeout, calls: 1,
 			message: "no response within 50ms",
 		},
@@ -2374,4 +2374,29 @@ func TestHTTPSend_AWaitForTheDecodingOfAnEqualBodyEndsWithItsQuery(t *testing.T)
 			t.Errorf("FailedPIPs = %v, want no subject.b, whose query ended", failed)
 		}
 	})
+}
+
+// Under the cache of a decision request, CallKey names two requests with equal
+// members by one key, whatever the order of the members, and requests that
+// differ in one member by two. The cache keeps the key of each request object,
+// so a request the items of a bulk request share is written out once. Without
+// a cache the key is the text of the request.
+func TestCallKeyNamesEqualRequestsByOneKeyAndKeepsItForTheObject(t *testing.T) {
+	ctx := WithCalls(context.Background())
+	q := ast.MustParseTerm(`{"url": "http://g/a", "pip": "subject.g", "body": {"roles": ["r1", "r2"]}}`)
+	same := ast.MustParseTerm(`{"body": {"roles": ["r1", "r2"]}, "pip": "subject.g", "url": "http://g/a"}`)
+	other := ast.MustParseTerm(`{"url": "http://g/a", "pip": "subject.g", "body": {"roles": ["r1", "r3"]}}`)
+	if k, s := CallKey(ctx, q), CallKey(ctx, same); k != s {
+		t.Errorf("CallKey of equal requests = %q and %q, want one key", k, s)
+	}
+	if k, o := CallKey(ctx, q), CallKey(ctx, other); k == o {
+		t.Errorf("CallKey of requests with other roles = %q for both, want two keys", k)
+	}
+	c := ctx.Value(callsKey{}).(*calls)
+	if k, ok := c.keys[q.Value.(ast.Object)]; !ok || k != CallKey(ctx, q) {
+		t.Errorf("the cache keeps %q (%t) for the request object, want its key %q", k, ok, CallKey(ctx, q))
+	}
+	if k, want := CallKey(context.Background(), q), q.String(); k != want {
+		t.Errorf("CallKey without a cache = %q, want the text of the request %q", k, want)
+	}
 }
