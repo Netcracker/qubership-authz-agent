@@ -227,29 +227,34 @@ type Input struct {
 	refused *refusals
 }
 
-// refusals are the sources whose values a projection refused for
-// [regobuiltins.RefusedIndex] before the ctx of their decision request is
-// known, one entry per value, and how many of them [refusals.note] counted.
-// A nil *refusals holds none.
+// refusals are the sources whose values a projection refused before the ctx
+// of their decision request is known, one entry per value, and how many of
+// them [refusals.note] counted. A nil *refusals holds none.
 type refusals struct {
 	mu    sync.Mutex
-	list  []string
+	list  []refusedSource
 	noted int
 }
 
-// add adds the refusal of a value of the source pip; a nil rs, of an input
+// refusedSource is a source and what the agent refused of a value of it.
+type refusedSource struct {
+	pip string
+	refusal
+}
+
+// add adds the refusal r of a value of the source pip; a nil rs, of an input
 // that [Project] did not build, drops it.
-func (rs *refusals) add(pip string) {
+func (rs *refusals) add(pip string, r refusal) {
 	if rs == nil {
 		return
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	rs.list = append(rs.list, pip)
+	rs.list = append(rs.list, refusedSource{pip, r})
 }
 
 // note counts under ctx each refusal of rs it has not counted yet
-// ([regobuiltins.NoteRefusedAnswer]).
+// ([refusal.note]).
 func (rs *refusals) note(ctx context.Context) {
 	if rs == nil {
 		return
@@ -258,9 +263,37 @@ func (rs *refusals) note(ctx context.Context) {
 	todo := rs.list[rs.noted:]
 	rs.noted = len(rs.list)
 	rs.mu.Unlock()
-	for _, pip := range todo {
-		regobuiltins.NoteRefusedAnswer(ctx, pip, regobuiltins.RefusedIndex, refusedIndex)
+	for _, r := range todo {
+		r.note(ctx, r.pip)
 	}
+}
+
+// refusal is what the agent refused of an answer of a source after its call
+// counted under the outcome ok: the reason of
+// authz_agent_pip_answers_refused_total, one of the Refused constants of
+// [regobuiltins], and the warning after the name of the source, empty for
+// [regobuiltins.RefusedTooBigRecord], whose warning is its own.
+type refusal struct {
+	reason, why string
+}
+
+// note counts r under ctx as a refusal of a value of pip
+// ([regobuiltins.NoteRefusedAnswer], [regobuiltins.NoteTooBigRecord]).
+func (r refusal) note(ctx context.Context, pip string) {
+	if r.reason == regobuiltins.RefusedTooBigRecord {
+		regobuiltins.NoteTooBigRecord(ctx, pip)
+		return
+	}
+	regobuiltins.NoteRefusedAnswer(ctx, pip, r.reason, r.why)
+}
+
+// refusal is what makes a [Record.TooBig] rec of a value of a source
+// refused: a limit of recordLimits, or an index too big to look up.
+func (rec Record) refusal() refusal {
+	if why, ok := refusedValue[rec.tooBig.over]; ok {
+		return refusal{regobuiltins.RefusedTooBigValue, why}
+	}
+	return refusal{regobuiltins.RefusedIndex, refusedIndex}
 }
 
 // class is the class of a value in state VALUE that is not null: the class
@@ -670,11 +703,11 @@ func (in *Input) checkPaths() error {
 // and the items of a bulk request that do not read the value are decided as
 // usual. Where the record ends in state ERROR, whatever made it so, it calls
 // failed, which names the source in the reason of a denial; where the value
-// was too big, it calls refused first, which counts the refusal.
-func sourceRecord(r *Ref, v Resolved, failed func(), refused func()) Record {
+// was too big, it calls refused first with what made it so ([Record.refusal]).
+func sourceRecord(r *Ref, v Resolved, failed func(), refused func(refusal)) Record {
 	rec := record(r, v)
 	if rec.TooBig {
-		refused()
+		refused(rec.refusal())
 		rec = record(r, Resolved{State: spectables.StateError})
 	}
 	if rec.State == string(spectables.StateError) {
@@ -692,6 +725,22 @@ var refusedIndex = fmt.Sprintf("a value of the source holds a list whose element
 	"would take more than %d steps, and the source fails for this decision request; make the source write "+
 	"equal elements the same way", maxLookup)
 
+// refusedValue is the warning of a value of a source refused for
+// [regobuiltins.RefusedTooBigValue] by each limit of recordLimits, after the
+// name of the source.
+var refusedValue = map[overLimit]string{
+	overElements: fmt.Sprintf("a value of the source holds more than %d elements, counting the elements of "+
+		"nested lists and the members of objects", maxValueElements) + refusedValueEnd,
+	overText: fmt.Sprintf("a value of the source holds a string, a member key, or a number of more than %d "+
+		"bytes", maxTextBytes) + refusedValueEnd,
+	overTotal: fmt.Sprintf("a value of the source holds more than %d bytes of strings, member keys, and "+
+		"numbers in all", maxValueText) + refusedValueEnd,
+}
+
+// refusedValueEnd ends each warning of refusedValue.
+const refusedValueEnd = ", so the source fails for this decision request; the limit bounds the memory that " +
+	"comparing a value takes, so make the source answer only the values the policies read"
+
 // projectRecord is the record of r the projection builds before evaluation,
 // or the error of a request with a value too big to compare or a state
 // outside the domain of r's kind. A source whose record ends in state ERROR
@@ -699,7 +748,7 @@ var refusedIndex = fmt.Sprintf("a value of the source holds a list whose element
 func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
 	var rec Record
 	if fromSource(r) {
-		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func() { in.refused.add(sourceName(r)) })
+		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func(rf refusal) { in.refused.add(sourceName(r), rf) })
 	} else {
 		rec = record(r, v)
 	}
@@ -1016,7 +1065,7 @@ func Project(m *Module, req Request) (*Input, error) {
 					// too big to compare reads as one that failed
 					in.ScopeFailed, in.Passes = true, nil
 					in.failSource(ScopePIP)
-					in.refused.add(ScopePIP)
+					in.refused.add(ScopePIP, rec.refusal())
 					break passes
 				}
 				if err := rec.err(r.ID); err != nil {

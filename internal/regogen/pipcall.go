@@ -841,15 +841,15 @@ func pipRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.pip.record: %w", err)
 			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func() {}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(), nil
 			}
-			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, func(failed, tooBig func()) (rec Record, err error) {
+			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, func(failed func(), tooBig func(refusal)) (rec Record, err error) {
 				v, err := pipResolve(bctx, resp, jp)
 				if err != nil {
 					return rec, err
 				}
 				return sourceRecord(r, v, failed, tooBig), nil
-			}, func(failed, tooBig func()) (Record, error) {
+			}, func(failed func(), tooBig func(refusal)) (Record, error) {
 				return sourceRecord(r, Resolved{State: spectables.StateError}, failed, tooBig), nil
 			})
 		})
@@ -862,11 +862,12 @@ func pipRecordFunction() func(*rego.Rego) {
 // memory of the decision request, and refused makes the record of a source
 // that fails where it does not fit. build may run more than once when items
 // miss it at the same time. An input that [Project] or [Bulk.Item] did not
-// build keeps no record and counts none. build and refused are given what
-// notes the source as failed, and what counts a value of the answer refused
-// as too big to look up ([records.answer]).
+// build keeps no record and charges nothing. build and refused are given
+// what notes the source as failed, and what notes a value of the answer
+// refused ([refusal]). Where the input keeps records, a refusal counts once
+// for q ([records.answer]); otherwise it counts each time build refuses.
 func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
-	build, refused func(failed, tooBig func()) (Record, error)) (*ast.Term, error) {
+	build, refused func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
 	var pip ast.String
 	if t := q.Get(ast.StringTerm("pip")); t != nil {
@@ -882,16 +883,14 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		rs = in.records
 	}
 	if rs == nil {
-		rec, err := build(failed, func() {
-			regobuiltins.NoteRefusedAnswer(bctx.Context, string(pip), regobuiltins.RefusedIndex, refusedIndex)
-		})
+		rec, err := build(failed, func(r refusal) { r.note(bctx.Context, string(pip)) })
 		if err != nil {
 			return nil, err
 		}
 		return rec.term(), nil
 	}
 	key, body := recordKey(fn, resp, opts)
-	return rs.answer(bctx.Context, key, body, string(pip), failed, build, refused)
+	return rs.answer(bctx.Context, key, q.String(), body, string(pip), failed, build, refused)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of

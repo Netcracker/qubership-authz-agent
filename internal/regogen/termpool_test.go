@@ -35,7 +35,7 @@ func TestTheFieldsOfARecordHoldEachTextInOneTerm(t *testing.T) {
 	for i := range 600 {
 		v = append(v, fmt.Sprintf("s%03d", i))
 	}
-	rec := sourceRecord(&Ref{}, Resolved{State: spectables.StateValue, Value: v, PIPList: true}, func() {}, func() {})
+	rec := sourceRecord(&Ref{}, Resolved{State: spectables.StateValue, Value: v, PIPList: true}, func() {}, func(refusal) {})
 	for _, tc := range []struct {
 		name   string
 		fields func() map[string]*ast.Term

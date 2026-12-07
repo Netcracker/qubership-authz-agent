@@ -89,11 +89,11 @@ func entRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.ent.record: %w", err)
 			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func() {}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(), nil
 			}
-			return answerRecord(bctx, EntRecordDecl.Name, q, resp, opts, func(failed, tooBig func()) (Record, error) {
+			return answerRecord(bctx, EntRecordDecl.Name, q, resp, opts, func(failed func(), tooBig func(refusal)) (Record, error) {
 				return sourceRecord(r, entResolve(bctx, resp, string(typ), as), failed, tooBig), nil
-			}, func(failed, tooBig func()) (Record, error) {
+			}, func(failed func(), tooBig func(refusal)) (Record, error) {
 				return sourceRecord(r, Resolved{State: spectables.StateError}, failed, tooBig), nil
 			})
 		})

@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -258,22 +259,22 @@ func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
 	}
 }
 
-// Two items that build the record of one answer at the same time and both
-// find a value of it too big to look up count one refusal: only the run
-// whose record is kept counts what was refused of it.
+// Two items that build the record of the answer to one call at the same time
+// and both find a value of it too big to look up count one refusal: a
+// refusal counts once per call.
 func TestItemsThatRefuseOneAnswerAtOnceCountOneRefusal(t *testing.T) {
 	pipLog := regobuiltins.NewPIPLog(nil)
 	h := &regobuiltins.HTTP{Token: own, Log: pipLog}
 	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 	b := &records{}
-	refused := func(func(), func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
-	build := func(failed, tooBig func()) (Record, error) {
-		tooBig()
+	refused := func(func(), func(refusal)) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
+	build := func(failed func(), refuse func(refusal)) (Record, error) {
+		refuse(refusal{regobuiltins.RefusedIndex, refusedIndex})
 		failed()
 		return Record{State: string(spectables.StateError)}, nil
 	}
-	if _, err := b.answer(ctx, "k", "", "subject.g", func() {}, func(f, tooBig func()) (Record, error) {
-		if _, err := b.answer(ctx, "k", "", "subject.g", func() {}, build, refused); err != nil {
+	if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, func(f func(), tooBig func(refusal)) (Record, error) {
+		if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, build, refused); err != nil {
 			return Record{}, err
 		}
 		return build(f, tooBig)
@@ -386,12 +387,12 @@ func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) 
 	const limit = 128 << 20
 	ctx := regobuiltins.WithCalls(context.Background())
 	b := &records{}
-	refused := func(func(), func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
-	build := func(func(), func()) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
+	refused := func(func(), func(refusal)) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
+	build := func(func(), func(refusal)) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
 	var inner *ast.Term
-	outer, err := b.answer(ctx, "k", "", "subject.g", func() {}, func(f, tooBig func()) (Record, error) {
+	outer, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, func(f func(), tooBig func(refusal)) (Record, error) {
 		var err error
-		inner, err = b.answer(ctx, "k", "", "subject.g", func() {}, build, refused)
+		inner, err = b.answer(ctx, "k", "c", "", "subject.g", func() {}, build, refused)
 		if err != nil {
 			return Record{}, err
 		}
@@ -406,5 +407,125 @@ func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) 
 	cost := termCost(inner)
 	if !regobuiltins.Charge(ctx, limit-cost) {
 		t.Errorf("the rest of the limit after the two items, %d bytes, was refused: the record was charged more than once", limit-cost)
+	}
+}
+
+// TestItemsThatMissOneKeyAtOnceGetTheRecordWhereOneCopyFits checks that the
+// items that build the record of one key at the same time decide on it once:
+// where the memory of the request has room for exactly one copy, every item
+// gets the record, none the record of a failed source, and no refusal counts.
+func TestItemsThatMissOneKeyAtOnceGetTheRecordWhereOneCopyFits(t *testing.T) {
+	// the limit of internal/regobuiltins.maxRequestDecoded
+	const limit = 128 << 20
+	value := Record{State: string(spectables.StateValue)}
+	cost := termCost(value.term())
+	for range 50 {
+		pipLog := regobuiltins.NewPIPLog(nil)
+		ctx := (&regobuiltins.HTTP{Token: own, Log: pipLog}).Context(regobuiltins.WithCalls(context.Background()))
+		if !regobuiltins.Charge(ctx, limit-cost) {
+			t.Fatalf("Charge(%d) of an empty request refused", limit-cost)
+		}
+		b := &records{}
+		start := make(chan struct{})
+		var failed atomic.Int32
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				<-start
+				_, err := b.answer(ctx, "k", fmt.Sprint("c", i), "", "subject.g", func() { failed.Add(1) },
+					func(func(), func(refusal)) (Record, error) { return value, nil },
+					func(f func(), _ func(refusal)) (Record, error) {
+						f()
+						return Record{State: string(spectables.StateError)}, nil
+					})
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		if got := failed.Load(); got != 0 {
+			t.Fatalf("%d of 8 items got the record of a failed source, want 0: one copy fits", got)
+		}
+		if got := refusedCount(t, pipLog, "", "subject.g", regobuiltins.RefusedTooBigRecord); got != 0 {
+			t.Fatalf(`authz_agent_pip_answers_refused_total{reason="too_big_record"} = %v, want 0`, got)
+		}
+	}
+}
+
+// TestARefusalCountsOnceForEachCallThatGotTheRecord checks that a record two
+// calls share counts its refusal for each call whose answer it is, and once for
+// a call read again: for a value refused by build, and for a record over the
+// memory of the request.
+func TestARefusalCountsOnceForEachCallThatGotTheRecord(t *testing.T) {
+	// the limit of internal/regobuiltins.maxRequestDecoded
+	const limit = 128 << 20
+	failedRec := func(f func(), _ func(refusal)) (Record, error) {
+		f()
+		return Record{State: string(spectables.StateError)}, nil
+	}
+	for _, tc := range []struct {
+		reason string
+		full   bool
+		build  func(func(), func(refusal)) (Record, error)
+	}{
+		{regobuiltins.RefusedIndex, false, func(f func(), refuse func(refusal)) (Record, error) {
+			refuse(refusal{regobuiltins.RefusedIndex, refusedIndex})
+			return failedRec(f, nil)
+		}},
+		{regobuiltins.RefusedTooBigRecord, true, func(func(), func(refusal)) (Record, error) {
+			return Record{State: string(spectables.StateValue)}, nil
+		}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			pipLog := regobuiltins.NewPIPLog(nil)
+			ctx := (&regobuiltins.HTTP{Token: own, Log: pipLog}).Context(regobuiltins.WithCalls(context.Background()))
+			if tc.full && !regobuiltins.Charge(ctx, limit) {
+				t.Fatalf("Charge(%d) of an empty request refused", limit)
+			}
+			b := &records{}
+			for _, call := range []string{"c1", "c2", "c1"} {
+				if _, err := b.answer(ctx, "k", call, "", "subject.g", func() {}, tc.build, failedRec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := refusedCount(t, pipLog, "", "subject.g", tc.reason); got != 2 {
+				t.Errorf(`authz_agent_pip_answers_refused_total{reason=%q} after the calls c1, c2, c1 = %v, want 2`,
+					tc.reason, got)
+			}
+		})
+	}
+}
+
+// TestTheRecordOfAFailedCallIsNotChargedOrCountedAsRefused checks that the
+// record of a source whose call failed, such as an answer of status 503, is
+// kept where the memory of the request is full: the source fails as its call
+// did, and no refusal of an answer counts.
+func TestTheRecordOfAFailedCallIsNotChargedOrCountedAsRefused(t *testing.T) {
+	// the limit of internal/regobuiltins.maxRequestDecoded
+	const limit = 128 << 20
+	pipLog := regobuiltins.NewPIPLog(nil)
+	ctx := (&regobuiltins.HTTP{Token: own, Log: pipLog}).Context(regobuiltins.WithCalls(context.Background()))
+	if !regobuiltins.Charge(ctx, limit) {
+		t.Fatalf("Charge(%d) of an empty request refused", limit)
+	}
+	b := &records{}
+	failedRec := func(f func(), _ func(refusal)) (Record, error) {
+		f()
+		return Record{State: string(spectables.StateError)}, nil
+	}
+	var failed int
+	if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() { failed++ }, failedRec, failedRec); err != nil {
+		t.Fatal(err)
+	}
+	if failed != 1 {
+		t.Errorf("items that noted the source failed = %d, want 1", failed)
+	}
+	for _, reason := range []string{regobuiltins.RefusedTooBigRecord, regobuiltins.RefusedIndex,
+		regobuiltins.RefusedTooBigValue} {
+		if got := refusedCount(t, pipLog, "", "subject.g", reason); got != 0 {
+			t.Errorf(`authz_agent_pip_answers_refused_total{reason=%q} = %v, want 0`, reason, got)
+		}
 	}
 }

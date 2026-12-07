@@ -30,6 +30,24 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
+// refusedValueOf returns a value the agent refuses, a JSON list whose
+// elements item makes of lists, such as {"id": list}.
+type refusedValueOf func(item func(list string) string) string
+
+// manyElementLists is a list of 16 lists of 700 distinct numbers, a value of
+// more than maxValueElements elements whose index is small.
+func manyElementLists(item func(list string) string) string {
+	elems := make([]string, 16)
+	for i := range elems {
+		nums := make([]string, 700)
+		for j := range nums {
+			nums[j] = fmt.Sprint(i*1000 + j)
+		}
+		elems[i] = item("[" + strings.Join(nums, ",") + "]")
+	}
+	return "[" + strings.Join(elems, ",") + "]"
+}
+
 // tooBigLists is a list of 16 lists whose elements are equal and written
 // differently, a value whose index is too big to look up ([maxLookup]).
 func tooBigLists(item func(list string) string) string {
@@ -40,37 +58,38 @@ func tooBigLists(item func(list string) string) string {
 	return "[" + strings.Join(elems, ",") + "]"
 }
 
-// A value that the agent reads from a source and refuses as too big to look
-// up counts in authz_agent_pip_answers_refused_total under the reason index,
-// once for the decision request, while its call stays counted under the
+// A value that the agent reads from a source and refuses counts in
+// authz_agent_pip_answers_refused_total under its reason, once for the
+// decision request: index for a value too big to look up, too_big_value for a
+// value over a limit of recordLimits (here its elements), while its call stays counted under the
 // outcome ok, so the calls counter still shows a source that answers. This
 // holds for each place the agent reads such a value: the answer of a GENERAL
 // PIP, of the entitlements service, a pass of the permission scope, also
 // read by the items of a bulk request, a value the request resolved before
 // the projection, and the mapping tables, which make no call. The refusal is
 // counted under the tenant of the request. The same source with a value it
-// can look up counts no refusal.
-func TestAValueTooBigToLookUpCountsARefusalAndItsCallStaysOK(t *testing.T) {
+// can read counts no refusal.
+func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 	plain := func(list string) string { return list }
 	for _, tc := range []struct {
 		name, pip string
 		calls     float64
-		decide    func(t *testing.T, tooBig bool, h *regobuiltins.HTTP)
+		decide    func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP)
 	}{
-		{"the answer of a GENERAL PIP", "subject.g", 1, func(t *testing.T, tooBig bool, h *regobuiltins.HTTP) {
+		{"the answer of a GENERAL PIP", "subject.g", 1, func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
 			answer := `[["z"]]`
-			if tooBig {
-				answer = tooBigLists(plain)
+			if refused != nil {
+				answer = refused(plain)
 			}
 			b, pq, eh := echoBulk(t, "subject.g == resource.b", func(string) string { return answer })
 			h.Transport = eh.Transport
 			ctx := requestContext(h)
 			evalSingle(t, pq, b, ctx, `{"operation": "read", "type": "doc", "resource": {"a": "r1", "b": [["z"]]}}`)
 		}},
-		{"an answer of the entitlements service", entitlementsPIP, 1, func(t *testing.T, tooBig bool, h *regobuiltins.HTTP) {
+		{"an answer of the entitlements service", entitlementsPIP, 1, func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
 			ids := `[{"resourceId": "1"}]`
-			if tooBig {
-				ids = tooBigLists(func(list string) string { return `{"resourceId": ` + list + `}` })
+			if refused != nil {
+				ids = refused(func(list string) string { return `{"resourceId": ` + list + `}` })
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`{"entitlements": [{"resourceType": "order", "references": [{"name": "owner",
@@ -89,13 +108,13 @@ func TestAValueTooBigToLookUpCountsARefusalAndItsCallStaysOK(t *testing.T) {
 			m.ResolveSubject(&req)
 			evalAllowTwice(t, m, req, requestContext(h))
 		}},
-		{"a pass of the permission scope", ScopePIP, 1, func(t *testing.T, tooBig bool, h *regobuiltins.HTTP) {
-			m, req, ctx := scopeRequest(t, tooBig, h)
+		{"a pass of the permission scope", ScopePIP, 1, func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
+			m, req, ctx := scopeRequest(t, refused, h)
 			evalAllowTwice(t, m, req, ctx)
 		}},
 		{"a pass of the permission scope, read by two items of a bulk request", ScopePIP, 1,
-			func(t *testing.T, tooBig bool, h *regobuiltins.HTTP) {
-				m, req, ctx := scopeRequest(t, tooBig, h)
+			func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
+				m, req, ctx := scopeRequest(t, refused, h)
 				req.Body = Body{}
 				b, err := NewBulk(m, req)
 				if err != nil {
@@ -107,10 +126,10 @@ func TestAValueTooBigToLookUpCountsARefusalAndItsCallStaysOK(t *testing.T) {
 					evalBulkItem(t, pq, b, ctx, body)
 				}
 			}},
-		{"a value resolved before the projection", "subject.g", 0, func(t *testing.T, tooBig bool, h *regobuiltins.HTTP) {
+		{"a value resolved before the projection", "subject.g", 0, func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
 			g := resolved(t, "VALUE", `[["z"]]`)
-			if tooBig {
-				g = resolved(t, "VALUE", tooBigLists(plain))
+			if refused != nil {
+				g = resolved(t, "VALUE", refused(plain))
 			}
 			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == subject.g",
 				`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`), table(t), DefaultOptions())
@@ -121,10 +140,10 @@ func TestAValueTooBigToLookUpCountsARefusalAndItsCallStaysOK(t *testing.T) {
 				Values: map[string]Resolved{keyA: resolved(t, "VALUE", `[["z"]]`), `["subj","g"]`: g}}
 			evalAllowTwice(t, m, req, requestContext(h))
 		}},
-		{"a value of the mapping tables", "subject.permissions", 0, func(t *testing.T, tooBig bool, h *regobuiltins.HTTP) {
+		{"a value of the mapping tables", "subject.permissions", 0, func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
 			perms := `[["z"]]`
-			if tooBig {
-				perms = tooBigLists(plain)
+			if refused != nil {
+				perms = refused(plain)
 			}
 			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == subject.permissions",
 				mapping(`{"subject.roles": {"admin": `+perms+`}}`, `null`)), table(t), DefaultOptions())
@@ -140,17 +159,22 @@ func TestAValueTooBigToLookUpCountsARefusalAndItsCallStaysOK(t *testing.T) {
 			evalAllowTwice(t, m, req, requestContext(h))
 		}},
 	} {
-		for _, tooBig := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, too big %t", tc.name, tooBig), func(t *testing.T) {
+		for _, kind := range []struct {
+			reason  string
+			refused refusedValueOf
+		}{{"", nil}, {regobuiltins.RefusedIndex, tooBigLists}, {regobuiltins.RefusedTooBigValue, manyElementLists}} {
+			t.Run(fmt.Sprintf("%s, refused for %q", tc.name, kind.reason), func(t *testing.T) {
 				pipLog := regobuiltins.NewPIPLog(nil)
-				tc.decide(t, tooBig, &regobuiltins.HTTP{Token: own, Log: pipLog})
-				want := 0.0
-				if tooBig {
-					want = 1
-				}
-				if got := refusedCount(t, pipLog, "t1", tc.pip, regobuiltins.RefusedIndex); got != want {
-					t.Errorf("authz_agent_pip_answers_refused_total{tenant=\"t1\", pip=%q, reason=\"index\"} = %v, want %v",
-						tc.pip, got, want)
+				tc.decide(t, kind.refused, &regobuiltins.HTTP{Token: own, Log: pipLog})
+				for _, reason := range []string{regobuiltins.RefusedIndex, regobuiltins.RefusedTooBigValue} {
+					want := 0.0
+					if reason == kind.reason {
+						want = 1
+					}
+					if got := refusedCount(t, pipLog, "t1", tc.pip, reason); got != want {
+						t.Errorf("authz_agent_pip_answers_refused_total{tenant=\"t1\", pip=%q, reason=%q} = %v, want %v",
+							tc.pip, reason, got, want)
+					}
 				}
 				for _, outcome := range []string{"ok", "status", "body", "too_big"} {
 					want := 0.0
@@ -170,13 +194,13 @@ func TestAValueTooBigToLookUpCountsARefusalAndItsCallStaysOK(t *testing.T) {
 // scopeRequest returns the module of a tenant whose set iterates over the
 // permission scope and reads its key domain, a request of the subject u1
 // whose scope it read from a service under ctx, and ctx. The one pass of the
-// scope holds a value too big to look up where tooBig is set, and ["z"]
+// scope holds the value refused makes where refused is not nil, and ["z"]
 // otherwise.
-func scopeRequest(t *testing.T, tooBig bool, h *regobuiltins.HTTP) (*Module, Request, context.Context) {
+func scopeRequest(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) (*Module, Request, context.Context) {
 	t.Helper()
 	ids := `[{"id": "z"}]`
-	if tooBig {
-		ids = tooBigLists(func(list string) string { return `{"id": ` + list + `}` })
+	if refused != nil {
+		ids = refused(func(list string) string { return `{"id": ` + list + `}` })
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": ` +
@@ -257,4 +281,44 @@ func refusedCount(t *testing.T, c prometheus.Collector, tenant, pip, reason stri
 		}
 	}
 	return 0
+}
+
+// A value of a source over each limit of the size of a value is refused for
+// too_big_value, with a warning that names the limit; a value at every limit
+// is not refused.
+func TestASourceValueOverEachSizeLimitIsRefusedAsATooBigValue(t *testing.T) {
+	ints := func(n int) string {
+		elems := make([]string, n)
+		for i := range elems {
+			elems[i] = fmt.Sprint(i)
+		}
+		return "[" + strings.Join(elems, ",") + "]"
+	}
+	long := func(n int) string { return `["` + strings.Repeat("x", n) + `"]` }
+	for _, tc := range []struct {
+		name, value, limit string
+	}{
+		{"within every limit", ints(maxValueElements - 1), ""},
+		{"a string at the text limit", long(maxTextBytes), ""},
+		{"text at the total limit", textList("x", maxValueText), ""},
+		{"elements over the limit", ints(maxValueElements + 1), fmt.Sprint(maxValueElements)},
+		{"a string over the text limit", long(maxTextBytes + 1), fmt.Sprint(maxTextBytes)},
+		{"text over the total limit", textList("x", maxValueText+1), fmt.Sprint(maxValueText)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []refusal
+			failed := false
+			sourceRecord(&Ref{}, resolved(t, "VALUE", tc.value), func() { failed = true }, func(r refusal) { got = append(got, r) })
+			if tc.limit == "" {
+				if len(got) != 0 || failed {
+					t.Fatalf("refusals = %v, failed = %v; want none and a source that does not fail", got, failed)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].reason != regobuiltins.RefusedTooBigValue || !strings.Contains(got[0].why, tc.limit) || !failed {
+				t.Fatalf("refusals = %+v, failed = %v; want one %q whose warning names %s, and a failed source",
+					got, failed, regobuiltins.RefusedTooBigValue, tc.limit)
+			}
+		})
+	}
 }

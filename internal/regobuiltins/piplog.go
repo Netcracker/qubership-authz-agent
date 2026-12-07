@@ -66,6 +66,9 @@ const (
 	// RefusedIndex is a value whose index is too big to look up in linear
 	// time.
 	RefusedIndex = "index"
+	// RefusedTooBigValue is a value over a limit on its elements, on the
+	// length of each of its texts, or on its texts together.
+	RefusedTooBigValue = "too_big_value"
 )
 
 // Logger writes the records of [PIPLog] to the log of the service.
@@ -195,8 +198,9 @@ func NewPIPLog(log Logger) *PIPLog {
 			Help: "Values of a PIP, the entitlements service, the permission scope, or the mapping tables that " +
 				"the agent read and then refused, which fails the source for the decision request though its " +
 				"call counted ok, by tenant, PIP, and reason: too_big_record (a record that would take what one " +
-				"decision request keeps past 128 MiB of memory) or index (a list of elements that are equal and " +
-				"written differently, too big to look up in linear time). Tells a source whose calls succeed " +
+				"decision request keeps past 128 MiB of memory), index (a list of elements that are equal and " +
+				"written differently, too big to look up in linear time), or too_big_value (a value of more " +
+				"than 10000 elements, with a text of more than 64 KiB, or with more than 1 MiB of texts). Tells a source whose calls succeed " +
 				"from one whose answers the agent cannot use.",
 		}, []string{"tenant", "pip", "reason"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -375,9 +379,9 @@ func (r *PIPLog) unread(src source, u Unread) {
 }
 
 // NoteRefusedAnswer notes under ctx that the caller refused, for reason
-// ([RefusedTooBigRecord], [RefusedIndex]), a value it read from pip, so
-// the caller fails pip for the decision request: the [PIPLog] of the [HTTP]
-// in ctx counts it and warns, at most once per recordInterval for each pip
+// ([RefusedTooBigRecord], [RefusedIndex], [RefusedTooBigValue]), a value it
+// read from pip, so the caller fails pip for the decision request: the
+// [PIPLog] of the [HTTP] in ctx counts it and warns, at most once per recordInterval for each pip
 // and reason. why is the warning after the name of the source, with what the
 // operator can change. The call that brought the value stays counted under
 // the outcome ok, as [Send] counted it.

@@ -75,11 +75,14 @@ type Bulk struct {
 // items of a bulk request share ([Bulk]). Each record counts against the
 // memory of the answers of the decision request ([records.answer]).
 type records struct {
-	// mu guards answers.
+	// mu guards answers and noted.
 	mu sync.Mutex
 	// answers holds the record of each answer of a source by the answer and
 	// the options of the record ([recordKey]).
 	answers map[string]sharedAnswer
+	// noted holds each call and reason whose refusal [records.answer]
+	// counted.
+	noted map[string]bool
 }
 
 // recordKey returns the key of [records.answers] for the record the built-in fn
@@ -160,80 +163,92 @@ func termCost(t *ast.Term) int {
 }
 
 // sharedAnswer is the record of an answer of a source as a term, and
-// whether the source failed, which every item that reads it notes. body is
-// the text of the answer where the key of the record names it by its
-// address, so that the address stays its own while the key is kept.
+// whether the source failed, which every item that reads it notes. refused
+// is what the agent refused of the answer, nil for nothing. body is the text
+// of the answer where the key of the record names it by its address, so that
+// the address stays its own while the key is kept.
 type sharedAnswer struct {
-	term   *ast.Term
-	failed bool
-	body   string
+	term    *ast.Term
+	failed  bool
+	refused *refusal
+	body    string
 }
 
-// answer returns the term of the record of the answer key names, which
-// build makes and the readers of b then share: the items of a bulk request
-// whose calls receive the same answer get the same record, so it does not
-// depend on the item. A new record counts against the memory of the answers of the
-// decision request of ctx ([regobuiltins.Charge]); one the limit refuses is
-// replaced by the record refused makes, which fails the source. Items that
-// read key at the same time before any record is kept each build one, and
-// the first kept serves them all: a later run gives its charge back and
-// returns the kept record, so the readers of one key agree on whether the
-// limit refused it. failed runs for each
-// item that reads the answer of a failed source. build calls tooBig where it
-// refuses a value of the answer as too big to look up. The run whose record
-// is kept counts what was refused of it, a value too big to look up or a
-// record over the limit, once under pip ([regobuiltins.NoteRefusedAnswer]);
-// a run whose record is dropped counts nothing, since the record kept is the
-// one its readers get. An error of build is returned and nothing is kept.
-// body is kept with the record ([sharedAnswer]).
-func (b *records) answer(ctx context.Context, key, body, pip string, failed func(),
-	build, refused func(failed, tooBig func()) (Record, error)) (*ast.Term, error) {
+// answer returns the term of the record of the answer key names, which build
+// makes and the readers of b then share: the items of a bulk request whose
+// calls receive the same answer get the same record, so it does not depend on
+// the item. Items that miss key at the same time each build one, and the
+// first to finish decides for all. Under b.mu it charges its record against
+// the memory of the answers of the decision request of ctx
+// ([regobuiltins.Charge]) and keeps it. Where the limit refuses the charge,
+// it keeps instead the record that refused makes, which fails the source. A
+// later run returns the kept record and keeps nothing of its own. A record of a source that already
+// failed, whose call failed or whose value build refused, is kept without a
+// charge: it holds no value, and the failure is the call's or build's.
+// failed runs for each item that reads the answer of a failed source. build
+// calls refuse with what it refused of a value of the answer. What was
+// refused of the record kept, a value or the record itself, counts once for
+// each call and reason, call naming the call whose answer the reader got
+// ([regobuiltins.NoteRefusedAnswer]). An error of build or refused is
+// returned and nothing is kept. body is kept with the record
+// ([sharedAnswer]).
+func (b *records) answer(ctx context.Context, key, call, body, pip string, failed func(),
+	build, refused func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
 	b.mu.Lock()
 	a, ok := b.answers[key]
 	b.mu.Unlock()
 	if !ok {
-		a.body = body
-		var tooBig, tooBigRecord bool
-		rec, err := build(func() { a.failed = true }, func() { tooBig = true })
+		built := sharedAnswer{body: body}
+		rec, err := build(func() { built.failed = true }, func(r refusal) { built.refused = &r })
 		if err != nil {
 			return nil, err
 		}
-		a.term = rec.term()
-		charged := termCost(a.term)
-		if !regobuiltins.Charge(ctx, charged) {
-			charged, tooBig, tooBigRecord = 0, false, true
-			a.failed = false
-			rec, err = refused(func() { a.failed = true }, func() {})
-			if err != nil {
-				return nil, err
-			}
-			a.term = rec.term()
+		built.term = rec.term()
+		cost := 0
+		if !built.failed {
+			cost = termCost(built.term)
 		}
 		b.mu.Lock()
-		kept, ok := b.answers[key]
-		if ok {
-			a = kept
-		} else {
-			charged = 0
+		if a, ok = b.answers[key]; !ok {
+			a = built
+			if !regobuiltins.Charge(ctx, cost) {
+				a = sharedAnswer{body: body, refused: &refusal{reason: regobuiltins.RefusedTooBigRecord}}
+				rec, err = refused(func() { a.failed = true }, func(refusal) {})
+				if err != nil {
+					b.mu.Unlock()
+					return nil, err
+				}
+				a.term = rec.term()
+			}
 			if b.answers == nil {
 				b.answers = make(map[string]sharedAnswer)
 			}
 			b.answers[key] = a
 		}
 		b.mu.Unlock()
-		regobuiltins.Uncharge(ctx, charged)
-		switch {
-		case ok:
-		case tooBig:
-			regobuiltins.NoteRefusedAnswer(ctx, pip, regobuiltins.RefusedIndex, refusedIndex)
-		case tooBigRecord:
-			regobuiltins.NoteTooBigRecord(ctx, pip)
-		}
+	}
+	if a.refused != nil && b.first(call+"\x00"+a.refused.reason) {
+		a.refused.note(ctx, pip)
 	}
 	if a.failed {
 		failed()
 	}
 	return a.term, nil
+}
+
+// first reports whether b has not noted the refusal named by k yet, and
+// notes it.
+func (b *records) first(k string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.noted[k] {
+		return false
+	}
+	if b.noted == nil {
+		b.noted = make(map[string]bool)
+	}
+	b.noted[k] = true
+	return true
 }
 
 // resourceView is what the items of a bulk request derive from one decoded
