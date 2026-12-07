@@ -35,6 +35,10 @@ PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 PUT body for policies: a JSON array of simplified-policy objects.
 PUT body for PIPs:     a JSON array of simplified-PIP objects.
 
+A PUT body is at most 10 MiB and is read as sent, with no `Content-Encoding`.
+Every error answers a JSON object with a `message` and an `errors` array, with
+the one exception that [`api/openapi.yaml`](api/openapi.yaml) names.
+
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
 untrusted callers.

@@ -77,14 +77,16 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
+	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
+	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 
 	"authz-agent/components/authz-policy-admin/internal/server"
 )
@@ -102,6 +104,10 @@ var logger logSink
 
 func init() {
 	loadConfig()
+	// The applications of the ports are built by the platform's Fiber
+	// builder, which needs a security middleware. The routes check no token
+	// yet, so the one that lets every request through stands in.
+	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
 	logger = logging.GetLogger("authz-policy-admin")
 }
 
@@ -139,12 +145,12 @@ func main() {
 // probes of the chart name it.
 const internalPort = "8181"
 
-// port is one listener of the command: the address it binds and the routes it
-// serves there.
+// port is one listener of the command: the address it binds and how the
+// application that serves it there is built.
 type port struct {
-	name   string
-	addr   string
-	routes []server.Route
+	name string
+	addr string
+	spec server.Port
 }
 
 // build returns the ports of the command: the public port on the port of cfg,
@@ -153,33 +159,43 @@ type port struct {
 // ready returns.
 func build(open server.Open, cfg settings, ready func() bool) []port {
 	return []port{
-		{name: "public", addr: "0.0.0.0:" + cfg.publicPort, routes: server.New(open, logger, cfg.defaultTenant).PublicRoutes()},
-		{name: "internal", addr: "0.0.0.0:" + internalPort, routes: server.InternalRoutes(ready)},
+		{name: "public", addr: "0.0.0.0:" + cfg.publicPort, spec: server.New(open, logger, cfg.defaultTenant).PublicPort()},
+		{name: "internal", addr: "0.0.0.0:" + internalPort, spec: server.Port{Routes: server.InternalRoutes(ready), Metrics: true}},
 	}
 }
 
-// start serves the internal port of ports, runs migrate, then serves the
-// public port and sets ready. It returns the first error: the one of a port it
-// could not bind, the one of migrate, the one that ended a port it served, or
-// the end of ctx. No route of the public port is served before migrate returns
-// nil. The servers it started are closed, with their connections, when it
-// returns.
+// start builds the applications of both ports of ports, then serves the
+// internal port, runs migrate, then serves the public port and sets ready. It
+// returns the first error: the one of a port it could not build or bind, the
+// one of migrate, the one that ended a port it served, or the end of ctx. No
+// port is bound before both applications are built, and no route of the
+// public port is served before migrate returns nil. The request contexts of
+// the routes derive from ctx. When it returns, the ports it bound stop
+// accepting and are shut down as [served.stop] does.
 func start(ctx context.Context, ports []port, migrate func(context.Context) error, ready *atomic.Bool) error {
 	public, internal := ports[0], ports[1]
-	failed := make(chan error, len(ports))
-	internalServer, err := serve(internal, failed)
+	internalApp, err := buildApp(ctx, internal)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = internalServer.Close() }()
+	publicApp, err := buildApp(ctx, public)
+	if err != nil {
+		return err
+	}
+	failed := make(chan error, len(ports))
+	internalServed, err := serve(internalApp, internal, failed)
+	if err != nil {
+		return err
+	}
+	defer internalServed.stop()
 	if err := migrate(ctx); err != nil {
 		return fmt.Errorf("preparing the database: %w", err)
 	}
-	publicServer, err := serve(public, failed)
+	publicServed, err := serve(publicApp, public, failed)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = publicServer.Close() }()
+	defer publicServed.stop()
 	ready.Store(true)
 	logger.Infof("authz-policy-admin is ready")
 	select {
@@ -190,19 +206,50 @@ func start(ctx context.Context, ports []port, migrate func(context.Context) erro
 	}
 }
 
-// serve binds p and serves its routes until the listener fails, then sends
-// the error to failed. It returns the server, or the error of the bind.
-func serve(p port, failed chan<- error) (*http.Server, error) {
+// buildApp returns the application of p, whose request contexts derive from
+// ctx. Building an application of the platform writes state that the
+// requests of an application already serving read, so every application is
+// built before the first port is bound.
+func buildApp(ctx context.Context, p port) (*fiber.App, error) {
+	app, err := server.App(ctx, p.spec, logger)
+	if err != nil {
+		return nil, fmt.Errorf("building the %s port: %w", p.name, err)
+	}
+	return app, nil
+}
+
+// served is a port that [serve] serves: its application and its listener.
+type served struct {
+	app      *fiber.App
+	listener net.Listener
+}
+
+// serve binds p and serves app, the application of p, until the listener
+// fails, then sends the error to failed. It returns what it serves, or the
+// error of the bind.
+func serve(app *fiber.App, p port, failed chan<- error) (served, error) {
 	l, err := net.Listen("tcp", p.addr)
 	if err != nil {
-		return nil, fmt.Errorf("listening on %s: %w", p.addr, err)
+		return served{}, fmt.Errorf("listening on %s: %w", p.addr, err)
 	}
 	logger.Infof("authz-policy-admin serves the %s port on %s", p.name, p.addr)
-	srv := &http.Server{Handler: server.Mux(p.routes)}
 	go func() {
-		failed <- fmt.Errorf("serving %s: %w", p.addr, srv.Serve(l))
+		failed <- fmt.Errorf("serving %s: %w", p.addr, app.Listener(l, fiber.ListenConfig{DisableStartupMessage: true}))
 	}()
-	return srv, nil
+	return served{app: app, listener: l}, nil
+}
+
+// stop shuts the application down: it stops accepting, closes the idle
+// connections, and waits up to a second for the requests still in its
+// handlers, warning when the second passes; then it closes the listener. A
+// request still in a handler after that keeps its connection until the
+// handler returns. The shutdown does nothing for an application still on its
+// way to serving the listener, so closing the listener is what ends that one.
+func (s served) stop() {
+	if err := s.app.ShutdownWithTimeout(time.Second); err != nil {
+		logger.Warnf("shutting a port down: %v", err)
+	}
+	_ = s.listener.Close()
 }
 
 // logStop writes the line after which main exits with status 1 to stderr,

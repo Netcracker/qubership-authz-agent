@@ -1,5 +1,7 @@
-HTTP 404
-Content-Type: text/plain; charset=utf-8
-X-Content-Type-Options: nosniff
+HTTP 405
+Allow: GET, HEAD
+Content-Length: 66
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-{"error":"not found"}
+{"message":"method not allowed, supported: GET, HEAD","errors":[]}

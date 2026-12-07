@@ -157,12 +157,12 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 		}
 	}
 
-	// `.` and `..` never reach the handler: net/http cleans the path first and
-	// answers a redirect. Either way nothing is stored for them.
+	// `.` and `..` never reach the handler: the server removes them from the
+	// path, and the path left matches no route.
 	for _, domain := range []string{".", ".."} {
 		rec := do(t, mux, http.MethodPut, policiesPath+domain, bssPolicies)
-		if rec.Code == http.StatusOK {
-			t.Errorf("domain %q was accepted (%d)", domain, rec.Code)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("domain %q: got %d, want 404", domain, rec.Code)
 		}
 	}
 }
@@ -181,8 +181,8 @@ func TestUnsupportedMethodsAnswer405(t *testing.T) {
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s %s: got %d, want 405", tc.method, tc.path, rec.Code)
 		}
-		if allow := rec.Header().Get("Allow"); allow != "GET, PUT" {
-			t.Errorf("%s %s: Allow header %q, want \"GET, PUT\"", tc.method, tc.path, allow)
+		if allow := rec.Header().Get("Allow"); allow != "GET, PUT, HEAD" {
+			t.Errorf("%s %s: Allow header %q, want \"GET, PUT, HEAD\"", tc.method, tc.path, allow)
 		}
 	}
 }
@@ -249,7 +249,7 @@ func TestReplicas_WritingTogetherLoseNoRevision(t *testing.T) {
 
 func writeTogether(t *testing.T, config *pgx.ConnConfig) {
 	const putsPerReplica = 20
-	replicas := []*http.ServeMux{serverOn(t, config, discardLog{}), serverOn(t, config, discardLog{})}
+	replicas := []http.Handler{serverOn(t, config, discardLog{}), serverOn(t, config, discardLog{})}
 
 	var (
 		mu        sync.Mutex
@@ -310,7 +310,7 @@ func TestHash_ReportsOneCommittedState(t *testing.T) {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
 	}
 	srv := New(poolOn(t, config), discardLog{}, "acme")
-	reader := Mux(srv.PublicRoutes())
+	reader := handlerFor(t, srv.PublicPort())
 	before := statusOf(t, reader)
 
 	var once sync.Once
@@ -389,12 +389,13 @@ func refuseCommits(t *testing.T, config *pgx.ConnConfig) *pgx.ConnConfig {
 }
 
 // internalErrorBody is the whole body of a 500 the store caused.
-const internalErrorBody = "{\"error\":\"internal error\"}\n"
+const internalErrorBody = `{"message":"internal error","errors":[]}`
 
 // A route whose store call fails answers 500 with a body that carries no text
 // of the error, and logs the error. The failure is a query PostgreSQL
 // refuses, a pool that cannot be had at all, or a pool lookup that ends only
-// with the request.
+// with the context of the service, from which the context of each request
+// derives.
 func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	routes := []route{
 		{http.MethodGet, policiesPath + "SALES", ""},
@@ -408,7 +409,8 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	failures := map[string]struct {
 		open   func(t *testing.T) Open
 		logHas string
-		// deadline, when set, ends the context of each request.
+		// deadline, when set, ends the context of the service that long after
+		// the application is built.
 		deadline time.Duration
 	}{
 		"PostgreSQL refuses the query": {
@@ -429,7 +431,7 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 			},
 			logHas: "no pool in this test",
 		},
-		"the pool lookup outlasts the request": {
+		"the pool lookup outlasts the context of the service": {
 			open: func(*testing.T) Open {
 				return func(ctx context.Context) (*bun.DB, error) {
 					select {
@@ -446,8 +448,14 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	}
 	for name, failure := range failures {
 		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if failure.deadline != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, failure.deadline)
+				t.Cleanup(cancel)
+			}
 			log := &recordLog{}
-			answer500(t, Mux(New(failure.open(t), log, "acme").PublicRoutes()), log, routes, failure.logHas, failure.deadline)
+			answer500(t, handlerWithContext(t, ctx, New(failure.open(t), log, "acme").PublicPort()), log, routes, failure.logHas)
 		})
 	}
 }
@@ -484,25 +492,18 @@ func TestRoutes_AReadThatFailsMidwayAnswers500(t *testing.T) {
 		{http.MethodGet, "/access/v3/config/pips", ""},
 		{http.MethodGet, "/authz-policy-admin/hash", ""},
 		{http.MethodPut, policiesPath + "SALES", ossPolicies},
-	}, "refused row", 0)
+	}, "refused row")
 }
 
 type route struct{ method, path, body string }
 
 // answer500 sends each of routes to mux and fails t unless each answers 500
 // with [internalErrorBody] and log holds one error line for each. Every line
-// must contain logHas. Where deadline is not zero, the context of each request
-// ends after it.
-func answer500(t *testing.T, mux *http.ServeMux, log *recordLog, routes []route, logHas string,
-	deadline time.Duration) {
+// must contain logHas.
+func answer500(t *testing.T, mux http.Handler, log *recordLog, routes []route, logHas string) {
 	t.Helper()
 	for _, r := range routes {
-		ctx, cancel := context.Background(), context.CancelFunc(func() {})
-		if deadline != 0 {
-			ctx, cancel = context.WithTimeout(ctx, deadline)
-		}
-		rec := doContext(ctx, t, mux, r.method, r.path, r.body)
-		cancel()
+		rec := do(t, mux, r.method, r.path, r.body)
 		if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
 			t.Errorf("%s %s = %d %q, want 500 %q", r.method, r.path, rec.Code, rec.Body, internalErrorBody)
 		}
@@ -554,7 +555,7 @@ func TestMalformedStoredBodySkipsOnlyThatDomain(t *testing.T) {
 		t.Errorf("domains = %q, want [SALES]", st.Domains)
 	}
 	for _, path := range []string{policiesPath + "PARTIAL", pipsPath + "BROKEN"} {
-		if rec := do(t, mux, http.MethodGet, path, ""); rec.Code != http.StatusOK || rec.Body.String() != "[]\n" {
+		if rec := do(t, mux, http.MethodGet, path, ""); rec.Code != http.StatusOK || rec.Body.String() != "[]" {
 			t.Errorf("GET %s = %d %q, want 200 []", path, rec.Code, rec.Body)
 		}
 	}
@@ -564,7 +565,7 @@ func TestMalformedStoredBodySkipsOnlyThatDomain(t *testing.T) {
 }
 
 // statusOf returns the body of GET /authz-policy-admin/hash.
-func statusOf(t *testing.T, mux *http.ServeMux) string {
+func statusOf(t *testing.T, mux http.Handler) string {
 	t.Helper()
 	rec := do(t, mux, http.MethodGet, "/authz-policy-admin/hash", "")
 	if rec.Code != http.StatusOK {
@@ -575,7 +576,7 @@ func statusOf(t *testing.T, mux *http.ServeMux) string {
 
 // snapshot returns what every read route of mux answers for the domains SALES,
 // OSS, and FRESH, with the time of the v3 answers removed.
-func snapshot(t *testing.T, mux *http.ServeMux) string {
+func snapshot(t *testing.T, mux http.Handler) string {
 	t.Helper()
 	var b strings.Builder
 	for _, path := range []string{
@@ -612,7 +613,7 @@ func TestHashEndpointListsDomains(t *testing.T) {
 	}
 }
 
-func hashOf(t *testing.T, mux *http.ServeMux) string {
+func hashOf(t *testing.T, mux http.Handler) string {
 	t.Helper()
 	var resp v3PolicySetsResponse
 	decode(t, do(t, mux, http.MethodGet, "/access/v3/config/policySets", "").Body.Bytes(), &resp)

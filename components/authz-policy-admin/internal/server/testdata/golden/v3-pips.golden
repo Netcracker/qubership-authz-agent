@@ -1,4 +1,6 @@
 HTTP 200
-Content-Type: application/json
+Content-Length: 360
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
 {"hash":"c138f115c0c5d44e","lastModificationTimestamp":"<timestamp>","pips":[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id","domain":"default","tenantId":"default"},{"name":"tenant","pipType":"HTTP","url":"http://tenant-manager:8080/api/v4/tenants/{tenant}","httpMethod":"GET","domain":"default","tenantId":"default","jsonPath":"$.id"}]}

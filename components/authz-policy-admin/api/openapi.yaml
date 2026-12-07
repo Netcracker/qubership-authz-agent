@@ -13,23 +13,30 @@ info:
     metrics (`/prometheus`). It is not part of this contract.
 
     Outside the operations below, the public port answers as follows:
-      - A request other than CONNECT whose path, as sent with its percent
-        escapes, has a `.` or `..` segment or an empty segment (`//`)
-        answers 307, with `Location` set to the cleaned path, before any
-        operation runs. A percent-encoded dot segment such as `%2e%2e` is
-        not cleaned and is routed like any other segment: GET, HEAD, and
-        PUT on a simplified-policy path refuse it as a domain name with
-        400, another method there answers 405, and a path with no
-        operation answers 404.
+      - A body over 10 MiB (10485760 bytes) answers 413 with the error
+        `LIMIT_EXCEEDED`, whatever the method and path, before the stub
+        reads the body.
+      - A request whose request line and headers, the blank line that ends
+        them included, exceed 10240 bytes answers 431, and so does one that
+        names more than 16 fields in `Trailer`.
+      - Over HTTP/1.1, a request with a `Transfer-Encoding` other than
+        `chunked`, `identity` included, answers 501, and one with two
+        `Transfer-Encoding` lines answers 400. Over any other HTTP version,
+        any `Transfer-Encoding` answers 400. The server closes the connection
+        after each.
+      - The server removes each `.` and `..` segment from the path, a
+        percent-encoded one such as `%2e%2e` included, before it selects an
+        operation, and selects it by the path that is left.
       - HEAD on a path that has a GET operation answers with the status,
         `Content-Type`, and `Content-Length` of that GET, and no body.
-      - Any method other than GET, HEAD, and PUT on a simplified-policy
-        path answers 405 with `Allow: GET, PUT`.
-      - Any method other than GET and HEAD on
-        `/access/v1/technical/defaultTenant` answers 405 with `Allow: GET`.
-      - Any other method or path answers 404.
+      - Any other method on a path that has an operation answers 405, with
+        `Allow` listing the methods of the operations of the path, and HEAD
+        where GET is one of them.
+      - Any other path answers 404.
 
-    Every error answers `text/plain` (see `components/responses`).
+    Every error answers `application/json` with an `Error` body (see
+    `components/responses`), except the 431 for more than 16 fields in
+    `Trailer`, which answers `text/plain`.
 
     `info.version` mirrors the `version` of
     `helm-templates/authz-policy-admin/Chart.yaml`.
@@ -89,10 +96,8 @@ paths:
         is a predicate sent as an empty string and an empty `roles`. `null` as
         the body stores no policies.
 
-        The stub parses the first 10 MiB (10485760 bytes) of the body as the
-        whole body and reads no byte past them: a body cut inside its JSON
-        answers 400, and a body whose JSON ends within the first 10 MiB is
-        stored as if the bytes past them were not there.
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` answers 415.
       requestBody:
         $ref: '#/components/requestBodies/Policies'
       responses:
@@ -100,6 +105,10 @@ paths:
           $ref: '#/components/responses/Updated'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
   /access/v1/simplifiedPolicies/domainPIPs/{domainName}:
@@ -146,10 +155,8 @@ paths:
         object sent empty. A `null` value of `requestAttributes` or `query`
         becomes an empty string. `null` as the body stores no PIPs.
 
-        The stub parses the first 10 MiB (10485760 bytes) of the body as the
-        whole body and reads no byte past them: a body cut inside its JSON
-        answers 400, and a body whose JSON ends within the first 10 MiB is
-        stored as if the bytes past them were not there.
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` answers 415.
       requestBody:
         $ref: '#/components/requestBodies/PIPs'
       responses:
@@ -157,6 +164,10 @@ paths:
           $ref: '#/components/responses/Updated'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
   /access/v3/config/policySets:
@@ -296,35 +307,72 @@ components:
     BadRequest:
       description: |
         The domain name is outside `DomainName`, or, on PUT, the stub cannot
-        parse the first 10 MiB of the body into its policies or PIPs: the body
-        is empty, is not JSON, is neither an array nor `null`, is cut inside
-        its JSON by that limit, holds an item that is neither an object nor
-        `null`, or holds a property whose value its type cannot hold, such as a string for `timeoutSeconds` or a number beyond the
-        range of a double in `condition`.
+        parse the body into its policies or PIPs: the body is empty, is not
+        JSON, is neither an array nor `null`, holds an item that is neither an
+        object nor `null`, or holds a property whose value its type cannot
+        hold, such as a string for `timeoutSeconds` or a number beyond the
+        range of a double in `condition`. `message` names the cause, and for a
+        body the stub cannot parse it ends with the message of the parser.
       content:
-        text/plain:
+        application/json:
           schema:
-            $ref: '#/components/schemas/ErrorText'
+            $ref: '#/components/schemas/Error'
     Unauthorized:
       description: The request has no `Authorization` header, or an empty one.
       content:
-        text/plain:
+        application/json:
           schema:
-            $ref: '#/components/schemas/ErrorText'
-    InternalError:
-      description: The store failed. The text carries no detail of the failure.
-      content:
-        text/plain:
-          schema:
-            $ref: '#/components/schemas/ErrorText'
-  schemas:
-    ErrorText:
-      type: string
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
       description: |
-        Usually a JSON object with one property, `error`, such as
-        `{"error":"missing Authorization header"}`. For a PUT body that cannot
-        be parsed, the text embeds the parser's message unescaped, so it may
-        not be valid JSON.
+        The body is over 10 MiB (10485760 bytes). `errors` holds one error,
+        with the code `LIMIT_EXCEEDED`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: |
+        The request has a `Content-Encoding` other than `identity`. The stub
+        reads a body only as sent.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: The store failed. The body carries no detail of the failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      required: [message, errors]
+      description: |
+        The body of every error of the public port, such as
+        `{"message":"missing Authorization header","errors":[]}`.
+      properties:
+        message:
+          type: string
+          description: What the stub refused, in a sentence for a person.
+        errors:
+          type: array
+          description: The limits the request exceeds. Empty where the error names none.
+          items:
+            $ref: '#/components/schemas/ErrorEntry'
+    ErrorEntry:
+      type: object
+      additionalProperties: false
+      required: [code, text]
+      properties:
+        code:
+          type: string
+          description: The name of the limit, such as `LIMIT_EXCEEDED`.
+        text:
+          type: string
+          description: The limit, in a sentence for a person.
     UploadedPolicy:
       type: object
       nullable: true
