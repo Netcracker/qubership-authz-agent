@@ -435,7 +435,7 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | none | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
 | Time between two warnings of one PIP that fails the same way | 60 s | none | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
 | Ways of failing of one PIP that get an interval of their own | 8 | none | The further ways share one interval | `internal/regobuiltins.maxWays` |
-| An ID or a name in `/health` or in a warning of a load | 64 bytes | none | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
+| An ID or a name in `/health` or in a warning of a load | 64 bytes | none | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
 | A condition, a jsonPath, or an error that a reason or a form quotes | 512 bytes | none | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
 | The reason of a failure or the text of a form | 4096 bytes | none | The rest is left out | `internal/policyir.MaxText` |
 

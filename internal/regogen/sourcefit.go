@@ -428,6 +428,7 @@ func (g *gen) readMappings(s readSite) []Rejection {
 func (g *gen) fitMappings() *pipFit {
 	out := &pipFit{}
 	var refused []policyir.Text
+	var faults []mappingFault
 	ix := g.mappingIndex()
 	for i, attr := range ix.attrs {
 		fit, read := mappingKeySource(attr, g.tree.PIP)
@@ -436,8 +437,7 @@ func (g *gen) fitMappings() *pipFit {
 		}
 		fail := func(why policyir.Text) {
 			for _, owner := range ix.owners[i] {
-				out.fails = append(out.fails, Failure{PIP: distinctName(owner),
-					Reason: policyir.Textf("the key %s of its table: %s", distinctName(attr), why)})
+				faults = append(faults, mappingFault{owner, attr, why})
 			}
 		}
 		switch {
@@ -454,21 +454,60 @@ func (g *gen) fitMappings() *pipFit {
 			}
 		}
 	}
+	out.fails = mappingFailures(faults)
 	out.refused = policyir.Join("; ", refused...)
 	return out
 }
 
+// mappingFault is a fault of the key attr of the table of the MAPPING PIP
+// owner, for why.
+type mappingFault struct {
+	owner, attr string
+	why         policyir.Text
+}
+
+// mappingFailures returns the failure of each of faults, one per pair of a
+// MAPPING PIP and a key, in order. A name the cut of [policyir.Clip] shortens
+// carries a hash of the whole name ([distinctName]): 8 hex digits, and more
+// for the faults whose failures would otherwise read the same, until each
+// pair reads apart. [gen.fail] merges failures by their text, so two pairs
+// that read the same would be listed as one.
+func mappingFailures(faults []mappingFault) []Failure {
+	digits := make([]int, len(faults))
+	for i := range digits {
+		digits[i] = 8
+	}
+	for {
+		out := make([]Failure, len(faults))
+		same := map[Failure][]int{}
+		for i, f := range faults {
+			out[i] = Failure{PIP: distinctName(f.owner, digits[i]),
+				Reason: policyir.Textf("the key %s of its table: %s", distinctName(f.attr, digits[i]), f.why)}
+			same[out[i]] = append(same[out[i]], i)
+		}
+		longer := false
+		for _, is := range same {
+			for _, i := range is {
+				if len(is) > 1 && digits[i] < 2*sha256.Size {
+					digits[i], longer = 2*digits[i], true
+				}
+			}
+		}
+		if !longer {
+			return out
+		}
+	}
+}
+
 // distinctName returns s cut as [policyir.Clip] cuts it and, where the cut
-// leaves part of s out, the first 8 hex digits of the SHA-256 of s after it.
-// Two names the cut makes equal stay apart, so a failure that names a MAPPING
-// PIP and a key of its table names one pair of them ([gen.fail] merges
-// failures by their text).
-func distinctName(s string) policyir.Text {
+// leaves part of s out, the first digits hex digits of the SHA-256 of s
+// after it, so that two names the cut makes equal read apart.
+func distinctName(s string, digits int) policyir.Text {
 	if !policyir.Clips(s) {
 		return policyir.Clip(s)
 	}
 	sum := sha256.Sum256([]byte(s))
-	return policyir.Textf("%s (sha256 %s)", s, hex.EncodeToString(sum[:4]))
+	return policyir.Textf("%s (sha256 %s)", s, hex.EncodeToString(sum[:])[:digits])
 }
 
 // mappingIndex returns the index of the tenant's mapping tables, built once

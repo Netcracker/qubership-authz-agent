@@ -897,6 +897,33 @@ func TestACallItsDeclarationRefusesIsNotARefusedURL(t *testing.T) {
 	}
 }
 
+// The httpMethod of a declaration is checked as declared, before its case
+// is changed: a method in any case of ASCII letters is sent in upper case,
+// and one with a letter outside ASCII is refused, though upper case would
+// turn it into a token, as ſ (U+017F) turns poſt into POST and ı (U+0131)
+// lınk into LINK.
+func TestAnHTTPMethodIsCheckedBeforeItsCaseIsChanged(t *testing.T) {
+	for _, tc := range []struct {
+		method, want, refused string
+	}{
+		{"post", "POST", ""},
+		{"Get", "GET", ""},
+		{"", "POST", ""},
+		{"poſt", "", `the httpMethod "poſt" is not an HTTP method`},
+		{"lınk", "", `the httpMethod "lınk" is not an HTTP method`},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			p := planCall(&policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g", HTTPMethod: tc.method})
+			switch {
+			case p.refused != tc.refused:
+				t.Errorf("planCall(httpMethod %q) refused = %q, want %q", tc.method, p.refused, tc.refused)
+			case tc.refused == "" && p.method != tc.want:
+				t.Errorf("planCall(httpMethod %q) method = %q, want %q", tc.method, p.method, tc.want)
+			}
+		})
+	}
+}
+
 // A requestAttributes placeholder whose PIP gives no value, an isolated
 // declaration or a TOKEN PIP with a blank claim, goes into the body as null,
 // and the call is made; a TOKEN PIP whose claim the token holds puts its value
