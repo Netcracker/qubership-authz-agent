@@ -20,7 +20,7 @@ kichasov
   the reader that checks a write.
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the administration routes (R2).
-- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
+- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
   a write commits whole (R7) and after the previous write to its tenant (R8).
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
   the collection routes, whose responses R13 limits.
@@ -42,7 +42,7 @@ the stored policy set from the fields of the request.
 
 We will check every policy set and PIP declaration a write stores with the reader of authz-policy-admin's own release,
 which the agent of that release uses, check every body against its request format, and answer a refused write with a
-list of its errors, as R1 to R15 state.
+list of its errors, as R1 to R16 state.
 
 ### Terms
 
@@ -65,9 +65,11 @@ list of its errors, as R1 to R15 state.
   would leave does not declare.
 - **R3** (`policy-admin`). A write that removes or replaces a PIP declaration is not refused because a stored policy set
   reads that PIP.
-- **R4** (`policy-admin`). A write is refused when its body holds two top-level policy sets with one id or two PIP
-  declarations with one name, or when, in the tenant configuration it would leave, a PIP name that the write declares is
-  declared in two domains.
+- **R4** (`policy-admin`). A write is refused when its body holds two policy sets, two policies, or two rules with one
+  id, or two PIP declarations with one name; when, in the tenant configuration it would leave, a PIP name that the write
+  declares is declared in two domains; or when, in that configuration, two policy sets, two policies, or two rules have
+  one id and at least one of the two is a written element or is contained in one. Ids are compared at every depth of the
+  configuration, and a policy set, a policy, and a rule may share an id with one another.
 - **R5** (`policy-admin`). authz-policy-admin stores every element of a write, nested elements included, with the tenant
   of the request (ADR-0111 R4) as its tenant.
 - **R6** (`policy-admin`). A member of the body of a write that its request format does not know is dropped, is not
@@ -89,18 +91,23 @@ list of its errors, as R1 to R15 state.
 - **R13** (`policy-admin`). A write is refused when, after it, a collection response would be larger than
   `<response size limit>` bytes, and larger than before the write. Writes that make a collection response larger take
   effect one after the other across all tenants, each checked on what the previous one committed.
+- **R16** (`policy-admin`). A write is refused when, after it, the tenant configurations of all tenants, serialized as
+  JSON in their stored form, are larger than `<installation size limit>` bytes and larger than before the write, or
+  hold more than `<installation element limit>` policy sets, policies, rules, and PIP declarations counted together and
+  more than before the write. Each of the two limits refuses on its own. Writes that make either measure larger take
+  effect one after the other across all tenants, each checked on what the previous one committed.
 
 #### Refusal
 
 - **R14** (`policy-admin`). A write that a rule of this record refuses changes nothing and gets 400, except as R9
   states. The checks of this record read the tenant configuration that the previous write to the tenant committed
   (ADR-0109 R8).
-- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, or R9 to R13 is JSON with a `message` and a list
-  of every error that the checks of this record report, with at least one for each written element and each limit that a
-  check refuses. Each error names its code, a text, and, where it concerns an element, that element by its id or name.
-  The codes are `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set marked as failing every evaluation),
-  `ELEMENT_UNREADABLE` (R1, the other cases), `PIP_NOT_DECLARED` (R2), `DUPLICATE_ELEMENT` (R4), `FORMAT_INVALID` (R7),
-  and `LIMIT_EXCEEDED` (R9 to R13).
+- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, R9 to R13, or R16 is JSON with a `message` and a
+  list of every error that the checks of this record report, with at least one for each written element and each limit
+  that a check refuses. Each error names its code, a text, and, where it concerns an element, that element by its id or
+  name. The codes are `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set marked as failing every
+  evaluation), `ELEMENT_UNREADABLE` (R1, the other cases), `PIP_NOT_DECLARED` (R2), `DUPLICATE_ELEMENT` (R4),
+  `FORMAT_INVALID` (R7), and `LIMIT_EXCEEDED` (R9 to R13, R16).
 
 ### Implementation notes
 
@@ -110,8 +117,11 @@ Adds no requirement. The reader reads each written element on its own, so one fa
 
 A write the agent cannot load would hold back every later change of its tenant, so the author hears of it in the answer
 instead (R1, R8). A count or size limit refuses only a write that grows past it, so a tenant over a limit can still
-shrink (R11 to R13). Deployments often replace PIP declarations before the policies that read them (R3). Tools that send
-fields of another version keep working (R6).
+shrink (R11 to R13, R16). A request with an M2M token names its tenant (ADR-0111 R3), so limits per tenant do not bound
+the database: inactive policy sets under ever new tenants would pass R11 to R13 (R16). A refusal names a policy set, a
+policy, or a rule by its id (R15), and `DELETE /access/v1/policySets/{id}` names a policy set by its id, so an id names
+one element of its kind in a tenant (R4). Deployments often replace PIP declarations before the policies that read them
+(R3). Tools that send fields of another version keep working (R6).
 
 ### Alternatives considered
 
@@ -129,6 +139,9 @@ Negative:
 - A construct that in-process evaluators execute and the agent does not support yet is refused on a write (R1).
 - A policy set that reads a removed PIP stays stored (R3).
 - A typo in a member name is dropped without an error (R6).
+- Writes that make a collection response or the installation larger run one at a time across all tenants (R13, R16).
+- Once the installation is full, a write that grows a tenant is refused even when that tenant is far below its own
+  limits (R16).
 - An agent older than authz-policy-admin may reject an element that authz-policy-admin accepted (R8).
 
 Follow-ups:
@@ -140,6 +153,9 @@ Follow-ups:
 ## Open points
 
 - **O1.** The values of `<body limit>` in R9, `<depth limit>` and `<expression limit>` in R10, `<element limit>` in R11,
-  `<tenant size limit>` in R12, and `<response size limit>` in R13. `<body limit>` stays below the body limits of the
-  HTTP server and of any gateway in front of authz-policy-admin, and `<response size limit>` below what the agent reads
-  in one response. The maintainers decide them for 3 tenants and 10000 policies in all.
+  `<tenant size limit>` in R12, `<response size limit>` in R13, and `<installation size limit>` and
+  `<installation element limit>` in R16. `<body limit>` stays below the body limits of the HTTP server and of any
+  gateway in front of authz-policy-admin, `<depth limit>` at or below the deepest policy set the agent's reader accepts
+  in a tenant, `<response size limit>` below what the agent reads in one response, `<installation size limit>` at or
+  above `<tenant size limit>`, and `<installation element limit>` at or above `<element limit>`. The maintainers decide
+  them for 3 tenants and 10000 policies in all.
