@@ -152,18 +152,21 @@ type Record struct {
 	// of a bulk and the one on the right differs per item ([sharedLeft],
 	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
-	// TooBig is set where an index of the value the module reads is too big
-	// to look up in linear time ([deepIndex.overShape]). The record then
-	// holds only its state and what [Record.err] names. Where the request
+	// TooBig is set where the value holds more than maxValueElements
+	// elements, or where an index of it the module reads is too big to look
+	// up in linear time ([deepIndex.overShape]). The record then holds only
+	// its state and what [Record.err] names. Where the request
 	// carries the value, the request fails with [Record.err]; any other value
 	// comes from a source, which then reads as failed ([sourceRecord], and
 	// [Input.ScopeFailed] for a pass of the permission scope).
 	TooBig bool
-	// tooBig names the elements of a TooBig value that made it so, for
-	// [Record.err]: the value and the shape of its index that is too big.
+	// tooBig tells [Record.err] what made a value TooBig: manyElements for
+	// more than maxValueElements elements, otherwise the value and the shape
+	// of its index that is too big.
 	tooBig struct {
-		value jsonvalue.Value
-		shape string
+		manyElements bool
+		value        jsonvalue.Value
+		shape        string
 	}
 	// outsideKind is the kind of an operand whose state lies outside the
 	// domain of the kind, or, for an operand of the request body, whose
@@ -191,8 +194,12 @@ type Input struct {
 	refs        []*Ref
 	// paths holds the record terms of the lazily read paths of resource
 	// whose index the module reads, which [Input.checkPaths] built and
-	// nc.resource_path returns.
-	paths map[pathKey]*ast.Term
+	// nc.resource_path returns. selections holds the value at each other
+	// lazily read path, which checkPaths selected to count its elements and
+	// from which nc.resource_path builds the record where evaluation reaches
+	// it.
+	paths      map[pathKey]*ast.Term
+	selections map[string]Resolved
 	// view is what the input of a bulk item shares with the other items that
 	// carry its resource ([Bulk.Item]); nil elsewhere.
 	view *resourceView
@@ -245,6 +252,53 @@ var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal a
 	"[\"a\"] and \"[a]\", so looking a value up among its elements would take more than %d steps; the limit "+
 	"keeps the cost of a request linear in its size, and writing equal elements the same way, such as \"1\" "+
 	"everywhere, stays below it", maxLookup)
+
+// maxValueElements bounds the elements of one value that a record is built
+// of: the elements of its lists and the members of its objects, counted at
+// every level of nesting. A record keeps several terms for each element, about
+// 1.5 KB in all where the module reads every index, so without the bound a
+// request body or a PIP answer of a few MiB would build a record of
+// gigabytes. The bound leaves the memory that grows with the bytes of the
+// value, such as one long string, to other limits. A subject's 1200
+// permissions stay far below it.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxValueElements = 10000
+
+// errTooManyElements fails a request that carries a value of more than
+// maxValueElements elements. [Record.err] wraps it.
+var errTooManyElements = fmt.Errorf("a value a condition reads holds more than %d elements, counting the "+
+	"elements of nested lists and the members of objects; the limit bounds the memory that comparing a value "+
+	"takes", maxValueElements)
+
+// overElements reports whether v holds more than limit elements: the elements
+// of its lists and the members of its objects, at every level of nesting. It
+// stops once it has counted past limit, so its cost is bounded by limit and
+// not by the size of v.
+func overElements(v jsonvalue.Value, limit int) bool {
+	n := 0
+	pending := []jsonvalue.Value{v}
+	for len(pending) > 0 {
+		x := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		switch x := x.(type) {
+		case []jsonvalue.Value:
+			if n += len(x); n > limit {
+				return true
+			}
+			pending = append(pending, x...)
+		case *jsonvalue.Object:
+			if n += x.Len(); n > limit {
+				return true
+			}
+			for _, k := range x.Keys() {
+				e, _ := x.Get(k)
+				pending = append(pending, e)
+			}
+		}
+	}
+	return false
+}
 
 // maxNamedElements is how many of the elements that make a value too big
 // [Record.err] names.
@@ -343,9 +397,16 @@ func inDomain(r *Ref, s spectables.State) bool {
 // state that r may not hold ([inDomain]), or a class outside the domain of an
 // operand the request body holds ([resourceOperand]), gives a record that
 // holds the state and the class alone and fails the request ([Record.err]).
+// A value of more than maxValueElements elements is TooBig before any of its
+// record is built, so the bound holds the memory of the build too.
 func record(r *Ref, v Resolved) Record {
 	if !inDomain(r, v.State) {
 		return Record{State: string(v.State), outsideKind: r.Kind}
+	}
+	if overElements(v.Value, maxValueElements) {
+		big := Record{State: string(v.State), TooBig: true}
+		big.tooBig.manyElements = true
+		return big
 	}
 	rec := buildRecord(r, v)
 	if rec.State == string(spectables.StateValue) && resourceOperand(r) && len(r.domain.Classes) > 0 &&
@@ -374,10 +435,10 @@ func record(r *Ref, v Resolved) Record {
 
 // err is the error of a request that holds rec, read as name. It is nil for
 // a valid rec. For a TooBig rec, a value the request carries, it is a
-// [badrequest.Error] that wraps errIndexTooBig and names the elements that
-// made the value too big. For a state outside the domain of its kind, or the
-// class of an operand of the request body outside it, it wraps
-// errOutsideDomain.
+// [badrequest.Error] that wraps errTooManyElements, or one that wraps
+// errIndexTooBig and names the elements that made the index too big. For a
+// state outside the domain of its kind, or the class of an operand of the
+// request body outside it, it wraps errOutsideDomain.
 func (rec Record) err(name string) error {
 	if rec.outsideKind != "" && rec.Class != "" {
 		return fmt.Errorf("the value of %s is of class %s, outside the domain of kind %s: %w",
@@ -386,6 +447,10 @@ func (rec Record) err(name string) error {
 	if rec.outsideKind != "" {
 		return fmt.Errorf("the value of %s is in state %s, outside the domain of kind %s: %w",
 			name, rec.State, rec.outsideKind, errOutsideDomain)
+	}
+	if rec.tooBig.manyElements {
+		err := fmt.Errorf("the value of %s: %w", name, errTooManyElements)
+		return &badrequest.Error{Message: err.Error(), Err: err}
 	}
 	if rec.TooBig {
 		err := fmt.Errorf("the value of %s, whose elements %s compare equal to one value: %w",
@@ -401,14 +466,17 @@ type pathKey struct {
 	read fieldSet
 }
 
-// checkPaths fails where the value at a lazily read path of the resource has
-// an index the module reads that is too big to look up, and keeps the record
-// of each such path for nc.resource_path. The module builds the record of a
-// path only where evaluation reaches it, so without the check an alternative
-// of an OR ahead of it would decide whether the request fails.
+// checkPaths fails where the value at a lazily read path of the resource
+// holds more than maxValueElements elements, or has an index the module reads
+// that is too big to look up. It keeps the record of each path whose index
+// the module reads, and the selected value of every other path, so that
+// nc.resource_path does not select a path again and builds no record that
+// evaluation does not reach. The module reads the record of a path only where
+// evaluation reaches it, so without the check an alternative of an OR ahead
+// of it would decide whether the request fails.
 func (in *Input) checkPaths() error {
 	for _, r := range in.refs {
-		if r.Path == "" || !r.reads(fieldEqIndex, fieldElementIndex, fieldSubsetIndex, fieldEqIDs, fieldSubsetIDs) {
+		if r.Path == "" {
 			continue
 		}
 		p, err := regobuiltins.CompilePath(r.Path)
@@ -416,7 +484,16 @@ func (in *Input) checkPaths() error {
 			// nc.resource_path fails on it the same way
 			continue
 		}
-		rec := record(&Ref{Kind: spectables.KindResJSONPath, read: r.read}, selection(in.resource, p))
+		v := selection(in.resource, p)
+		if !r.reads(fieldEqIndex, fieldElementIndex, fieldSubsetIndex, fieldEqIDs, fieldSubsetIDs) &&
+			!overElements(v.Value, maxValueElements) {
+			if in.selections == nil {
+				in.selections = map[string]Resolved{}
+			}
+			in.selections[r.Path] = v
+			continue
+		}
+		rec := record(&Ref{Kind: spectables.KindResJSONPath, read: r.read}, v)
 		if err := rec.err(r.ID); err != nil {
 			return err
 		}
@@ -700,8 +777,9 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // request lacks the resolved value of an operand the module reads, or the
 // permission scope of a module that iterates. A GENERAL or FILTERED PIP
 // needs no value, since the module calls it. A value the request carries
-// whose index is too big to look up fails it with a [badrequest.Error], the
-// caller's error ([Record.err]).
+// that holds more than maxValueElements elements, or whose index is too big
+// to look up, fails it with a [badrequest.Error], the caller's error
+// ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
 	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments(),
 		records: &records{}}

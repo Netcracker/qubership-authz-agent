@@ -406,6 +406,7 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Steps of looking a value up among the elements of a list | 16 | none | 400 for a value the request carries, a failed source for one a source gives: [The limit on looking up nested values](#the-limit-on-looking-up-nested-values) | `internal/regogen.maxLookup` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | none | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | none | The rest is left out | `internal/regogen.maxElementText` |
+| Elements of one value a condition reads, counted at every level of nesting: a value of the request body, a token, or a header, the permissions of the MAPPING tables, the answer of a PIP or of the entitlements service, or the value of one pass of the permission scope | 10000 | none | 400 for a value the request carries, a failed source for one a source gives: [The limit on the elements of a value](#the-limit-on-the-elements-of-a-value) | `internal/regogen.maxValueElements` |
 | Work of one jsonPath selection over the resource, as a multiple of the weight of the resource: one for each value, plus the length of each string, member key, and number | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
 | Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
@@ -456,12 +457,13 @@ legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 le
 A request fails when a value a comparison reads is a list with too many elements that are equal and written differently,
 such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, at the top or at differing positions of nested lists
 or objects, or a list and the string that spells it, such as `["a"]` and `"[a]"`, so that looking a value up among its
-elements would take more than 16 steps. Such a value is the caller's error when the request carries it: in the body, or
-in a token claim that a TOKEN PIP or a built-in subject attribute reads. The agent answers such a `check/resource` or
-`check/filter` request with 400, as it answers a malformed body, and logs it at `debug`. One such item refuses a whole
-bulk request, as one malformed item does. The `message` of the response names the operand and up to four of the
-spellings that compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in `the value of
-resource.b, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one value:`, and goes on with:
+elements would take more than 16 steps. Such a value is the caller's error when the request carries it: in the body, in
+a token claim that a TOKEN PIP or a built-in subject attribute reads, or in a header that a HEADER PIP reads. The agent
+answers such a `check/resource` or `check/filter` request with 400, as it answers a malformed body, and logs it at
+`debug`. One such item refuses a whole bulk request, as one malformed item does. The `message` of the response names the
+operand and up to four of the spellings that compare equal, each once and cut to 40 bytes, then the count of the other
+spellings, as in `the value of resource.b, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one
+value:`, and goes on with:
 
 ```text
 a list holds too many elements that are equal and written differently, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]", so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing equal elements the same way, such as "1" everywhere, stays below it
@@ -474,6 +476,26 @@ answer of a GENERAL or FILTERED PIP, of the entitlements service, or of the perm
 limit does not fail the request. The condition reads its source as failed, as it reads a call that failed: a resource
 whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
 resources of a bulk request are decided as usual.
+
+### The limit on the elements of a value
+
+A value that a condition reads holds at most 10000 elements: the elements of its lists and the members of its objects,
+counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. To compare a value, the agent builds a record that
+takes about 1.5 KB of memory for each element where the conditions read every index, plus memory that grows with the
+bytes of the value. The limit bounds the part that grows with the elements, whatever the shape of the value; the part
+that grows with the bytes, such as that of one long string, it does not bound. The limit is the same wherever the
+value comes from.
+
+A value the request carries over the limit, in the body, a token claim, or a header, fails the request with 400, as a
+malformed body does, and one such item refuses a whole bulk request. The `message` of the response names the operand,
+as in:
+
+```text
+the value of resource.b: a value a condition reads holds more than 10000 elements, counting the elements of nested lists and the members of objects; the limit bounds the memory that comparing a value takes
+```
+
+A value a source gives over the limit does not fail the request: the condition reads its source as failed, as it does a
+value too big to look up ([The limit on looking up nested values](#the-limit-on-looking-up-nested-values)).
 
 ### The limit on the items of a request
 

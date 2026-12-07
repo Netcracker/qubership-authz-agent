@@ -29,11 +29,14 @@ import (
 // A resource path with brackets, .., *, ?, or a call (kind res:jsonpath) and
 // without one dot at its end is read lazily: the clause that reads it binds
 // the rule path_<var>, the record that nc.resource_path(input.resource, path,
-// read) returns with the fields the module reads, so a path only a few
-// clauses reach is not evaluated for every request. The projection still
-// builds the record of such a path that reads an index before the query, so a
-// value too big to look up fails the request whichever clauses run. Any other
-// resource path is in the input before the query.
+// read) returns with the fields the module reads. The projection selects
+// every such path of the resource before the query, so a value too big to
+// compare fails the request whichever clauses run. It builds the record of a
+// path that reads an index there too; for any other path nc.resource_path
+// builds the record from the value selected, where evaluation reaches it. A
+// path the projection did not select, such as one over a request without a
+// resource, nc.resource_path selects itself. Any other resource path is in
+// the input before the query.
 
 // JSONPathDecl declares nc.resource_path as generated modules call it.
 var JSONPathDecl = &ast.Builtin{
@@ -64,7 +67,8 @@ func pathText(r *Ref) string {
 }
 
 // jsonPathFunction is the implementation of nc.resource_path. It returns the
-// record the projection built for a path that reads an index. For an item of
+// record the projection built for a path that reads an index, and builds that
+// of another path from the value the projection selected. For an item of
 // a bulk request it keeps any other record in the item's resourceView, which
 // the items that share the resource share; elsewhere it keeps it in the
 // query's built-in cache by the identity of the document, the path, and the
@@ -85,8 +89,9 @@ func jsonPathFunction() func(*rego.Rego) {
 			if !ok {
 				return nil, errNotAFieldSet
 			}
-			// the module passes input.resource, whose records of paths with
-			// an index the projection has built already
+			// the module passes input.resource, whose paths the projection
+			// has selected already
+			var sel *Resolved
 			if in, ok := bctx.Context.Value(inputKey{}).(*Input); ok {
 				if r, ok := in.paths[pathKey{string(p), fieldSet(fs)}]; ok {
 					return r, nil
@@ -95,6 +100,9 @@ func jsonPathFunction() func(*rego.Rego) {
 				// its records too
 				if v := in.view; v != nil && doc.Value == v.memberTerm().Value {
 					return v.path(string(p), fieldSet(fs))
+				}
+				if s, ok := in.selections[string(p)]; ok {
+					sel = &s
 				}
 			}
 			// a key holds an object or a list, whose identity is a pointer;
@@ -111,11 +119,17 @@ func jsonPathFunction() func(*rego.Rego) {
 					return r.(*ast.Term), nil
 				}
 			}
-			d, err := regobuiltins.JSONOf(bctx, doc)
-			if err != nil {
-				return nil, err
+			var r *ast.Term
+			var err error
+			if sel != nil {
+				r, err = selectedPathRecord(*sel, string(p), fieldSet(fs))
+			} else {
+				d, jerr := regobuiltins.JSONOf(bctx, doc)
+				if jerr != nil {
+					return nil, jerr
+				}
+				r, err = jsonPathRecord(d, string(p), fieldSet(fs))
 			}
-			r, err := jsonPathRecord(d, string(p), fieldSet(fs))
 			if err == nil && cached {
 				bctx.Cache.Put(key, r)
 			}
@@ -168,5 +182,10 @@ func jsonPathRecord(doc jsonvalue.Value, path string, read fieldSet) (*ast.Term,
 	if err != nil {
 		return nil, err
 	}
-	return pathRecord(&Ref{Kind: spectables.KindResJSONPath, read: read}, "resource path "+path, selection(doc, p))
+	return selectedPathRecord(selection(doc, p), path, read)
+}
+
+// selectedPathRecord is [jsonPathRecord] of sel, the value selected at path.
+func selectedPathRecord(sel Resolved, path string, read fieldSet) (*ast.Term, error) {
+	return pathRecord(&Ref{Kind: spectables.KindResJSONPath, read: read}, "resource path "+path, sel)
 }
