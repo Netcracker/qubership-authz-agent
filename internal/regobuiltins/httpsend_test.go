@@ -121,9 +121,10 @@ func TestHTTPSend_SendsTheRequestWithTheOwnToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantResp := ast.MustParseTerm(`{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`)
+	wantResp := ast.MustParseTerm(`{"status_code": 200, "raw_body": "[\"acc-7\"]"}`)
 	for _, k := range []string{"status_code", "raw_body", "body"} {
-		if g, w := resp.Get(ast.StringTerm(k)), wantResp.Get(ast.StringTerm(k)); g == nil || !g.Equal(w) {
+		// the response has no body member: readers decode raw_body
+		if g, w := resp.Get(ast.StringTerm(k)), wantResp.Get(ast.StringTerm(k)); (g == nil) != (w == nil) || g != nil && !g.Equal(w) {
 			t.Errorf("response %s = %v, want %v", k, g, w)
 		}
 	}
@@ -389,20 +390,20 @@ func TestHTTPSend_OneCallPerRequestOfADecision(t *testing.T) {
 	reordered := `{"headers": {"X": "y", "Tenant": "t1"}, "url": "` + srv.URL + `?u=1"}`
 	b := `{"url": "` + srv.URL + `?u=2"}`
 
-	resp, err := sendEval(t, ctx, `[nc.http.send(`+a+`).body, nc.http.send(`+reordered+`).body, nc.http.send(`+b+`).body]`)
+	resp, err := sendEval(t, ctx, `[nc.http.send(`+a+`).raw_body, nc.http.send(`+reordered+`).raw_body, nc.http.send(`+b+`).raw_body]`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := ast.MustParseTerm(`["1", "1", "2"]`); !resp.Equal(want) {
+	if want := ast.MustParseTerm(`["\"1\"", "\"1\"", "\"2\""]`); !resp.Equal(want) {
 		t.Errorf("bodies = %v, want %v", resp, want)
 	}
-	if _, err := sendEval(t, ctx, `nc.http.send(`+a+`).body`); err != nil {
+	if _, err := sendEval(t, ctx, `nc.http.send(`+a+`).raw_body`); err != nil {
 		t.Fatal(err)
 	}
 	if got, sent := calls.Load(), Sent(ctx); got != 2 || sent != 2 {
 		t.Errorf("requests at the PIP = %d and Sent = %d under one context, want 2 and 2", got, sent)
 	}
-	if _, err := sendEval(t, WithCalls(h.Context(context.Background())), `nc.http.send(`+a+`).body`); err != nil {
+	if _, err := sendEval(t, WithCalls(h.Context(context.Background())), `nc.http.send(`+a+`).raw_body`); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls.Load(); got != 3 {
@@ -464,7 +465,7 @@ func TestHTTPSend_MergesConcurrentEqualCalls(t *testing.T) {
 	bodies := make(chan string, queries)
 	for range queries {
 		go func() {
-			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`"}).body`)
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`"}).raw_body`)
 			if err != nil {
 				bodies <- "error: " + err.Error()
 				return
@@ -479,8 +480,8 @@ func TestHTTPSend_MergesConcurrentEqualCalls(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	for range queries {
-		if got := <-bodies; got != `"acc-7"` {
-			t.Errorf("body = %s, want \"acc-7\"", got)
+		if got := <-bodies; got != `"\"acc-7\""` {
+			t.Errorf("raw_body = %s, want \"acc-7\" quoted", got)
 		}
 	}
 	if got, sent := calls.Load(), Sent(ctx); got != 1 || sent != 1 {
@@ -561,6 +562,69 @@ func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
 				t.Errorf("a body of %d bytes: status_code or error code = %s, want %s", tc.size, got, tc.want)
 			}
 		})
+	}
+}
+
+// The bodies one decision request reads are bounded together: under one
+// cache of calls, as the items of a bulk request share, bodies that sum to
+// exactly 16 MiB are answers, and a 1-byte body after them fails its call
+// with the outcome too_big and fails its PIP alone. An answer read again from
+// the cache adds nothing, and the same 1-byte call in the next decision
+// request is an answer.
+func TestHTTPSend_FailsACallPastTheBodiesOfItsDecisionRequest(t *testing.T) {
+	sizes := map[string]int{"/a": maxResponseBody, "/b": maxRequestBodies - maxResponseBody, "/c": 1}
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		n := sizes[r.URL.Path]
+		if n == 1 {
+			_, _ = w.Write([]byte(`0`))
+			return
+		}
+		// a JSON string of n bytes, quotes included
+		_, _ = w.Write([]byte(`"` + strings.Repeat("a", n-2) + `"`))
+	})
+	var log records
+	pipLog := NewPIPLog(&log)
+	h := &HTTP{Token: ownToken, Log: pipLog}
+	call := func(ctx context.Context, path string) (status, code string) {
+		t.Helper()
+		resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+path+`", "pip": "subject`+strings.ReplaceAll(path, "/", ".")+
+			`", "raise_error": false}`))
+		if err != nil {
+			t.Fatalf("Send %s: %v", path, err)
+		}
+		if e := resp.Get(ast.StringTerm("error")); e != nil {
+			return "", e.Get(ast.StringTerm("message")).String()
+		}
+		return resp.Get(ast.StringTerm("status_code")).String(), ""
+	}
+	ctx := WithCalls(h.Context(context.Background()))
+
+	for _, path := range []string{"/a", "/b", "/a"} {
+		if status, msg := call(ctx, path); status != "200" {
+			t.Fatalf("call of %s within 16 MiB of bodies: status %q, error %s; want 200", path, status, msg)
+		}
+	}
+	_, msg := call(ctx, "/c")
+	if want := "the response bodies of this decision request are over 16 MiB together, the most the agent holds " +
+		"for one request"; !strings.Contains(msg, want) {
+		t.Errorf("error of the call past 16 MiB of bodies = %s, want one that holds %q", msg, want)
+	}
+	if got := FailedPIPs(ctx); !slices.Equal(got, []string{"subject.c"}) {
+		t.Errorf("FailedPIPs = %q, want [subject.c]", got)
+	}
+	if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.c", outcomeTooBig)); got != 1 {
+		t.Errorf(`authz_agent_pip_calls_total{pip="subject.c", outcome="too_big"} = %v, want 1`, got)
+	}
+	wantWarn := `warn: PIP "subject.c": the call of ` + srv.URL + `/c failed (the response bodies of this decision ` +
+		`request are over 16 MiB together, the most the agent holds for one request), so the PIP fails for this ` +
+		`decision request; make the PIPs return smaller bodies, such as only the attributes the policies read, or ` +
+		`send fewer items in one bulk request`
+	if !slices.Contains(log, wantWarn) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), wantWarn)
+	}
+
+	if status, msg := call(WithCalls(h.Context(context.Background())), "/c"); status != "200" {
+		t.Errorf("the same call in the next decision request: status %q, error %s; want 200", status, msg)
 	}
 }
 
@@ -839,10 +903,10 @@ func TestHTTPSend_KeepsTheAnswerAtTheEndOfARedirectUnderTheRequest(t *testing.T)
 		_, _ = w.Write([]byte(`"at the end"`))
 	})
 	ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
-	req := `nc.http.send({"url": "` + srv.URL + `/from"}).body`
+	req := `nc.http.send({"url": "` + srv.URL + `/from"}).raw_body`
 
 	for range 2 {
-		if resp, err := sendEval(t, ctx, req); err != nil || !resp.Equal(ast.StringTerm("at the end")) {
+		if resp, err := sendEval(t, ctx, req); err != nil || !resp.Equal(ast.StringTerm(`"at the end"`)) {
 			t.Errorf("body = %v, %v; want \"at the end\"", resp, err)
 		}
 	}
@@ -1734,8 +1798,7 @@ func TestPIPLog_ACallItsQueryAbandonsHasNoOutcome(t *testing.T) {
 }
 
 // A call answered 200 decodes its body into a value once to read whether it
-// failed: the cache of the calls notes a failed PIP from that reading. The
-// body member of the response, which Rego reads, is parsed apart.
+// failed: the cache of the calls notes a failed PIP from that reading.
 func TestHTTPSend_DecodesTheBodyOfAnAnswerOnce(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/bad" {

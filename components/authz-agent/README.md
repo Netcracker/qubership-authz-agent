@@ -229,8 +229,9 @@ fetches both documents and fails to load them reports `load snapshots:` and the 
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON), `timeout`,
-`transport`, `too_big` (a body over the limit of a PIP response), `redirect` (a redirect not followed), `no_token`, or
-`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
+`transport`, `too_big` (a body over the limit of a PIP response, or one past the limit on the bodies of one decision
+request), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see [The url of a
+PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
 not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
@@ -394,7 +395,8 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Work of one jsonPath selection over the resource, as a multiple of the weight of the resource: one for each value, plus the length of each string, member key, and number | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
 | Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
-| Body of a response of a PIP, the entitlements service, or the permission scope | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Body of a response of a PIP, the entitlements service, or the permission scope. The agent holds each answer until the decision request ends, decoded, which takes from about 8 times the size of the body for a list of objects of a few strings up to about 50 times for a body of many small values | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Bodies of the responses of PIPs, the entitlements service, and the permission scope that one decision request reads, summed over its calls; an answer that equal calls share counts once | 16 MiB | none | The call whose body takes the sum past the limit fails its source for this decision request, with the outcome `too_big`; the answers read before it stand | `internal/regobuiltins.maxRequestBodies` |
 | Redirects one call follows: of a PIP, the entitlements service, the permission scope, the policy source, or tenant-manager | 5 | none | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
 | Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | none | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
 | Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |

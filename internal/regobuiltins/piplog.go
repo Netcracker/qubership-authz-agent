@@ -44,7 +44,8 @@ const (
 	// outcomeBody is an answer of status 200 whose body is not one JSON
 	// value, such as the page of a proxy.
 	outcomeBody = "body"
-	// outcomeTooBig is an answer whose body exceeds 8 MiB.
+	// outcomeTooBig is an answer whose body is over [maxResponseBody], or
+	// would take the bodies of its decision request past [maxRequestBodies].
 	outcomeTooBig = "too_big"
 	// outcomeURL is a call not made because its url is refused: a value
 	// of a placeholder the url may not hold, or a url [CheckURL] refuses.
@@ -162,9 +163,9 @@ func NewPIPLog(log Logger) *PIPLog {
 		calls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_calls_total",
 			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
-				"outcome, to tell a source that stops answering: ok (status 200 with an empty body or one JSON " +
+				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
 				"value), status (any other status), body (status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
-				"too_big (a body over 8 MiB), redirect (a redirect not followed), no_token (the agent has no token " +
+				"too_big (a body over 8 MiB, or past 16 MiB of bodies in one decision request), redirect (a redirect not followed), no_token (the agent has no token " +
 				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
 				"ok fails the source. Equal calls of one decision request count once; a call whose decision request " +
 				"ended first, cancelled or past its deadline, is not counted.",

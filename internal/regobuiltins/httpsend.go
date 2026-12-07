@@ -47,13 +47,29 @@ import (
 const DefaultTimeout = 2 * time.Second
 
 // maxResponseBody is the largest body of a response nc.http.send reads, in
-// bytes. A PIP answers with attributes, and the body is held in memory
-// three times for the whole decision request: as raw_body, which also keys
-// the decoded [Answer] that [ReadAnswer] gives each reader, as body of the
-// response, and as that Answer.
+// bytes. A PIP answers with attributes, and the body is held for the whole
+// decision request twice: as raw_body, which also keys the decoded [Answer]
+// that [ReadAnswer] gives each reader, and as that Answer. The decoded
+// Answer is larger than the body: about 8 times for a list of objects of a
+// few strings, and up to about 50 times for a body of many small values,
+// such as [{"a":0},{"a":0},...]. [maxRequestBodies] bounds what the bodies
+// of one decision request hold together.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBody = 8 << 20
+
+// maxRequestBodies is the most bytes of response bodies nc.http.send reads
+// under the cache of one decision request ([WithCalls]), summed over its
+// calls: a call whose body would take the sum past it fails with the
+// outcome too_big, and the calls before it keep their answers. It is
+// counted in bytes read rather than in the size of the decoded [Answer] so
+// that a body over it is never decoded; at the growth [maxResponseBody]
+// states, it keeps the answers of one request under about 800 MiB. An answer
+// shared by equal calls counts once. A call outside such a cache, which
+// keeps no answer, is bounded by maxResponseBody alone.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxRequestBodies = 16 << 20
 
 // HTTP is how nc.http.send reaches the network: the transport, the agent's
 // own token, and the timeout of a call. A query reaches the network only
@@ -118,6 +134,9 @@ type calls struct {
 	// answers holds the answer of each body a call got, by its text, for
 	// [ReadAnswer].
 	answers map[string]Answer
+	// bodies counts the bytes of the bodies read, against
+	// [maxRequestBodies].
+	bodies int
 	// keys holds the key in m of each request object the queries have
 	// passed ([calls.key]); mu guards it.
 	keys map[ast.Object]string
@@ -337,18 +356,21 @@ const (
 	codeURL       = "url"
 )
 
-// httpSend sends one HTTP request and returns its response as http.send
-// does: status_code, headers (each name in lower case, with the list of its
-// values), raw_body, and body where raw_body parses as JSON. The body of an
-// answer with a status other than 200 is not read: raw_body is empty, since
-// no source reads that body ([StatusRead]).
+// httpSend sends one HTTP request and returns its response: status_code,
+// headers (each name in lower case, with the list of its values), and
+// raw_body. Unlike http.send, the response has no body member: every
+// reader decodes raw_body through [ReadAnswer], and a second decoded copy
+// would double what the answer holds for the whole decision request. The
+// body of an answer with a status other than 200 is not read: raw_body is
+// empty, since no source reads that body ([StatusRead]).
 //
 // The call follows the redirects [httpclient.Check] admits, up to [httpclient.MaxRedirects], and
 // presents the agent's token on each; the answer at the end of them is the
 // response, which the cache of [WithCalls] keeps under the request the call
 // started with.
 // A failed call (a url [CheckURL] refuses, no token, a timeout, a transport
-// error, a redirect the call does not follow, or a body over 8 MiB) is an error of the function, or,
+// error, a redirect the call does not follow, a body over 8 MiB, or a body
+// past [maxRequestBodies]) is an error of the function, or,
 // with raise_error false, a response with status_code 0 and error {code,
 // message}. A status code of any value is a response, not a failure: the
 // caller reads it. A request that is not an object of the documented shape
@@ -719,7 +741,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		// the status alone fails the source, so a body that stalls or does
 		// not decode cannot hide it behind a timeout or a transport error
 		h.Log.status(src, resp.StatusCode, at)
-		return response(resp, nil, ""), true, "", nil
+		return response(resp, ""), true, "", nil
 	}
 	raw, err := readBody(resp)
 	if err != nil {
@@ -734,8 +756,25 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		return nil, true, codeTransport, err
 	}
 	if len(raw) > maxResponseBody {
-		err := fmt.Errorf("the response body exceeds %d bytes (8 MiB), the limit of a PIP response", maxResponseBody)
-		fail(outcomeTooBig, err)
+		err := fmt.Errorf("the response body is over %d MiB, the most the agent reads of one response",
+			maxResponseBody>>20)
+		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" "+httpclient.Origin(at.URL), func() string {
+			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers; the "+
+				"agent holds every answer, decoded, until the decision request ends, so make the service return a "+
+				"smaller body, such as only the attributes the policies read", src, at.Text(httpclient.ShownURL), err)
+		})
+		return nil, true, codeTransport, err
+	}
+	if !c.admit(len(raw)) {
+		err := fmt.Errorf("the response bodies of this decision request are over %d MiB together, the most the "+
+			"agent holds for one request", maxRequestBodies>>20)
+		// a way of its own: the next decision request may read the same
+		// answer
+		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" request "+httpclient.Origin(at.URL), func() string {
+			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails for this decision request; make "+
+				"the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer "+
+				"items in one bulk request", src, at.Text(httpclient.ShownURL), err)
+		})
 		return nil, true, codeTransport, err
 	}
 	ans := answerOf(raw)
@@ -747,7 +786,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	} else {
 		h.Log.ok(src)
 	}
-	return response(resp, raw, text), failed, "", nil
+	return response(resp, text), failed, "", nil
 }
 
 // keepAnswer keeps ans, the answer of a call whose body is raw, under c, a
@@ -762,6 +801,22 @@ func (c *calls) keepAnswer(raw string, ans Answer) {
 		c.answers = map[string]Answer{}
 	}
 	c.answers[raw] = ans
+}
+
+// admit adds n, the bytes of a body read, to what the bodies of c hold, and
+// reports whether the sum stays within [maxRequestBodies]; a body that would
+// take it past is not added. A nil c admits every body.
+func (c *calls) admit(n int) bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bodies+n > maxRequestBodies {
+		return false
+	}
+	c.bodies += n
+	return true
 }
 
 // keptAnswer returns the answer [calls.keepAnswer] kept for the body raw.
@@ -807,8 +862,8 @@ func readBody(resp *http.Response) ([]byte, error) {
 }
 
 // response returns the response of nc.http.send for resp, whose body is
-// raw and, as text, text.
-func response(resp *http.Response, raw []byte, text string) *ast.Term {
+// text.
+func response(resp *http.Response, text string) *ast.Term {
 	headers := make([][2]*ast.Term, 0, len(resp.Header))
 	for k, vs := range resp.Header {
 		terms := make([]*ast.Term, len(vs))
@@ -821,12 +876,6 @@ func response(resp *http.Response, raw []byte, text string) *ast.Term {
 		ast.Item(ast.InternedTerm("status_code"), ast.InternedTerm(resp.StatusCode)),
 		ast.Item(ast.InternedTerm("headers"), ast.ObjectTerm(headers...)),
 		ast.Item(ast.InternedTerm("raw_body"), ast.StringTerm(text)),
-	}
-	var x any
-	if json.Valid(raw) && util.UnmarshalJSON(raw, &x) == nil {
-		if v, err := ast.InterfaceToValue(x); err == nil {
-			items = append(items, ast.Item(ast.InternedTerm("body"), ast.NewTerm(v)))
-		}
 	}
 	return ast.ObjectTerm(items...)
 }
