@@ -47,29 +47,85 @@ import (
 const DefaultTimeout = 2 * time.Second
 
 // maxResponseBody is the largest body of a response nc.http.send reads, in
-// bytes. A PIP answers with attributes, and the body is held for the whole
-// decision request twice: as raw_body, which also keys the decoded [Answer]
-// that [ReadAnswer] gives each reader, and as that Answer. The decoded
-// Answer is larger than the body: about 8 times for a list of objects of a
-// few strings, and up to about 50 times for a body of many small values,
-// such as [{"a":0},{"a":0},...]. [maxRequestBodies] bounds what the bodies
-// of one decision request hold together.
+// bytes. A PIP answers with attributes, and an answer of status 200 is held
+// until the decision request ends twice: as text, the raw_body of the
+// response and the key of the decoded [Answer] that [ReadAnswer] gives each
+// reader, and as that Answer. The Answer is larger than the body: about 8
+// times for a list of objects of a few strings, and up to about 60 times
+// for a body of many small objects, such as [{"a":0},{"a":0},...].
+// [maxRequestDecoded] bounds what the answers of one decision request hold
+// together.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBody = 8 << 20
 
-// maxRequestBodies is the most bytes of response bodies nc.http.send reads
-// under the cache of one decision request ([WithCalls]), summed over its
-// calls: a call whose body would take the sum past it fails with the
-// outcome too_big, and the calls before it keep their answers. It is
-// counted in bytes read rather than in the size of the decoded [Answer] so
-// that a body over it is never decoded; at the growth [maxResponseBody]
-// states, it keeps the answers of one request under about 800 MiB. An answer
-// shared by equal calls counts once. A call outside such a cache, which
-// keeps no answer, is bounded by maxResponseBody alone.
+// maxRequestDecoded is the most heap, in bytes, that the answers
+// nc.http.send keeps under the cache of one decision request ([WithCalls])
+// may take together, as [decodedCost] estimates it before a body is
+// decoded: a call whose body would take the sum past it fails with the
+// outcome too_big, and the answers kept before it stand. Which of several
+// calls made at once fails is the one whose body is read last. A body that
+// fails is not kept and not counted. The estimate counts the text of a body
+// and one decoded copy; a reader that decodes the body again outside the
+// cache holds a copy it does not count. An answer shared by equal calls
+// counts once. A call outside such a cache keeps no answer and is bounded
+// by maxResponseBody alone.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
-const maxRequestBodies = 16 << 20
+const maxRequestDecoded = 128 << 20
+
+// The heap, in bytes, that [decodedCost] counts for each part of a body
+// beside its text. Each is at or above what jsonvalue.Decode was measured to
+// keep for that part, in bodies of 2 MiB of one shape repeated: a scalar or
+// a string 32, an array 48, an empty object 112, a member 64, and an object
+// with members 320 more for its map.
+const (
+	costScalar = 32
+	costArray  = 48
+	costObject = 112
+	costMap    = 320
+	costMember = 64
+)
+
+// decodedCost estimates the heap an answer whose body is raw keeps: twice
+// the length of raw, for the text and for the strings and numbers decoded
+// from it, and the cost of each value. It reads raw once and decodes
+// nothing, so a body past [maxRequestDecoded] is refused before it is
+// decoded. Punctuation inside a string is not counted, and raw need not be
+// valid JSON.
+func decodedCost(raw []byte) int {
+	cost := 2 * len(raw)
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case c == '"':
+			cost += costScalar
+			for i++; i < len(raw) && raw[i] != '"'; i++ {
+				if raw[i] == '\\' {
+					i++
+				}
+			}
+		case c == '[':
+			cost += costArray
+		case c == '{':
+			cost += costObject
+			j := i + 1
+			for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\n' || raw[j] == '\r') {
+				j++
+			}
+			if j < len(raw) && raw[j] != '}' {
+				cost += costMap
+			}
+		case c == ':':
+			cost += costMember
+		case c == '-' || '0' <= c && c <= '9' || c == 't' || c == 'f' || c == 'n':
+			cost += costScalar
+			for i+1 < len(raw) && strings.IndexByte(",]}: \t\n\r", raw[i+1]) < 0 {
+				i++
+			}
+		}
+	}
+	return cost
+}
 
 // HTTP is how nc.http.send reaches the network: the transport, the agent's
 // own token, and the timeout of a call. A query reaches the network only
@@ -134,9 +190,9 @@ type calls struct {
 	// answers holds the answer of each body a call got, by its text, for
 	// [ReadAnswer].
 	answers map[string]Answer
-	// bodies counts the bytes of the bodies read, against
-	// [maxRequestBodies].
-	bodies int
+	// decoded is the sum of [decodedCost] over the answers kept, against
+	// [maxRequestDecoded].
+	decoded int
 	// keys holds the key in m of each request object the queries have
 	// passed ([calls.key]); mu guards it.
 	keys map[ast.Object]string
@@ -370,7 +426,7 @@ const (
 // started with.
 // A failed call (a url [CheckURL] refuses, no token, a timeout, a transport
 // error, a redirect the call does not follow, a body over 8 MiB, or a body
-// past [maxRequestBodies]) is an error of the function, or,
+// past [maxRequestDecoded]) is an error of the function, or,
 // with raise_error false, a response with status_code 0 and error {code,
 // message}. A status code of any value is a response, not a failure: the
 // caller reads it. A request that is not an object of the documented shape
@@ -550,7 +606,7 @@ func send(ctx context.Context, a *ast.Term) sent {
 	r := sent{failed: true}
 	_, r.abandoned = errors.AsType[*abandonedError](err)
 	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-		r.cause = fmt.Sprintf("PIP %q: redirect not followed: %s", req.PIP, re.Why)
+		r.cause = fmt.Sprintf("PIP %q answered %d with a redirect that is not followed: %s", req.PIP, re.Status, re.Why)
 	}
 	err = fmt.Errorf("nc.http.send %s %s%s: %w", req.method(), shownURL(req.URL), req.pipText(), err)
 	if raise {
@@ -765,9 +821,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
-	if !c.admit(len(raw)) {
-		err := fmt.Errorf("the response bodies of this decision request are over %d MiB together, the most the "+
-			"agent holds for one request", maxRequestBodies>>20)
+	if !c.admit(decodedCost(raw)) {
+		err := fmt.Errorf("the answers of this decision request would take over %d MiB of memory together, the "+
+			"most the agent keeps for one request", maxRequestDecoded>>20)
 		// a way of its own: the next decision request may read the same
 		// answer
 		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" request "+httpclient.Origin(at.URL), func() string {
@@ -803,19 +859,20 @@ func (c *calls) keepAnswer(raw string, ans Answer) {
 	c.answers[raw] = ans
 }
 
-// admit adds n, the bytes of a body read, to what the bodies of c hold, and
-// reports whether the sum stays within [maxRequestBodies]; a body that would
-// take it past is not added. A nil c admits every body.
+// admit adds n, the [decodedCost] of a body read, to what the answers kept
+// under c take, and reports whether the sum stays within
+// [maxRequestDecoded]; a body that would take it past is not added. A nil c
+// admits every body.
 func (c *calls) admit(n int) bool {
 	if c == nil {
 		return true
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.bodies+n > maxRequestBodies {
+	if c.decoded+n > maxRequestDecoded {
 		return false
 	}
-	c.bodies += n
+	c.decoded += n
 	return true
 }
 

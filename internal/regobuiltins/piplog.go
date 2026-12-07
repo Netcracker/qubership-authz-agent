@@ -45,7 +45,8 @@ const (
 	// value, such as the page of a proxy.
 	outcomeBody = "body"
 	// outcomeTooBig is an answer whose body is over [maxResponseBody], or
-	// would take the bodies of its decision request past [maxRequestBodies].
+	// would take the answers of its decision request past
+	// [maxRequestDecoded].
 	outcomeTooBig = "too_big"
 	// outcomeURL is a call not made because its url is refused: a value
 	// of a placeholder the url may not hold, or a url [CheckURL] refuses.
@@ -165,7 +166,7 @@ func NewPIPLog(log Logger) *PIPLog {
 			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
 				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
 				"value), status (any other status), body (status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
-				"too_big (a body over 8 MiB, or past 16 MiB of bodies in one decision request), redirect (a redirect not followed), no_token (the agent has no token " +
+				"too_big (a body over 8 MiB, or answers past 128 MiB of memory in one decision request), redirect (a redirect not followed), no_token (the agent has no token " +
 				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
 				"ok fails the source. Equal calls of one decision request count once; a call whose decision request " +
 				"ended first, cancelled or past its deadline, is not counted.",
@@ -306,7 +307,8 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url
 		return
 	}
 	r.log.Warnf("%s: %s redirects to a url on %s, and the agent follows it; set the url of the PIP to the "+
-		"address that answers, the Location a call of %s with the agent's token gets", src,
+		"address that answers: the last Location a call of %s gets, sent as the PIP sends it, with the "+
+		"agent's token and the query and body of the call", src,
 		httpclient.ShownURL(from), to.Text(httpclient.ShownURL), httpclient.ShownURL(from))
 }
 

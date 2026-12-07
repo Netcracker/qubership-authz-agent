@@ -567,22 +567,61 @@ func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
 	}
 }
 
-// The bodies one decision request reads are bounded together: under one
-// cache of calls, as the items of a bulk request share, bodies that sum to
-// exactly 16 MiB are answers, and a 1-byte body after them fails its call
-// with the outcome too_big and fails its PIP alone. An answer read again from
-// the cache adds nothing, and the same 1-byte call in the next decision
-// request is an answer.
-func TestHTTPSend_FailsACallPastTheBodiesOfItsDecisionRequest(t *testing.T) {
-	sizes := map[string]int{"/a": maxResponseBody, "/b": maxRequestBodies - maxResponseBody, "/c": 1}
-	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
-		n := sizes[r.URL.Path]
-		if n == 1 {
-			_, _ = w.Write([]byte(`0`))
-			return
+// decodedCost counts twice the length of a body and a fixed cost for each
+// value: a string, a number, true, false, or null [costScalar], an array
+// [costArray], an object [costObject], and [costMap] and [costMember] more
+// for an object with members. Punctuation inside a string counts as text
+// alone, and a body that is not valid JSON still gets a cost.
+func TestDecodedCost_CountsTheTextTwiceAndEachValue(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{``, 0},
+		{`0`, 2 + costScalar},
+		{`-1.5e3`, 12 + costScalar},
+		{`true`, 8 + costScalar},
+		{`"a"`, 6 + costScalar},
+		{`"a,{[:\"b"`, 20 + costScalar},
+		{`[]`, 4 + costArray},
+		{`[0,0]`, 10 + costArray + 2*costScalar},
+		{`{}`, 4 + costObject},
+		{`{ }`, 6 + costObject},
+		{`{"a":0}`, 14 + costObject + costMap + 2*costScalar + costMember},
+		{`{ "a" : null }`, 28 + costObject + costMap + 2*costScalar + costMember},
+		{`[{},{"":[]}]`, 24 + costArray + 2*costObject + costMap + costScalar + costMember + costArray},
+		{`"abc`, 8 + costScalar},
+	} {
+		if got := decodedCost([]byte(tc.raw)); got != tc.want {
+			t.Errorf("decodedCost(%s) = %d, want %d", tc.raw, got, tc.want)
 		}
-		// a JSON string of n bytes, quotes included
-		_, _ = w.Write([]byte(`"` + strings.Repeat("a", n-2) + `"`))
+	}
+}
+
+// The answers one decision request keeps are bounded together: under one
+// cache of calls, as the items of a bulk request share, answers whose
+// [decodedCost] sums to exactly [maxRequestDecoded] stand, and the call of a
+// 1-byte body after them fails with the outcome too_big and fails its PIP
+// alone. An answer read again from the cache adds nothing, and the same
+// 1-byte call in the next decision request is an answer.
+func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
+	// A JSON string of n bytes costs 2n+costScalar: seven strings of
+	// maxResponseBody bytes and one of the rest fill maxRequestDecoded.
+	full := 2*maxResponseBody + costScalar
+	rest := (maxRequestDecoded - 7*full - costScalar) / 2
+	if 7*full+2*rest+costScalar != maxRequestDecoded {
+		t.Fatalf("the bodies of the test do not sum to maxRequestDecoded")
+	}
+	paths := []string{"/a1", "/a2", "/a3", "/a4", "/a5", "/a6", "/a7", "/b"}
+	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/c":
+			_, _ = w.Write([]byte(`0`))
+		case "/b":
+			_, _ = w.Write([]byte(`"` + strings.Repeat("a", rest-2) + `"`))
+		default:
+			_, _ = w.Write([]byte(`"` + strings.Repeat("a", maxResponseBody-2) + `"`))
+		}
 	})
 	var log records
 	pipLog := NewPIPLog(&log)
@@ -601,15 +640,15 @@ func TestHTTPSend_FailsACallPastTheBodiesOfItsDecisionRequest(t *testing.T) {
 	}
 	ctx := WithCalls(h.Context(context.Background()))
 
-	for _, path := range []string{"/a", "/b", "/a"} {
+	for _, path := range append(paths, "/a1") {
 		if status, msg := call(ctx, path); status != "200" {
-			t.Fatalf("call of %s within 16 MiB of bodies: status %q, error %s; want 200", path, status, msg)
+			t.Fatalf("call of %s within 128 MiB of answers: status %q, error %s; want 200", path, status, msg)
 		}
 	}
 	_, msg := call(ctx, "/c")
-	if want := "the response bodies of this decision request are over 16 MiB together, the most the agent holds " +
-		"for one request"; !strings.Contains(msg, want) {
-		t.Errorf("error of the call past 16 MiB of bodies = %s, want one that holds %q", msg, want)
+	if want := "the answers of this decision request would take over 128 MiB of memory together, the most the " +
+		"agent keeps for one request"; !strings.Contains(msg, want) {
+		t.Errorf("error of the call past 128 MiB of answers = %s, want one that holds %q", msg, want)
 	}
 	if got := FailedPIPs(ctx); !slices.Equal(got, []string{"subject.c"}) {
 		t.Errorf("FailedPIPs = %q, want [subject.c]", got)
@@ -617,10 +656,10 @@ func TestHTTPSend_FailsACallPastTheBodiesOfItsDecisionRequest(t *testing.T) {
 	if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.c", outcomeTooBig)); got != 1 {
 		t.Errorf(`authz_agent_pip_calls_total{pip="subject.c", outcome="too_big"} = %v, want 1`, got)
 	}
-	wantWarn := `warn: PIP "subject.c": the call of ` + srv.URL + `/c failed (the response bodies of this decision ` +
-		`request are over 16 MiB together, the most the agent holds for one request), so the PIP fails for this ` +
-		`decision request; make the PIPs return smaller bodies, such as only the attributes the policies read, or ` +
-		`send fewer items in one bulk request`
+	wantWarn := `warn: PIP "subject.c": the call of ` + srv.URL + `/c failed (the answers of this decision request ` +
+		`would take over 128 MiB of memory together, the most the agent keeps for one request), so the PIP fails ` +
+		`for this decision request; make the PIPs return smaller bodies, such as only the attributes the policies ` +
+		`read, or send fewer items in one bulk request`
 	if !slices.Contains(log, wantWarn) {
 		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), wantWarn)
 	}
@@ -1094,6 +1133,8 @@ func TestFailureCauses_NamesTheStatusOrTheRedirectAndNoURL(t *testing.T) {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.WriteHeader(http.StatusNonAuthoritativeInfo)
 			_, _ = w.Write([]byte("not gzip"))
+		case "/away307":
+			redirecting(http.StatusTemporaryRedirect, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/x")(w, r)
 		case "/away":
 			redirecting(http.StatusFound, strings.Replace("http://"+r.Host, "127.0.0.1", "localhost", 1)+"/x?u=3")(w, r)
 		default:
@@ -1111,7 +1152,9 @@ func TestFailureCauses_NamesTheStatusOrTheRedirectAndNoURL(t *testing.T) {
 		{"a 203 whose body does not decode", "/bad-gzip", ownToken,
 			`PIP "subject.a" answered 203; only 200 is read`},
 		{"a redirect to another host", "/away", ownToken,
-			`PIP "subject.a": redirect not followed: another host`},
+			`PIP "subject.a" answered 302 with a redirect that is not followed: another host`},
+		{"a 307 to another host", "/away307", ownToken,
+			`PIP "subject.a" answered 307 with a redirect that is not followed: another host`},
 		{"an answer of 200", "/", ownToken, ``},
 		{"no call", "/", func() (string, error) { return "", errors.New("no token yet") }, ``},
 	} {
@@ -1485,7 +1528,8 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 // subject.a from the url from to a url on the origin to.
 func followed(from, to string) string {
 	return `warn: PIP "subject.a": ` + from + ` redirects to a url on ` + to + `, and the agent follows it; set the ` +
-		`url of the PIP to the address that answers, the Location a call of ` + from + ` with the agent's token gets`
+		`url of the PIP to the address that answers: the last Location a call of ` + from + ` gets, sent as the PIP ` +
+		`sends it, with the agent's token and the query and body of the call`
 }
 
 // records holds each record written to it, prefixed by its level.
