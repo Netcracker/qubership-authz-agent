@@ -135,9 +135,13 @@ it, answer 200, and read each value from its source at most once per request and
   whatever the number of resources it denied. The line names the failed sources and the kind of failure, and carries
   the request ID. Lines with the same source and kind of failure are rate-limited, so an outage writes a bounded number
   of lines whatever the traffic.
-- **R14** (`client`). The agent counts the calls to sources by the kind of source and by outcome, where the outcome is
-  success or the kind of failure. The counter answers how often each kind of source fails, and the failure rate of a
-  kind is computable from it alone.
+- **R14** (`client`, `translate`). The agent counts the calls to sources by the tenant, the source, and the outcome,
+  where the outcome is success or the kind of failure, one outcome per call. A second counter counts, by the tenant, the
+  source, and the reason, the values that the agent read from a successful call, or that the tenant's MAPPING tables
+  grant under the source `subject.permissions`, and then refused: a record over the limit of R19 item 2, or a list of
+  item 9 of the unknown values. The rate of failed calls of a source is computable from the first counter, and the
+  share of its successful calls whose value was refused from the two together. Together they answer how often a source
+  fails.
 
 #### Reading a source
 
@@ -223,8 +227,9 @@ R12 names them as allowing more.
 
 During an outage, every request that reads the failed source fails the same way. One line per request, with the rate
 bounded per source and kind of failure, tells the operator which source failed without writing one line per denied
-resource of a bulk request, and its request ID joins the failure to the request (R13). The counter answers whether to
-wait or to call the team that runs the source (R14). The exception for a subject
+resource of a bulk request, and its request ID joins the failure to the request (R13). The counters answer whether to
+wait or to call the team that runs the source; a second counter is needed because a value is refused only after its
+call has counted as a success (R14). The exception for a subject
 without roles keeps legacy behavior until the path with obligations has an owner decision (O1).
 
 Legacy denies a resource when an applicable rule's condition fails on a source, even where another rule allows it
