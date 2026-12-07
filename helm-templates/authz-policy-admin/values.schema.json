@@ -185,6 +185,18 @@
         "const": 8181
       }
     },
+    "AUTHZ_DEFAULT_TENANT": {
+      "$id": "#/properties/AUTHZ_DEFAULT_TENANT",
+      "type": "string",
+      "title": "The AUTHZ_DEFAULT_TENANT schema",
+      "description": "Name of the default tenant, the tenant of a request that names none, used as given as the key of its policy data: up to 128 bytes of UTF-8 text without control characters; empty means default",
+      "default": "",
+      "examples": [
+        "default"
+      ],
+      "maxLength": 128,
+      "pattern": "^\\P{Cc}*$"
+    },
     "AUTHZ_POLICY_ADMIN_DATABASE_SECRET": {
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_DATABASE_SECRET",
       "type": "string",

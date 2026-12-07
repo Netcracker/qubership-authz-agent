@@ -34,12 +34,15 @@ const maxBodyBytes = 10 << 20
 // namespaces.
 type Server struct {
 	st *store
+	// defaultTenant is the key of the policy data of the default tenant.
+	defaultTenant string
 }
 
 // New returns the server whose store runs its queries on the pool that open
-// returns.
-func New(open Open, log Logger) *Server {
-	return &Server{st: &store{open: open, log: log}}
+// returns, and which serves defaultTenant as the key of the policy data of the
+// default tenant.
+func New(open Open, log Logger, defaultTenant string) *Server {
+	return &Server{st: &store{open: open, log: log}, defaultTenant: defaultTenant}
 }
 
 // PublicRoutes returns the routes of the public port.
@@ -60,6 +63,11 @@ func (s *Server) PublicRoutes() []Route {
 		// of every domain.
 		{"GET /access/v3/config/policySets", s.handleV3PolicySets},
 		{"GET /access/v3/config/pips", s.handleV3PIPs},
+
+		// The key of the policy data of the default tenant. The route checks no
+		// token.
+		{"GET /access/v1/technical/defaultTenant", s.handleDefaultTenant},
+		{"/access/v1/technical/defaultTenant", methodNotAllowed("GET")},
 
 		// The status of the store: its hashes, revision and domains. It carries no
 		// policy content.
@@ -161,6 +169,13 @@ func (s *Server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
 		LastModificationTimestamp: timestamp(),
 		PIPs:                      toV3PIPs(pips),
 	})
+}
+
+// ── Default tenant ────────────────────────────────────────────────────────────
+
+func (s *Server) handleDefaultTenant(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, s.defaultTenant)
 }
 
 // ── Status ────────────────────────────────────────────────────────────────────

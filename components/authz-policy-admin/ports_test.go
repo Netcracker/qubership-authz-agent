@@ -24,6 +24,10 @@ import (
 	"authz-agent/components/authz-policy-admin/internal/server"
 )
 
+// testSettings are settings whose default tenant differs from
+// tenant.DefaultName, so a test sees whether build passes it on.
+var testSettings = settings{publicPort: "18090", defaultTenant: "acme"}
+
 // request sends a request with an Authorization header and the body `[]` to
 // the routes of p.
 func request(p port, method, path string) *httptest.ResponseRecorder {
@@ -38,7 +42,7 @@ func request(p port, method, path string) *httptest.ResponseRecorder {
 // 8181, the port the probes of the chart name, both on every interface.
 func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 	var got []string
-	for _, p := range build(nil, "18090", func() bool { return true }) {
+	for _, p := range build(nil, testSettings, func() bool { return true }) {
 		got = append(got, p.name+" "+p.addr)
 	}
 	if want := []string{"public 0.0.0.0:18090", "internal 0.0.0.0:8181"}; !slices.Equal(got, want) {
@@ -48,19 +52,22 @@ func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 
 // Every pattern a port registers, with a method or without, is one of the
 // routes the port may serve: on the public port the simplified-policy routes
-// that the stub serves, the hash route, and the patterns without a method
-// that refuse the other methods and paths; on the internal port the probes
-// and the metrics. [TestBuild_EveryPortRefusesUnlistedRequests] sends requests
-// to each pattern without a method and requires 404 or 405.
+// that the stub serves, the default tenant, the hash route, and the patterns
+// without a method that refuse the other methods and paths; on the internal
+// port the probes and the metrics.
+// [TestBuild_EveryPortRefusesUnlistedRequests] sends requests to each pattern
+// without a method and requires 404 or 405.
 func TestBuild_EveryPortRegistersOnlyItsRoutes(t *testing.T) {
-	ports := build(nil, "18090", func() bool { return true })
+	ports := build(nil, testSettings, func() bool { return true })
 	want := map[string][]string{
 		"public": {
 			"/",
 			"/access/v1/simplifiedPolicies/domainPIPs/{domainName}",
 			"/access/v1/simplifiedPolicies/domainPolicies/{domainName}",
+			"/access/v1/technical/defaultTenant",
 			"GET /access/v1/simplifiedPolicies/domainPIPs/{domainName}",
 			"GET /access/v1/simplifiedPolicies/domainPolicies/{domainName}",
+			"GET /access/v1/technical/defaultTenant",
 			"GET /access/v3/config/pips",
 			"GET /access/v3/config/policySets",
 			"GET /authz-policy-admin/hash",
@@ -89,6 +96,15 @@ func TestBuild_EveryPortRegistersOnlyItsRoutes(t *testing.T) {
 	}
 }
 
+// The public port answers the default tenant of the settings it is built with.
+func TestBuild_ThePublicPortServesTheDefaultTenantOfItsSettings(t *testing.T) {
+	public := build(nil, testSettings, func() bool { return true })[0]
+	rec := request(public, http.MethodGet, "/access/v1/technical/defaultTenant")
+	if rec.Code != http.StatusOK || rec.Body.String() != "acme" {
+		t.Errorf("GET /access/v1/technical/defaultTenant on the public port = %d %q, want 200 %q", rec.Code, rec.Body, "acme")
+	}
+}
+
 // On every port, a request whose method and path no route of the port lists,
 // under /access/ or /template/, answers 404 or 405 and changes no policy or
 // PIP. Besides the requests listed here, the test sends a request to every
@@ -97,7 +113,7 @@ func TestBuild_EveryPortRegistersOnlyItsRoutes(t *testing.T) {
 // adds to a port is therefore sent requests, not only compared with the list.
 func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	records(t)
-	ports := build(containerDatabase(t).store, "18090", func() bool { return true })
+	ports := build(containerDatabase(t).store, testSettings, func() bool { return true })
 	const (
 		policies = "/access/v1/simplifiedPolicies/domainPolicies/BSS"
 		pips     = "/access/v1/simplifiedPolicies/domainPIPs/BSS"
@@ -114,7 +130,7 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 		},
 		"internal": {
 			{http.MethodGet, policies}, {http.MethodPut, policies}, {http.MethodPut, pips},
-			{http.MethodGet, "/access/v3/config/policySets"},
+			{http.MethodGet, "/access/v3/config/policySets"}, {http.MethodGet, "/access/v1/technical/defaultTenant"},
 			{http.MethodGet, unknown}, {http.MethodPut, unknown}, {http.MethodPost, unknown},
 			{http.MethodGet, template}, {http.MethodPut, template}, {http.MethodPost, template},
 		},
