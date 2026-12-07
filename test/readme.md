@@ -171,7 +171,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
   where legacy takes the last value. Invalid UTF-8, and an escape that is half of a surrogate pair, get `400` with a
   message that says the body is not valid UTF-8. Each of the two messages answers a body that breaks only its own rule.
   Any other body that cannot be read, such as one that is not JSON or breaks two rules, gets `400` with one message
-  that lists every rule: one JSON value, each key once within an object, and UTF-8 with no lone surrogate escape.
+  that lists every rule: one JSON value nested at most 10000 levels deep, each key once within an object, and UTF-8
+  with no lone surrogate escape.
 - `/access/v1/check/filter` requires no query parameter: without `resourceType` the policies decide an empty type.
 - Wrong-address variants of implemented compatibility endpoints return `404`.
 - `tenant_id`, else the `Tenant` header, selects the tenant whose policies decide; without either, the default tenant

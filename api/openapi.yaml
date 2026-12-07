@@ -81,13 +81,23 @@ paths:
                   summary: Reject.
                   value: false
         '400':
-          description: 'Malformed body, missing required field, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
                 bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 empty_field:
                   summary: A required field is absent, null, or empty.
@@ -153,12 +163,24 @@ paths:
                   summary: No entry permitted.
                   value: []
         '400':
-          description: 'Malformed body, missing required field, duplicate id, more than 1000 items, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field, duplicate id, more than 1000 items, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
+                bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
+                  value: { "message": "bad request" }
                 duplicate_id:
                   value: { "message": "Duplicate resource id item-1" }
         '401':
@@ -222,13 +244,23 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
                 bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 empty_field:
                   summary: A required field is absent, null, or empty.
@@ -287,13 +319,23 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
                 bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 empty_field:
                   summary: A required field is absent, null, or empty.
@@ -434,13 +476,23 @@ paths:
                   summary: Reject.
                   value: { "decision": false }
         '400':
-          description: 'Malformed body, missing required field, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
                 bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 empty_field:
                   summary: A required field is absent, null, or empty.
@@ -500,13 +552,23 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
                 bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 empty_field:
                   summary: A required field is absent, null, or empty.
@@ -561,13 +623,23 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: 'Malformed body, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
+          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value a condition compares that is too big to look up: a list with too many elements that are equal and written differently, at the top or nested, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]".'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LegacyErrorResponse'
               examples:
+                unreadable:
+                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair." }
+                repeated_key:
+                  summary: A body whose only fault is a key that appears twice in one object.
+                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources." }
+                invalid_text:
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes." }
                 bad_request:
+                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 empty_field:
                   summary: A required field is absent, null, or empty.

@@ -67,12 +67,13 @@ var (
 )
 
 // malformed is the refusal of raw, a request body or a part of one that the
-// route cannot read or refuses before reading it. It names a repeated key, or invalid
-// UTF-8 and a lone surrogate escape, only where raw breaks that rule alone:
-// a reader that allows that kind of fault reads raw whole as one JSON value.
-// Any other unreadable raw gets [errUnreadable], which lists every rule. JSON
-// of a kind the route does not read, such as an array where it reads an
-// object, is "bad request".
+// route cannot read or refuses before reading it.
+//
+// It names a repeated key, or invalid text (invalid UTF-8 or a lone surrogate
+// escape), only where raw breaks that rule alone: a reader that allows that
+// kind of fault reads raw whole as one JSON value. Any other raw that cannot be read gets
+// [errUnreadable], which lists every rule. JSON of a kind the route does not
+// read, such as an array where it reads an object, is "bad request".
 func malformed(raw []byte) *RequestError {
 	switch {
 	case reads(raw):
@@ -206,13 +207,14 @@ type v2Entry struct {
 }
 
 // CheckResource parses the body of the check/resource routes: an object
-// with type and operation, and an optional resource. A body it cannot read
-// is refused as [malformed] says, which names a repeated key or invalid
-// text only where it is the one fault of the body; an empty body, and any other value that is neither an object nor
-// null, is refused as "bad request". A type or operation that is absent,
-// null, or "" is refused by [required] with the name of the field, so a null
-// body is refused for its type. Only the top-level fields
-// count: a type inside the resource is not the type.
+// with type and operation, and an optional resource.
+//
+// A body it cannot read is refused as [malformed] says. An empty body, and
+// any other value that is neither an object nor null, is refused as "bad
+// request". A type or operation that is absent, null, or "" is refused by
+// [required] with the name of the field, so a null body is refused for its
+// type. Only the top-level fields count: a type inside the resource is not
+// the type.
 func CheckResource(body []byte) ([]Resource, *RequestError) {
 	if len(trimJSONSpace(body)) == 0 {
 		return nil, errBadRequest
@@ -471,10 +473,11 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 
 // array splits a JSON array into its elements, of which it keeps at most
 // limit: an array of more is refused with [errTooManyItems] after reading at
-// most one element past the limit. A value it cannot read, up to that
-// element, is refused as [malformed] says, which names a repeated key or
-// invalid text only where it is the one fault of the body; an empty value, and any other value that is not an array,
-// are refused as "bad request".
+// most one element past the limit.
+//
+// Where reading fails before that point, [malformed] chooses the refusal by
+// reading the whole of raw. An empty value, and any other value that is not an array,
+// is refused as "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	trimmed := trimJSONSpace(raw)
 	if len(trimmed) == 0 {

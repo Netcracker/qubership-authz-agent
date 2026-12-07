@@ -233,6 +233,9 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 			errRepeatedKey.Message},
 		{"a repeated key in an operations array element is refused for the repeat",
 			`[{"type":"ORDER","operations":[{"a":1,"a":2}]}]`, 0, errRepeatedKey.Message},
+		{"half of a surrogate pair in an operation is refused as invalid text",
+			`[{"type":"ORDER","operations":["\ud800"]}]`, 0, errInvalidText.Message},
+		{"a truncated array cannot be read", `[{"type":"ORDER","operations":["READ"]}`, 0, errUnreadable.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -369,6 +372,10 @@ func TestCheckResource_NamesTheFaultOfABodyOnlyWhereItIsTheOnlyKind(t *testing.T
 		{"two JSON values", `{} {}`, errUnreadable},
 		{"text that is not JSON", `xyz`, errUnreadable},
 		{"an array nested deeper than 10000 levels", deep, errUnreadable},
+		{"an array nested 10000 levels deep", strings.Repeat("[", 10000) + strings.Repeat("]", 10000), errBadRequest},
+		{"a vertical tab after the value", "{\"a\":1}\v", errUnreadable},
+		{"an invalid byte outside a string", "{\"a\":1}\xff", errUnreadable},
+		{"an invalid byte in place of a value", "{\"a\":\xff}", errUnreadable},
 		{"an array of valid JSON", `[{"a":1}]`, errBadRequest},
 	}
 	for _, tc := range cases {
