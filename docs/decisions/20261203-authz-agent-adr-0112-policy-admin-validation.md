@@ -21,7 +21,8 @@ kichasov
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the administration routes (R2).
 - [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
-  a write commits whole (R7) and after the previous write to its tenant (R8).
+  a write commits whole (R7) and after the previous write to its tenant (R8); the `json` values that the stored size
+  sums (R4, R5).
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
   the collection routes, whose responses R13 limits.
 - [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
@@ -49,6 +50,11 @@ list of its errors, as R1 to R16 state.
 - **write**: a request that ADR-0111 allows, to a route of ADR-0108 R2 other than a `GET` route.
 - **stored form**: an element as authz-policy-admin stores it, after it builds the element from the fields of the
   request where the route does so.
+- **stored size**: of one or more tenant configurations, the sum of the lengths in bytes, in UTF-8, of the `json` values
+  that hold their top-level policy sets, PIP declarations, and obligations (ADR-0109 R4, R5). A tenant configuration
+  that the database does not hold as it is, such as the one a write would leave, is measured value by value. A value
+  that the database holds and that is left in place counts with its stored length, and every other value with its
+  length as authz-policy-admin would store it.
 - **written element**: a top-level policy set or a PIP declaration that a write adds or replaces.
 - **reader**: the reader of ADR-0090.
 - **request format**: the format of the body of a route in the OpenAPI document of authz-policy-admin.
@@ -86,13 +92,13 @@ list of its errors, as R1 to R16 state.
   `<depth limit>`, or a target or a condition longer than `<expression limit>` characters.
 - **R11** (`policy-admin`). A write is refused when the tenant configuration it would leave holds more than
   `<element limit>` policy sets, policies, rules, and PIP declarations counted together, and more than before the write.
-- **R12** (`policy-admin`). A write is refused when the tenant configuration it would leave, serialized as JSON in its
-  stored form, is larger than `<tenant size limit>` bytes, and larger than before the write.
+- **R12** (`policy-admin`). A write is refused when the stored size of the tenant configuration it would leave is larger
+  than `<tenant size limit>` bytes, and larger than before the write.
 - **R13** (`policy-admin`). A write is refused when, after it, a collection response would be larger than
   `<response size limit>` bytes, and larger than before the write. Writes that make a collection response larger take
   effect one after the other across all tenants, each checked on what the previous one committed.
-- **R16** (`policy-admin`). A write is refused when, after it, the tenant configurations of all tenants, serialized as
-  JSON in their stored form, are larger than `<installation size limit>` bytes and larger than before the write, or
+- **R16** (`policy-admin`). A write is refused when, after it, the stored size of the tenant configurations of all
+  tenants is larger than `<installation size limit>` bytes and larger than before the write, or those configurations
   hold more than `<installation element limit>` policy sets, policies, rules, and PIP declarations counted together and
   more than before the write. Each of the two limits refuses on its own. Writes that make either measure larger take
   effect one after the other across all tenants, each checked on what the previous one committed.
