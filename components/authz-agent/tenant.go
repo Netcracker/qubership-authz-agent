@@ -83,11 +83,10 @@ func (d *defaultTenant) Unresolved() string {
 // its changes: one warning for each of the first [maxWarnedStates] ways the
 // lookup fails, as [lookupState] names them, and a debug line when the
 // lookup switches back to a way it has warned of, or to a way past that
-// limit. A failure the same as the previous one logs nothing,
-// so a lookup that alternates between two failures writes two warnings and
-// then a debug line per lookup. An info line on resolution ends the state
-// and says how long it lasted. A lookup that fails because ctx ended logs
-// nothing.
+// limit. A failure the same as the previous one logs nothing, so a lookup
+// that alternates between two failures writes two warnings and then a debug
+// line per lookup. An info line on resolution ends the state and says how
+// long it lasted. A lookup that fails because ctx ended logs nothing.
 func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 	if d.baseURL == "" || d.name == "" {
 		return
@@ -149,8 +148,9 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 // varies the text of its failures.
 const maxWarnedStates = 16
 
-// lookupState names the way a lookup failed, which Run warns of once: the
-// answer tenant-manager gave, or else the cause [causeclass.Of] names.
+// lookupState names the way a lookup failed, which Run warns of at most
+// once: the answer tenant-manager gave, or else the cause [causeclass.Of]
+// names.
 func lookupState(err error) string {
 	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok {
 		return ae.State

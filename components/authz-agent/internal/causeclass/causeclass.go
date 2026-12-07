@@ -34,12 +34,11 @@ import (
 // whose answer broke off. Two errors get one name when they have one cause:
 // a refused redirect with its reason; the kind of a DNS failure; the reason
 // a certificate is invalid, is for another host, or has an unknown issuer;
-// an errno, such as ECONNREFUSED; EOF, and
-// unexpected EOF apart from it; a timeout. Any other error is named by the
-// type and the text of its innermost cause, with every quoted part and every
-// run of digits cut, so that a malformed answer and a connection closed at
-// once get two names, while a stream ID or a port in the text changes
-// nothing.
+// an errno, such as ECONNREFUSED; EOF, and unexpected EOF apart from it; a
+// timeout. Any other error is named by the type and the text of its
+// innermost cause, with every quoted part and every run of digits cut, so
+// that a malformed answer and a broken chunk of a chunked body get two
+// names, while a stream ID or a port in the text changes nothing.
 func Of(err error) string {
 	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
 		return "redirect not followed: " + re.Why

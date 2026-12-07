@@ -207,11 +207,12 @@ type v2Entry struct {
 }
 
 // CheckResource parses the body of the check/resource routes: an object
-// with type and operation, and an optional resource. A body that is empty,
-// or JSON that is neither an object nor null, is refused as "bad request",
-// and a body it cannot read by the rules of [malformed]; a type or operation
-// that is absent, null, or "" is refused by [required] with the name of the
-// field, so a null body is refused for its type. Only the top-level fields
+// with type and operation, and an optional resource. A body it cannot read
+// is refused as [malformed] says, which names a repeated key and invalid
+// text; an empty body, and any other value that is neither an object nor
+// null, is refused as "bad request". A type or operation that is absent,
+// null, or "" is refused by [required] with the name of the field, so a null
+// body is refused for its type. Only the top-level fields
 // count: a type inside the resource is not the type.
 func CheckResource(body []byte) ([]Resource, *RequestError) {
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -472,8 +473,9 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 // array splits a JSON array into its elements, of which it keeps at most
 // limit: an array of more is refused with [errTooManyItems] after reading at
 // most one element past the limit. A value it cannot read, up to that
-// element, is refused by the rules of [malformed]; an empty value, and JSON
-// that is not an array, are refused as "bad request".
+// element, is refused as [malformed] says, which names a repeated key and
+// invalid text; an empty value, and any other value that is not an array,
+// are refused as "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {

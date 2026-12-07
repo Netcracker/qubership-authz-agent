@@ -336,8 +336,9 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 }
 
 // A body a route cannot read is refused for the first fault a strict JSON
-// reader meets in it, whatever the route reads it as, and JSON of a kind the
-// route does not read is "bad request" whatever it holds further on.
+// reader meets in it, a repeated key included, whatever kind of value the
+// route reads; a value the strict reader accepts and the route does not read
+// is "bad request".
 func TestCheckResource_RefusesAnUnreadableBodyForItsFirstFault(t *testing.T) {
 	deep := strings.Repeat("[", 10001) + strings.Repeat("]", 10001)
 	cases := []struct {
