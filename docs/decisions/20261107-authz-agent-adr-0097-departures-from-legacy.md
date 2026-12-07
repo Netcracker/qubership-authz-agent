@@ -131,13 +131,13 @@ meaning and only toward less access, and record every other departure in an ADR 
   key on the last value of that key; the refusal is a check legacy does not make, under R6. The goldens do not record
   the legacy answer to invalid UTF-8 or to an unpaired surrogate escape.
 
-  The message of the 400 names the first fault a strict JSON reader meets in the body. A repeated key gets `The
+  The message of the 400 depends on the fault that comes first in the body, by byte offset. A repeated key gets `The
   request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated
   key they read, so a proxy in front of the agent and the agent could decide about different resources.` Invalid
   UTF-8 or an unpaired surrogate escape gets `The request body is not valid UTF-8, or it holds a \u escape that is
   half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a
-  pair of \u escapes.` where the body is JSON apart from that text, and `bad request` otherwise. A body whose first
-  fault is a syntax error gets `bad request`. A body that R12 refuses too gets 400 with the message of either rule.
+  pair of \u escapes.` Any other fault, such as a syntax error, a second JSON value after the first, or nesting
+  deeper than 10000 levels, gets `bad request`. A body that R12 refuses too gets 400 with the message of either rule.
 
 ### Justification
 
