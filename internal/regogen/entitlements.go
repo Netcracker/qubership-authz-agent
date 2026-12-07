@@ -92,7 +92,7 @@ func entRecordFunction() func(*rego.Rego) {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
 			return answerRecord(bctx, q, opts, func(failed func()) (Record, error) {
-				return sourceRecord(r, entResolve(resp, string(typ), as), failed), nil
+				return sourceRecord(r, entResolve(bctx, resp, string(typ), as), failed), nil
 			})
 		})
 }
@@ -105,9 +105,9 @@ func entRecordFunction() func(*rego.Rego) {
 // out when an earlier id has the same [pyKey], or EMPTY_COLL for none. A body
 // the specification cannot walk, such as a list where it reads an object, is
 // ERROR: the legacy service fails on it.
-func entResolve(resp *ast.Term, typ string, as []string) Resolved {
+func entResolve(bctx rego.BuiltinContext, resp *ast.Term, typ string, as []string) Resolved {
 	errorState := Resolved{State: spectables.StateError}
-	ans, err := regobuiltins.ReadAnswer(rego.BuiltinContext{}, resp)
+	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil || ans.Failed {
 		return errorState
 	}

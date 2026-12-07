@@ -49,15 +49,14 @@ import (
 // product_mapping_only_without_custom=true, custom_mapping_empty_counts=true,
 // roles_empty=ABSENT, scope_outside_iterate=SCOPE_OUTSIDE.
 //
-// The tables are decoded and indexed by attribute once per module
-// ([mappingIndex]), and a request reads each attribute once, so it costs time
+// The tables are decoded and indexed by attribute when the module is
+// generated ([mappingIndex]), and a request reads each attribute once, so it costs time
 // linear in the values of the subject's attributes and in the permissions
 // granted, not in the product of the tables and an attribute's values.
 func (m *Module) permissions(req *Request) Resolved {
 	if len(m.mappings) == 0 {
 		return Resolved{State: spectables.StateAbsent}
 	}
-	m.mapOnce.Do(func() { m.mapIx = newMappingIndex(m.mappings) })
 	failed := false
 	var perms []jsonvalue.Value
 	seen := map[string]bool{}
@@ -93,8 +92,10 @@ func (m *Module) permissions(req *Request) Resolved {
 // the values, nil where the table gives no list.
 type mappingIndex struct {
 	tables [][][][]jsonvalue.Value
-	// attrs lists each subject attribute a key names, once.
-	attrs []string
+	// attrs lists each subject attribute a key names, once, and owners
+	// the name of the first MAPPING PIP whose table holds each.
+	attrs  []string
+	owners []string
 	// byAttr finds, by attribute and folded text, the values with that text
 	// of every key that names the attribute.
 	byAttr map[string]map[string][]mappingHit
@@ -121,7 +122,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 		sources = append(sources, []jsonvalue.Value{custom, decodeMapping(decl.ProductMapping)})
 	}
 	ix := &mappingIndex{byAttr: map[string]map[string][]mappingHit{}}
-	for _, s := range sources {
+	for d, s := range sources {
 		tables := s[:1]
 		if !hasCustom {
 			tables = s
@@ -138,6 +139,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 					byText = map[string][]mappingHit{}
 					ix.byAttr[attr] = byText
 					ix.attrs = append(ix.attrs, attr)
+					ix.owners = append(ix.owners, decls[d].Name)
 				}
 				var grants [][]jsonvalue.Value
 				t, _ := obj.Get(attr)
@@ -207,51 +209,29 @@ var mappingErrorStates = map[spectables.State]bool{
 }
 
 // mappingKeyValues returns the values of the subject attribute a mapping
-// key names, and whether its state makes subject.permissions fail. A key
-// over subject.permissions itself grants nothing (mapping_self_key=EMPTY).
-// Any other key reads the name an operand of a condition reads
-// ([policyir.SubjectOperand]): a built-in attribute from the subject's token,
-// subject.permissionScope.<key> as read outside an iterate's pass, and any
-// other name from the PIP the tenant declares under it, ABSENT where it
-// declares none.
+// key names, and whether its state makes subject.permissions fail. Where
+// [mappingKeySource] leaves the state to the request, a built-in attribute
+// of the subject is read from the subject, and a TOKEN or HEADER PIP from its
+// claim or header.
 func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool) {
-	name, ok := strings.CutPrefix(key, "subject.")
-	if !ok || name == "permissions" || strings.HasPrefix(name, "permissions.") {
+	fit, read := mappingKeySource(key, m.pips)
+	if !read {
 		return nil, false
 	}
-	var v Resolved
-	switch o := policyir.SubjectOperand(key).(type) {
-	case policyir.Subject:
-		switch {
-		case o.Key != "":
-			v = Resolved{State: spectables.StateScopeOutside}
-		case o.Attr == policyir.SubjectIsM2M:
-			v = Resolved{State: spectables.StateValue, Value: req.M2M}
-		default:
-			var ok bool
-			if v, ok = req.Values[specKey("subj", name)]; !ok {
-				v = Resolved{State: spectables.StateAbsent}
-			}
-		}
+	name := strings.TrimPrefix(key, "subject.")
+	v := Resolved{State: fit.state}
+	switch {
+	case fit.state != "":
+	case fit.src == nvToken:
+		v = tokenPIP(fit.decl, req.Claims)
+	case fit.src == nvHeader:
+		v = headerPIP(fit.decl, req.Headers)
+	case name == string(policyir.SubjectIsM2M):
+		v = Resolved{State: spectables.StateValue, Value: req.M2M}
 	default:
-		decl, ok := m.pips(key)
-		switch {
-		case !ok || decl.Isolated != "":
-			if ok {
-				v = Resolved{State: spectables.StateError}
-			} else {
-				v = Resolved{State: spectables.StateAbsent}
-			}
-		case decl.Type == policyir.PIPMapping:
-			return nil, false
-		case decl.Type == policyir.PIPToken:
-			v = tokenPIP(decl, req.Claims)
-		case decl.Type == policyir.PIPHeader:
-			v = headerPIP(decl, req.Headers)
-		default:
-			// a GENERAL or FILTERED PIP, which the export refuses as a key,
-			// and a PERMISSION_SCOPE PIP, which a reference cannot read
-			v = Resolved{State: spectables.StateError}
+		var ok bool
+		if v, ok = req.Values[specKey("subj", name)]; !ok {
+			v = Resolved{State: spectables.StateAbsent}
 		}
 	}
 	if name == "roles" && v.State == spectables.StateValue {
@@ -269,4 +249,16 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 		return nil, false
 	}
 	return nil, mappingErrorStates[v.State]
+}
+
+// mappingPIPs returns the MAPPING PIPs of pips that are not isolated, in the
+// order of the export, which [Module.permissions] reads.
+func mappingPIPs(pips []*policyir.PIP) []*policyir.PIP {
+	var out []*policyir.PIP
+	for _, p := range pips {
+		if p.Isolated == "" && p.Type == policyir.PIPMapping {
+			out = append(out, p)
+		}
+	}
+	return out
 }

@@ -240,10 +240,10 @@ func below(n *twoReadingsNode) []*twoReadingsNode {
 }
 
 // twoReadingsWant gives the answer of the root over tops under every reading
-// of its unknown targets: allow where reading each as R10 does permits, and
-// the decision permit there, deny where every reading gives the same other
-// decision, and unknown where two readings differ. passes are the domains of
-// the passes of an iterate.
+// of its unknown targets: allow where reading each as ADR-0099 R10 does
+// permits, and the decision permit there, deny where every reading gives the
+// same other decision, and unknown where two readings differ. passes are the
+// domains of the passes of an iterate.
 func twoReadingsWant(tops []*twoReadingsNode, passes []string) (allow bool, want string, unknowns int) {
 	root := &twoReadingsNode{kind: "set", tgt: "T", alg: "PERMIT_OVERRIDES", kids: tops}
 	var us []*twoReadingsNode

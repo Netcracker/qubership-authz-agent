@@ -23,6 +23,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -39,10 +40,12 @@ const ScopePIP = "subject.permissionScope"
 // is one pass, which reads the ids under each key of its scopeItems.
 //
 // The scope is read from an answer of status 200 alone. It fails without a
-// PERMISSION_SCOPE PIP; without a subject.id value, for which the agent
+// PERMISSION_SCOPE PIP; where nc.http.send refuses the url of the call, which
+// it records as a refused url; without a subject.id value, for which the agent
 // makes no call (ADR-0098 R18); on a failed call; on any other status, 204
 // and 404 included; and on a body the specification cannot walk, such as no
-// body or one without permissionScope. It is empty on the body null. Read
+// body or one without permissionScope; and on an answer of more than
+// [maxScopePasses] policies. It is empty on the body null. Read
 // as the specification's _scope_call reads it under the agent profile:
 // scope_without_pip=http500, scope_error_empty=none,
 // scope_blank_body=json_null, scope_empty_list=empty,
@@ -56,7 +59,7 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	if m.scopePIP == nil {
 		return failed
 	}
-	q := subjectCall(req, ScopePIP, m.scopePIP.URL, "/api/v1/permission-scope/user/", "/policies")
+	q := subjectCall(req, ScopePIP, m.scopePIP.URL, scopeBefore, scopeAfter)
 	if _, noCall, _ := callState(q); noCall {
 		return failed
 	}
@@ -64,7 +67,7 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	if err != nil {
 		return failed
 	}
-	grants, ok := scopeAnswer(resp)
+	grants, ok := scopeAnswer(rego.BuiltinContext{Context: ctx}, resp)
 	if !ok {
 		return failed
 	}
@@ -122,11 +125,58 @@ func scopeKey(key string) string {
 	return strings.TrimPrefix(parts[1], "permissionScope.")
 }
 
+// scopeBefore and scopeAfter are the parts of the path of the scope call
+// before and after the subject's id.
+const (
+	scopeBefore = "/api/v1/permission-scope/user/"
+	scopeAfter  = "/policies"
+)
+
+// maxScopePasses is how many policies of the answer of the permission scope
+// service a request reads, each one pass of every iterate. An answer of more
+// fails the scope, so the input of a request holds at most this many passes.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxScopePasses = 10000
+
+// scopeFault says why every call of the permission scope service fails,
+// whatever the request holds; "" where the request decides. decl is the
+// tenant's first PERMISSION_SCOPE PIP that is not isolated ([scopePIPOf]),
+// and the load names the reason for an iterate. The scope fails without such
+// a PIP, without its url, and where [regobuiltins.CheckURL] refuses the url
+// of the call, as nc.http.send refuses it on the request. A subject's id goes
+// in as one escaped path segment, which decides no part of the url that
+// CheckURL checks, so a url refused for one id is refused for every id.
+func scopeFault(decl *policyir.PIP) string {
+	switch {
+	case decl == nil:
+		return "the tenant declares no PERMISSION_SCOPE PIP"
+	case decl.URL == "":
+		return "the PERMISSION_SCOPE PIP " + decl.Name + " has no url"
+	}
+	if err := regobuiltins.CheckURL(subjectURL(decl.URL, scopeBefore, "v", scopeAfter)); err != nil {
+		return "the url of the PERMISSION_SCOPE PIP " + decl.Name + ": " + err.Error()
+	}
+	return ""
+}
+
+// scopePIPOf returns the first PERMISSION_SCOPE PIP of pips that is not
+// isolated, whose url [Module.ReadScope] calls; nil for none.
+func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
+	for _, p := range pips {
+		if p.Isolated == "" && p.Type == policyir.PIPPermissionScope {
+			return p
+		}
+	}
+	return nil
+}
+
 // scopeAnswer returns the grants of the scope service's response resp, one
 // per policy, each mapping a key to its values; false where the scope
-// fails.
-func scopeAnswer(resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
-	ans, err := regobuiltins.ReadAnswer(rego.BuiltinContext{}, resp)
+// fails. It reads the answer that nc.http.send kept under the calls of bctx
+// ([regobuiltins.ReadAnswer]) rather than decoding the body again.
+func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
+	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil || ans.Failed || ans.Empty {
 		// a failed answer fails the scope, and so does no body: the
 		// specification reads permissionScope of None
@@ -151,7 +201,7 @@ func scopeAnswer(resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
 			return nil, false
 		}
 		polList, ok := pyIter(pols)
-		if !ok {
+		if !ok || len(out)+len(polList) > maxScopePasses {
 			return nil, false
 		}
 		for _, pol := range polList {
@@ -236,25 +286,21 @@ func pyIndex(v jsonvalue.Value, key string) (jsonvalue.Value, bool) {
 	return o.Get(key)
 }
 
-// pyIter returns the elements a Python for loop takes from v: the elements
-// of a list, the member names of an object, and the characters of a string;
-// false for a value a loop cannot take, such as null or a number.
+// pyIter returns the elements a Python for loop takes from v, for a walk
+// that reads each element as an object: the elements of a list, and none of
+// an empty string or object. It is false for a value a loop cannot take,
+// such as null or a number, and for a string or an object that is not
+// empty: the loop takes its characters or its member names, and the first
+// of them, a string, fails the walk. So the walk fails such a value
+// without a slice the size of its text.
 func pyIter(v jsonvalue.Value) ([]jsonvalue.Value, bool) {
 	switch x := v.(type) {
 	case []jsonvalue.Value:
 		return x, true
 	case *jsonvalue.Object:
-		out := make([]jsonvalue.Value, 0, len(x.Keys()))
-		for _, k := range x.Keys() {
-			out = append(out, k)
-		}
-		return out, true
+		return nil, len(x.Keys()) == 0
 	case string:
-		out := make([]jsonvalue.Value, 0, len(x))
-		for _, r := range x {
-			out = append(out, string(r))
-		}
-		return out, true
+		return nil, x == ""
 	}
 	return nil, false
 }

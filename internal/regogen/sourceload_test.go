@@ -298,11 +298,12 @@ func TestASourceThatCanGiveAValueLoadsWithoutAFailure(t *testing.T) {
 			`"rsqlPredicate": "c==${subject.permissionScope.k}"`, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			set := ""
+			set, pips := "", tc.pips
 			if strings.Contains(tc.name, "inside an iterate") {
 				set = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, `
+				pips = `{"name": "subject.scope", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}`
 			}
-			tree, err := sourceTreeOf(t, set, tc.rule, tc.pips)
+			tree, err := sourceTreeOf(t, set, tc.rule, pips)
 			if err != nil {
 				t.Fatalf("the export reader fails the tenant: %v", err)
 			}
@@ -337,7 +338,8 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 		{"the iterate last", set("s1", "") + ", " + set("s2", iterate), "s1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+tc.sets+`]}`), []byte(`{"pips": []}`))
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+tc.sets+`]}`), []byte(`{"pips": [{"tenantId": "t1",
+				"name": "subject.scope", "pipType": "PERMISSION_SCOPE", "url": "http://scope"}]}`))
 			if err != nil {
 				t.Fatalf("FromRegular: %v", err)
 			}
@@ -409,8 +411,7 @@ func TestACustomPredicateParameterThatFailsTheFilterFailsItsPolicy(t *testing.T)
 // and a predicate read fails once, unmarked, so check/resource still names it
 // among the causes of a denial, in either order of the condition and the
 // predicate in the rule. So does a declared PIP whose url reads the resource,
-// which no call puts in: the generator checks a declaration once for a
-// predicate and once for a condition.
+// which no call puts in.
 func TestAFailureOfAPredicateIsMarkedAsTheFilters(t *testing.T) {
 	const resourceURL = `{"tenantId": "t1", "name": "subject.nos", "pipType": "GENERAL", "url": "http://h/${resource.a}"}`
 	rule := func(fields string) string {
@@ -464,6 +465,43 @@ func TestAFailureOfAPredicateIsMarkedAsTheFilters(t *testing.T) {
 			if check != tc.check || filter != tc.filter {
 				t.Errorf("Generate: failures %+v, want %d without Filter and %d with it", m.Failures, tc.check,
 					tc.filter)
+			}
+		})
+	}
+}
+
+// A resource path outside the subset in the requestAttributes of a PIP rejects
+// the tenant where a condition reads the PIP, whose call carries the
+// resource, and not where only a filter predicate does, in either order of
+// the two fields of the rule.
+func TestAResourcePathOfRequestAttributesIsRefusedWhereAConditionReadsItsPIP(t *testing.T) {
+	const pip = `{"tenantId": "t1", "name": "subject.nos", "pipType": "GENERAL", "url": "http://h",
+		"requestAttributes": {"r": "${resource.a[(@.length-1)]}"}}`
+	for _, tc := range []struct {
+		name, fields string
+		rejected     bool
+	}{
+		{"a predicate", `"rsqlPredicate": "c==${subject.nos}"`, false},
+		{"a condition", `"condition": "subject.nos == 'x'"`, true},
+		{"a condition and a predicate", `"condition": "subject.nos == 'x'", "rsqlPredicate": "c==${subject.nos}"`,
+			true},
+		{"a predicate and a condition", `"rsqlPredicate": "c==${subject.nos}", "condition": "subject.nos == 'x'"`,
+			true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [{"policySetId": "s1", "name": "s1",
+				"status": "ACTIVE", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+				"tenantId": "t1", "policies": [{"policyId": "p1", "target": "true",
+				"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r1",
+				"target": "true", "effect": "ALLOW", "tenantId": "t1", `+tc.fields+`}]}]}]}`),
+				[]byte(`{"pips": [`+pip+`]}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			_, err = Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			var rej *RejectedError
+			if errors.As(err, &rej) != tc.rejected {
+				t.Errorf("Generate error = %v, want a *RejectedError: %t", err, tc.rejected)
 			}
 		})
 	}

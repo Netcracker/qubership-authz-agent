@@ -29,8 +29,10 @@ import (
 	"github.com/open-policy-agent/opa/v1/tester"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regobuiltins/regotest"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // pipCase is one Rego test of the function of the PIP subject.g: the
@@ -863,4 +865,69 @@ func TestResolveSubject_SendsNullForAnAttributeNothingGives(t *testing.T) {
 		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
 			"body": {"requestAttributes": {"d": null, "o": {"d": null}}}}`,
 		response: `{"status_code": 200, "raw_body": "[\"acc-7\"]", "body": ["acc-7"]}`, state: "VALUE"}})
+}
+
+// A call that the declaration alone keeps the agent from making, for a
+// requestAttributes value that is not JSON or an httpMethod that is not an
+// HTTP token, is a failed source with no reason of a refused url, so the
+// call is not counted under the outcome url; a url the agent refuses is.
+func TestACallItsDeclarationRefusesIsNotARefusedURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		decl *policyir.PIP
+		why  bool
+	}{
+		{"an httpMethod that is not a token",
+			&policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g", HTTPMethod: "GE T"}, false},
+		{"a requestAttributes value that is not JSON", &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral,
+			URL: "http://g", RequestAttributes: map[string]string{"a": "{"}}, false},
+		{"a url with the scheme ftp", &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "ftp://g"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := pipCall(&Ref{pip: tc.decl}, &Request{Values: subjectValues(t, `"u1"`)},
+				func(string) (*policyir.PIP, bool) { return nil, false })
+			st, noCall, err := callState(q)
+			if err != nil || !noCall || st != spectables.StateError {
+				t.Fatalf("pipCall = %v, want a call not made with the state ERROR", q)
+			}
+			if got := q.Get(ast.StringTerm(queryWhy)) != nil; got != tc.why {
+				t.Errorf("pipCall = %v: has a reason of a refused url %t, want %t", q, got, tc.why)
+			}
+		})
+	}
+}
+
+// A requestAttributes placeholder whose PIP gives no value, an isolated
+// declaration or a TOKEN PIP with a blank claim, goes into the body as null,
+// and the call is made; a TOKEN PIP whose claim the token holds puts its value
+// in.
+func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
+	decl := &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g",
+		RequestAttributes: map[string]string{"a": `"${subject.x}"`}}
+	claims, ok := mustDecode(t, `{"sub": "u1", "c": "v"}`).(*jsonvalue.Object)
+	if !ok {
+		t.Fatal("the claims are not an object")
+	}
+	for _, tc := range []struct {
+		name string
+		x    *policyir.PIP
+		want string
+	}{
+		{"an isolated declaration", &policyir.PIP{Name: "subject.x", Isolated: "declared twice"}, `null`},
+		{"a TOKEN PIP with a blank claim", &policyir.PIP{Name: "subject.x", Type: policyir.PIPToken, Claim: "  "}, `null`},
+		{"a TOKEN PIP whose claim the token holds", &policyir.PIP{Name: "subject.x", Type: policyir.PIPToken, Claim: "c"},
+			`"v"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pips := func(name string) (*policyir.PIP, bool) { return tc.x, name == "subject.x" }
+			q := pipCall(&Ref{pip: decl}, &Request{Values: subjectValues(t, `"u1"`), Claims: claims}, pips)
+			if _, noCall, _ := callState(q); noCall {
+				t.Fatalf("pipCall = %v, want a call", q)
+			}
+			got := q.Get(ast.StringTerm("body")).Get(ast.StringTerm("requestAttributes")).Get(ast.StringTerm("a"))
+			if got == nil || got.String() != tc.want {
+				t.Errorf("requestAttributes.a of %v = %v, want %s", q, got, tc.want)
+			}
+		})
+	}
 }

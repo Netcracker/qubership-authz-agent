@@ -36,6 +36,7 @@ const (
 	nvRemote                        // a GENERAL or FILTERED PIP
 	nvUndeclared                    // a placeholder that names no source the tenant has
 	nvResource                      // resource or resource.<path>
+	nvResourceType                  // resourceType, which every request carries
 )
 
 // nvConsumer is the place a value is put.

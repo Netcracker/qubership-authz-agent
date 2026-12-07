@@ -58,7 +58,7 @@ type test struct {
 	// of the module's groups, -1 for none and for folded_roles, and slot and
 	// rightSlot number the lists of ref and rightRef that field and rightField
 	// name (listSlot).
-	// groupIndex sets them for the tests of the factors it holds.
+	// [newGroupIndex] sets them for the tests of the factors it holds.
 	refIndex, rightRefIndex, slot, rightSlot int
 }
 
@@ -227,7 +227,10 @@ func (c *cond) tWithSubject(subj dnf) dnf {
 
 // EvalGroups returns the IDs of the module's groups the input satisfies.
 func EvalGroups(m *Module, in *Input) []string {
-	ix := m.groupIndex()
+	ix := m.ix
+	if ix == nil {
+		return []string{}
+	}
 	e := ix.pool.Get().(*groupEval)
 	defer e.release(ix)
 	e.in, e.ix = in, ix
@@ -322,104 +325,106 @@ func (t *test) key() (clauseKey, bool) {
 	return clauseKey{}, false
 }
 
-func (m *Module) groupIndex() *groupIndex {
-	m.ixOnce.Do(func() {
-		ix := &groupIndex{byKey: map[string][]int{}, clauses: map[clauseKey][]factorClause{}}
-		ix.ids = slices.Sorted(maps.Keys(m.Groups))
-		factorIDs := map[int]int{}
-		refIDs := map[string]int{}
-		refID := func(ref string) int {
-			if ref == "" || ref == memberFoldedRoles {
-				return -1
-			}
-			i, ok := refIDs[ref]
-			if !ok {
-				i = len(ix.refs)
-				refIDs[ref] = i
-				ix.refs = append(ix.refs, ref)
-			}
-			return i
+// newGroupIndex indexes groups, the subject groups of a module, for
+// [EvalGroups]; nil for none.
+func newGroupIndex(groups map[string]Group) *groupIndex {
+	if len(groups) == 0 {
+		return nil
+	}
+	ix := &groupIndex{byKey: map[string][]int{}, clauses: map[clauseKey][]factorClause{}}
+	ix.ids = slices.Sorted(maps.Keys(groups))
+	factorIDs := map[int]int{}
+	refIDs := map[string]int{}
+	refID := func(ref string) int {
+		if ref == "" || ref == memberFoldedRoles {
+			return -1
 		}
-		for g, id := range ix.ids {
-			grp := m.Groups[id]
-			fs := make([]int, len(grp.Factors))
-			for i, f := range grp.Factors {
-				fi, ok := factorIDs[grp.factorIDs[i]]
-				if !ok {
-					fi = len(ix.factors)
-					factorIDs[grp.factorIDs[i]] = fi
-					ix.factors = append(ix.factors, f)
-					var keys []clauseKey
-					var slots []int
-					for _, c := range f {
-						for _, t := range c {
-							t.refIndex, t.rightRefIndex = refID(t.ref), refID(t.rightRef)
-							t.slot, t.rightSlot = listSlot(t.refIndex, t.field), listSlot(t.rightRefIndex, t.rightField)
-						}
-						for _, t := range c {
-							if k, ok := t.key(); ok {
-								keys = append(keys, k)
-								if !slices.Contains(slots, k.slot) {
-									slots = append(slots, k.slot)
-								}
-								if !slices.ContainsFunc(ix.sources, func(s keySource) bool { return s.slot == k.slot }) {
-									ix.sources = append(ix.sources, keySource{k.slot, t.refIndex, t.field})
-								}
-								break
-							}
-						}
-					}
-					if len(f) <= maxPlainClauses || len(keys) < len(f) {
-						slots = nil
-					}
-					ix.slots = append(ix.slots, slots)
-					for c, k := range keys {
-						if slots != nil {
-							ix.clauses[k] = append(ix.clauses[k], factorClause{fi, c})
-						}
-					}
-				}
-				fs[i] = fi
-			}
-			ix.groups = append(ix.groups, fs)
-			var best []string
-			for _, f := range grp.Factors {
-				var keys []string
-				ok := true
+		i, ok := refIDs[ref]
+		if !ok {
+			i = len(ix.refs)
+			refIDs[ref] = i
+			ix.refs = append(ix.refs, ref)
+		}
+		return i
+	}
+	for g, id := range ix.ids {
+		grp := groups[id]
+		fs := make([]int, len(grp.Factors))
+		for i, f := range grp.Factors {
+			fi, ok := factorIDs[grp.factorIDs[i]]
+			if !ok {
+				fi = len(ix.factors)
+				factorIDs[grp.factorIDs[i]] = fi
+				ix.factors = append(ix.factors, f)
+				var keys []clauseKey
+				var slots []int
 				for _, c := range f {
-					k := ""
 					for _, t := range c {
-						if t.kind == "has" && t.field == "" || t.kind == "eq" {
-							k = t.kind + t.field + "\x00" + t.ref + "\x00" + t.val
+						t.refIndex, t.rightRefIndex = refID(t.ref), refID(t.rightRef)
+						t.slot, t.rightSlot = listSlot(t.refIndex, t.field), listSlot(t.rightRefIndex, t.rightField)
+					}
+					for _, t := range c {
+						if k, ok := t.key(); ok {
+							keys = append(keys, k)
+							if !slices.Contains(slots, k.slot) {
+								slots = append(slots, k.slot)
+							}
+							if !slices.ContainsFunc(ix.sources, func(s keySource) bool { return s.slot == k.slot }) {
+								ix.sources = append(ix.sources, keySource{k.slot, t.refIndex, t.field})
+							}
 							break
 						}
 					}
-					if k == "" {
-						ok = false
+				}
+				if len(f) <= maxPlainClauses || len(keys) < len(f) {
+					slots = nil
+				}
+				ix.slots = append(ix.slots, slots)
+				for c, k := range keys {
+					if slots != nil {
+						ix.clauses[k] = append(ix.clauses[k], factorClause{fi, c})
+					}
+				}
+			}
+			fs[i] = fi
+		}
+		ix.groups = append(ix.groups, fs)
+		var best []string
+		for _, f := range grp.Factors {
+			var keys []string
+			ok := true
+			for _, c := range f {
+				k := ""
+				for _, t := range c {
+					if t.kind == "has" && t.field == "" || t.kind == "eq" {
+						k = t.kind + t.field + "\x00" + t.ref + "\x00" + t.val
 						break
 					}
-					keys = append(keys, k)
 				}
-				if ok && (best == nil || len(keys) < len(best)) {
-					best = keys
+				if k == "" {
+					ok = false
+					break
 				}
+				keys = append(keys, k)
 			}
-			if best == nil {
-				ix.always = append(ix.always, g)
-				continue
-			}
-			for _, k := range slices.Compact(slices.Sorted(slices.Values(best))) {
-				ix.byKey[k] = append(ix.byKey[k], g)
+			if ok && (best == nil || len(keys) < len(best)) {
+				best = keys
 			}
 		}
-		ix.pool.New = func() any {
-			return &groupEval{seen: make([]bool, len(ix.ids)), factors: make([]int8, len(ix.factors)),
-				recs: make([]Record, len(ix.refs)), loaded: make([]int8, len(ix.refs)),
-				sets: make([]map[string]struct{}, slotsPerRef*len(ix.refs)+1), cands: make([][]int, len(ix.factors))}
+		if best == nil {
+			ix.always = append(ix.always, g)
+			continue
 		}
-		m.ix = ix
-	})
-	return m.ix
+		for _, k := range slices.Compact(slices.Sorted(slices.Values(best))) {
+			ix.byKey[k] = append(ix.byKey[k], g)
+		}
+	}
+	ix.pool.New = func() any {
+		return &groupEval{seen: make([]bool, len(ix.ids)), factors: make([]int8, len(ix.factors)),
+			recs: make([]Record, len(ix.refs)), loaded: make([]int8, len(ix.refs)),
+			sets: make([]map[string]struct{}, slotsPerRef*len(ix.refs)+1), cands: make([][]int, len(ix.factors))}
+	}
+	return ix
 }
 
 // groupEval holds what one call of [EvalGroups] has learned about its input:

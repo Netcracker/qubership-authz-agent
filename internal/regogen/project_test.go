@@ -211,11 +211,11 @@ func decode(t *testing.T, value string) jsonvalue.Value {
 }
 
 // A record holds a field that is costly to build, the keys, the text, or the
-// deeps of a list, exactly where the module reads the field and the record
-// of every field, which holds whatever the value gives, holds it too:
-// CONTAINS reads the keys alone, as do the policies of a subject's
-// permissions, and == with a string reads the text. The value is a list of strings, an empty list, or
-// a one-element GENERAL list of an object, whose record has no text.
+// deeps of a list, exactly where the module reads that field. The record that
+// holds every field holds whatever the value gives. CONTAINS reads the keys
+// alone, as do the policies of a subject's permissions, and == with a string
+// reads the text. The value is a list of strings, an empty list, or a
+// one-element GENERAL list of an object, whose record has no text.
 func TestARecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 	for _, tc := range []struct{ condition, state, value string }{
 		{"subject.permissions CONTAINS 'p1'", "VALUE", `["p1", "p2"]`},
