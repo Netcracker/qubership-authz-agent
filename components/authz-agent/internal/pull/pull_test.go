@@ -821,7 +821,7 @@ func TestPull_AFailedAnswerQuotesTheStartOfItsBody(t *testing.T) {
 // names the limit, rather than a cut document that fails to parse; an answer
 // of exactly the limit is read whole.
 func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
-	const limit = 64
+	const limit = 1 << 20
 	for _, path := range []string{"/access/v3/config/policySets", "/access/v3/config/pips"} {
 		for _, tc := range []struct {
 			size    int
@@ -842,10 +842,10 @@ func TestPull_AnAnswerOverTheLimitFailsTheFetch(t *testing.T) {
 				p.maxBody = limit
 				err := p.PullOnce(context.Background())
 				name := strings.TrimPrefix(path, "/access/v3/config/")
-				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds %d bytes, the limit of one policy "+
-					"source response, which bounds the memory a pull holds for one document; no setting raises it, so "+
-					"report to the maintainers of the agent that the %s of every tenant together exceed it",
-					name, srv.URL, path, limit, name)
+				want := fmt.Sprintf("fetch %s: %s%s: the response body exceeds 1 MiB (1048576 bytes), the limit of "+
+					"one policy source response. The limit bounds the memory one pull holds for one document, and no "+
+					"setting raises it. Report to the maintainers of the agent that the %s of all tenants together "+
+					"exceed it", name, srv.URL, path, name)
 				if tc.wantErr {
 					if err == nil || err.Error() != want || snaps.count() != 0 {
 						t.Errorf("PullOnce() = %v, %d loads; want %q and no load", err, snaps.count(), want)

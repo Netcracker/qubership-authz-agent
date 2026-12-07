@@ -491,12 +491,21 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	if int64(len(raw)) > p.maxBody {
 		return nil, keyed(path+" too big",
-			fmt.Errorf("%s: the response body exceeds %d bytes, the limit of one policy source response, which "+
-				"bounds the memory a pull holds for one document; no setting raises it, so report to the maintainers "+
-				"of the agent that the %s of every tenant together exceed it", shown, p.maxBody,
+			fmt.Errorf("%s: the response body exceeds %s, the limit of one policy source response. The limit "+
+				"bounds the memory one pull holds for one document, and no setting raises it. Report to the "+
+				"maintainers of the agent that the %s of all tenants together exceed it", shown, size(p.maxBody),
 				path[strings.LastIndex(path, "/")+1:]))
 	}
 	return raw, nil
+}
+
+// size is n bytes as a message shows a limit: in MiB, with the bytes beside
+// them, where n is a whole number of MiB, and in bytes alone otherwise.
+func size(n int64) string {
+	if n > 0 && n%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB (%d bytes)", n>>20, n)
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 func (p *Puller) loaded() {
