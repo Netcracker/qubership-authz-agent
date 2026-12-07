@@ -47,10 +47,11 @@ const ScopePIP = "subject.permissionScope"
 // and 404 included; and on a body the specification cannot walk, such as no
 // body or one without permissionScope; on an answer of more than
 // [maxScopePasses] policies; and on one whose policies times the scope keys
-// the module reads are more than [maxScopeValues]. An answer of status 200
+// the conditions of the module read ([Ref.Pass]) are more than
+// [maxScopeValues], where a key that only a filter predicate or a
+// customPredicate parameter reads does not count. An answer of status 200
 // that fails the scope writes a warning ([scopeUnread.note]). It is empty on
-// the body null. Read
-// as the specification's _scope_call reads it under the agent profile:
+// the body null. Read as the specification's _scope_call reads it under the agent profile:
 // scope_without_pip=http500, scope_error_empty=none,
 // scope_blank_body=json_null, scope_empty_list=empty,
 // scope_scalar_values=http500, scope_value_trim=false, scope_cache=request,
@@ -84,8 +85,9 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		}
 	}
 	if values := len(grants) * len(refs); values > maxScopeValues {
-		scopeUnread{way: "values", what: fmt.Sprintf("%d policies, which make %d values over the %d scope keys "+
-			"the tenant's iterates read, more than %d", len(grants), values, len(refs), maxScopeValues)}.note(ctx)
+		what := fmt.Sprintf("%d policies, which make %d values over the %d scope keys the conditions of the "+
+			"tenant's iterates read, more than %d", len(grants), values, len(refs), maxScopeValues)
+		scopeUnread{way: "values", what: what}.note(ctx)
 		return failed
 	}
 	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants}
@@ -126,8 +128,8 @@ func (u scopeUnread) note(ctx context.Context) {
 			"fewer policies for a subject", maxScopePasses)
 	default:
 		remedy = fmt.Sprintf("the agent reads at most %d values of one answer, the policies times the scope keys "+
-			"the tenant's iterates read, so make the service answer fewer policies for a subject, or read fewer "+
-			"scope keys in the iterates", maxScopeValues)
+			"the conditions of the tenant's iterates read, so make the service answer fewer policies for a "+
+			"subject, or read fewer scope keys in the conditions of the iterates", maxScopeValues)
 	}
 	regobuiltins.NoteUnreadAnswer(ctx, ScopePIP, u.way, "the permission scope service answered 200 with "+u.what+
 		", so the permission scope fails and so does every iterate over it; "+remedy)

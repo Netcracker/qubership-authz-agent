@@ -106,7 +106,9 @@ func (e *RejectedError) Error() string {
 // Failure keeps has a bound that no ID, name, or url of the export moves.
 type Failure struct {
 	// Set is the ID of the failing set, of the set that holds the failing
-	// policy, or of the innermost set whose condition reads the failing PIP.
+	// policy, or of the innermost set whose condition reads the failing PIP;
+	// for a fault of a key of a mapping table, of the first set that reads
+	// subject.permissions ([gen.readMappings]).
 	Set policyir.Text
 	// Policy is the ID of the failing policy, empty for a failing set or PIP.
 	Policy policyir.Text
@@ -124,20 +126,22 @@ type Failure struct {
 	Filter bool
 }
 
-// fail records a failure once. A part that check/resource reads as well as
-// check/filter is one failure, not marked Filter.
-func (g *gen) fail(f Failure) {
+// fail records a failure once and returns its index in g.failures. A part
+// that check/resource reads as well as check/filter is one failure, not
+// marked Filter.
+func (g *gen) fail(f Failure) int {
 	key := f
 	key.Filter = false
 	if i, ok := g.failureAt[key]; ok {
 		g.failures[i].Filter = g.failures[i].Filter && f.Filter
-		return
+		return i
 	}
 	if g.failureAt == nil {
 		g.failureAt = map[Failure]int{}
 	}
 	g.failureAt[key] = len(g.failures)
 	g.failures = append(g.failures, f)
+	return len(g.failures) - 1
 }
 
 // whereText places the condition the generator translates, as
