@@ -17,25 +17,27 @@ package snapshot
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"authz-agent/internal/regobuiltins"
 )
 
-// denseBody is a JSON list of n bytes of empty lists ending in "x": a body
-// whose decoded answer is many times its size, about 54 MiB by the
-// estimate of the agent for n of 3 MiB.
-func denseBody(n int) string {
-	return "[" + strings.Repeat("[],", (n-6)/3) + `"x"]`
+// denseBody is a JSON list of about n bytes of empty lists ending in "x"
+// and name: a body whose decoded answer is many times its size, about 54
+// MiB by the estimate of the agent for n of 3 MiB.
+func denseBody(n int, name string) string {
+	return "[" + strings.Repeat("[],", (n-6)/3) + `"x","` + name + `"]`
 }
 
 // budgetPIPs declares the GENERAL PIPs subject.p1 to subject.p3 of tenant a,
-// each at its own path of a server that answers each with body.
-func budgetPIPs(t *testing.T, body string) string {
+// each at its own path of a server that answers each with its own body of
+// about n bytes, so that no two calls share one decoded answer.
+func budgetPIPs(t *testing.T, n int) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(body))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(denseBody(n, strings.TrimPrefix(r.URL.Path, "/"))))
 	}))
 	t.Cleanup(srv.Close)
 	var pips []string
@@ -49,43 +51,48 @@ func budgetPIPs(t *testing.T, body string) string {
 // The answers of the PIPs that the items of one bulk request read share the
 // memory budget of the request: of three answers that would together take
 // over 128 MiB, the call read last fails its PIP with too_big, and every
-// item that rests on it is denied with the reason that names that PIP,
-// instead of the agent holding them all. With two of the PIPs the same bulk
-// stays within the budget and every item is allowed, and so is an item that
-// reads all three PIPs with bodies a hundred times smaller.
+// item is denied with the reason that names that one PIP, instead of the
+// agent holding them all. With two of the PIPs the same bulk stays within
+// the budget and every item is allowed, and so is an item that reads all
+// three PIPs with bodies a hundred times smaller.
 func TestTheAnswersOfABulkRequestShareOneMemoryBudget(t *testing.T) {
-	big := denseBody(3 << 20)
+	const all = "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x' AND subject.p3 CONTAINS 'x'"
 	for _, tc := range []struct {
-		name, body, condition string
-		wantFailed            bool
+		name, condition string
+		size            int
+		wantFailed      bool
 	}{
-		{"three answers past the budget", big,
-			"subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x' AND subject.p3 CONTAINS 'x'", true},
-		{"two answers within the budget", big, "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x'", false},
-		{"three small answers", denseBody(30 << 10),
-			"subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x' AND subject.p3 CONTAINS 'x'", false},
+		{"three answers past the budget", all, 3 << 20, true},
+		{"two answers within the budget", "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x'", 3 << 20, false},
+		{"three small answers", all, 30 << 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := New(Config{BulkWorkers: 4, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}},
-				tab(t), quiet{})
-			load(t, r, budgetPIPs(t, tc.body), set("a", tc.condition))
+			var log lockedWarnings
+			h := &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }, Log: regobuiltins.NewPIPLog(&log)}
+			r := New(Config{BulkWorkers: 4, HTTP: h}, tab(t), quiet{})
+			load(t, r, budgetPIPs(t, tc.size), set("a", tc.condition))
 
 			got := namedSources(decide(t, r, readDoc(t, "a", "y", 8)))
 
+			oneFailed := []string{ReasonUnknown + ": subject.p1", ReasonUnknown + ": subject.p2", ReasonUnknown + ": subject.p3"}
 			for i, res := range got {
-				failed := !res.Allowed && strings.HasPrefix(res.Reason, ReasonUnknown+": subject.p")
-				if failed != tc.wantFailed || !failed && !res.Allowed {
-					t.Errorf("item %d of 8: %+v; want allowed %t, or denied for a failed PIP %t",
-						i, res, !tc.wantFailed, tc.wantFailed)
+				switch {
+				case tc.wantFailed && (res.Allowed || !slices.Contains(oneFailed, res.Reason) || res.Reason != got[0].Reason):
+					t.Errorf("item %d of 8: %+v; want denied for one failed PIP, the one item 0 names: %q",
+						i, res, got[0].Reason)
+				case !tc.wantFailed && !res.Allowed:
+					t.Errorf("item %d of 8: %+v; want allowed", i, res)
 				}
 			}
-			if tc.wantFailed && len(got) > 0 {
-				for i, res := range got[1:] {
-					if res.Reason != got[0].Reason {
-						t.Errorf("item %d of 8 is denied for %q, item 0 for %q; want the one PIP that failed",
-							i+1, res.Reason, got[0].Reason)
-					}
+			tooBig := 0
+			for _, w := range log.all() {
+				if strings.Contains(w, "would take over 128 MiB of memory together") {
+					tooBig++
 				}
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.wantFailed]; tooBig != want {
+				t.Errorf("warnings of a call past the budget = %d, want %d; warnings:\n%s",
+					tooBig, want, strings.Join(log.all(), "\n"))
 			}
 		})
 	}

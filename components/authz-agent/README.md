@@ -47,7 +47,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. It may not be empty |
-| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
+| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
 | `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed` |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from `AUTHZ_PAP_CLIENT_TOKEN_FILE` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
@@ -232,12 +232,12 @@ fetches both documents and fails to load them reports `load snapshots:` and the 
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON), `timeout`,
-`transport`, `too_big` (a body over the limit of a PIP response, or one past the limit on the memory the answers of one
-decision request take), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see [The url of a
-PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
+`transport`, `too_big` (a body over the limit of a PIP response, or one whose estimated memory would take the answers of
+the decision request past their limit), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see
+[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
-not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
+not JSON, a timeout, a transport error, a body over a limit, or a redirect writes a warning that names its url, and so
 does a failure of another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure
 writes the warning that section shows. The warning of a timeout that `AUTHZ_PIP_TIMEOUT` set names the setting and
 what to change:
