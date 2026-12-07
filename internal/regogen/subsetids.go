@@ -148,7 +148,9 @@ func subsetIDs(v jsonvalue.Value, num numberValue) *idIndex {
 // them, with the object from the texts at a subset of a group's leaves to the
 // list of their ids in place of the set of those texts, and bare as the
 // object from a shape to the list of its bare ids.
-func (ix *idIndex) term() *ast.Term {
+func (ix *idIndex) term() *ast.Term { return ix.termIn(newTermPool()) }
+
+func (ix *idIndex) termIn(p *termPool) *ast.Term {
 	groups := ast.NewObject()
 	for _, shape := range slices.Sorted(maps.Keys(ix.groups)) {
 		gs := ix.groups[shape]
@@ -159,29 +161,29 @@ func (ix *idIndex) term() *ast.Term {
 				at := ast.NewObject()
 				for _, tk := range slices.Sorted(maps.Keys(g.by[k])) {
 					e := g.by[k][tk]
-					at.Insert(strsTerm(e.texts), idsTerm(e.ids))
+					at.Insert(p.strsTerm(e.texts), p.idsTerm(e.ids))
 				}
 				var sub []string
 				if k != "" {
 					sub = strings.Split(k, "\x00\x01")
 				}
-				by.Insert(strsTerm(sub), ast.NewTerm(at))
+				by.Insert(p.strsTerm(sub), ast.NewTerm(at))
 			}
-			ts[i] = ast.ArrayTerm(strsTerm(g.leaves), ast.NewTerm(by))
+			ts[i] = ast.ArrayTerm(p.strsTerm(g.leaves), ast.NewTerm(by))
 		}
-		groups.Insert(ast.StringTerm(shape), ast.ArrayTerm(ts...))
+		groups.Insert(p.str(shape), ast.ArrayTerm(ts...))
 	}
 	bare := ast.NewObject()
 	for _, shape := range slices.Sorted(maps.Keys(ix.bare)) {
-		bare.Insert(ast.StringTerm(shape), idsTerm(ix.bare[shape]))
+		bare.Insert(p.str(shape), p.idsTerm(ix.bare[shape]))
 	}
-	return ast.ArrayTerm(ast.IntNumberTerm(ix.need), ast.NewTerm(groups), ast.NewTerm(bare))
+	return ast.ArrayTerm(p.int(ix.need), ast.NewTerm(groups), ast.NewTerm(bare))
 }
 
-func idsTerm(ids []int) *ast.Term {
+func (p *termPool) idsTerm(ids []int) *ast.Term {
 	ts := make([]*ast.Term, len(ids))
 	for i, id := range ids {
-		ts[i] = ast.IntNumberTerm(id)
+		ts[i] = p.int(id)
 	}
 	return ast.ArrayTerm(ts...)
 }

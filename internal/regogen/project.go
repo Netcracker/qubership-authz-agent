@@ -821,18 +821,8 @@ func strsTerm(ss []string) *ast.Term {
 	return ast.ArrayTerm(ts...)
 }
 
-// keysTerm is the term of a list the module only tests membership in or
-// iterates, element_keys or element_own_keys: a Rego set, so that x in it
-// costs one lookup and not a scan of the list.
-func keysTerm(ss []string) *ast.Term {
-	ts := make([]*ast.Term, len(ss))
-	for i, s := range ss {
-		ts[i] = ast.StringTerm(s)
-	}
-	return ast.SetTerm(ts...)
-}
-
 func (r Record) term() *ast.Term {
+	p := newTermPool()
 	o := ast.NewObject([2]*ast.Term{strTerm(fieldState), strTerm(r.State)})
 	if r.Class != "" {
 		o.Insert(strTerm(fieldClass), strTerm(r.Class))
@@ -847,13 +837,13 @@ func (r Record) term() *ast.Term {
 		o.Insert(strTerm(fieldMatchKey), strTerm(*r.MatchKey))
 	}
 	if r.ElementKeys != nil {
-		o.Insert(strTerm(fieldElementKeys), keysTerm(r.ElementKeys))
+		o.Insert(strTerm(fieldElementKeys), p.keysTerm(r.ElementKeys))
 	}
 	if r.ElementOwnKeys != nil {
-		o.Insert(strTerm(fieldElementOwnKeys), keysTerm(r.ElementOwnKeys))
+		o.Insert(strTerm(fieldElementOwnKeys), p.keysTerm(r.ElementOwnKeys))
 	}
 	if r.ElementStringKeys != nil {
-		o.Insert(strTerm(fieldElementStringKeys), keysTerm(r.ElementStringKeys))
+		o.Insert(strTerm(fieldElementStringKeys), p.keysTerm(r.ElementStringKeys))
 	}
 	if r.Text != nil {
 		o.Insert(strTerm(fieldText), strTerm(*r.Text))
@@ -865,15 +855,15 @@ func (r Record) term() *ast.Term {
 		o.Insert(strTerm(fieldTextKey), strTerm(*r.TextKey))
 	}
 	if r.EqAlts != nil {
-		o.Insert(strTerm(fieldEqAlts), deepsTerm(r.EqAlts))
-		o.Insert(strTerm(fieldEqIndex), r.EqIndex.term())
+		o.Insert(strTerm(fieldEqAlts), p.deepsTerm(r.EqAlts))
+		o.Insert(strTerm(fieldEqIndex), r.EqIndex.termIn(p))
 	}
 	if r.Length != nil {
-		o.Insert(strTerm(fieldLength), ast.IntNumberTerm(*r.Length))
+		o.Insert(strTerm(fieldLength), p.int(*r.Length))
 	}
 	if r.ElementAlts != nil {
-		o.Insert(strTerm(fieldElementAlts), altsTerm(r.ElementAlts))
-		o.Insert(strTerm(fieldElementIndex), r.ElementIndex.term())
+		o.Insert(strTerm(fieldElementAlts), p.altsTerm(r.ElementAlts))
+		o.Insert(strTerm(fieldElementIndex), r.ElementIndex.termIn(p))
 	}
 	if r.Number != nil {
 		o.Insert(strTerm(fieldNumber), orderKey(*r.Number))
@@ -882,13 +872,13 @@ func (r Record) term() *ast.Term {
 		o.Insert(strTerm(fieldBeyondDouble), strTerm(*r.BeyondDouble))
 	}
 	if r.SubsetIndex != nil {
-		o.Insert(strTerm(fieldSubsetIndex), r.SubsetIndex.term())
+		o.Insert(strTerm(fieldSubsetIndex), r.SubsetIndex.termIn(p))
 	}
 	if r.EqIDs != nil {
-		o.Insert(strTerm(fieldEqIDs), r.EqIDs.term())
+		o.Insert(strTerm(fieldEqIDs), r.EqIDs.termIn(p))
 	}
 	if r.SubsetIDs != nil {
-		o.Insert(strTerm(fieldSubsetIDs), r.SubsetIDs.term())
+		o.Insert(strTerm(fieldSubsetIDs), r.SubsetIDs.termIn(p))
 	}
 	return ast.NewTerm(o)
 }
@@ -1145,6 +1135,7 @@ func emittedFields(refs []*Ref) []string {
 // [fieldMaps] that emit holds: the name of the map and the value to store
 // under the reference's ID.
 func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
+	p := newTermPool()
 	if emit.has(fieldState) {
 		put(fieldState, strTerm(rec.State))
 	}
@@ -1161,13 +1152,13 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 		put(fieldMatchKey, strTerm(*rec.MatchKey))
 	}
 	if rec.ElementKeys != nil && emit.has(fieldElementKeys) {
-		put(fieldElementKeys, keysTerm(rec.ElementKeys))
+		put(fieldElementKeys, p.keysTerm(rec.ElementKeys))
 	}
 	if rec.ElementOwnKeys != nil && emit.has(fieldElementOwnKeys) {
-		put(fieldElementOwnKeys, keysTerm(rec.ElementOwnKeys))
+		put(fieldElementOwnKeys, p.keysTerm(rec.ElementOwnKeys))
 	}
 	if rec.ElementStringKeys != nil && emit.has(fieldElementStringKeys) {
-		put(fieldElementStringKeys, keysTerm(rec.ElementStringKeys))
+		put(fieldElementStringKeys, p.keysTerm(rec.ElementStringKeys))
 	}
 	if rec.Text != nil && emit.has(fieldText) {
 		put(fieldText, strTerm(*rec.Text))
@@ -1180,21 +1171,21 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	}
 	if rec.EqAlts != nil {
 		if emit.has(fieldEqAlts) {
-			put(fieldEqAlts, deepsTerm(rec.EqAlts))
+			put(fieldEqAlts, p.deepsTerm(rec.EqAlts))
 		}
 		if emit.has(fieldEqIndex) {
-			put(fieldEqIndex, rec.EqIndex.term())
+			put(fieldEqIndex, rec.EqIndex.termIn(p))
 		}
 	}
 	if rec.Length != nil && emit.has(fieldLength) {
-		put(fieldLength, ast.IntNumberTerm(*rec.Length))
+		put(fieldLength, p.int(*rec.Length))
 	}
 	if rec.ElementAlts != nil {
 		if emit.has(fieldElementAlts) {
-			put(fieldElementAlts, altsTerm(rec.ElementAlts))
+			put(fieldElementAlts, p.altsTerm(rec.ElementAlts))
 		}
 		if emit.has(fieldElementIndex) {
-			put(fieldElementIndex, rec.ElementIndex.term())
+			put(fieldElementIndex, rec.ElementIndex.termIn(p))
 		}
 	}
 	if rec.Number != nil && emit.has(fieldNumber) {
@@ -1204,22 +1195,22 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 		put(fieldBeyondDouble, strTerm(*rec.BeyondDouble))
 	}
 	if rec.SubsetIndex != nil && emit.has(fieldSubsetIndex) {
-		put(fieldSubsetIndex, rec.SubsetIndex.term())
+		put(fieldSubsetIndex, rec.SubsetIndex.termIn(p))
 	}
 	if rec.EqIDs != nil && emit.has(fieldEqIDs) {
-		put(fieldEqIDs, rec.EqIDs.term())
+		put(fieldEqIDs, rec.EqIDs.termIn(p))
 	}
 	if rec.SubsetIDs != nil && emit.has(fieldSubsetIDs) {
-		put(fieldSubsetIDs, rec.SubsetIDs.term())
+		put(fieldSubsetIDs, rec.SubsetIDs.termIn(p))
 	}
 	if rec.Segments != nil {
 		if emit.has(fieldSegments) {
-			put(fieldSegments, strsTerm(rec.Segments))
+			put(fieldSegments, p.strsTerm(rec.Segments))
 		}
 		if emit.has(fieldSegmentsFromEnd) {
 			rev := slices.Clone(rec.Segments)
 			slices.Reverse(rev)
-			put(fieldSegmentsFromEnd, strsTerm(rev))
+			put(fieldSegmentsFromEnd, p.strsTerm(rev))
 		}
 		if emit.has(fieldSegmentCount) {
 			put(fieldSegmentCount, ast.IntNumberTerm(len(rec.Segments)))
