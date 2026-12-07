@@ -476,9 +476,10 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 // limit: an array of more is refused with [errTooManyItems] after reading at
 // most one element past the limit.
 //
-// Where reading fails before that point, [malformed] chooses the refusal by
-// reading the whole of raw. An empty value, and any other value that is not
-// an array, is refused as "bad request".
+// Where reading fails before that point, or raw does not open with an array,
+// [malformed] chooses the refusal by reading the whole of raw, so readable
+// JSON of another kind is "bad request". A raw that is empty or holds only
+// JSON whitespace is refused as "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 	trimmed := trimJSONSpace(raw)
 	if len(trimmed) == 0 {
