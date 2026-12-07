@@ -435,7 +435,7 @@ An answer of `/access/v3/config/policySets` or `/access/v3/config/pips` over 32 
 setting raises the limit, and the error says so, with `<document>` either `policySets` or `pips`:
 
 ```text
-fetch <document>: <url>: the response body exceeds 33554432 bytes, the limit of one policy source response, which bounds the memory a pull holds for one document; no setting raises it, so report to the maintainers of the agent that the <document> of every tenant together exceed it
+fetch <document>: <url>: the response body exceeds 32 MiB (33554432 bytes), the limit of one policy source response. The limit bounds the memory one pull holds for one document, and no setting raises it. Report to the maintainers of the agent that the <document> of all tenants together exceed it
 ```
 
 ### The depth of policy sets
