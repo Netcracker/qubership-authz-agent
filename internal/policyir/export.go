@@ -734,10 +734,26 @@ func blankReason(field string) string {
 	return "the " + field + " is blank"
 }
 
+// expected lists the values a field of the export accepts, as an error that
+// refuses another value ends: "expected A, B, or C". The empty value, which
+// stands for a field left out, is not listed.
+func expected[T ~string](values []T) string {
+	var names []string
+	for _, v := range values {
+		if v != "" {
+			names = append(names, string(v))
+		}
+	}
+	if len(names) > 1 {
+		names[len(names)-1] = "or " + names[len(names)-1]
+	}
+	return "expected " + strings.Join(names, ", ")
+}
+
 // algorithmOf reads the name of a combining algorithm.
 func algorithmOf(a string) (Algorithm, error) {
 	if !slices.Contains(algorithms, Algorithm(a)) {
-		return "", fmt.Errorf("combiningAlgorithm %s unknown", quoted(a))
+		return "", fmt.Errorf("combiningAlgorithm %s unknown; %s", quoted(a), expected(algorithms))
 	}
 	return Algorithm(a), nil
 }
@@ -919,7 +935,7 @@ func (b setBuilder) set(s *exportSet, iterVar string) (*PolicySet, error) {
 		case it.CombiningAlgorithm == "":
 			ps.AlwaysFails = "iterate without a combiningAlgorithm"
 		case err != nil:
-			ps.AlwaysFails = "iterate " + clip(err.Error())
+			ps.AlwaysFails = "iterate " + middle(err.Error(), maxExcerpt)
 		default:
 			*cb.vars++
 			inner = fmt.Sprintf("iterate%d", *cb.vars)
@@ -1012,7 +1028,8 @@ func (b setBuilder) policy(at *node, p *exportPolicy, iterVar string) (*Policy, 
 		r := &p.Rules[i]
 		effect := Effect(textOf(r.Effect))
 		if !slices.Contains(effects, effect) {
-			return nil, fmt.Errorf("rule %s: effect %s unknown", quoted(r.RuleID), quoted(string(effect)))
+			return nil, fmt.Errorf("rule %s: effect %s unknown; %s", quoted(r.RuleID), quoted(string(effect)),
+				expected(effects))
 		}
 		preds := predicates(r)
 		out.Rules = append(out.Rules, &Rule{
@@ -1357,7 +1374,8 @@ func readPIP(raw json.RawMessage) (p *PIP, unknown []string, err error) {
 		p.Type = PIPGeneral
 	}
 	if !slices.Contains(pipTypes, p.Type) {
-		return nil, nil, fmt.Errorf("%s: pipType %s unknown", quoted(p.Name), quoted(string(p.Type)))
+		return nil, nil, fmt.Errorf("%s: pipType %s unknown; %s", quoted(p.Name), quoted(string(p.Type)),
+			expected(pipTypes))
 	}
 	var unsupported []string
 	switch h := present(e.Headers); {
