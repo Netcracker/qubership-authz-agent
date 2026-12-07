@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -59,21 +60,21 @@ const DefaultTimeout = 2 * time.Second
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBody = 8 << 20
 
-// maxRequestDecoded is the most heap, in bytes, that the answers
-// nc.http.send keeps under the cache of one decision request ([WithCalls])
-// may take together, as [decodedCost] estimates it before a body is
-// decoded: a call whose body would take the sum past it fails with the
-// outcome too_big, and the answers kept before it stand. Which of several
-// calls made at once fails is the one whose body is read last. A body the
-// limit refuses is not kept and not counted; a body that does not decode is
-// kept as its text and counts as its length. While a body is decoded it
-// counts its whole estimate, so a call whose body is read in that time can
-// fail where it would fit once the decoding fails. The estimate counts the
-// text of a body and one decoded copy; a reader that decodes the body again outside the
-// cache holds a copy it does not count. An answer shared by equal calls
-// counts once. A call outside such a cache keeps no answer and is bounded
-// by maxResponseBody alone. The bound is on the answers kept, not on the
-// memory a body takes while it is decoded.
+// maxRequestDecoded is the most heap, in bytes, that the answers nc.http.send
+// keeps under the cache of one decision request ([WithCalls]) may take
+// together, as [decodedCost] estimates it before a body is decoded: a call
+// whose body would take the sum past it fails with the outcome too_big, and
+// the answers kept before it stand. Which of several calls made at once fails
+// is the one whose body is read last. A body equal to one kept before counts
+// once, whichever call got it. A body the limit refuses is not kept and not
+// counted; a body that does not decode is kept as its text and counts as its
+// length. While a body is decoded it counts its whole estimate, so a call
+// whose body is read in that time can fail where it would fit once the
+// decoding fails. The estimate counts the text of a body and one decoded
+// copy; a reader that decodes the body again outside the cache holds a copy
+// it does not count. A call outside such a cache keeps no answer and is
+// bounded by maxResponseBody alone. The bound is on the answers kept, not on
+// the memory a body takes while it is decoded.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxRequestDecoded = 128 << 20
@@ -95,8 +96,9 @@ const (
 // the length of raw, for the text and for the strings and numbers decoded
 // from it, and the cost of each value. It reads raw once and decodes
 // nothing, so a body past [maxRequestDecoded] is refused before it is
-// decoded. Punctuation inside a string is not counted, and raw need not be
-// valid JSON.
+// decoded. Punctuation inside a string is not counted, a byte of a string
+// that is not UTF-8 counts the 3 bytes of the U+FFFD it is decoded as, and
+// raw need not be valid JSON.
 func decodedCost(raw []byte) int {
 	cost := 2 * len(raw)
 	for i := 0; i < len(raw); i++ {
@@ -104,8 +106,16 @@ func decodedCost(raw []byte) int {
 		case c == '"':
 			cost += costScalar
 			for i++; i < len(raw) && raw[i] != '"'; i++ {
-				if raw[i] == '\\' {
+				switch {
+				case raw[i] == '\\':
 					i++
+				case raw[i] >= utf8.RuneSelf:
+					r, size := utf8.DecodeRune(raw[i:])
+					if r == utf8.RuneError && size == 1 {
+						// decoded as U+FFFD, 3 bytes in place of 1
+						cost += 2
+					}
+					i += size - 1
 				}
 			}
 		case c == '[':
@@ -192,8 +202,8 @@ type calls struct {
 	// refused holds the key of each call noted as refused ([NoteRefused]).
 	refused map[string]bool
 	// answers holds the answer of each body a call got, by its text, for
-	// [ReadAnswer].
-	answers map[string]Answer
+	// [ReadAnswer] and for a call that gets an equal body.
+	answers map[string]kept
 	// decoded is the sum of [decodedCost] over the answers kept, against
 	// [maxRequestDecoded].
 	decoded int
@@ -827,6 +837,12 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
+	if k, ok := c.equalBody(raw); ok {
+		// an equal body is kept already: its text and answer serve this
+		// call too, and count once
+		logAnswer(h.Log, src, at, hr.URL, k.ans)
+		return response(resp, k.text), k.ans.Failed, "", nil
+	}
 	cost := decodedCost(raw)
 	if !c.admit(cost) {
 		err := fmt.Errorf("the answers of this decision request would take over %d MiB of memory together, the "+
@@ -840,33 +856,63 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
-	ans := answerOf(raw)
-	text := string(raw)
-	c.keepAnswer(text, ans)
-	failed := ans.Failed
-	if failed {
+	k, first := c.keepAnswer(kept{text: string(raw), ans: answerOf(raw)})
+	switch {
+	case !first:
+		// a call that got an equal body at the same time kept it first
+		c.release(cost)
+	case k.ans.Failed:
 		// no decoded copy is kept: text alone, the key of the answer and
 		// the raw_body of the response
 		c.release(cost - len(raw))
-		h.Log.body(src, at, hr.URL)
-	} else {
-		h.Log.ok(src)
 	}
-	return response(resp, text), failed, "", nil
+	logAnswer(h.Log, src, at, hr.URL, k.ans)
+	return response(resp, k.text), k.ans.Failed, "", nil
 }
 
-// keepAnswer keeps ans, the answer of a call whose body is raw, under c, a
-// nil c included, so that [ReadAnswer] does not decode raw again.
-func (c *calls) keepAnswer(raw string, ans Answer) {
+// logAnswer records the answer ans of status 200 that a call of src got.
+func logAnswer(l *PIPLog, src source, at httpclient.At, pip *url.URL, ans Answer) {
+	if ans.Failed {
+		l.body(src, at, pip)
+	} else {
+		l.ok(src)
+	}
+}
+
+// kept is a body a call got, as text, and its answer.
+type kept struct {
+	text string
+	ans  Answer
+}
+
+// equalBody returns what c keeps for a body equal to raw, a nil c included.
+func (c *calls) equalBody(raw []byte) (kept, bool) {
 	if c == nil {
-		return
+		return kept{}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.answers == nil {
-		c.answers = map[string]Answer{}
+	k, ok := c.answers[string(raw)]
+	return k, ok
+}
+
+// keepAnswer keeps k under c, a nil c included, so that [ReadAnswer] and a
+// call that gets an equal body do not decode it again. Where c keeps an
+// equal body already, it returns that one and false, else k and true.
+func (c *calls) keepAnswer(k kept) (kept, bool) {
+	if c == nil {
+		return k, true
 	}
-	c.answers[raw] = ans
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.answers[k.text]; ok {
+		return old, false
+	}
+	if c.answers == nil {
+		c.answers = map[string]kept{}
+	}
+	c.answers[k.text] = k
+	return k, true
 }
 
 // admit adds n, the [decodedCost] of a body read, to what the answers kept
@@ -901,8 +947,8 @@ func (c *calls) release(n int) {
 func (c *calls) keptAnswer(raw string) (Answer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	a, ok := c.answers[raw]
-	return a, ok
+	k, ok := c.answers[raw]
+	return k.ans, ok
 }
 
 // count counts a request sent to the network under c, a nil c included.
