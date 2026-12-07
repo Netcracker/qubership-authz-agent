@@ -23,7 +23,6 @@ package urltext
 import (
 	"fmt"
 	"net/url"
-	"strings"
 
 	"authz-agent/internal/httpclient"
 )
@@ -43,7 +42,7 @@ const (
 	// DoesNotParse hides a URL that [url.Parse] refuses.
 	DoesNotParse
 	// AtOutsideUserinfo hides a URL that holds an @ outside the user
-	// information url.Parse finds.
+	// information url.Parse finds ([httpclient.AtOutsideUserinfo]).
 	AtOutsideUserinfo
 	// UserUnderOtherScheme hides a URL with user information and a scheme
 	// other than http and https.
@@ -65,9 +64,9 @@ func Shown(raw string) (shown string, hidden Reason) {
 	switch {
 	case err != nil:
 		return Hidden, DoesNotParse
-	case atOutsideUserinfo(raw, u):
+	case httpclient.AtOutsideUserinfo(u):
 		return Hidden, AtOutsideUserinfo
-	case u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https":
+	case httpclient.Hidden(u):
 		return Hidden, UserUnderOtherScheme
 	}
 	if _, ok := u.User.Password(); !ok {
@@ -80,24 +79,6 @@ func Shown(raw string) (shown string, hidden Reason) {
 func Text(raw string) string {
 	shown, _ := Shown(raw)
 	return shown
-}
-
-// atOutsideUserinfo reports whether raw, which parses as u, holds an @ that
-// does not belong to the user information of u.
-func atOutsideUserinfo(raw string, u *url.URL) bool {
-	if u.User == nil {
-		return strings.Contains(raw, "@")
-	}
-	// url.Parse finds a user only in an authority, which follows the scheme
-	// and // and ends at the first /, ?, or #; the last @ in it ends the user
-	// information
-	rest := raw
-	if u.Scheme != "" {
-		rest = rest[len(u.Scheme)+len(":"):]
-	}
-	rest = strings.TrimPrefix(rest, "//")
-	end := strings.IndexAny(rest, "/?#")
-	return end >= 0 && strings.Contains(rest[end:], "@")
 }
 
 // AtText returns at as a log line or an error may show it: a url the agent
@@ -118,15 +99,31 @@ func CauseAt(err error, at httpclient.At) error {
 // ErrorAt returns the text of err, an error that [httpclient.Do] returned
 // with at, for a log line or an error that wraps it: a [*url.Error] names
 // at as [AtText] shows it, in place of the url it holds, which may be one
-// a server wrote, and its cause as [CauseAt] shows it. Any other error is
-// returned as it is.
+// a server wrote, and its cause as [CauseAt] shows it. A
+// [*httpclient.RedirectError] names the url that redirected and the
+// Location as AtText shows them, so a refused redirect names the url the
+// agent sent as the other errors of the call do; the error wraps it. Any
+// other error is returned as it is.
 func ErrorAt(err error, at httpclient.At) error {
+	if re, ok := err.(*httpclient.RedirectError); ok {
+		return &redirectError{re: re, text: re.Text(sentText)}
+	}
 	ue, ok := err.(*url.Error)
 	if !ok {
 		return err
 	}
 	return fmt.Errorf("%s %s: %w", ue.Op, AtText(at), CauseAt(ue.Err, at))
 }
+
+// redirectError is the error [ErrorAt] returns for a refused redirect.
+type redirectError struct {
+	re   *httpclient.RedirectError
+	text string
+}
+
+func (e *redirectError) Error() string { return e.text }
+
+func (e *redirectError) Unwrap() error { return e.re }
 
 // Error returns the text of err, an error of an [net/http.Client] call, for a
 // log line or an error that wraps it: a [*url.Error] names its URL as

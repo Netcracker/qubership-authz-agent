@@ -73,10 +73,10 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		{"a route of its origin whose answer breaks off", func(tm *httptest.Server) string { return tm.URL + "/short" },
 			"<tm>: read the answer: unexpected EOF"},
 		{"another port", func(*httptest.Server) string { return elsewhere.URL + "/moved" },
-			"<tm>" + LookupPath + " answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
+			"<tm>" + LookupPath + "?dns=acme answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another host", func(*httptest.Server) string {
 			return strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) + "/moved"
-		}, "<tm>" + LookupPath + " answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
+		}, "<tm>" + LookupPath + "?dns=acme answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
 			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"a route of its origin that answers no HTTP", func(tm *httptest.Server) string { return tm.URL + "/garbled" },
 			"Get <tm>: net/http: HTTP/1.x transport connection broken: malformed HTTP response"},
@@ -87,7 +87,7 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		}, httpclient.HiddenURL + " answered 302 with a redirect to " + httpclient.HiddenURL +
 			", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another port with an @ in the path", func(*httptest.Server) string { return elsewhere.URL + "/m@x" },
-			"<tm>" + LookupPath + " answered 302 with a redirect to " + httpclient.HiddenURL +
+			"<tm>" + LookupPath + "?dns=acme answered 302 with a redirect to " + httpclient.HiddenURL +
 				", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

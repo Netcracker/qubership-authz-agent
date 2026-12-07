@@ -419,7 +419,7 @@ func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 }
 
 // Send makes the call nc.http.send makes for req, under the calls and the
-// HTTP of ctx, for a caller outside a query.
+// [HTTP] in ctx, for a caller outside a query.
 func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 	return httpSend(rego.BuiltinContext{Context: ctx}, req)
 }
@@ -694,7 +694,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	fail := func(outcome string, err error) {
 		h.Log.failed(src, outcome, outcome+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
-				src, at.Text(httpclient.ShownURL), err)
+				src, atText(at, hr.URL), err)
 		})
 	}
 	// timedOut records a call that ended on a deadline and returns its
@@ -710,9 +710,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		// a way of its own, so a warning of a timeout that names no setting
 		// does not hide this one
 		h.Log.failed(src, codeTimeout, codeTimeout+" "+setting+" "+httpclient.Origin(at.URL), func() string {
-			return fmt.Sprintf("%s: the call of %s failed (%s, the %s of the agent), so the PIP fails until a call "+
+			return fmt.Sprintf("%s: the call of %s failed (%s, set by %s), so the PIP fails until a call "+
 				"of it answers; make the service answer within %s, or raise %s if its calls take longer",
-				src, at.Text(httpclient.ShownURL), err, setting, timeout, setting)
+				src, atText(at, hr.URL), err, setting, timeout, setting)
 		})
 		return err
 	}
@@ -740,7 +740,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if !StatusRead(resp.StatusCode) {
 		// the status alone fails the source, so a body that stalls or does
 		// not decode cannot hide it behind a timeout or a transport error
-		h.Log.status(src, resp.StatusCode, at)
+		h.Log.status(src, resp.StatusCode, at, hr.URL)
 		return response(resp, ""), true, "", nil
 	}
 	raw, err := readBody(resp)
@@ -761,7 +761,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers; the "+
 				"agent holds every answer, decoded, until the decision request ends, so make the service return a "+
-				"smaller body, such as only the attributes the policies read", src, at.Text(httpclient.ShownURL), err)
+				"smaller body, such as only the attributes the policies read", src, atText(at, hr.URL), err)
 		})
 		return nil, true, codeTransport, err
 	}
@@ -773,7 +773,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" request "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails for this decision request; make "+
 				"the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer "+
-				"items in one bulk request", src, at.Text(httpclient.ShownURL), err)
+				"items in one bulk request", src, atText(at, hr.URL), err)
 		})
 		return nil, true, codeTransport, err
 	}
@@ -782,7 +782,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	c.keepAnswer(text, ans)
 	failed := ans.Failed
 	if failed {
-		h.Log.body(src, at)
+		h.Log.body(src, at, hr.URL)
 	} else {
 		h.Log.ok(src)
 	}

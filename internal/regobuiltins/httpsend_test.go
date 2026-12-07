@@ -276,7 +276,9 @@ func TestHTTPSend_AFailedCallNamesItsURLWithoutUserOrQuery(t *testing.T) {
 		{"no token", noToken, nil,
 			"http://reader:s3cret@HOST/x?key=q5ecret", "http://HOST/x"},
 		{"a url of the scheme ftp", ownToken, nil,
-			"ftp://reader:s3cret@HOST/x?key=q5ecret", "ftp://HOST/x"},
+			"ftp://HOST/x?key=q5ecret", "ftp://HOST/x"},
+		{"a url of the scheme ftp with user information", ownToken, nil,
+			"ftp://reader:s3cret@HOST/x?key=q5ecret", "<hidden: may hold a password>"},
 		{"a url that does not parse", ownToken, nil,
 			"http://reader:s3cret@HOST:port/x?key=q5ecret", "<hidden: may hold a password>"},
 	}
@@ -1233,10 +1235,10 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 	}
 }
 
-// The warning of a call that the timeout of HTTP ends names its setting and
+// The warning of a call that [HTTP.Timeout] ends names its setting and
 // both ways out, whether the answer or its body is late. A timeout the
-// request names and a deadline its transport reports before the timeout of
-// HTTP passes are no setting of the agent, and their warnings name none.
+// request names and a deadline its transport reports before HTTP.Timeout
+// passes are no setting of the agent, and their warnings name none.
 func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
@@ -1262,18 +1264,18 @@ func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 		call string
 		want string
 	}{
-		{"no answer within the timeout of HTTP", call("/answer", ""), `warn: PIP "subject.a": the call of ` +
-			`http://pip.test/answer failed (no response within 50ms, the AUTHZ_PIP_TIMEOUT of the agent), so the ` +
+		{"no answer within the agent's PIP timeout", call("/answer", ""), `warn: PIP "subject.a": the call of ` +
+			`http://pip.test/answer failed (no response within 50ms, set by AUTHZ_PIP_TIMEOUT), so the ` +
 			`PIP fails until a call of it answers; make the service answer within 50ms, or raise AUTHZ_PIP_TIMEOUT ` +
 			`if its calls take longer`},
-		{"no complete body within the timeout of HTTP", call("/body", ""), `warn: PIP "subject.a": the call ` +
-			`of http://pip.test/body failed (no complete response within 50ms, the AUTHZ_PIP_TIMEOUT of the ` +
-			`agent), so the PIP fails until a call of it answers; make the service answer within 50ms, or raise ` +
+		{"no complete body within the agent's PIP timeout", call("/body", ""), `warn: PIP "subject.a": the call ` +
+			`of http://pip.test/body failed (no complete response within 50ms, set by AUTHZ_PIP_TIMEOUT` +
+			`), so the PIP fails until a call of it answers; make the service answer within 50ms, or raise ` +
 			`AUTHZ_PIP_TIMEOUT if its calls take longer`},
 		{"no answer within the timeout the request names", call("/answer", "40ms"), `warn: PIP "subject.a": ` +
 			`the call of http://pip.test/answer failed (no response within 40ms), so the PIP fails until a call ` +
 			`of it answers`},
-		{"a deadline of the transport before the timeout of HTTP", call("/headers", ""), `warn: PIP ` +
+		{"a deadline of the transport before the agent's PIP timeout", call("/headers", ""), `warn: PIP ` +
 			`"subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the PIP fails ` +
 			`until a call of it answers`},
 	} {
@@ -1321,24 +1323,24 @@ func TestPIPLog_NamesTheOriginOfAURLAFollowedRedirectMade(t *testing.T) {
 			`the service answer JSON, or set the url of the PIP to an address that does`
 	}
 	slow := func(at string) string {
-		return `warn: PIP "subject.a": the call of ` + at + ` failed (no response within 50ms, the AUTHZ_PIP_TIMEOUT ` +
-			`of the agent), so the PIP fails until a call of it answers; make the service answer within 50ms, or ` +
+		return `warn: PIP "subject.a": the call of ` + at + ` failed (no response within 50ms, set by ` +
+			`AUTHZ_PIP_TIMEOUT), so the PIP fails until a call of it answers; make the service answer within 50ms, or ` +
 			`raise AUTHZ_PIP_TIMEOUT if its calls take longer`
-	}
-	followed := func(from, to string) string {
-		return `warn: PIP "subject.a": ` + from + ` redirects to ` + to + `, and the agent follows it; set the url of ` +
-			`the PIP to the address that answers`
 	}
 	shown := followed("http://pip.test/from", "http://pip.test")
 	hidden := followed(httpclient.HiddenURL, httpclient.HiddenURL)
+	// the url a redirect made is shown by its origin, with the url of the
+	// PIP whose call the reader repeats to find its path
+	at := "http://pip.test (after a redirect of http://pip.test/from)"
+	hiddenAt := httpclient.HiddenURL + " (after a redirect of " + httpclient.HiddenURL + ")"
 	for _, tc := range []struct{ name, url, followed, want string }{
-		{"a status other than 200", "/from?to=status", shown, status("http://pip.test")},
-		{"a body that is not JSON", "/from?to=body", shown, body("http://pip.test")},
-		{"no answer within the timeout of HTTP", "/from?to=slow", shown, slow("http://pip.test")},
-		{"a status other than 200 after a url with an @", "/from@x?to=status", hidden, status(httpclient.HiddenURL)},
-		{"a body that is not JSON after a url with an @", "/from@x?to=body", hidden, body(httpclient.HiddenURL)},
-		{"no answer within the timeout of HTTP after a url with an @", "/from@x?to=slow", hidden,
-			slow(httpclient.HiddenURL)},
+		{"a status other than 200", "/from?to=status", shown, status(at)},
+		{"a body that is not JSON", "/from?to=body", shown, body(at)},
+		{"no answer within the agent's PIP timeout", "/from?to=slow", shown, slow(at)},
+		{"a status other than 200 after a url with an @", "/from@x?to=status", hidden, status(hiddenAt)},
+		{"a body that is not JSON after a url with an @", "/from@x?to=body", hidden, body(hiddenAt)},
+		{"no answer within the agent's PIP timeout after a url with an @", "/from@x?to=slow", hidden,
+			slow(hiddenAt)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1357,8 +1359,8 @@ func TestPIPLog_NamesTheOriginOfAURLAFollowedRedirectMade(t *testing.T) {
 	}
 }
 
-// A timeout of HTTP that follows a deadline of the transport at the same
-// origin warns again with its setting: the first warning names none, and
+// A call that [HTTP.Timeout] ends after a deadline of the transport at the
+// same origin warns again with its setting: the first warning names none, and
 // would otherwise stand for both.
 func TestPIPLog_WarnsOfTheSettingAfterATimeoutThatNamesNone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1381,8 +1383,8 @@ func TestPIPLog_WarnsOfTheSettingAfterATimeoutThatNamesNone(t *testing.T) {
 		want := records{
 			`warn: PIP "subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the ` +
 				`PIP fails until a call of it answers`,
-			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 50ms, the ` +
-				`AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service ` +
+			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 50ms, set by ` +
+				`AUTHZ_PIP_TIMEOUT), so the PIP fails until a call of it answers; make the service ` +
 				`answer within 50ms, or raise AUTHZ_PIP_TIMEOUT if its calls take longer`,
 		}
 		if !slices.Equal(log, want) {
@@ -1479,6 +1481,13 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 	}
 }
 
+// followed is the warning of a followed redirect of the call of PIP
+// subject.a from the url from to a url on the origin to.
+func followed(from, to string) string {
+	return `warn: PIP "subject.a": ` + from + ` redirects to a url on ` + to + `, and the agent follows it; set the ` +
+		`url of the PIP to the address that answers, the Location a call of ` + from + ` with the agent's token gets`
+}
+
 // records holds each record written to it, prefixed by its level.
 type records []string
 
@@ -1524,9 +1533,8 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	}
 	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
 	want := records{
-		`warn: PIP "subject.a": ` + srv.URL + `/from redirects to ` + srv.URL + `, and the agent follows it; set the url ` +
-			`of the PIP to the address that answers`,
-		`warn: PIP "subject.a": ` + srv.URL + ` answered 302 with a redirect to ` + away + `, and the agent ` +
+		followed(srv.URL+"/from", srv.URL),
+		`warn: PIP "subject.a": ` + srv.URL + ` (after a redirect of ` + srv.URL + `/start) answered 302 with a redirect to ` + away + `, and the agent ` +
 			`does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers`,
 	}
 	if !slices.Equal(log, want) {
@@ -1555,8 +1563,7 @@ func TestPIPLog_HidesTheURLsOfARedirectThatHoldAnAtOutsideTheirUserInfo(t *testi
 	}
 
 	want := records{
-		`warn: PIP "subject.a": ` + httpclient.HiddenURL + ` redirects to ` + httpclient.HiddenURL + `, and the agent ` +
-			`follows it; set the url of the PIP to the address that answers`,
+		followed(httpclient.HiddenURL, httpclient.HiddenURL),
 		`warn: PIP "subject.a": ` + srv.URL + `/plain answered 302 with a redirect to ` + httpclient.HiddenURL +
 			`, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address ` +
 			`that answers`,
@@ -1659,7 +1666,8 @@ func TestPIPLog_WarnsAboutARedirectWhoseLocationDoesNotParseWithoutQuotingIt(t *
 }
 
 // A warning about a call that failed after a redirect names the origin of
-// the Location that failed, not the url of the PIP.
+// the Location that failed, and the url of the PIP the redirect started
+// from.
 func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
 	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/from" {
@@ -1676,7 +1684,7 @@ func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
 
 	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from", "pip": "subject.a", "raise_error": false})`)
 
-	if want := "the call of " + srv.URL + " failed"; len(log) != 2 || !strings.Contains(log[1], want) {
+	if want := "the call of " + srv.URL + " (after a redirect of " + srv.URL + "/from) failed"; len(log) != 2 || !strings.Contains(log[1], want) {
 		t.Errorf("records = %q, want the warning of the followed redirect and one that holds %q", log, want)
 	}
 }
@@ -1944,10 +1952,6 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 		return `warn: PIP "subject.a": the call of ` + at + ` failed (` + cause + `), so the PIP fails until a call of ` +
 			`it answers`
 	}
-	followed := func(from, to string) string {
-		return `warn: PIP "subject.a": ` + from + ` redirects to ` + to + `, and the agent follows it; set the url of ` +
-			`the PIP to the address that answers`
-	}
 	hidden := httpclient.HiddenURL
 	for _, tc := range []struct {
 		name, url string
@@ -1961,7 +1965,7 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 		{"a refused connection at a url with an @ in its path", "http://127.0.0.1:" + port + "/x@host", hidden,
 			"connection refused", "", hidden},
 		{"a DNS error at a url a redirect made after a url with an @", "http://reader:123/r@host", hidden,
-			"the host name did not resolve", followed(hidden, hidden), hidden},
+			"the host name did not resolve", followed(hidden, hidden), hidden + " (after a redirect of " + hidden + ")"},
 		{"a read of the answer at a url with an @ that breaks off", "http://reader:123/body@host", hidden,
 			"read the response: connection reset by peer", "", hidden},
 		{"an error of a type the agent does not know at a url with an @", "http://reader:123/odd@host", hidden,
@@ -1973,7 +1977,8 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 		{"an error of a type the agent does not know at a url that is shown", "http://pip.test/odd",
 			"http://pip.test/odd", "odd failure at pip.test", "", "http://pip.test/odd"},
 		{"a DNS error at a url a redirect made that is shown", "http://pip.test/r", "http://pip.test/r",
-			"lookup pip.test: no such host", followed("http://pip.test/r", "http://pip.test"), "http://pip.test"},
+			"lookup pip.test: no such host", followed("http://pip.test/r", "http://pip.test"),
+			"http://pip.test (after a redirect of http://pip.test/r)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log records

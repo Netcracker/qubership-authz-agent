@@ -173,7 +173,7 @@ gets no value, and neither does `${subject.id}` in the host or in the fragment. 
 url whose scheme is not `http` or `https`, that names no host, or that does not parse, and for a url that holds, once
 `${subject.id}` is replaced, a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a Unicode space such as U+00A0 or
 U+3000, a control character from U+0080 to U+009F, or a second `#`: a url the legacy service would fail to call. The
-reason under `failures` names the character, as in `the url holds '\u00a0', which a url may not hold`.
+reason under `failures` names the character, as in `the url holds "\u00a0", which a url may not hold`.
 `requestAttributes` are not limited this way: their values go into the JSON body of the request.
 
 ### Status codes and redirects of a PIP
@@ -183,7 +183,9 @@ fails the source, 204 and every other 2xx included: a DENY rule over a failed PI
 `subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
 the source after `PIP resolution failed`, then the status, for example `PIP resolution failed: subject.g; PIP
 "subject.g" answered 204; only 200 is read`. The reason reaches the caller and names no url: the url, without its user
-information, query, and fragment and cut to the length [Limits](#limits) gives, is in a warning of the agent's log.
+information, query, and fragment and cut to the length [Limits](#limits) gives, is in a warning of the agent's log. A
+url that holds an `@` outside its user information, or names a user under a scheme other than `http` and `https`, is
+shown as `<hidden: may hold a password>`, as a setting is.
 
 A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all of these hold:
 
@@ -195,15 +197,16 @@ A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when al
 The agent sends its token on each request it follows. A request that follows a redirect is a GET with the body and the
 `Content-Type` of the call, so a POST answered 303 sends its `requestAttributes` again to the `Location`. A redirect
 that breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
-`another host`, `another port`, `another scheme`, the method and the status, such as
-`POST answered 307, and only a 303 of a request other than GET is followed`, or `more than 5 redirects`, as in
+`another host`, `another port`, `another scheme`, the method, such as `only a 303 of a POST is followed`, or `more
+than 5 redirects`, as in
 `PIP "subject.g": redirect not followed: another host`.
 
 The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
-status, the origin of the `Location`, the condition it breaks, and the setting to change. A url a redirect made is
-shown by its origin alone, since the server that redirected wrote its path. A url that holds an `@` outside its user
+status, the origin of the `Location`, the condition it breaks, and the setting to change. The url the agent sent is
+shown as the other errors of the pull and the lookup show it, with a password masked as `xxxxx`. A url a redirect made
+is shown by its origin alone, since the server that redirected wrote its path. A url that holds an `@` outside its user
 information, in the path, the query, or the fragment, may hold part of a password in what is read as its host. Such a
 url, and every url a redirect made after it, is shown as `<hidden: may hold a password>`, the `Location` of the
 refused redirect included, even on another host. A `Location` counts as such a url also where its `@` is in a dot
@@ -213,10 +216,10 @@ segment that resolving it drops. The error reads as in:
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
 ```
 
-A lookup names its route and `AUTHZ_TENANT_MANAGER_URL`:
+A lookup names its route, the name it looks up, and `AUTHZ_TENANT_MANAGER_URL`:
 
 ```text
-http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
+http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants?dns=acme answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
 ```
 
 A fetch or a lookup that fails otherwise names the url that failed, shown by the same rule. Where that url is hidden,
@@ -240,16 +243,24 @@ writes the warning that section shows. The warning of a timeout that `AUTHZ_PIP_
 what to change:
 
 ```text
-PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (no response within 2s, the AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service answer within 2s, or raise AUTHZ_PIP_TIMEOUT if its calls take longer
+PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (no response within 2s, set by AUTHZ_PIP_TIMEOUT), so the PIP fails until a call of it answers; make the service answer within 2s, or raise AUTHZ_PIP_TIMEOUT if its calls take longer
 ```
 
 The warning of a redirect the agent does not follow names the url that answered with it, the status, and the origin of
 the `Location`. The url of the PIP is shown without its user information, query, and fragment, and a url a redirect
-made by its origin alone. A url the pull hides is hidden by the same rule, and the cause of a failure beside it names
+made by its origin alone, followed by the url of the PIP it was reached from, as in `http://pip:8080 (after a redirect
+of http://pip:8080/groups)`. A url the pull hides is hidden by the same rule, and the cause of a failure beside it names
 only the kind of failure:
 
 ```text
 PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
+```
+
+A redirect the agent follows writes a warning too, once for each PIP and origin of the `Location`. Since it names only
+that origin, it says where to read the address:
+
+```text
+PIP "subject.g" of tenant "default": http://pip:8080/groups redirects to a url on http://pip:8080, and the agent follows it; set the url of the PIP to the address that answers, the Location a call of http://pip:8080/groups with the agent's token gets
 ```
 
 A call of that PIP that answers 200 after a warning writes an informational record. A way of failing is the outcome and

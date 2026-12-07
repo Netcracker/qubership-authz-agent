@@ -760,7 +760,8 @@ func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 		{"a source that does not answer", "http://reader:s3cret@" + dead, "Get http://reader:xxxxx@" + dead + "/x: "},
 		{"a refused redirect to a Location with a password",
 			strings.Replace(redirecting.URL, "http://", "http://reader:s3cret@", 1),
-			redirecting.URL + "/x answered 302 with a redirect to http://" + dead + ", which is not followed: "},
+			strings.Replace(redirecting.URL, "http://", "http://reader:xxxxx@", 1) + "/x answered 302 with a redirect to http://" +
+				dead + ", which is not followed: "},
 		{"a source URL that does not parse", "http://reader:s3cret@h:port/",
 			"get /x from the source: the source URL does not parse"},
 		{"a password that starts with #", "http://reader:#s3cret@" + dead, "Get " + urltext.Hidden + ": "},

@@ -49,12 +49,12 @@ func TestPIPLog_BoundsTheRecordsOfAPIPThatSwitchesState(t *testing.T) {
 	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 
 	for range 1000 {
-		r.status(a, http.StatusNotFound, at)
+		r.status(a, http.StatusNotFound, at, at.URL)
 		r.ok(a)
 		r.failed(a, codeTimeout, "timeout http://pip.example", func() string { return "timeout" })
 	}
 	advance(recordInterval)
-	r.status(a, http.StatusNotFound, at)
+	r.status(a, http.StatusNotFound, at, at.URL)
 
 	notFound := `warn: PIP "subject.a": http://pip.example/a answered 404, and the agent reads only 200, so the PIP ` +
 		`fails; make the service answer 200, or set the url of the PIP to an address that does`
@@ -198,19 +198,19 @@ func TestPIPLog_WritesARecordDueInsideTheIntervalAtTheFirstCallAfterIt(t *testin
 	a := source{pip: "subject.a"}
 	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 
-	r.status(a, http.StatusNotFound, at)
+	r.status(a, http.StatusNotFound, at, at.URL)
 	r.ok(a)
 	r.failed(a, codeTimeout, "timeout http://pip.example", func() string { return "timeout" })
 	advance(recordInterval - time.Nanosecond)
 	r.ok(a)
-	r.status(a, http.StatusNotFound, at)
+	r.status(a, http.StatusNotFound, at, at.URL)
 	r.ok(a)
 	if len(log) != 3 {
 		t.Errorf("records a nanosecond before the interval ends =\n%s\nwant the 3 written at its start",
 			strings.Join(log, "\n"))
 	}
 	advance(time.Nanosecond)
-	r.status(a, http.StatusNotFound, at)
+	r.status(a, http.StatusNotFound, at, at.URL)
 	r.ok(a)
 
 	answers := `info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure logged earlier`
@@ -255,7 +255,7 @@ func TestPIPLog_WarnsForNoNewSourcePastMaxWarned(t *testing.T) {
 	stoppedClock(r)
 	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 	for i := range maxWarned + 1 {
-		r.status(source{pip: "subject.p" + strconv.Itoa(i)}, http.StatusNotFound, at)
+		r.status(source{pip: "subject.p" + strconv.Itoa(i)}, http.StatusNotFound, at, at.URL)
 	}
 
 	if got := len(log); got != maxWarned {
