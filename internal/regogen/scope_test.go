@@ -137,7 +137,7 @@ func TestScopeAnswer_ReadsOneGrantPerPolicy(t *testing.T) {
 		{"302", entAnswer(302, `{"permissionScope": []}`), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := scopeAnswer(rego.BuiltinContext{}, tc.resp)
+			got, ok, _ := scopeAnswer(rego.BuiltinContext{}, tc.resp)
 			if ok != tc.ok || ok && !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("scopeAnswer = %v, %t; want %v, %t", got, ok, tc.want, tc.ok)
 			}
@@ -167,7 +167,7 @@ func TestScopeAnswer_FailsOverTheLimitOfPolicies(t *testing.T) {
 		{"10001 policies over two scopes", []int{5000, 5001}, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := scopeAnswer(rego.BuiltinContext{}, answer(tc.perScope...))
+			got, ok, _ := scopeAnswer(rego.BuiltinContext{}, answer(tc.perScope...))
 			passes := len(got)
 			if !ok {
 				passes = -1
@@ -347,6 +347,84 @@ func TestAConditionOverAPermissionScopePIPByItsNameFailsItsLeaf(t *testing.T) {
 			m.ResolveSubject(&req)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow for %q = %t, want %t", tc.condition, got, tc.want)
+			}
+		})
+	}
+}
+
+// An answer of status 200 that fails the scope writes one warning that names
+// what is at fault: a body the agent cannot read as a permission scope, more
+// than maxScopePasses policies, or more than maxScopeValues pass values. The
+// call stays counted under the outcome ok, and a second request with the same
+// answer writes no second warning. A failed status writes only the warning
+// nc.http.send writes for it, and a scope the agent reads writes none.
+func TestReadScope_WarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
+	policies := func(n int) string {
+		return `{"permissionScope": [{"policies": [` + strings.Repeat(`{"scopeItems": []},`, n-1) +
+			`{"scopeItems": []}]}]}`
+	}
+	keys := func(n int) string {
+		var ors []string
+		for k := range n {
+			ors = append(ors, fmt.Sprintf("subject.permissionScope.k%d CONTAINS 'd'", k))
+		}
+		return strings.Join(ors, " OR ")
+	}
+	perKeys := maxScopeValues / 10000
+	for _, tc := range []struct {
+		name, condition, body string
+		status                int
+		failed                bool
+		warning               string
+	}{
+		{"no body", keys(1), "", http.StatusOK, true, "answered 200 with no body"},
+		{"a body with no permissionScope", keys(1), `{}`, http.StatusOK, true, "with a body with no member permissionScope"},
+		{"one policy more than the limit", keys(1), policies(maxScopePasses + 1), http.StatusOK, true,
+			fmt.Sprintf("with more than %d policies", maxScopePasses)},
+		{"one scope key more than the values allow", keys(perKeys + 1), policies(10000), http.StatusOK, true,
+			fmt.Sprintf("with 10000 policies, which make %d values", 10000*(perKeys+1))},
+		{"as many values as allowed", keys(perKeys), policies(10000), http.StatusOK, false, ""},
+		{"as many policies as allowed and no scope key read", "resource.domain == 'd'", policies(maxScopePasses),
+			http.StatusOK, false, ""},
+		{"status 503", keys(1), `{}`, http.StatusServiceUnavailable, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			var log warnings
+			pipLog := regobuiltins.NewPIPLog(&log)
+			tree := iterateTree(t, "DENY_UNLESS_PERMIT", tc.condition)
+			tree.PIPs = append(tree.PIPs, &policyir.PIP{Name: ScopePIP, Type: policyir.PIPPermissionScope, URL: srv.URL})
+			m, err := Generate(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			for range 2 {
+				h := &regobuiltins.HTTP{Token: own, Log: pipLog}
+				req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+				if s := m.ReadScope(regobuiltins.WithCalls(h.Context(context.Background())), &req); s.Failed != tc.failed {
+					t.Fatalf("ReadScope failed = %t, want %t", s.Failed, tc.failed)
+				}
+			}
+			var unread []string
+			for _, w := range log {
+				if strings.Contains(w, "answered 200 with") {
+					unread = append(unread, w)
+				}
+			}
+			switch {
+			case tc.warning == "" && len(unread) != 0:
+				t.Errorf("warnings = %q, want none of an answer of status 200", unread)
+			case tc.warning != "" && (len(unread) != 1 || !strings.Contains(unread[0], tc.warning)):
+				t.Errorf("warnings = %q, want one that holds %q", unread, tc.warning)
+			}
+			if tc.status == http.StatusOK {
+				if got := pipCallCount(t, pipLog, ScopePIP, "ok"); got != 2 {
+					t.Errorf("authz_agent_pip_calls_total{outcome=\"ok\"} = %v, want 2", got)
+				}
 			}
 		})
 	}

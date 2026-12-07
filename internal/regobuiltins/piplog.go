@@ -262,22 +262,59 @@ func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 	if warn == nil || r.log == nil {
 		return
 	}
-	r.mu.Lock()
-	write := false
-	if st := r.state(src, true); st != nil && st.reported != way {
-		timed := way
-		if _, ok := st.warned[way]; !ok && len(st.warned) >= maxWays {
-			timed = ""
-		}
-		now := r.now()
-		if last, ok := st.warned[timed]; !ok || now.Sub(last) >= recordInterval {
-			write = true
-			st.reported, st.warned[timed] = way, now
-		}
-	}
-	r.mu.Unlock()
-	if write {
+	if r.due(src, way, true) {
 		r.log.Warnf("%s", warn())
+	}
+}
+
+// due reports whether a warning of src about way is due: at most one per
+// recordInterval for each way, and past maxWays ways of src one per
+// recordInterval for the rest together; past maxWarned sources a new one
+// gets none. Where report is set, a warning is due only where the last
+// record of src did not report way, and way becomes what it reported.
+func (r *PIPLog) due(src source, way string, report bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.state(src, true)
+	if st == nil || report && st.reported == way {
+		return false
+	}
+	timed := way
+	if _, ok := st.warned[way]; !ok && len(st.warned) >= maxWays {
+		timed = ""
+	}
+	now := r.now()
+	if last, ok := st.warned[timed]; ok && now.Sub(last) < recordInterval {
+		return false
+	}
+	st.warned[timed] = now
+	if report {
+		st.reported = way
+	}
+	return true
+}
+
+// unreadAnswer warns that src answered a call with status 200 and an answer
+// its caller cannot read, of the kind way, for why ([PIPLog.due]). It counts
+// nothing, since the call was counted ok, and leaves what the last record of
+// src reported as it is, so the next ok call writes no record of recovery.
+func (r *PIPLog) unreadAnswer(src source, way, why string) {
+	if r == nil || r.log == nil || !r.due(src, "answer "+way, false) {
+		return
+	}
+	r.log.Warnf("%s: %s", src, why)
+}
+
+// NoteUnreadAnswer notes under ctx that pip answered a call with status 200
+// and an answer its caller cannot read, so the caller fails pip: the
+// [PIPLog] of the [HTTP] in ctx warns, at most once per recordInterval for
+// each pip and way. way names the kind of reason and is one of a few fixed
+// texts the caller chooses; why is the warning after the name of the source,
+// with what the operator can change. The call stays counted under the
+// outcome ok, as [Send] counted it.
+func NoteUnreadAnswer(ctx context.Context, pip, way, why string) {
+	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
+		h.Log.unreadAnswer(sourceOf(ctx, pip), way, why)
 	}
 }
 
