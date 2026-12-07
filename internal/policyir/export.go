@@ -114,11 +114,12 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // The export can show a tenant the sets and the PIP declarations of another
 // tenant under its own tenantId, and nothing in the export tells them apart
 // from the tenant's own. The tree keeps such an element apart instead of
-// failing the tenant. A top-level set becomes [PolicySet.Isolated] when another
-// top-level set of the tenant that applies has the same policySetId, or when a
-// policy, a rule, or a nested set in it names another
-// tenant. Such a set is read only to its policySetId, name, domain, externalId,
-// and target; no other key of it fails the tenant or is listed as dropped.
+// failing the tenant. A top-level set that applies becomes
+// [PolicySet.Isolated] when the tenant has another top-level set that applies
+// and has the same policySetId, or when a policy, a rule, or a nested set in it
+// names another tenant. Such a set is read only to its policySetId, name,
+// domain, externalId, and target; no other key of it fails the tenant or is
+// listed as dropped.
 // Top-level sets of one tenant and policySetId that are all identical are read
 // as the first of them, since whichever is the tenant's own decides alike. A
 // PIP name the tenant declares more than once becomes one declaration with
@@ -140,9 +141,9 @@ func (e *ElementError) Unwrap() error { return e.Err }
 // own target gets the target true. So does a set or a policy the agent does not
 // evaluate for another reason, isolated or with [PolicySet.AlwaysFails], whose
 // target holds a form [Tree.Unsupported] would list or a condition form the
-// reader refuses. The tree keeps any other target
-// of such a node, and the generator makes the target true where it does not
-// translate it. Each isolation is listed in [Export.Dropped].
+// reader refuses. The tree keeps any other target of such a node, and the
+// generator makes the target true where it does not translate it. Each
+// isolation is listed in [Export.Dropped].
 //
 // Every top-level set applies except one whose status is INACTIVE, DRAFT, or
 // ARCHIVED, whatever its type; a nested set applies in any status. A

@@ -90,8 +90,9 @@ type Snapshot struct {
 	treeKey policyir.Key
 	q       *queries
 	// failing names the parts of Module that the agent cannot evaluate and
-	// a check request reads, sorted, and failingReason is the reason of a denial that rests on them
-	// alone; failingOnce builds both at the first denial that needs them.
+	// a check request reads, sorted, and failingReason is the reason of a
+	// denial that rests on them alone; failingOnce builds both at the first
+	// denial that needs them.
 	failing       []string
 	failingReason string
 	failingOnce   sync.Once
@@ -101,8 +102,7 @@ type Snapshot struct {
 // s.Module that the agent cannot evaluate, as /health lists them under
 // failures: a PIP by its name, a policy as "policy <id>", and a set as
 // "set <id>", sorted and without duplicates. A part only check/filter
-// reads is not among them. The slice is shared and
-// must not be changed.
+// reads is not among them. The slice is shared and must not be changed.
 func (s *Snapshot) failingParts() []string {
 	s.failingOnce.Do(func() {
 		for _, f := range s.Module.Failures {

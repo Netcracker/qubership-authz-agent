@@ -674,9 +674,9 @@ func TestFromRegularIsolatesASetWithAnElementOfAnotherTenant(t *testing.T) {
 // tells the two apart. A top-level set that applies is isolated when the tenant
 // has another top-level set of its policySetId that applies, unless every such
 // set is identical to the first, which is then read alone; a set whose status
-// drops it is not read and isolates nothing. Identical means equal in every field and in the unknown keys, with the
-// spaces around a text cut. A set of the same policySetId in another tenant is
-// read as usual.
+// drops it is not read and isolates nothing. Identical means equal in every
+// field and in the unknown keys, with the spaces around a text cut. A set of
+// the same policySetId in another tenant is read as usual.
 func TestFromRegularIsolatesTheSetsOfAPolicySetIdATenantHasTwice(t *testing.T) {
 	t.Parallel()
 
