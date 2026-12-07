@@ -25,9 +25,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // bulkAnswerModule generates the module of condition over the GENERAL PIP
@@ -144,5 +146,186 @@ func TestEachItemThatReadsTheSharedAnswerOfAFailedSourceNotesIt(t *testing.T) {
 		if got := regobuiltins.FailedPIPs(ctx); !slices.Contains(got, entitlementsPIP) {
 			t.Errorf("failed PIPs of item %d = %q, want them to hold %q", i, got, entitlementsPIP)
 		}
+	}
+}
+
+// echoBulk returns the module of condition over the GENERAL PIP subject.g,
+// whose call sends resource.a, and the bulk request of the service account,
+// with a server that answers each call with answer(resource.a).
+func echoBulk(t *testing.T, condition string, answer func(a string) string) (*Bulk, rego.PreparedEvalQuery, *regobuiltins.HTTP) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RequestAttributes struct{ R string } `json:"requestAttributes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(answer(body.RequestAttributes.R)))
+	}))
+	t.Cleanup(srv.Close)
+	m, pq := bulkAnswerModule(t, condition,
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`", "requestAttributes": {"r": "${resource.a}"}}`)
+	return serviceBulk(t, m, ""), pq, &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
+}
+
+// The items of a bulk request whose calls differ but get equal bodies share
+// one record of the answer, so the records the request keeps grow with the
+// bodies, not with the items: five items with five calls answered ["K1"]
+// keep one record. Five calls answered five bodies keep five.
+func TestTheItemsOfABulkRequestShareTheRecordOfAnEqualBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(a string) string
+		want   int
+	}{
+		{"equal bodies", func(string) string { return `["K1"]` }, 1},
+		{"distinct bodies", func(a string) string { return `["K1", "` + a + `"]` }, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, pq, h := echoBulk(t, "subject.g CONTAINS resource.b", tc.answer)
+			ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+			for i := range 5 {
+				body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "r%d", "b": "k1"}}`, i)
+				if !evalBulkItem(t, pq, b, ctx, body) {
+					t.Errorf("allow of the item %s = false, want true", body)
+				}
+			}
+			if got := len(b.answers); got != tc.want {
+				t.Errorf("records the bulk request keeps = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// The records a bulk request keeps count against the memory of its
+// answers: once the records of large distinct answers fill it, the next
+// item whose record would not fit is denied, its source noted as failed,
+// with a warning, while the items before it stand.
+func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
+	keys := make([]string, 5000)
+	for i := range keys {
+		keys[i] = fmt.Sprintf(`"k%06d"`, i)
+	}
+	list := strings.Join(keys, ",")
+	b, pq, h := echoBulk(t, "subject.g CONTAINS resource.b", func(a string) string { return `["` + a + `",` + list + `]` })
+	var warned atomic.Int32
+	h.Log = regobuiltins.NewPIPLog(warnCounter{&warned})
+	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+	denied := -1
+	for i := range 40 {
+		body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "r%d", "b": "r%d"}}`, i, i)
+		if !evalBulkItem(t, pq, b, ctx, body) {
+			denied = i
+			break
+		}
+	}
+	if denied <= 0 {
+		t.Fatalf("first item denied = %d, want an item after the first: the records fill the memory of the request", denied)
+	}
+	if got := regobuiltins.FailedPIPs(ctx); !slices.Contains(got, "subject.g") {
+		t.Errorf("failed PIPs after item %d = %q, want them to hold subject.g", denied, got)
+	}
+	if warned.Load() == 0 {
+		t.Errorf("warnings after item %d = 0, want one that the records do not fit", denied)
+	}
+}
+
+// warnCounter counts the warnings written to it.
+type warnCounter struct{ n *atomic.Int32 }
+
+func (warnCounter) Infof(string, ...any) {}
+func (w warnCounter) Warnf(format string, _ ...any) {
+	if strings.Contains(format, "%s: %s") {
+		w.n.Add(1)
+	}
+}
+
+// TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body checks which
+// answers share a record by the identity of their body: an answer of status
+// 200 with a body that is not empty, for the same builtin and options. Every
+// other answer keeps the record of its own call.
+func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) {
+	body := strings.Repeat(`{"a": 1}`, 2)
+	resp := func(fields string) *ast.Term {
+		o := ast.MustParseTerm(`{` + fields + `}`).Value.(ast.Object)
+		o.Insert(ast.StringTerm("raw_body"), ast.StringTerm(body))
+		return ast.NewTerm(o)
+	}
+	ok := resp(`"status_code": 200`)
+	q1 := ast.MustParseTerm(`{"url": "http://pip.test/1"}`)
+	q2 := ast.MustParseTerm(`{"url": "http://pip.test/2"}`)
+	opts := ast.MustParseTerm(`{"read": "subject.g"}`)
+	b := &Bulk{}
+
+	k1, text := b.recordKey("nc.pip.record", q1, ok, opts)
+	if text != body {
+		t.Fatalf("body of the key of a status 200 answer = %q, want %q", text, body)
+	}
+	if k2, _ := b.recordKey("nc.pip.record", q2, ok, opts); k2 != k1 {
+		t.Errorf("keys of two calls with one status 200 body = %q and %q, want equal", k1, k2)
+	}
+	for _, tc := range []struct {
+		name   string
+		fn     string
+		resp   *ast.Term
+		opts   string
+		byBody bool
+	}{
+		{"other options", "nc.pip.record", ok, `{"read": "subject.h"}`, true},
+		{"another builtin", "nc.ent.record", ok, `{"read": "subject.g"}`, true},
+		{"status 500", "nc.pip.record", resp(`"status_code": 500`), `{"read": "subject.g"}`, false},
+		{"an error member", "nc.pip.record", resp(`"status_code": 200, "error": {"code": "x"}`), `{"read": "subject.g"}`, false},
+		{"an empty body", "nc.pip.record", ast.MustParseTerm(`{"status_code": 200, "raw_body": ""}`), `{"read": "subject.g"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := ast.MustParseTerm(tc.opts)
+			k, text := b.recordKey(tc.fn, q1, tc.resp, o)
+			if k == k1 {
+				t.Errorf("key = %q, the key of the status 200 answer with the options %v", k, opts)
+			}
+			if got := text != ""; got != tc.byBody {
+				t.Errorf("keyed by body = %v, want %v (key %q)", got, tc.byBody, k)
+			}
+			if !tc.byBody {
+				if k2, _ := b.recordKey(tc.fn, q2, tc.resp, o); k2 == k {
+					t.Errorf("keys of two calls with this answer = %q, want different", k)
+				}
+			}
+		})
+	}
+}
+
+// TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce checks two
+// items that miss one key at the same time: the second item to finish
+// returns the record the first kept and gives its own charge back, so the
+// request is charged one record. The second build runs inside the first, so
+// that the inner call keeps its record first.
+func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) {
+	// the limit of internal/regobuiltins.maxRequestDecoded
+	const limit = 128 << 20
+	ctx := regobuiltins.WithCalls(context.Background())
+	b := &Bulk{}
+	refused := func(func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
+	build := func(func()) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
+	var inner *ast.Term
+	outer, err := b.answer(ctx, "k", "", "subject.g", func() {}, func(f func()) (Record, error) {
+		var err error
+		inner, err = b.answer(ctx, "k", "", "subject.g", func() {}, build, refused)
+		if err != nil {
+			return Record{}, err
+		}
+		return build(f)
+	}, refused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inner == nil || outer != inner {
+		t.Errorf("records of the two items = %v at %p and %v at %p, want the one kept first", outer, outer, inner, inner)
+	}
+	cost := termCost(inner)
+	if !regobuiltins.Charge(ctx, "subject.g", limit-cost) {
+		t.Errorf("the rest of the limit after the two items, %d bytes, was refused: the record was charged more than once", limit-cost)
 	}
 }

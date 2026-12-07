@@ -64,18 +64,23 @@ const maxResponseBody = 8 << 20
 // keeps under the cache of one decision request ([WithCalls]) may take
 // together, as [decodedCost] estimates it before a body is decoded: a call
 // whose body would take the sum past it fails with the outcome too_big, and
-// the answers kept before it stand. Which of several calls made at once fails
-// is the one whose body is read last. A body equal to one kept, or to one
-// that another call is decoding, counts once and is decoded once, whichever
-// call got it. A body the limit refuses is not kept and not counted; a body
-// that does not decode is kept as its text and counts as its length. While a
-// body is decoded it counts its whole estimate, so a call whose different
-// body is read in that time can fail where it would fit once the decoding
-// fails. The estimate counts the text of a body and one decoded copy; a
-// reader that decodes the body again outside the cache holds a copy it does
-// not count. A call outside such a cache keeps no answer and is bounded by
-// maxResponseBody alone. The bound is on the answers kept, not on the memory
-// a body takes while it is decoded.
+// the answers kept before it stand. Of several calls made at once, the one
+// that fails is the one that reserves its estimate when too little of the
+// limit is left, which depends on when each call ends reading and estimating
+// its body, not on the order in which the bodies arrive. A body equal to one
+// kept, or to one that another call is decoding, counts once and is decoded
+// once, whichever call got it. A body the limit refuses is not kept and not
+// counted; a body that does not decode is kept as its text and counts as its
+// length. While a body is decoded it counts its whole estimate, so a call
+// whose different body is read in that time can fail where it would fit once
+// the decoding fails. The estimate counts the text of a body and one decoded
+// copy; a reader that decodes the body again outside the cache holds a copy
+// it does not count. A call outside such a cache keeps no answer and is
+// bounded by maxResponseBody alone. The bound is on the answers kept, not on
+// the memory a body takes while it is decoded. The records the items of a
+// bulk request derive from the answers and share count against the limit too,
+// as [Charge] adds them: a record the limit refuses fails its source for each
+// item that reads it.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxRequestDecoded = 128 << 20
@@ -716,6 +721,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	// query is the context of the query, which a wait for the decoding of
+	// an equal body reads: that wait is not the call's own
+	query := ctx
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errCallTimeout)
 	defer cancel()
 	// abandoned reports whether err, an error of the call, is the end of
@@ -841,7 +849,12 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
-	k, admitted := c.answer(raw)
+	k, admitted, err := c.answer(query, raw)
+	if err != nil {
+		// the query ended while an equal body was decoded for another call:
+		// no outcome, as for a body whose reading the query ended
+		return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", err)}
+	}
 	if !admitted {
 		err := fmt.Errorf("the answers of this decision request would take over %d MiB of memory together, the "+
 			"most the agent keeps for one request", maxRequestDecoded>>20)
@@ -888,17 +901,21 @@ type flight struct {
 // reports whether [maxRequestDecoded] admits it. A body equal to one c keeps,
 // or to one another call is decoding, is neither counted nor decoded again:
 // the call takes that text and answer, or waits for the decoding to end.
-// Where the budget refused that body, the call tries the budget itself. A nil
-// c decodes raw and admits it.
-func (c *calls) answer(raw []byte) (kept, bool) {
+// Where the budget refused that body, the call tries the budget itself. A
+// wait ends with the cause of query where query ends first, and the decoding
+// goes on for the call that does it. A nil c decodes raw and admits it.
+func (c *calls) answer(query context.Context, raw []byte) (kept, bool, error) {
 	if c == nil {
-		return kept{text: string(raw), ans: answerOf(raw)}, true
+		return kept{text: string(raw), ans: answerOf(raw)}, true, nil
 	}
 	for {
+		if query.Err() != nil {
+			return kept{}, false, context.Cause(query)
+		}
 		c.mu.Lock()
 		if k, ok := c.answers[string(raw)]; ok {
 			c.mu.Unlock()
-			return k, true
+			return k, true, nil
 		}
 		f, decoding := c.inflight[string(raw)]
 		if !decoding {
@@ -909,14 +926,44 @@ func (c *calls) answer(raw []byte) (kept, bool) {
 			}
 			c.inflight[text] = f
 			c.mu.Unlock()
-			return c.decode(text, raw, f)
+			k, ok := c.decode(text, raw, f)
+			return k, ok, nil
 		}
 		c.mu.Unlock()
-		<-f.done
+		select {
+		case <-f.done:
+		case <-query.Done():
+			return kept{}, false, context.Cause(query)
+		}
 		if f.ok {
-			return f.k, true
+			return f.k, true, nil
 		}
 	}
+}
+
+// Charge adds n bytes, the memory of what a caller derives from an answer
+// of pip and keeps until the decision request ends, to what the cache of
+// calls of ctx counts against [maxRequestDecoded], and reports whether the
+// sum stays within it. n that would take it past is not added, and the
+// [PIPLog] of the [HTTP] in ctx warns that pip fails for the request, as
+// [NoteUnreadAnswer] does. A ctx without such a cache admits every n.
+func Charge(ctx context.Context, pip string, n int) bool {
+	c, _ := ctx.Value(callsKey{}).(*calls)
+	if c.admit(n) {
+		return true
+	}
+	NoteUnreadAnswer(ctx, pip, "too_big record", fmt.Sprintf("the records the agent derives from the answers of "+
+		"this decision request would take over %d MiB of memory together, so the PIP fails for this request; "+
+		"make the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer items "+
+		"in one bulk request", maxRequestDecoded>>20))
+	return false
+}
+
+// Uncharge takes n bytes that [Charge] added under ctx back from the sum,
+// for what the caller derived and then dropped.
+func Uncharge(ctx context.Context, n int) {
+	c, _ := ctx.Value(callsKey{}).(*calls)
+	c.release(n)
 }
 
 // decode counts raw, whose text is text, against [maxRequestDecoded],

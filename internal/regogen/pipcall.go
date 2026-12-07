@@ -840,23 +840,29 @@ func pipRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q)).term(), nil
 			}
-			return answerRecord(bctx, q, opts, func(failed func()) (rec Record, err error) {
+			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, func(failed func()) (rec Record, err error) {
 				v, err := pipResolve(bctx, resp, jp)
 				if err != nil {
 					return rec, err
 				}
 				return sourceRecord(r, v, failed), nil
+			}, func(failed func()) (Record, error) {
+				return sourceRecord(r, Resolved{State: spectables.StateError}, failed), nil
 			})
 		})
 }
 
-// answerRecord returns the term of the record build makes of the answer to
-// the call q, read with opts. For an item of a bulk request the items that
-// send the same call share one record ([Bulk.answer]), and build may run more
-// than once when items miss it at the same time; otherwise it is built for
-// the query. build is given what notes the source as failed.
-func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
-	build func(failed func()) (Record, error)) (*ast.Term, error) {
+// answerRecord returns the term of the record build makes of resp, the
+// answer to the call q, read with opts by the built-in fn. For an item of a
+// bulk request the items whose calls get one answer share one record
+// ([Bulk.answer]), which counts against the memory of the decision request,
+// and refused makes the record of a source that fails where it does not
+// fit; build may run more than once when items miss it at the same time.
+// Otherwise the record is built for the query and dropped with it, one for
+// each read the generated module makes, and is not counted. build and
+// refused are given what notes the source as failed.
+func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
+	build, refused func(failed func()) (Record, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
 	in, _ := bctx.Context.Value(inputKey{}).(*Input)
 	if in == nil || in.bulk == nil {
@@ -866,7 +872,12 @@ func answerRecord(bctx rego.BuiltinContext, q, opts *ast.Term,
 		}
 		return rec.term(), nil
 	}
-	return in.bulk.answer(in.bulk.callKey(q, opts), failed, build)
+	var pip ast.String
+	if t := q.Get(ast.StringTerm("pip")); t != nil {
+		pip, _ = t.Value.(ast.String)
+	}
+	key, body := in.bulk.recordKey(fn, q, resp, opts)
+	return in.bulk.answer(bctx.Context, key, body, string(pip), failed, build, refused)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of

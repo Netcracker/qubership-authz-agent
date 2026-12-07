@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -2275,3 +2276,86 @@ type discard struct{}
 
 func (discard) Infof(string, ...any) {}
 func (discard) Warnf(string, ...any) {}
+
+// TestHTTPSend_AWaitForTheDecodingOfAnEqualBodyEndsWithItsQuery checks that a
+// call waiting for another call to decode an equal body returns as soon as
+// its own query ends, with no outcome, while the other call goes on and
+// keeps its answer.
+func TestHTTPSend_AWaitForTheDecodingOfAnEqualBodyEndsWithItsQuery(t *testing.T) {
+	const body = `{"a": 1}`
+	synctest.Test(t, func(t *testing.T) {
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return answer(r, body), nil
+		})
+		var decodes atomic.Int32
+		decoding := make(chan struct{})
+		release := sync.OnceFunc(func() { close(decoding) })
+		decode := decodeBody
+		decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+			decodes.Add(1)
+			<-decoding
+			return decode(raw)
+		}
+		// the leader leaves the hook before the bubble ends, whatever fails
+		t.Cleanup(func() { release(); decodeBody = decode })
+		pipLog := NewPIPLog(discard{})
+		ctx := WithCalls((&HTTP{Token: ownToken, Transport: rt, Log: pipLog}).Context(context.Background()))
+
+		var leader *ast.Term
+		var leaderErr error
+		leaderDone := make(chan struct{})
+		go func() {
+			defer close(leaderDone)
+			leader, leaderErr = Send(ctx, ast.MustParseTerm(`{"url": "http://pip.test/a", "pip": "subject.a"}`))
+		}()
+		synctest.Wait() // the leader decodes the body
+		if n := decodes.Load(); n != 1 {
+			t.Fatalf("decodings started = %d, want 1, the leader's", n)
+		}
+
+		query, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var followerErr error
+		followerDone := make(chan struct{})
+		go func() {
+			defer close(followerDone)
+			_, followerErr = Send(query, ast.MustParseTerm(`{"url": "http://pip.test/b", "pip": "subject.b"}`))
+		}()
+		synctest.Wait() // the follower waits for the leader's decoding
+		cancel()
+		synctest.Wait()
+		select {
+		case <-followerDone:
+		default:
+			t.Fatal("the call whose query ended still waits for the decoding of another call")
+		}
+		if followerErr == nil || !strings.Contains(followerErr.Error(), "the query ended first") {
+			t.Errorf("error of the call whose query ended = %v, want one saying the query ended first", followerErr)
+		}
+		select {
+		case <-leaderDone:
+			t.Fatal("the leader returned before its decoding was released")
+		default:
+		}
+
+		release()
+		<-leaderDone
+		if leaderErr != nil || leader == nil || leader.Get(ast.StringTerm("status_code")).String() != "200" {
+			t.Errorf("call of subject.a = %v, %v, want status 200", leader, leaderErr)
+		}
+		if n := decodes.Load(); n != 1 {
+			t.Errorf("decodings = %d, want 1", n)
+		}
+		for _, outcome := range []string{outcomeOK, outcomeStatus, outcomeBody, outcomeTooBig, outcomeURL} {
+			if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.b", outcome)); got != 0 {
+				t.Errorf(`authz_agent_pip_calls_total{pip="subject.b", outcome=%q} = %v, want 0`, outcome, got)
+			}
+		}
+		if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.a", outcomeOK)); got != 1 {
+			t.Errorf(`authz_agent_pip_calls_total{pip="subject.a", outcome="ok"} = %v, want 1`, got)
+		}
+		if failed := FailedPIPs(ctx); slices.Contains(failed, "subject.b") {
+			t.Errorf("FailedPIPs = %v, want no subject.b, whose query ended", failed)
+		}
+	})
+}
