@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -192,44 +193,81 @@ func TestTheItemsOfABulkRequestShareTheRecordOfAnEqualBody(t *testing.T) {
 					t.Errorf("allow of the item %s = false, want true", body)
 				}
 			}
-			if got := len(b.answers); got != tc.want {
+			if got := len(b.records.answers); got != tc.want {
 				t.Errorf("records the bulk request keeps = %d, want %d", got, tc.want)
 			}
 		})
 	}
 }
 
-// The records a bulk request keeps count against the memory of its
-// answers: once the records of large distinct answers fill it, the next
-// item whose record would not fit is denied, its source noted as failed,
-// with a warning, while the items before it stand.
+// The records the inputs of a decision request keep count against the
+// memory of its answers: once the records of large distinct answers fill
+// it, the next input whose record would not fit is denied, its source noted
+// as failed, with a warning, while the inputs before it stand. This holds
+// for the items of a bulk request and for single inputs ([Project]) under
+// one cache of calls.
 func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
 	keys := make([]string, 5000)
 	for i := range keys {
 		keys[i] = fmt.Sprintf(`"k%06d"`, i)
 	}
 	list := strings.Join(keys, ",")
-	b, pq, h := echoBulk(t, "subject.g CONTAINS resource.b", func(a string) string { return `["` + a + `",` + list + `]` })
-	var warned atomic.Int32
-	h.Log = regobuiltins.NewPIPLog(warnCounter{&warned})
-	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
-	denied := -1
-	for i := range 40 {
-		body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "r%d", "b": "r%d"}}`, i, i)
-		if !evalBulkItem(t, pq, b, ctx, body) {
-			denied = i
-			break
-		}
+	for _, tc := range []struct {
+		name string
+		eval func(t *testing.T, pq rego.PreparedEvalQuery, b *Bulk, ctx context.Context, body string) bool
+	}{
+		{"items of a bulk request", func(t *testing.T, pq rego.PreparedEvalQuery, b *Bulk, ctx context.Context, body string) bool {
+			return evalBulkItem(t, pq, b, ctx, body)
+		}},
+		{"single inputs", evalSingle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, pq, h := echoBulk(t, "subject.g CONTAINS resource.b", func(a string) string { return `["` + a + `",` + list + `]` })
+			var warned atomic.Int32
+			h.Log = regobuiltins.NewPIPLog(warnCounter{&warned})
+			ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+			denied := -1
+			for i := range 40 {
+				body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "r%d", "b": "r%d"}}`, i, i)
+				if !tc.eval(t, pq, b, ctx, body) {
+					denied = i
+					break
+				}
+			}
+			if denied <= 0 {
+				t.Fatalf("first input denied = %d, want an input after the first: the records fill the memory of the request", denied)
+			}
+			if got := regobuiltins.FailedPIPs(ctx); !slices.Contains(got, "subject.g") {
+				t.Errorf("failed PIPs after input %d = %q, want them to hold subject.g", denied, got)
+			}
+			if warned.Load() == 0 {
+				t.Errorf("warnings after input %d = 0, want one that the records do not fit", denied)
+			}
+		})
 	}
-	if denied <= 0 {
-		t.Fatalf("first item denied = %d, want an item after the first: the records fill the memory of the request", denied)
+}
+
+// evalSingle evaluates allow for the single request of the subject of b
+// whose body is body, as [Project] builds its input, under ctx.
+func evalSingle(t *testing.T, pq rego.PreparedEvalQuery, b *Bulk, ctx context.Context, body string) bool {
+	t.Helper()
+	read, err := ReadBody([]byte(body))
+	if err != nil {
+		t.Fatalf("ReadBody(%s): %v", body, err)
 	}
-	if got := regobuiltins.FailedPIPs(ctx); !slices.Contains(got, "subject.g") {
-		t.Errorf("failed PIPs after item %d = %q, want them to hold subject.g", denied, got)
+	req := b.req
+	req.Body = read
+	req.Values = maps.Clone(b.req.Values)
+	b.m.Resolve(req.Body, req.Values)
+	in, err := Project(b.m, req)
+	if err != nil {
+		t.Fatalf("Project(%s): %v", body, err)
 	}
-	if warned.Load() == 0 {
-		t.Errorf("warnings after item %d = 0, want one that the records do not fit", denied)
+	rs, err := pq.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+	if err != nil {
+		t.Fatalf("Eval(%s): %v", body, err)
 	}
+	return len(rs) == 1 && rs[0].Expressions[0].Value == true
 }
 
 // warnCounter counts the warnings written to it.
@@ -244,8 +282,9 @@ func (w warnCounter) Warnf(format string, _ ...any) {
 
 // TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body checks which
 // answers share a record by the identity of their body: an answer of status
-// 200 with a body that is not empty, for the same builtin and options. Every
-// other answer keeps the record of its own call.
+// 200 with a body that is not empty, for the same built-in and options.
+// Every other answer is keyed by its text, so equal answers share a record
+// and different ones do not.
 func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) {
 	body := strings.Repeat(`{"a": 1}`, 2)
 	resp := func(fields string) *ast.Term {
@@ -254,46 +293,48 @@ func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) 
 		return ast.NewTerm(o)
 	}
 	ok := resp(`"status_code": 200`)
-	q1 := ast.MustParseTerm(`{"url": "http://pip.test/1"}`)
-	q2 := ast.MustParseTerm(`{"url": "http://pip.test/2"}`)
 	opts := ast.MustParseTerm(`{"read": "subject.g"}`)
-	b := &Bulk{}
 
-	k1, text := b.recordKey("nc.pip.record", q1, ok, opts)
+	k1, text := recordKey("nc.pip.record", ok, opts)
 	if text != body {
 		t.Fatalf("body of the key of a status 200 answer = %q, want %q", text, body)
 	}
-	if k2, _ := b.recordKey("nc.pip.record", q2, ok, opts); k2 != k1 {
-		t.Errorf("keys of two calls with one status 200 body = %q and %q, want equal", k1, k2)
+	if k2, _ := recordKey("nc.pip.record", resp(`"status_code": 200`), opts); k2 != k1 {
+		t.Errorf("keys of two answers with one status 200 body = %q and %q, want equal", k1, k2)
 	}
 	for _, tc := range []struct {
 		name   string
 		fn     string
-		resp   *ast.Term
+		resp   string
 		opts   string
 		byBody bool
 	}{
-		{"other options", "nc.pip.record", ok, `{"read": "subject.h"}`, true},
-		{"another builtin", "nc.ent.record", ok, `{"read": "subject.g"}`, true},
-		{"status 500", "nc.pip.record", resp(`"status_code": 500`), `{"read": "subject.g"}`, false},
-		{"an error member", "nc.pip.record", resp(`"status_code": 200, "error": {"code": "x"}`), `{"read": "subject.g"}`, false},
-		{"an empty body", "nc.pip.record", ast.MustParseTerm(`{"status_code": 200, "raw_body": ""}`), `{"read": "subject.g"}`, false},
+		{"other options", "nc.pip.record", `"status_code": 200`, `{"read": "subject.h"}`, true},
+		{"another builtin", "nc.ent.record", `"status_code": 200`, `{"read": "subject.g"}`, true},
+		{"status 500", "nc.pip.record", `"status_code": 500`, `{"read": "subject.g"}`, false},
+		{"an error member", "nc.pip.record", `"status_code": 200, "error": {"code": "x"}`, `{"read": "subject.g"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := ast.MustParseTerm(tc.opts)
-			k, text := b.recordKey(tc.fn, q1, tc.resp, o)
+			k, text := recordKey(tc.fn, resp(tc.resp), o)
 			if k == k1 {
 				t.Errorf("key = %q, the key of the status 200 answer with the options %v", k, opts)
 			}
 			if got := text != ""; got != tc.byBody {
 				t.Errorf("keyed by body = %v, want %v (key %q)", got, tc.byBody, k)
 			}
-			if !tc.byBody {
-				if k2, _ := b.recordKey(tc.fn, q2, tc.resp, o); k2 == k {
-					t.Errorf("keys of two calls with this answer = %q, want different", k)
-				}
+			if k2, _ := recordKey(tc.fn, resp(tc.resp), o); k2 != k {
+				t.Errorf("keys of two equal answers = %q and %q, want equal", k, k2)
 			}
 		})
+	}
+	empty := ast.MustParseTerm(`{"status_code": 200, "raw_body": ""}`)
+	k, text := recordKey("nc.pip.record", empty, opts)
+	if text != "" {
+		t.Errorf("an empty body is keyed by body: %q", k)
+	}
+	if k500, _ := recordKey("nc.pip.record", ast.MustParseTerm(`{"status_code": 500, "raw_body": ""}`), opts); k500 == k {
+		t.Errorf("keys of status 200 and status 500 with no body = %q, want different", k)
 	}
 }
 
@@ -306,7 +347,7 @@ func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) 
 	// the limit of internal/regobuiltins.maxRequestDecoded
 	const limit = 128 << 20
 	ctx := regobuiltins.WithCalls(context.Background())
-	b := &Bulk{}
+	b := &records{}
 	refused := func(func()) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
 	build := func(func()) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
 	var inner *ast.Term

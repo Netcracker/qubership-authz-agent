@@ -853,19 +853,27 @@ func pipRecordFunction() func(*rego.Rego) {
 }
 
 // answerRecord returns the term of the record build makes of resp, the
-// answer to the call q, read with opts by the built-in fn. For an item of a
-// bulk request the items whose calls get one answer share one record
-// ([Bulk.answer]), which counts against the memory of the decision request,
-// and refused makes the record of a source that fails where it does not
-// fit; build may run more than once when items miss it at the same time.
-// Otherwise the record is built for the query and dropped with it, one for
-// each read the generated module makes, and is not counted. build and
-// refused are given what notes the source as failed.
+// answer to the call q, read with opts by the built-in fn. The record is
+// kept for the input, and for an item of a bulk request shared with the
+// items whose calls get one answer ([records.answer]); it counts against the
+// memory of the decision request, and refused makes the record of a source
+// that fails where it does not fit. build may run more than once when items
+// miss it at the same time. An input that [Project] or [Bulk.Item] did not
+// build keeps no record and counts none. build and refused are given what
+// notes the source as failed.
 func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 	build, refused func(failed func()) (Record, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
 	in, _ := bctx.Context.Value(inputKey{}).(*Input)
-	if in == nil || in.bulk == nil {
+	var rs *records
+	switch {
+	case in == nil:
+	case in.bulk != nil:
+		rs = &in.bulk.records
+	default:
+		rs = in.records
+	}
+	if rs == nil {
 		rec, err := build(failed)
 		if err != nil {
 			return nil, err
@@ -876,8 +884,8 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 	if t := q.Get(ast.StringTerm("pip")); t != nil {
 		pip, _ = t.Value.(ast.String)
 	}
-	key, body := in.bulk.recordKey(fn, q, resp, opts)
-	return in.bulk.answer(bctx.Context, key, body, string(pip), failed, build, refused)
+	key, body := recordKey(fn, resp, opts)
+	return rs.answer(bctx.Context, key, body, string(pip), failed, build, refused)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of

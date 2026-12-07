@@ -77,9 +77,10 @@ const maxResponseBody = 8 << 20
 // copy; a reader that decodes the body again outside the cache holds a copy
 // it does not count. A call outside such a cache keeps no answer and is
 // bounded by maxResponseBody alone. The bound is on the answers kept, not on
-// the memory a body takes while it is decoded. The records the items of a
-// bulk request derive from the answers and share count against the limit too,
-// as [Charge] adds them: a record the limit refuses fails its source for each
+// the memory a body takes while it is decoded. The records the agent derives
+// from the answers count against the limit too, as [Charge] adds them, once
+// for each answer and way of reading it, however many items of a bulk
+// request share it: a record the limit refuses fails its source for each
 // item that reads it.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
