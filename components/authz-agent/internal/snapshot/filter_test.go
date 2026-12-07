@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -1024,5 +1025,63 @@ func TestASimplifiedPolicyOverAFailedSourceDeniesEveryRow(t *testing.T) {
 			got := filterOfClaims(t, r, claims, "a", "read")
 			assertOrKnown(t, got == tt.want, "Filter(doc, read) = %s, want %s", got, tt.want)
 		})
+	}
+}
+
+// A pass of the permission scope whose value holds more than 10000 elements
+// gives the filter of a permission scope that cannot be read, as it gives the
+// answer of check/resource: the iterate's failure denies every row, though
+// the set s2 allows the rows with open = 1. A pass of 10000 elements
+// gives the filter of a scope that answered.
+func TestAFilterOverAScopePassOfTooManyElementsIsTheFilterOfAFailedScope(t *testing.T) {
+	filter := func(t *testing.T, scope *httptest.Server) string {
+		t.Helper()
+		r := pipRegistry(t)
+		load(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE",
+			"url": "`+scope.URL+`"}`, `{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "a",
+			"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+			"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "a",
+				"rules": [{"ruleId": "r", "target": "subject.permissionScope.domain CONTAINS 'v0'", "effect": "ALLOW",
+				"tenantId": "a", "predicate": "doc.allowed.eq(1)", "mongodbPredicate": "\"allowed\": 1",
+				"rsqlPredicate": "allowed==1", "sqlPredicate": "allowed=1"}]}]}`,
+			`{"policySetId": "s2", "name": "s2", "status": "ACTIVE", "tenantId": "a",
+			"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"policies": [{"policyId": "q", "target": "true", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "a",
+				"rules": [{"ruleId": "open", "target": "true", "effect": "ALLOW", "tenantId": "a",
+				"predicate": "doc.open.eq(1)", "mongodbPredicate": "\"open\": 1", "rsqlPredicate": "open==1",
+				"sqlPredicate": "open=1"}]}]}`)
+		claims, err := jsonvalue.Decode([]byte(`{"sub": "u1", "realm_access": {"roles": ["R"]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := "read"
+		a, err := r.Filter(context.Background(), FilterRequest{Subject: Subject{Tenant: "a",
+			Claims: claims.(*jsonvalue.Object)}, ResourceType: "doc", Operation: &op})
+		if err != nil {
+			t.Fatalf("Filter(doc, read): %v", err)
+		}
+		raw, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	pass := func(n int) *httptest.Server {
+		values := make([]string, n)
+		for i := range values {
+			values[i] = fmt.Sprintf(`{"id": "v%d"}`, i)
+		}
+		srv, _ := pipServer(t, http.StatusOK, `{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", `+
+			`"values": [`+strings.Join(values, ",")+`]}]}]}]}`)
+		return srv
+	}
+	failing, _ := pipServer(t, http.StatusInternalServerError, `oops`)
+	failed := filter(t, failing)
+	if got := filter(t, pass(10000)); got == failed {
+		t.Errorf("Filter(doc, read) with a pass of 10000 elements = %s, the filter of a failed scope", got)
+	}
+	if got := filter(t, pass(10001)); got != failed {
+		t.Errorf("Filter(doc, read) with a pass of 10001 elements = %s, want %s as with a failed scope", got, failed)
 	}
 }

@@ -31,8 +31,10 @@ import (
 )
 
 // bigResource is a resource of about 256 KiB whose member b is "x" and whose
-// list a holds one element with x "z" after 16000 others.
-var bigResource = `{"b":"x","a":[` + strings.Repeat(`{"x":"yyyyyyyy"},`, 16000) + `{"x":"z"}]}`
+// list a holds one element with x "z" after 8000 others. A deep scan selects
+// one value of each element, 8001 in all, below the 10000 elements a value a
+// condition reads may hold.
+var bigResource = `{"b":"x","a":[` + strings.Repeat(`{"x":"yyyyyyyyyyyyyyyyyyyyyyyy"},`, 8000) + `{"x":"z"}]}`
 
 // allocated returns the bytes the request of body to path allocates, the
 // least of three runs, and fails the test unless the answer is 200. The

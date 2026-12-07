@@ -245,7 +245,7 @@ func (b *records) answer(ctx context.Context, key, body, pip string, failed func
 type resourceView struct {
 	resource jsonvalue.Value
 	// records holds the record of each resource operand of [Bulk.items] by
-	// reference ID; err is the first error a record or a path of an index
+	// reference ID; err is the first error a record or a lazily read path
 	// gave, which fails every item that carries the resource.
 	records map[string]Record
 	err     error
@@ -254,11 +254,14 @@ type resourceView struct {
 	termOnce sync.Once
 	term     *ast.Term
 	docs     *regobuiltins.Documents
-	// paths holds the record of each lazily read path, those of an index
-	// built with the view and the rest as nc.resource_path asks for them;
-	// pathsMu guards it, since the items are evaluated concurrently.
-	pathsMu sync.Mutex
-	paths   map[pathKey]*ast.Term
+	// paths holds the record of each lazily read path: the view builds those
+	// whose index the module reads, and path builds the others at their first
+	// nc.resource_path call. selections holds the value the view selected at
+	// each of the others ([Input.checkPaths]). pathsMu guards paths, since the
+	// items are evaluated concurrently.
+	pathsMu    sync.Mutex
+	paths      map[pathKey]*ast.Term
+	selections map[string]Resolved
 	// calls is the [Input] member of the same name, which
 	// [resourceView.setCalls] builds at the first item that carries the
 	// resource.
@@ -313,7 +316,7 @@ func (b *Bulk) newView(res jsonvalue.Value) *resourceView {
 	if v.err = probe.checkPaths(); v.err != nil {
 		return v
 	}
-	v.paths = probe.paths
+	v.paths, v.selections = probe.paths, probe.selections
 	if v.paths == nil {
 		v.paths = map[pathKey]*ast.Term{}
 	}
@@ -351,7 +354,13 @@ func (v *resourceView) path(p string, read fieldSet) (*ast.Term, error) {
 	if r, ok := v.paths[k]; ok {
 		return r, nil
 	}
-	r, err := jsonPathRecord(v.resource, p, read)
+	var r *ast.Term
+	var err error
+	if sel, ok := v.selections[p]; ok {
+		r, err = selectedPathRecord(sel, p, read)
+	} else {
+		r, err = jsonPathRecord(v.resource, p, read)
+	}
 	if err == nil {
 		v.paths[k] = r
 	}

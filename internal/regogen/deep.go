@@ -438,31 +438,33 @@ func asList(v jsonvalue.Value) []jsonvalue.Value {
 // object.
 var noTexts = ast.NewTerm(ast.NewObject())
 
-func (d deep) term() *ast.Term { return ast.ArrayTerm(ast.StringTerm(d.shape), textsTerm(d.texts)) }
-
-func textsTerm(texts map[string]string) *ast.Term {
+func (p *termPool) textsTerm(texts map[string]string) *ast.Term {
 	if len(texts) == 0 {
 		return noTexts
 	}
 	o := ast.NewObject()
 	for _, i := range slices.Sorted(maps.Keys(texts)) {
-		o.Insert(ast.StringTerm(i), ast.StringTerm(texts[i]))
+		o.Insert(p.str(i), p.str(texts[i]))
 	}
 	return ast.NewTerm(o)
 }
 
-func deepsTerm(ds []deep) *ast.Term {
+func deepsTerm(ds []deep) *ast.Term { return newTermPool().deepsTerm(ds) }
+
+func (p *termPool) deepsTerm(ds []deep) *ast.Term {
 	ts := make([]*ast.Term, len(ds))
 	for i, d := range ds {
-		ts[i] = d.term()
+		ts[i] = p.deep(d)
 	}
 	return ast.ArrayTerm(ts...)
 }
 
-func altsTerm(alts [][]deep) *ast.Term {
+func altsTerm(alts [][]deep) *ast.Term { return newTermPool().altsTerm(alts) }
+
+func (p *termPool) altsTerm(alts [][]deep) *ast.Term {
 	ts := make([]*ast.Term, len(alts))
 	for i, ds := range alts {
-		ts[i] = deepsTerm(ds)
+		ts[i] = p.deepsTerm(ds)
 	}
 	return ast.ArrayTerm(ts...)
 }
@@ -472,12 +474,14 @@ func altsTerm(alts [][]deep) *ast.Term {
 // texts there. A shape a deep without texts has needs only that deep's group,
 // since such a deep equals any deep of its shape, and all such shapes share
 // one term.
-func (ix deepIndex) term() *ast.Term {
+func (ix deepIndex) term() *ast.Term { return ix.termIn(newTermPool()) }
+
+func (ix deepIndex) termIn(p *termPool) *ast.Term {
 	o := ast.NewObject()
 	for _, shape := range slices.Sorted(maps.Keys(ix)) {
 		gs := ix[shape]
 		if slices.ContainsFunc(gs, func(g *textGroup) bool { return len(g.leaves) == 0 }) {
-			o.Insert(ast.StringTerm(shape), noTextsGroups)
+			o.Insert(p.str(shape), noTextsGroups)
 			continue
 		}
 		ts := make([]*ast.Term, len(gs))
@@ -486,17 +490,17 @@ func (ix deepIndex) term() *ast.Term {
 			for _, k := range slices.Sorted(maps.Keys(g.by)) {
 				set := ast.NewSet()
 				for _, tk := range slices.Sorted(maps.Keys(g.by[k])) {
-					set.Add(strsTerm(g.by[k][tk].texts))
+					set.Add(p.strsTerm(g.by[k][tk].texts))
 				}
 				var sub []string
 				if k != "" {
 					sub = strings.Split(k, "\x00\x01")
 				}
-				by.Insert(strsTerm(sub), ast.NewTerm(set))
+				by.Insert(p.strsTerm(sub), ast.NewTerm(set))
 			}
-			ts[i] = ast.ArrayTerm(strsTerm(g.leaves), ast.NewTerm(by))
+			ts[i] = ast.ArrayTerm(p.strsTerm(g.leaves), ast.NewTerm(by))
 		}
-		o.Insert(ast.StringTerm(shape), ast.ArrayTerm(ts...))
+		o.Insert(p.str(shape), ast.ArrayTerm(ts...))
 	}
 	return ast.NewTerm(o)
 }

@@ -28,12 +28,13 @@ import (
 
 // The operations of one bulk/operations item share its resource, and so do
 // the records derived from it, whether the resource is an object or a list:
-// the items of 100 operations over a list of 16001 elements allocate at most
-// three times what the item of one operation does.
+// the items of 100 operations over a list of 8001 elements allocate at most
+// three times what the item of one operation does. The deep scan selects one
+// value of each element, so the list stays below maxValueElements.
 func TestTheOperationsOfABulkItemShareTheRecordsOfAResourceThatIsAList(t *testing.T) {
 	m, pq := bulkAnswerModule(t, "resource..x CONTAINS 'z'", "")
 	read, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": [` +
-		strings.Repeat(`{"x": "yyyyyyyy"},`, 16000) + `{"x": "z"}]}`))
+		strings.Repeat(`{"x": "yyyyyyyyyyyyyyyyyyyyyyyy"},`, 8000) + `{"x": "z"}]}`))
 	if err != nil {
 		t.Fatalf("ReadBody: %v", err)
 	}

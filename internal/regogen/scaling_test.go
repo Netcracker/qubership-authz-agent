@@ -121,14 +121,17 @@ func TestRequestCostIsLinearInTheResource(t *testing.T) {
 				}
 				return strings.Join(elems, ",")
 			}},
-			{"length of a list of copies of a nested number", 8192, func(n int, leaf string) string {
+			// each copy is two elements, so 8192 of them would exceed
+			// maxValueElements
+			{"length of a list of copies of a nested number", 4096, func(n int, leaf string) string {
 				one := map[string]string{"x": `["1"]`, "y": `["01"]`}[leaf]
 				return strings.TrimSuffix(strings.Repeat(one+",", n), ",")
 			}},
 			// a pair whose first leaf x writes as a number lacks a text where
 			// the index of y has one; a group of two leaves holds the texts
-			// at each subset of them, so a lookup is a probe
-			{"length of a list of pairs with a text missing", 4096, func(n int, leaf string) string {
+			// at each subset of them, so a lookup is a probe. Each pair is
+			// three elements, so 4096 of them would exceed maxValueElements
+			{"length of a list of pairs with a text missing", 2048, func(n int, leaf string) string {
 				format := map[string]string{"x": `[0, "0e%d"]`, "y": `["0", "00e%d"]`}[leaf]
 				elems := make([]string, n)
 				for i := range elems {
@@ -143,8 +146,9 @@ func TestRequestCostIsLinearInTheResource(t *testing.T) {
 			// that the request at size 1 fails too and the growth over it
 			// is the growth of a failing request. Lists on both sides of ==
 			// take about 30 KB each, so 8192 of them would exceed the budget
-			// of a request
-			{"length of a list of lists with a text missing", 4096, func(n int, leaf string) string {
+			// of a request, and each list is five elements, so 2048 of them
+			// would exceed maxValueElements
+			{"length of a list of lists with a text missing", 1024, func(n int, leaf string) string {
 				format := map[string]string{"x": `[0, "1", "2", "0e%d"]`, "y": `["0", "1", "2", "00e%d"]`}[leaf]
 				elems := make([]string, n+16)
 				for i := range elems {
@@ -154,8 +158,9 @@ func TestRequestCostIsLinearInTheResource(t *testing.T) {
 			}},
 			// lists of fourteen numbers of one shape with texts at as many
 			// sets of leaves; past 16 such sets the request fails, and every
-			// size holds 16 more lists
-			{"length of a list of lists with texts at other leaves", 4096, func(n int, leaf string) string {
+			// size holds 16 more lists. Each list is fifteen elements, so
+			// 1024 of them would exceed maxValueElements
+			{"length of a list of lists with texts at other leaves", 512, func(n int, leaf string) string {
 				one := map[string]string{"x": "1", "y": "01"}[leaf]
 				elems := make([]string, n+16)
 				for i := range elems {
