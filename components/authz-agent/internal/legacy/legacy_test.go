@@ -16,6 +16,7 @@ package legacy
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -100,6 +101,7 @@ func TestCheckResource(t *testing.T) {
 			errInvalidText.Message},
 		{"invalid UTF-8 is refused as invalid text", "{\"type\":\"ORD\xffER\",\"operation\":\"READ\"}", nil,
 			errInvalidText.Message},
+		{"a repeated key in an array body is refused for the repeat", `[{"a":1,"a":2}]`, nil, errRepeatedKey.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,6 +152,8 @@ func TestCheckResourceBulk(t *testing.T) {
 			`[{"type":"ORDER","operation":"READ","operation":"DELETE"}]`, nil, 0, errRepeatedKey.Message},
 		{"half of a surrogate pair in an element is refused as invalid text",
 			`[{"type":"ORDER","operation":"READ","resource":{"k":"\udc00"}}]`, nil, 0, errInvalidText.Message},
+		{"a repeated key in an object body is refused for the repeat", `{"a":1,"a":2}`, nil, 0, errRepeatedKey.Message},
+		{"invalid UTF-8 in an object body is refused as invalid text", "{\"a\":\"\xff\"}", nil, 0, errInvalidText.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,6 +323,7 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 			`{"type":"ORDER","entries":[{"id":"a","id":"b","operations":["READ"]}]}`, errRepeatedKey.Message},
 		{"invalid UTF-8 in an entry is refused as invalid text",
 			"{\"type\":\"ORDER\",\"entries\":[{\"id\":\"\xff\",\"operations\":[\"READ\"]}]}", errInvalidText.Message},
+		{"a repeated key in an array body is refused for the repeat", `[{"a":1,"a":2}]`, errRepeatedKey.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,6 +333,43 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A body a route cannot read is refused for the first fault a strict JSON
+// reader meets in it, whatever the route reads it as, and JSON of a kind the
+// route does not read is "bad request" whatever it holds further on.
+func TestCheckResource_RefusesAnUnreadableBodyForItsFirstFault(t *testing.T) {
+	deep := strings.Repeat("[", 10001) + strings.Repeat("]", 10001)
+	cases := []struct {
+		name string
+		body string
+		want *RequestError
+	}{
+		{"a repeated key and then invalid UTF-8", "{\"a\":1,\"a\":\"\xff\"}", errRepeatedKey},
+		{"invalid UTF-8 and then a repeated key", "{\"a\":\"\xff\",\"b\":1,\"b\":2}", errInvalidText},
+		{"a repeated key inside an array", `[{"a":1,"a":2}]`, errRepeatedKey},
+		{"a lone surrogate inside an array", `["\ud800"]`, errInvalidText},
+		{"an array of valid JSON", `[{"a":1}]`, errBadRequest},
+		{"two JSON values", `{} {}`, errNotJSON},
+		{"text that is not JSON", `xyz`, errNotJSON},
+		{"an array nested deeper than 10000 levels", deep, errNotJSON},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CheckResource([]byte(tc.body))
+			if err != tc.want {
+				t.Errorf("CheckResource(%.40q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
+			}
+		})
+	}
+}
+
+// describe is the Message and the Err of e, which tell its refusals apart.
+func describe(e *RequestError) string {
+	if e == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("%q (Err: %v)", e.Message, e.Err)
 }
 
 func TestCheckFilter(t *testing.T) {
