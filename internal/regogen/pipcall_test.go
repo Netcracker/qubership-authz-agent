@@ -931,3 +931,30 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 		})
 	}
 }
+
+// The placeholders of requestAttributes are resolved for a request only where
+// a call of the PIP sends them: a POST to a url the agent takes. A GET, a
+// declaration with no url, and a POST to a url the agent refuses register
+// none; the url's ${subject.id} counts in each case that has a url.
+func TestAPIPRegistersTheBodyPlaceholdersOnlyWhereItsCallSendsThem(t *testing.T) {
+	perms := specKey("subj", "permissions")
+	id := specKey("subj", "id")
+	for _, tc := range []struct {
+		name, url, method string
+		want              []string
+	}{
+		{"a POST", "http://f/${subject.id}", "POST", []string{id, perms}},
+		{"a GET", "http://f/${subject.id}", "GET", []string{id}},
+		{"no url", "", "POST", nil},
+		{"a POST to a url the agent refuses", "ftp://f/${subject.id}", "POST", []string{id}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: tc.url, HTTPMethod: tc.method,
+				RequestAttributes: map[string]string{"perms": `"${subject.permissions}"`}}
+			got := pipPlaceholders(decl, func(string) (*policyir.PIP, bool) { return nil, false })
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("pipPlaceholders = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

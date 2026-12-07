@@ -234,8 +234,9 @@ func (g *gen) pipSource(decl *policyir.PIP, set string, where policyir.Text) []R
 // resource false: the agent and legacy both send null for a resource path of
 // requestAttributes, inside the subset or not. Of a declaration outside the
 // subset it returns one rejection, which names every part outside it, and,
-// where its requestAttributes read ${subject.permissions} and s is not a
-// filter's, the rejection of the mapping keys ([gen.readMappings]).
+// where its requestAttributes read ${subject.permissions}, the rejection of
+// the mapping keys ([gen.readMappings]). A GENERAL or FILTERED PIP read at a
+// filter's site joins the PIPs whose placeholders the module resolves.
 //
 // It checks each declaration once for each value of resource, however many
 // places read it, and each rejection it returns holds at most
@@ -253,12 +254,11 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, s readSite, resource bool) []Rejec
 	for _, f := range fit.fails {
 		g.failAt(s, f.PIP.String(), f.Reason)
 	}
+	if s.filter && decl.Type != policyir.PIPToken && !slices.Contains(g.filterPIPs, decl) {
+		g.filterPIPs = append(g.filterPIPs, decl)
+	}
 	var out []Rejection
-	if fit.permissions && !s.filter {
-		// the filter request of the agent resolves no subject.permissions
-		// for a call body, which gets null, so it reads no mapping table;
-		// where legacy reads the table there, the tenant loads clean as the
-		// request reads it (the follow-up of predicate-only PIPs)
+	if fit.permissions {
 		body := s
 		body.body = true
 		out = g.readMappings(body)
@@ -318,19 +318,12 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	if _, err := pipPath(decl); err != nil {
 		refused = append(refused, policyir.Excerpt(err.Error()))
 	}
-	plan := planCall(decl)
-	sends := plan.sendsBody()
+	plan, sends, urlErr := bodySent(decl)
 	switch {
 	case plan.refused != "":
 		fail(decl.Name, policyir.Excerpt(plan.refused))
-	case !plan.noURL:
-		// only ${subject.id} gets a value, of unreserved characters that
-		// complete no escape, so a url that fails on one value fails on
-		// every value
-		if _, err := callURL(decl.URL, g.urlValue); err != nil {
-			fail(decl.Name, policyir.Excerpt(err.Error()))
-			sends = false
-		}
+	case urlErr != nil:
+		fail(decl.Name, policyir.Excerpt(urlErr.Error()))
 	}
 	seen := map[string]bool{}
 	for _, a := range plan.attrs {
@@ -351,7 +344,7 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 			}
 			p, ok := attrPIP(expr, g.tree.PIP)
 			if !ok {
-				out.permissions = out.permissions || expr == "subject.permissions"
+				out.permissions = out.permissions || expr == pipNamePermissions
 				return nil
 			}
 			if p.Isolated == "" && p.Type == policyir.PIPToken {
@@ -366,11 +359,11 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	return out
 }
 
-// urlValue returns a value that the placeholder expr of a url may put in on
-// some request, as [callURL] gets it from [urlID]: the subject's
-// id, read from a token that holds the claim sub, whatever PIP the tenant
-// declares under that name. [callURL] asks it only for ${subject.id}.
-func (g *gen) urlValue(expr string) jsonvalue.Value {
+// anyURLValue returns a value that the placeholder expr of a url may put in
+// on some request, as [callURL] gets it from [urlID]: the subject's id, read
+// from a token that holds the claim sub, whatever PIP the tenant declares
+// under that name. [callURL] asks it only for ${subject.id}.
+func anyURLValue(expr string) jsonvalue.Value {
 	req := &Request{}
 	claims := jsonvalue.NewObject()
 	claims.Set("sub", "v")
@@ -395,12 +388,27 @@ func (g *gen) mapped() bool {
 // it, and a key over a TOKEN PIP whose claim is outside the subset is a
 // rejection that names that PIP. The tables are checked once, whatever the
 // number of places.
+//
+// The failures of the keys are listed once, under the set of the first place
+// that reads them; a place in another set adds one failure of
+// subject.permissions that names their count and that set, so the failures
+// grow with the sets and the keys, not with their product.
 func (g *gen) readMappings(s readSite) []Rejection {
 	if g.mapFit == nil {
 		g.mapFit = g.fitMappings()
 	}
-	for _, f := range g.mapFit.fails {
-		g.failAt(s, f.PIP.String(), f.Reason)
+	if fails := g.mapFit.fails; len(fails) > 0 && !s.body {
+		switch {
+		case !g.mapListed || g.mapSet == s.set && g.mapFilter && !s.filter:
+			// listed again where a place of check/resource joins the filter's
+			g.mapListed, g.mapSet, g.mapFilter = true, s.set, s.filter
+			for _, f := range fails {
+				g.failAt(s, f.PIP.String(), f.Reason)
+			}
+		case g.mapSet != s.set:
+			g.failAt(s, pipNamePermissions, policyir.Textf("%d keys of its mapping tables fail, listed under set %s",
+				len(fails), policyir.Quote(g.mapSet)))
+		}
 	}
 	if g.mapFit.refused == (policyir.Text{}) {
 		return nil

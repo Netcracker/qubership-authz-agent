@@ -266,3 +266,34 @@ func TestPIPLog_WarnsForNoNewSourcePastMaxWarned(t *testing.T) {
 		t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=\"status\"} = %v, want 1", last, got)
 	}
 }
+
+// An answer of status 200 that the caller cannot read warns at most once per
+// recordInterval for each way, counts no call, and leaves the state of the
+// PIP alone: the next ok call writes no record that the PIP answers again.
+func TestPIPLog_WarnsOfAnUnreadAnswerOncePerIntervalAndWay(t *testing.T) {
+	var log records
+	r := NewPIPLog(&log)
+	advance := stoppedClock(r)
+	a := source{pip: "subject.permissionScope"}
+
+	for range 100 {
+		r.ok(a)
+		r.unreadAnswer(a, "passes", "too many policies")
+		r.unreadAnswer(a, "shape", "no body")
+	}
+	advance(recordInterval)
+	r.ok(a)
+	r.unreadAnswer(a, "passes", "too many policies")
+
+	want := records{
+		`warn: PIP "subject.permissionScope": too many policies`,
+		`warn: PIP "subject.permissionScope": no body`,
+		`warn: PIP "subject.permissionScope": too many policies`,
+	}
+	if !slices.Equal(log, want) {
+		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), strings.Join(want, "\n"))
+	}
+	if got := testutil.CollectAndCount(r.calls); got != 1 {
+		t.Errorf("series of authz_agent_pip_calls_total = %d, want 1 (outcome ok)", got)
+	}
+}

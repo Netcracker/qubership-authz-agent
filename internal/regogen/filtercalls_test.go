@@ -404,3 +404,81 @@ func TestANumberBodyKeepsThePlaceholderOnlyForAnUntypedPIPWithoutJSONPath(t *tes
 		})
 	}
 }
+
+// bodyRecorder answers every request with 200 and the body answer, and keeps
+// the body of each request.
+type bodyRecorder struct {
+	answer string
+	mu     sync.Mutex
+	bodies []string
+}
+
+func (b *bodyRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(r.Body)
+	}
+	b.mu.Lock()
+	b.bodies = append(b.bodies, string(body))
+	b.mu.Unlock()
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(b.answer)),
+		Header: http.Header{}, Request: r}, nil
+}
+
+// A PIP that only a filter predicate reads puts ${subject.permissions} into
+// its body as the mapping tables give it, as a PIP a condition reads does.
+// The control is a GET of the same declaration, which sends no body.
+func TestAPredicateOnlyPIPSendsTheMappedPermissions(t *testing.T) {
+	const sets = `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
+		"target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "c=in=(${subject.f})"}]}]}`
+	pips := func(method string) string {
+		return `{"pips": [{"tenantId": "t1", "name": "subject.permissions", "pipType": "MAPPING",
+			"customMapping": {"subject.roles": {"R": ["PARITY_PERM"]}}},
+			{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f", "httpMethod": "` + method + `",
+			"requestAttributes": {"perms": "${subject.permissions}"}}]}`
+	}
+	for _, tc := range []struct {
+		method, want string
+	}{
+		{"POST", `{"requestAttributes":{"perms":["PARITY_PERM"]}}`},
+		{"GET", ``},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+sets+`]}`), []byte(pips(tc.method)))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := GenerateFilter(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("GenerateFilter: %v", err)
+			}
+			req := Request{Body: Body{Operation: "READ", ResourceType: "doc"},
+				Claims: mustDecode(t, `{"sub": "u1", "realm_access": {"roles": ["R"]}}`).(*jsonvalue.Object)}
+			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			m.ResolveSubject(&req)
+			in, err := Project(m, req)
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			tr := &bodyRecorder{answer: `["x"]`}
+			h := &regobuiltins.HTTP{Transport: tr, Token: func() (string, error) { return "own", nil }}
+			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
+			rs, err := prepareFilter(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			st, err := ReadStatuses(rs[0].Expressions[0].Value)
+			if err != nil {
+				t.Fatalf("ReadStatuses: %v", err)
+			}
+			if _, err := m.Filter(ctx, st, &req); err != nil {
+				t.Fatalf("Filter: %v", err)
+			}
+			if len(tr.bodies) != 1 || tr.bodies[0] != tc.want {
+				t.Errorf("bodies sent = %q, want one: %q", tr.bodies, tc.want)
+			}
+		})
+	}
+}

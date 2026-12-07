@@ -296,6 +296,15 @@ type gen struct {
 	// fitMappings found in the mapping tables, nil until a place reads them.
 	pipFits map[pipFitKey]pipFit
 	mapFit  *pipFit
+	// filterPIPs holds the GENERAL and FILTERED PIPs a filter predicate or a
+	// parameter of a customPredicate reads, whose placeholders the module
+	// resolves as it does those of the PIPs a condition reads.
+	filterPIPs []*policyir.PIP
+	// mapListed is set once the failures of mapFit are listed, under the
+	// set mapSet, and mapFilter while every site that listed them there was
+	// a filter's ([gen.readMappings]).
+	mapListed, mapFilter bool
+	mapSet               string
 	// mapIx indexes the tenant's mapping tables ([gen.mappingIndex]).
 	mapIx *mappingIndex
 	// hasMapping caches [gen.mapped].
@@ -566,11 +575,15 @@ func (g *gen) newModule() *Module {
 	m := &Module{Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: tree.PIP, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
 		mapIx: g.mappingIndex(), ix: newGroupIndex(g.groups)}
+	var decls []*policyir.PIP
 	for _, r := range g.refList {
-		if r.pip == nil {
-			continue
+		if r.pip != nil {
+			decls = append(decls, r.pip)
 		}
-		for _, k := range pipPlaceholders(r.pip, tree.PIP) {
+	}
+	decls = append(decls, g.filterPIPs...)
+	for _, decl := range decls {
+		for _, k := range pipPlaceholders(decl, tree.PIP) {
 			if !slices.Contains(m.placeholders, k) {
 				m.placeholders = append(m.placeholders, k)
 			}

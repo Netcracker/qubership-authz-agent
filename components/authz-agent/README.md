@@ -234,7 +234,9 @@ request ended first, cancelled or past its deadline, is not counted. The outcome
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON), `timeout`,
 `transport`, `too_big` (a body over the limit of a PIP response, or one whose estimated memory would take the answers of
 the decision request past their limit), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see
-[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
+[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source. An `ok` answer of the permission scope
+service fails the scope too where the agent cannot read it, and the agent then writes a warning that names what is at
+fault.
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
 not JSON, a timeout, a transport error, a body over a limit, or a redirect writes a warning that names its url, and so
@@ -408,7 +410,8 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
 | Body of a response of a PIP, the entitlements service, or the permission scope. The agent holds each answer until the decision request ends, decoded, which takes from about 8 times the size of the body for a list of objects of a few strings up to about 60 times for a body of many small objects | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
 | Memory that the answers of PIPs, the entitlements service, and the permission scope that one decision request keeps take together, as the agent estimates it from each body before decoding it: twice the size of the body, plus a fixed amount for each value in it; an answer that equal calls share counts once | 128 MiB | none | The call whose body takes the sum past the limit fails its source for this decision request, with the outcome `too_big`; the answers kept before it stand, and of several calls made at once, the one whose body is read last fails. A body that fails is not counted | `internal/regobuiltins.maxRequestDecoded` |
-| Policies of one answer of the permission scope, each one pass of every iterate | 10000 | none | The permission scope fails, so an iterate over it fails; the call counts under the outcome `ok` and writes no warning | `internal/regogen.maxScopePasses` |
+| Policies of one answer of the permission scope, each one pass of every iterate | 10000 | none | The permission scope fails, so an iterate over it fails; the call counts under the outcome `ok`, and the agent writes a warning | `internal/regogen.maxScopePasses` |
+| Values of one answer of the permission scope: its policies times the scope keys the tenant's iterates read | 100000 | none | The permission scope fails before any pass is built, so an iterate over it fails; the call counts under the outcome `ok`, and the agent writes a warning | `internal/regogen.maxScopeValues` |
 | Redirects one call follows: of a PIP, the entitlements service, the permission scope, the policy source, or tenant-manager | 5 | none | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
 | Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | none | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
 | Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |

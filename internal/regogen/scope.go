@@ -17,6 +17,7 @@ package regogen
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -44,8 +45,11 @@ const ScopePIP = "subject.permissionScope"
 // it records as a refused url; without a subject.id value, for which the agent
 // makes no call (ADR-0098 R18); on a failed call; on any other status, 204
 // and 404 included; and on a body the specification cannot walk, such as no
-// body or one without permissionScope; and on an answer of more than
-// [maxScopePasses] policies. It is empty on the body null. Read
+// body or one without permissionScope; on an answer of more than
+// [maxScopePasses] policies; and on one whose policies times the scope keys
+// the module reads are more than [maxScopeValues]. An answer of status 200
+// that fails the scope writes a warning ([scopeUnread.note]). It is empty on
+// the body null. Read
 // as the specification's _scope_call reads it under the agent profile:
 // scope_without_pip=http500, scope_error_empty=none,
 // scope_blank_body=json_null, scope_empty_list=empty,
@@ -67,30 +71,66 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	if err != nil {
 		return failed
 	}
-	grants, ok := scopeAnswer(rego.BuiltinContext{Context: ctx}, resp)
+	grants, ok, unread := scopeAnswer(rego.BuiltinContext{Context: ctx}, resp)
 	if !ok {
+		unread.note(ctx)
+		return failed
+	}
+	type passRef struct{ key, scopeKey string }
+	var refs []passRef
+	for _, r := range m.Refs {
+		if r.Pass {
+			refs = append(refs, passRef{r.Key, scopeKey(r.Key)})
+		}
+	}
+	if values := len(grants) * len(refs); values > maxScopeValues {
+		scopeUnread{way: "values", what: fmt.Sprintf("%d policies, which make %d values over the %d scope keys "+
+			"the tenant's iterates read, more than %d", len(grants), values, len(refs), maxScopeValues)}.note(ctx)
 		return failed
 	}
 	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants}
 	for _, g := range grants {
-		pass := map[string]Resolved{}
-		for _, r := range m.Refs {
-			if !r.Pass {
-				continue
-			}
-			vals, ok := g[scopeKey(r.Key)]
+		pass := make(map[string]Resolved, len(refs))
+		for _, r := range refs {
+			vals, ok := g[r.scopeKey]
 			switch {
 			case !ok:
-				pass[r.Key] = Resolved{State: spectables.StateAbsent}
+				pass[r.key] = Resolved{State: spectables.StateAbsent}
 			case len(vals) == 0:
-				pass[r.Key] = Resolved{State: spectables.StateEmptyColl}
+				pass[r.key] = Resolved{State: spectables.StateEmptyColl}
 			default:
-				pass[r.Key] = Resolved{State: spectables.StateValue, Value: vals}
+				pass[r.key] = Resolved{State: spectables.StateValue, Value: vals}
 			}
 		}
 		s.Passes = append(s.Passes, pass)
 	}
 	return s
+}
+
+// scopeUnread says why an answer of the scope service with status 200 fails
+// the scope: way is the kind of reason, shape, passes, or values, and what
+// the part of the answer at fault. The zero value is no such answer.
+type scopeUnread struct{ way, what string }
+
+// note warns under the PIP log of ctx that the scope service answered as u
+// says, and what the operator can change ([regobuiltins.NoteUnreadAnswer]).
+func (u scopeUnread) note(ctx context.Context) {
+	var remedy string
+	switch u.way {
+	case "":
+		return
+	case "shape":
+		remedy = `make the service answer {"permissionScope": [{"policies": [{"scopeItems": [...]}]}]}`
+	case "passes":
+		remedy = fmt.Sprintf("the agent reads at most %d policies of one answer, so make the service answer "+
+			"fewer policies for a subject", maxScopePasses)
+	default:
+		remedy = fmt.Sprintf("the agent reads at most %d values of one answer, the policies times the scope keys "+
+			"the tenant's iterates read, so make the service answer fewer policies for a subject, or read fewer "+
+			"scope keys in the iterates", maxScopeValues)
+	}
+	regobuiltins.NoteUnreadAnswer(ctx, ScopePIP, u.way, "the permission scope service answered 200 with "+u.what+
+		", so the permission scope fails and so does every iterate over it; "+remedy)
 }
 
 // key returns the values of the permission scope key in pass of s, which a
@@ -139,6 +179,14 @@ const (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxScopePasses = 10000
 
+// maxScopeValues is how many pass values a request builds of the answer of
+// the permission scope service: its policies times the scope keys the
+// iterates of the module read, each a record of the input. An answer of more
+// fails the scope before a pass is built.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxScopeValues = 100000
+
 // scopeFault says why every call of the permission scope service fails,
 // whatever the request holds; "" where the request decides. decl is the
 // tenant's first PERMISSION_SCOPE PIP that is not isolated ([scopePIPOf]),
@@ -173,68 +221,78 @@ func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
 
 // scopeAnswer returns the grants of the scope service's response resp, one
 // per policy, each mapping a key to its values; false where the scope
-// fails. It reads the answer that nc.http.send kept under the calls of bctx
+// fails, and then, for an answer of status 200, why in unread. It reads the
+// answer that nc.http.send kept under the calls of bctx
 // ([regobuiltins.ReadAnswer]) rather than decoding the body again.
-func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) ([]map[string][]jsonvalue.Value, bool) {
+func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) (_ []map[string][]jsonvalue.Value, ok bool, unread scopeUnread) {
+	bad := func(what string) ([]map[string][]jsonvalue.Value, bool, scopeUnread) {
+		return nil, false, scopeUnread{way: "shape", what: what}
+	}
 	ans, err := regobuiltins.ReadAnswer(bctx, resp)
-	if err != nil || ans.Failed || ans.Empty {
-		// a failed answer fails the scope, and so does no body: the
-		// specification reads permissionScope of None
-		return nil, false
+	switch {
+	case err != nil || ans.Failed:
+		// nc.http.send counted the failed call and warned about it
+		return nil, false, scopeUnread{}
+	case ans.Empty:
+		// the specification reads permissionScope of None
+		return bad("no body")
 	}
 	body := ans.Body
 	if body == nil {
-		return nil, true
+		return nil, true, scopeUnread{}
 	}
 	var out []map[string][]jsonvalue.Value
 	scope, ok := pyIndex(body, "permissionScope")
 	if !ok {
-		return nil, false
+		return bad("a body with no member permissionScope")
 	}
 	pss, ok := pyIter(scope)
 	if !ok {
-		return nil, false
+		return bad("a permissionScope that is not a list")
 	}
 	for _, ps := range pss {
 		pols, ok := pyIndex(ps, "policies")
 		if !ok {
-			return nil, false
+			return bad("an entry of permissionScope with no member policies")
 		}
 		polList, ok := pyIter(pols)
-		if !ok || len(out)+len(polList) > maxScopePasses {
-			return nil, false
+		switch {
+		case !ok:
+			return bad("policies that are not a list")
+		case len(out)+len(polList) > maxScopePasses:
+			return nil, false, scopeUnread{way: "passes", what: fmt.Sprintf("more than %d policies", maxScopePasses)}
 		}
 		for _, pol := range polList {
 			items, ok := pyIndex(pol, "scopeItems")
 			if !ok {
-				return nil, false
+				return bad("a policy with no member scopeItems")
 			}
 			itemList, ok := pyIter(items)
 			if !ok {
-				return nil, false
+				return bad("scopeItems that are not a list")
 			}
 			a := map[string][]jsonvalue.Value{}
 			for _, it := range itemList {
 				item, ok := it.(*jsonvalue.Object)
 				if !ok {
-					return nil, false
+					return bad("a scope item that is not an object")
 				}
 				k := pyOr(item, "key", "name", "scopeKey")
 				var vals []jsonvalue.Value
 				if v := firstTruthy(item, "values", "value"); v != nil {
 					if vals, ok = pyIter(v); !ok {
-						return nil, false
+						return bad("values of a scope item that are not a list")
 					}
 				}
 				ids := make([]jsonvalue.Value, 0, len(vals))
 				for _, x := range vals {
 					obj, ok := x.(*jsonvalue.Object)
 					if !ok {
-						return nil, false
+						return bad("a value of a scope item that is not an object")
 					}
 					id, ok := obj.Get("id")
 					if !ok {
-						return nil, false
+						return bad("a value of a scope item with no member id")
 					}
 					ids = append(ids, id)
 				}
@@ -244,14 +302,14 @@ func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) ([]map[string][]jsonv
 				case []jsonvalue.Value, *jsonvalue.Object:
 					// Python cannot hash a list or a dict, empty or not, so
 					// the grant cannot hold the key, and the scope fails
-					return nil, false
+					return bad("a scope item whose key is a list or an object")
 				}
 				// a key of another type is no key a condition names
 			}
 			out = append(out, a)
 		}
 	}
-	return out, true
+	return out, true, scopeUnread{}
 }
 
 // firstTruthy returns the first member of o among keys that Python counts

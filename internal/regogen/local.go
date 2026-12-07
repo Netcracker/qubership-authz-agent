@@ -30,6 +30,9 @@ import (
 // keySubjPermissions is the key of subject.permissions ([Ref.Key]).
 var keySubjPermissions = specKey("subj", "permissions")
 
+// pipNamePermissions is the name of the operand the mapping tables give.
+const pipNamePermissions = "subject.permissions"
+
 // ResolveSubject sets in req.Values the value of each operand of m that
 // the subject's token, the request's headers, and the tenant's mapping
 // tables give without a call, as the specification's resolve_subject does

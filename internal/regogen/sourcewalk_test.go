@@ -17,8 +17,11 @@ package regogen
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
+
+	"authz-agent/internal/policyir"
 )
 
 // loadClean says how the load of the tenant of [sourceTreeOf] goes: "" where
@@ -116,9 +119,7 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 //     the request holds, and grants nothing where the tenant declares no PIP
 //     under it (mapping_key_nonvalue=EMPTY). Read by requestAttributes, the
 //     error goes in as null, so only a claim outside the subset is named
-//     there. The filter request of the agent reads no mapping table for a
-//     call body, a known gap where legacy reads one, so the load names no
-//     fault there either;
+//     there, for a condition's PIP and a filter predicate's alike;
 //   - an iterate reads the scope service through the url of the tenant's
 //     PERMISSION_SCOPE PIP, and fails its scope where there is none, it has
 //     no url, or the url built from it is refused whatever the subject's id.
@@ -185,7 +186,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{claimOut, keyCond, refused("subject.x")},
 		{claimOut, keyPred, refused("subject.x")},
 		{claimOut, keyBody, refused("subject.x")},
-		{claimOut, keyBodyPred, clean}, // as the request reads it, not as legacy does
+		{claimOut, keyBodyPred, refused("subject.x")},
 
 		{claimBlank, condition, failed("subject.x")},
 		{claimBlank, predicate, failed("subject.x")},
@@ -360,6 +361,79 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := loadGives(t, iterate, rule, tc.pips, tc.want); got != "" {
 				t.Error(got)
+			}
+		})
+	}
+}
+
+// The faults of the keys of the mapping tables are listed once, under the
+// first set that reads subject.permissions; every other set that reads it
+// adds one failure that names their count and that set. So the failures grow
+// with the sets plus the keys, however many MAPPING PIPs hold the keys.
+func TestMappingKeyFaultsAreListedOnceAndNamedByEachOtherSet(t *testing.T) {
+	const keys = 50
+	generalKeys := func(owner int) string {
+		var out []string
+		for k := range keys {
+			if owner < 0 || k == owner {
+				out = append(out, fmt.Sprintf(`"subject.g%d": {"a": ["p"]}`, k))
+			}
+		}
+		return strings.Join(out, ", ")
+	}
+	var generals []string
+	for k := range keys {
+		generals = append(generals, fmt.Sprintf(`{"tenantId": "t1", "name": "subject.g%d", "pipType": "GENERAL", "url": "http://g"}`, k))
+	}
+	for _, tc := range []struct {
+		name     string
+		mappings []string
+	}{
+		{"one MAPPING PIP holds every key", []string{
+			`{"tenantId": "t1", "name": "subject.permissions", "pipType": "MAPPING", "customMapping": {` + generalKeys(-1) + `}}`}},
+		{"each key in a MAPPING PIP of its own", func() []string {
+			var out []string
+			for k := range keys {
+				out = append(out, fmt.Sprintf(`{"tenantId": "t1", "name": "subject.m%d", "pipType": "MAPPING", "customMapping": {%s}}`,
+					k, generalKeys(k)))
+			}
+			return out
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sets []string
+			for i := range 3 {
+				sets = append(sets, fmt.Sprintf(`{"policySetId": "s%[1]d", "name": "s%[1]d", "status": "ACTIVE",
+					"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+					"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+						"rules": [{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+							"condition": "subject.permissions CONTAINS 'p'"}]}]}`, i))
+			}
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",")+`]}`),
+				[]byte(`{"pips": [`+strings.Join(append(generals, tc.mappings...), ",")+`]}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			bySet := map[string]int{}
+			var named []string
+			for _, f := range m.Failures {
+				bySet[f.Set.String()]++
+				if f.Set.String() != "s0" {
+					named = append(named, f.Reason.String())
+				}
+			}
+			want := map[string]int{"s0": keys, "s1": 1, "s2": 1}
+			if !maps.Equal(bySet, want) {
+				t.Errorf("failures by set = %v, want %v", bySet, want)
+			}
+			for _, r := range named {
+				if !strings.Contains(r, `50 keys`) || !strings.Contains(r, `"s0"`) {
+					t.Errorf("failure of another set: %s, want the count 50 and the set \"s0\"", r)
+				}
 			}
 		})
 	}

@@ -145,9 +145,10 @@ var (
 
 // pipPlaceholders returns the keys of the subject's operands that the url or
 // the requestAttributes of decl put into its request, which [Project] needs
-// in [Request.Values]. The url puts in the subject's id alone ([callURL]); a
-// placeholder of requestAttributes that [attrPIP] names reads
-// [Request.Headers] or [Request.Claims] instead.
+// in [Request.Values]. The url puts in the subject's id alone ([callURL]);
+// the requestAttributes count only where a call sends them ([bodySent]), and
+// a placeholder of theirs that [attrPIP] names reads [Request.Headers] or
+// [Request.Claims] instead.
 func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) []string {
 	var exprs []string
 	var keys []string
@@ -156,9 +157,9 @@ func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)
 	}) {
 		keys = append(keys, specKey("subj", strings.TrimPrefix(urlPlaceholder, "subject.")))
 	}
-	for _, k := range slices.Sorted(mapsKeys(decl.RequestAttributes)) {
-		if v, err := jsonvalue.Decode([]byte(decl.RequestAttributes[k])); err == nil {
-			mapAttrPlaceholders(v, func(expr string) jsonvalue.Value {
+	if plan, sends, _ := bodySent(decl); sends {
+		for _, a := range plan.attrs {
+			mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
 				exprs = append(exprs, expr)
 				return nil
 			})
@@ -177,6 +178,22 @@ func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)
 		}
 	}
 	return keys
+}
+
+// bodySent returns the plan of a call of decl ([planCall]), whether such a
+// call sends its requestAttributes, and why [callURL] refuses the url of every
+// call, nil where it takes it. A call sends them where [callPlan.sendsBody]
+// holds and callURL takes the url: only ${subject.id} gets a value, of
+// unreserved characters that complete no escape, so a url refused for the
+// value of [anyURLValue] is refused for every value. A placeholder of
+// requestAttributes is resolved for a request, put into the call, and checked
+// at the load exactly where this holds.
+func bodySent(decl *policyir.PIP) (plan callPlan, sends bool, urlErr error) {
+	plan = planCall(decl)
+	if plan.refused == "" && !plan.noURL {
+		_, urlErr = callURL(decl.URL, anyURLValue)
+	}
+	return plan, plan.sendsBody() && urlErr == nil, urlErr
 }
 
 // callPlan is what the declaration of a GENERAL or FILTERED PIP alone
