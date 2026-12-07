@@ -17,10 +17,11 @@ kichasov
 
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the routes (R2, R3), the customization layer, and the import that R8 leaves to this record.
-- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
+- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
   the database, the schema migrations (R9 to R13), and R6, from which R5 and R11 depart.
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
-  the collection routes and the committed state they serve (R8).
+  the collection routes and the committed state they serve (R8), and the rewrite of negated conditions on a service
+  account that `verify` applies to the source service (R13).
 - [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
   tenant-manager and its token (R5).
 - [authz-agent-ADR-0112: Check every write with the agent's reader, and refuse a write whole with a list of errors](20261203-authz-agent-adr-0112-policy-admin-validation.md):
@@ -94,18 +95,19 @@ distribution routes of both services, and copy it back the same way for a rollba
 - **R9** (`policy-admin`). A `copy`, a `dry-run`, and a `reverse` print a report with the number of policy sets, PIP
   declarations, obligation domains, and obligations they read for each tenant. A `copy` and a `dry-run` also report
   every element that ADR-0112 R1, R2, R4, or R10 would refuse, with the code of ADR-0112 R15, every limit of ADR-0112
-  R11 to R13 that the copied configurations exceed, every element whose tenant in the source service was another, and
-  every PIP declaration copied without its layers. A tenant that the migration cannot read or write is named in the
-  report, the migration goes on with the next tenant, and it exits with a non-zero status. A `dry-run` writes nothing,
-  the schema included.
+  R11 to R13 and R16 that the copied configurations exceed, every element whose tenant in the source service was
+  another, and every PIP declaration copied without its layers. A tenant that the migration cannot read or write is
+  named in the report, the migration goes on with the next tenant, and it exits with a non-zero status. A `dry-run`
+  writes nothing, the schema included.
 
 #### Verify and roll back
 
 - **R10** (`policy-admin`). A `verify` writes nothing. It compares the response of every collection route with no
-  `resource_types` filter from the source service and from authz-policy-admin, ignoring the order of keys, the order of
-  the top-level elements of each collection, the hash, the times and authors of a change, and the PIP declarations that
-  the source service returns only merged. It exits with a non-zero status on any other difference that the allowed
-  differences do not name.
+  `resource_types` filter from the source service and from authz-policy-admin, after it applies ADR-0110 R13 to each
+  `target` and `condition` in the responses of the source service to `GET /access/v3/config/policySets` and
+  `GET /access/v1/config/export/all/active`. It ignores the order of keys, the order of the top-level elements of each
+  collection, the hash, the times and authors of a change, and the PIP declarations that the source service returns only
+  merged. It exits with a non-zero status on any other difference that the allowed differences do not name.
 - **R11** (`policy-admin`). A `reverse` writes back every tenant that authz-policy-admin stores, through routes of the
   source service. For each tenant, it first removes every customization layer of the tenant's policy sets and PIP
   declarations in the source service. It then replaces the tenant's policy sets and PIP declarations there with the
