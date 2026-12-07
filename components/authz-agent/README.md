@@ -47,7 +47,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | Base URL of the policy source; empty disables the pull |
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. It may not be empty |
-| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
+| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
 | `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed` |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from `AUTHZ_PAP_CLIENT_TOKEN_FILE` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
@@ -173,7 +173,7 @@ gets no value, and neither does `${subject.id}` in the host or in the fragment. 
 url whose scheme is not `http` or `https`, that names no host, or that does not parse, and for a url that holds, once
 `${subject.id}` is replaced, a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a Unicode space such as U+00A0 or
 U+3000, a control character from U+0080 to U+009F, or a second `#`: a url the legacy service would fail to call. The
-reason under `failures` names the character, as in `the url holds '\u00a0', which a url may not hold`.
+reason under `failures` names the character, as in `the url holds "\u00a0", which a url may not hold`.
 `requestAttributes` are not limited this way: their values go into the JSON body of the request.
 
 ### Status codes and redirects of a PIP
@@ -183,7 +183,9 @@ fails the source, 204 and every other 2xx included: a DENY rule over a failed PI
 `subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
 the source after `PIP resolution failed`, then the status, for example `PIP resolution failed: subject.g; PIP
 "subject.g" answered 204; only 200 is read`. The reason reaches the caller and names no url: the url, without its user
-information, query, and fragment and cut to the length [Limits](#limits) gives, is in a warning of the agent's log.
+information, query, and fragment and cut to the length [Limits](#limits) gives, is in a warning of the agent's log. A
+url that holds an `@` outside its user information, or names a user under a scheme other than `http` and `https`, is
+shown as `<hidden: may hold a password>`, as a setting is.
 
 A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all of these hold:
 
@@ -195,15 +197,16 @@ A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when al
 The agent sends its token on each request it follows. A request that follows a redirect is a GET with the body and the
 `Content-Type` of the call, so a POST answered 303 sends its `requestAttributes` again to the `Location`. A redirect
 that breaks a condition fails the source, with no request to its `Location`, and the reason names the condition:
-`another host`, `another port`, `another scheme`, the method and the status, such as
-`POST answered 307, and only a 303 of a request other than GET is followed`, or `more than 5 redirects`, as in
-`PIP "subject.g": redirect not followed: another host`.
+`another host`, `another port`, `another scheme`, the method, such as `only a 303 of a POST is followed`, or `more
+than 5 redirects`, as in
+`PIP "subject.g" answered 302 with a redirect that is not followed: another host`.
 
 The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MANAGER_URL` follow a redirect under the
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
-status, the origin of the `Location`, the condition it breaks, and the setting to change. A url a redirect made is
-shown by its origin alone, since the server that redirected wrote its path. A url that holds an `@` outside its user
+status, the origin of the `Location`, the condition it breaks, and the setting to change. The url the agent sent is
+shown as the other errors of the pull and the lookup show it, with a password masked as `xxxxx`. A url a redirect made
+is shown by its origin alone, since the server that redirected wrote its path. A url that holds an `@` outside its user
 information, in the path, the query, or the fragment, may hold part of a password in what is read as its host. Such a
 url, and every url a redirect made after it, is shown as `<hidden: may hold a password>`, the `Location` of the
 refused redirect included, even on another host. A `Location` counts as such a url also where its `@` is in a dot
@@ -213,10 +216,10 @@ segment that resolving it drops. The error reads as in:
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
 ```
 
-A lookup names its route and `AUTHZ_TENANT_MANAGER_URL`:
+A lookup names its route, the name it looks up, and `AUTHZ_TENANT_MANAGER_URL`:
 
 ```text
-http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
+http://tenant-manager:8080/api/v4/tenant-manager/registration/tenants?dns=acme answered 302 with a redirect to http://other:8080, which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect
 ```
 
 A fetch or a lookup that fails otherwise names the url that failed, shown by the same rule. Where that url is hidden,
@@ -229,26 +232,35 @@ fetches both documents and fails to load them reports `load snapshots:` and the 
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON), `timeout`,
-`transport`, `too_big` (a body over the limit of a PIP response), `redirect` (a redirect not followed), `no_token`, or
-`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
+`transport`, `too_big` (a body over the limit of a PIP response, or one whose estimated memory would take the answers of
+the decision request past their limit), `redirect` (a redirect not followed), `no_token`, or `url` (no call made, see
+[The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source.
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
-not JSON, a timeout, a transport error, a body over the limit, or a redirect writes a warning that names its url, and so
+not JSON, a timeout, a transport error, a body over a limit, or a redirect writes a warning that names its url, and so
 does a failure of another kind or from another origin. A `no_token` failure writes no warning, and a `url` failure
 writes the warning that section shows. The warning of a timeout that `AUTHZ_PIP_TIMEOUT` set names the setting and
 what to change:
 
 ```text
-PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (no response within 2s, the AUTHZ_PIP_TIMEOUT of the agent), so the PIP fails until a call of it answers; make the service answer within 2s, or raise AUTHZ_PIP_TIMEOUT if its calls take longer
+PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (no response within 2s, set by AUTHZ_PIP_TIMEOUT), so the PIP fails until a call of it answers; make the service answer within 2s, or raise AUTHZ_PIP_TIMEOUT if its calls take longer
 ```
 
 The warning of a redirect the agent does not follow names the url that answered with it, the status, and the origin of
 the `Location`. The url of the PIP is shown without its user information, query, and fragment, and a url a redirect
-made by its origin alone. A url the pull hides is hidden by the same rule, and the cause of a failure beside it names
+made by its origin alone, followed by the url of the PIP it was reached from, as in `http://pip:8080 (after a redirect
+of http://pip:8080/groups)`. A url the pull hides is hidden by the same rule, and the cause of a failure beside it names
 only the kind of failure:
 
 ```text
 PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
+```
+
+A redirect the agent follows writes a warning too, once for each PIP and origin of the `Location`. Since it names only
+that origin, it says where to read the address:
+
+```text
+PIP "subject.g" of tenant "default": http://pip:8080/groups redirects to a url on http://pip:8080, and the agent follows it; set the url of the PIP to the address that answers: the last Location a call of http://pip:8080/groups gets, sent as the PIP sends it, with the agent's token and the query and body of the call
 ```
 
 A call of that PIP that answers 200 after a warning writes an informational record. A way of failing is the outcome and
@@ -394,7 +406,8 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Work of one jsonPath selection over the resource, as a multiple of the weight of the resource: one for each value, plus the length of each string, member key, and number | 4 | none | The comparison reads the path as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor` |
 | Work of one jsonPath selection over a resource of any weight, added to the multiple | 4096 | none | As for the multiple | `internal/jsonpath.budgetFloor` |
 | Wait for one call of a PIP, the entitlements service, or the permission scope | 2 s | `AUTHZ_PIP_TIMEOUT`, 1 second or more | The source fails: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `internal/regobuiltins.DefaultTimeout` |
-| Body of a response of a PIP, the entitlements service, or the permission scope | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Body of a response of a PIP, the entitlements service, or the permission scope. The agent holds each answer until the decision request ends, decoded, which takes from about 8 times the size of the body for a list of objects of a few strings up to about 60 times for a body of many small objects | 8 MiB | none | The source fails, with the outcome `too_big` | `internal/regobuiltins.maxResponseBody` |
+| Memory that the answers of PIPs, the entitlements service, and the permission scope that one decision request keeps take together, as the agent estimates it from each body before decoding it: twice the size of the body, plus a fixed amount for each value in it; an answer that equal calls share counts once | 128 MiB | none | The call whose body takes the sum past the limit fails its source for this decision request, with the outcome `too_big`; the answers kept before it stand, and of several calls made at once, the one whose body is read last fails. A body that fails is not counted | `internal/regobuiltins.maxRequestDecoded` |
 | Redirects one call follows: of a PIP, the entitlements service, the permission scope, the policy source, or tenant-manager | 5 | none | The call fails with `more than <n> redirects`, `<n>` being this limit: [Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip) | `internal/httpclient.MaxRedirects` |
 | Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | none | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
 | Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |

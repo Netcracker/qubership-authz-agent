@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -143,6 +144,12 @@ func TestNew_FollowsARedirectToTheSameOriginByMethodAndStatus(t *testing.T) {
 				if !errors.As(err, &re) || re.Outcome != OutcomeMethod {
 					t.Errorf("%s /from answered %d: error %v, want a RedirectError of outcome %s",
 						tc.method, tc.status, err, OutcomeMethod)
+				}
+				// the status is named once, by the text around Why
+				if want := "only a 303 of a " + tc.method + " is followed"; re != nil && (re.Why != want ||
+					strings.Count(re.Error(), " "+strconv.Itoa(tc.status)) != 1) {
+					t.Errorf("%s /from answered %d: error %q, want one that names %d once and ends in %q",
+						tc.method, tc.status, re, tc.status, want)
 				}
 			} else if err != nil {
 				t.Errorf("%s /from answered %d: error %v, want none", tc.method, tc.status, err)
@@ -626,54 +633,37 @@ func TestDo_FailsARedirectWhoseLocationDoesNotParseWithoutQuotingIt(t *testing.T
 	}
 }
 
-// A 307 after a 303 of a POST whose body net/http cannot send again is
-// returned as an answer, as net/http returns it, whatever its Location
-// holds: net/http decides by the request the caller sent.
-func TestDo_ReturnsA307ThatNetHTTPDoesNotFollowWhateverItsLocation(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/from" {
-			w.Header().Set("Location", "/to")
-			w.WriteHeader(http.StatusSeeOther)
-			return
-		}
-		w.Header().Set("Location", "http://h/%zz")
-		w.WriteHeader(http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(srv.Close)
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/from", strings.NewReader(attributes))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.GetBody = nil
-
-	resp, at, err := Do(New(0, nil, nil), req)
-
-	if err != nil || resp.StatusCode != http.StatusTemporaryRedirect || at.URL.String() != srv.URL+"/to" {
-		t.Errorf("POST %s/from, 303 to /to, 307 there: answer %v at %v, error %v; want the 307 at %s/to",
-			srv.URL, resp, at.URL, err, srv.URL)
-	}
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-}
-
 // A transport whose answer net/http refuses fails the call, as net/http
-// fails it, and a redirect without a body whose Location does not parse
-// fails with an error that quotes none of it.
+// fails it, and a redirect of any status whose Location does not parse
+// fails with an error that quotes none of it, for a GET and for a POST
+// whose body net/http can send again.
 func TestDo_FailsAnAnswerOfTheTransportThatNetHTTPRefuses(t *testing.T) {
+	broken := func(status int) *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{"Location": {"http://u:secret@h/%zz"}}}
+	}
 	for _, tc := range []struct {
-		name string
-		resp *http.Response
-		want string
+		name, method string
+		resp         *http.Response
+		want         string
 	}{
-		{"no answer and no error", nil, "returned a nil *Response with a nil error"},
-		{"a redirect without a body whose Location does not parse",
-			&http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://u:secret@h/%zz"}}},
+		{"no answer and no error", http.MethodGet, nil, "returned a nil *Response with a nil error"},
+		{"a 302 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusFound),
 			`Get "http://pdp.example/a": answered 302 with a Location that does not parse`},
+		{"a 307 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusTemporaryRedirect),
+			`Get "http://pdp.example/a": answered 307 with a Location that does not parse`},
+		{"a 308 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusPermanentRedirect),
+			`Get "http://pdp.example/a": answered 308 with a Location that does not parse`},
+		{"a 307 of a POST whose Location does not parse", http.MethodPost, broken(http.StatusTemporaryRedirect),
+			`Post "http://pdp.example/a": answered 307 with a Location that does not parse`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := New(0, roundTrip(func(*http.Request) (*http.Response, error) { return tc.resp, nil }), nil)
-			req, err := http.NewRequest(http.MethodGet, "http://pdp.example/a", nil)
+			var body io.Reader
+			if tc.method == http.MethodPost {
+				// a body net/http can send again: NewRequest sets GetBody
+				body = strings.NewReader(attributes)
+			}
+			req, err := http.NewRequest(tc.method, "http://pdp.example/a", body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -681,7 +671,8 @@ func TestDo_FailsAnAnswerOfTheTransportThatNetHTTPRefuses(t *testing.T) {
 			_, _, err = Do(c, req)
 
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
-				t.Errorf("GET http://pdp.example/a: error %v, want one that holds %q and no part of the Location", err, tc.want)
+				t.Errorf("%s http://pdp.example/a: error %v, want one that holds %q and no part of the Location",
+					tc.method, err, tc.want)
 			}
 		})
 	}
@@ -927,6 +918,8 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/r"):
 			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/next"}},
 				Body: http.NoBody, Request: r}, nil
+		case strings.HasPrefix(r.URL.Path, "/odd-wrapped"):
+			return nil, fmt.Errorf("send to %s: %w", r.URL.Host, oddError{r.URL.Host})
 		case strings.HasPrefix(r.URL.Path, "/odd"):
 			return nil, oddError{r.URL.Host}
 		case strings.HasPrefix(r.URL.Path, "/timeout"):
@@ -936,6 +929,12 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 				Err: fmt.Errorf("connect: %w", context.DeadlineExceeded)}
 		case strings.HasPrefix(r.URL.Path, "/deadline"):
 			return nil, context.DeadlineExceeded
+		case strings.HasPrefix(r.URL.Path, "/tls-alert"):
+			return nil, fmt.Errorf("handshake with %s: %w", r.URL.Host, tls.AlertError(40))
+		case strings.HasPrefix(r.URL.Path, "/tls-record"):
+			return nil, tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}
+		case strings.HasPrefix(r.URL.Path, "/tls-authority"):
+			return nil, x509.UnknownAuthorityError{}
 		case strings.HasPrefix(r.URL.Path, "/tls"):
 			return nil, &tls.CertificateVerificationError{Err: x509.HostnameError{
 				Certificate: &x509.Certificate{DNSNames: []string{"other.test"}}, Host: r.URL.Hostname()}}
@@ -972,6 +971,12 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 			"http://reader:123/deadline-wrapped@host", "timeout", context.DeadlineExceeded},
 		{"a TLS handshake that fails at a url the agent sent with an @ in its path", "http://reader:123/tls@host",
 			"the TLS handshake failed", nil},
+		{"a TLS alert at a url the agent sent with an @ in its path", "http://reader:123/tls-alert@host",
+			"the TLS handshake failed", nil},
+		{"a TLS record that is no handshake at a url the agent sent with an @ in its path",
+			"http://reader:123/tls-record@host", "the TLS handshake failed", nil},
+		{"a certificate of an unknown authority at a url the agent sent with an @ in its path",
+			"http://reader:123/tls-authority@host", "the TLS handshake failed", nil},
 		{"a DNS lookup that fails at a url the agent sent with an @ in its path", "http://reader:123/lookup@host",
 			"the DNS lookup failed", nil},
 		{"an answer that ends at once at a url the agent sent with an @ in its path", "http://reader:123/eof@host",
@@ -980,6 +985,8 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 			"unexpected EOF", io.ErrUnexpectedEOF},
 		{"an error of a type the client does not know at a url the agent sent with an @ in its path",
 			"http://reader:123/odd@host", "the request failed (httpclient.oddError)", nil},
+		{"a wrapped error of a type the client does not know at a url the agent sent with an @ in its path",
+			"http://reader:123/odd-wrapped@host", "the request failed (httpclient.oddError)", nil},
 		{"an error of a type the client does not know at a url the agent sent that is shown", "http://pip.test/odd",
 			"odd failure at pip.test", nil},
 		{"a DNS error at a url the agent sent that is shown", "http://pip.test/plain",

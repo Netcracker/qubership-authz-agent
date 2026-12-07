@@ -50,17 +50,17 @@ func javaURIRefuses(r rune) bool {
 // names the kind of failure alone, as [httpclient.HiddenCause] does: the
 // part quoted, such as the port in http://reader:s3cret/x@host, may be part
 // of a password. Where s parses and [httpclient.Hidden] hides it, the error
-// does not name the scheme either, which in reader:s3cret@host/x is the
-// user. A url Hidden does not hide keeps its scheme in the error, as
-// [httpclient.ShownURL] keeps it: reader://s3cret@host/x is shown as
-// reader://host/x.
+// does not name the scheme either, which in reader:s3cret@host/x and in
+// reader://s3cret@host/x is the user. A url Hidden does not hide, such as
+// ftp://g/x, keeps its scheme in the error, as [httpclient.ShownURL] keeps
+// it.
 func CheckURL(s string) error {
 	if i := strings.IndexAny(s, urlRefused); i >= 0 {
 		return fmt.Errorf("the url holds %q, which a url may not hold", s[i:i+1])
 	}
 	for _, r := range s {
 		if javaURIRefuses(r) {
-			return fmt.Errorf("the url holds %q, which a url may not hold", r)
+			return fmt.Errorf("the url holds %q, which a url may not hold", string(r))
 		}
 	}
 	if strings.Count(s, "#") > 1 {

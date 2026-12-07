@@ -44,7 +44,9 @@ const (
 	// outcomeBody is an answer of status 200 whose body is not one JSON
 	// value, such as the page of a proxy.
 	outcomeBody = "body"
-	// outcomeTooBig is an answer whose body exceeds 8 MiB.
+	// outcomeTooBig is an answer whose body is over [maxResponseBody], or
+	// would take the answers of its decision request past
+	// [maxRequestDecoded].
 	outcomeTooBig = "too_big"
 	// outcomeURL is a call not made because its url is refused: a value
 	// of a placeholder the url may not hold, or a url [CheckURL] refuses.
@@ -162,9 +164,9 @@ func NewPIPLog(log Logger) *PIPLog {
 		calls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_calls_total",
 			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
-				"outcome, to tell a source that stops answering: ok (status 200 with an empty body or one JSON " +
+				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
 				"value), status (any other status), body (status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
-				"too_big (a body over 8 MiB), redirect (a redirect not followed), no_token (the agent has no token " +
+				"too_big (a body over 8 MiB, or answers past 128 MiB of memory in one decision request), redirect (a redirect not followed), no_token (the agent has no token " +
 				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
 				"ok fails the source. Equal calls of one decision request count once; a call whose decision request " +
 				"ended first, cancelled or past its deadline, is not counted.",
@@ -281,11 +283,11 @@ func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 
 // record counts a redirect of the call of src from the url from, the url
 // of the PIP, to the Location to, followed where refused is nil. A followed
-// redirect warns the first time src redirects to the origin of to; a
-// refused one fails the call ([PIPLog.failed]), and its warning names the
-// url that answered with it, refused.From, which is from only for the
-// first redirect. A url a redirect made is shown as [httpclient.At.Text]
-// shows it.
+// redirect warns the first time src redirects to the origin of to, and says
+// where to read the address it redirects to; a refused one fails the call
+// ([PIPLog.failed]), and its warning names the url that answered with it,
+// refused.From, which is from only for the first redirect. A url a
+// redirect made is shown as [atText] shows it.
 func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url.URL, to httpclient.At) {
 	if r == nil {
 		return
@@ -293,7 +295,7 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url
 	if refused != nil {
 		r.redirects.WithLabelValues(src.tenant, src.pip, refused.Outcome).Inc()
 		r.failed(src, codeRedirect, "redirect "+httpclient.Origin(to.URL)+" "+refused.Why, func() string {
-			return src.String() + ": " + refused.From.Text(httpclient.ShownURL) + " answered " +
+			return src.String() + ": " + atText(refused.From, from) + " answered " +
 				strconv.Itoa(refused.Status) + " with a redirect to " + to.Text(httpclient.ShownURL) +
 				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
 				"of the PIP to the address that answers"
@@ -304,33 +306,46 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url
 	if r.log == nil || !r.first(warnedKey{src, "redirect", httpclient.Origin(to.URL)}) {
 		return
 	}
-	r.log.Warnf("%s: %s redirects to %s, and the agent follows it; set the url of the PIP to the address "+
-		"that answers", src, httpclient.ShownURL(from), to.Text(httpclient.ShownURL))
+	r.log.Warnf("%s: %s redirects to a url on %s, and the agent follows it; set the url of the PIP to the "+
+		"address that answers: the last Location a call of %s gets, sent as the PIP sends it, with the "+
+		"agent's token and the query and body of the call", src,
+		httpclient.ShownURL(from), to.Text(httpclient.ShownURL), httpclient.ShownURL(from))
 }
 
-// status records a call of src answered with code by at, a status other
-// than 200 ([PIPLog.failed]).
-func (r *PIPLog) status(src source, code int, at httpclient.At) {
+// status records a call of src to the url pip answered with code by at, a
+// status other than 200 ([PIPLog.failed]).
+func (r *PIPLog) status(src source, code int, at httpclient.At, pip *url.URL) {
 	if r == nil {
 		return
 	}
 	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+httpclient.Origin(at.URL), func() string {
-		return src.String() + ": " + at.Text(httpclient.ShownURL) + " answered " + strconv.Itoa(code) +
+		return src.String() + ": " + atText(at, pip) + " answered " + strconv.Itoa(code) +
 			", and the agent reads only 200, so the PIP fails; make the service answer 200, or set the url of " +
 			"the PIP to an address that does"
 	})
 }
 
-// body records a call of src answered by at with status 200 and a body
-// that is not one JSON value ([PIPLog.failed]).
-func (r *PIPLog) body(src source, at httpclient.At) {
+// body records a call of src to the url pip answered by at with status 200
+// and a body that is not one JSON value ([PIPLog.failed]).
+func (r *PIPLog) body(src source, at httpclient.At, pip *url.URL) {
 	if r == nil {
 		return
 	}
 	r.failed(src, outcomeBody, "body "+httpclient.Origin(at.URL), func() string {
-		return src.String() + ": " + at.Text(httpclient.ShownURL) + " answered 200 with a body that is not JSON, so the PIP " +
+		return src.String() + ": " + atText(at, pip) + " answered 200 with a body that is not JSON, so the PIP " +
 			"fails; make the service answer JSON, or set the url of the PIP to an address that does"
 	})
+}
+
+// atText returns at, a url of a call of the url pip, as a warning shows
+// it: as [httpclient.At.Text] shows it, and where a redirect made it,
+// followed by pip, the url the redirect started from. At.Text names only the
+// origin of such a url, and a reader finds its path by calling pip.
+func atText(at httpclient.At, pip *url.URL) string {
+	if !at.Redirected {
+		return at.Text(httpclient.ShownURL)
+	}
+	return at.Text(httpclient.ShownURL) + " (after a redirect of " + httpclient.ShownURL(pip) + ")"
 }
 
 // refusedURL counts a call of src not made because its url, or a value put
@@ -356,7 +371,7 @@ func (r *PIPLog) refusedURL(src source, why string) {
 
 // NoteRefused notes under ctx that call, a call of pip, was not made
 // because its url, or a value put into it, is refused for why: [FailedPIPs]
-// names pip, and the [PIPLog] of the HTTP of ctx counts the call and warns
+// names pip, and the [PIPLog] of the [HTTP] in ctx counts the call and warns
 // about it. Each rule of the generated module that reads the call notes it,
 // and so does the substitution of check/filter for a call it does not make;
 // under the cache of [WithCalls] a call equal to one noted before is

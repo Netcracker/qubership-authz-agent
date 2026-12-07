@@ -58,6 +58,32 @@ func TestShown(t *testing.T) {
 	}
 }
 
+// A setting and a url a request sent are hidden by one rule: Shown hides a
+// url exactly where [httpclient.ShownURL] does, including where only the url
+// String writes holds an @, as for an @ escaped as %40 in a fragment that
+// holds a second #.
+func TestShown_HidesAURLWhereShownURLHidesIt(t *testing.T) {
+	for _, raw := range []string{
+		"http##%40/",
+		"a#%40%25%25#",
+		"http://reader:123/x@host",
+		"reader:s3cret@host/x",
+		"reader://s3cret@host/x",
+		"http://h/a%40b",
+		"http://reader:s3cret@h/p",
+		"ftp://h/p",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", raw, err)
+		}
+		_, hidden := Shown(raw)
+		if shown := httpclient.ShownURL(u); (hidden != NotHidden) != (shown == httpclient.HiddenURL) {
+			t.Errorf("Shown(%q) hides it: %v; httpclient.ShownURL gives %q", raw, hidden != NotHidden, shown)
+		}
+	}
+}
+
 // passwordChars are the characters a generated password draws from around
 // its marker: the ones that end an authority, an @, and others a user may
 // leave unencoded.
