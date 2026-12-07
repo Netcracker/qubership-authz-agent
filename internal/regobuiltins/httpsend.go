@@ -65,16 +65,17 @@ const maxResponseBody = 8 << 20
 // together, as [decodedCost] estimates it before a body is decoded: a call
 // whose body would take the sum past it fails with the outcome too_big, and
 // the answers kept before it stand. Which of several calls made at once fails
-// is the one whose body is read last. A body equal to one kept before counts
-// once, whichever call got it. A body the limit refuses is not kept and not
-// counted; a body that does not decode is kept as its text and counts as its
-// length. While a body is decoded it counts its whole estimate, so a call
-// whose body is read in that time can fail where it would fit once the
-// decoding fails. The estimate counts the text of a body and one decoded
-// copy; a reader that decodes the body again outside the cache holds a copy
-// it does not count. A call outside such a cache keeps no answer and is
-// bounded by maxResponseBody alone. The bound is on the answers kept, not on
-// the memory a body takes while it is decoded.
+// is the one whose body is read last. A body equal to one kept, or to one
+// that another call is decoding, counts once and is decoded once, whichever
+// call got it. A body the limit refuses is not kept and not counted; a body
+// that does not decode is kept as its text and counts as its length. While a
+// body is decoded it counts its whole estimate, so a call whose different
+// body is read in that time can fail where it would fit once the decoding
+// fails. The estimate counts the text of a body and one decoded copy; a
+// reader that decodes the body again outside the cache holds a copy it does
+// not count. A call outside such a cache keeps no answer and is bounded by
+// maxResponseBody alone. The bound is on the answers kept, not on the memory
+// a body takes while it is decoded.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxRequestDecoded = 128 << 20
@@ -204,6 +205,9 @@ type calls struct {
 	// answers holds the answer of each body a call got, by its text, for
 	// [ReadAnswer] and for a call that gets an equal body.
 	answers map[string]kept
+	// inflight holds, by its text, each body a call is decoding
+	// ([calls.answer]).
+	inflight map[string]*flight
 	// decoded is the sum of [decodedCost] over the answers kept, against
 	// [maxRequestDecoded].
 	decoded int
@@ -837,14 +841,8 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
-	if k, ok := c.equalBody(raw); ok {
-		// an equal body is kept already: its text and answer serve this
-		// call too, and count once
-		logAnswer(h.Log, src, at, hr.URL, k.ans)
-		return response(resp, k.text), k.ans.Failed, "", nil
-	}
-	cost := decodedCost(raw)
-	if !c.admit(cost) {
+	k, admitted := c.answer(raw)
+	if !admitted {
 		err := fmt.Errorf("the answers of this decision request would take over %d MiB of memory together, the "+
 			"most the agent keeps for one request", maxRequestDecoded>>20)
 		// a way of its own: the next decision request may read the same
@@ -855,16 +853,6 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 				"items in one bulk request", src, atText(at, hr.URL), err)
 		})
 		return nil, true, codeTransport, err
-	}
-	k, first := c.keepAnswer(kept{text: string(raw), ans: answerOf(raw)})
-	switch {
-	case !first:
-		// a call that got an equal body at the same time kept it first
-		c.release(cost)
-	case k.ans.Failed:
-		// no decoded copy is kept: text alone, the key of the answer and
-		// the raw_body of the response
-		c.release(cost - len(raw))
 	}
 	logAnswer(h.Log, src, at, hr.URL, k.ans)
 	return response(resp, k.text), k.ans.Failed, "", nil
@@ -885,33 +873,84 @@ type kept struct {
 	ans  Answer
 }
 
-// equalBody returns what c keeps for a body equal to raw, a nil c included.
-func (c *calls) equalBody(raw []byte) (kept, bool) {
-	if c == nil {
-		return kept{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	k, ok := c.answers[string(raw)]
-	return k, ok
+// flight is the decoding of a body that one call does for every call under
+// the same cache that gets an equal body meanwhile.
+type flight struct {
+	// done is closed once k and ok are set.
+	done chan struct{}
+	k    kept
+	// ok reports whether the budget admitted the body.
+	ok bool
 }
 
-// keepAnswer keeps k under c, a nil c included, so that [ReadAnswer] and a
-// call that gets an equal body do not decode it again. Where c keeps an
-// equal body already, it returns that one and false, else k and true.
-func (c *calls) keepAnswer(k kept) (kept, bool) {
+// answer returns the text and answer of raw, the body of status 200 a call
+// got, kept under c so that [ReadAnswer] does not decode it again, and
+// reports whether [maxRequestDecoded] admits it. A body equal to one c keeps,
+// or to one another call is decoding, is neither counted nor decoded again:
+// the call takes that text and answer, or waits for the decoding to end.
+// Where the budget refused that body, the call tries the budget itself. A nil
+// c decodes raw and admits it.
+func (c *calls) answer(raw []byte) (kept, bool) {
 	if c == nil {
-		return k, true
+		return kept{text: string(raw), ans: answerOf(raw)}, true
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if old, ok := c.answers[k.text]; ok {
-		return old, false
+	for {
+		c.mu.Lock()
+		if k, ok := c.answers[string(raw)]; ok {
+			c.mu.Unlock()
+			return k, true
+		}
+		f, decoding := c.inflight[string(raw)]
+		if !decoding {
+			f = &flight{done: make(chan struct{})}
+			text := string(raw)
+			if c.inflight == nil {
+				c.inflight = map[string]*flight{}
+			}
+			c.inflight[text] = f
+			c.mu.Unlock()
+			return c.decode(text, raw, f)
+		}
+		c.mu.Unlock()
+		<-f.done
+		if f.ok {
+			return f.k, true
+		}
 	}
-	if c.answers == nil {
-		c.answers = map[string]kept{}
+}
+
+// decode counts raw, whose text is text, against [maxRequestDecoded],
+// decodes it, keeps it under c, and ends f with the result. A body that
+// does not decode counts as its length: c keeps its text alone, the key of
+// the answer and the raw_body of every response.
+func (c *calls) decode(text string, raw []byte, f *flight) (k kept, ok bool) {
+	cost := decodedCost(raw)
+	admitted := false
+	defer func() {
+		// also where answerOf panics: a flight left open would hold every
+		// call of an equal body
+		c.mu.Lock()
+		delete(c.inflight, text)
+		switch {
+		case ok:
+			if c.answers == nil {
+				c.answers = map[string]kept{}
+			}
+			c.answers[text] = k
+		case admitted:
+			c.decoded -= cost
+		}
+		f.k, f.ok = k, ok
+		c.mu.Unlock()
+		close(f.done)
+	}()
+	if admitted = c.admit(cost); !admitted {
+		return kept{}, false
 	}
-	c.answers[k.text] = k
+	k = kept{text: text, ans: answerOf(raw)}
+	if k.ans.Failed {
+		c.release(cost - len(raw))
+	}
 	return k, true
 }
 
@@ -943,7 +982,7 @@ func (c *calls) release(n int) {
 	c.decoded -= n
 }
 
-// keptAnswer returns the answer [calls.keepAnswer] kept for the body raw.
+// keptAnswer returns the answer [calls.answer] kept for the body raw.
 func (c *calls) keptAnswer(raw string) (Answer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
