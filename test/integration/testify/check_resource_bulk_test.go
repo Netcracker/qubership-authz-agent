@@ -97,7 +97,7 @@ func (s *RuntimeSuite) TestCheckResourceBulk() {
 		code, b := s.postRaw("/access/v1/check/resource/bulk", h, bulkOpen(1001))
 		s.Require().Equal(400, code)
 		msg, _ := jsonObj(b)["message"].(string)
-		s.Assert().Contains(msg, "1000", "the refusal of 1001 items names the limit; got: %s", msg)
+		s.Assert().Regexp(`(^|\D)1000(\D|$)`, msg, "the refusal of 1001 items names the limit; got: %s", msg)
 	})
 
 	s.Step("check_resource_bulk.no_token.401", func() {

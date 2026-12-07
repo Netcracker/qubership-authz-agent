@@ -1008,28 +1008,39 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 	}
 }
 
-// A read error of an answer at a url the agent hides names the kind of the
+// A read error of an answer at a url fetch hides names the kind of the
 // cause, not its text, which names the address and the port url.Parse took
-// from the part of the url that may hold a password.
+// from the part of the url that may hold a password: at a url a redirect
+// made, and at a configured url whose password holds a slash, so that its @
+// lies outside the user information.
 func TestPull_FetchNamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.T) {
 	reset := &net.OpError{Op: "read", Net: "tcp",
 		Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 40000},
 		Addr:   &net.TCPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 123},
 		Err:    &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}
-	p := New(Config{SourceURL: "http://pap:8080", Interval: time.Hour}, nil, &recorder{})
-	p.client = httpclient.New(2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/x" {
-			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/m@x"}},
-				Body: http.NoBody, Request: r}, nil
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(failingReader{reset}), Request: r}, nil
-	}), nil)
+	for _, tc := range []struct {
+		name, source, redirect string
+	}{
+		{"a url a redirect made", "http://pap:8080", "/m@x"},
+		{"a configured url with an @ outside the user information", "http://u:123/ss@pap:8080", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Config{SourceURL: tc.source, Interval: time.Hour}, nil, &recorder{})
+			p.client = httpclient.New(2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+				if tc.redirect != "" && strings.HasSuffix(r.URL.Path, "/x") {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.redirect}},
+						Body: http.NoBody, Request: r}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(failingReader{reset}), Request: r}, nil
+			}), nil)
 
-	_, err := p.fetch(context.Background(), "/x", "agent-token")
+			_, err := p.fetch(context.Background(), "/x", "agent-token")
 
-	const want = "read response from " + httpclient.HiddenURL + ": connection reset by peer"
-	if err == nil || err.Error() != want {
-		t.Errorf("fetch of an answer that breaks off at %s/m@x: %v, want %q", "http://pap:8080", err, want)
+			const want = "read response from " + httpclient.HiddenURL + ": connection reset by peer"
+			if err == nil || err.Error() != want {
+				t.Errorf("fetch of an answer that breaks off at %s%s: %v, want %q", tc.source, tc.redirect, err, want)
+			}
+		})
 	}
 }
 
