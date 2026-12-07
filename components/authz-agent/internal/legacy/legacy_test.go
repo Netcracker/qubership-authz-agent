@@ -348,6 +348,9 @@ func TestCheckResource_RefusesAnUnreadableBodyForItsFirstFault(t *testing.T) {
 	}{
 		{"a repeated key and then invalid UTF-8", "{\"a\":1,\"a\":\"\xff\"}", errRepeatedKey},
 		{"invalid UTF-8 and then a repeated key", "{\"a\":\"\xff\",\"b\":1,\"b\":2}", errInvalidText},
+		{"a repeated key and then a syntax error", `{"a":1,"a":2,]`, errRepeatedKey},
+		{"a syntax error and then a repeated key", `[1 2, {"a":1,"a":2}]`, errNotJSON},
+		{"a syntax error and then invalid UTF-8", "[1 2, \"\xff\"]", errNotJSON},
 		{"a repeated key inside an array", `[{"a":1,"a":2}]`, errRepeatedKey},
 		{"a lone surrogate inside an array", `["\ud800"]`, errInvalidText},
 		{"an array of valid JSON", `[{"a":1}]`, errBadRequest},
