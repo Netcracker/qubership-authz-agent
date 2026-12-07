@@ -298,6 +298,34 @@ func TestDefaultTenant_WarnsOnceForEachWayTheLookupFails(t *testing.T) {
 	}
 }
 
+// A lookup that fails in more ways than maxWarnedStates warns of the first
+// ones only, and logs each further way at debug, so a tenant-manager that
+// varies the text of its failures neither floods the log nor grows the
+// states Run keeps.
+func TestDefaultTenant_StopsWarningAfterTheLimitOfWays(t *testing.T) {
+	var log tenantLines
+	d := newDefaultTenant("acme", "http://tenant-manager:8080", &log)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ways := maxWarnedStates + 4
+	scriptedLookups(d, func(i int) (int, error) {
+		if i == ways {
+			cancel()
+		}
+		return 400 + i, nil
+	})
+
+	d.Run(ctx, time.Millisecond)
+
+	if len(log.warns) != maxWarnedStates {
+		t.Errorf("%d warnings after %d lookups answered with as many statuses; want %d", len(log.warns), ways, maxWarnedStates)
+	}
+	want := fmt.Sprintf("HTTP %d", 400+maxWarnedStates)
+	if len(log.debugs) != 4 || !strings.Contains(log.debugs[0], "not warned of") || !strings.Contains(log.debugs[0], want) {
+		t.Errorf("debug lines %q; want 4, one for each way past the limit, the first naming %s", log.debugs, want)
+	}
+}
+
 func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 	get := func(cause error) error {
 		return &url.Error{Op: "Get", URL: "http://tenant-manager:8080/x", Err: cause}
@@ -337,6 +365,9 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 		{"an unexpected EOF and an EOF", get(io.ErrUnexpectedEOF), get(io.EOF), false},
 		{"an unknown certificate authority and an expired certificate",
 			get(verifying(x509.UnknownAuthorityError{})), get(expired("2026-11-27T10:00:00Z")), false},
+		{"certificates for another host with different names",
+			get(verifying(x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"a.example"}}, Host: "tenant-manager"})),
+			get(verifying(x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"b.example"}}, Host: "tenant-manager"})), true},
 		{"a certificate for another host and an unknown certificate authority",
 			get(verifying(x509.HostnameError{Certificate: &x509.Certificate{}, Host: "tenant-manager"})), get(verifying(x509.UnknownAuthorityError{})), false},
 		{"a DNS timeout and an unreachable DNS server",

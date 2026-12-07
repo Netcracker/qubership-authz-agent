@@ -33,7 +33,8 @@ import (
 // Of names the cause of err, an error of a request that got no answer or
 // whose answer broke off. Two errors get one name when they have one cause:
 // a refused redirect with its reason; the kind of a DNS failure; the reason
-// a certificate is invalid; an errno, such as ECONNREFUSED; EOF, and
+// a certificate is invalid, is for another host, or has an unknown issuer;
+// an errno, such as ECONNREFUSED; EOF, and
 // unexpected EOF apart from it; a timeout. Any other error is named by the
 // type and the text of its innermost cause, with every quoted part and every
 // run of digits cut, so that a malformed answer and a connection closed at
@@ -55,6 +56,14 @@ func Of(err error) string {
 	}
 	if cert, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
 		return fmt.Sprintf("invalid certificate, reason %d", cert.Reason)
+	}
+	// the texts of these two name the names of the certificate the server
+	// sent, so a server that alternates certificates would vary them
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return "certificate not valid for the host"
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return "certificate signed by an unknown authority"
 	}
 	if errno, ok := errors.AsType[syscall.Errno](err); ok {
 		return errno.Error()

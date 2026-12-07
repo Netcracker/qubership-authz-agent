@@ -80,9 +80,10 @@ func (d *defaultTenant) Unresolved() string {
 // is the ID.
 //
 // While the name is unresolved, /ready reports the state, and Run logs only
-// its changes: one warning for each way the lookup fails, as [lookupState]
-// names it, and a debug line when the lookup switches back to a way it has
-// already warned of. A failure the same as the previous one logs nothing,
+// its changes: one warning for each of the first [maxWarnedStates] ways the
+// lookup fails, as [lookupState] names them, and a debug line when the
+// lookup switches back to a way it has warned of, or to a way past that
+// limit. A failure the same as the previous one logs nothing,
 // so a lookup that alternates between two failures writes two warnings and
 // then a debug line per lookup. An info line on resolution ends the state
 // and says how long it lasted. A lookup that fails because ctx ended logs
@@ -116,6 +117,11 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 		}
 		state := lookupState(err)
 		switch {
+		case !warned[state] && len(warned) == maxWarnedStates:
+			if state != previous {
+				d.log.Debugf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager, which "+
+					"fails in a way not warned of, after %d warnings that stop here: %v", d.name, maxWarnedStates, err)
+			}
 		case !warned[state]:
 			warned[state] = true
 			d.log.Warnf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager at "+
@@ -135,6 +141,13 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 		}
 	}
 }
+
+// maxWarnedStates is the most ways a failing lookup of the default tenant
+// is warned of, as [lookupState] names them, while it stays unresolved. A
+// way past the limit logs a debug line. The limit bounds the states Run
+// keeps, and the warnings, where tenant-manager or a proxy before it
+// varies the text of its failures.
+const maxWarnedStates = 16
 
 // lookupState names the way a lookup failed, which Run warns of once: the
 // answer tenant-manager gave, or else the cause [causeclass.Of] names.
