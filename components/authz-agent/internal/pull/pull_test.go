@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -32,10 +33,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/urltext"
+
+	"authz-agent/internal/httpclient"
 )
 
 // policySets is a v3 policy-sets response; the puller hands it on as sent.
@@ -1003,6 +1007,41 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 		})
 	}
 }
+
+// A read error of an answer at a url the agent hides names the kind of the
+// cause, not its text, which names the address and the port url.Parse took
+// from the part of the url that may hold a password.
+func TestPull_FetchNamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp",
+		Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 40000},
+		Addr:   &net.TCPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 123},
+		Err:    &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}
+	p := New(Config{SourceURL: "http://pap:8080", Interval: time.Hour}, nil, &recorder{})
+	p.client = httpclient.New(2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/x" {
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/m@x"}},
+				Body: http.NoBody, Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(failingReader{reset}), Request: r}, nil
+	}), nil)
+
+	_, err := p.fetch(context.Background(), "/x", "agent-token")
+
+	const want = "read response from " + httpclient.HiddenURL + ": connection reset by peer"
+	if err == nil || err.Error() != want {
+		t.Errorf("fetch of an answer that breaks off at %s/m@x: %v, want %q", "http://pap:8080", err, want)
+	}
+}
+
+// roundTripper is an [http.RoundTripper] that answers every request with f.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// failingReader is a body whose every read fails with err.
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 // Two failures have one cause when they fail at one step for one class of
 // cause, whatever the source wrote in its body: a 503 whose body carries a
