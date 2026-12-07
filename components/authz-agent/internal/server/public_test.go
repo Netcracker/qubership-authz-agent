@@ -325,6 +325,51 @@ func TestPublic_CheckResource_Refusals(t *testing.T) {
 	}
 }
 
+// A body the route cannot read is refused for the rule it breaks, in the
+// response and in the debug line, and neither quotes the body. A body that
+// is not JSON keeps the legacy message, and only the debug line names the
+// rule.
+func TestPublic_CheckResource_AnUnreadableBodyIsRefusedForTheRuleItBreaks(t *testing.T) {
+	cases := []struct {
+		name, body, message, rule string
+	}{
+		{"a repeated key", `{"type":"PARITY_TYPE","type":"PARITY_SECRET","operation":"READ"}`,
+			"The request body repeats a key within one JSON object", "repeats a key"},
+		{"a lone surrogate escape", `{"type":"PARITY_TYPE","operation":"READ","resource":{"PARITY_SECRET":"\ud800"}}`,
+			"The request body is not valid UTF-8, or it holds a ", "half of a surrogate pair"},
+		{"invalid UTF-8", "{\"type\":\"PARITY_TYPE\",\"operation\":\"READ\",\"resource\":\"PARITY_SECRET\xff\"}",
+			"The request body is not valid UTF-8", "not valid UTF-8"},
+		{"a truncated body", `{"type":"PARITY_TYPE","operation":"READ","resource":"PARITY_SECRET"`,
+			"bad request", "the request body is not JSON"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reported := &levels{}
+			app := newPublicAppWithLog(t, reported)
+			code, body, _ := callUndeclared(t, app, http.MethodPost, "/access/v1/check/resource", tc.body, admin)
+			if code != http.StatusBadRequest || !strings.HasPrefix(body, `{"message":"`+tc.message) {
+				t.Errorf("POST /access/v1/check/resource = %d %s, want 400 with a message that starts with %q",
+					code, body, tc.message)
+			}
+			var rejected []string
+			for _, line := range reported.at("debug") {
+				if strings.Contains(line, "rejected") {
+					rejected = append(rejected, line)
+				}
+			}
+			if len(rejected) != 1 || !strings.Contains(rejected[0], tc.rule) {
+				t.Errorf("POST /access/v1/check/resource logged at debug %q, want one rejected line that names %q",
+					reported.at("debug"), tc.rule)
+			}
+			for _, quoted := range append(rejected, body) {
+				if strings.Contains(quoted, "PARITY_SECRET") {
+					t.Errorf("POST /access/v1/check/resource reported %q, which quotes the body", quoted)
+				}
+			}
+		})
+	}
+}
+
 // TestPublic_Bulk: the bulk route lists the allowed ids and the
 // bulk/operations routes group them by operation; a bulk/operations request
 // without a single operation is answered without the policy, so it needs no

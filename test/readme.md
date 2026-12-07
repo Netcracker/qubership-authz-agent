@@ -167,8 +167,9 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
   null, or empty, with the same message.
 - In the bodies of `check/resource`, `check/resource/bulk`, and the v1 and v2 `bulk/operations` routes, a key counts
   only when it is spelled exactly: `Type` is not `type`, and a key no field names is ignored, as in legacy. A key
-  repeated within one object, at any depth of the body, gets `400` with the message `bad request`, where legacy takes
-  the last value. Invalid UTF-8, and an escape that is half of a surrogate pair, get the same answer.
+  repeated within one object, at any depth of the body, gets `400` with a message that says the body repeats a key,
+  where legacy takes the last value. Invalid UTF-8, and an escape that is half of a surrogate pair, get `400` with a
+  message that says the body is not valid UTF-8. A body that is not JSON gets `400` with the message `bad request`.
 - `/access/v1/check/filter` requires no query parameter: without `resourceType` the policies decide an empty type.
 - Wrong-address variants of implemented compatibility endpoints return `404`.
 - `tenant_id`, else the `Tenant` header, selects the tenant whose policies decide; without either, the default tenant

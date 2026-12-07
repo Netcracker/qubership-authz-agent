@@ -90,13 +90,16 @@ func TestCheckResource(t *testing.T) {
 			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
 		{"a capitalized Type before the type is ignored", `{"Type":"SECRET","type":"ORDER","operation":"READ"}`,
 			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
-		{"a repeated key is a bad request", `{"type":"ORDER","type":"SECRET","operation":"READ"}`, nil, "bad request"},
-		{"a repeated key inside the resource is a bad request", `{"type":"ORDER","operation":"READ","resource":{"k":1,"k":2}}`,
-			nil, "bad request"},
+		{"a repeated key is refused for the repeat", `{"type":"ORDER","type":"SECRET","operation":"READ"}`, nil,
+			errRepeatedKey.Message},
+		{"a repeated key inside the resource is refused for the repeat",
+			`{"type":"ORDER","operation":"READ","resource":{"k":1,"k":2}}`, nil, errRepeatedKey.Message},
 		{"the same key in the resource is not a repeat", `{"type":"ORDER","operation":"READ","resource":{"type":"X"}}`,
 			[]Resource{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"type":"X"}`)}}, ""},
-		{"half of a surrogate pair is a bad request", `{"type":"\ud800","operation":"READ"}`, nil, "bad request"},
-		{"invalid UTF-8 is a bad request", "{\"type\":\"ORD\xffER\",\"operation\":\"READ\"}", nil, "bad request"},
+		{"half of a surrogate pair is refused as invalid text", `{"type":"\ud800","operation":"READ"}`, nil,
+			errInvalidText.Message},
+		{"invalid UTF-8 is refused as invalid text", "{\"type\":\"ORD\xffER\",\"operation\":\"READ\"}", nil,
+			errInvalidText.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,8 +146,10 @@ func TestCheckResourceBulk(t *testing.T) {
 		{"a truncated array is a bad request", `[{"type":"ORDER","operation":"READ"}`, nil, 0, "bad request"},
 		{"a capitalized ID is not the id", `[{"id":"a","type":"ORDER","operation":"READ"},{"ID":"a","type":"ORDER","operation":"READ"}]`,
 			[]string{"a", ""}, 2, ""},
-		{"a repeated key in an element is a bad request", `[{"type":"ORDER","operation":"READ","operation":"DELETE"}]`,
-			nil, 0, "bad request"},
+		{"a repeated key in an element is refused for the repeat",
+			`[{"type":"ORDER","operation":"READ","operation":"DELETE"}]`, nil, 0, errRepeatedKey.Message},
+		{"half of a surrogate pair in an element is refused as invalid text",
+			`[{"type":"ORDER","operation":"READ","resource":{"k":"\udc00"}}]`, nil, 0, errInvalidText.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,7 +225,10 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 		{"an object body is a bad request", `{"type":"ORDER","operations":["READ"]}`, 0, "bad request"},
 		{"an empty body is a bad request", ``, 0, "bad request"},
 		{"a key in upper case is not the type", `[{"TYPE":"ORDER","operations":["READ"]}]`, 0, "The request 'type' cannot be empty"},
-		{"a repeated key in an item is a bad request", `[{"type":"ORDER","type":"DOC","operations":["READ"]}]`, 0, "bad request"},
+		{"a repeated key in an item is refused for the repeat", `[{"type":"ORDER","type":"DOC","operations":["READ"]}]`, 0,
+			errRepeatedKey.Message},
+		{"a repeated key in an operations array element is refused for the repeat",
+			`[{"type":"ORDER","operations":[{"a":1,"a":2}]}]`, 0, errRepeatedKey.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,8 +313,12 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 		{"a type that is a list is a bad request with no entries", `{"type":["ORDER"],"entries":[]}`, "bad request"},
 		{"a type that is an object is a bad request with null entries", `{"type":{"a":1},"entries":null}`, "bad request"},
 		{"a capitalized Type is not the type", `{"Type":"ORDER","entries":[{"operations":["READ"]}]}`, "The request 'type' cannot be empty"},
-		{"a repeated key in the body is a bad request", `{"type":"ORDER","type":"DOC","entries":[{"operations":["READ"]}]}`, "bad request"},
-		{"a repeated key in an entry is a bad request", `{"type":"ORDER","entries":[{"id":"a","id":"b","operations":["READ"]}]}`, "bad request"},
+		{"a repeated key in the body is refused for the repeat",
+			`{"type":"ORDER","type":"DOC","entries":[{"operations":["READ"]}]}`, errRepeatedKey.Message},
+		{"a repeated key in an entry is refused for the repeat",
+			`{"type":"ORDER","entries":[{"id":"a","id":"b","operations":["READ"]}]}`, errRepeatedKey.Message},
+		{"invalid UTF-8 in an entry is refused as invalid text",
+			"{\"type\":\"ORDER\",\"entries\":[{\"id\":\"\xff\",\"operations\":[\"READ\"]}]}", errInvalidText.Message},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
