@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/tenantmanager"
@@ -303,27 +304,29 @@ func TestDefaultTenant_WarnsOnceForEachWayTheLookupFails(t *testing.T) {
 // varies the text of its failures neither floods the log nor grows the
 // states Run keeps.
 func TestDefaultTenant_StopsWarningAfterTheLimitOfWays(t *testing.T) {
-	var log tenantLines
-	d := newDefaultTenant("acme", "http://tenant-manager:8080", &log)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ways := maxWarnedStates + 4
-	scriptedLookups(d, func(i int) (int, error) {
-		if i == ways {
-			cancel()
+	synctest.Test(t, func(t *testing.T) {
+		var log tenantLines
+		d := newDefaultTenant("acme", "http://tenant-manager:8080", &log)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ways := maxWarnedStates + 4
+		scriptedLookups(d, func(i int) (int, error) {
+			if i == ways {
+				cancel()
+			}
+			return 400 + i, nil
+		})
+
+		d.Run(ctx, time.Millisecond)
+
+		if len(log.warns) != maxWarnedStates {
+			t.Errorf("%d warnings after %d lookups answered with as many statuses; want %d", len(log.warns), ways, maxWarnedStates)
 		}
-		return 400 + i, nil
+		want := fmt.Sprintf("HTTP %d", 400+maxWarnedStates)
+		if len(log.debugs) != 4 || !strings.Contains(log.debugs[0], "not warned of") || !strings.Contains(log.debugs[0], want) {
+			t.Errorf("debug lines %q; want 4, one for each way past the limit, the first naming %s", log.debugs, want)
+		}
 	})
-
-	d.Run(ctx, time.Millisecond)
-
-	if len(log.warns) != maxWarnedStates {
-		t.Errorf("%d warnings after %d lookups answered with as many statuses; want %d", len(log.warns), ways, maxWarnedStates)
-	}
-	want := fmt.Sprintf("HTTP %d", 400+maxWarnedStates)
-	if len(log.debugs) != 4 || !strings.Contains(log.debugs[0], "not warned of") || !strings.Contains(log.debugs[0], want) {
-		t.Errorf("debug lines %q; want 4, one for each way past the limit, the first naming %s", log.debugs, want)
-	}
 }
 
 func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {

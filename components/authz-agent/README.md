@@ -111,19 +111,20 @@ the source names a snapshot, then 200 `{"status":"ready"}`. The 503 reason is `n
 load. With `AUTHZ_TENANT_MANAGER_URL` set, `/ready` also waits until tenant-manager resolves `AUTHZ_DEFAULT_TENANT` to
 its tenant ID, with the reason `default tenant "<name>" not resolved via tenant-manager yet`; the `debug` line of a
 check request refused for want of that ID names the same state by the reason code `DEFAULT_TENANT_NOT_TRANSLATED`. The
-agent retries the lookup after 1, 2, 4, 8, and then every 10 seconds. It logs one warning for each way the lookup fails,
-such as a refused connection or an HTTP 404. When the lookup switches back to a way of failing it has already warned of,
-it logs that at `debug`; a failure the same as the previous one logs nothing. Once the name resolves, it logs at info
-how many attempts failed and how long they took. The reason names each unmet condition, separated by semicolons. `GET
-/health` does not wait for tenant-manager. Until tenant-manager resolves the name, every check route answers 503 with an
-empty body and `Retry-After: 60` to a request that needs the ID of the default tenant: one that names no tenant by
-`tenant_id` or `Tenant`, and one whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id`
-claim, whichever tenant the request names. The policy data held under the name is never used for such a request. A
-request that names its tenant, from an M2M caller or from a caller whose `tenant-id` claim names that tenant, is decided
-as usual. Once ready, the service stays ready: a pull that fails later, or a later load that rejects a tenant, keeps the
-published snapshots and both verdicts. An empty `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of
-`0` disables the pull, and `/ready` then answers 200 as soon as the trusted providers meet the bootstrap rules and the
-default tenant is resolved, with no policies loaded.
+agent retries the lookup after 1, 2, 4, 8, and then every 10 seconds. It logs one warning for each of the first 16 ways
+the lookup fails, such as a refused connection or an HTTP 404, and each further way at `debug`. When the lookup switches
+back to a way of failing it has already warned of, it logs that at `debug`; a failure the same as the previous one logs
+nothing. Once the name resolves, it logs at info how many attempts failed and how long they took. The reason names each
+unmet condition, separated by semicolons. `GET /health` does not wait for tenant-manager. Until tenant-manager resolves
+the name, every check route answers 503 with an empty body and `Retry-After: 60` to a request that needs the ID of the
+default tenant: one that names no tenant by `tenant_id` or `Tenant`, and one whose token in `Authorization` is not an
+M2M token and has no non-empty `tenant-id` claim, whichever tenant the request names. The policy data held under the
+name is never used for such a request. A request that names its tenant, from an M2M caller or from a caller whose
+`tenant-id` claim names that tenant, is decided as usual. Once ready, the service stays ready: a pull that fails later,
+or a later load that rejects a tenant, keeps the published snapshots and both verdicts. An empty
+`AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull, and `/ready` then answers
+200 as soon as the trusted providers meet the bootstrap rules and the default tenant is resolved, with no policies
+loaded.
 
 `GET /health` on the public port gives the same status, 200 `healthy` or 503 `unhealthy`, and counts the tenants
 instead of naming them: `tenants`, `served` (with a published snapshot), `rejected` (whose latest candidate was
@@ -417,6 +418,7 @@ in the table, only the wait for a PIP has a setting, `AUTHZ_PIP_TIMEOUT`.
 | Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | none | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
 | Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | none | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | none | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
+| Ways a failing lookup of `AUTHZ_DEFAULT_TENANT` is warned of | 16 | none | A new way of failing logs at `debug` instead of a warning | `components/authz-agent.maxWarnedStates` |
 | PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | none | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
 | Time between two warnings of one PIP that fails the same way | 60 s | none | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
 | Ways of failing of one PIP that get an interval of their own | 8 | none | The further ways share one interval | `internal/regobuiltins.maxWays` |
