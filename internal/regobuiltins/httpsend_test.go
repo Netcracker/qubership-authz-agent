@@ -128,8 +128,9 @@ func TestHTTPSend_SendsTheRequestWithTheOwnToken(t *testing.T) {
 			t.Errorf("response %s = %v, want %v", k, g, w)
 		}
 	}
-	if h := resp.Get(ast.StringTerm("headers")).Get(ast.StringTerm("x-answer")); h == nil || !h.Equal(ast.MustParseTerm(`["a"]`)) {
-		t.Errorf("response headers x-answer = %v, want [\"a\"]", h)
+	if h := resp.Get(ast.StringTerm("headers")); h != nil {
+		// no reader reads a header, and the cache would hold them
+		t.Errorf("response headers = %v, want no headers member", h)
 	}
 	want := struct {
 		method, path, auth, tenant, ctype, body string
@@ -366,7 +367,7 @@ func TestHTTPSend_AStatusIsAResponse(t *testing.T) {
 			})
 			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
 
-			resp, err := sendEval(t, ctx, `object.remove(nc.http.send({"url": "`+srv.URL+`"}), ["headers"])`)
+			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`"})`)
 
 			if err != nil {
 				t.Fatal(err)
@@ -671,9 +672,60 @@ func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
 	}
 }
 
+// A body that does not decode keeps its text alone under the cache of its
+// decision request, so it counts as its length: after a broken body of 7
+// MiB whose estimate would fill the budget, a call of another url whose
+// string body of 1 MiB fits is an answer. After the same body closed, which
+// decodes and keeps its estimate, that call fails with too_big.
+func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
+	dense := "[" + strings.Repeat("[],", (7<<20)/3) + "[]"
+	for _, tc := range []struct {
+		name, first string
+		wantStatus  string
+	}{
+		{"a body that does not decode", dense, "200"},
+		{"the same body closed", dense + "]", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if decodedCost([]byte(tc.first))+decodedCost([]byte(`"`+strings.Repeat("a", 1<<20)+`"`)) <= maxRequestDecoded {
+				t.Fatalf("the bodies of the test fit in maxRequestDecoded together; the test shows nothing")
+			}
+			srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/first" {
+					_, _ = w.Write([]byte(tc.first))
+					return
+				}
+				_, _ = w.Write([]byte(`"` + strings.Repeat("a", 1<<20) + `"`))
+			})
+			ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
+			call := func(path string) (status, msg string) {
+				t.Helper()
+				resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+path+`", "pip": "subject`+
+					strings.ReplaceAll(path, "/", ".")+`", "raise_error": false}`))
+				if err != nil {
+					t.Fatalf("Send %s: %v", path, err)
+				}
+				if e := resp.Get(ast.StringTerm("error")); e != nil {
+					return "", e.Get(ast.StringTerm("message")).String()
+				}
+				return resp.Get(ast.StringTerm("status_code")).String(), ""
+			}
+			if status, msg := call("/first"); status != "200" {
+				t.Fatalf("the first call: status %q, error %s; want 200", status, msg)
+			}
+
+			status, msg := call("/second")
+
+			if status != tc.wantStatus || tc.wantStatus == "" && !strings.Contains(msg, "would take over 128 MiB") {
+				t.Errorf("the call after it: status %q, error %s; want status %q, or a too_big error where empty",
+					status, msg, tc.wantStatus)
+			}
+		})
+	}
+}
+
 // TestHTTPSend_ReadsAGzipBodyDecompressed: a response is [status_code,
-// raw_body, content-encoding, content-length], each header null where the
-// response has none, or the code of a failed call. The service answers every
+// raw_body], or the code of a failed call. The service answers every
 // request with the body and Content-Encoding of the row, whatever
 // Accept-Encoding the request carries.
 func TestHTTPSend_ReadsAGzipBodyDecompressed(t *testing.T) {
@@ -686,12 +738,12 @@ func TestHTTPSend_ReadsAGzipBodyDecompressed(t *testing.T) {
 		want     string
 	}{
 		{"gzip to the request's Accept-Encoding", `{"Accept-Encoding": "gzip"}`, "gzip", gzipped([]byte(`["acc-7"]`)),
-			`[200, "[\"acc-7\"]", null, null]`},
+			`[200, "[\"acc-7\"]"]`},
 		{"gzip to the transport's own Accept-Encoding", `{}`, "gzip", gzipped([]byte(`["acc-7"]`)),
-			`[200, "[\"acc-7\"]", null, null]`},
-		{"an empty gzip body", `{"Accept-Encoding": "gzip"}`, "gzip", nil, `[200, "", null, null]`},
+			`[200, "[\"acc-7\"]"]`},
+		{"an empty gzip body", `{"Accept-Encoding": "gzip"}`, "gzip", nil, `[200, ""]`},
 		{"a body that is not gzip", `{"Accept-Encoding": "gzip"}`, "gzip", []byte(`["acc-7"]`), `"transport"`},
-		{"an encoding other than gzip", `{"Accept-Encoding": "br"}`, "br", []byte("x"), `[200, "x", ["br"], ["1"]]`},
+		{"an encoding other than gzip", `{"Accept-Encoding": "br"}`, "br", []byte("x"), `[200, "x"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -704,18 +756,11 @@ func TestHTTPSend_ReadsAGzipBodyDecompressed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			header := func(name string) *ast.Term {
-				if h := resp.Get(ast.StringTerm("headers")).Get(ast.StringTerm(name)); h != nil {
-					return h
-				}
-				return ast.NullTerm()
-			}
 			var got *ast.Term
 			if e := resp.Get(ast.StringTerm("error")); e != nil {
 				got = e.Get(ast.StringTerm("code"))
 			} else {
-				got = ast.ArrayTerm(resp.Get(ast.StringTerm("status_code")), resp.Get(ast.StringTerm("raw_body")),
-					header("content-encoding"), header("content-length"))
+				got = ast.ArrayTerm(resp.Get(ast.StringTerm("status_code")), resp.Get(ast.StringTerm("raw_body")))
 			}
 			if got.String() != tc.want {
 				t.Errorf("response = %v, want %s", got, tc.want)

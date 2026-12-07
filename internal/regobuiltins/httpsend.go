@@ -64,9 +64,12 @@ const maxResponseBody = 8 << 20
 // may take together, as [decodedCost] estimates it before a body is
 // decoded: a call whose body would take the sum past it fails with the
 // outcome too_big, and the answers kept before it stand. Which of several
-// calls made at once fails is the one whose body is read last. A body that
-// fails is not kept and not counted. The estimate counts the text of a body
-// and one decoded copy; a reader that decodes the body again outside the
+// calls made at once fails is the one whose body is read last. A body the
+// limit refuses is not kept and not counted; a body that does not decode is
+// kept as its text and counts as its length. While a body is decoded it
+// counts its whole estimate, so a call whose body is read in that time can
+// fail where it would fit once the decoding fails. The estimate counts the
+// text of a body and one decoded copy; a reader that decodes the body again outside the
 // cache holds a copy it does not count. An answer shared by equal calls
 // counts once. A call outside such a cache keeps no answer and is bounded
 // by maxResponseBody alone. The bound is on the answers kept, not on the
@@ -413,11 +416,12 @@ const (
 	codeURL       = "url"
 )
 
-// httpSend sends one HTTP request and returns its response: status_code,
-// headers (each name in lower case, with the list of its values), and
-// raw_body. Unlike http.send, the response has no body member: every
-// reader decodes raw_body through [ReadAnswer], and a second decoded copy
-// would double what the answer holds for the whole decision request. The
+// httpSend sends one HTTP request and returns its response: status_code
+// and raw_body. Unlike http.send, the response has no body member and no
+// headers member: every reader decodes raw_body through [ReadAnswer] and
+// reads no header, and the cache of a decision request would hold either
+// member until the request ends, a second decoded copy of the answer or
+// headers outside [maxRequestDecoded]. The
 // body of an answer with a status other than 200 is not read: raw_body is
 // empty, since no source reads that body ([StatusRead]).
 //
@@ -823,7 +827,8 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
-	if !c.admit(decodedCost(raw)) {
+	cost := decodedCost(raw)
+	if !c.admit(cost) {
 		err := fmt.Errorf("the answers of this decision request would take over %d MiB of memory together, the "+
 			"most the agent keeps for one request", maxRequestDecoded>>20)
 		// a way of its own: the next decision request may read the same
@@ -840,6 +845,9 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	c.keepAnswer(text, ans)
 	failed := ans.Failed
 	if failed {
+		// no decoded copy is kept: text alone, the key of the answer and
+		// the raw_body of the response
+		c.release(cost - len(raw))
 		h.Log.body(src, at, hr.URL)
 	} else {
 		h.Log.ok(src)
@@ -878,6 +886,17 @@ func (c *calls) admit(n int) bool {
 	return true
 }
 
+// release takes n back from what the answers kept under c take, a nil c
+// included.
+func (c *calls) release(n int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.decoded -= n
+}
+
 // keptAnswer returns the answer [calls.keepAnswer] kept for the body raw.
 func (c *calls) keptAnswer(raw string) (Answer, bool) {
 	c.mu.Lock()
@@ -899,14 +918,11 @@ func (c *calls) count() {
 // readBody reads the body of resp, up to one byte over maxResponseBody after
 // decompression. The transport decompresses gzip only where it set
 // Accept-Encoding itself; where the request named the header, readBody
-// decompresses a gzip body and drops
-// Content-Encoding and Content-Length from resp, as the transport does.
-// A body in any other encoding stays as sent.
+// decompresses a gzip body, as the transport does. A body in any other
+// encoding stays as sent.
 func readBody(resp *http.Response) ([]byte, error) {
 	var body io.Reader = resp.Body
 	if !resp.Uncompressed && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
-		resp.Header.Del("Content-Encoding")
-		resp.Header.Del("Content-Length")
 		zr, err := gzip.NewReader(resp.Body)
 		if errors.Is(err, io.EOF) {
 			// an empty body
@@ -923,20 +939,10 @@ func readBody(resp *http.Response) ([]byte, error) {
 // response returns the response of nc.http.send for resp, whose body is
 // text.
 func response(resp *http.Response, text string) *ast.Term {
-	headers := make([][2]*ast.Term, 0, len(resp.Header))
-	for k, vs := range resp.Header {
-		terms := make([]*ast.Term, len(vs))
-		for i, v := range vs {
-			terms[i] = ast.StringTerm(v)
-		}
-		headers = append(headers, ast.Item(ast.StringTerm(strings.ToLower(k)), ast.ArrayTerm(terms...)))
-	}
-	items := [][2]*ast.Term{
+	return ast.ObjectTerm(
 		ast.Item(ast.InternedTerm("status_code"), ast.InternedTerm(resp.StatusCode)),
-		ast.Item(ast.InternedTerm("headers"), ast.ObjectTerm(headers...)),
 		ast.Item(ast.InternedTerm("raw_body"), ast.StringTerm(text)),
-	}
-	return ast.ObjectTerm(items...)
+	)
 }
 
 // quotedRE matches a Go-quoted string in the text of an error, which the
