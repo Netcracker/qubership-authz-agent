@@ -355,10 +355,14 @@ func TestAConditionOverAPermissionScopePIPByItsNameFailsItsLeaf(t *testing.T) {
 // An answer of status 200 that fails the scope writes one warning that names
 // what is at fault: a body the agent cannot read as a permission scope, more
 // than maxScopePasses policies, or more than maxScopeValues pass values. The
-// call stays counted under the outcome ok, and a second request with the same
+// call counts under the outcome that names the fault, body for the shape and
+// too_big for a limit (ADR-0098 R14), and a second request with the same
 // answer writes no second warning. A failed status writes only the warning
-// nc.http.send writes for it, and a scope the agent reads writes none.
-func TestReadScope_WarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
+// nc.http.send writes for it, and a scope the agent reads writes none and
+// counts under ok. A second read under the same calls takes the answer they
+// kept, so the check sees no answer, and that read still fails the scope and
+// counts nothing.
+func TestReadScope_CountsAndWarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
 	policies := func(n int) string {
 		return `{"permissionScope": [{"policies": [` + strings.Repeat(`{"scopeItems": []},`, n-1) +
 			`{"scopeItems": []}]}]}`
@@ -375,18 +379,19 @@ func TestReadScope_WarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
 		name, condition, body string
 		status                int
 		failed                bool
-		warning               string
+		warning, outcome      string
 	}{
-		{"no body", keys(1), "", http.StatusOK, true, "answered 200 with no body"},
-		{"a body with no permissionScope", keys(1), `{}`, http.StatusOK, true, "with a body with no member permissionScope"},
+		{"no body", keys(1), "", http.StatusOK, true, "answered 200 with no body", "body"},
+		{"a body with no permissionScope", keys(1), `{}`, http.StatusOK, true,
+			"with a body with no member permissionScope", "body"},
 		{"one policy more than the limit", keys(1), policies(maxScopePasses + 1), http.StatusOK, true,
-			fmt.Sprintf("with more than %d policies", maxScopePasses)},
+			fmt.Sprintf("with more than %d policies", maxScopePasses), "too_big"},
 		{"one scope key more than the values allow", keys(perKeys + 1), policies(10000), http.StatusOK, true,
-			fmt.Sprintf("with 10000 policies, which make %d values", 10000*(perKeys+1))},
-		{"as many values as allowed", keys(perKeys), policies(10000), http.StatusOK, false, ""},
+			fmt.Sprintf("with 10000 policies, which make %d values", 10000*(perKeys+1)), "too_big"},
+		{"as many values as allowed", keys(perKeys), policies(10000), http.StatusOK, false, "", "ok"},
 		{"as many policies as allowed and no scope key read", "resource.domain == 'd'", policies(maxScopePasses),
-			http.StatusOK, false, ""},
-		{"status 503", keys(1), `{}`, http.StatusServiceUnavailable, true, ""},
+			http.StatusOK, false, "", "ok"},
+		{"status 503", keys(1), `{}`, http.StatusServiceUnavailable, true, "", "status"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -402,11 +407,16 @@ func TestReadScope_WarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			for range 2 {
+			for i := range 2 {
 				h := &regobuiltins.HTTP{Token: own, Log: pipLog}
 				req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
-				if s := m.ReadScope(regobuiltins.WithCalls(h.Context(context.Background())), &req); s.Failed != tc.failed {
-					t.Fatalf("ReadScope failed = %t, want %t", s.Failed, tc.failed)
+				ctx := regobuiltins.WithCalls(h.Context(context.Background()))
+				if s := m.ReadScope(ctx, &req); s.Failed != tc.failed {
+					t.Fatalf("request %d: ReadScope failed = %t, want %t", i+1, s.Failed, tc.failed)
+				}
+				if s := m.ReadScope(ctx, &req); s.Failed != tc.failed {
+					t.Fatalf("request %d, the read of the kept answer: ReadScope failed = %t, want %t",
+						i+1, s.Failed, tc.failed)
 				}
 			}
 			var unread []string
@@ -421,11 +431,28 @@ func TestReadScope_WarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
 			case tc.warning != "" && (len(unread) != 1 || !strings.Contains(unread[0], tc.warning)):
 				t.Errorf("warnings = %q, want one that holds %q", unread, tc.warning)
 			}
-			if tc.status == http.StatusOK {
-				if got := pipCallCount(t, pipLog, ScopePIP, "ok"); got != 2 {
-					t.Errorf("authz_agent_pip_calls_total{outcome=\"ok\"} = %v, want 2", got)
+			for _, outcome := range []string{"ok", "status", "body", "too_big"} {
+				want := 0.0
+				if outcome == tc.outcome {
+					want = 2
+				}
+				if got := pipCallCount(t, pipLog, ScopePIP, outcome); got != want {
+					t.Errorf("authz_agent_pip_calls_total{pip=%q, outcome=%q} = %v, want %v", ScopePIP, outcome, got, want)
 				}
 			}
 		})
 	}
+}
+
+// scopeAnswer returns the grants of the scope service's response resp as
+// [scopeGrants] does, and false for a failed answer. It reads the answer that
+// nc.http.send kept under the calls of bctx rather than decoding the body
+// again ([regobuiltins.ReadAnswer]).
+func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) (_ []map[string][]jsonvalue.Value, ok bool, unread scopeUnread) {
+	ans, err := regobuiltins.ReadAnswer(bctx, resp)
+	if err != nil || ans.Failed {
+		// nc.http.send counted the failed call and warned about it
+		return nil, false, scopeUnread{}
+	}
+	return scopeGrants(ans)
 }

@@ -42,11 +42,13 @@ const (
 	// outcomeStatus is an answer of a status other than 200.
 	outcomeStatus = "status"
 	// outcomeBody is an answer of status 200 whose body is not one JSON
-	// value, such as the page of a proxy.
+	// value, such as the page of a proxy, or one whose caller cannot read
+	// its shape ([Unread]).
 	outcomeBody = "body"
 	// outcomeTooBig is an answer whose body is over [maxResponseBody], or
 	// would take the answers of its decision request past
-	// [maxRequestDecoded].
+	// [maxRequestDecoded], or one that holds more than its caller reads
+	// ([Unread.TooBig]).
 	outcomeTooBig = "too_big"
 	// outcomeURL is a call not made because its url is refused: a value
 	// of a placeholder the url may not hold, or a url [CheckURL] refuses.
@@ -165,11 +167,13 @@ func NewPIPLog(log Logger) *PIPLog {
 			Name: "authz_agent_pip_calls_total",
 			Help: "Calls of a PIP, the entitlements service, or the permission scope service, by tenant, PIP, and " +
 				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
-				"value), status (any other status), body (status 200 with a body that is not JSON), timeout, transport (no connection or a broken response), " +
-				"too_big (a body over 8 MiB, or answers past 128 MiB of memory in one decision request), redirect (a redirect not followed), no_token (the agent has no token " +
-				"to present), or url (no call made, for a url or a value in it the agent refuses). Every outcome but " +
-				"ok fails the source. Equal calls of one decision request count once; a call whose decision request " +
-				"ended first, cancelled or past its deadline, is not counted.",
+				"value), status (any other status), body (status 200 with a body that is not JSON, or a permission " +
+				"scope of a shape the agent cannot read), timeout, transport (no connection or a broken response), " +
+				"too_big (a body over 8 MiB, answers past 128 MiB of memory in one decision request, or a " +
+				"permission scope over the policies or values the agent reads), redirect (a redirect not followed), " +
+				"no_token (the agent has no token to present), or url (no call made, for a url or a value in it the " +
+				"agent refuses). Every outcome but ok fails the source. Equal calls of one decision request count " +
+				"once; a call whose decision request ended first, cancelled or past its deadline, is not counted.",
 		}, []string{"tenant", "pip", "outcome"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",
@@ -303,6 +307,40 @@ func (r *PIPLog) unreadAnswer(src source, way, why string) {
 		return
 	}
 	r.log.Warnf("%s: %s", src, why)
+}
+
+// Unread says why the caller of a call cannot read the answer of status 200
+// that [ReadAnswer] reads: TooBig where the answer holds more than the caller
+// reads, counted under the outcome too_big, and otherwise a shape the caller
+// cannot read, counted under body. Way names the kind of reason and is one of
+// a few fixed texts; Why is the warning after the name of the source, with
+// what the operator can change.
+type Unread struct {
+	Way, Why string
+	TooBig   bool
+}
+
+// answerCheckKey is the key of the check [WithAnswerCheck] puts in a ctx.
+type answerCheckKey struct{}
+
+// WithAnswerCheck returns ctx under which [Send] gives the answer of status
+// 200 that [ReadAnswer] reads to check before it counts the call. Where check
+// returns an [Unread], the call counts under too_big or body rather than ok,
+// fails its source, and warns as any failed call does ([PIPLog.failed]).
+// A call that the cache of ctx answers from an equal call is not sent again,
+// and check does not see it.
+func WithAnswerCheck(ctx context.Context, check func(Answer) *Unread) context.Context {
+	return context.WithValue(ctx, answerCheckKey{}, check)
+}
+
+// unread counts a call of src whose answer of status 200 its caller cannot
+// read, as u says, and warns.
+func (r *PIPLog) unread(src source, u Unread) {
+	outcome := outcomeBody
+	if u.TooBig {
+		outcome = outcomeTooBig
+	}
+	r.failed(src, outcome, "unread "+u.Way, func() string { return src.String() + ": " + u.Why })
 }
 
 // NoteUnreadAnswer notes under ctx that pip answered a call with status 200

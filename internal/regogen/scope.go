@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
@@ -54,8 +53,10 @@ const ScopePIP = "subject.permissionScope"
 //     module read ([Ref.Pass]) are more than [maxScopeValues]. A key that only
 //     a filter predicate or a customPredicate parameter reads does not count.
 //
-// An answer of status 200 that fails the scope writes a warning
-// ([scopeUnread.note]). The body null is an empty scope.
+// The call of an answer of status 200 that fails the scope counts under the
+// outcome too_big where the answer is over a limit and under body where its
+// shape is at fault, and it writes a warning ([scopeUnread.of]). The body
+// null is an empty scope.
 //
 // ReadScope reads the answer as the specification's _scope_call reads it
 // under the agent profile: scope_without_pip=http500, scope_error_empty=none,
@@ -74,15 +75,6 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	if _, noCall, _ := callState(q); noCall {
 		return failed
 	}
-	resp, err := regobuiltins.Send(ctx, q)
-	if err != nil {
-		return failed
-	}
-	grants, ok, unread := scopeAnswer(rego.BuiltinContext{Context: ctx}, resp)
-	if !ok {
-		unread.note(ctx)
-		return failed
-	}
 	type passRef struct{ key, scopeKey string }
 	var refs []passRef
 	for _, r := range m.Refs {
@@ -90,12 +82,32 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 			refs = append(refs, passRef{r.Key, scopeKey(r.Key)})
 		}
 	}
-	if values := len(grants) * len(refs); values > maxScopeValues {
-		what := fmt.Sprintf("%d policies, which make %d values over the %d scope keys the conditions of the "+
-			"tenant's iterates read, more than %d", len(grants), values, len(refs), maxScopeValues)
-		scopeUnread{way: "values", what: what}.note(ctx)
+	// nc.http.send gives the answer to the check before it counts the call,
+	// so an answer the scope cannot read counts under the outcome that says
+	// why; read holds what the check found
+	var read *scopeRead
+	check := func(ans regobuiltins.Answer) *regobuiltins.Unread {
+		r := readScopeAnswer(ans, len(refs))
+		read = &r
+		return r.unread.of()
+	}
+	resp, err := regobuiltins.Send(regobuiltins.WithAnswerCheck(ctx, check), q)
+	if err != nil {
 		return failed
 	}
+	if read == nil {
+		// a failed answer, or one the calls of ctx kept from an equal call
+		ans, err := regobuiltins.ReadAnswer(rego.BuiltinContext{Context: ctx}, resp)
+		if err != nil || ans.Failed {
+			return failed
+		}
+		r := readScopeAnswer(ans, len(refs))
+		read = &r
+	}
+	if !read.ok {
+		return failed
+	}
+	grants := read.grants
 	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants}
 	for _, g := range grants {
 		pass := make(map[string]Resolved, len(refs))
@@ -115,18 +127,44 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	return s
 }
 
+// scopeRead is what [readScopeAnswer] finds in an answer of status 200 of the
+// scope service: its grants and ok, or why the scope cannot read it.
+type scopeRead struct {
+	grants []map[string][]jsonvalue.Value
+	ok     bool
+	unread scopeUnread
+}
+
+// readScopeAnswer reads ans, an answer of status 200 of the scope service,
+// for a module whose conditions read refs scope keys ([Ref.Pass]): its grants
+// ([scopeGrants]), and a failure where they make more than [maxScopeValues]
+// values.
+func readScopeAnswer(ans regobuiltins.Answer, refs int) scopeRead {
+	grants, ok, unread := scopeGrants(ans)
+	if !ok {
+		return scopeRead{unread: unread}
+	}
+	if values := len(grants) * refs; values > maxScopeValues {
+		return scopeRead{unread: scopeUnread{way: "values", what: fmt.Sprintf("%d policies, which make %d values "+
+			"over the %d scope keys the conditions of the tenant's iterates read, more than %d",
+			len(grants), values, refs, maxScopeValues)}}
+	}
+	return scopeRead{grants: grants, ok: true}
+}
+
 // scopeUnread says why an answer of the scope service with status 200 fails
 // the scope: way is the kind of reason, shape, passes, or values, and what
 // the part of the answer at fault. The zero value is no such answer.
 type scopeUnread struct{ way, what string }
 
-// note warns under the PIP log of ctx that the scope service answered as u
-// says, and what the operator can change ([regobuiltins.NoteUnreadAnswer]).
-func (u scopeUnread) note(ctx context.Context) {
+// of returns u as nc.http.send counts it ([regobuiltins.Unread]): passes and
+// values under too_big, shape under body, with the warning that names what
+// the operator can change; nil for the zero value.
+func (u scopeUnread) of() *regobuiltins.Unread {
 	var remedy string
 	switch u.way {
 	case "":
-		return
+		return nil
 	case "shape":
 		remedy = `make the service answer {"permissionScope": [{"policies": [{"scopeItems": [...]}]}]}`
 	case "passes":
@@ -137,8 +175,9 @@ func (u scopeUnread) note(ctx context.Context) {
 			"the conditions of the tenant's iterates read, so make the service answer fewer policies for a "+
 			"subject, or read fewer scope keys in the conditions of the iterates", maxScopeValues)
 	}
-	regobuiltins.NoteUnreadAnswer(ctx, ScopePIP, u.way, "the permission scope service answered 200 with "+u.what+
-		", so the permission scope fails and so does every iterate over it; "+remedy)
+	return &regobuiltins.Unread{Way: "scope " + u.way, TooBig: u.way != "shape",
+		Why: "the permission scope service answered 200 with " + u.what +
+			", so the permission scope fails and so does every iterate over it; " + remedy}
 }
 
 // key returns the values of the permission scope key in pass of s, which a
@@ -227,20 +266,14 @@ func scopePIPOf(pips []*policyir.PIP) *policyir.PIP {
 	return nil
 }
 
-// scopeAnswer returns the grants of the scope service's response resp, one
-// per policy, each mapping a key to its values; false where the scope
-// fails, and then, for an answer of status 200, why in unread. It reads the
-// answer that nc.http.send kept under the calls of bctx rather than decoding
-// the body again ([regobuiltins.ReadAnswer]).
-func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) (_ []map[string][]jsonvalue.Value, ok bool, unread scopeUnread) {
+// scopeGrants returns the grants of ans, an answer of status 200 of the scope
+// service, one per policy, each mapping a key to its values; false where the
+// scope fails, and then why in unread.
+func scopeGrants(ans regobuiltins.Answer) (_ []map[string][]jsonvalue.Value, ok bool, unread scopeUnread) {
 	bad := func(what string) ([]map[string][]jsonvalue.Value, bool, scopeUnread) {
 		return nil, false, scopeUnread{way: "shape", what: what}
 	}
-	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	switch {
-	case err != nil || ans.Failed:
-		// nc.http.send counted the failed call and warned about it
-		return nil, false, scopeUnread{}
 	case ans.Empty:
 		// the specification reads permissionScope of None
 		return bad("no body")

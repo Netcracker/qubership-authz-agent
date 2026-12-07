@@ -364,8 +364,8 @@ func answerOf(raw []byte) Answer {
 }
 
 // FailedPIPs returns the PIPs that failed under the cache of ctx, in
-// lexical order: those whose answer [ReadAnswer] reads as failed, and
-// those [NoteFailed] names.
+// lexical order: those whose answer [ReadAnswer] reads as failed or the
+// check of [WithAnswerCheck] refuses, and those [NoteFailed] names.
 func FailedPIPs(ctx context.Context) []string {
 	c, ok := ctx.Value(callsKey{}).(*calls)
 	if !ok {
@@ -585,7 +585,7 @@ type sent struct {
 	resp *ast.Term
 	err  error
 	// failed is set for a call that failed, its answer included, as
-	// [ReadAnswer] reads it.
+	// [ReadAnswer] reads it or the check of [WithAnswerCheck] refuses it.
 	failed bool
 	// abandoned is set for a call its query ended first, cancelled or past
 	// its deadline, before the call's own timeout: the call has no outcome.
@@ -695,9 +695,9 @@ func (r *sendRequest) pipText() string {
 }
 
 // do sends req within timeout, or within the timeout of the HTTP in ctx
-// where timeout is zero, and returns its response and whether
-// [ReadAnswer] reads it as failed, or the code and the error of a failed
-// call.
+// where timeout is zero, and returns its response and whether it failed,
+// as [ReadAnswer] reads it or the check of [WithAnswerCheck] refuses it, or
+// the code and the error of a failed call.
 func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term, bool, string, error) {
 	h, _ := ctx.Value(httpKey{}).(*HTTP)
 	if h == nil {
@@ -868,17 +868,26 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		})
 		return nil, true, codeTransport, err
 	}
-	logAnswer(h.Log, src, at, hr.URL, k.ans)
-	return response(resp, k.text), k.ans.Failed, "", nil
+	failed := logAnswer(ctx, h.Log, src, at, hr.URL, k.ans)
+	return response(resp, k.text), failed, "", nil
 }
 
-// logAnswer records the answer ans of status 200 that a call of src got.
-func logAnswer(l *PIPLog, src source, at httpclient.At, pip *url.URL, ans Answer) {
+// logAnswer records the answer ans of status 200 that a call of src got,
+// read by the check of ctx ([WithAnswerCheck]), and reports whether the
+// source fails on it.
+func logAnswer(ctx context.Context, l *PIPLog, src source, at httpclient.At, pip *url.URL, ans Answer) bool {
 	if ans.Failed {
 		l.body(src, at, pip)
-	} else {
-		l.ok(src)
+		return true
 	}
+	if check, ok := ctx.Value(answerCheckKey{}).(func(Answer) *Unread); ok {
+		if u := check(ans); u != nil {
+			l.unread(src, *u)
+			return true
+		}
+	}
+	l.ok(src)
+	return false
 }
 
 // kept is a body a call got, as text, and its answer.
