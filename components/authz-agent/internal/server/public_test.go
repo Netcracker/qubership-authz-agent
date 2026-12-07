@@ -327,8 +327,8 @@ func TestPublic_CheckResource_Refusals(t *testing.T) {
 
 // A body the route cannot read is refused for the rule it breaks, in the
 // response and in the debug line, and neither quotes the body. A body that
-// is not JSON keeps the legacy message, and only the debug line names the
-// rule.
+// breaks more than one rule, or one that is not JSON, is refused with the
+// message that lists every rule.
 func TestPublic_CheckResource_AnUnreadableBodyIsRefusedForTheRuleItBreaks(t *testing.T) {
 	cases := []struct {
 		name, body, message, rule string
@@ -340,7 +340,7 @@ func TestPublic_CheckResource_AnUnreadableBodyIsRefusedForTheRuleItBreaks(t *tes
 		{"invalid UTF-8", "{\"type\":\"PARITY_TYPE\",\"operation\":\"READ\",\"resource\":\"PARITY_SECRET\xff\"}",
 			"The request body is not valid UTF-8", "not valid UTF-8"},
 		{"a truncated body", `{"type":"PARITY_TYPE","operation":"READ","resource":"PARITY_SECRET"`,
-			"bad request", "the request body is not JSON"},
+			"The request body cannot be read", "cannot be read"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

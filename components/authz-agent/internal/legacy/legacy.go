@@ -50,11 +50,10 @@ var (
 	errDuplicateID = &RequestError{Message: "Duplicate resource id in bulk request: resource ids must be unique"}
 )
 
-// errRepeatedKey, errInvalidText, and errNotJSON refuse a request body that
-// [decode], or the decoder of [array], cannot read. Each names the rule the
-// body breaks and quotes none of the body. A body that is not JSON keeps the
-// message "bad request", and the debug line of the refusal names the rule
-// through Err.
+// errRepeatedKey, errInvalidText, and errUnreadable refuse a request body
+// that [decode], or the decoder of [array], cannot read, as [malformed]
+// chooses. Each names the rules the body may break and quotes none of the
+// body.
 var (
 	errRepeatedKey = &RequestError{Message: "The request body repeats a key within one JSON object. Send each key " +
 		"once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and " +
@@ -62,60 +61,45 @@ var (
 	errInvalidText = &RequestError{Message: "The request body is not valid UTF-8, or it holds a \\u escape that " +
 		"is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic " +
 		"Multilingual Plane as a pair of \\u escapes."}
-	errNotJSON = &RequestError{Message: "bad request",
-		Err: errors.New("the request body is not JSON, or it nests deeper than 10000 levels")}
+	errUnreadable = &RequestError{Message: "The request body cannot be read. Send one JSON value, nested at most " +
+		"10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape " +
+		"that is half of a surrogate pair."}
 )
 
 // malformed is the refusal of raw, a request body or a part of one that the
-// route cannot read or refuses before reading it. It names the first fault a
-// strict JSON reader meets in raw: a repeated key, invalid UTF-8 or a lone
-// surrogate escape, or anything else, which is "not JSON". Where the first
-// fault is the end of raw, raw is "not JSON", even where it ends inside a \u
-// escape or a UTF-8 sequence. JSON of a kind the route does not read, such as
-// an array where it reads an object, is "bad request".
+// route cannot read or refuses before reading it. It names a repeated key, or invalid
+// UTF-8 and a lone surrogate escape, only where raw breaks that rule alone:
+// a reader that allows that kind of fault reads raw whole as one JSON value.
+// Any other unreadable raw gets [errUnreadable], which lists every rule. JSON
+// of a kind the route does not read, such as an array where it reads an
+// object, is "bad request".
 func malformed(raw []byte) *RequestError {
-	at, err := faultAt(raw)
 	switch {
-	case at < 0:
+	case reads(raw):
 		return errBadRequest
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		return errNotJSON
-	// A reader that allows both kinds stops at a fault of neither kind. It
-	// also allows the repeated key that replacing invalid UTF-8 can create,
-	// so a reader that allows invalid UTF-8 alone may stop before at.
-	case !readsPast(raw, at, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)):
-		return errNotJSON
-	// allowing repeated keys changes no text, so it passes no fault of text
-	case readsPast(raw, at, jsontext.AllowDuplicateNames(true)):
+	case reads(raw, jsontext.AllowDuplicateNames(true)):
 		return errRepeatedKey
+	case reads(raw, jsontext.AllowInvalidUTF8(true)):
+		return errInvalidText
 	}
-	return errInvalidText
+	return errUnreadable
 }
 
-// readsPast reports whether a JSON reader with opts reads raw past offset at
-// without a fault.
-func readsPast(raw []byte, at int64, opts ...jsontext.Options) bool {
-	next, _ := faultAt(raw, opts...)
-	return next < 0 || next > at
-}
-
-// faultAt is the byte offset of the first fault a JSON reader with opts meets
-// in raw, and the error of that fault; -1 when raw is one JSON value. The
-// error is nil when the fault comes after one JSON value.
-func faultAt(raw []byte, opts ...jsontext.Options) (int64, error) {
+// reads reports whether a JSON reader with opts reads raw whole as one JSON
+// value.
+func reads(raw []byte, opts ...jsontext.Options) bool {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw), opts...)
 	if _, err := dec.ReadValue(); err != nil {
-		if se, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
-			return se.ByteOffset, err
-		}
-		return dec.InputOffset(), err
+		return false
 	}
-	at := dec.InputOffset()
-	if _, err := dec.ReadToken(); errors.Is(err, io.EOF) {
-		return -1, nil
-	}
-	// more than one JSON value, or a fault after the first one
-	return at, nil
+	_, err := dec.ReadToken()
+	return errors.Is(err, io.EOF)
+}
+
+// trimJSONSpace is raw without the whitespace JSON allows around a value:
+// space, tab, line feed, and carriage return.
+func trimJSONSpace(raw []byte) []byte {
+	return bytes.Trim(raw, " \t\n\r")
 }
 
 // maxItems is the most items one check request may ask about: the elements
@@ -223,14 +207,14 @@ type v2Entry struct {
 
 // CheckResource parses the body of the check/resource routes: an object
 // with type and operation, and an optional resource. A body it cannot read
-// is refused as [malformed] says, which names a repeated key and invalid
-// text; an empty body, and any other value that is neither an object nor
+// is refused as [malformed] says, which names a repeated key or invalid
+// text only where it is the one fault of the body; an empty body, and any other value that is neither an object nor
 // null, is refused as "bad request". A type or operation that is absent,
 // null, or "" is refused by [required] with the name of the field, so a null
 // body is refused for its type. Only the top-level fields
 // count: a type inside the resource is not the type.
 func CheckResource(body []byte) ([]Resource, *RequestError) {
-	if len(bytes.TrimSpace(body)) == 0 {
+	if len(trimJSONSpace(body)) == 0 {
 		return nil, errBadRequest
 	}
 	var it checkItem
@@ -331,7 +315,7 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 // resources and entries follow the v1 rules of
 // [CheckResourceBulkOperations] with the one type shared.
 func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestError) {
-	if len(bytes.TrimSpace(body)) == 0 {
+	if len(trimJSONSpace(body)) == 0 {
 		return nil, nil, errBadRequest
 	}
 	var b v2Body
@@ -488,21 +472,21 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 // array splits a JSON array into its elements, of which it keeps at most
 // limit: an array of more is refused with [errTooManyItems] after reading at
 // most one element past the limit. A value it cannot read, up to that
-// element, is refused as [malformed] says, which names a repeated key and
-// invalid text; an empty value, and any other value that is not an array,
+// element, is refused as [malformed] says, which names a repeated key or
+// invalid text only where it is the one fault of the body; an empty value, and any other value that is not an array,
 // are refused as "bad request".
 func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
-	trimmed := bytes.TrimSpace(raw)
+	trimmed := trimJSONSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, errBadRequest
 	}
 	if trimmed[0] != '[' {
-		return nil, malformed(trimmed)
+		return nil, malformed(raw)
 	}
 	// the decoder reads each element under the rules of [decode]
 	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
 	if _, err := dec.ReadToken(); err != nil {
-		return nil, malformed(trimmed)
+		return nil, malformed(raw)
 	}
 	items := []json.RawMessage{}
 	for dec.PeekKind() != ']' {
@@ -510,22 +494,22 @@ func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 			// one more element makes the request too big; a comma with no
 			// element after it makes it malformed
 			if _, err := dec.ReadValue(); err != nil {
-				return nil, malformed(trimmed)
+				return nil, malformed(raw)
 			}
 			return nil, errTooManyItems
 		}
 		item, err := dec.ReadValue()
 		if err != nil {
-			return nil, malformed(trimmed)
+			return nil, malformed(raw)
 		}
 		// item points into the decoder's buffer, which the next read reuses
 		items = append(items, json.RawMessage(item.Clone()))
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return nil, malformed(trimmed)
+		return nil, malformed(raw)
 	}
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, malformed(trimmed)
+		return nil, malformed(raw)
 	}
 	return items, nil
 }

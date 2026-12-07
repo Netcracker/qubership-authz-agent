@@ -169,7 +169,9 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
   only when it is spelled exactly: `Type` is not `type`, and a key no field names is ignored, as in legacy. A key
   repeated within one object, at any depth of the body, gets `400` with a message that says the body repeats a key,
   where legacy takes the last value. Invalid UTF-8, and an escape that is half of a surrogate pair, get `400` with a
-  message that says the body is not valid UTF-8. A body that is not JSON gets `400` with the message `bad request`.
+  message that says the body is not valid UTF-8. Each of the two messages answers a body that breaks only its own rule.
+  Any other body that cannot be read, such as one that is not JSON or breaks two rules, gets `400` with one message
+  that lists every rule: one JSON value, each key once within an object, and UTF-8 with no lone surrogate escape.
 - `/access/v1/check/filter` requires no query parameter: without `resourceType` the policies decide an empty type.
 - Wrong-address variants of implemented compatibility endpoints return `404`.
 - `tenant_id`, else the `Tenant` header, selects the tenant whose policies decide; without either, the default tenant
