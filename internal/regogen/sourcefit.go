@@ -15,6 +15,8 @@
 package regogen
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"slices"
@@ -434,8 +436,8 @@ func (g *gen) fitMappings() *pipFit {
 		}
 		fail := func(why policyir.Text) {
 			for _, owner := range ix.owners[i] {
-				out.fails = append(out.fails, Failure{PIP: policyir.Clip(owner),
-					Reason: policyir.Textf("the key %s of its table: %s", attr, why)})
+				out.fails = append(out.fails, Failure{PIP: distinctName(owner),
+					Reason: policyir.Textf("the key %s of its table: %s", distinctName(attr), why)})
 			}
 		}
 		switch {
@@ -454,6 +456,19 @@ func (g *gen) fitMappings() *pipFit {
 	}
 	out.refused = policyir.Join("; ", refused...)
 	return out
+}
+
+// distinctName returns s cut as [policyir.Clip] cuts it and, where the cut
+// leaves part of s out, the first 8 hex digits of the SHA-256 of s after it.
+// Two names the cut makes equal stay apart, so a failure that names a MAPPING
+// PIP and a key of its table names one pair of them ([gen.fail] merges
+// failures by their text).
+func distinctName(s string) policyir.Text {
+	if !policyir.Clips(s) {
+		return policyir.Clip(s)
+	}
+	sum := sha256.Sum256([]byte(s))
+	return policyir.Textf("%s (sha256 %s)", s, hex.EncodeToString(sum[:4]))
 }
 
 // mappingIndex returns the index of the tenant's mapping tables, built once

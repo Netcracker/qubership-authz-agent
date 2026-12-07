@@ -549,6 +549,9 @@ func TestAMappingKeyTwoTablesShareNamesBothOfThem(t *testing.T) {
 		switch {
 		case f.Set.String() == "s0":
 			named = append(named, f.PIP.String())
+			if want := "the key subject.g of its table: a key of a mapping table reads no GENERAL PIP"; f.Reason.String() != want {
+				t.Errorf("failure of %s under s0: %q, want %q", f.PIP, f.Reason, want)
+			}
 		case f.Set.String() == "s1":
 			summary = append(summary, f.Reason.String())
 		}
@@ -603,6 +606,64 @@ func TestAMappingKeyFaultIsVisibleToCheckResourceWhereverItIsListed(t *testing.T
 			}
 			if len(got) != 1 || got[0].Filter != tc.filter {
 				t.Errorf("failures of subject.m = %+v, want one with Filter %t", got, tc.filter)
+			}
+		})
+	}
+}
+
+// A fault of a mapping key is one failure per MAPPING PIP and key, however
+// long the key and the name: where the cut of the text would make two of them
+// equal, a hash of the whole key or name keeps their failures apart, and
+// another set that reads the tables counts each.
+func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	for _, tc := range []struct {
+		name, pips string
+		want       int
+	}{
+		{"two keys of one table", `
+			{"tenantId": "t1", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://s"},
+			{"tenantId": "t1", "name": "subject.m", "pipType": "MAPPING", "customMapping": {
+				"subject.permissionScope.` + long + `x": {"a": ["p"]}, "subject.permissionScope.` + long + `y": {"a": ["p"]}}}`, 2},
+		{"one key of two tables", `
+			{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+			{"tenantId": "t1", "name": "subject.` + long + `x", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}},
+			{"tenantId": "t1", "name": "subject.` + long + `y", "pipType": "MAPPING", "customMapping": {"subject.g": {"b": ["q"]}}}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sets []string
+			for i := range 2 {
+				sets = append(sets, fmt.Sprintf(`{"policySetId": "s%[1]d", "name": "s%[1]d", "status": "ACTIVE",
+					"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+					"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+						"rules": [{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+							"condition": "subject.permissions CONTAINS 'p'"}]}]}`, i))
+			}
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",")+`]}`),
+				[]byte(`{"pips": [`+tc.pips+`]}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var details []string
+			var summary []string
+			for _, f := range m.Failures {
+				switch f.Set.String() {
+				case "s0":
+					details = append(details, f.PIP.String()+": "+f.Reason.String())
+				case "s1":
+					summary = append(summary, f.Reason.String())
+				}
+			}
+			if len(details) != tc.want {
+				t.Errorf("failures under s0: %q, want %d", details, tc.want)
+			}
+			want := fmt.Sprintf("%d faults", tc.want)
+			if len(summary) != 1 || !strings.Contains(summary[0], want) {
+				t.Errorf("failures under s1: %q, want one that counts %s", summary, want)
 			}
 		})
 	}

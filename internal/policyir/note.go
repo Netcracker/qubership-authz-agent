@@ -63,6 +63,12 @@ func (t Text) String() string { return t.s }
 // followed by "…" where s is longer.
 func Clip(s string) Text { return Text{clip(s)} }
 
+// Clips reports whether [Clip] leaves part of s out.
+func Clips(s string) bool {
+	_, cut := head(s, maxQuoted)
+	return cut
+}
+
 // Quote returns s quoted as [strconv.Quote] quotes it, or, where [Clip] cuts
 // s, the quoted cut followed by "…" outside the quotes, as in `"aaaa"…`.
 func Quote(s string) Text { return Text{quoted(s)} }
