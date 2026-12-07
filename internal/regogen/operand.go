@@ -68,10 +68,11 @@ type Ref struct {
 	// set: nc.resource_path(input.resource, Path) returns its record.
 	Path string
 	// pip is the declaration of a GENERAL or FILTERED PIP, whose record the
-	// function pip_<Var> of the module returns, and pipPath the path
-	// [pipPath] gives for it.
+	// function pip_<Var> of the module returns, pipPath the path [pipPath]
+	// gives for it, and plan the plan of its call ([gen.plan]).
 	pip     *policyir.PIP
 	pipPath string
+	plan    *callPlan
 	// ent is the operand of subject.entitledResources whose record the
 	// function ent_<Var> of the module returns.
 	ent *policyir.Entitled
@@ -515,6 +516,7 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 		(kind == spectables.KindPIPGeneral || kind == spectables.KindPIPFiltered) {
 		r.pip, _ = g.tree.PIP(p.Name)
 		r.pipPath, _ = pipPath(r.pip)
+		r.plan = g.plan(r.pip)
 	}
 	if e, ok := o.(policyir.Entitled); ok && r.ent == nil {
 		r.ent = &policyir.Entitled{ResourceType: e.ResourceType, As: e.As}

@@ -127,10 +127,16 @@ type Module struct {
 	// PIP, whose url [Module.ReadScope] calls; nil for none.
 	mappings []*policyir.PIP
 	scopePIP *policyir.PIP
-	// mapIx indexes the tables of mappings, and ix the subject groups; both
-	// are built with the module, so a request only reads them.
+	// mapIx indexes the tables of mappings, nil where no request of the
+	// module reads subject.permissions, and ix the subject groups; both are
+	// built with the module, so a request only reads them.
 	mapIx *mappingIndex
 	ix    *groupIndex
+	// plans holds the plan of the call of each GENERAL or FILTERED PIP a
+	// condition or a filter predicate of the tenant reads ([gen.plan]); a module
+	// of [Generate] holds the plans of PIPs only a predicate reads too, and
+	// never calls them.
+	plans map[*policyir.PIP]*callPlan
 
 	// filter is the tree a module of [GenerateFilter] answers the statuses
 	// of; nil for a module of [Generate].
@@ -296,6 +302,8 @@ type gen struct {
 	// fitMappings found in the mapping tables, nil until a place reads them.
 	pipFits map[pipFitKey]pipFit
 	mapFit  *pipFit
+	// plans holds the plan of each declaration's call ([gen.plan]).
+	plans map[*policyir.PIP]*callPlan
 	// filterPIPs holds the GENERAL and FILTERED PIPs a filter predicate or a
 	// parameter of a customPredicate reads, whose placeholders the module
 	// resolves as it does those of the PIPs a condition reads.
@@ -574,22 +582,53 @@ func (g *gen) newModule() *Module {
 	tree := g.tree
 	m := &Module{Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: tree.PIP, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
-		mapIx: g.mappingIndex(), ix: newGroupIndex(g.groups)}
+		ix: newGroupIndex(g.groups)}
 	var decls []*policyir.PIP
 	for _, r := range g.refList {
 		if r.pip != nil {
 			decls = append(decls, r.pip)
 		}
 	}
-	decls = append(decls, g.filterPIPs...)
+	if g.filter {
+		// only check/filter calls the PIPs a filter predicate reads
+		decls = append(decls, g.filterPIPs...)
+	}
 	for _, decl := range decls {
-		for _, k := range pipPlaceholders(decl, tree.PIP) {
+		for _, k := range pipPlaceholders(decl, g.plan(decl), tree.PIP) {
 			if !slices.Contains(m.placeholders, k) {
 				m.placeholders = append(m.placeholders, k)
 			}
 		}
 	}
+	if g.readsPermissions(m) {
+		m.mapIx = g.mappingIndex()
+	}
+	m.plans = g.plans
 	return m
+}
+
+// readsPermissions reports whether a request of m may read
+// subject.permissions, which [Module.permissions] gives from the mapping
+// index: an operand of m or a placeholder of a call it makes reads it, or a
+// place of check/filter read the mapping tables at the load
+// ([gen.readMappings]), as a placeholder of a filter predicate does.
+func (g *gen) readsPermissions(m *Module) bool {
+	return slices.Contains(m.placeholders, keySubjPermissions) || g.filter && g.mapFit != nil ||
+		slices.ContainsFunc(m.Refs, func(r *Ref) bool { return r.Kind == spectables.KindSubjPermissions })
+}
+
+// plan returns the plan of the call of decl ([planCall]), made once per
+// declaration.
+func (g *gen) plan(decl *policyir.PIP) *callPlan {
+	if p, ok := g.plans[decl]; ok {
+		return p
+	}
+	if g.plans == nil {
+		g.plans = map[*policyir.PIP]*callPlan{}
+	}
+	p := planCall(decl)
+	g.plans[decl] = p
+	return p
 }
 
 // hashed returns the name of a rule or a group that any node of the tenant

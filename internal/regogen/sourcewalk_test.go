@@ -18,10 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // loadClean says how the load of the tenant of [sourceTreeOf] goes: "" where
@@ -436,5 +438,82 @@ func TestMappingKeyFaultsAreListedOnceAndNamedByEachOtherSet(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A module resolves subject.permissions, and keeps the index of the mapping
+// tables, only where its requests read it: check/resource for a condition,
+// check/filter for a condition or a filter predicate, either through a call
+// body. A tenant that declares a MAPPING PIP and reads it nowhere keeps no
+// index in either module.
+func TestAModuleIndexesTheMappingTablesOnlyWhereItsRequestsReadThem(t *testing.T) {
+	const mapping = `{"tenantId": "t1", "name": "subject.permissions", "pipType": "MAPPING",
+		"customMapping": {"subject.roles": {"R": ["PARITY_PERM"]}}}`
+	const post = `{"tenantId": "t1", "name": "subject.f", "pipType": "GENERAL", "url": "http://f",
+		"requestAttributes": {"perms": "${subject.permissions}"}}`
+	for _, tc := range []struct {
+		name, rule            string
+		check, filter         bool
+		checkBody, filterBody bool
+	}{
+		{"a condition", `"condition": "subject.permissions CONTAINS 'p'"`, true, true, false, false},
+		{"a predicate", `"rsqlPredicate": "c=in=(${subject.permissions})"`, false, true, false, false},
+		{"the body of a PIP a condition reads", `"condition": "subject.f == 'x'"`, true, true, true, true},
+		{"the body of a PIP only a predicate reads", `"rsqlPredicate": "c==${subject.f}"`, false, true, false, true},
+		{"a parameter of a customPredicate", `"customPredicate": {"predicate": "owner", "params": {"x": "subject.permissions"}}`, false, true, false, false},
+		{"nothing", `"condition": "subject.roles CONTAINS 'R'"`, false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := sourceTreeOf(t, "", tc.rule, mapping+", "+post)
+			if err != nil {
+				t.Fatalf("sourceTreeOf: %v", err)
+			}
+			for _, g := range []struct {
+				name          string
+				generate      func(*policyir.Tree, *spectables.Table, Options) (*Module, error)
+				index, inBody bool
+			}{
+				{"Generate", Generate, tc.check, tc.checkBody},
+				{"GenerateFilter", GenerateFilter, tc.filter, tc.filterBody},
+			} {
+				m, err := g.generate(tree, table(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("%s: %v", g.name, err)
+				}
+				if got := m.mapIx != nil; got != g.index {
+					t.Errorf("%s: an index of the mapping tables %t, want %t", g.name, got, g.index)
+				}
+				if got := slices.Contains(m.placeholders, keySubjPermissions); got != g.inBody {
+					t.Errorf("%s: placeholders %q, want subject.permissions among them %t", g.name, m.placeholders, g.inBody)
+				}
+			}
+		})
+	}
+}
+
+// A fault of a mapping key that a filter predicate reads first is listed
+// again where a condition of the same set reads subject.permissions too, so
+// check/resource sees it: a failure listed for the filter alone is one
+// check/resource does not read.
+func TestAMappingKeyFaultAFilterListedFirstIsListedForTheConditionOfItsSet(t *testing.T) {
+	tree, err := sourceTreeOf(t, "", `"condition": "subject.permissions CONTAINS 'p'",
+		"rsqlPredicate": "c=in=(${subject.permissions})"`,
+		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+		{"name": "subject.permissions", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}}`)
+	if err != nil {
+		t.Fatalf("sourceTreeOf: %v", err)
+	}
+	m, err := Generate(tree, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	var keyFaults []Failure
+	for _, f := range m.Failures {
+		if f.PIP.String() == "subject.permissions" && strings.Contains(f.Reason.String(), "subject.g") {
+			keyFaults = append(keyFaults, f)
+		}
+	}
+	if len(keyFaults) != 1 || keyFaults[0].Filter || keyFaults[0].Set.String() != "s1" {
+		t.Errorf("failures of the key subject.g = %+v, want one under set s1 that check/resource reads (Filter false)", keyFaults)
 	}
 }

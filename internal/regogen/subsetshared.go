@@ -25,7 +25,6 @@ import (
 	"github.com/open-policy-agent/opa/v1/types"
 
 	"authz-agent/internal/jsonvalue"
-	"authz-agent/internal/policyir"
 )
 
 // A comparison whose operands read nothing that differs between the items
@@ -48,19 +47,15 @@ import (
 // of a bulk request ([perItem]); a literal is one value for every item.
 func (s *side) perItem() bool { return s.ref != nil && perItem(s.ref) }
 
-// pipReadsItem reports whether the call of the PIP decl carries the item's
-// resource: a requestAttribute that is one placeholder of the resource, as
-// [mapAttrPlaceholders] finds them. The url of a call carries ${subject.id}
-// alone ([callURL]), and ${resourceType} stays as written.
-func pipReadsItem(decl *policyir.PIP) bool {
+// pipReadsItem reports whether a call of the plan plan carries the item's
+// resource: a requestAttribute the call sends ([callPlan].body) that holds a
+// placeholder of the resource, as [mapAttrPlaceholders] finds them. The url
+// of a call carries ${subject.id} alone ([callURL]), and ${resourceType}
+// stays as written.
+func pipReadsItem(plan *callPlan) bool {
 	reads := false
-	for _, raw := range decl.RequestAttributes {
-		v, err := jsonvalue.Decode([]byte(raw))
-		if err != nil {
-			// the call fails alike for every item ([pipCall])
-			continue
-		}
-		mapAttrPlaceholders(v, func(expr string) jsonvalue.Value {
+	for _, a := range plan.body {
+		mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
 			if strings.HasPrefix(expr, "resource") && expr != "resourceType" {
 				reads = true
 			}
