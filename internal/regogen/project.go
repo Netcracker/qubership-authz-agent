@@ -196,6 +196,10 @@ type Input struct {
 	// view is what the input of a bulk item shares with the other items that
 	// carry its resource ([Bulk.Item]); nil elsewhere.
 	view *resourceView
+	// records holds the records of the answers of sources the input of a
+	// single request reads ([Project]); an item of a bulk request uses those
+	// of its [Bulk] instead.
+	records *records
 	// calls holds the q of each GENERAL or FILTERED PIP by reference ID,
 	// the member pip_requests of the input; nil for a module without one.
 	// pipValues holds the values [Request.Values] gave those PIPs, by
@@ -699,7 +703,8 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // whose index is too big to look up fails it with a [badrequest.Error], the
 // caller's error ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
-	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments()}
+	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments(),
+		records: &records{}}
 	if req.Body.HasResource {
 		in.resource = req.Body.Resource
 	}

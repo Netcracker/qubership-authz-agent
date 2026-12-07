@@ -56,13 +56,9 @@ type Bulk struct {
 	// by [identity]; mu guards it.
 	mu    sync.Mutex
 	views map[any]*resourceView
-	// answers holds the record of each answer of a source the items have
-	// read, by the body of the answer, or by the call where it has none, and
-	// by the options of the record ([answerRecord]); mu guards it.
-	answers map[string]sharedAnswer
-	// keys holds the key of answers for each pair of a call and its options
-	// that the items have passed as objects ([Bulk.callKey]); mu guards it.
-	keys map[[2]ast.Object]string
+	// records holds the record of each answer of a source the items have
+	// read, which they share ([answerRecord]).
+	records records
 	// compared holds each result of nc.list.compare that the items have
 	// called for ([Bulk.compare]); mu guards it.
 	compared map[compareKey]bool
@@ -74,44 +70,31 @@ type Bulk struct {
 	passes    map[string]*sharedPass
 }
 
-// callKey returns the key of answers for the call q read with opts: the
-// text of both. The items of b pass one object for a call that reads no part
-// of them, so the text of a pair of objects is computed once per request.
-func (b *Bulk) callKey(q, opts *ast.Term) string {
-	qo, ok := q.Value.(ast.Object)
-	oo, ok2 := opts.Value.(ast.Object)
-	if !ok || !ok2 {
-		return q.String() + "\x00" + opts.String()
-	}
-	id := [2]ast.Object{qo, oo}
-	b.mu.Lock()
-	k, ok := b.keys[id]
-	b.mu.Unlock()
-	if ok {
-		return k
-	}
-	k = q.String() + "\x00" + opts.String()
-	b.mu.Lock()
-	if b.keys == nil {
-		b.keys = make(map[[2]ast.Object]string)
-	}
-	b.keys[id] = k
-	b.mu.Unlock()
-	return k
+// records holds the records of the answers of sources that the inputs of one
+// decision request read: those of a single input ([Project]), or those the
+// items of a bulk request share ([Bulk]). Each record counts against the
+// memory of the answers of the decision request ([records.answer]).
+type records struct {
+	// mu guards answers.
+	mu sync.Mutex
+	// answers holds the record of each answer of a source by the answer and
+	// the options of the record ([recordKey]).
+	answers map[string]sharedAnswer
 }
 
-// recordKey returns the key of [Bulk.answers] for the record the built-in
-// fn reads with opts of resp, the answer to the call q. An answer of status
-// 200 with a body is named by the address and length of the text of its
-// body, which the calls under one cache that get equal bodies share
-// ([regobuiltins.Send]), so their items share one record; body is that text,
-// which the record keeps. Any other answer is named by its call, as
-// [Bulk.callKey] names it, and body is empty.
-func (b *Bulk) recordKey(fn string, q, resp, opts *ast.Term) (key, body string) {
+// recordKey returns the key of [records.answers] for the record the built-in fn
+// reads with opts of resp, a response of nc.http.send; the record depends on
+// nothing else. An answer of status 200 with a body is named by the address
+// and length of the text of its body, which the calls under one cache that
+// get equal bodies share ([regobuiltins.Send]), so their readers share one
+// record; body is that text, which the record keeps. Any other answer
+// carries no body, since raw_body is read for status 200 only, and is named
+// by its text; body is empty.
+func recordKey(fn string, resp, opts *ast.Term) (key, body string) {
 	if text, ok := answerBody(resp); ok {
 		return fmt.Sprintf("%s\x00body %p %d\x00", fn, unsafe.StringData(text), len(text)) + opts.String(), text
 	}
-	return fn + "\x00" + b.callKey(q, opts), ""
+	return fn + "\x00answer " + resp.String() + "\x00" + opts.String(), ""
 }
 
 // answerBody returns the raw_body of resp, a response of nc.http.send, where
@@ -134,9 +117,9 @@ func answerBody(resp *ast.Term) (string, bool) {
 
 // The heap, in bytes, that [termCost] counts for each part of a term beside
 // the bytes of its strings and numbers. With them termCost was measured,
-// once and by hand with runtime.ReadMemStats, at 1.3 to 1.9 times the heap of sets, arrays, and objects of 200000 strings or
-// numbers, short and long, and at 1.9 times the heap of the record of a list
-// of 5000 strings.
+// once and by hand with runtime.ReadMemStats, at 1.3 to 1.9 times the heap
+// of sets, arrays, and objects of 200000 strings or numbers, short and long,
+// and at 1.9 times the heap of the record of a list of 5000 strings.
 const (
 	recordScalar  = 64
 	recordElement = 64
@@ -187,9 +170,9 @@ type sharedAnswer struct {
 }
 
 // answer returns the term of the record of the answer key names, which
-// build makes and the items of a bulk request then share: the items whose
-// calls receive the same answer get the same record, so it does not depend on
-// the item. A new record counts against the memory of the answers of the
+// build makes and the readers of b then share: the items of a bulk request
+// whose calls receive the same answer get the same record, so it does not
+// depend on the item. A new record counts against the memory of the answers of the
 // decision request of ctx ([regobuiltins.Charge]); one the limit refuses is
 // replaced by the record refused makes, which fails the source. Items that
 // read key at the same time before any record is kept each build one, and
@@ -198,7 +181,7 @@ type sharedAnswer struct {
 // limit refused it. failed runs for each
 // item that reads the answer of a failed source. An error of build is
 // returned and nothing is kept. body is kept with the record ([sharedAnswer]).
-func (b *Bulk) answer(ctx context.Context, key, body, pip string, failed func(),
+func (b *records) answer(ctx context.Context, key, body, pip string, failed func(),
 	build, refused func(failed func()) (Record, error)) (*ast.Term, error) {
 	b.mu.Lock()
 	a, ok := b.answers[key]
