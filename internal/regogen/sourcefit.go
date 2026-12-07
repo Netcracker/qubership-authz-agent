@@ -386,25 +386,33 @@ func (g *gen) mapped() bool {
 // rejection that names that PIP. The tables are checked once, whatever the
 // number of places.
 //
-// The failures of the keys are listed once, under the set of the first place
-// that reads them; a place in another set adds one failure of
-// subject.permissions that names their count and that set, so the failures
-// grow with the sets and the keys, not with their product.
+// A fault of a key is one failure per MAPPING PIP whose table holds the key.
+// The failures are listed once, under the set of the first place that reads
+// them; a place in another set adds one failure of subject.permissions that
+// names their count and that set, so the failures grow with the sets and the
+// keys, not with their product. Where they are listed does not decide who
+// reads them: they are failures of check/resource as soon as any place of
+// check/resource reads subject.permissions, in whatever set.
 func (g *gen) readMappings(s readSite) []Rejection {
 	if g.mapFit == nil {
 		g.mapFit = g.fitMappings()
 	}
 	if fails := g.mapFit.fails; len(fails) > 0 && !s.body {
 		switch {
-		case !g.mapListed || g.mapSet == s.set && g.mapFilter && !s.filter:
-			// listed again where a place of check/resource joins the filter's
-			g.mapListed, g.mapSet, g.mapFilter = true, s.set, s.filter
+		case g.mapDetail == nil:
+			g.mapSet = s.set
 			for _, f := range fails {
-				g.failAt(s, f.PIP.String(), f.Reason)
+				g.mapDetail = append(g.mapDetail, g.fail(Failure{Set: policyir.Clip(s.set), PIP: f.PIP,
+					Reason: f.Reason, Filter: s.filter}))
 			}
 		case g.mapSet != s.set:
-			g.failAt(s, pipNamePermissions, policyir.Textf("%d keys of its mapping tables fail, listed under set %s",
+			g.failAt(s, pipNamePermissions, policyir.Textf("%d faults of keys of its mapping tables, listed under set %s",
 				len(fails), policyir.Quote(g.mapSet)))
+		}
+		if !s.filter {
+			for _, i := range g.mapDetail {
+				g.failures[i].Filter = false
+			}
 		}
 	}
 	if g.mapFit.refused == (policyir.Text{}) {
@@ -425,8 +433,10 @@ func (g *gen) fitMappings() *pipFit {
 			continue
 		}
 		fail := func(why policyir.Text) {
-			out.fails = append(out.fails, Failure{PIP: policyir.Clip(ix.owners[i]),
-				Reason: policyir.Textf("the key %s of its table: %s", attr, why)})
+			for _, owner := range ix.owners[i] {
+				out.fails = append(out.fails, Failure{PIP: policyir.Clip(owner),
+					Reason: policyir.Textf("the key %s of its table: %s", attr, why)})
+			}
 		}
 		switch {
 		case fit.state != "":

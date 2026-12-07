@@ -433,7 +433,7 @@ func TestMappingKeyFaultsAreListedOnceAndNamedByEachOtherSet(t *testing.T) {
 				t.Errorf("failures by set = %v, want %v", bySet, want)
 			}
 			for _, r := range named {
-				if !strings.Contains(r, `50 keys`) || !strings.Contains(r, `"s0"`) {
+				if !strings.Contains(r, `50 faults`) || !strings.Contains(r, `"s0"`) {
 					t.Errorf("failure of another set: %s, want the count 50 and the set \"s0\"", r)
 				}
 			}
@@ -491,11 +491,10 @@ func TestAModuleIndexesTheMappingTablesOnlyWhereItsRequestsReadThem(t *testing.T
 	}
 }
 
-// A fault of a mapping key that a filter predicate reads first is listed
-// again where a condition of the same set reads subject.permissions too, so
-// check/resource sees it: a failure listed for the filter alone is one
-// check/resource does not read.
-func TestAMappingKeyFaultAFilterListedFirstIsListedForTheConditionOfItsSet(t *testing.T) {
+// A fault of a mapping key that a filter predicate reads first is a failure
+// of check/resource once a condition of the same set reads
+// subject.permissions too, and is listed once.
+func TestAMappingKeyFaultAFilterReadsFirstIsReadByTheConditionOfItsSet(t *testing.T) {
 	tree, err := sourceTreeOf(t, "", `"condition": "subject.permissions CONTAINS 'p'",
 		"rsqlPredicate": "c=in=(${subject.permissions})"`,
 		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
@@ -515,5 +514,96 @@ func TestAMappingKeyFaultAFilterListedFirstIsListedForTheConditionOfItsSet(t *te
 	}
 	if len(keyFaults) != 1 || keyFaults[0].Filter || keyFaults[0].Set.String() != "s1" {
 		t.Errorf("failures of the key subject.g = %+v, want one under set s1 that check/resource reads (Filter false)", keyFaults)
+	}
+}
+
+// A fault of a mapping key is a failure of every MAPPING PIP whose table holds
+// the key, so mending one table leaves the other named. Another set that
+// reads subject.permissions counts the faults, one per table and key.
+func TestAMappingKeyTwoTablesShareNamesBothOfThem(t *testing.T) {
+	sets := func(n int) string {
+		var out []string
+		for i := range n {
+			out = append(out, fmt.Sprintf(`{"policySetId": "s%[1]d", "name": "s%[1]d", "status": "ACTIVE",
+				"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+				"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+					"rules": [{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+						"condition": "subject.permissions CONTAINS 'p'"}]}]}`, i))
+		}
+		return `{"policySets": [` + strings.Join(out, ",") + `]}`
+	}
+	exp, err := policyir.FromRegular([]byte(sets(2)), []byte(`{"pips": [
+		{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+		{"tenantId": "t1", "name": "subject.m1", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}},
+		{"tenantId": "t1", "name": "subject.m2", "pipType": "MAPPING", "customMapping": {"subject.g": {"b": ["q"]}}},
+		{"tenantId": "t1", "name": "subject.m3", "pipType": "MAPPING", "customMapping": {"subject.roles": {"R": ["r"]}}}]}`))
+	if err != nil {
+		t.Fatalf("FromRegular: %v", err)
+	}
+	m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	var named, summary []string
+	for _, f := range m.Failures {
+		switch {
+		case f.Set.String() == "s0":
+			named = append(named, f.PIP.String())
+		case f.Set.String() == "s1":
+			summary = append(summary, f.Reason.String())
+		}
+	}
+	if want := []string{"subject.m1", "subject.m2"}; !slices.Equal(named, want) {
+		t.Errorf("failures under s0 name %q, want %q", named, want)
+	}
+	if len(summary) != 1 || !strings.Contains(summary[0], "2 faults") {
+		t.Errorf("failures under s1: %q, want one that counts 2 faults", summary)
+	}
+}
+
+// Where the faults of mapping keys are listed does not decide who reads them:
+// a set whose filter predicate lists them first leaves them failures of
+// check/resource where another set's condition reads subject.permissions, in
+// either order of the sets, so a denial names the faulty MAPPING PIP. Where
+// only a filter predicate reads it, they stay failures of check/filter.
+func TestAMappingKeyFaultIsVisibleToCheckResourceWhereverItIsListed(t *testing.T) {
+	set := func(id, rule string) string {
+		return fmt.Sprintf(`{"policySetId": %q, "name": %[1]q, "status": "ACTIVE",
+			"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+				"rules": [{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1", %s}]}]}`, id, rule)
+	}
+	const pred = `"rsqlPredicate": "c=in=(${subject.permissions})"`
+	const cond = `"condition": "subject.permissions CONTAINS 'p'"`
+	for _, tc := range []struct {
+		name   string
+		sets   []string
+		filter bool
+	}{
+		{"filter set first", []string{set("a", pred), set("b", cond)}, false},
+		{"condition set first", []string{set("b", cond), set("a", pred)}, false},
+		{"only a filter reads it", []string{set("a", pred)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(tc.sets, ",")+`]}`), []byte(`{"pips": [
+				{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+				{"tenantId": "t1", "name": "subject.m", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}}]}`))
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
+			}
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var got []Failure
+			for _, f := range m.Failures {
+				if f.PIP.String() == "subject.m" {
+					got = append(got, f)
+				}
+			}
+			if len(got) != 1 || got[0].Filter != tc.filter {
+				t.Errorf("failures of subject.m = %+v, want one with Filter %t", got, tc.filter)
+			}
+		})
 	}
 }

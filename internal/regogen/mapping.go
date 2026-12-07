@@ -93,9 +93,10 @@ func (m *Module) permissions(req *Request) Resolved {
 type mappingIndex struct {
 	tables [][][][]jsonvalue.Value
 	// attrs lists each subject attribute a key names, once, and owners
-	// the name of the first MAPPING PIP whose table holds each.
+	// the names of the MAPPING PIPs whose tables hold each, in the order of
+	// the export.
 	attrs  []string
-	owners []string
+	owners [][]string
 	// byAttr finds, by attribute and folded text, the values with that text
 	// of every key that names the attribute.
 	byAttr map[string]map[string][]mappingHit
@@ -122,6 +123,8 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 		sources = append(sources, []jsonvalue.Value{custom, decodeMapping(decl.ProductMapping)})
 	}
 	ix := &mappingIndex{byAttr: map[string]map[string][]mappingHit{}}
+	// at finds the position of an attribute in attrs.
+	at := map[string]int{}
 	for d, s := range sources {
 		tables := s[:1]
 		if !hasCustom {
@@ -138,8 +141,12 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 				if !ok {
 					byText = map[string][]mappingHit{}
 					ix.byAttr[attr] = byText
+					at[attr] = len(ix.attrs)
 					ix.attrs = append(ix.attrs, attr)
-					ix.owners = append(ix.owners, decls[d].Name)
+					ix.owners = append(ix.owners, nil)
+				}
+				if i := at[attr]; !slices.Contains(ix.owners[i], decls[d].Name) {
+					ix.owners[i] = append(ix.owners[i], decls[d].Name)
 				}
 				var grants [][]jsonvalue.Value
 				t, _ := obj.Get(attr)

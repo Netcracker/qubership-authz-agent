@@ -308,11 +308,10 @@ type gen struct {
 	// parameter of a customPredicate reads, whose placeholders the module
 	// resolves as it does those of the PIPs a condition reads.
 	filterPIPs []*policyir.PIP
-	// mapListed is set once the failures of mapFit are listed, under the
-	// set mapSet, and mapFilter while every site that listed them there was
-	// a filter's ([gen.readMappings]).
-	mapListed, mapFilter bool
-	mapSet               string
+	// mapDetail holds the indices in failures of the faults of mapFit's keys
+	// once a place lists them, under the set mapSet ([gen.readMappings]).
+	mapDetail []int
+	mapSet    string
 	// mapIx indexes the tenant's mapping tables ([gen.mappingIndex]).
 	mapIx *mappingIndex
 	// hasMapping caches [gen.mapped].
