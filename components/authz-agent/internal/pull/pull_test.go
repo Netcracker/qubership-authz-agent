@@ -15,10 +15,12 @@
 package pull
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1072,21 +1074,51 @@ func TestPull_WarnsForEachLoadCauseAndKeysAnAnswerByItsOrigin(t *testing.T) {
 	}
 }
 
-// transportClass tells a name that is not found, a lookup that timed out,
-// and another DNS failure apart, so a change between them warns again.
-func TestTransportClassTellsTheDNSFailuresApart(t *testing.T) {
-	for _, tc := range []struct {
-		err  *net.DNSError
-		want string
-	}{
-		{&net.DNSError{Err: "no such host", Name: "a", IsNotFound: true}, "dns not found"},
-		{&net.DNSError{Err: "i/o timeout", Name: "a", IsTimeout: true}, "dns timeout"},
-		{&net.DNSError{Err: "server misbehaving", Name: "a"}, "dns"},
-	} {
-		if got := transportClass(fmt.Errorf("get: %w", tc.err)); got != tc.want {
-			t.Errorf("transportClass(%v) = %q, want %q", tc.err, got, tc.want)
-		}
+// A connection closed before the answer and a malformed answer are two
+// causes, and so are an answer cut short and a broken chunk; two malformed
+// answers that differ in their first bytes are one.
+func TestPull_TellsBrokenAnswersApartByTheirCause(t *testing.T) {
+	cut := "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"
+	chunked := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+	rec := &recorder{}
+	p := New(Config{Interval: time.Hour, Snapshots: &loader{}}, nil, rec)
+	for _, reply := range []string{"", "garbage\r\n\r\n", "rubbish\r\n\r\n", cut, chunked} {
+		p.cfg.SourceURL = rawServer(t, reply)
+		p.pull(context.Background())
 	}
+
+	var levels []string
+	for _, line := range rec.snapshot() {
+		level, _, _ := strings.Cut(line, ":")
+		levels = append(levels, level)
+	}
+	want := []string{"warn", "warn", "debug", "warn", "warn"}
+	if !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %q, want %q; lines:\n%s", levels, want, strings.Join(rec.snapshot(), "\n"))
+	}
+}
+
+// rawServer is the url of a TCP server that reads the head of each request,
+// writes reply as it is, and closes the connection.
+func rawServer(t *testing.T, reply string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = http.ReadRequest(bufio.NewReader(conn))
+			_, _ = io.WriteString(conn, reply)
+			_ = conn.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
 }
 
 // Two failures of one cause give one key however the source spells them: a

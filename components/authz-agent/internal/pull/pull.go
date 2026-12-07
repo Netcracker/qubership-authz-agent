@@ -22,7 +22,6 @@ package pull
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +31,9 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"authz-agent/components/authz-agent/internal/causeclass"
 	"authz-agent/components/authz-agent/internal/urltext"
 	"authz-agent/internal/httpclient"
 )
@@ -262,38 +261,6 @@ func origin(u *url.URL) string {
 	return strings.ToLower(u.Scheme) + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
-// transportClass names the class of err, an error of a request that got no
-// answer: a DNS failure (a name not found, a lookup that timed out, or
-// another), a timeout, an errno such as ECONNREFUSED, a refused certificate,
-// a refused redirect with its reason, or the type of the innermost error.
-func transportClass(err error) string {
-	if dns, ok := errors.AsType[*net.DNSError](err); ok {
-		switch {
-		case dns.IsNotFound:
-			return "dns not found"
-		case dns.IsTimeout:
-			return "dns timeout"
-		}
-		return "dns"
-	}
-	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-		return "timeout"
-	}
-	if errno, ok := errors.AsType[syscall.Errno](err); ok {
-		return "errno " + errno.Error()
-	}
-	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return "certificate"
-	}
-	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-		return "redirect " + re.Why
-	}
-	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
-		err = next
-	}
-	return fmt.Sprintf("%T", err)
-}
-
 // pull runs PullNow and reports its outcome as a change of state: a warning
 // when pulls start failing, a warning with the number of failed pulls and
 // how long they have lasted when a pull fails with another cause than the
@@ -499,11 +466,11 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/json")
 	resp, at, err := httpclient.Do(p.client, req)
 	if _, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-		return nil, keyed(path+" transport "+transportClass(err),
+		return nil, keyed(path+" transport "+causeclass.Of(err),
 			fmt.Errorf("%w; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", err))
 	}
 	if err != nil {
-		return nil, keyed(path+" transport "+transportClass(err), urltext.ErrorAt(err, at))
+		return nil, keyed(path+" transport "+causeclass.Of(err), urltext.ErrorAt(err, at))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	shown := urltext.AtText(at)
@@ -520,7 +487,7 @@ func (p *Puller) fetch(ctx context.Context, path, token string) ([]byte, error) 
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))
 	if err != nil {
-		return nil, keyed(path+" read "+transportClass(err), fmt.Errorf("read response from %s: %w", shown, urltext.CauseAt(err, at)))
+		return nil, keyed(path+" read "+causeclass.Of(err), fmt.Errorf("read response from %s: %w", shown, urltext.CauseAt(err, at)))
 	}
 	if int64(len(raw)) > p.maxBody {
 		return nil, keyed(path+" too big",

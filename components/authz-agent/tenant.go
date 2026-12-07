@@ -16,19 +16,14 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"authz-agent/components/authz-agent/internal/causeclass"
 	"authz-agent/components/authz-agent/internal/tenantmanager"
 	"authz-agent/components/authz-agent/internal/urltext"
-	"authz-agent/internal/httpclient"
 )
 
 // defaultTenant is the tenant a check request that names none is decided
@@ -141,53 +136,13 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 	}
 }
 
-// lookupState names the way a lookup failed, which Run warns of once. The
-// name comes from a closed set, so that one steady failure keeps one name
-// however its text varies (a local port, the current time of an expired
-// certificate, a stream ID): the answer tenant-manager gave, the kind of a
-// DNS failure, the reason a certificate is invalid, an errno, EOF, a
-// timeout, or else the type of the innermost cause, never its text.
+// lookupState names the way a lookup failed, which Run warns of once: the
+// answer tenant-manager gave, or else the cause [causeclass.Of] names.
 func lookupState(err error) string {
 	if ae, ok := errors.AsType[*tenantmanager.AnswerError](err); ok {
 		return ae.State
 	}
-	if re, ok := errors.AsType[*httpclient.RedirectError](err); ok {
-		return "redirect not followed: " + re.Why
-	}
-	if dns, ok := errors.AsType[*net.DNSError](err); ok {
-		switch {
-		case dns.IsNotFound:
-			return "DNS: no such host"
-		case dns.IsTimeout:
-			return "DNS: timeout"
-		default:
-			return "DNS: lookup failed"
-		}
-	}
-	if cert, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
-		return fmt.Sprintf("invalid certificate, reason %d", cert.Reason)
-	}
-	if errno, ok := errors.AsType[syscall.Errno](err); ok {
-		return errno.Error()
-	}
-	for _, sentinel := range []error{io.ErrUnexpectedEOF, io.EOF} {
-		if errors.Is(err, sentinel) {
-			return sentinel.Error()
-		}
-	}
-	if t, ok := errors.AsType[interface {
-		error
-		Timeout() bool
-	}](err); ok && t.Timeout() || errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
-	}
-	for {
-		next := errors.Unwrap(err)
-		if next == nil {
-			return fmt.Sprintf("%T", err)
-		}
-		err = next
-	}
+	return causeclass.Of(err)
 }
 
 // retryPause is the pause after the failed attempt numbered attempt, from 0:

@@ -338,7 +338,7 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 		{"an unknown certificate authority and an expired certificate",
 			get(verifying(x509.UnknownAuthorityError{})), get(expired("2026-11-27T10:00:00Z")), false},
 		{"a certificate for another host and an unknown certificate authority",
-			get(verifying(x509.HostnameError{Host: "tenant-manager"})), get(verifying(x509.UnknownAuthorityError{})), false},
+			get(verifying(x509.HostnameError{Certificate: &x509.Certificate{}, Host: "tenant-manager"})), get(verifying(x509.UnknownAuthorityError{})), false},
 		{"a DNS timeout and an unreachable DNS server",
 			get(&net.DNSError{Err: "i/o timeout", Name: "tenant-manager", IsTimeout: true}), get(dnsServerDown(51234)), false},
 		{"a DNS timeout and an unknown host",
