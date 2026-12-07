@@ -1,4 +1,4 @@
-# Keep tenant configurations in PostgreSQL, one JSONB document per top-level policy set
+# Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set
 
 ## Status
 
@@ -36,7 +36,7 @@ schema with `github.com/uptrace/bun/migrate`.
 ## Decision
 
 We will keep the state of authz-policy-admin in one PostgreSQL database that the service reaches only through the
-DBaaS Go client, store each top-level policy set as one JSONB document, and change the schema with bun migrations
+DBaaS Go client, store each top-level policy set as one JSON document, and change the schema with bun migrations
 that the service applies at start, as R1 to R17 state.
 
 ### Terms
@@ -70,8 +70,9 @@ that the service applies at start, as R1 to R17 state.
 #### Data model
 
 - **R4** (`policy-admin`). The database stores each top-level policy set, with the policy sets, the policies, and the
-  rules it contains, as one JSONB value in one row whose key is the tenant and the id of the top-level policy set. A
-  change to any element of a top-level policy set writes the whole value of its row.
+  rules it contains, as one value of the PostgreSQL type `json`, not `jsonb`, in one row whose key is the tenant and
+  the id of the top-level policy set. A change to any element of a top-level policy set writes the whole value of its
+  row.
 - **R5** (`policy-admin`). Each PIP declaration is one row whose key is the tenant and the PIP name, and the
   obligations of one domain of a tenant are one row whose key is the tenant and the domain.
 - **R6** (`policy-admin`). Every table that holds an element of a tenant configuration has the tenant in its primary
@@ -105,7 +106,7 @@ that the service applies at start, as R1 to R17 state.
   that the next release writes. A schema migration that would break a read or a write of the previous release, such as
   removing or renaming a column, ships at least one release after the first release that no longer makes that read or
   write.
-- **R17** (`policy-admin`). A replica that writes a stored JSONB value keeps every key of that value that its release
+- **R17** (`policy-admin`). A replica that writes a stored JSON value keeps every key of that value that its release
   does not know, with its value unchanged. A release relies on a key being in every stored value only after a schema
   migration has added the key to every stored value that lacks it, at a time when every running release writes that key
   on every write of that value; that migration stays within the bound of ADR-0108 R8.
@@ -121,10 +122,11 @@ bun/migrate under the lock of R10, not the client's own migration support, which
 
 Replicas share one database instead of files that serve one Pod (R1). DBaaS creates the database and rotates its
 password, and a connection secret written by hand serves an installation without DBaaS through the same code path (R2,
-R3). Every route reads and writes whole top-level policy sets, so each set is one row (R4, R5). Migrations applied by
-the service work the same on both targets (R9); the bounded wait turns a stuck lock into an error (R10). A down
-migration run automatically can drop data that the next release wrote (R13). A rolling update and a rollback run the
-previous release on the new schema (R16, R17).
+R3). Every route reads and writes whole top-level policy sets, so each set is one row (R4, R5). The type `json` stores
+every JSON value a policy set can hold; `jsonb` refuses a string with the escape `\u0000` and a number outside the range
+of `numeric`, so a write that holds one would fail (R4). Migrations applied by the service work the same on both targets
+(R9); the bounded wait turns a stuck lock into an error (R10). A down migration run automatically can drop data that the
+next release wrote (R13). A rolling update and a rollback run the previous release on the new schema (R16, R17).
 
 ### Alternatives considered
 
@@ -144,6 +146,8 @@ previous release on the new schema (R16, R17).
   Kubernetes would need a step of its own, and a replica would run on a schema it did not check.
 - **A8. Let a schema migration break the previous release, and roll back by restoring the database.** Rejected by
   R16.
+- **A9. Store each top-level policy set as `jsonb`.** Rejected by R4: a value with `\u0000` in a string or a number
+  outside the range of `numeric` cannot be stored.
 
 ## Consequences
 
@@ -157,7 +161,9 @@ Negative:
 - An installation without Kubernetes provides its own PostgreSQL and writes the connection secret by hand, and a cluster
   without DBaaS creates the Secret (R2, R3).
 - A change to one rule of a policy set rewrites the whole top-level policy set that contains it (R4).
+- A stored value cannot get a GIN index or use the operators of `jsonb` (R4).
 - Writes to one tenant configuration run one at a time (R8).
+- A write to one tenant configuration can wait for a write to another (ADR-0112 R13, ADR-0112 R16).
 - A schema migration cannot use a statement that PostgreSQL refuses inside a transaction, such as
   `CREATE INDEX CONCURRENTLY` (R11).
 - A schema change that removes or renames anything takes two releases, and so does a key that every stored value must
