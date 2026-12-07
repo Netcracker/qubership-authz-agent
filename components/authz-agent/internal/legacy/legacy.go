@@ -50,10 +50,11 @@ var (
 	errDuplicateID = &RequestError{Message: "Duplicate resource id in bulk request: resource ids must be unique"}
 )
 
-// The refusals of a request body that [decode], or the decoder of [array],
-// cannot read. Each names the rule the body breaks and quotes none of the
-// body. A body that is not JSON keeps the message "bad request", and the
-// debug line of the refusal names the rule through Err.
+// errRepeatedKey, errInvalidText, and errNotJSON refuse a request body that
+// [decode], or the decoder of [array], cannot read. Each names the rule the
+// body breaks and quotes none of the body. A body that is not JSON keeps the
+// message "bad request", and the debug line of the refusal names the rule
+// through Err.
 var (
 	errRepeatedKey = &RequestError{Message: "The request body repeats a key within one JSON object. Send each key " +
 		"once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and " +
@@ -66,9 +67,10 @@ var (
 
 // malformed is the refusal of raw, a request body or a part of one, that
 // [decode] or a [jsontext.Decoder] failed to read with err. A repeated key is
-// named where the reader meets it before any other fault; invalid UTF-8 and a lone surrogate escape
-// are named where the text is otherwise JSON. JSON of a kind the route does
-// not read, such as an array where it reads an object, is "bad request".
+// named where the reader meets it before any other fault; invalid UTF-8 and a
+// lone surrogate escape are named where the text is otherwise JSON. JSON of a
+// kind the route does not read, such as an array where it reads an object, is
+// "bad request".
 func malformed(raw []byte, err error) *RequestError {
 	switch {
 	case errors.Is(err, jsontext.ErrDuplicateName):
