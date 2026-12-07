@@ -145,7 +145,8 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 // is warned of, as [lookupState] names them, while it stays unresolved. A
 // way past the limit logs a debug line. The limit bounds the states Run
 // keeps, and the warnings, where tenant-manager or a proxy before it
-// varies the text of its failures.
+// varies the text of its failures. The Limits section of
+// components/authz-agent/README.md lists this limit.
 const maxWarnedStates = 16
 
 // lookupState names the way a lookup failed, which Run warns of at most

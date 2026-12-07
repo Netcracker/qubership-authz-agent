@@ -69,45 +69,53 @@ var (
 // malformed is the refusal of raw, a request body or a part of one that the
 // route cannot read or refuses before reading it. It names the first fault a
 // strict JSON reader meets in raw: a repeated key, invalid UTF-8 or a lone
-// surrogate escape, or anything else, which is "not JSON". JSON of a kind the
-// route does not read, such as an array where it reads an object, is "bad
-// request".
+// surrogate escape, or anything else, which is "not JSON". Where the first
+// fault is the end of raw, raw is "not JSON", even where it ends inside a \u
+// escape or a UTF-8 sequence. JSON of a kind the route does not read, such as
+// an array where it reads an object, is "bad request".
 func malformed(raw []byte) *RequestError {
-	at := faultAt(raw)
-	if at < 0 {
-		return errBadRequest
-	}
-	// the first fault is of a kind where the reader that allows that kind
-	// stops later in raw, or not at all
-	passes := func(allow jsontext.Options) bool {
-		next := faultAt(raw, allow)
-		return next < 0 || next > at
-	}
+	at, err := faultAt(raw)
 	switch {
-	case passes(jsontext.AllowDuplicateNames(true)):
+	case at < 0:
+		return errBadRequest
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return errNotJSON
+	// A reader that allows both kinds stops at a fault of neither kind. It
+	// also allows the repeated key that replacing invalid UTF-8 can create,
+	// so a reader that allows invalid UTF-8 alone may stop before at.
+	case !readsPast(raw, at, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)):
+		return errNotJSON
+	// allowing repeated keys changes no text, so it passes no fault of text
+	case readsPast(raw, at, jsontext.AllowDuplicateNames(true)):
 		return errRepeatedKey
-	case passes(jsontext.AllowInvalidUTF8(true)):
-		return errInvalidText
 	}
-	return errNotJSON
+	return errInvalidText
+}
+
+// readsPast reports whether a JSON reader with opts reads raw past offset at
+// without a fault.
+func readsPast(raw []byte, at int64, opts ...jsontext.Options) bool {
+	next, _ := faultAt(raw, opts...)
+	return next < 0 || next > at
 }
 
 // faultAt is the byte offset of the first fault a JSON reader with opts meets
-// in raw, -1 when raw is one JSON value.
-func faultAt(raw []byte, opts ...jsontext.Options) int64 {
+// in raw, and the error of that fault; -1 when raw is one JSON value. The
+// error is nil when the fault comes after one JSON value.
+func faultAt(raw []byte, opts ...jsontext.Options) (int64, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw), opts...)
 	if _, err := dec.ReadValue(); err != nil {
 		if se, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
-			return se.ByteOffset
+			return se.ByteOffset, err
 		}
-		return dec.InputOffset()
+		return dec.InputOffset(), err
 	}
 	at := dec.InputOffset()
 	if _, err := dec.ReadToken(); errors.Is(err, io.EOF) {
-		return -1
+		return -1, nil
 	}
 	// more than one JSON value, or a fault after the first one
-	return at
+	return at, nil
 }
 
 // maxItems is the most items one check request may ask about: the elements
