@@ -613,8 +613,9 @@ func TestAMappingKeyFaultIsVisibleToCheckResourceWhereverItIsListed(t *testing.T
 
 // A fault of a mapping key is one failure per MAPPING PIP and key, however
 // long the key and the name: where the cut of the text would make two of them
-// equal, a hash of the whole key or name keeps their failures apart, and
-// another set that reads the tables counts each.
+// equal, a hash of the whole key or name keeps their failures apart, a longer
+// one where the first 8 hex digits are equal, and another set that reads the
+// tables counts each.
 func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 	long := strings.Repeat("a", 70)
 	for _, tc := range []struct {
@@ -625,6 +626,17 @@ func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 			{"tenantId": "t1", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://s"},
 			{"tenantId": "t1", "name": "subject.m", "pipType": "MAPPING", "customMapping": {
 				"subject.permissionScope.` + long + `x": {"a": ["p"]}, "subject.permissionScope.` + long + `y": {"a": ["p"]}}}`, 2},
+		// the SHA-256 of the two keys share their first 8 hex digits, df6e92a4
+		{"two keys of one table whose hashes share a prefix", `
+			{"tenantId": "t1", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://s"},
+			{"tenantId": "t1", "name": "subject.m", "pipType": "MAPPING", "customMapping": {
+				"subject.permissionScope.` + strings.Repeat("a", 40) + `98017": {"a": ["p"]},
+				"subject.permissionScope.` + strings.Repeat("a", 40) + `154940": {"a": ["p"]}}}`, 2},
+		// the SHA-256 of the two names share their first 8 hex digits, 7d722d86
+		{"one key of two tables whose names' hashes share a prefix", `
+			{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
+			{"tenantId": "t1", "name": "subject.` + strings.Repeat("b", 60) + `21368", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}},
+			{"tenantId": "t1", "name": "subject.` + strings.Repeat("b", 60) + `67068", "pipType": "MAPPING", "customMapping": {"subject.g": {"b": ["q"]}}}`, 2},
 		{"one key of two tables", `
 			{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 			{"tenantId": "t1", "name": "subject.` + long + `x", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}},

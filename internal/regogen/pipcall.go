@@ -232,14 +232,17 @@ func planCall(decl *policyir.PIP) *callPlan {
 		}
 		attrs = append(attrs, callAttr{k, v})
 	}
-	p.method = strings.ToUpper(decl.HTTPMethod)
-	if p.method == "" {
-		p.method = "POST"
+	method := decl.HTTPMethod
+	if method == "" {
+		method = "POST"
 	}
+	// the declared token is checked before the case is changed: ToUpper maps
+	// letters outside ASCII, such as ſ (U+017F), to ASCII ones
+	p.method = strings.ToUpper(method)
 	switch {
 	case decl.URL == "":
 		p.noURL = true
-	case !validMethod(p.method):
+	case !validMethod(method):
 		p.refused = fmt.Sprintf("the httpMethod %q is not an HTTP method", decl.HTTPMethod)
 	default:
 		_, p.urlErr = callURL(decl.URL, anyURLValue)
