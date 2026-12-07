@@ -27,7 +27,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -2175,65 +2174,104 @@ func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
 	}
 }
 
-// Two calls of distinct urls that get equal bodies at once both decode them,
-// and the cache keeps one text and one answer: the call that keeps its body
-// second takes back its whole estimate, so the budget holds the estimate of
-// one body, or the length of one body that does not decode, and both
-// responses hold one string.
-func TestHTTPSend_KeepsOneOfEqualBodiesDecodedAtOnce(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"a body that decodes", `["x", ["y"]]`},
-		{"a body that does not decode", `["x", <html>`},
+// Two calls of distinct urls that get equal bodies while one of them is
+// decoding share that decoding: the body is decoded once and counted once,
+// so a body over half of maxRequestDecoded answers both calls, both
+// responses hold one string, and each call records its own outcome. A body
+// that does not decode counts as its length.
+func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
+	dense := "[" + strings.Repeat("[],", (5<<20)/3) + "[]"
+	for _, tc := range []struct {
+		name, body, outcome string
+	}{
+		{"a body that decodes", dense + "]", outcomeOK},
+		{"a body that does not decode", dense, outcomeBody},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(tc.body))
-			})
-			want := decodedCost([]byte(tc.body))
+			cost := decodedCost([]byte(tc.body))
+			if cost <= maxRequestDecoded/2 || cost > maxRequestDecoded {
+				t.Fatalf("decodedCost of the body = %d, want over half of maxRequestDecoded and within it", cost)
+			}
+			want := cost
 			if answerOf([]byte(tc.body)).Failed {
 				want = len(tc.body)
 			}
-			var arrived sync.WaitGroup
-			arrived.Add(2)
-			decode := decodeBody
-			decodeBody = func(raw []byte) (jsonvalue.Value, error) {
-				// both calls are in the decoder before either keeps its body
-				arrived.Done()
-				arrived.Wait()
-				return decode(raw)
-			}
-			t.Cleanup(func() { decodeBody = decode })
-			ctx := WithCalls((&HTTP{Token: ownToken}).Context(context.Background()))
-
-			resps := make([]*ast.Term, 2)
-			var done sync.WaitGroup
-			for i, path := range []string{"/a", "/b"} {
-				done.Go(func() {
-					resp, err := Send(ctx, ast.MustParseTerm(`{"url": "`+srv.URL+path+`", "pip": "subject.a", "raise_error": false}`))
-					if err != nil {
-						t.Errorf("Send %s: %v", path, err)
-					}
-					resps[i] = resp
+			synctest.Test(t, func(t *testing.T) {
+				send := make(chan struct{})
+				rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					<-send
+					return answer(r, tc.body), nil
 				})
-			}
-			done.Wait()
-
-			c := ctx.Value(callsKey{}).(*calls)
-			if c.decoded != want {
-				t.Errorf("budget taken = %d, want %d, the cost of one body", c.decoded, want)
-			}
-			text := func(resp *ast.Term) string {
-				if resp == nil {
-					return ""
+				var decodes atomic.Int32
+				decoding := make(chan struct{})
+				decode := decodeBody
+				decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+					decodes.Add(1)
+					<-decoding
+					return decode(raw)
 				}
-				s, _ := resp.Get(ast.StringTerm("raw_body")).Value.(ast.String)
-				return string(s)
-			}
-			a, b := text(resps[0]), text(resps[1])
-			if a != tc.body || b != tc.body || unsafe.StringData(a) != unsafe.StringData(b) {
-				t.Errorf("raw_body of the calls = %q at %p and %q at %p, want %q in one string",
-					a, unsafe.StringData(a), b, unsafe.StringData(b), tc.body)
-			}
+				t.Cleanup(func() { decodeBody = decode })
+				// both calls record at once, so through a logger that
+				// discards; the counters show each outcome
+				pipLog := NewPIPLog(discard{})
+				ctx := WithCalls((&HTTP{Token: ownToken, Transport: rt, Log: pipLog}).Context(context.Background()))
+
+				pips := []string{"subject.a", "subject.b"}
+				resps := make([]*ast.Term, len(pips))
+				done := make(chan struct{})
+				for i, pip := range pips {
+					go func() {
+						defer func() { done <- struct{}{} }()
+						resp, err := Send(ctx, ast.MustParseTerm(`{"url": "http://pip.test/`+pip+`", "pip": "`+pip+
+							`", "raise_error": false}`))
+						if err != nil {
+							t.Errorf("Send %s: %v", pip, err)
+						}
+						resps[i] = resp
+					}()
+				}
+				synctest.Wait() // both calls are in the transport
+				close(send)
+				synctest.Wait() // one call decodes the body, the other waits for it
+				close(decoding)
+				for range pips {
+					<-done
+				}
+
+				if n := decodes.Load(); n != 1 {
+					t.Errorf("decodings of the body = %d, want 1", n)
+				}
+				if c := ctx.Value(callsKey{}).(*calls); c.decoded != want {
+					t.Errorf("budget taken = %d, want %d, the cost of one body", c.decoded, want)
+				}
+				var texts []string
+				for i, resp := range resps {
+					if resp == nil || resp.Get(ast.StringTerm("raw_body")) == nil {
+						t.Errorf("call of %s: %v, want status 200 and a raw_body", pips[i], resp)
+						continue
+					}
+					raw, _ := resp.Get(ast.StringTerm("raw_body")).Value.(ast.String)
+					if code := resp.Get(ast.StringTerm("status_code")); code == nil || code.String() != "200" {
+						t.Errorf("call of %s: status %v, want 200", pips[i], code)
+					}
+					texts = append(texts, string(raw))
+				}
+				if len(texts) == 2 && (texts[0] != tc.body || unsafe.StringData(texts[0]) != unsafe.StringData(texts[1])) {
+					t.Errorf("raw_body of the calls at %p and %p, want the body in one string",
+						unsafe.StringData(texts[0]), unsafe.StringData(texts[1]))
+				}
+				for _, pip := range pips {
+					if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", pip, tc.outcome)); got != 1 {
+						t.Errorf(`authz_agent_pip_calls_total{pip=%q, outcome=%q} = %v, want 1`, pip, tc.outcome, got)
+					}
+				}
+			})
 		})
 	}
 }
+
+// discard is a logger that writes nothing, from any goroutine.
+type discard struct{}
+
+func (discard) Infof(string, ...any) {}
+func (discard) Warnf(string, ...any) {}
