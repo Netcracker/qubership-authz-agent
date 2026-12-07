@@ -115,10 +115,22 @@ meaning and only toward less access, and record every other departure in an ADR 
 - **R12** (`handler`). A check request asks about at most 1000 items. Each element of the request array of
   `check/resource/bulk` counts as one item. In `check/resource/bulk/operations`, v1 and v2, each element of the
   `operations` array of every item or entry counts as one item, a `null` operation included, summed over all items of
-  the request. A request that asks about more is refused with 400 and the message `the request asks about more than 1000
-  items, each operation of a bulk/operations item counted as one; the limit bounds the memory and the time one request
-  takes, so split the request into requests of at most 1000 items`, before any decision is made. Legacy sets no such
-  limit and answers 200 to a bulk request of 3000 items; the limit is new behavior under R6.
+  the request. A request that asks about more is refused with 400 and the message `The request asks for more than 1000
+  decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or entry of a
+  bulk/operations body. The limit bounds the memory and the time one request takes; split the request into requests of
+  at most 1000 decisions.`, before any decision is made. Legacy sets no such limit and answers 200 to a bulk request of
+  3000 items; the limit is new behavior under R6.
+
+#### The body of a check request
+
+- **R13** (`handler`). A body of `check/resource`, `check/resource/bulk`, or `check/resource/bulk/operations`, in v1
+  and in v2, is refused with 400 and the message `bad request`, before any decision is made, when it holds a key that appears
+  twice in one object at any depth, bytes that are not valid UTF-8, or a `\u` escape that is one half of a surrogate
+  pair without the other. The same key in two different objects is not a repeat. Keys are compared exactly, so `type`
+  and `Type` are two keys, and a repeated key is refused whether or not it names a field of the request. Legacy decides
+  a body with a repeated key on the last value of that key; the refusal is a check legacy does not make, under R6. The
+  goldens do not record the legacy answer to invalid UTF-8 or to an unpaired surrogate escape. A body that R12 refuses
+  too gets 400 with the message of either rule.
 
 ### Justification
 
@@ -155,6 +167,12 @@ One request of the agent has to fit the memory and the time of one decision, and
 20 to 50 items, so a limit of 1000 items refuses no request a project sends today. The owner approved the limit on
 2026-12-02 (R12).
 
+A proxy or a PEP in front of the agent may read the first value of a repeated key, where legacy reads the last. The PEP
+then checks one resource, and the agent decides about another. Invalid UTF-8 and an unpaired surrogate escape open the
+same gap, because JSON parsers differ in whether they replace such text, keep it, or refuse it. Refusing the body
+leaves one reading of every body the agent decides, and it allows nothing that legacy denies. The owner decided on
+2026-12-07 to keep the refusal (R13).
+
 ### Alternatives considered
 
 - **A1. Fix every legacy defect the team finds, including those that allow less than intended.** Rejected by R1 and
@@ -173,6 +191,8 @@ Negative:
 
 - Legacy defects that allow access stay in the agent until an ADR names each of them.
 - A check request that asks about more than 1000 items gets 400, where legacy answers it (R12).
+- A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body with
+  invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it.
 - A predicate value with special characters can still change the structure of the predicate, as it does in legacy
   (ADR-0099 R13).
 - A parity case whose legacy answer depends on the order of operands or on which source failed gets a different answer
