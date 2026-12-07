@@ -107,7 +107,7 @@ func readPIPSource(typ policyir.PIPType, jp string) func(*testing.T, string, tim
 		}
 		req := &Request{Values: subjectValues(t, `"u1"`),
 			Headers: map[string]string{"accept-encoding": "gzip, deflate, br"}}
-		q := pipCall(&Ref{pip: decl}, req, func(string) (*policyir.PIP, bool) { return nil, false })
+		q := pipCall(&Ref{pip: decl, plan: planCall(decl)}, req, func(string) (*policyir.PIP, bool) { return nil, false })
 		if st := q.Get(ast.StringTerm(queryState)); st != nil {
 			return string(st.Value.(ast.String))
 		}

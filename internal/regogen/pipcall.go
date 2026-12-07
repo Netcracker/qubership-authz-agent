@@ -143,13 +143,13 @@ var (
 //     operands read is called once. No answer is reused across decision
 //     requests, whatever the declaration's cacheable says.
 
-// pipPlaceholders returns the keys of the subject's operands that the url or
-// the requestAttributes of decl put into its request, which [Project] needs
-// in [Request.Values]. The url puts in the subject's id alone ([callURL]);
-// the requestAttributes count only where a call sends them ([bodySent]), and
-// a placeholder of theirs that [attrPIP] names reads [Request.Headers] or
-// [Request.Claims] instead.
-func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) []string {
+// pipPlaceholders returns the keys of the subject's operands that a call of
+// the plan plan of decl puts into its request, which [Project] needs in
+// [Request.Values]. The url puts in the subject's id alone ([callURL]); the
+// requestAttributes count only where the call sends them ([callPlan].body),
+// and a placeholder of theirs that [attrPIP] names reads [Request.Headers]
+// or [Request.Claims] instead.
+func pipPlaceholders(decl *policyir.PIP, plan *callPlan, pips func(string) (*policyir.PIP, bool)) []string {
 	var exprs []string
 	var keys []string
 	if slices.ContainsFunc(placeholderRE.FindAllStringSubmatch(decl.URL, -1), func(m []string) bool {
@@ -157,13 +157,11 @@ func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)
 	}) {
 		keys = append(keys, specKey("subj", strings.TrimPrefix(urlPlaceholder, "subject.")))
 	}
-	if plan, sends, _ := bodySent(decl); sends {
-		for _, a := range plan.attrs {
-			mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
-				exprs = append(exprs, expr)
-				return nil
-			})
-		}
+	for _, a := range plan.body {
+		mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
+			exprs = append(exprs, expr)
+			return nil
+		})
 	}
 	for _, expr := range exprs {
 		attr, ok := strings.CutPrefix(expr, "subject.")
@@ -180,42 +178,34 @@ func pipPlaceholders(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)
 	return keys
 }
 
-// bodySent returns the plan of a call of decl ([planCall]), whether such a
-// call sends its requestAttributes, and why [callURL] refuses the url of every
-// call, nil where it takes it. A call sends them where [callPlan.sendsBody]
-// holds and callURL takes the url: only ${subject.id} gets a value, of
-// unreserved characters that complete no escape, so a url refused for the
-// value of [anyURLValue] is refused for every value. A placeholder of
-// requestAttributes is resolved for a request, put into the call, and checked
-// at the load exactly where this holds.
-func bodySent(decl *policyir.PIP) (plan callPlan, sends bool, urlErr error) {
-	plan = planCall(decl)
-	if plan.refused == "" && !plan.noURL {
-		_, urlErr = callURL(decl.URL, anyURLValue)
-	}
-	return plan, plan.sendsBody() && urlErr == nil, urlErr
-}
-
 // callPlan is what the declaration of a GENERAL or FILTERED PIP alone
-// decides about its call ([planCall]).
+// decides about its call ([planCall]). It is the one source of what a call
+// sends: the placeholders a request resolves ([pipPlaceholders]), the body
+// [pipCall] builds, whether the call reads the item of a bulk request
+// ([pipReadsItem]), and what the load checks ([gen.fitPIP]) all read body.
 type callPlan struct {
 	// method is the HTTP method of the call.
 	method string
-	// attrs holds the requestAttributes decoded, by key in order.
-	attrs []callAttr
+	// body holds the requestAttributes a call sends, decoded, by key in
+	// order, where sends is set; nil otherwise.
+	body []callAttr
+	// sends is set where a call carries its requestAttributes: the agent
+	// makes it, its method is not GET, and [callURL] takes its url.
+	sends bool
+	// nullBody is set where the declaration has no requestAttributes, so a
+	// call that sends them sends null.
+	nullBody bool
 	// noURL is set where the declaration has no url, so the agent makes no
 	// call and the record has the state of a null body.
 	noURL bool
 	// refused says why no call can carry the declaration, "" where one can;
 	// the record of such a call is ERROR, as of a failed source.
 	refused string
-}
-
-// sendsBody reports whether a call of the plan carries its
-// requestAttributes where [callURL] takes its url: the agent makes the call,
-// and its method is not GET.
-func (p callPlan) sendsBody() bool {
-	return p.refused == "" && !p.noURL && p.method != "GET"
+	// urlErr says why [callURL] refuses the url of every call, nil where it
+	// takes it: only ${subject.id} gets a value, of characters that complete
+	// no escape, so a url refused for the value of [anyURLValue] is refused
+	// for every value.
+	urlErr error
 }
 
 // callAttr is one member of the requestAttributes of a call.
@@ -225,21 +215,22 @@ type callAttr struct {
 }
 
 // planCall is the declaration half of [pipCall]: the method and the
-// requestAttributes of every call of decl, and whether the declaration
-// alone keeps the agent from making it. A requestAttributes value that is
-// not JSON and an httpMethod that is not an HTTP token ([validMethod]) refuse
-// every call, since the agent cannot send it, and so does a declaration
-// without a url. The url itself is [callURL]'s, which refuses it for every
-// subject where it refuses it for one.
-func planCall(decl *policyir.PIP) callPlan {
-	var p callPlan
+// requestAttributes of every call of decl, whether the declaration alone
+// keeps the agent from making it, and whether the call sends its
+// requestAttributes. A requestAttributes value that is not JSON and an
+// httpMethod that is not an HTTP token ([validMethod]) refuse every call,
+// since the agent cannot send it. The generator plans each declaration once
+// ([gen.plan]), and a module keeps the plans ([Module.plans]).
+func planCall(decl *policyir.PIP) *callPlan {
+	p := &callPlan{nullBody: decl.RequestAttributes == nil}
+	var attrs []callAttr
 	for _, k := range slices.Sorted(mapsKeys(decl.RequestAttributes)) {
 		v, err := jsonvalue.Decode([]byte(decl.RequestAttributes[k]))
 		if err != nil {
 			// policyir keeps a value as compacted JSON
-			return callPlan{refused: fmt.Sprintf("requestAttributes %q is not JSON", k)}
+			return &callPlan{refused: fmt.Sprintf("requestAttributes %q is not JSON", k)}
 		}
-		p.attrs = append(p.attrs, callAttr{k, v})
+		attrs = append(attrs, callAttr{k, v})
 	}
 	p.method = strings.ToUpper(decl.HTTPMethod)
 	if p.method == "" {
@@ -250,6 +241,12 @@ func planCall(decl *policyir.PIP) callPlan {
 		p.noURL = true
 	case !validMethod(p.method):
 		p.refused = fmt.Sprintf("the httpMethod %q is not an HTTP method", decl.HTTPMethod)
+	default:
+		_, p.urlErr = callURL(decl.URL, anyURLValue)
+	}
+	p.sends = p.refused == "" && !p.noURL && p.method != "GET" && p.urlErr == nil
+	if p.sends {
+		p.body = attrs
 	}
 	return p
 }
@@ -279,11 +276,10 @@ func tokenChar(c byte) bool {
 // ERROR for one [planCall] refuses, and a [refusedCall] for one whose url
 // [callURL] refuses.
 func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast.Term {
-	decl := r.pip
+	decl, plan := r.pip, r.plan
 	if st, refused := remoteRefused(req); refused {
 		return stateCall(decl.Name, st)
 	}
-	plan := planCall(decl)
 	if plan.refused != "" {
 		return stateCall(decl.Name, spectables.StateError)
 	}
@@ -292,19 +288,19 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 		return stateCall(decl.Name, spectables.StatePIPNull)
 	}
 	method := plan.method
+	// a call that sends no body, a GET among them, substitutes nothing
 	body := ast.NullTerm()
-	if decl.RequestAttributes != nil {
+	if plan.sends && !plan.nullBody {
 		ra := ast.NewObject()
-		for _, a := range plan.attrs {
+		for _, a := range plan.body {
 			ra.Insert(ast.StringTerm(a.key), jsonTerm(substituteAttr(a.value, req, pips)))
 		}
 		body = ast.NewTerm(ra)
 	}
 	url, err := callURL(decl.URL, func(string) jsonvalue.Value { return urlID(req) })
 	if err != nil {
-		// a GET carries no body, so its body tells no two refused calls apart
 		sentBody := ""
-		if plan.sendsBody() {
+		if plan.sends {
 			sentBody = body.String()
 		}
 		return refusedCall(decl.Name, err.Error(), regobuiltins.CallDigest(jsonvalue.Encode(urlID(req)), sentBody))
@@ -329,7 +325,7 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 		ast.Item(ast.StringTerm("raise_error"), ast.BooleanTerm(false)),
 		ast.Item(ast.StringTerm("pip"), ast.StringTerm(decl.Name)),
 	}
-	if plan.sendsBody() {
+	if plan.sends {
 		items = append(items, ast.Item(ast.StringTerm("body"),
 			ast.ObjectTerm(ast.Item(ast.StringTerm("requestAttributes"), body))))
 	}

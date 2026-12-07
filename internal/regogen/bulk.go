@@ -307,7 +307,7 @@ func itemOperand(r *Ref) bool {
 // value for every item. Every template that compares lists chooses its form
 // by it.
 func perItem(r *Ref) bool {
-	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && pipReadsItem(r.pip)
+	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && pipReadsItem(r.plan)
 }
 
 // NewBulk projects the part of a bulk request that its items share. req
@@ -339,7 +339,7 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 	}
 	b.in, b.m, b.req = in, m, shared
 	for _, r := range m.Refs {
-		if r.pip != nil && pipReadsItem(r.pip) {
+		if r.pip != nil && pipReadsItem(r.plan) {
 			b.readers = append(b.readers, r)
 		}
 	}

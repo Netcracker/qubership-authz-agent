@@ -884,7 +884,7 @@ func TestACallItsDeclarationRefusesIsNotARefusedURL(t *testing.T) {
 		{"a url with the scheme ftp", &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "ftp://g"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q := pipCall(&Ref{pip: tc.decl}, &Request{Values: subjectValues(t, `"u1"`)},
+			q := pipCall(&Ref{pip: tc.decl, plan: planCall(tc.decl)}, &Request{Values: subjectValues(t, `"u1"`)},
 				func(string) (*policyir.PIP, bool) { return nil, false })
 			st, noCall, err := callState(q)
 			if err != nil || !noCall || st != spectables.StateError {
@@ -920,7 +920,7 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pips := func(name string) (*policyir.PIP, bool) { return tc.x, name == "subject.x" }
-			q := pipCall(&Ref{pip: decl}, &Request{Values: subjectValues(t, `"u1"`), Claims: claims}, pips)
+			q := pipCall(&Ref{pip: decl, plan: planCall(decl)}, &Request{Values: subjectValues(t, `"u1"`), Claims: claims}, pips)
 			if _, noCall, _ := callState(q); noCall {
 				t.Fatalf("pipCall = %v, want a call", q)
 			}
@@ -951,9 +951,41 @@ func TestAPIPRegistersTheBodyPlaceholdersOnlyWhereItsCallSendsThem(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: tc.url, HTTPMethod: tc.method,
 				RequestAttributes: map[string]string{"perms": `"${subject.permissions}"`}}
-			got := pipPlaceholders(decl, func(string) (*policyir.PIP, bool) { return nil, false })
+			got := pipPlaceholders(decl, planCall(decl), func(string) (*policyir.PIP, bool) { return nil, false })
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("pipPlaceholders = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A call that sends no body substitutes none of its requestAttributes and
+// does not depend on the item of a bulk request: a GET that names
+// ${resource.items} carries no body and reads no item, where a POST with the
+// same attributes carries them and reads the item.
+func TestACallThatSendsNoBodyReadsNoneOfItsAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		method    string
+		body      bool
+		readsItem bool
+	}{
+		{"GET", false, false},
+		{"POST", true, true},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: "http://f", HTTPMethod: tc.method,
+				RequestAttributes: map[string]string{"items": `"${resource.items}"`}}
+			plan := planCall(decl)
+			if got := pipReadsItem(plan); got != tc.readsItem {
+				t.Errorf("pipReadsItem = %t, want %t", got, tc.readsItem)
+			}
+			if got := len(plan.body) > 0; got != tc.body {
+				t.Errorf("plan.body = %v, want some %t", plan.body, tc.body)
+			}
+			q := pipCall(&Ref{pip: decl, plan: plan}, &Request{Values: subjectValues(t, `"u1"`)},
+				func(string) (*policyir.PIP, bool) { return nil, false })
+			if got := q.Value.(ast.Object).Get(ast.StringTerm("body")) != nil; got != tc.body {
+				t.Errorf("q = %v, want a body %t", q, tc.body)
 			}
 		})
 	}

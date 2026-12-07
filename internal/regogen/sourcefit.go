@@ -291,14 +291,14 @@ type pipFit struct {
 // fitPIP checks decl, a TOKEN, GENERAL, or FILTERED PIP, for
 // [gen.pipSourceOf]. A TOKEN PIP fails where [claimPath] gives no path, and
 // is refused where it gives an error. A GENERAL or FILTERED PIP fails where
-// [planCall] refuses every call or [callURL] refuses the url
-// whatever the subject's id, and is refused for a jsonPath outside the
-// subset ([pipPath]). The placeholders of its requestAttributes are checked
-// only where a call sends them ([callPlan.sendsBody] and a url [callURL]
-// takes), as [placeholderValue] reads them: a resource path outside the
-// subset is refused where the request carries a resource, a TOKEN claim
-// outside the subset is refused, and a source that gives no value fails
-// nothing, since it goes in as null and the call is made.
+// [planCall] refuses every call or [callURL] refuses the url whatever the
+// subject's id, and is refused for a jsonPath outside the subset
+// ([pipPath]). The placeholders of its requestAttributes are checked only
+// where a call sends them ([callPlan].body), as [placeholderValue] reads
+// them: a resource path outside the subset is refused where the request
+// carries a resource, a TOKEN claim outside the subset is refused, and a
+// source that gives no value fails nothing, since it goes in as null and
+// the call is made.
 func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	var out pipFit
 	var refused []policyir.Text
@@ -318,18 +318,15 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	if _, err := pipPath(decl); err != nil {
 		refused = append(refused, policyir.Excerpt(err.Error()))
 	}
-	plan, sends, urlErr := bodySent(decl)
+	plan := g.plan(decl)
 	switch {
 	case plan.refused != "":
 		fail(decl.Name, policyir.Excerpt(plan.refused))
-	case urlErr != nil:
-		fail(decl.Name, policyir.Excerpt(urlErr.Error()))
+	case plan.urlErr != nil:
+		fail(decl.Name, policyir.Excerpt(plan.urlErr.Error()))
 	}
 	seen := map[string]bool{}
-	for _, a := range plan.attrs {
-		if !sends {
-			break
-		}
+	for _, a := range plan.body {
 		mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
 			if seen[expr] {
 				return nil

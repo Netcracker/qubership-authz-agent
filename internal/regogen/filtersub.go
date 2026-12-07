@@ -366,7 +366,7 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
 		kind = valList
 	}
-	q := pipCall(&Ref{pip: decl}, s.req, s.m.pips)
+	q := pipCall(&Ref{pip: decl, plan: s.m.plans[decl]}, s.req, s.m.pips)
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
 	} else if ok {
