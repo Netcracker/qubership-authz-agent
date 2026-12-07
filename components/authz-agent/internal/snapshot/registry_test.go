@@ -1075,12 +1075,12 @@ func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T)
 		failures []regogen.Failure
 		want     string
 	}{
-		{"a failure a check reads", []regogen.Failure{{PIP: "subject.a", Reason: "not declared"}},
+		{"a failure a check reads", []regogen.Failure{{PIP: policyir.Textf("subject.a"), Reason: policyir.Textf("not declared")}},
 			ReasonUnknown + ": subject.a"},
-		{"a failure only the filter reads", []regogen.Failure{{PIP: "subject.b", Reason: "not declared", Filter: true}},
+		{"a failure only the filter reads", []regogen.Failure{{PIP: policyir.Textf("subject.b"), Reason: policyir.Textf("not declared"), Filter: true}},
 			ReasonUnknown},
-		{"one of each", []regogen.Failure{{Policy: "p", Reason: "a list", Filter: true},
-			{Set: "s", Reason: "isolated"}}, ReasonUnknown + ": set s"},
+		{"one of each", []regogen.Failure{{Policy: policyir.Textf("p"), Reason: policyir.Textf("a list"), Filter: true},
+			{Set: policyir.Textf("s"), Reason: policyir.Textf("isolated")}}, ReasonUnknown + ": set s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Snapshot{Module: &regogen.Module{Failures: tc.failures}}
@@ -1096,7 +1096,7 @@ func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T)
 // two names it.
 func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongThePartsUnderFailures(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
-		{Policy: "p", Reason: "a list"}, {PIP: "subject.a", Reason: "not declared"}, {Set: "s", Reason: "isolated"}}}}
+		{Policy: policyir.Textf("p"), Reason: policyir.Textf("a list")}, {PIP: policyir.Textf("subject.a"), Reason: policyir.Textf("not declared")}, {Set: policyir.Textf("s"), Reason: policyir.Textf("isolated")}}}}
 	unread := []string{"subject.z", "subject.a", "entitlements"}
 	want := ReasonUnknown + ": entitlements, policy p, set s, subject.a, subject.z"
 	if got := unknownReason(context.Background(), s, unread); got != want {
@@ -1108,7 +1108,7 @@ func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongThePartsUnder
 // evaluate alone names them, and only them.
 func TestTheReasonOfADenialOnThePartsUnderFailuresAlone(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
-		{Set: "s", Reason: "isolated"}, {Policy: "p", Reason: "a list"}}}}
+		{Set: policyir.Textf("s"), Reason: policyir.Textf("isolated")}, {Policy: policyir.Textf("p"), Reason: policyir.Textf("a list")}}}}
 	want := ReasonUnknown + ": policy p, set s"
 	if got := unknownReason(context.Background(), s, nil); got != want {
 		t.Fatalf("unknownReason = %q, want %q", got, want)

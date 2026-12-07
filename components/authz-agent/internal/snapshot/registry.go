@@ -109,12 +109,12 @@ func (s *Snapshot) failingParts() []string {
 			switch {
 			case f.Filter:
 				// only check/filter reads it
-			case f.PIP != "":
-				s.failing = append(s.failing, string(f.PIP))
-			case f.Policy != "":
-				s.failing = append(s.failing, "policy "+string(f.Policy))
-			case f.Set != "":
-				s.failing = append(s.failing, "set "+string(f.Set))
+			case f.PIP != (policyir.Text{}):
+				s.failing = append(s.failing, f.PIP.String())
+			case f.Policy != (policyir.Text{}):
+				s.failing = append(s.failing, "policy "+f.Policy.String())
+			case f.Set != (policyir.Text{}):
+				s.failing = append(s.failing, "set "+f.Set.String())
 			}
 		}
 		slices.Sort(s.failing)
@@ -531,7 +531,7 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 		if errors.As(err, &re) {
 			rej.Stage = "unsupported"
 			for _, x := range re.Rejections {
-				rej.Forms = append(rej.Forms, Form{Where: string(x.Where), Form: string(x.Form), Text: string(x.Text)})
+				rej.Forms = append(rej.Forms, Form{Where: x.Where.String(), Form: string(x.Form), Text: x.Text.String()})
 			}
 		}
 		b.health.Rejected = rej

@@ -237,10 +237,10 @@ func agentReason(err error) string {
 		reason = e.Element.Reason
 	}
 	reason = strings.TrimPrefix(reason, "isolated: ")
-	if rest, ok := strings.CutPrefix(reason, "simplified policy "+string(policyir.Quote(ruleID(0, 0)))+" "); ok {
+	if rest, ok := strings.CutPrefix(reason, "simplified policy "+policyir.Quote(ruleID(0, 0)).String()+" "); ok {
 		return "the policy " + rest
 	}
-	return strings.TrimPrefix(reason, "rule "+string(policyir.Quote(ruleID(0, 0)))+": ")
+	return strings.TrimPrefix(reason, "rule "+policyir.Quote(ruleID(0, 0)).String()+": ")
 }
 
 // splitTokenRefusal returns why access-control refuses text for a tab, a line

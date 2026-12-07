@@ -77,10 +77,10 @@ func (e *RejectedError) Error() string {
 	}
 	r := e.Rejections[0]
 	if len(e.Rejections) == 1 {
-		return string(policyir.Textf("the tenant has a form the agent cannot execute: %s: %s: %s", r.Where, r.Form, r.Text))
+		return policyir.Textf("the tenant has a form the agent cannot execute: %s: %s: %s", r.Where, r.Form, r.Text).String()
 	}
-	return string(policyir.Textf("the tenant has %d forms the agent cannot execute, listed under rejected.forms in "+
-		"/health; the first is %s: %s: %s", len(e.Rejections), r.Where, r.Form, r.Text))
+	return policyir.Textf("the tenant has %d forms the agent cannot execute, listed under rejected.forms in "+
+		"/health; the first is %s: %s: %s", len(e.Rejections), r.Where, r.Form, r.Text).String()
 }
 
 // Failure is a part of the tenant that the agent cannot evaluate: the module

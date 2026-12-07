@@ -5,8 +5,8 @@
 #           kubeconform, trivy.  Install zizmor/yamllint: pip install yamllint zizmor
 #           Install hadolint/kubeconform/trivy: mise install (versions in mise.toml)
 # Every Go module is linted with the configuration super-linter reads, which
-# also runs the ruleguard rules under tools/ruleguard (rules.go, text_rules.go,
-# and redirect/rules.go). golangci-lint does not invalidate its cache when only
+# also runs the ruleguard rules under tools/ruleguard (rules.go and
+# redirect/rules.go). golangci-lint does not invalidate its cache when only
 # a rule file changes: run `golangci-lint cache clean` after editing a rule.
 GOLANGCI_LINT := golangci-lint run -c $(CURDIR)/.github/linters/.golangci.yml
 

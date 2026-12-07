@@ -72,7 +72,7 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 			return fmt.Sprintf("Generate: %v, want a *RejectedError naming %s", err, want.source)
 		}
 		for _, r := range rej.Rejections {
-			if namesOutsideRule(t, string(r.Text), rule, want.source) {
+			if namesOutsideRule(t, r.Text.String(), rule, want.source) {
 				return ""
 			}
 		}
@@ -82,7 +82,7 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 		return fmt.Sprintf("Generate: %v, want a failure of %s", err, want.source)
 	}
 	for _, f := range m.Failures {
-		if string(f.PIP) == want.source && f.Set == "s1" {
+		if f.PIP.String() == want.source && f.Set.String() == "s1" {
 			return ""
 		}
 	}

@@ -53,7 +53,7 @@ func measureLoad(t *testing.T, sets, pips string) loadText {
 			out.records += len(w.String())
 		}
 		for _, f := range tree.Unsupported() {
-			out.records += len(f.Where) + len(f.Text)
+			out.records += len(f.Where.String()) + len(f.Text.String())
 		}
 		for _, gen := range []func(*policyir.Tree) (*Module, error){
 			func(tr *policyir.Tree) (*Module, error) { return Generate(tr, table(t), DefaultOptions()) },
@@ -65,14 +65,14 @@ func measureLoad(t *testing.T, sets, pips string) loadText {
 				var rej *RejectedError
 				if errors.As(err, &rej) {
 					for _, r := range rej.Rejections {
-						out.records += len(r.Where) + len(r.Text)
+						out.records += len(r.Where.String()) + len(r.Text.String())
 					}
 				}
 				continue
 			}
 			out.module += len(m.Text) + len(m.DecisionText)
 			for _, f := range m.Failures {
-				out.records += len(f.Set) + len(f.Policy) + len(f.PIP) + len(f.Reason)
+				out.records += len(f.Set.String()) + len(f.Policy.String()) + len(f.PIP.String()) + len(f.Reason.String())
 			}
 		}
 	}

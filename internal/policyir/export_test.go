@@ -1529,7 +1529,7 @@ func TestFromRegularReadsTheIterateOfAnIsolatedSetForANestedIterate(t *testing.T
 		}
 		var out []string
 		for _, f := range tree(t, e, "t1").Unsupported() {
-			out = append(out, string(f.Where)+" "+string(f.Form))
+			out = append(out, f.Where.String()+" "+string(f.Form))
 		}
 		return strings.Join(out, "; ")
 	}
@@ -1746,7 +1746,7 @@ func TestFromRegularMarksAConditionTheParserRefuses(t *testing.T) {
 	e := fromRegular(t, `[{"tenantId": "t", "policySetId": "s",
 		"policies": [{"policyId": "p", "rules": [{"ruleId": "r", "effect": "ALLOW", "condition": "resource.a=='y'"}]}]}]`, `[]`)
 
-	want := []Finding{{Where: `set "s" > policy "p" > rule "r" > condition`, Form: FormSyntax, Text: "resource.a=='y'"}}
+	want := []Finding{{Where: Text{`set "s" > policy "p" > rule "r" > condition`}, Form: FormSyntax, Text: Text{"resource.a=='y'"}}}
 	if got := tree(t, e, "t").Unsupported(); !slices.Equal(got, want) {
 		t.Errorf("Unsupported() = %v, want %v", got, want)
 	}

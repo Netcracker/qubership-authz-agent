@@ -75,7 +75,7 @@ func declSource(name string, pips func(string) (*policyir.PIP, bool)) sourceFit 
 	}
 	switch {
 	case decl == nil:
-		return sourceFit{src: nvUndeclared, state: spectables.StateAbsent, why: "not declared"}
+		return sourceFit{src: nvUndeclared, state: spectables.StateAbsent, why: policyir.Textf("not declared")}
 	case decl.Isolated != "":
 		return sourceFit{src: nvUndeclared, state: spectables.StateError, why: policyir.Excerpt("isolated: " + decl.Isolated),
 			decl: decl}
@@ -89,10 +89,10 @@ func declSource(name string, pips func(string) (*policyir.PIP, bool)) sourceFit 
 		return sourceFit{src: nvRemote, decl: decl}
 	case policyir.PIPMapping:
 		return sourceFit{src: nvUndeclared, state: spectables.StateAbsent, decl: decl,
-			why: "a MAPPING PIP gives no value by its own name"}
+			why: policyir.Textf("a MAPPING PIP gives no value by its own name")}
 	case policyir.PIPPermissionScope:
 		return sourceFit{src: nvUndeclared, state: spectables.StateError, decl: decl,
-			why: "a PERMISSION_SCOPE PIP gives a value only by a key, as subject.permissionScope.<key>"}
+			why: policyir.Textf("a PERMISSION_SCOPE PIP gives a value only by a key, as subject.permissionScope.<key>")}
 	}
 	return sourceFit{src: nvUndeclared, state: spectables.StateError, decl: decl,
 		why: policyir.Textf("a PIP of type %s gives no value", decl.Type)}
@@ -124,12 +124,12 @@ func placeholderSource(expr string, iterate, mapped bool, pips func(string) (*po
 		return sourceFit{src: nvSubjectScopes}, valList
 	case name == "permissions" && !mapped:
 		return sourceFit{src: nvPermissions, state: spectables.StateAbsent,
-			why: "the tenant declares no MAPPING PIP to give the permissions"}, valUUID
+			why: policyir.Textf("the tenant declares no MAPPING PIP to give the permissions")}, valUUID
 	case name == "permissions":
 		return sourceFit{src: nvPermissions}, valUUID
 	case strings.HasPrefix(name, "permissionScope.") && !iterate:
 		return sourceFit{src: nvScopeKey, state: spectables.StateScopeOutside,
-			why: "a permission scope key gives a value only inside an iterate"}, valList
+			why: policyir.Textf("a permission scope key gives a value only inside an iterate")}, valList
 	case strings.HasPrefix(name, "permissionScope."):
 		return sourceFit{src: nvScopeKey}, valList
 	}
@@ -157,7 +157,7 @@ func mappingKeySource(key string, pips func(string) (*policyir.PIP, bool)) (fit 
 	if o, ok := policyir.SubjectOperand(key).(policyir.Subject); ok {
 		if o.Key != "" {
 			return sourceFit{src: nvScopeKey, state: spectables.StateScopeOutside,
-				why: "a permission scope key has no value outside an iterate"}, true
+				why: policyir.Textf("a permission scope key has no value outside an iterate")}, true
 		}
 		return sourceFit{src: nvSubjectOther}, true
 	}
@@ -251,7 +251,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, s readSite, resource bool) []Rejec
 		g.pipFits[key] = fit
 	}
 	for _, f := range fit.fails {
-		g.failAt(s, string(f.PIP), f.Reason)
+		g.failAt(s, f.PIP.String(), f.Reason)
 	}
 	var out []Rejection
 	if fit.permissions && !s.filter {
@@ -263,7 +263,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, s readSite, resource bool) []Rejec
 		body.body = true
 		out = g.readMappings(body)
 	}
-	if fit.refused != "" {
+	if fit.refused != (policyir.Text{}) {
 		out = append(out, Rejection{Where: s.where, Form: policyir.FormJSONPath, Text: fit.refused})
 	}
 	return out
@@ -310,7 +310,7 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 		case err != nil:
 			refused = append(refused, policyir.Excerpt(err.Error()))
 		case path == nil:
-			fail(decl.Name, "the claim is blank")
+			fail(decl.Name, policyir.Textf("the claim is blank"))
 		}
 		out.refused = policyir.Join("; ", refused...)
 		return out
@@ -400,9 +400,9 @@ func (g *gen) readMappings(s readSite) []Rejection {
 		g.mapFit = g.fitMappings()
 	}
 	for _, f := range g.mapFit.fails {
-		g.failAt(s, string(f.PIP), f.Reason)
+		g.failAt(s, f.PIP.String(), f.Reason)
 	}
-	if g.mapFit.refused == "" {
+	if g.mapFit.refused == (policyir.Text{}) {
 		return nil
 	}
 	return []Rejection{{Where: s.where, Form: policyir.FormJSONPath, Text: g.mapFit.refused}}
@@ -433,7 +433,7 @@ func (g *gen) fitMappings() *pipFit {
 			case err != nil:
 				refused = append(refused, policyir.Excerpt(err.Error()))
 			case path == nil:
-				fail("the claim is blank")
+				fail(policyir.Textf("the claim is blank"))
 			}
 		}
 	}

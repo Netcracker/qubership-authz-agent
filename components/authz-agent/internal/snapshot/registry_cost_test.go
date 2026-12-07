@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen"
 )
 
@@ -28,7 +29,8 @@ import (
 // nothing to name them.
 func TestTheReasonOfADenialOnThePartsUnderFailuresAloneIsBuiltOnce(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
-		{Set: "s", Reason: "isolated"}, {Policy: "p", Reason: "a list"}}}}
+		{Set: policyir.Textf("s"), Reason: policyir.Textf("isolated")},
+		{Policy: policyir.Textf("p"), Reason: policyir.Textf("a list")}}}}
 	unknownReason(context.Background(), s, nil)
 	if n := testing.AllocsPerRun(100, func() { unknownReason(context.Background(), s, nil) }); n != 0 {
 		t.Errorf("unknownReason allocates %v times per call, want 0", n)

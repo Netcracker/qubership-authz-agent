@@ -176,7 +176,7 @@ func (w Warning) String() string {
 		return fmt.Sprintf("%s: %s reads subject.isM2M as absent whatever the token; "+
 			"the condition subject.isM2M alone tests whether the token is M2M", w.Where, w.Atom)
 	case WarnNoEffect:
-		return string(w.Where) + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
+		return w.Where.String() + ": names no effect, so the rule counts as NOT_APPLICABLE and neither permits nor denies"
 	}
 	return fmt.Sprintf("%s: %s", w.Where, w.Kind)
 }

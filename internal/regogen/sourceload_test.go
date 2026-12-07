@@ -81,7 +81,7 @@ func loadNames(t *testing.T, rule, pips, source string) string {
 		return fmt.Sprintf("Generate: %v, which does not name %s", err, source)
 	}
 	for _, f := range m.Failures {
-		if string(f.PIP) == source && f.Set == "s1" {
+		if f.PIP.String() == source && f.Set.String() == "s1" {
 			return ""
 		}
 	}
@@ -351,12 +351,12 @@ func TestAPredicateIsCheckedUnderItsOwnSet(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			want := []Failure{{Set: "s1", PIP: "subject.nos1", Reason: "not declared", Filter: true},
-				{Set: "s2", PIP: "subject.nos2", Reason: "not declared", Filter: true},
-				{Set: policyir.Text(tc.failing), PIP: "subject.permissionScope.k",
-					Reason: "a permission scope key gives a value only inside an iterate", Filter: true}}
+			want := []Failure{{Set: policyir.Textf("s1"), PIP: policyir.Textf("subject.nos1"), Reason: policyir.Textf("not declared"), Filter: true},
+				{Set: policyir.Textf("s2"), PIP: policyir.Textf("subject.nos2"), Reason: policyir.Textf("not declared"), Filter: true},
+				{Set: policyir.Clip(tc.failing), PIP: policyir.Textf("subject.permissionScope.k"),
+					Reason: policyir.Textf("a permission scope key gives a value only inside an iterate"), Filter: true}}
 			got := slices.SortedFunc(slices.Values(m.Failures), func(a, b Failure) int {
-				return strings.Compare(string(a.PIP), string(b.PIP))
+				return strings.Compare(a.PIP.String(), b.PIP.String())
 			})
 			if !slices.Equal(got, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
@@ -396,8 +396,8 @@ func TestACustomPredicateParameterThatFailsTheFilterFailsItsPolicy(t *testing.T)
 			}
 			var want []Failure
 			if tc.why != "" {
-				want = []Failure{{Set: "s1", Policy: "p1", Filter: true,
-					Reason: policyir.Text("the customPredicate parameter x of rule r1 " + tc.why)}}
+				want = []Failure{{Set: policyir.Textf("s1"), Policy: policyir.Textf("p1"), Filter: true,
+					Reason: policyir.Textf("the customPredicate parameter x of rule r1 %s", tc.why)}}
 			}
 			if !slices.Equal(m.Failures, want) {
 				t.Errorf("Generate: failures %+v, want %+v", m.Failures, want)
@@ -453,7 +453,7 @@ func TestAFailureOfAPredicateIsMarkedAsTheFilters(t *testing.T) {
 			}
 			check, filter := 0, 0
 			for _, f := range m.Failures {
-				if f.PIP != "subject.nos" {
+				if f.PIP.String() != "subject.nos" {
 					t.Errorf("Generate: failure %+v, want one of subject.nos", f)
 				}
 				if f.Filter {

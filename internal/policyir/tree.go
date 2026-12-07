@@ -368,7 +368,7 @@ func (n *node) text(positions bool) Text { return bound(n.join(positions, " > ")
 
 // String returns the text of n with positions, so that the String of the
 // embedded sibling does not stand in for the path.
-func (n *node) String() string { return string(n.text(true)) }
+func (n *node) String() string { return n.text(true).String() }
 
 // join returns the labels from the root to n joined by sep, each with its
 // position only where positions is true, or empty for a nil n.

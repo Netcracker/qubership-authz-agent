@@ -3073,8 +3073,8 @@ func TestAFormTheAgentCannotExecuteRejectsTheTenant(t *testing.T) {
 		t.Fatalf("Generate error = %v, want a *RejectedError", err)
 	}
 	want := []Rejection{
-		{`set "s1" > policy "p1" > rule "r1" > target`, policyir.FormSyntax, "operation == == 'read'"},
-		{`set "s1" > policy "p1" > rule "r1" > condition`, policyir.FormJSONPath, "resource.a[(@.length-1)]"},
+		{policyir.Textf(`set "s1" > policy "p1" > rule "r1" > target`), policyir.FormSyntax, policyir.Textf("operation == == 'read'")},
+		{policyir.Textf(`set "s1" > policy "p1" > rule "r1" > condition`), policyir.FormJSONPath, policyir.Textf("resource.a[(@.length-1)]")},
 	}
 	if !reflect.DeepEqual(rej.Rejections, want) {
 		t.Errorf("Rejections = %+v, want %+v", rej.Rejections, want)
@@ -3127,11 +3127,12 @@ func TestTheErrorOfARejectedTenantNamesTheFirstFormAndTheCount(t *testing.T) {
 		}
 	})
 	for _, n := range []int{1, 2} {
-		t.Run(fmt.Sprintf("%d forms of %d bytes", n, 3*policyir.MaxText), func(t *testing.T) {
-			long := policyir.Text(strings.Repeat("x", 3*policyir.MaxText))
+		t.Run(fmt.Sprintf("%d forms cut to MaxText", n), func(t *testing.T) {
+			// Join cuts what it builds to MaxText bytes
+			long := policyir.Join("", slices.Repeat([]policyir.Text{policyir.Excerpt(strings.Repeat("x", 3*policyir.MaxText))}, 12)...)
 			rej := &RejectedError{}
 			for range n {
-				rej.Rejections = append(rej.Rejections, Rejection{Where: "set \"s1\"", Form: policyir.FormJSONPath, Text: long})
+				rej.Rejections = append(rej.Rejections, Rejection{Where: policyir.Textf("set \"s1\""), Form: policyir.FormJSONPath, Text: long})
 			}
 			if got := len(rej.Error()); got > policyir.MaxText {
 				t.Errorf("len(Error()) = %d, want at most %d", got, policyir.MaxText)
@@ -3190,7 +3191,7 @@ func TestAComparisonWithoutATemplateRejectsTheTenantAtItsPlace(t *testing.T) {
 		t.Fatalf("Generate error = %v, want a *RejectedError with one rejection", err)
 	}
 	r := rej.Rejections[0]
-	if r.Where != `set "s1" > policy "p1" > rule "r1" > rule_condition` || r.Form != FormGenerator {
+	if r.Where.String() != `set "s1" > policy "p1" > rule "r1" > rule_condition` || r.Form != FormGenerator {
 		t.Errorf("rejection = %+v, want one at the rule condition of r1 with form %s", r, FormGenerator)
 	}
 }
@@ -3219,7 +3220,7 @@ func TestAnIsolatedSetFailsUnderItsTargetOnly(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	const reason = "isolated: the tenant has 2 top-level sets with this policySetId"
-	if want := []Failure{{Set: "s", Reason: reason}}; !reflect.DeepEqual(m.Failures, want) {
+	if want := []Failure{{Set: policyir.Textf("s"), Reason: policyir.Textf(reason)}}; !reflect.DeepEqual(m.Failures, want) {
 		t.Errorf("Failures = %+v, want %+v", m.Failures, want)
 	}
 	for _, tc := range []struct {
@@ -3256,8 +3257,8 @@ func TestAPolicyWithAPatternRegexpRefusesFailsUnderItsTargetOnly(t *testing.T) {
 		failures []Failure
 		wantRead bool
 	}{
-		{"a)|(b", []Failure{{Set: "s", Policy: "p1", Reason: "isolated: " +
-			"rule \"r1\": MATCH pattern \"a)|(b\" is not a valid regular expression: error parsing regexp: unexpected ): `a)|(b`"}},
+		{"a)|(b", []Failure{{Set: policyir.Textf("s"), Policy: policyir.Textf("p1"), Reason: policyir.Textf("isolated: " +
+			"rule \"r1\": MATCH pattern \"a)|(b\" is not a valid regular expression: error parsing regexp: unexpected ): `a)|(b`")}},
 			false},
 		{"a|b", nil, true},
 		{`\\Qa`, nil, true},
@@ -3440,8 +3441,8 @@ func TestAnIsolatedOrUndeclaredPIPFails(t *testing.T) {
 	}{
 		{"one declaration", tok, true, nil},
 		{"two different declarations", tok + `, {"name": "subject.x", "pipType": "TOKEN", "claim": "d"}`, false,
-			[]Failure{{Set: "s1", PIP: "subject.x", Reason: "isolated: declared 2 times"}}},
-		{"no declaration", "", false, []Failure{{Set: "s1", PIP: "subject.x", Reason: "not declared"}}},
+			[]Failure{{Set: policyir.Textf("s1"), PIP: policyir.Textf("subject.x"), Reason: policyir.Textf("isolated: declared 2 times")}}},
+		{"no declaration", "", false, []Failure{{Set: policyir.Textf("s1"), PIP: policyir.Textf("subject.x"), Reason: policyir.Textf("not declared")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.x == 'v'", tc.pips)
@@ -3474,7 +3475,7 @@ func TestASetLegacyNeverEvaluatesIsAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if want := []Failure{{Set: "s", Reason: `iterate foreach "subject.roles"`}}; !reflect.DeepEqual(m.Failures, want) {
+	if want := []Failure{{Set: policyir.Textf("s"), Reason: policyir.Textf(`iterate foreach "subject.roles"`)}}; !reflect.DeepEqual(m.Failures, want) {
 		t.Errorf("Failures = %+v, want %+v", m.Failures, want)
 	}
 }
@@ -3501,7 +3502,7 @@ func TestARejectionInACopyOfTheTreeNamesTheCopy(t *testing.T) {
 		t.Fatalf("Generate error = %v, want a *RejectedError with one rejection", err)
 	}
 	want := `set "s1" > policy "p1" > rule "r2" > rule_condition > (subject allowed "write")`
-	if r := rej.Rejections[0]; string(r.Where) != want || r.Form != FormGenerator {
+	if r := rej.Rejections[0]; r.Where.String() != want || r.Form != FormGenerator {
 		t.Errorf("rejection = %+v, want one at %s with form %s", r, want, FormGenerator)
 	}
 }

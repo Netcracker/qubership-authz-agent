@@ -55,11 +55,11 @@ func TestTreeUnsupportedListsEveryForm(t *testing.T) {
 	}
 
 	want := []Finding{
-		{Where: `pip "subject.region"`, Form: FormPIPExtension, Text: "query, body"},
-		{Where: `simplified "d"/"c"/"uri" > policy "sp1" > condition`, Form: FormJSONPath, Text: "resource.a[0:2:1]"},
-		{Where: `set "s1" > policy "p1" > target`, Form: FormJSONPath, Text: "resource.b[0:2:1]"},
-		{Where: `set "s1" > policy "p1" > rule "r1" > condition`, Form: FormSyntax, Text: "resource.a  == 1"},
-		{Where: `set "s1" > set "s3" > set "s4"`, Form: FormNestedIterate, Text: "iterate var w"},
+		{Where: Text{`pip "subject.region"`}, Form: FormPIPExtension, Text: Text{"query, body"}},
+		{Where: Text{`simplified "d"/"c"/"uri" > policy "sp1" > condition`}, Form: FormJSONPath, Text: Text{"resource.a[0:2:1]"}},
+		{Where: Text{`set "s1" > policy "p1" > target`}, Form: FormJSONPath, Text: Text{"resource.b[0:2:1]"}},
+		{Where: Text{`set "s1" > policy "p1" > rule "r1" > condition`}, Form: FormSyntax, Text: Text{"resource.a  == 1"}},
+		{Where: Text{`set "s1" > set "s3" > set "s4"`}, Form: FormNestedIterate, Text: Text{"iterate var w"}},
 	}
 	if got := tree.Unsupported(); !slices.Equal(got, want) {
 		t.Errorf("Unsupported() =\n%v\nwant\n%v", got, want)
@@ -79,8 +79,8 @@ func TestTreeUnsupportedTellsApartSiblingsThatShareAnID(t *testing.T) {
 	}
 
 	want := []Finding{
-		{Where: `set "s" #0 > target`, Form: FormSyntax, Text: "a"},
-		{Where: `set "s" #1 > target`, Form: FormSyntax, Text: "b"},
+		{Where: Text{`set "s" #0 > target`}, Form: FormSyntax, Text: Text{"a"}},
+		{Where: Text{`set "s" #1 > target`}, Form: FormSyntax, Text: Text{"b"}},
 	}
 	if got := tree.Unsupported(); !slices.Equal(got, want) {
 		t.Errorf("Unsupported() =\n%v\nwant\n%v", got, want)
@@ -116,14 +116,14 @@ func TestTreeUnsupportedRefusesASetDeeperThanEightLevels(t *testing.T) {
 	}{
 		{"a chain 8 deep", []int{8}, func([]string) []Finding { return nil }},
 		{"a chain 9 deep", []int{9}, func(w []string) []Finding {
-			return []Finding{{Where: Text(w[0]), Form: FormNestedSets, Text: past}}
+			return []Finding{{Where: Text{w[0]}, Form: FormNestedSets, Text: Text{past}}}
 		}},
 		{"a chain 11 deep", []int{11}, func(w []string) []Finding {
-			return []Finding{{Where: Text(w[0]), Form: FormNestedSets, Text: past}}
+			return []Finding{{Where: Text{w[0]}, Form: FormNestedSets, Text: Text{past}}}
 		}},
 		{"chains 9, 8, and 10 deep", []int{9, 8, 10},
 			func(w []string) []Finding {
-				return []Finding{{Where: Text(w[0]), Form: FormNestedSets, Text: past}, {Where: Text(w[2]), Form: FormNestedSets, Text: past}}
+				return []Finding{{Where: Text{w[0]}, Form: FormNestedSets, Text: Text{past}}, {Where: Text{w[2]}, Form: FormNestedSets, Text: Text{past}}}
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,7 +251,7 @@ func TestTreeWarningsNameEverySetAboveANodeAndNothingPastTheDepthLimit(t *testin
 				if w.Where != w.Identity().Where {
 					t.Errorf("warning %v: identity %q differs from Where without positions", w, w.Identity().Where)
 				}
-				got = append(got, string(w.Where))
+				got = append(got, w.Where.String())
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("Warnings() name %q, want %q", got, tc.want)
@@ -283,14 +283,14 @@ func TestTreeWarningIdentityNamesTheNodeWithoutPositions(t *testing.T) {
 		t.Parallel()
 		got := identities(t, "p1", "p2")
 		want := []string{`set "s" > policy "p1" > rule "r"`, `set "s" > policy "p2" > rule "r"`}
-		if len(got) != 2 || string(got[0].Where) != want[0] || string(got[1].Where) != want[1] {
+		if len(got) != 2 || got[0].Where.String() != want[0] || got[1].Where.String() != want[1] {
 			t.Errorf("identities of the warnings = %v, want the paths %q", got, want)
 		}
 	})
 	t.Run("two policies of one ID", func(t *testing.T) {
 		t.Parallel()
 		got := identities(t, "p", "p")
-		if len(got) != 2 || got[0] != got[1] || got[0].Where != `set "s" > policy "p" > rule "r"` {
+		if len(got) != 2 || got[0] != got[1] || got[0].Where.String() != `set "s" > policy "p" > rule "r"` {
 			t.Errorf("identities of the warnings = %v, want two equal ones with the path %q", got,
 				`set "s" > policy "p" > rule "r"`)
 		}
