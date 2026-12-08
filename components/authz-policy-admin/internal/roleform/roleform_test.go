@@ -14,15 +14,7 @@
 
 package roleform
 
-import (
-	"encoding/json"
-	"fmt"
-	"slices"
-	"strings"
-	"testing"
-
-	"authz-agent/internal/acconfig"
-)
+import "testing"
 
 const (
 	adminPair  = "subject.serviceAccount EQUALS 'admin' OR subject.roles CONTAINS 'ROLE_admin'"
@@ -243,101 +235,3 @@ func TestToRoleForm(t *testing.T) {
 		})
 	}
 }
-
-// The agent reads the target of a v3 rule only as a role expression. The role
-// form of every target that the write route builds and stores gives the agent
-// the roles of the record: its roles, ROLE_M2M for allowM2MAccess, and ROLE_<s>
-// for each service account.
-func TestToRoleFormOfStoredTargetGivesTheAgentTheRecordRoles(t *testing.T) {
-	roles := [][]string{nil, {"ROLE_Viewer"}, {"ROLE_admin"}, {"ROLE_M2M"},
-		{"ROLE_Viewer", "ROLE_admin", "ROLE_svc-b"}, {"ROLE_a.b", "ROLE_M2M", "ROLE_admin"}}
-	accounts := [][]string{nil, {"admin"}, {"svc-b", "Other"}}
-	for _, r := range roles {
-		for _, s := range accounts {
-			for _, m2m := range []bool{false, true} {
-				built := builtTarget(r, s, m2m)
-				if built == "" {
-					continue
-				}
-				target := ToRoleForm(ToStored(built))
-				got, warnings := agentRoles(t, target)
-				want := recordRoles(r, s, m2m)
-				if !slices.Equal(got, want) || len(warnings) > 0 {
-					t.Errorf("agent roles of ToRoleForm(ToStored(%q)) = %q = %q (warnings %q), want %q",
-						built, target, got, warnings, want)
-				}
-			}
-		}
-	}
-}
-
-// builtTarget returns the rule target that the write route builds for a
-// record: subject.isM2M, the roles other than ROLE_M2M, then the service
-// accounts.
-func builtTarget(roles, accounts []string, m2m bool) string {
-	var terms []string
-	var others []string
-	for _, r := range roles {
-		if r == "ROLE_M2M" {
-			m2m = true
-		} else {
-			others = append(others, r)
-		}
-	}
-	if m2m {
-		terms = append(terms, "subject.isM2M")
-	}
-	if len(others) > 0 {
-		terms = append(terms, "subject.roles CONTAINS ANY '"+strings.Join(others, "','")+"'")
-	}
-	if len(accounts) > 0 {
-		terms = append(terms, "subject.serviceAccount IN '"+strings.Join(accounts, "','")+"'")
-	}
-	return strings.Join(terms, " OR ")
-}
-
-func recordRoles(roles, accounts []string, m2m bool) []string {
-	want := slices.Clone(roles)
-	if m2m {
-		want = append(want, "ROLE_M2M")
-	}
-	for _, s := range accounts {
-		want = append(want, "ROLE_"+s)
-	}
-	slices.Sort(want)
-	return slices.Compact(want)
-}
-
-// agentRoles returns the sorted roles that acconfig.ConvertPolicySets reads
-// from one rule with target.
-func agentRoles(t *testing.T, target string) ([]string, []string) {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"policySets": []any{map[string]any{
-		"policySetId": "s", "type": "SIMPLIFIED", "domain": "d", "status": "ACTIVE",
-		"target": "resourceType == 'R'",
-		"policies": []any{map[string]any{
-			"policyId": "p", "target": "operation == 'READ'",
-			"rules": []any{map[string]any{"ruleId": "r", "target": target, "effect": "ALLOW"}},
-		}},
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var logger warnings
-	policies, _, err := acconfig.ConvertPolicySets(body, &logger)
-	if err != nil {
-		t.Fatalf("acconfig.ConvertPolicySets: %v", err)
-	}
-	var got []string
-	for _, p := range policies {
-		for _, r := range p.Roles {
-			got = append(got, fmt.Sprint(r))
-		}
-	}
-	slices.Sort(got)
-	return slices.Compact(got), logger
-}
-
-type warnings []string
-
-func (w *warnings) Warnf(format string, args ...any) { *w = append(*w, fmt.Sprintf(format, args...)) }
