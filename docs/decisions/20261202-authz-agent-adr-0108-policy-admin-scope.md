@@ -12,7 +12,6 @@ kichasov
 #### Participants and approvers
 
 - The project architect (`mr-joom`) approves this record.
-- The Netcracker/qubership-authz-agent maintainers (kichasov) decide O1.
 
 #### Related ADRs
 
@@ -64,10 +63,20 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
   | `PUT` | `/access/v1/simplifiedPolicies/domainPIPs/{domain}` |
   | `POST` | `/access/v1/simplifiedPolicies/domainPIPs/{domain}` |
   | `DELETE` | `/access/v1/simplifiedPolicies/domainPIPs/{domain}` |
+  | `GET` | `/access/v1/simplifiedPolicies/allDomains` |
+  | `PUT` | `/access/v1/simplifiedPolicies/allDomains` |
   | `POST` | `/access/v1/config/import` |
   | `GET` | `/access/v1/config/export` |
   | `POST` | `/access/v1/config/clear` |
+  | `POST` | `/access/v1/policySets` |
+  | `GET` | `/access/v1/policySets/{id}` |
+  | `PATCH` | `/access/v1/policySets/{id}` |
+  | `POST` | `/access/v1/policySets/{id}` |
   | `DELETE` | `/access/v1/policySets/{id}` |
+  | `PATCH` | `/access/v1/policySets/{id}/activate` |
+  | `PATCH` | `/access/v1/policySets/{id}/deactivate` |
+  | `PATCH` | `/access/v1/policySets/{id}/draft` |
+  | `PATCH` | `/access/v1/policySets/{id}/archive` |
   | `POST` | `/access/v1/pip/import` |
   | `GET` | `/access/v1/pip/export` |
   | `DELETE` | `/access/v1/pip/delete/{name}` |
@@ -119,12 +128,15 @@ which routes exist.
 ### Justification
 
 Each route costs code, tests, and a compatibility promise, so the set is closed and grows only by a record (R2 to R5).
-The distribution routes stay because in-process evaluators stay, and they are the only readers of obligations (R3). The
-routes of R2 can set every element of a tenant configuration, so layers and templates would be a second way to change
-it, with storage and tests of their own (R6, R7). Writing in the background needs one writer among the replicas, and an
-installation without Kubernetes has no Kubernetes objects to read (R7, R8). A request that changes every tenant lets one
-write token erase them all (R9). A request that the HTTP server refuses before it selects a route reaches no route and
-changes nothing (R5). One repository builds both services from one version of the reader and of the token packages (R1).
+Callers create, read, and change one policy set, the policy sets it contains, and their status through the routes under
+`/access/v1/policySets`, and read and write the simplified configuration of several domains of a tenant in one request
+(R2). The distribution routes stay because in-process evaluators stay, and they are the only readers of obligations
+(R3). The routes of R2 can set every element of a tenant configuration, so layers and templates would be a second way
+to change it, with storage and tests of their own (R6, R7). Writing in the background needs one writer among the
+replicas, and an installation without Kubernetes has no Kubernetes objects to read (R7, R8). A request that changes
+every tenant lets one write token erase them all (R9). A request that the HTTP server refuses before it selects a route
+reaches no route and changes nothing (R5). One repository builds both services from one version of the reader and of
+the token packages (R1).
 
 ### Alternatives considered
 
@@ -141,6 +153,9 @@ changes nothing (R5). One repository builds both services from one version of th
 - **A7. Build authz-policy-admin in a repository of its own.** Rejected by R1: the shared packages would need a library
   with its own releases, and the two services could build from different versions of the reader.
 - **A8. Serve a route that deletes the configuration of every tenant at once.** Rejected by R5 and R9.
+- **A9. Leave `POST /access/v1/policySets`, the `GET`, `PATCH`, and `POST` routes of `/access/v1/policySets/{id}`, the
+  four routes under it that set the status of a policy set, and the two routes of
+  `/access/v1/simplifiedPolicies/allDomains` out of the administration routes.** Rejected by R2.
 
 ## Consequences
 
@@ -165,10 +180,3 @@ Follow-ups:
   of a tenant that tenant-manager no longer knows, and the chart record decides through which gateways callers in other
   namespaces reach the routes of R2 and R3.
 - The OpenAPI document of authz-policy-admin, with the request and response formats of the routes of R2 and R3.
-
-## Open points
-
-- **O1.** Whether authz-policy-admin also serves `PATCH /access/v1/policySets/{id}`, `GET /access/v1/policySets/{id}`,
-  and `POST /access/v1/policySets[/{id}]`, which some development projects may need. The maintainers decide after asking
-  the owners of those projects, and choose "no" where no owner has answered by the time the routes of R2 are built. It
-  affects R2 and R5.
