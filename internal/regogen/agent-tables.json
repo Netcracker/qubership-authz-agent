@@ -1,8 +1,8 @@
 {
  "schema_version": 5,
- "spec_tag": "b306a8478db4",
+ "spec_tag": "23a03579176d",
  "negates": {"IS_NOT_EMPTY": "IS_EMPTY", "IS_NOT_NULL": "IS_NULL", "IS_NOT_SUBSET": "IS_SUBSET", "NE": "EQ", "NOT_CONTAINS": "CONTAINS", "NOT_CONTAINS_ANY": "CONTAINS_ANY", "NOT_IN": "IN", "NOT_MATCH": "MATCH"},
- "knobs": {"eq_numeric": false, "fold": "java", "idiom_list_item_trim": "java_trim", "list_eq_by_value": true, "right_list_attribute": "EVAL", "right_list_scalar_ops": "ABORT", "string_list_split": "SPLIT_TRIM", "subset_fold": false, "trailing_dot_path": "ERROR"},
+ "knobs": {"eq_numeric": false, "fold": "java", "idiom_list_item_trim": "java_trim", "list_eq_by_value": true, "right_list_attribute": "EVAL", "right_list_scalar_ops": "ABORT", "string_list_split": "SPLIT_TRIM", "subset_fold": true, "trailing_dot_path": "ERROR"},
  "kinds": {
   "operation": {"states": ["VALUE"], "classes": ["string"]},
   "resourceType": {"states": ["VALUE"], "classes": ["string"]},
