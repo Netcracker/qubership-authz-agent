@@ -89,8 +89,9 @@ func TestSubjectOfReadsTheMembersFromTheClaims(t *testing.T) {
 }
 
 // Each row is a subject attribute read from a claim of one JSON type; the
-// source names the golden of the legacy service that shows the state, or the
-// specification where no golden does.
+// source names the golden of the legacy service that shows the state, the
+// specification where no golden does, or the rule of the agent where the
+// agent refuses the token that legacy reads.
 func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 	for _, tc := range []struct {
 		member, claims string
@@ -127,12 +128,16 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 		{"roles", `{"realm_access": 5}`, spectables.StatePIPNull, "", "specification"},
 		{"roles", `{"realm_access": {}}`, spectables.StatePIPNull, "", "specification"},
 		{"roles", `{"realm_access": {"roles": null}}`, spectables.StatePIPNull, "", "specification"},
-		{"roles", `{"realm_access": {"roles": "admin"}}`, spectables.StateError, "", "golden ts69-scalar-roles"},
-		{"roles", `{"realm_access": {"roles": 5}}`, spectables.StateAbsent, "", "specification"},
-		{"roles", `{"realm_access": {"roles": true}}`, spectables.StateAbsent, "", "specification"},
+		{"roles", `{"realm_access": {"roles": "admin"}}`, spectables.StateError, "", "ADR-0095 R19"},
+		{"roles", `{"realm_access": {"roles": 5}}`, spectables.StateError, "", "ADR-0095 R19"},
+		{"roles", `{"realm_access": {"roles": true}}`, spectables.StateError, "", "ADR-0095 R19"},
 		{"roles", `{"realm_access": {"roles": ["r"]}}`, spectables.StateValue, `["r"]`, "golden ic72-sub-null"},
+		{"roles", `{"realm_access": {"roles": ["r", 5, true]}}`, spectables.StateValue, `["r",5,true]`, "ADR-0095 R19"},
 		{"roles", `{"realm_access": {"roles": []}}`, spectables.StateAbsent, "", "golden r29gaps-user-without-roles"},
-		{"roles", `{"realm_access": {"roles": {"k": "v"}}}`, spectables.StateAbsent, "", "specification"},
+		{"roles", `{"realm_access": {"roles": {"k": "v"}}}`, spectables.StateError, "", "ADR-0095 R19"},
+		{"roles", `{"realm_access": {"roles": ["r", null]}}`, spectables.StateError, "", "ADR-0095 R19"},
+		{"roles", `{"realm_access": {"roles": ["r", ["s"]]}}`, spectables.StateError, "", "ADR-0095 R19"},
+		{"roles", `{"realm_access": {"roles": ["r", {"k": "v"}]}}`, spectables.StateError, "", "ADR-0095 R19"},
 	} {
 		t.Run(tc.member+" of "+tc.claims, func(t *testing.T) {
 			got := SubjectOf(claimsOf(t, tc.claims), false, DefaultSubjectRules).Values[specKey("subj", tc.member)]
@@ -320,10 +325,28 @@ func TestSubjectOfReadsIsM2M(t *testing.T) {
 
 func TestSubjectOfReadsTheTextOfEachRole(t *testing.T) {
 	s := SubjectOf(claimsOf(t,
-		`{"realm_access": {"roles": ["a", 5, 1.5, true, false, null, ["a", 1.5], {"k": "v"}, [["x"]]]}}`), false,
-		DefaultSubjectRules)
-	if want := []string{"a", "5", "1.5", "True", "False", "None", "[a, 1.5]", "{k=v}", "[[x]]"}; !slices.Equal(s.Roles, want) {
+		`{"realm_access": {"roles": ["a", 5, 1.5, true, false]}}`), false, DefaultSubjectRules)
+	if want := []string{"a", "5", "1.5", "True", "False"}; !slices.Equal(s.Roles, want) {
 		t.Errorf("SubjectOf().Roles = %q, want %q", s.Roles, want)
+	}
+}
+
+// A null, a list, or an object, which no role the agent reads can be, keeps
+// its Java text for the entitlements, whose resourceType may be any of them.
+func TestTheTextOfAValueThatIsNoRole(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{`null`, "None"},
+		{`["a", 1.5]`, "[a, 1.5]"},
+		{`{"k": "v"}`, "{k=v}"},
+		{`[["x"]]`, "[[x]]"},
+	} {
+		v, err := jsonvalue.Decode([]byte(tc.value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := roleText(v); got != tc.want {
+			t.Errorf("roleText(%s) = %q, want %q", tc.value, got, tc.want)
+		}
 	}
 }
 

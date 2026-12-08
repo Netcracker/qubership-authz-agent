@@ -107,7 +107,9 @@ func (r diffRow) text() textRow {
 }
 
 // diffSubject is a subject a tree is asked about: g and h hold "x", "y",
-// null, or failed; roles holds x, z, or failed.
+// null, or failed; roles holds x or z. The roles of a subject never fail: a
+// token whose roles the agent refuses is denied before any policy is read
+// (ADR-0095 R18, R19).
 type diffSubject struct {
 	g, h, roles string
 	mmSubject
@@ -139,12 +141,8 @@ func newDiffSubject(t *testing.T, g, h, roles string) diffSubject {
 	s.name = fmt.Sprintf("g=%s h=%s roles=%s", g, h, roles)
 	s.values = map[string]Resolved{`["subj","g"]`: pip(g), `["subj","h"]`: pip(h),
 		`["subj","id"]`: resolved(t, "VALUE", `"y"`)}
-	if roles == "ERROR" {
-		s.values[`["subj","roles"]`] = resolved(t, "ERROR", "")
-	} else {
-		s.values[`["subj","roles"]`] = resolved(t, "VALUE", `["`+roles+`"]`)
-		s.mmSubject.roles = []string{roles}
-	}
+	s.values[`["subj","roles"]`] = resolved(t, "VALUE", `["`+roles+`"]`)
+	s.mmSubject.roles = []string{roles}
 	return s
 }
 
@@ -153,7 +151,7 @@ func diffSubjects(t *testing.T) []diffSubject {
 	var out []diffSubject
 	for _, g := range []string{"x", "y", "ERROR", "PIP_NULL"} {
 		for _, h := range []string{"x", "ERROR"} {
-			for _, ro := range []string{"x", "z", "ERROR"} {
+			for _, ro := range []string{"x", "z"} {
 				out = append(out, newDiffSubject(t, g, h, ro))
 			}
 		}
@@ -172,9 +170,6 @@ func (s diffSubject) answered(t *testing.T) []diffSubject {
 			vals := []string{alts}
 			if alts == "ERROR" {
 				vals = []string{"x", "y", "PIP_NULL"}
-				if field == "roles" {
-					vals = []string{"x", "z"}
-				}
 			}
 			for _, v := range vals {
 				g, h, ro := c.g, c.h, c.roles
@@ -272,9 +267,7 @@ func targetHolds(target string, s diffSubject) (holds, definite bool) {
 			return false, true
 		}
 	case genRoleTargets[0], genRoleTargets[1]:
-		if s.roles != "ERROR" {
-			return s.roles == "x", true
-		}
+		return s.roles == "x", true
 	}
 	return false, false
 }

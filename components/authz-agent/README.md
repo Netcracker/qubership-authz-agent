@@ -360,6 +360,18 @@ A tenant with no published policies, such as an ID the policy source does not kn
 tenant, and a request whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id` claim, are
 answered 503, as described under `/ready` above.
 
+A subject token whose `realm_access.roles` claim is a string, a number, a boolean, an object, or a list with a `null`, a
+list, or an object among its elements denies every item, whatever the policies of the tenant allow, and the agent calls
+no PIP for it (R18 and R19 of
+[ADR-0095](../../docs/decisions/20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md), as #226 amends it):
+`check/resource` answers `false`, a bulk route allows no id, and `check/filter` answers `DENY`.
+Each item gets the reason `realm_access.roles of the subject token is a string, a number, a boolean, an object, or a
+list with a null, a list, or an object element`, also in a tenant without published policies. A missing claim, or one
+whose value is `null`, reads as a subject without roles. The subject token is the `Incoming-Token`, or the token in
+`Authorization` when the request has no `Incoming-Token` or names an anonymous subject. The agent does not yet check the
+roles of a token in `Authorization` that does not give the subject; ADR-0095 R2 refuses such a token, and one that
+gives the subject, with 401 `TOKEN_ROLES_INVALID`, which #477 tracks.
+
 ## Comparisons in conditions
 
 The rules by which a condition compares two values are

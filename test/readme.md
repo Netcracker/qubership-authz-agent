@@ -152,7 +152,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 
 - Each item of a request gets `ALLOW` or `DENY` from the module of the request's tenant.
 - Multi-resource response preserves request order.
-- A tenant with no published policies denies every item with the reason `no policies are published for tenant <id>`.
+- A tenant with no published policies denies every item with the reason `no policies are published for tenant <id>`, unless the agent refuses the subject token's `realm_access.roles`; then every item gets the reason of that refusal instead.
 - The policies of one tenant never decide a request of another tenant.
 - Malformed payloads are rejected deterministically.
 

@@ -48,6 +48,10 @@ const (
 	// ReasonNoTenant denies every item of a tenant without a published
 	// snapshot.
 	ReasonNoTenant = "no policies are published for tenant %s"
+	// ReasonRolesRefused denies every item of a request whose subject token
+	// holds realm_access.roles in a form the agent refuses
+	// ([regogen.Subject.RolesRefused]).
+	ReasonRolesRefused = "realm_access.roles of the subject token is a string, a number, a boolean, an object, or a list with a null, a list, or an object element"
 	// ReasonDenied denies an item that no policy allows.
 	ReasonDenied = "no policy of the tenant allows the operation on the resource"
 	// ReasonUnknown prefixes a denial that depends on a value the agent
@@ -57,7 +61,8 @@ const (
 )
 
 // Decide answers each item of req with the snapshot of req.Tenant. A
-// tenant without one denies every item. A GENERAL or FILTERED PIP the
+// subject whose roles the agent refuses, and then a tenant without a
+// snapshot, deny every item. A GENERAL or FILTERED PIP the
 // items read is called once per distinct request across all items. The
 // error is not a denial. An error that wraps a badrequest.Error fails the
 // whole request because a value the request carries, of the subject or of
@@ -65,6 +70,13 @@ const (
 // agent: a defect of the projection or the evaluation.
 func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	out := make([]Result, len(req.Items))
+	subj := subjectOf(req.Subject)
+	if subj.RolesRefused {
+		for i := range out {
+			out[i].Reason = ReasonRolesRefused
+		}
+		return out, nil
+	}
 	s, ok := r.Snapshot(req.Tenant)
 	if !ok {
 		for i := range out {
@@ -73,7 +85,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		return out, nil
 	}
 	m := s.Module
-	base, unread, ctx := r.prepare(ctx, m, req.Subject)
+	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
 	var inputs []*regogen.Input
 	if len(req.Items) == 1 {
 		one := base

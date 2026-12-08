@@ -87,6 +87,14 @@ type Subject struct {
 	Roles []string
 	// M2M is the value of subject.isM2M.
 	M2M bool
+	// RolesRefused is set when the claim realm_access.roles is a string, a
+	// number, a boolean, an object, or a list that holds a null, a list, or
+	// an object (ADR-0095 R19). The caller must deny every resource of such
+	// a request without evaluating the policies (ADR-0095 R18): subject.roles
+	// is then in state ERROR, which [Project] refuses only for a module that
+	// reads subject.roles, and a module that does not read it projects the
+	// request.
+	RolesRefused bool
 }
 
 // SubjectOf reads the subject from the claims of its token. anonymous is set
@@ -125,6 +133,7 @@ func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Sub
 	s.Values[keySubjScopes] = t.read(scopeClaim, "scope")
 	roles := t.read(rolesClaim, "realm_access", "roles")
 	s.Values[keySubjRoles] = roles
+	s.RolesRefused = roles.State == spectables.StateError
 	if l, ok := roles.Value.([]jsonvalue.Value); ok {
 		for _, r := range l {
 			s.Roles = append(s.Roles, roleText(r))
@@ -218,13 +227,15 @@ var (
 		claimObject: stateOnly(spectables.StatePIPNull),
 	}
 	// rolesClaim is subject.roles: a missing or null claim is PIP_NULL, a
-	// null collection; a string is ERROR; a list with an element is itself;
-	// an empty list and any other value is ABSENT, a subject without roles.
+	// null collection; an empty list is ABSENT, a subject without roles; a
+	// list of strings, numbers, and booleans is itself. Every other claim is
+	// ERROR, the mark of a token whose roles the agent refuses
+	// ([Subject.RolesRefused]).
 	rolesClaim = claimReading{
 		claimMissing: stateOnly(spectables.StatePIPNull), claimNull: stateOnly(spectables.StatePIPNull),
-		claimString: stateOnly(spectables.StateError), claimNumber: stateOnly(spectables.StateAbsent),
-		claimBool: stateOnly(spectables.StateAbsent), claimList: roleList,
-		claimObject: stateOnly(spectables.StateAbsent),
+		claimString: stateOnly(spectables.StateError), claimNumber: stateOnly(spectables.StateError),
+		claimBool: stateOnly(spectables.StateError), claimList: roleList,
+		claimObject: stateOnly(spectables.StateError),
 	}
 )
 
@@ -259,8 +270,15 @@ func splitScopes(v jsonvalue.Value) Resolved {
 }
 
 func roleList(v jsonvalue.Value) Resolved {
-	if len(v.([]jsonvalue.Value)) == 0 {
+	l := v.([]jsonvalue.Value)
+	if len(l) == 0 {
 		return Resolved{State: spectables.StateAbsent}
+	}
+	for _, r := range l {
+		switch r.(type) {
+		case nil, []jsonvalue.Value, *jsonvalue.Object:
+			return Resolved{State: spectables.StateError}
+		}
 	}
 	return Resolved{State: spectables.StateValue, Value: v}
 }

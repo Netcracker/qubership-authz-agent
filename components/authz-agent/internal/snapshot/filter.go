@@ -33,8 +33,9 @@ type FilterRequest struct {
 
 // Filter answers req with the snapshot of req.Tenant: the rows of
 // req.ResourceType the subject may read with the operation, READ where the
-// request names none. The operation ALL, and a tenant without a snapshot,
-// give DENY. The error is not a denial. An error that wraps a
+// request names none. A subject whose roles the agent refuses
+// ([regogen.Subject.RolesRefused]), the operation ALL, and a tenant without
+// a snapshot give DENY. The error is not a denial. An error that wraps a
 // badrequest.Error fails the request because a value of the subject that
 // the request carries is too big to compare. Any other error is a failure
 // of the agent: a defect of the projection or the evaluation.
@@ -48,8 +49,12 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	if !ok || op == "ALL" {
 		return deny, nil
 	}
+	subj := subjectOf(req.Subject)
+	if subj.RolesRefused {
+		return deny, nil
+	}
 	m := s.Filter
-	in, _, ctx := r.prepare(ctx, m, req.Subject)
+	in, _, ctx := r.prepare(ctx, m, req.Subject, subj)
 	in.Body = regogen.Body{Operation: op, ResourceType: req.ResourceType}
 	p, err := regogen.Project(m, in)
 	if err != nil {

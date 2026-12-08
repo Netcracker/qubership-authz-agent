@@ -109,19 +109,25 @@ func body(r legacy.Resource) regogen.Body {
 		ResourceType: r.ResourceType, Operation: r.Operation}
 }
 
-// prepare is the request of module m for sub before any item: the subject's
-// values that m reads, and the permission scope where m iterates over it.
-// unread names the sources of the values prepare could not read. The
-// context carries the calls of the PIPs that the request shares, and the
-// tenant they are counted and logged under.
-func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject) (regogen.Request, []string, context.Context) {
-	req := regogen.Request{Tenant: sub.Tenant, Anonymous: sub.Anonymous, Claims: sub.Claims, Headers: sub.Headers,
-		IncomingToken: sub.IncomingToken, Entitlements: r.cfg.Entitlements}
+// subjectOf is the subject that the claims of sub name.
+func subjectOf(sub Subject) regogen.Subject {
 	claims := sub.Claims
 	if claims == nil {
 		claims = jsonvalue.NewObject()
 	}
-	regogen.SubjectOf(claims, sub.Anonymous, regogen.DefaultSubjectRules).Apply(&req)
+	return regogen.SubjectOf(claims, sub.Anonymous, regogen.DefaultSubjectRules)
+}
+
+// prepare is the request of module m for sub before any item: the values of
+// subj that m reads, and the permission scope where m iterates over it. subj
+// is the subject that the claims of sub name ([subjectOf]).
+// unread names the sources of the values prepare could not read. The
+// context carries the calls of the PIPs that the request shares, and the
+// tenant they are counted and logged under.
+func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject, subj regogen.Subject) (regogen.Request, []string, context.Context) {
+	req := regogen.Request{Tenant: sub.Tenant, Anonymous: sub.Anonymous, Claims: sub.Claims, Headers: sub.Headers,
+		IncomingToken: sub.IncomingToken, Entitlements: r.cfg.Entitlements}
+	subj.Apply(&req)
 	unread := m.ResolveSubject(&req)
 	ctx = regobuiltins.WithRequestID(regobuiltins.WithCalls(ctx), sub.RequestID)
 	ctx = regobuiltins.WithTenant(ctx, sub.Tenant)

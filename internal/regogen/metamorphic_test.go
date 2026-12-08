@@ -41,7 +41,9 @@ var metamorphicKnown = map[string]string{}
 
 // metamorphicSubjects are the subjects every tree is asked about: g holds x,
 // holds y, failed, or is null; h holds x or failed; the roles are x, which
-// the role targets of simplified rules name, z, which none names, or failed.
+// the role targets of simplified rules name, or z, which none names. The
+// roles never fail: a token whose roles the agent refuses is denied before
+// any policy is read (ADR-0095 R18, R19).
 func metamorphicSubjects(t *testing.T) []mmSubject {
 	t.Helper()
 	type state struct {
@@ -52,8 +54,7 @@ func metamorphicSubjects(t *testing.T) []mmSubject {
 	for _, g := range []state{{"VALUE", `"x"`, nil}, {"VALUE", `"y"`, nil}, {"ERROR", "", nil},
 		{"PIP_NULL", "", nil}} {
 		for _, h := range []state{{"VALUE", `"x"`, nil}, {"ERROR", "", nil}} {
-			for _, ro := range []state{{"VALUE", `["x"]`, []string{"x"}}, {"VALUE", `["z"]`, []string{"z"}},
-				{"ERROR", "", nil}} {
+			for _, ro := range []state{{"VALUE", `["x"]`, []string{"x"}}, {"VALUE", `["z"]`, []string{"z"}}} {
 				s := mmSubject{
 					name: fmt.Sprintf("g=%s%s h=%s%s roles=%s%s", g.st, g.v, h.st, h.v, ro.st, ro.v),
 					values: map[string]Resolved{
