@@ -412,10 +412,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		return out(spectables.RuleMatch, dnf{t}, dnf{f})
 	case spectables.OpEQ:
 		// a null element is an element of the set too
-		listOrNested := func(c spectables.Class) bool {
-			return c == spectables.ClassList || c == spectables.ClassNested || c == spectables.ClassNullElement
-		}
-		if listOrNested(cl) && listOrNested(cr) && lref && rref {
+		if isListClass(cl) && isListClass(cr) && lref && rref {
 			// two lists are equal as sets of elements, each compared by
 			// value (ADR-0083 R6)
 			t, f := b.eqStructures(L, R, net)
@@ -512,14 +509,11 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		listy := func(c spectables.Class) bool {
 			return isScalar(c) || c == spectables.ClassList || c == spectables.ClassPIPList || isStructure(c)
 		}
-		subjectList := cr == spectables.ClassList || cr == spectables.ClassNullElement ||
-			cr == spectables.ClassNested
 		if op == spectables.OpContains && rref && !isScalar(cr) && cr != spectables.ClassObject &&
-			(!subjectList || isRes(R.kind)) {
+			(!isListClass(cr) || isRes(R.kind)) {
 			// a list on the right of CONTAINS is one value, unless it is a
-			// list of class list, list_with_null, or nested_list of the
-			// subject or a PIP, whose cells
-			// add right_list_scalar_ops: the template then sees a list of at
+			// list of the subject or a PIP, whose cells add
+			// right_list_scalar_ops: the template then sees a list of at
 			// most one value
 			return tpl{}, false
 		}

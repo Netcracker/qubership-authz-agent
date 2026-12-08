@@ -558,6 +558,61 @@ func TestAGeneralListOfSeveralValuesIsAPIPListWhateverItsElements(t *testing.T) 
 	}
 }
 
+// A GENERAL list that an answer repeating one list gives ([["x"], ["x"]] is
+// the list ["x"]) holds that list's elements, none, one, or a repeat
+// included. == and CONTAINS with the PIP on the right compare a list of at
+// most one value by its element, a list or an object included, and a longer
+// list ends the rule. The outcomes are the specification's.
+func TestAGeneralListOfOneValueIsComparedOnTheRightOfEqAndContains(t *testing.T) {
+	const g = `["subj","g"]`
+	for _, tc := range []struct {
+		condition, g, a, want string
+	}{
+		{"resource.a CONTAINS subject.g", `["y"]`, `"y"`, "T"},
+		{"resource.a CONTAINS subject.g", `["z"]`, `"y"`, "F"},
+		{"resource.a CONTAINS subject.g", `["y", "z"]`, `"y"`, "F"},
+		{"resource.a CONTAINS subject.g", `[["abc"]]`, `"[abc]"`, "T"},
+		{"resource.a CONTAINS subject.g", `[{"k": "v"}]`, `"{k=v}"`, "T"},
+		{"resource.a CONTAINS subject.g", `[["abc"]]`, `[["abc"]]`, "T"},
+		{"resource.a CONTAINS subject.g", `["5"]`, `5`, "T"},
+		{"resource.a == subject.g", `["x"]`, `["x"]`, "T"},
+		{"resource.a == subject.g", `[["x"]]`, `[["x"]]`, "T"},
+		{"resource.a == subject.g", `["x", "y"]`, `["x", "y"]`, "F"},
+		{"subject.g IS EMPTY", `[]`, `""`, "T"},
+		{"resource.a CONTAINS subject.g", `[]`, `"y"`, "F"},
+		{"resource.a == subject.g", `[]`, `[]`, "T"},
+		{"'x' IN subject.g", `[]`, `""`, "F"},
+		{"subject.g == 'x'", `["x", "x"]`, `""`, "F"},
+		{"subject.g CONTAINS 'x'", `["x", "x"]`, `""`, "T"},
+	} {
+		t.Run(tc.condition+" with "+tc.g+" and "+tc.a, func(t *testing.T) {
+			values := map[string]Resolved{g: asPIPList(resolved(t, "VALUE", tc.g)), keyA: resolved(t, "VALUE", tc.a)}
+			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
+				t.Errorf("%s with subject.g = %s and resource.a = %s is %s, want %s", tc.condition, tc.g, tc.a, got,
+					tc.want)
+			}
+		})
+	}
+}
+
+// A GENERAL answer that repeats null, such as [null, null], is null in state
+// VALUE, apart from a null body (PIP_NULL). The outcomes are the
+// specification's.
+func TestAGeneralAnswerOfRepeatedNullIsANullValue(t *testing.T) {
+	const g = `["subj","g"]`
+	for _, tc := range []struct{ condition, want string }{
+		{"subject.g IS NOT NULL", "T"},
+		{"'x' IN subject.g", "F"},
+	} {
+		t.Run(tc.condition, func(t *testing.T) {
+			values := map[string]Resolved{g: resolved(t, "VALUE", `null`), keyA: resolved(t, "VALUE", `""`)}
+			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
+				t.Errorf("%s with subject.g = null in state VALUE is %s, want %s", tc.condition, got, tc.want)
+			}
+		})
+	}
+}
+
 // CONTAINS ANY between two GENERAL answers of several values compares the
 // values where both hold a null element, and ends where only the left one
 // does. The outcomes are the specification's.
@@ -668,8 +723,8 @@ func TestAListOrObjectIsInAListByItsStringElementsAlone(t *testing.T) {
 // of one. A member name keeps its case, a string in a structure folds, a
 // number in a structure equals the string that reads as it, and a string
 // element equals a structure by its text. An object is a subset of such a
-// list that holds a string equal to its text. The outcomes are the
-// specification's.
+// list that holds a string equal to its text. The outcomes are ADR-0083's
+// (R4 to R8).
 func TestContainsAnyComparesTheElementsOfAGeneralListByValue(t *testing.T) {
 	const a, g, h = `["res",".a"]`, `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ cond, left, right, want string }{

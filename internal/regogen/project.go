@@ -38,8 +38,11 @@ import (
 type Resolved struct {
 	State spectables.State
 	Value jsonvalue.Value
-	// PIPList marks a list of several values that a HEADER, GENERAL, or
-	// FILTERED PIP builds; it has class pip_list whatever its elements are.
+	// PIPList marks a list that a HEADER, GENERAL, or FILTERED PIP builds
+	// from an answer of several values; it has class pip_list whatever its
+	// elements are. A HEADER list holds two or more strings. A GENERAL or
+	// FILTERED list holds two or more values of any type, or, where the
+	// answer repeats one list, that list's elements, however many.
 	PIPList bool
 }
 

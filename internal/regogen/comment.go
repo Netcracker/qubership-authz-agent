@@ -403,7 +403,8 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # deeps there. x: is the folded structure text that a string equals a list or
 # an object by.
 # A class is string, scalar (a number or a boolean), list, pip_list (a list
-# of several values a HEADER, GENERAL, or FILTERED PIP builds),
+# a HEADER, GENERAL, or FILTERED PIP builds from an answer of several
+# values, of any length where a GENERAL answer repeats one list),
 # list_with_null, nested_list (a list with a list or an object element),
 # object, or null. input.folded_roles holds the folded roles,
 # input.subject_groups the subject groups the request is in, input.m2m

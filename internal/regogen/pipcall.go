@@ -1031,6 +1031,11 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 		case 0:
 			return Resolved{State: spectables.StatePIPEmpty}, nil
 		case 1:
+			if inner, ok := l[0].([]jsonvalue.Value); ok {
+				// an answer that repeats one list, such as [["a"], ["a"]], is
+				// the PIP list of that list's elements, however many
+				return Resolved{State: spectables.StateValue, Value: inner, PIPList: true}, nil
+			}
 			return Resolved{State: spectables.StateValue, Value: l[0]}, nil
 		}
 		return Resolved{State: spectables.StateValue, Value: l, PIPList: true}, nil

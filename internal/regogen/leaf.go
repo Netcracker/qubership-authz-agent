@@ -583,10 +583,14 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		// the right of IS SUBSET, and its record carries the subset index
 		oddR, rp = true, point{spectables.StateValue, spectables.ClassScalar}
 	}
-	// a PIP list of several values on the right of CONTAINS or NOT CONTAINS
-	// gives the outcome of right_list_scalar_ops whatever its elements are
+	// a PIP list on the right of CONTAINS or NOT CONTAINS whose cell compares
+	// no elements gives the outcome of right_list_scalar_ops whatever its
+	// elements are; a cell that compares them (contains_any) has a GENERAL
+	// list on the right that may hold one element, which the template of
+	// the cell compares
 	pipListR := oddL && (op == spectables.OpContains || op == spectables.OpNotContains) &&
-		rp == point{spectables.StateValue, spectables.ClassPIPList}
+		rp == point{spectables.StateValue, spectables.ClassPIPList} &&
+		!slices.Contains(cell.ValueRule, spectables.RuleContainsAny)
 	if oddL != oddR && (lp.st != spectables.StateValue || R != nil && rp.st != spectables.StateValue || pipListR) {
 		// the other side has no value, or one whose elements do not take
 		// part, so only a null element of the odd list decides: it fails
@@ -829,7 +833,7 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 	}
 	rightList := slices.Contains(cell.ValueRule, spectables.RuleRightListScalarOps)
 	if rightListOp[op] && R != nil && R.ref != nil && !isRes(R.kind) && !oddR &&
-		(rp.cl == spectables.ClassList || rp.cl == spectables.ClassNullElement || rp.cl == spectables.ClassNested) &&
+		isListClass(rp.cl) &&
 		!rightList {
 		// the templates compare such a list element by element, which holds
 		// only for a list of at most one value; a cell that names no
@@ -842,6 +846,16 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 		if err := g.rightListScalarOps(&tp, R, rp); err != nil {
 			return tpl{}, stat(" rule " + string(spectables.RuleRightListScalarOps)),
 				fmt.Errorf("%s(%s %s, %s %s): %w", op, L.kind, lp.cl, kindOf(R), rp.cl, err)
+		}
+		if oddL && (op == spectables.OpContains || op == spectables.OpNotContains) {
+			// a null element of a SINGLE_ODD list on the left fails the PIP
+			// before the length of the list on the right is read, where a
+			// null element of a list in state VALUE ends the comparison only
+			// once that length is at most one
+			g := dnf{conj(L.bind(), clause{{cls: L.cls(clsCheck), text: "not " + L.field(fieldHasNull), fact: vfact(L)}})}
+			tp.t, tp.f = prod(g, tp.t), prod(g, tp.f)
+			tp.u = union(prod(g, tp.u), dnf{hasNull(L)})
+			markHasNull(tp, L)
 		}
 	}
 	if (op == spectables.OpContainsAny || op == spectables.OpNotContainsAny) && (oddL || oddR) &&

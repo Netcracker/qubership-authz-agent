@@ -84,7 +84,7 @@
     },
     "class": {
       "enum": ["string", "scalar", "list", "pip_list", "list_with_null", "nested_list", "object", "null"],
-      "description": "string a string; scalar a number or a boolean; list a list of scalars; pip_list a list of several scalars that a HEADER, GENERAL, or FILTERED PIP builds from its answer; list_with_null a list with a null element; nested_list a list with a list or an object element and no null element; object an object; null a null value in state VALUE."
+      "description": "string a string; scalar a number or a boolean; list a list of scalars; pip_list a list that a HEADER, GENERAL, or FILTERED PIP builds from an answer of several values (two or more strings of a HEADER PIP; for a GENERAL or FILTERED PIP two or more values of any type, or the elements of the one list an answer repeats); list_with_null a list with a null element; nested_list a list with a list or an object element and no null element; object an object; null a null value in state VALUE."
     },
     "valueRule": {
       "enum": ["eq", "list_eq", "structure_text_left", "array_eq", "object_eq", "rel", "empty", "in_any", "contains_any", "contains_right_attribute_list", "subset", "match", "null_element_ends", "right_list_scalar_ops", "single_odd", "scalar_odd_rel"]
