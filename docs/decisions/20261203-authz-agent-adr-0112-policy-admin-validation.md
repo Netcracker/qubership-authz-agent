@@ -41,9 +41,9 @@ the stored policy set from the fields of the request.
 
 ## Decision
 
-We will check every policy set and PIP declaration a write stores with the reader of authz-policy-admin's own release,
-which the agent of that release uses, check every body against its request format, and answer a refused write with a
-list of its errors, as R1 to R16 state.
+We will check the policy sets and PIP declarations a write adds or changes with the reader of authz-policy-admin's own
+release, which the agent of that release uses, check every body against its request format, and answer a refused write
+with a list of its errors, as R1 to R17 state.
 
 ### Terms
 
@@ -55,7 +55,10 @@ list of its errors, as R1 to R16 state.
   that the database does not hold as it is, such as the one a write would leave, is measured value by value. A value
   that the database holds and that is left in place counts with its stored length, and every other value with its
   length as authz-policy-admin would store it.
-- **written element**: a top-level policy set or a PIP declaration that a write adds or replaces.
+- **written element**: a top-level policy set that a write adds or changes, or a PIP declaration that a write adds or
+  replaces. A write changes a top-level policy set when it replaces the set, changes its own fields or its status, or
+  adds, changes, or removes an element the set contains. A policy set or a PIP declaration that the write removes is not
+  a written element.
 - **reader**: the reader of ADR-0090.
 - **request format**: the format of the body of a route in the OpenAPI document of authz-policy-admin.
 - **collection response**: the body of a collection route of ADR-0110 with no `resource_types` filter.
@@ -65,17 +68,18 @@ list of its errors, as R1 to R16 state.
 #### Content
 
 - **R1** (`policy-admin`). A write is refused when the reader fails or isolates a written element in its stored form,
-  finds in it an unsupported form, or marks a policy set in it as failing every evaluation. A written top-level policy
-  set is read whatever its status. Elements that the write leaves unchanged are not checked.
+  finds in it an unsupported form, or marks a policy set in it as failing every evaluation, except as R17 states. A
+  written top-level policy set is read whatever its status. Top-level policy sets and PIP declarations that the write
+  leaves unchanged are not checked.
 - **R2** (`policy-admin`). A write is refused when a written element reads a PIP that the tenant configuration the write
-  would leave does not declare.
+  would leave does not declare, except as R17 states.
 - **R3** (`policy-admin`). A write that removes or replaces a PIP declaration is not refused because a stored policy set
   reads that PIP.
 - **R4** (`policy-admin`). A write is refused when its body holds two policy sets, two policies, or two rules with one
   id, or two PIP declarations with one name; when, in the tenant configuration it would leave, a PIP name that the write
   declares is declared in two domains; or when, in that configuration, two policy sets, two policies, or two rules have
   one id and at least one of the two is a written element or is contained in one. Ids are compared at every depth of the
-  configuration, and a policy set, a policy, and a rule may share an id with one another.
+  configuration, and a policy set, a policy, and a rule may share an id with one another. R17 limits this rule.
 - **R5** (`policy-admin`). authz-policy-admin stores every element of a write, nested elements included, with the tenant
   of the request (ADR-0111 R4) as its tenant.
 - **R6** (`policy-admin`). A member of the body of a write that its request format does not know is dropped, is not
@@ -83,17 +87,19 @@ list of its errors, as R1 to R16 state.
 - **R7** (`policy-admin`). A write whose body does not match its request format is refused.
 - **R8** (`policy-admin`). authz-policy-admin checks a write with the reader of its own release, the one the agent of
   that release uses, and keeps no copy of its rules.
+- **R17** (`policy-admin`). A write whose every change removes an element of the tenant configuration or sets the status
+  of a policy set to a value other than `ACTIVE` is not refused by R1, R2, R4, R10, R12, or R16.
 
 #### Limits
 
 - **R9** (`policy-admin`). A write whose body is larger than `<body limit>` gets 413 with the body of R15 and changes
   nothing.
 - **R10** (`policy-admin`). A write is refused when a written element holds a policy set nested deeper than
-  `<depth limit>`, or a target or a condition longer than `<expression limit>` characters.
+  `<depth limit>`, or a target or a condition longer than `<expression limit>` characters, except as R17 states.
 - **R11** (`policy-admin`). A write is refused when the tenant configuration it would leave holds more than
   `<element limit>` policy sets, policies, rules, and PIP declarations counted together, and more than before the write.
 - **R12** (`policy-admin`). A write is refused when the stored size of the tenant configuration it would leave is larger
-  than `<tenant size limit>` bytes, and larger than before the write.
+  than `<tenant size limit>` bytes, and larger than before the write, except as R17 states.
 - **R13** (`policy-admin`). A write is refused when, after it, a collection response would be larger than
   `<response size limit>` bytes, and larger than before the write. Writes that make a collection response larger take
   effect one after the other across all tenants, each checked on what the previous one committed.
@@ -101,7 +107,7 @@ list of its errors, as R1 to R16 state.
   tenants is larger than `<installation size limit>` bytes and larger than before the write, or those configurations
   hold more than `<installation element limit>` policy sets, policies, rules, and PIP declarations counted together and
   more than before the write. Each of the two limits refuses on its own. Writes that make either measure larger take
-  effect one after the other across all tenants, each checked on what the previous one committed.
+  effect one after the other across all tenants, each checked on what the previous one committed. R17 limits this rule.
 
 #### Refusal
 
@@ -122,12 +128,14 @@ Adds no requirement. The reader reads each written element on its own, so one fa
 ### Justification
 
 A write the agent cannot load would hold back every later change of its tenant, so the author hears of it in the answer
-instead (R1, R8). A count or size limit refuses only a write that grows past it, so a tenant over a limit can still
-shrink (R11 to R13, R16). A request with an M2M token names its tenant (ADR-0111 R3), so limits per tenant do not bound
-the database: inactive policy sets under ever new tenants would pass R11 to R13 (R16). A refusal names a policy set, a
-policy, or a rule by its id (R15), and `DELETE /access/v1/policySets/{id}` names a policy set by its id, so an id names
-one element of its kind in a tenant (R4). Deployments often replace PIP declarations before the policies that read them
-(R3). Tools that send fields of another version keep working (R6).
+instead (R1, R8). A write that only removes elements or takes top-level policy sets out of `ACTIVE` lets an author take
+a broken policy set out of use without repairing it first, including one stored before these checks and one in a tenant
+over a size limit (R17). A count or size limit refuses only a write that grows past it, so a tenant over a limit can
+still shrink (R11 to R13, R16). A request with an M2M token names its tenant (ADR-0111 R3), so limits per tenant do not
+bound the database: inactive policy sets under ever new tenants would pass R11 to R13 (R16). A refusal names a policy
+set, a policy, or a rule by its id (R15), and the routes under `/access/v1/policySets/{id}` name a policy set by its id,
+so an id names one element of its kind in a tenant (R4). Deployments often replace PIP declarations before the policies
+that read them (R3). Tools that send fields of another version keep working (R6).
 
 ### Alternatives considered
 
@@ -143,6 +151,11 @@ one element of its kind in a tenant (R4). Deployments often replace PIP declarat
 Negative:
 
 - A construct that in-process evaluators execute and the agent does not support yet is refused on a write (R1).
+- A change to a top-level policy set that R1, R2, R4, or R10 refuses because of an element the write leaves as it is,
+  such as a policy that reads a PIP removed under R3, is refused until the write also repairs that set, unless R17
+  covers the write.
+- When a collection response is over `<response size limit>`, a status change of a contained policy set that makes it
+  larger is refused, while taking its top-level policy set out of `ACTIVE` is not (R13, R17).
 - A policy set that reads a removed PIP stays stored (R3).
 - A typo in a member name is dropped without an error (R6).
 - Writes that make a collection response or the installation larger run one at a time across all tenants (R13, R16).
