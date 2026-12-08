@@ -160,8 +160,8 @@ Follow-ups:
 
 - **O1.** The values of `<body limit>` in R9, `<depth limit>` and `<expression limit>` in R10, `<element limit>` in R11,
   `<tenant size limit>` in R12, `<response size limit>` in R13, and `<installation size limit>` and
-  `<installation element limit>` in R16. `<body limit>` stays below the body limits of the HTTP server and of any
-  gateway in front of authz-policy-admin, `<depth limit>` at or below the deepest policy set the agent's reader accepts
-  in a tenant, `<response size limit>` below what the agent reads in one response, `<installation size limit>` at or
-  above `<tenant size limit>`, and `<installation element limit>` at or above `<element limit>`. The maintainers decide
-  them for 3 tenants and 10000 policies in all.
+  `<installation element limit>` in R16. `<body limit>` stays at or below the body limits of the HTTP server and of
+  any gateway in front of authz-policy-admin, `<depth limit>` at or below the deepest policy set the agent's reader
+  accepts in a tenant, `<response size limit>` below what the agent reads in one response, `<installation size limit>`
+  at or above `<tenant size limit>`, and `<installation element limit>` at or above `<element limit>`. The maintainers
+  decide them for 3 tenants and 10000 policies in all.
