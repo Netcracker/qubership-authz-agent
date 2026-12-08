@@ -269,10 +269,9 @@ type resourceView struct {
 	termOnce sync.Once
 	term     *ast.Term
 	docs     *regobuiltins.Documents
-	// paths holds the record of each lazily read path: the view builds those
-	// whose index the module reads, and path builds the others at their first
-	// nc.resource_path call. selections holds the value the view selected at
-	// each of the others ([Input.checkPaths]). pathsMu guards paths, since the
+	// paths holds the record of each lazily read path, which path builds at
+	// its first nc.resource_path call. selections holds the value the view
+	// selected at each path ([Input.checkPaths]). pathsMu guards paths, since the
 	// items are evaluated concurrently.
 	pathsMu    sync.Mutex
 	paths      map[pathKey]*ast.Term
@@ -331,10 +330,7 @@ func (b *Bulk) newView(res jsonvalue.Value) *resourceView {
 	if v.err = probe.checkPaths(); v.err != nil {
 		return v
 	}
-	v.paths, v.selections = probe.paths, probe.selections
-	if v.paths == nil {
-		v.paths = map[pathKey]*ast.Term{}
-	}
+	v.paths, v.selections = map[pathKey]*ast.Term{}, probe.selections
 	body := Body{Resource: res, HasResource: true}
 	for _, r := range b.items {
 		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {

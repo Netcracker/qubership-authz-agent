@@ -242,13 +242,13 @@ warning for a permission scope names what is at fault.
 `authz_agent_pip_answers_refused_total` counts by `tenant`, `pip`, and `reason` the values of a source that the agent
 read and then refused, each of which fails the source for its decision request though the call that brought it counts
 `ok`. The reasons are `too_big_record` (a record that would take what the decision request keeps past its limit, see
-[Limits](#limits)), `index` (a list too big to look up, see [The limit on looking up nested
-values](#the-limit-on-looking-up-nested-values)), and `too_big_value` (a value over the limits on its elements or texts,
-see [The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal counts once for each call whose
-answer the agent refused, and a call that failed counts none. Its `pip` can also be `subject.permissions`, the mapping
-tables, which make no call. A source whose calls count `ok` while this counter grows answers, and the agent cannot use
-what it answers. A refusal writes a warning at most once per interval for each source and reason, and leaves the state
-of the source as it was, so the next `ok` call writes no informational record:
+[Limits](#limits)), `index` (a list too big to look up, see [The limit on looking up spellings of one
+number](#the-limit-on-looking-up-spellings-of-one-number)), and `too_big_value` (a value over the limits on its elements
+or texts, see [The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal counts once for each
+call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be `subject.permissions`,
+the mapping tables, which make no call. A source whose calls count `ok` while this counter grows answers, and the agent
+cannot use what it answers. A refusal writes a warning at most once per interval for each source and reason, and leaves
+the state of the source as it was, so the next `ok` call writes no informational record:
 
 ```text
 PIP "subject.g" of tenant "default": a value of the source holds a list whose elements are equal and written differently, such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps, and the source fails for this decision request; make the source write equal elements the same way
@@ -380,12 +380,19 @@ policy author can write and what a client can receive.
 
 ### Case
 
-No comparing operator of a condition keeps case. `==`, `!=`, `IN`, `NOT IN`, `CONTAINS`, `NOT CONTAINS`,
-`CONTAINS ANY`, `NOT CONTAINS ANY`, `IS SUBSET`, and `IS NOT SUBSET` compare two strings ignoring case, at any depth of
-a list or an object: `"abc"` equals `"ABC"`, and `["X"]` equals `["x"]`. The names of the members of an object keep
-their case.
+`==`, `!=`, `IN`, `NOT IN`, `CONTAINS`, `NOT CONTAINS`, `CONTAINS ANY`, `NOT CONTAINS ANY`, `IS SUBSET`, and
+`IS NOT SUBSET` compare two strings ignoring case: `"abc"` equals `"ABC"`, and `'x' IN resource.l` holds for
+`l = ["X"]`. The same holds for an element of a list compared with a string.
 
-`MATCH` and `NOT MATCH` are the only tests with case. A pattern compares a string exactly only when it holds none of
+Two lists, or two objects, compare exactly: a string inside keeps its case, a number inside equals only a number of
+the same value, and the names of the members of an object keep their case. So `resource.l == resource.m` is false for
+`l = ["X"]` and `m = ["x"]`, and for `l = [5]` and `m = ["5"]`, and true for `l = [5]` and `m = [5.0]`. `==` and `!=`
+compare the outer lists as sets: their order and repeats do not matter, while each element compares exactly, so a list
+inside keeps its order and repeats: `[1, 2] == [2, 1, 1]` holds, and `[[1, 2]] == [[2, 1, 1]]` does not. A list or an
+object that is an element of a list compares the same way where `IN`, `CONTAINS`, `CONTAINS ANY`, or `IS SUBSET` compares
+it with another list or object.
+
+`MATCH` and `NOT MATCH` are the only tests of a string with case. A pattern compares a string exactly only when it holds none of
 `*`, `?`, `.`, and the pair `()`, which match more than themselves, and none of `(`, `)`, `[`, `]`, `{`, `}`, `+`, `^`,
 `$`, `|`, and `\`, which keep their meaning in a regular expression.
 
@@ -455,7 +462,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
-| Steps of looking a value up among the elements of a list | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up nested values](#the-limit-on-looking-up-nested-values) | `internal/regogen.maxLookup` |
+| Steps of looking a value up among the elements of a list | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number) | `internal/regogen.maxLookup` |
 | Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
 
 **The shape of what the agent reads.** These limits refuse a document nested too deep to be a real one.
@@ -519,18 +526,27 @@ check/resource and check/filter alike: it keeps its previous snapshot, or is not
 names the first set at level 9 with the form `nested-sets` and the text `a set at depth 9, deeper than 8`. The
 legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 levels or fewer.
 
-### The limit on looking up nested values
+### The limit on looking up spellings of one number
 
-A request fails when a value a comparison reads is a list with too many elements that are equal and written differently,
-such as the numbers `"1"`, `"1.0"`, and `"01"` written as strings, at the top or at differing positions of nested lists
-or objects, or a list and the string that spells it, such as `["a"]` and `"[a]"`, so that looking a value up among its
-elements would take more than 16 steps. Such a value is the caller's error when the request carries it: in the body, in
-a token claim that a TOKEN PIP or a built-in subject attribute reads, or in a header that a HEADER PIP reads. The agent
-answers such a `check/resource` or `check/filter` request with 400, as it answers a malformed body, and logs it at
-`debug`. One such item refuses a whole bulk request, as one malformed item does. The `message` of the response names the
-operand and up to four of the spellings that compare equal, each once and cut to 40 bytes, then the count of the other
-spellings, as in `the value of resource.b, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one
-value:`, and goes on with:
+A request fails when the list on the left of `IS SUBSET` or `IS NOT SUBSET` is one value for every resource of the
+request, such as a subject attribute, while the list on its right differs per resource: a value of the resource, the
+operation, the resource type, a pass of the permission scope, or the answer of a PIP whose call sends the resource. It fails when the list
+on the left holds too many elements, written differently even ignoring case, that one value can equal: the numbers
+`"1"`, `"1.0"`, and `"01"` written as strings, a list and the string that spells it, such as `["a"]` and `"[a]"`, lists
+whose strings differ only in case, such as `["a"]` and `["A"]`, which the string `"[a]"` equals, or lists of one object
+whose members come in other orders, so that looking a value up among its elements would take more than 16 steps. Sixteen
+such elements equal to one number reach the limit, whether they are all strings or one of them is the number itself; a
+repeated element counts once, and so do two that differ only in case, such as `"0e1"` and `"0E1"`. Such a value is the
+caller's error when the request carries it: in a token claim that a TOKEN PIP or a built-in subject attribute reads, or
+in a header that a HEADER PIP reads. A value of the resource, the same value against a literal or a value one for every
+resource, and any value under another operator have no such limit. A `check/filter` request has no resource, so it
+compares no value of the resource, and has the limit where the right is another operand that differs per resource: the
+operation, the resource type, a pass of the permission scope, or the answer of a PIP whose call sends the resource. The
+agent answers such a request, `check/resource` in each version and bulk form or `check/filter`, with 400, as it answers
+a malformed body, and logs it at `debug`. The value is one for every item of a bulk request, so the whole request fails.
+The `message` of the response names the operand and up to four of the spellings that compare equal, each once and cut to
+40 bytes, then the count of the other spellings, as in `the value of subject.t, whose elements "1", "1.0", "01", "1e0",
+and 12 more compare equal to one value:`, and goes on with:
 
 ```text
 a list holds too many elements that are equal and written differently, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]", so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing equal elements the same way, such as "1" everywhere, stays below it
@@ -538,10 +554,10 @@ a list holds too many elements that are equal and written differently, such as t
 
 A list whose equal elements are written the same way stays far below the limit.
 
-The other values a condition reads come from a source: the permissions the tenant's MAPPING tables grant, or the
-answer of a GENERAL or FILTERED PIP, of the entitlements service, or of the permission scope. Such a value over the
-limit does not fail the request. The condition reads its source as failed, as it reads a call that failed: a resource
-whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
+The other values a condition reads come from a source: the permissions the tenant's MAPPING tables grant, or the answer
+of a GENERAL or FILTERED PIP whose call does not send the resource, or of the entitlements service. Such a value over
+the limit does not fail the request. The condition reads its source as failed, as it reads a call that failed: a
+resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
 resources of a bulk request are decided as usual.
 
 ### The limits on the size of a value
@@ -580,7 +596,8 @@ the value of resource.b: a value a condition reads holds more than 1048576 bytes
 ```
 
 A value a source gives over a limit does not fail the request: the condition reads its source as failed, as it does a
-value too big to look up ([The limit on looking up nested values](#the-limit-on-looking-up-nested-values)). The refusal
+value too big to look up
+([The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number)). The refusal
 counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`, and writes a warning that names
 the limit.
 

@@ -61,7 +61,7 @@ func TestRecordReadsTheTextKey(t *testing.T) {
 
 // The shape of a nested list adds a fixed length per level of nesting: a
 // list nested 16 deep around the string `"` is 16 times "[" and "]" around
-// the quoted leaf t:"\"", 38 bytes in all. Quoting the token of a nested
+// the quoted leaf s:"\"", 38 bytes in all. Quoting the token of a nested
 // list again at each level doubled its backslashes per level, and the same
 // value gave a token of 98364 bytes.
 func TestAShapeGrowsByAFixedLengthPerLevelOfNesting(t *testing.T) {
@@ -71,45 +71,15 @@ func TestAShapeGrowsByAFixedLengthPerLevelOfNesting(t *testing.T) {
 	}
 }
 
-// An index stops adding the deeps of a shape once it has more groups than a
-// lookup may read, so building it costs the length of the list, not its
-// square, when every element of one shape has texts at its own leaves.
-func TestAnIndexStopsGrowingAShapeAtTheLimit(t *testing.T) {
-	elems := make([]string, 1000)
-	for i := range elems {
-		leaves := make([]string, 10)
-		for j := range leaves {
-			leaves[j] = "1"
-			if (i+1)>>j&1 == 1 {
-				leaves[j] = `"1"`
-			}
-		}
-		elems[i] = "[" + strings.Join(leaves, ",") + "]"
-	}
-	v, err := jsonvalue.Decode([]byte("[" + strings.Join(elems, ",") + "]"))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
-	ix := elementIndex(v, inputNumberValue, true)
-	if !ix.tooBig() {
-		t.Errorf("tooBig of 1000 groups of one shape = false, want true")
-	}
-	for shape, gs := range ix {
-		if len(gs) > maxLookup+1 {
-			t.Errorf("groups of the shape %s = %d, want at most %d", shape, len(gs), maxLookup+1)
-		}
-	}
-}
-
 // A shape that holds a deep without texts holds a deep equal to any deep of
 // the shape, whether the deep without texts came first or last, and adding a
 // deep with texts to one such shape leaves another one as it was.
 func TestAShapeWithADeepWithoutTextsHoldsEveryDeepOfIt(t *testing.T) {
-	plain := deepOf(mustDecode(t, `[1]`), inputNumberValue)
-	spelled := deepOf(mustDecode(t, `["1"]`), inputNumberValue)
-	other := deepOf(mustDecode(t, `["01"]`), inputNumberValue)
+	plain := deepOf(jsonvalue.Number("1"), inputNumberValue)
+	spelled := deepOf("1", inputNumberValue)
+	other := deepOf("01", inputNumberValue)
 	if plain.shape != spelled.shape || len(plain.texts) != 0 || len(spelled.texts) == 0 {
-		t.Fatalf("deeps of [1] and [\"1\"] = %v and %v, want one shape, texts for the second only", plain, spelled)
+		t.Fatalf("deeps of 1 and \"1\" = %v and %v, want one shape, texts for the second only", plain, spelled)
 	}
 	for name, order := range map[string][]deep{"without texts first": {plain, spelled},
 		"without texts last": {spelled, plain}} {
@@ -126,43 +96,20 @@ func TestAShapeWithADeepWithoutTextsHoldsEveryDeepOfIt(t *testing.T) {
 			t.Errorf("%s: groups of %s = %d, want 1", name, alone.shape, len(gs))
 		}
 	}
-	// a deep without texts before or after more groups than a lookup may
-	// read leaves the shape a hit
-	groups := make([]deep, maxLookup+2)
-	for i := range groups {
-		leaves := make([]string, len(groups))
-		for j := range leaves {
-			leaves[j] = "1"
-			if j == i {
-				leaves[j] = `"1"`
-			}
-		}
-		groups[i] = deepOf(mustDecode(t, "["+strings.Join(leaves, ",")+"]"), inputNumberValue)
-	}
-	none := deepOf(mustDecode(t, "["+strings.Repeat("1,", len(groups)-1)+"1]"), inputNumberValue)
-	for name, order := range map[string][]deep{"first": append([]deep{none}, groups...),
-		"last": append(slices.Clone(groups), none)} {
-		many := deepIndex{}
-		for _, d := range order {
-			many.add(d)
-		}
-		if many.tooBig() {
-			t.Errorf("tooBig of a shape with %d groups and a deep without texts %s = true, want false",
-				len(groups), name)
-		}
-	}
 	ix := deepIndex{}
 	ix.add(spelled)
 	if ix.has(other) {
-		t.Errorf("has(%v) of the index of [\"1\"] alone = true, want false", other)
+		t.Errorf("has(%v) of the index of \"1\" alone = true, want false", other)
 	}
 }
 
 // Two values are equal exactly when the deep of one is in the index of the
-// other. A string that holds a quote and a comma, or that spells the shape of
-// a list, stays apart from the lists it looks like. The relation is not
-// transitive: "5.0" equals 5 and 5 equals "5.00", while "5.0" and "5.00"
-// differ.
+// other. Two scalars compare by ADR-0083 R2 to R4, ignoring case and letting
+// a number equal a string of its value, and the relation is not transitive:
+// "5.0" equals 5 and 5 equals "5.00", while "5.0" and "5.00" differ. Two
+// lists or two objects compare exactly (R6): with case, and a number only
+// with a number. A string that holds a quote and a comma, or that spells the
+// shape of a list, stays apart from the lists it looks like.
 func TestADeepIsInTheIndexOfAnEqualValueOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name, a, b string
@@ -172,23 +119,23 @@ func TestADeepIsInTheIndexOfAnEqualValueOnly(t *testing.T) {
 		{"a string that spells a list shape against the list", `["[t:\"a\"]"]`, `[["a"]]`, false},
 		{"two lists against one list of both", `[["a"], ["b"]]`, `[["a", "b"]]`, false},
 		{"lists in another order", `["a", "b"]`, `["b", "a"]`, false},
-		{"strings in another case", `[["A"]]`, `[["a"]]`, true},
+		{"strings in another case", `[["A"]]`, `[["a"]]`, false},
+		{"one string", `[["a"]]`, `[["a"]]`, true},
 		{"numbers of one value in two spellings", `[[1]]`, `[[1.0]]`, true},
-		{"a number and a string of its value", `[[1]]`, `[["1.0"]]`, true},
-		{"a string of a value and a number", `[["5.0"]]`, `[[5]]`, true},
-		{"a number and a string of another value", `[[5]]`, `[["5.00"]]`, true},
+		{"a number and a string of its value", `[[1]]`, `[["1"]]`, false},
+		{"a string of a value and a number", `[["5.0"]]`, `[[5]]`, false},
 		{"two strings of one value", `[["5.0"]]`, `[["5.00"]]`, false},
-		{"a boolean and its text", `[true]`, `["TRUE"]`, true},
+		{"a boolean and its text", `[true]`, `["true"]`, false},
 		{"a boolean and a number", `[true]`, `[1]`, false},
 		{"null and null", `[null]`, `[null]`, true},
 		{"null and its text", `[null]`, `["null"]`, false},
 		{"member names in another case", `{"K": 1}`, `{"k": 1}`, false},
-		{"members in another order", `{"a": 1, "b": "x"}`, `{"b": "X", "a": "1"}`, true},
-		{"a number beside a text of the same spelling", `[1, "5.0"]`, `["1", "5.0"]`, true},
-		{"a number beside a text of another spelling", `[1, "5.0"]`, `["1", "5.00"]`, false},
-		{"a number beside three texts of the same spelling", `[1, "2", "3", "5.0"]`, `["1", "2", "3", "5.0"]`, true},
-		{"a number beside a text of another spelling of four", `[1, "2", "3", "5.0"]`, `["1", "2", "3", "5.00"]`,
-			false},
+		{"members in another order", `{"a": 1, "b": "x"}`, `{"b": "x", "a": 1.0}`, true},
+		{"a member string in another case", `{"a": "x"}`, `{"a": "X"}`, false},
+		{"a string and a number of its value", "\"5.0\"", `5`, true},
+		{"two scalar strings of one value", "\"5.0\"", "\"5.00\"", false},
+		{"a string in another case", "\"a\"", "\"A\"", true},
+		{"a boolean and its text in another case", `true`, "\"TRUE\"", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := deepOf(decode(t, tc.a), inputNumberValue), deepOf(decode(t, tc.b), inputNumberValue)
@@ -424,18 +371,19 @@ func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
 	}
 }
 
-// A list shared by the items of a bulk on the left of == or IS SUBSET is
-// looked up through its idIndex, which returns every id a group holds. A list
-// of n one-element lists that spell 0 each its own way has one group of one
-// leaf, so its deepIndex is looked up in one probe while its idIndex returns
-// n ids: 16 such lists are too big to look up, and 15 are not. From a token
-// claim the list fails the request with errIndexTooBig, and from a GENERAL
-// PIP it reads as the PIP failed, which a DENY rule turns into unknown.
+// A list shared by the items of a bulk on the left of IS SUBSET is looked up
+// through its idIndex, which returns every id a group holds. A list of n
+// strings that spell 0 each its own way has one group of one leaf, so its
+// deepIndex is looked up in one probe while its idIndex returns n ids: 16
+// such strings are too big to look up, and 15 are not. From a token claim the
+// list fails the request with errIndexTooBig, and from a GENERAL PIP it reads
+// as the PIP failed, which a DENY rule turns into unknown. Under == the same
+// list is not too big, since == compares the elements of two lists exactly.
 func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
 	spellings := func(n int) Resolved {
 		elems := make([]string, n)
 		for i := range elems {
-			elems[i] = fmt.Sprintf(`["0e%d"]`, i)
+			elems[i] = fmt.Sprintf(`"0e%d"`, i)
 		}
 		return resolved(t, "VALUE", "["+strings.Join(elems, ", ")+"]")
 	}
@@ -445,7 +393,7 @@ func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
 	opt.Decision = true
 	for _, op := range []string{"==", "IS SUBSET"} {
 		for _, n := range []int{maxLookup - 1, maxLookup} {
-			tooBig := n == maxLookup
+			tooBig := n == maxLookup && op == "IS SUBSET"
 			t.Run(fmt.Sprintf("%s of %d spellings", op, n), func(t *testing.T) {
 				claim, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.t "+op+" resource.a", pips),
 					table(t), opt)
@@ -492,13 +440,13 @@ func TestTheErrorOfAValueTooBigToLookUpNamesItsEqualElements(t *testing.T) {
 	for _, tc := range []struct {
 		name, cond, value, want string
 	}{
-		{"spellings of one number", "subject.t == resource.a", list(`["0e%d"]`, maxLookup, `"z"`),
-			`the value of subject.t, whose elements ["0e0"], ["0e1"], ["0e2"], ["0e3"], and 12 more compare equal to one value: `},
+		{"spellings of one number", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `"z"`, `["0e0"]`),
+			`the value of subject.t, whose elements "0e0", "0e1", "0e2", "0e3", and 12 more compare equal to one value: `},
 		{"lists that spell one text", "subject.t IS SUBSET resource.a", jsonvalue.Encode(append(structureTextPartitions(), "z")),
 			`the value of subject.t, whose elements ["a","b","c","d","e"], ["a, b","c","d","e"], ["a","b, c","d","e"], ["a, b, c","d","e"], and 12 more compare equal to one value: `},
-		{"a long spelling", "subject.t == resource.a", list(`"`+long+`"`, maxLookup),
+		{"a long spelling", "subject.t IS SUBSET resource.a", list(`"`+long+`"`, maxLookup),
 			`the value of subject.t, whose elements "0.00000000000000000…00000000000000000e0", "0.00000000000000000…00000000000000000e1", `},
-		{"repeats of one spelling first", "subject.t == resource.a", list(`"0e%d"`, maxLookup, `"0"`, `"0"`, `"0"`, `"0"`, `"0"`),
+		{"repeats of one spelling first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `"0"`, `"0"`, `"0"`, `"0"`, `"0"`),
 			`the value of subject.t, whose elements "0", "0e0", "0e1", "0e2", and 13 more compare equal to one value: `},
 		{"repeats of one number first", "subject.t IS SUBSET resource.a", list(`"0e%d"`, maxLookup, `0`, `0`, `0`, `0`, `0`),
 			`the value of subject.t, whose elements 0, "0e0", "0e1", "0e2", and 13 more compare equal to one value: `},
@@ -717,29 +665,33 @@ func TestAListOrObjectIsInAListByItsStringElementsAlone(t *testing.T) {
 	}
 }
 
-// CONTAINS ANY compares the elements of a GENERAL list of several values by
-// value, as == compares them, where either side may hold a list or an
-// object: against another such list, and against an object read as a list
-// of one. A member name keeps its case, a string in a structure folds, a
-// number in a structure equals the string that reads as it, and a string
-// element equals a structure by its text. An object is a subset of such a
-// list that holds a string equal to its text. The outcomes are ADR-0083's
-// (R4 to R8).
-func TestContainsAnyComparesTheElementsOfAGeneralListByValue(t *testing.T) {
+// CONTAINS ANY compares the elements of a GENERAL list of several values,
+// where either side may hold a list or an object: against another such list,
+// and against an object read as a list of one. Two scalar elements are equal
+// ignoring case and a number equals the string that reads as it; two
+// structure elements are equal exactly, a member name and a string with case
+// and a number only with a number of the same value; a string element equals
+// a structure by its text ignoring case. An object is a subset of such a list
+// that holds a string equal to its text. The outcomes are ADR-0083's (R4 to
+// R8).
+func TestContainsAnyComparesTheElementsOfAGeneralList(t *testing.T) {
 	const a, g, h = `["res",".a"]`, `["subj","g"]`, `["subj","h"]`
 	for _, tc := range []struct{ cond, left, right, want string }{
 		{"subject.g CONTAINS ANY subject.h", `[{"K": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "F"},
 		{"subject.g NOT CONTAINS ANY subject.h", `[{"K": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
-		{"subject.g CONTAINS ANY subject.h", `[{"k": "V"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
-		{"subject.g CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "T"},
-		{"subject.g NOT CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "F"},
-		{"subject.g CONTAINS ANY subject.h", `[{"k": [1]}, "x"]`, `[{"k": ["1.0"]}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": "V"}, "x"]`, `[{"k": "v"}, "y"]`, "F"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": "v"}, "x"]`, `[{"k": "v"}, "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "F"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[[5], "x"]`, `[["5.0"], "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[[5], "x"]`, `[[5.0], "y"]`, "T"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": [1]}, "x"]`, `[{"k": ["1.0"]}, "y"]`, "F"},
+		{"subject.g CONTAINS ANY subject.h", `[{"k": [1]}, "x"]`, `[{"k": [1.0]}, "y"]`, "T"},
 		{"subject.g CONTAINS ANY subject.h", `[["a"], "x"]`, `["[a]", "y"]`, "T"},
 		{"subject.g CONTAINS ANY subject.h", `["a", "b"]`, `["A", "c"]`, "T"},
 		{"subject.g CONTAINS ANY subject.h", `["5", "b"]`, `[5, "c"]`, "T"},
 		{"subject.g CONTAINS ANY subject.h", `["a", "b"]`, `["c", "d"]`, "F"},
 		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "v"}, "y"]`, "T"},
-		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "V"}, "x"]`, "T"},
+		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"k": "V"}, "x"]`, "F"},
 		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `[{"K": "v"}, "x"]`, "F"},
 		{"resource.a CONTAINS ANY subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "T"},
 		{"resource.a NOT CONTAINS ANY subject.g", `{"k": "v"}`, `["{k=v}", "x"]`, "F"},

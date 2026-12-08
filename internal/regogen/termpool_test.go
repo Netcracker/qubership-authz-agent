@@ -26,12 +26,16 @@ import (
 
 func TestTheFieldsOfARecordHoldEachTextInOneTerm(t *testing.T) {
 	// Ref{} reads every field, so each element is in every index of the
-	// record. The object's "5" gives its deep a text. With 600 elements the
+	// record. The string "5" gives its scalar deep a text; the object's
+	// deep is exact and has none. With 600 elements the
 	// ids of eq_ids and subset_ids exceed 512, the largest integer OPA
-	// interns itself, so only the pool can share them.
+	// interns itself, so only the pool can share them. The number 7 has one
+	// deep in element_alts and eq_alts, as a scalar and exactly, so both
+	// fields hold it in one term; alpha has two deeps there, folded and
+	// exact, and the fields hold two terms.
 	obj := jsonvalue.NewObject()
 	obj.Set("a", "5")
-	v := []jsonvalue.Value{"alpha", "beta", jsonvalue.Number("7"), obj}
+	v := []jsonvalue.Value{"alpha", "beta", jsonvalue.Number("7"), "5", obj}
 	for i := range 600 {
 		v = append(v, fmt.Sprintf("s%03d", i))
 	}
@@ -82,9 +86,9 @@ func TestTheFieldsOfARecordHoldEachTextInOneTerm(t *testing.T) {
 			if shared > 5 {
 				t.Errorf("%d texts in all are held by more than one term", shared)
 			}
-			alt := fields[fieldElementAlts].Value.(*ast.Array).Elem(0).Value.(*ast.Array).Elem(0)
-			if eq := fields[fieldEqAlts].Value.(*ast.Array).Elem(0); alt != eq {
-				t.Errorf("the deep of alpha in element_alts is %p, in eq_alts %p, want one term", alt, eq)
+			alt := fields[fieldElementAlts].Value.(*ast.Array).Elem(2).Value.(*ast.Array).Elem(0)
+			if eq := fields[fieldEqAlts].Value.(*ast.Array).Elem(2); alt != eq {
+				t.Errorf("the deep of 7 in element_alts is %v at %p, in eq_alts %v at %p, want one term", alt, alt, eq, eq)
 			}
 		})
 	}

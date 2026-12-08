@@ -341,7 +341,7 @@ func TestALongListOnTheRightOfEqualityAnswersTheSetting(t *testing.T) {
 		{"!= with two scopes is false too", "!=", `["x"]`, `["x", "y"]`, false},
 		{"== with one scope compares the lists", "==", `["x"]`, `["x"]`, true},
 		{"!= with one scope negates the comparison", "!=", `["x"]`, `["y"]`, true},
-		{"!= with one scope in another case is false", "!=", `["x"]`, `["X"]`, false},
+		{"!= with one scope in another case is true", "!=", `["x"]`, `["X"]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.roles "+tc.op+" subject.scopes")
@@ -356,8 +356,9 @@ func TestALongListOnTheRightOfEqualityAnswersTheSetting(t *testing.T) {
 }
 
 // A list operand compared with a resource attribute list under == is equal
-// as a set of its elements: order, repeats, and case do not matter, and a
-// number equals its text (ADR-0083 R1, R2, R6).
+// as a set of its elements: order and repeats do not matter, but each
+// element compares exactly, so a string in another case or the text of a
+// number is another element (ADR-0083 R1, R6).
 func TestAListEqualsAnAttributeListAsASet(t *testing.T) {
 	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.permissions == resource.a")
 	for _, tc := range []struct {
@@ -365,8 +366,8 @@ func TestAListEqualsAnAttributeListAsASet(t *testing.T) {
 		want          bool
 	}{
 		{"another order and a repeat allow", `["x", "y"]`, `["y", "x", "x"]`, true},
-		{"another case allows", `["x"]`, `["X"]`, true},
-		{"a number and its text allow", `["5"]`, `[5]`, true},
+		{"another case denies", `["x"]`, `["X"]`, false},
+		{"a number and its text deny", `["5"]`, `[5]`, false},
 		{"another element denies", `["x"]`, `["y"]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -379,8 +380,9 @@ func TestAListEqualsAnAttributeListAsASet(t *testing.T) {
 	}
 }
 
-// IN of two objects compares them member by member: the same keys and, for
-// each, an equal value, a number equal to its text (ADR-0083 R6).
+// IN of two objects compares them exactly: the same keys and, for each, an
+// equal value of the same kind, so a number differs from its text
+// (ADR-0083 R6).
 func TestAnObjectIsInAnEqualObject(t *testing.T) {
 	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a IN resource.b")
 	for _, tc := range []struct {
@@ -389,7 +391,7 @@ func TestAnObjectIsInAnEqualObject(t *testing.T) {
 	}{
 		{"the same members allow", `{"k": "v", "n": 1}`, `{"n": 1, "k": "v"}`, true},
 		{"another value denies", `{"k": "v"}`, `{"k": "w"}`, false},
-		{"a number and its text allow", `{"n": 1}`, `{"n": "1"}`, true},
+		{"a number and its text deny", `{"n": 1}`, `{"n": "1"}`, false},
 		{"another key denies", `{"n": 1}`, `{"m": 1}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -642,10 +644,10 @@ func TestALiteralOnTheLeftEqualsAsAReferenceDoes(t *testing.T) {
 	}
 }
 
-// Two lists, nested ones included, are equal as sets of their elements; a
-// list inside keeps its order. Two objects are equal by their members, and
-// two scalars at any depth as at the top: a number by its value, also against
-// its text, and a string ignoring case (ADR-0083 R1, R2, R6).
+// Two lists are equal as sets of their elements; a list inside keeps its
+// order. Every element and member compares exactly: a number equals only a
+// number of the same value, never its text, and a string keeps its case
+// (ADR-0083 R1, R6).
 func TestStructuresEqualByTheirElements(t *testing.T) {
 	for _, tc := range []struct {
 		name, a, b string
@@ -656,10 +658,10 @@ func TestStructuresEqualByTheirElements(t *testing.T) {
 		{"lists with a null in another order are equal", `[null, "x"]`, `["x", null]`, true},
 		{"a list with a null differs from one without", `[null, "x"]`, `["x"]`, false},
 		{"objects with equal numbers are equal", `{"n": 1}`, `{"n": 1.0}`, true},
-		{"objects with strings in another case are equal", `{"k": "V"}`, `{"k": "v"}`, true},
-		{"an object member and its text are equal", `{"n": 1}`, `{"n": "1"}`, true},
-		{"a list element and its text are equal", `[1]`, `["1"]`, true},
-		{"a member of an object in a list and its text are equal", `[{"n": 1}]`, `[{"n": "1"}]`, true},
+		{"objects with strings in another case differ", `{"k": "V"}`, `{"k": "v"}`, false},
+		{"an object member and its text differ", `{"n": 1}`, `{"n": "1"}`, false},
+		{"a list element and its text differ", `[1]`, `["1"]`, false},
+		{"a member of an object in a list and its text differ", `[{"n": 1}]`, `[{"n": "1"}]`, false},
 		{"two texts of one number differ", `["5.0"]`, `["5.00"]`, false},
 		{"a member name in another case differs", `{"K": 1}`, `{"k": 1}`, false},
 	} {
@@ -1002,9 +1004,8 @@ func TestAStringContainsASubjectListOfOneValue(t *testing.T) {
 }
 
 // An object on the right of CONTAINS or CONTAINS ANY is one candidate: a
-// string on the left equals it by its text, an object by its members,
-// ignoring the case of their values, and a list element of another kind not
-// at all.
+// string on the left equals it by its text ignoring case, an object exactly
+// by its members, and a list element of another kind not at all.
 func TestAnObjectOnTheRightIsOneCandidate(t *testing.T) {
 	const object = `{"k": "v"}`
 	for _, tc := range []struct {
@@ -1015,12 +1016,12 @@ func TestAnObjectOnTheRightIsOneCandidate(t *testing.T) {
 		{"a string with another text denies", "CONTAINS", `"{k=w}"`, false},
 		{"a list of strings holds the text", "CONTAINS", `["z", "{k=v}"]`, true},
 		{"an object element with the same members allows", "CONTAINS", `[{"k": "v"}, ["q"]]`, true},
-		{"an object element in another case allows", "CONTAINS", `[{"k": "V"}, ["q"]]`, true},
+		{"an object element in another case denies", "CONTAINS", `[{"k": "V"}, ["q"]]`, false},
 		{"an object element with another value denies", "CONTAINS", `[{"k": "w"}, ["q"]]`, false},
 		{"a string element beside a list holds the text", "CONTAINS", `["{k=v}", ["q"]]`, true},
 		{"a list element with the text inside denies", "CONTAINS", `[["{k=v}"]]`, false},
 		{"an object with the same members has one in common", "CONTAINS ANY", object, true},
-		{"an object in another case has one in common", "CONTAINS ANY", `{"k": "V"}`, true},
+		{"an object in another case has none", "CONTAINS ANY", `{"k": "V"}`, false},
 		{"an object with another value has none", "CONTAINS ANY", `{"k": "w"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1315,7 +1316,7 @@ func TestAStringEqualsAStructureElementByItsText(t *testing.T) {
 
 // A one-element GENERAL list of an object (SINGLE_ODD) has an element in
 // common with an equal object on the right of CONTAINS ANY: the members
-// decide, their values ignoring case.
+// decide, their values compared exactly.
 func TestASingleOddObjectContainsAnEqualObject(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g CONTAINS ANY resource.b", generalPIPs)
 	for _, tc := range []struct {
@@ -1323,7 +1324,7 @@ func TestASingleOddObjectContainsAnEqualObject(t *testing.T) {
 		want    bool
 	}{
 		{"the same members allow", `[{"k": "v"}]`, true},
-		{"a member in another case allows", `[{"k": "V"}]`, true},
+		{"a member in another case denies", `[{"k": "V"}]`, false},
 		{"another member denies", `[{"k": "w"}]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1361,11 +1362,11 @@ func TestASingleOddListContainsNoEmptyAttributeList(t *testing.T) {
 
 // Two lists have an element in common under CONTAINS ANY, a list on the left
 // contains a subject list of one value, or a list is a subset of another, when
-// two elements are equal: an object by its members and a list by its
-// elements in order, a number by its value, also against its text, any other
-// scalar by its text ignoring case, and null equal to null (ADR-0083 R1, R2,
-// R6, R7).
-func TestStructureElementsAreEqualByValue(t *testing.T) {
+// two structure elements are exactly equal: an object by its members and a
+// list by its elements in order, a number equal only to a number of the same
+// value, a string with its case, a boolean only to the same boolean, and null
+// equal to null (ADR-0083 R6, R7).
+func TestStructureElementsCompareExactly(t *testing.T) {
 	for _, tc := range []struct {
 		name, condition, a, b string
 		want                  bool
@@ -1373,21 +1374,22 @@ func TestStructureElementsAreEqualByValue(t *testing.T) {
 		{"an object element with the same members", "resource.a CONTAINS subject.id", `[{"k": "v"}]`,
 			`[{"k": "v"}]`, true},
 		{"an object element in another case", "resource.a CONTAINS subject.id", `[{"k": "V"}]`, `[{"k": "v"}]`,
-			true},
-		{"a list element in another case", "resource.a CONTAINS ANY subject.id", `[["A"]]`, `[["a"]]`, true},
+			false},
+		{"a list element in another case", "resource.a CONTAINS ANY subject.id", `[["A"]]`, `[["a"]]`, false},
 		{"a list element with another string", "resource.a CONTAINS ANY subject.id", `[["a"]]`, `[["b"]]`, false},
 		{"a list element with a number in another spelling", "resource.a CONTAINS ANY subject.id", `[[1]]`, `[[1.0]]`,
 			true},
 		{"a list element with a boolean and its text", "resource.a CONTAINS ANY subject.id", `[[true]]`, `[["TRUE"]]`,
-			true},
-		{"a subset with a boolean and its text", "resource.a IS SUBSET subject.id", `[[true]]`, `[["TRUE"]]`, true},
+			false},
+		{"a subset with a boolean and its text", "resource.a IS SUBSET subject.id", `[[true]]`, `[["TRUE"]]`, false},
 		{"a subset with an equal boolean", "resource.a IS SUBSET subject.id", `[[true]]`, `[[true]]`, true},
-		{"a subset with a string in another case", "resource.a IS SUBSET subject.id", `[["A"]]`, `[["a"]]`, true},
+		{"a subset with a string in another case", "resource.a IS SUBSET subject.id", `[["A"]]`, `[["a"]]`, false},
 		{"a subset with another string", "resource.a IS SUBSET subject.id", `[["a"]]`, `[["b"]]`, false},
 		{"a subset with a number in another spelling", "resource.a IS SUBSET subject.id", `[[1]]`, `[[1.0]]`, true},
-		{"a subset with a number and its text", "resource.a IS SUBSET subject.id", `[[1]]`, `[["1.0"]]`, true},
+		{"a subset with a number and its text", "resource.a IS SUBSET subject.id", `[[1]]`, `[["1.0"]]`, false},
 		{"a subset with two texts of one number", "resource.a IS SUBSET subject.id", `[["1"]]`, `[["1.0"]]`, false},
-		{"a list element with a number and its text", "resource.a CONTAINS ANY subject.id", `[[1]]`, `[["1.0"]]`, true},
+		{"a list element with a number and its text", "resource.a CONTAINS ANY subject.id", `[[1]]`, `[["1.0"]]`,
+			false},
 		{"a list element with two texts of one number", "resource.a CONTAINS ANY subject.id", `[["1"]]`, `[["1.0"]]`,
 			false},
 		{"a list element in another order", "resource.a CONTAINS ANY subject.id", `[["a", "b"]]`, `[["b", "a"]]`,
@@ -1695,8 +1697,9 @@ func TestASubjectGroupComparesTheNumbers(t *testing.T) {
 
 // IS SUBSET holds when the left value, read as a list, is not empty and each
 // of its elements equals an element on the right as the other operators
-// compare them: ignoring case, a number equal to its text, a list equal to a
-// string by its structure text, and a null element equal to nothing. An
+// compare them: a scalar ignoring case and a number equal to its text, a list
+// equal to a string by its structure text, a list equal to a list exactly,
+// and a null element equal to nothing. An
 // object on the right equals nothing. A resource attribute on the right offers its
 // elements as a list literal does (ADR-0083 R7).
 func TestIsSubsetComparesElementsAsTheOtherOperators(t *testing.T) {
@@ -1715,7 +1718,10 @@ func TestIsSubsetComparesElementsAsTheOtherOperators(t *testing.T) {
 		{"a number in a resource attribute on the right", "resource.a IS SUBSET resource.b", `[5]`, b, `[5.0]`, "T"},
 		{"a boolean in a resource attribute on the right", "resource.a IS SUBSET resource.b", `["TRUE"]`, b, `[true]`,
 			"T"},
-		{"a list in a resource attribute on the right", "resource.a IS SUBSET resource.b", `[["x"]]`, b, `[["X"]]`, "T"},
+		{"a list in another case in a resource attribute on the right", "resource.a IS SUBSET resource.b", `[["x"]]`, b,
+			`[["X"]]`, "F"},
+		{"an equal list in a resource attribute on the right", "resource.a IS SUBSET resource.b", `[["x"]]`, b, `[["x"]]`,
+			"T"},
 		{"a string in a resource attribute on the right", "resource.a IS SUBSET resource.b", `[5]`, b, `["5"]`, "T"},
 		{"an object on the right", "resource.a IS SUBSET subject.id", `[{}]`, id, `[{}]`, "F"},
 		{"a string where the object was", "resource.a IS SUBSET subject.id", `["x"]`, id, `["x"]`, "T"},
@@ -3992,23 +3998,21 @@ func TestTheDecisionTellsAnUnknownDenialApart(t *testing.T) {
 }
 
 // A caller of JSONPathRecord outside the projection, whose record holds
-// every field, gets the error of the limit for a selection too big to look
-// up, and a record for one at the limit.
-func TestJSONPathRecordFailsOnASelectionTooBigToLookUp(t *testing.T) {
+// every field, gets a record for a selection of any number of spellings of
+// one number: a resource path is a value per item, which no lookup limit
+// refuses.
+func TestJSONPathRecordRecordsASelectionOfManySpellings(t *testing.T) {
 	list := func(n int) string {
 		elems := make([]string, n)
 		for i := range elems {
-			elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
+			elems[i] = fmt.Sprintf(`"0e%d"`, i)
 		}
 		return "[" + strings.Join(elems, ",") + "]"
 	}
-	if _, err := JSONPathRecord(mustDecode(t, `{"b": [`+list(15)+`]}`), ".b[0]"); err != nil {
-		t.Errorf("JSONPathRecord of 15 lists of four texts: %v, want a record", err)
-	}
-	// a halt keeps the text of the error, not the error
-	if _, err := JSONPathRecord(mustDecode(t, `{"b": [`+list(16)+`]}`), ".b[0]"); err == nil ||
-		!strings.Contains(err.Error(), errIndexTooBig.Error()) {
-		t.Errorf("JSONPathRecord of 16 lists of four texts: %v, want the error of the limit", err)
+	for _, n := range []int{maxLookup - 1, maxLookup, 4 * maxLookup} {
+		if _, err := JSONPathRecord(mustDecode(t, `{"b": [`+list(n)+`]}`), ".b[0]"); err != nil {
+			t.Errorf("JSONPathRecord of %d spellings of 0: %v, want a record", n, err)
+		}
 	}
 }
 
@@ -4471,14 +4475,15 @@ func TestANarrowConditionKeepsTheTextOfAnInOrderProduct(t *testing.T) {
 	}
 }
 
-// Two lists or two objects compare their members pairwise, and two scalars at
-// any depth compare as they do at the top: a number by its value, also against
-// a string of that value, any other scalar by its text ignoring case, and null
-// equal to null (ADR-0083 R1, R2, R5, R6). A list nested in another keeps its
-// order, a member name its case, and a list or an object equals a string of
-// its structure text ignoring case (R8). A condition on the subject alone moves
+// Two lists or two objects compare exactly at any depth: a number equals only
+// a number of the same value, never a string of it, a string keeps its case, a
+// boolean equals only the same boolean, and null equals null (ADR-0083 R5,
+// R6). A list nested in another keeps its order, a member name its case, and a
+// scalar element against a scalar compares as at the top, ignoring case and a
+// number equal to its text; a list or an object equals a string of its
+// structure text ignoring case (R8). A condition on the subject alone moves
 // into a group, which every form must answer alike.
-func TestStructuresCompareTheirLeavesAsScalars(t *testing.T) {
+func TestStructuresCompareExactly(t *testing.T) {
 	noflat := DefaultOptions()
 	noflat.Flat = false
 	groups := DefaultOptions()
@@ -4489,45 +4494,48 @@ func TestStructuresCompareTheirLeavesAsScalars(t *testing.T) {
 		name, condition, a, b, id string
 		want                      bool
 	}{
-		{"nested strings in another case", "resource.a == resource.b", `[["A"]]`, `[["a"]]`, `0`, true},
-		{"not equal to nested strings in another case", "resource.a != resource.b", `[["A"]]`, `[["a"]]`, `0`, false},
-		{"a member and a string of its value", "resource.a == resource.b", `{"n": 1}`, `{"n": "1.0"}`, `0`, true},
+		{"nested strings in another case differ", "resource.a == resource.b", `[["A"]]`, `[["a"]]`, `0`, false},
+		{"!= holds for nested strings in another case", "resource.a != resource.b", `[["A"]]`, `[["a"]]`, `0`, true},
+		{"nested numbers in another spelling are equal", "resource.a == resource.b", `[[5]]`, `[[5.0]]`, `0`, true},
+		{"a member differs from a string of its value", "resource.a == resource.b", `{"n": 1}`, `{"n": "1.0"}`, `0`,
+			false},
 		{"members with two strings of one value", "resource.a == resource.b", `[{"n": "5.0"}]`, `[{"n": "5.00"}]`, `0`,
 			false},
-		{"a nested list of a string and a number", "resource.a == resource.b", `[["x", 1]]`, `[["X", "1"]]`, `0`, true},
+		{"a nested list of a string and a number differs from its texts in another case", "resource.a == resource.b",
+			`[["x", 1]]`, `[["X", "1"]]`, `0`, false},
 		{"a nested list in another order", "resource.a == resource.b", `[[1, 2]]`, `[[2, 1]]`, `0`, false},
 		{"member names in another case", "resource.a == resource.b", `{"N": 1}`, `{"n": 1}`, `0`, false},
 		{"lists of null", "resource.a == resource.b", `[[null]]`, `[[null]]`, `0`, true},
 		{"a null member and its text", "resource.a == resource.b", `{"a": null}`, `{"a": "null"}`, `0`, false},
 		{"a string of a quote and a comma and two strings", "resource.a == resource.b", `[["a\",\"b"]]`,
 			`[["a", "b"]]`, `0`, false},
-		{"contains a nested number as its text", "resource.a CONTAINS ANY resource.b", `[[1]]`, `[["1"]]`, `0`, true},
+		{"contains no nested number as its text", "resource.a CONTAINS ANY resource.b", `[[1]]`, `[["1"]]`, `0`, false},
 		{"contains no nested text of another spelling", "resource.a CONTAINS ANY resource.b", `[["5.0"]]`, `[["5.00"]]`,
 			`0`, false},
-		// the texts of a nested list of two strings of numbers are looked up
-		// at the subset of its leaves the other side has texts at, and those
-		// of four strings are scanned
-		{"contains a number beside a text of the same spelling", "resource.a CONTAINS ANY resource.b", `[[1, "5.0"]]`,
-			`[["1", "5.0"]]`, `0`, true},
+		{"contains no nested number as its text beside an equal text", "resource.a CONTAINS ANY resource.b",
+			`[[1, "5.0"]]`, `[["1", "5.0"]]`, `0`, false},
+		{"contains an equal nested list of a number and a text", "resource.a CONTAINS ANY resource.b", `[[1, "5.0"]]`,
+			`[[1.0, "5.0"]]`, `0`, true},
 		{"contains no number beside a text of another spelling", "resource.a CONTAINS ANY resource.b", `[[1, "5.0"]]`,
 			`[["1", "5.00"]]`, `0`, false},
-		{"contains a number beside three texts of the same spelling", "resource.a CONTAINS ANY resource.b",
-			`[[1, "2", "3", "5.0"]]`, `[["1", "2", "3", "5.0"]]`, `0`, true},
+		{"contains no nested number as its text beside three equal texts", "resource.a CONTAINS ANY resource.b",
+			`[[1, "2", "3", "5.0"]]`, `[["1", "2", "3", "5.0"]]`, `0`, false},
 		{"contains no number beside a text of another spelling of four", "resource.a CONTAINS ANY resource.b",
 			`[[1, "2", "3", "5.0"]]`, `[["1", "2", "3", "5.00"]]`, `0`, false},
-		{"contains an object in another case", "resource.a CONTAINS resource.b", `[{"k": "V"}]`, `{"k": "v"}`, `0`,
-			true},
-		{"an object is in an object in another case", "resource.a IN resource.b", `{"k": "V"}`, `{"k": "v"}`, `0`, true},
+		{"contains no object in another case", "resource.a CONTAINS resource.b", `[{"k": "V"}]`, `{"k": "v"}`, `0`,
+			false},
+		{"an object is not in an object in another case", "resource.a IN resource.b", `{"k": "V"}`, `{"k": "v"}`, `0`,
+			false},
 		{"a structure contains a literal in another case", "resource.a CONTAINS 'x'", `[["q"], "X"]`, `0`, `0`, true},
 		{"a structure contains a literal of an element's value", "resource.a CONTAINS '5.0'", `[["q"], 5]`, `0`, `0`,
 			true},
 		{"a structure contains no literal of another text", "resource.a CONTAINS ANY '5.0', '6'", `[["q"], "5.00"]`, `0`,
 			`0`, false},
 		{"a structure contains its Java text", "resource.a CONTAINS '[x]'", `[["X"]]`, `0`, `0`, true},
-		{"a subject list and nested strings in another case", "subject.id == resource.b", `0`, `[["a"]]`, `[["A"]]`,
-			true},
-		{"a subject list has an element in another case", "subject.id CONTAINS ANY resource.b", `0`, `[["a"], "z"]`,
-			`[["A"]]`, true},
+		{"a subject list differs from nested strings in another case", "subject.id == resource.b", `0`, `[["a"]]`,
+			`[["A"]]`, false},
+		{"a subject list has no element in another case", "subject.id CONTAINS ANY resource.b", `0`, `[["a"], "z"]`,
+			`[["A"]]`, false},
 		{"a subject list contains a literal of an element's value", "subject.id CONTAINS '1.0'", `0`, `0`,
 			`[["q"], 1]`, true},
 	} {
@@ -4546,12 +4554,12 @@ func TestStructuresCompareTheirLeavesAsScalars(t *testing.T) {
 }
 
 // IS SUBSET compares an element of the left with the elements of the right as
-// the other operators compare two elements, whatever operand the right is:
-// ignoring case, a number equal to a string of its value, a structure equal
-// to a string of its structure text, and a nested list leaf by leaf; IS NOT SUBSET
-// negates it. Its left is not empty, a null element equals nothing, and an
-// object on the right equals nothing (ADR-0083 R5, R7). A condition on the
-// subject alone moves into a group, which every form must answer alike.
+// the other operators compare two elements, whatever operand the right is: a
+// scalar ignoring case and a number equal to a string of its value, a
+// structure equal to a string of its structure text, and a nested list
+// exactly; IS NOT SUBSET negates it. Its left is not empty, a null element equals nothing, and an
+// object on the right equals nothing (ADR-0083 R5, R6, R7). A condition on
+// the subject alone moves into a group, which every form must answer alike.
 func TestIsSubsetComparesElementsByTheOneRule(t *testing.T) {
 	noflat := DefaultOptions()
 	noflat.Flat = false
@@ -4567,7 +4575,8 @@ func TestIsSubsetComparesElementsByTheOneRule(t *testing.T) {
 		{"a string not on the right", "resource.a IS SUBSET resource.b", `["z"]`, `["x", "y"]`, `0`, false},
 		{"a number of a resource attribute", "resource.a IS SUBSET resource.b", `[5]`, `[5.0]`, `0`, true},
 		{"a string and a boolean of its text", "resource.a IS SUBSET resource.b", `["TRUE"]`, `[true]`, `0`, true},
-		{"a nested list in another case", "resource.a IS SUBSET resource.b", `[["A"]]`, `[["a"]]`, `0`, true},
+		{"a nested list in another case is not on the right", "resource.a IS SUBSET resource.b", `[["A"]]`, `[["a"]]`,
+			`0`, false},
 		{"two texts of one number", "resource.a IS SUBSET resource.b", `["5.0"]`, `["5.00"]`, `0`, false},
 		{"an object on the right", "resource.a IS SUBSET resource.b", `[{"k": "v"}]`, `[{"k": "v"}]`, `0`, false},
 		{"a null element", "resource.a IS SUBSET resource.b", `[null]`, `[null]`, `0`, false},
@@ -4589,7 +4598,10 @@ func TestIsSubsetComparesElementsByTheOneRule(t *testing.T) {
 		{"a literal list in another case", "resource.a IS SUBSET 'x', 'y'", `["Y", "x"]`, `0`, `0`, true},
 		{"a subject list in another case", "subject.id IS SUBSET 'x', 'y'", `0`, `0`, `["X"]`, true},
 		{"a subject number and a literal of its text", "subject.id IS SUBSET '5.0', 'y'", `0`, `0`, `[5]`, true},
-		{"a subject nested list", "subject.id IS SUBSET resource.b", `0`, `[["a"], "z"]`, `[["A"]]`, true},
+		{"a subject nested list in another case is not on the right", "subject.id IS SUBSET resource.b", `0`,
+			`[["a"], "z"]`, `[["A"]]`, false},
+		{"an equal subject nested list is on the right", "subject.id IS SUBSET resource.b", `0`, `[["a"], "z"]`,
+			`[["a"]]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition)
@@ -4724,27 +4736,21 @@ func TestANumberEqualsANumberOrAStringOfTheSameValue(t *testing.T) {
 	}
 }
 
-// A GENERAL or FILTERED PIP whose response is too big to look up reads as a
-// PIP that failed, in either order of an OR, rather than failing the request: the
-// decision is the one over a PIP that answered with an error, unknown where
-// the PIP decides it.
+// A GENERAL or FILTERED PIP whose response is too big to look up on the left
+// of IS SUBSET reads as a PIP that failed, in either order of an OR, rather
+// than failing the request: the decision is the one over a PIP that answered
+// with an error, unknown where the PIP decides it.
 func TestAPIPResponseTooBigToLookUpReadsAsAFailedPIP(t *testing.T) {
 	elems := make([]string, 16)
 	for i := range elems {
-		elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
+		elems[i] = fmt.Sprintf(`"0e%d"`, i)
 	}
 	tooBig := resolved(t, "VALUE", "["+strings.Join(elems, ",")+"]")
 	for _, tc := range []struct{ condition, want string }{
-		{"resource.x == '1' OR resource.a CONTAINS ANY subject.g", "permit"},
-		{"resource.a CONTAINS ANY subject.g OR resource.x == '1'", "permit"},
-		{"resource.a CONTAINS ANY subject.g", "unknown"},
-		{"resource.a NOT CONTAINS ANY subject.g", "unknown"},
-		{"resource.a == subject.g", "unknown"},
-		{"resource.a != subject.g", "unknown"},
-		{"resource.a IS SUBSET subject.g", "unknown"},
-		{"resource.a IS NOT SUBSET subject.g", "unknown"},
-		{"subject.g == resource.a", "unknown"},
+		{"resource.x == '1' OR subject.g IS SUBSET resource.a", "permit"},
+		{"subject.g IS SUBSET resource.a OR resource.x == '1'", "permit"},
 		{"subject.g IS SUBSET resource.a", "unknown"},
+		{"subject.g IS NOT SUBSET resource.a", "unknown"},
 	} {
 		for _, pipType := range []string{"GENERAL", "FILTERED"} {
 			tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition,
@@ -4764,7 +4770,7 @@ func TestAPIPResponseTooBigToLookUpReadsAsAFailedPIP(t *testing.T) {
 					"failed": resolved(t, "ERROR", "")} {
 					req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
 						Values: map[string]Resolved{`["res",".x"]`: resolved(t, "VALUE", `"1"`),
-							keyA: resolved(t, "VALUE", `[["z"]]`), `["subj","g"]`: g}}
+							keyA: resolved(t, "VALUE", `[0]`), `["subj","g"]`: g}}
 					if got := evalRule(t, m, req, "decision"); got != tc.want {
 						t.Errorf("decision(%s) %s with the %s PIP subject.g %s = %v, want %s", tc.condition, form.name,
 							pipType, name, got, tc.want)
@@ -4775,48 +4781,11 @@ func TestAPIPResponseTooBigToLookUpReadsAsAFailedPIP(t *testing.T) {
 	}
 }
 
-// A pass of the permission scope with a value too big to look up reads as a
-// permission scope that failed, whichever pass holds it: the decision is the
-// one over a scope that cannot be read, though another pass permits.
-func TestAScopePassTooBigToLookUpReadsAsAFailedScope(t *testing.T) {
-	const domain = `["subj","permissionScope.domain"]`
-	elems := make([]string, 16)
-	for i := range elems {
-		elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
-	}
-	permits := map[string]Resolved{domain: resolved(t, "VALUE", `["z"]`)}
-	tooBig := map[string]Resolved{domain: resolved(t, "VALUE", "["+strings.Join(elems, ",")+"]")}
-	opt := DefaultOptions()
-	opt.Decision = true
-	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", "resource.a CONTAINS ANY subject.permissionScope.domain"),
-		table(t), opt)
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
-	decision := func(scope Scope) any {
-		return evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: &scope,
-			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`)}}, "decision")
-	}
-	want := decision(Scope{Failed: true})
-	if got := decision(Scope{Passes: []map[string]Resolved{permits}}); got == want {
-		t.Fatalf("decision of a permitting pass = %v, the same as of a failed scope", got)
-	}
-	for name, passes := range map[string][]map[string]Resolved{"first": {tooBig, permits},
-		"last": {permits, tooBig}} {
-		if got := decision(Scope{Passes: passes}); got != want {
-			t.Errorf("decision with the pass too big to look up %s = %v, want %v as with a failed scope", name,
-				got, want)
-		}
-	}
-}
-
-// A request with a value whose index of nested values is too big to look up
-// in linear time fails before evaluation, under every operator that reads
-// such an index. A lookup in a shape reads every group of the shape, and
-// scans the leaves of a group of more than three leaves; it may read at most
-// 16 groups and scanned leaves in all. An index at the limit is looked up,
-// and an index the module does not read fails nothing.
-func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
+// A request with lists nested in a value, whose numbers are spelled as
+// strings in many ways, is compared under every operator that reads an index
+// of nested values: a nested list compares exactly, so its index has no texts
+// to probe, and the size of the value alone bounds a lookup.
+func TestARequestWithNestedListsOfManySpellingsIsCompared(t *testing.T) {
 	noflat := DefaultOptions()
 	noflat.Flat = false
 	groups := DefaultOptions()
@@ -4847,38 +4816,45 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 		}
 		return "[" + strings.Join(elems, ",") + "]"
 	}
-	type row struct{ name, condition, a, b string }
+	type row struct {
+		name, condition, a, b string
+		// holds is whether the condition holds, for a row of compared
+		holds bool
+	}
 	// a matches the first list of b, and the index is looked up
 	accepted := []row{
-		{"15 lists of four texts", "resource.a CONTAINS ANY resource.b", `[["1", "2", "3", "0e0"]]`, fourTexts(15)},
+		{"15 lists of four texts", "resource.a CONTAINS ANY resource.b", `[["1", "2", "3", "0e0"]]`, fourTexts(15), true},
 		{"16 groups of one text", "resource.a CONTAINS ANY resource.b", `[["1"` + strings.Repeat(", 1", 19) + `]]`,
-			leafSets(16)},
+			leafSets(16), true},
 		// CONTAINS ANY reads the index of its right operand only, and the
 		// structure text of the first list of a is the string in b
 		{"16 lists of four texts on the left", "resource.a CONTAINS ANY resource.b", fourTexts(16),
-			`["[1, 2, 3, 0e0]"]`},
+			`["[1, 2, 3, 0e0]"]`, true},
 		{"15 lists of four texts at a path", "resource.a[0] CONTAINS ANY resource.b[0]",
-			`[[["1", "2", "3", "0e0"]]]`, "[" + fourTexts(15) + "]"},
+			`[[["1", "2", "3", "0e0"]]]`, "[" + fourTexts(15) + "]", true},
 	}
-	refused := []row{{"17 groups of one text", "resource.a CONTAINS ANY resource.b", `[["z"]]`, leafSets(17)}}
+	// a holds no element of b, so each operator does not hold and its
+	// negation does
+	compared := []row{{"17 groups of one text", "resource.a CONTAINS ANY resource.b", `[["z"]]`, leafSets(17), false}}
 	for _, op := range []string{"==", "!=", "IS SUBSET", "IS NOT SUBSET", "CONTAINS ANY", "NOT CONTAINS ANY",
 		"CONTAINS", "NOT CONTAINS", "IN", "NOT IN"} {
-		refused = append(refused,
-			row{"16 lists of four texts " + op, "resource.a " + op + " resource.b", `[["z"]]`, fourTexts(16)},
+		holds := op == "!=" || strings.HasPrefix(op, "NOT ") || strings.Contains(op, " NOT ")
+		compared = append(compared,
+			row{"16 lists of four texts " + op, "resource.a " + op + " resource.b", `[["z"]]`, fourTexts(16), holds},
 			row{"16 lists of four texts at a path " + op, "resource.a[0] " + op + " resource.b[0]", `[[["z"]]]`,
-				"[" + fourTexts(16) + "]"})
+				"[" + fourTexts(16) + "]", holds})
 	}
-	// the request fails whichever alternative of an OR comes first, though
-	// the other one holds
+	// whichever alternative of an OR comes first
 	for _, c := range [][2]string{{"resource.a == resource.b", `[["z"]]`},
 		{"resource.a[0] == resource.b[0]", `[[["z"]]]`}} {
 		b := fourTexts(16)
 		if strings.Contains(c[0], "[0]") {
 			b = "[" + b + "]"
 		}
-		refused = append(refused,
-			row{"16 lists of four texts after a true alternative " + c[0], "resource.x == '1' OR " + c[0], c[1], b},
-			row{"16 lists of four texts before a true alternative " + c[0], c[0] + " OR resource.x == '1'", c[1], b})
+		compared = append(compared,
+			row{"16 lists of four texts after a true alternative " + c[0], "resource.x == '1' OR " + c[0], c[1], b, true},
+			row{"16 lists of four texts before a true alternative " + c[0], c[0] + " OR resource.x == '1'", c[1], b,
+				true})
 	}
 	// eval generates the tree in each form and evaluates allow for a read of
 	// the resource of tc, with the error of the projection or the evaluation
@@ -4919,13 +4895,12 @@ func TestARequestWithAnIndexTooBigToLookUpFails(t *testing.T) {
 			})
 		})
 	}
-	for _, tc := range refused {
+	for _, tc := range compared {
 		t.Run(tc.name, func(t *testing.T) {
-			// a DENY rule, which a comparison that failed silently would let
-			// through
-			eval(t, tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition), tc, func(form string, _ bool, err error) {
-				if !errors.Is(err, errIndexTooBig) {
-					t.Errorf("the request of %s %s: err = %v, want errIndexTooBig", tc.condition, form, err)
+			// the DENY rule denies where the condition holds
+			eval(t, tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.condition), tc, func(form string, allow bool, err error) {
+				if err != nil || allow == tc.holds {
+					t.Errorf("allow(%s) %s = %v, err = %v; want %v, no error", tc.condition, form, allow, err, !tc.holds)
 				}
 			})
 		})
@@ -5012,9 +4987,8 @@ func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
 }
 
 // CONTAINS ANY of a PIP and the resource walks the resource and looks it up
-// in the index of the PIP, so the limit on an index applies to the PIP's
-// value: one over it fails the PIP as a source, and the rule denies, while a
-// resource of the same shape is walked and accepted.
+// in the index of the PIP. Lists nested in either compare exactly, so no
+// number of them makes the index too big to look up.
 func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
 	fourTexts := func(n int) string {
 		elems := make([]string, n)
@@ -5032,9 +5006,9 @@ func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
 		name, g, a string
 		want       bool
 	}{
-		{"a resource over the limit is walked", `[["1", "2", "3", "0e0"], ["9"]]`, fourTexts(16), true},
-		{"a PIP under the limit is looked up", fourTexts(15), `[["1", "2", "3", "0e0"]]`, true},
-		{"a PIP over the limit fails as a source", fourTexts(16), `[["1", "2", "3", "0e0"]]`, false},
+		{"a resource is walked", `[["1", "2", "3", "0e0"], ["9"]]`, fourTexts(16), true},
+		{"a PIP is looked up", fourTexts(16), `[["1", "2", "3", "0e0"]]`, true},
+		{"a PIP is looked up exactly", fourTexts(16), `[["1", "2", "3", "0E0"]]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + tc.a + `}}`))

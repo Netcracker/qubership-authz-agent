@@ -1,4 +1,4 @@
-# Compare two values by one rule in every operator: a number by value, any other scalar by its text ignoring case
+# Compare two scalars by one rule in every operator, and two lists or two objects exactly
 
 ## Status
 
@@ -68,8 +68,8 @@ true (`on67-rel-gt-near`, `on67-rel-gt-underflow`, `on67-eq-near`).
 
 Comparing a number by text makes equality depend on how a client formats its JSON: `5.50` does not equal `5.5`, and
 `"5.0"` does not equal `5`. Applying a fix to `==` alone leaves the three equalities in place: `resource.b CONTAINS
-'5.0'` would hold for `b = [5]` while `["5.0"] IS SUBSET resource.b` would not, and inside a nested list `"X"` would
-differ from `"x"`. A policy author could not tell from two values alone whether they are equal.
+'5.0'` would hold for `b = [5]` while `["5.0"] IS SUBSET resource.b` would not. A policy author could not tell from two
+scalars alone whether they are equal.
 
 Equality cannot be one key per scalar without comparing two strings by value. That makes `"007"` equal `"7"`, and
 identifiers are strings: the conditions of the projects' policy data hold several thousand comparisons of one
@@ -78,8 +78,9 @@ attribute with another, almost all of them `IN` and `CONTAINS ANY` over lists of
 ## Decision
 
 We will compare two scalars by one rule wherever a condition compares them: a number with a number, or with a string
-that `BigDecimal` reads, by value, and any other two scalars by their text ignoring case. Every other reading of an
-operand stays as legacy reads it.
+that `BigDecimal` reads, by value, and any other two scalars by their text ignoring case. We will compare two lists or
+two objects exactly, as legacy does, except that a number inside equals a number of the same value. Every other reading
+of an operand stays as legacy reads it.
 
 ### Terms
 
@@ -115,11 +116,16 @@ operand stays as legacy reads it.
 
 - **R5** (`translate`). Every comparing operator decides whether two scalars are equal by R2, R3, and R4 and by no
   other test, whichever side each scalar is on, and whether it is a literal, an element of a list literal, a resource
-  attribute, a subject attribute, a PIP value, or an element or a member of a list or an object at any depth.
-- **R6** (`translate`). Two lists, or two objects, are equal when their elements or members are equal pairwise by R5
-  and R6. A list of the resource, the subject, or a PIP that is an operand of `==` or `!=` compares as a set: in any
-  order, with repeats ignored. A list inside an element or a member compares in order. An object compares its members
-  by name, with case. `null` inside a list or an object equals `null`.
+  attribute, a subject attribute, a PIP value, or an element of a list that is an operand. R6 decides instead where
+  two lists or two objects are compared, for the scalars inside them and for the elements of two lists that `==` and
+  `!=` compare.
+- **R6** (`translate`). Two lists, or two objects, are equal exactly: a number equals a number of the same value by
+  R1 and R2, a string equals only the same string with case, a boolean only the same boolean, `null` only `null`, and a
+  string never equals a number or a boolean. A list of the resource, the subject, or a PIP that is an operand of `==`
+  or `!=` compares as a set: in any order, with repeats ignored, each element compared with the elements of the other
+  list by this rule. A list inside an element or a member compares in order. An object compares its members by name,
+  with case. This holds wherever a list or an object is compared with a list or an object: as an operand, as an
+  element, and as a member.
 - **R7** (`translate`). `IS SUBSET` holds when its left operand has at least one element and each element of it
   equals some element of its right operand by R5. The elements of a resource attribute, a subject attribute, or a PIP
   value on the right are candidates in the same way as the elements of a list literal. An object on the right equals
@@ -142,14 +148,15 @@ operand stays as legacy reads it.
 - **R9** (`translate`). `<`, `<=`, `>`, and `>=` compare the values of a number or a numeric string on each side, and
   are false where either side is neither, or is a number beyond the range of a `Double`.
 - **R10** (`translate`). `MATCH` and `NOT MATCH` test the text of a string against the pattern with case, and end the
-  rule for an operand that is not a string. No comparing operator compares two strings with case.
+  rule for an operand that is not a string. No comparing operator compares two scalars with case, except as members
+  of two lists or two objects that R6 compares.
 
 ### Justification
 
-- One rule for two scalars lets a reader decide whether two values are equal without knowing the operator, the side,
-  or the depth. The goldens of rounds 16, 17, 18, 67, and 69 show that legacy has three equalities, and their parity
-  cannot be kept without keeping the cases in which `CONTAINS` and `IS SUBSET` disagree about the same pair (R5, R6,
-  R7).
+- One rule for two scalars lets a reader decide whether two scalars that R5 compares are equal without knowing the
+  operator, the side, or the depth; inside two lists or two objects R6 applies instead. The goldens of rounds 16, 17,
+  18, 67, and 69 show that legacy has three equalities, and their parity cannot be kept without keeping the cases in
+  which `CONTAINS` and `IS SUBSET` disagree about the same pair (R5, R6, R7).
 - Two numbers compared by value match what a policy author writes. JSON serializers differ on whether 5 prints as `5`
   or `5.0`, and a decision should not change with the serializer (R2).
 - A string compared with a number by value makes `==` agree with `<` and `>`, which read the string as a number
@@ -164,6 +171,13 @@ operand stays as legacy reads it.
   `5` absent from `[5]` when the list is an attribute (R4, R5, R10).
 - An attribute or a PIP on the right of `IS SUBSET` is a list of candidates like a literal, because the author writes
   the same condition either way (R7).
+- Two lists or two objects compare exactly because legacy compares them as `Set.equals` and `Map.equals`, and an
+  answer that departs from it there would allow what legacy denies: `["A"] == ["a"]` and `[5] == ["5"]` are false in
+  legacy. No condition of the projects' policy data is known to compare two structures, while thousands compare an
+  element of a list with a scalar, which R5 keeps ignoring case. An exact comparison is an equivalence, so the
+  generated code looks a list or an object up by one key, where R5 at every depth would make it match the spellings
+  of each number inside, at a cost that grows with their product. A number inside compares by value for the reason R2
+  gives (R6).
 - Reading every operand once, as legacy reads it, leaves no special case per operator. A number beyond the range of a
   `Double` needs no rule of its own in `==`, because `Infinity` is not a numeric string (R1, R3).
 
@@ -174,8 +188,11 @@ operand stays as legacy reads it.
   token instead of two.
 - **A2. A number never equals a string.** Rejected by R3: `5 == '5'` holds in legacy, and a HEADER PIP value would
   equal no number literal. It changes the answer to 158 goldens.
-- **A3. Compare two lists or two objects as `Set.equals` and `Map.equals`, with case and type.** Rejected by R6:
-  `5 == "5"` would hold while `[5] == ["5"]` does not. It keeps 12 answers of legacy.
+- **A3. Compare two lists or two objects by R5 at every depth: each string ignoring case, a number equal to a string
+  of its value.** Rejected by R6: it allows what legacy denies in 6 goldens (`ol69-case-eq`, `on67-string-case-eq`,
+  `ol69-number-text-eq`, `ol69-member-text-number-eq`, `on67-number-text-eq`, `on67-list-number-text-eq`) and denies
+  what legacy allows in their 6 `-ne` pairs. Its equality has no key, so a lookup of a nested list among many has to
+  be bounded, and a request over the bound fails with 400. It would make `5 == "5"` and `[5] == ["5"]` agree.
 - **A4. Keep `IS SUBSET` with case, and an attribute or a PIP on its right as one value.** Rejected by R5 and R7:
   `["5.0"] IS SUBSET resource.b` would stay false for `b = [5]` while `resource.b CONTAINS '5.0'` holds.
 - **A5. A comparing operator, or a new form of `==`, that compares two strings with case.** Rejected by R10: no golden
@@ -196,28 +213,38 @@ operand stays as legacy reads it.
 
 Negative:
 
-- The condition language has no equality with case. `MATCH` is the only test with case, and it compares a string
-  exactly only when the pattern holds none of `*`, `?`, `(`, `)`, and `.`, which match more than themselves, and none
-  of `[`, `]`, `{`, `}`, `+`, `^`, `$`, `|`, and `\`, which keep their meaning in a regular expression.
+- The condition language has no equality of two strings with case, except inside two lists or two objects that R6
+  compares. `MATCH` is the only test with case of a string operand, and it compares a string exactly only when the
+  pattern holds none of `*`, `?`, `(`, `)`, and `.`, which match more than themselves, and none of `[`, `]`, `{`, `}`,
+  `+`, `^`, `$`, `|`, and `\`, which keep their meaning in a regular expression.
+- `"a" IN resource.l` holds for `l = ["A"]`, while `resource.l == ["a"]` cannot hold for it: a list literal is not an
+  operand of `==`, and `resource.l == resource.m` is false for `m = ["a"]`. A string element compares ignoring case
+  against a scalar, and with case against the element of another list under `==`.
 - Equality is not transitive. `"5.0"` equals `5` and `5` equals `"5.00"`, but `"5.0"` does not equal `"5.00"`.
   `"5.0" <= "5"` and `"5.0" >= "5"` hold while `"5.0" == "5"` does not. `[5]` equals `[5.0]` and `[5.0]` equals the
   string `"[5.0]"`, but `[5]` does not, because a list compares with a string by its text (R8). Likewise `[1, 1]`
-  equals `[1]` and `[1]` equals `"[1]"`, but `[1, 1]` does not equal `"[1]"`. Code that groups operands by equality,
-  such as a rule index, cannot treat it as an equivalence, and two lists or two objects cannot be reduced to one key:
-  the generated code compares them member by member.
-- Looking up a nested list or object among the elements of a list takes time that grows with the product of their
-  numbers when the elements write one number in several ways, since a number matches every string of its value. The
-  agent refuses a request with 400, as it refuses a body nested too deep, when a value the request carries, in its body
-  or in the subject's token, would need a lookup of more than 16 groups of such elements and elements it must scan for
-  a comparison that reads it. The tenant's MAPPING tables, a GENERAL or FILTERED PIP, the entitlements service, and the
-  permission scope are sources, and a value over the limit from one of them reads as a source that failed. Lists whose
-  elements write their numbers alike stay far below the limit.
+  equals `[1]` and `[1]` equals `"[1]"`, but `[1, 1]` does not equal `"[1]"`. Code that groups scalars by equality,
+  such as a rule index, cannot treat it as an equivalence. Two lists or two objects that R6 compares have one key each.
+- `IS SUBSET` with a list on its left that is one value for every item of a request, such as a subject attribute or a
+  PIP that does not read the resource, and a list on its right that differs per item, such as a value of the resource,
+  the operation, or a pass of the permission scope, looks each element of the item's list up among the elements of that
+  list, and a lookup of a number returns every string of its value there. The agent refuses a request with 400, as it
+  refuses a body nested too deep, when such a list from the subject's token would need a lookup of more than 16 steps,
+  which 16 elements equal to one number reach, all strings that spell it differently, such as `"0"`, `"0e1"`, and
+  `"0.0"`, or the number itself among them. Lists whose strings differ only in case, which one string equals by their
+  text, and lists of one object whose members come in other orders, reach it the same way. The tenant's MAPPING tables,
+  a GENERAL or FILTERED PIP, and the entitlements service are sources, and a value over the limit from one of them reads
+  as a source that failed. A filter request has no resource, so it has the limit only where the right is another operand
+  that differs per item: the operation, the resource type, a pass of the permission scope, or a PIP whose call sends the
+  resource. Strings that differ only in case count as one spelling. A list on the right that is one value for every
+  item, such as a literal or another subject attribute, and every other comparison have no limit.
 - These pairs are equal: `5.50` and `5.5`; `5`, `5.0`, and `5e0`; `05` and `5` in a list literal; `"5.0"` and `5`;
-  `"+5"`, `"٥"`, and `5`; `0.0` and `-0.0`; `{"a": 1}` and `{"a": 1.0}`; `{"a": 1}` and `{"a": "1"}`; `["X"]` and
-  `["x"]`; `[1, 2]` and `[2, 1]`; `[1, 1]` and `[1]`; `[1e-5]` and `"[0.000010]"`; `[1e-7]` and `"[1.0E-7]"`.
-- These pairs differ: `"5.0"` and `"5"`; `{"a": [1, 2]}` and `{"a": [2, 1]}`, because a list inside a member compares
-  in order; `[1.0]` and `"[1]"`; `[1e-5]` and `"[1.0E-5]"`; `1e400` and `"Infinity"`; `"0.300000000000000010"` and
-  the number `0.300000000000000010`, which is the `Double` `0.3`.
+  `"+5"`, `"٥"`, and `5`; `0.0` and `-0.0`; `"X"` and `"x"`; `true` and `"TRUE"`; `{"a": 1}` and `{"a": 1.0}`;
+  `[1, 2]` and `[2, 1]`; `[1, 1]` and `[1]`; `[1e-5]` and `"[0.000010]"`; `[1e-7]` and `"[1.0E-7]"`.
+- These pairs differ: `"5.0"` and `"5"`; `["X"]` and `["x"]`; `{"a": 1}` and `{"a": "1"}`; `[true]` and `["true"]`;
+  `{"a": [1, 2]}` and `{"a": [2, 1]}`, because a list inside a member compares in order; `[1.0]` and `"[1]"`;
+  `[1e-5]` and `"[1.0E-5]"`; `1e400` and `"Infinity"`; `"0.300000000000000010"` and the number
+  `0.300000000000000010`, which is the `Double` `0.3`.
 - A number with more digits than a `Double` holds is the `Double` under every operator: `0.300000000000000010` equals
   `0.3` and is not greater than it, and `1e-400` is `0`. A number beyond the range orders against nothing.
 - The text of a list that R8 compares with a string keeps the order and repeats of the document, where legacy
@@ -229,11 +256,8 @@ Negative:
   leading-zero cases. A number and a string account for 27, among them `vm-*-decimal-string`, `vt1-*`,
   `x16-decimal-text-*`, and the `sp46` HEADER and GENERAL string cases. `r28reach-num-infinity-text` and
   `r28reach-num-negative-infinity-text` account for the last 2.
-- The agent answers 55 more goldens unlike legacy. 30 of them allow what legacy denies, and ADR-0097 R5 requires each
+- The agent answers 43 more goldens unlike legacy. 24 of them allow what legacy denies, and ADR-0097 R5 requires each
   of them to be named:
-  - R6, 12 goldens: `ol69-case-eq` and `-ne`, `on67-string-case-eq` and `-ne`, `ol69-number-text-eq` and `-ne`,
-    `ol69-member-text-number-eq` and `-ne`, `on67-number-text-eq` and `-ne`, `on67-list-number-text-eq` and `-ne`.
-    The `-eq` cases allow more.
   - R4 and R5 in `IS SUBSET`, 7 goldens: `vm-is-subset-strings-alone/upper-case-string`,
     `vm-is-not-subset-strings-alone/upper-case-string`, `h17-is-subset-004/p01`, `h17-is-not-subset-006/p01`,
     `v17-is-subset-038/p01`, `v17-is-not-subset-041/p01`, and `v16-is-subset-119/p01`. The `IS SUBSET` cases allow
@@ -248,7 +272,8 @@ Negative:
 
 Follow-ups:
 
-- The documentation of the condition language states that no comparison keeps case and that `MATCH` is the test with
-  case.
-- The executable specification sets its `agent` profile to these rules and accepts the 55 goldens.
+- The documentation of the condition language states that no comparison of two scalars keeps case, that two lists or
+  two objects compare exactly, and that `MATCH` is the test with case.
+- The executable specification sets its `agent` profile to these rules, `IS SUBSET` ignoring case among them, and
+  accepts the 43 goldens.
 - The text of the link to this record in ADR-0097 takes the new title when ADR-0097 is merged.

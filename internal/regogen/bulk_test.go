@@ -16,7 +16,6 @@ package regogen
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -761,42 +760,6 @@ func BenchmarkJSONPathOverALargeResource(b *testing.B) {
 	for b.Loop() {
 		if _, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value())); err != nil {
 			b.Fatalf("Eval: %v", err)
-		}
-	}
-}
-
-// An item of a bulk request with a value too big to compare fails, as the
-// request alone does, whether the module reads the value before evaluation
-// or at a path during it.
-func TestABulkItemWithAnIndexTooBigToLookUpFails(t *testing.T) {
-	for _, tc := range []struct{ condition, a, wrap string }{
-		{"resource.a CONTAINS ANY resource.b", `[["z"]]`, "%s"},
-		// the path comes second, so evaluation does not reach it
-		{"resource.x == '1' OR resource.a[0] CONTAINS ANY resource.b[0]", `[[["z"]]]`, "[%s]"},
-	} {
-		tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition)
-		m, err := Generate(tree, table(t), DefaultOptions())
-		if err != nil {
-			t.Fatalf("Generate: %v", err)
-		}
-		bulk, err := NewBulk(m, Request{Values: map[string]Resolved{}})
-		if err != nil {
-			t.Fatalf("NewBulk: %v", err)
-		}
-		for _, n := range []int{15, 16} {
-			elems := make([]string, n)
-			for i := range elems {
-				elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
-			}
-			b, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"x": "1", "a": ` + tc.a +
-				`, "b": ` + fmt.Sprintf(tc.wrap, "["+strings.Join(elems, ",")+"]") + `}}`))
-			if err != nil {
-				t.Fatalf("ReadBody: %v", err)
-			}
-			if _, err := bulk.Item(b); errors.Is(err, errIndexTooBig) != (n > 15) {
-				t.Errorf("Item of %d lists of four texts under %s: err = %v, want errIndexTooBig %v", n,
-					tc.condition, err, n > 15)
-			}
 		}
 	}
 }

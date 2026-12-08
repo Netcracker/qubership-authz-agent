@@ -22,7 +22,6 @@ package regogen
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -139,30 +138,27 @@ func TestRequestCostIsLinearInTheResource(t *testing.T) {
 				}
 				return strings.Join(elems, ",")
 			}},
-			// a list of four strings of numbers whose first leaf x writes as
-			// a number lacks a text where the index of y has one, so a
-			// lookup would scan the index; past 15 such lists of one shape
-			// the request fails instead. Every size holds 16 more lists, so
-			// that the request at size 1 fails too and the growth over it
-			// is the growth of a failing request. Lists on both sides of ==
-			// take about 30 KB each, so 8192 of them would exceed the budget
-			// of a request, and each list is five elements, so 2048 of them
-			// would exceed maxValueElements
+			// lists of four numbers that x and y write with a number and a
+			// string in other places, all equal by R5 and none equal by R6,
+			// since lists compare exactly. Lists on both sides of == take
+			// about 30 KB each, so 8192 of them would exceed the budget of a
+			// request, and each list is five elements, so 2048 of them would
+			// exceed maxValueElements
 			{"length of a list of lists with a text missing", 1024, func(n int, leaf string) string {
 				format := map[string]string{"x": `[0, "1", "2", "0e%d"]`, "y": `["0", "1", "2", "00e%d"]`}[leaf]
-				elems := make([]string, n+16)
+				elems := make([]string, n)
 				for i := range elems {
 					elems[i] = fmt.Sprintf(format, i)
 				}
 				return strings.Join(elems, ",")
 			}},
-			// lists of fourteen numbers of one shape with texts at as many
-			// sets of leaves; past 16 such sets the request fails, and every
-			// size holds 16 more lists. Each list is fifteen elements, so
-			// 1024 of them would exceed maxValueElements
+			// lists of fourteen numbers, each with numbers and strings of
+			// numbers at its own set of places, which lists compare exactly.
+			// Each list is fifteen elements, so 1024 of them would exceed
+			// maxValueElements
 			{"length of a list of lists with texts at other leaves", 512, func(n int, leaf string) string {
 				one := map[string]string{"x": "1", "y": "01"}[leaf]
-				elems := make([]string, n+16)
+				elems := make([]string, n)
 				for i := range elems {
 					// the last string tells every list of x from every list
 					// of y, where a number equals a string of its value
@@ -737,22 +733,17 @@ func evalBody(t *testing.T, m *Module, allow, maybe rego.PreparedEvalQuery, body
 }
 
 // evalRequest projects the request, subject groups included, and evaluates
-// allow and, for a denial, maybe, as the agent does; it returns allow, false
-// for a request that fails on a value too big to compare.
+// allow and, for a denial, maybe, as the agent does; it returns allow. A
+// request that fails, also on a value too big to look up, fails the test, so
+// a size measures a decided request and not a refused one.
 func evalRequest(t *testing.T, m *Module, allow, maybe rego.PreparedEvalQuery, req Request) bool {
 	t.Helper()
 	in, err := Project(m, req)
-	if errors.Is(err, errIndexTooBig) {
-		return false
-	}
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	ctx, v := in.Context(replayContext(t, in)), in.Value()
 	rs, err := allow.Eval(ctx, rego.EvalParsedInput(v))
-	if err != nil && strings.Contains(err.Error(), errIndexTooBig.Error()) {
-		return false
-	}
 	if err != nil {
 		t.Fatalf("Eval allow: %v", err)
 	}

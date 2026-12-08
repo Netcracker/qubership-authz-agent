@@ -176,9 +176,10 @@ type Record struct {
 	// eqIDs, subsetIDs).
 	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where the value is over a limit of recordLimits
-	// ([overLimits]), or where an index of it the module reads is too big to
-	// look up in linear time ([deepIndex.overShape]). The record then holds
-	// only its state and what [Record.err] names. Where the request carries the value, the request
+	// ([overLimits]), or where SubsetIDs of a value that is one for every
+	// resource of the request is too big to look up in linear time
+	// ([idIndex.overShape]). The record then holds only its state and what
+	// [Record.err] names. Where the request carries the value, the request
 	// fails with [Record.err]; any other value comes from a source, which then
 	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
 	// the permission scope).
@@ -215,14 +216,13 @@ type Input struct {
 	resource    jsonvalue.Value
 	docs        *regobuiltins.Documents
 	refs        []*Ref
-	// paths holds the record terms of the lazily read paths of resource
-	// whose index the module reads, which [Input.checkPaths] built and
-	// nc.resource_path returns. selections holds the value at each other
-	// lazily read path, which checkPaths selected to count its elements and
-	// from which nc.resource_path builds the record where evaluation reaches
-	// it.
-	paths      map[pathKey]*ast.Term
+	// selections holds the value at each lazily read path of resource,
+	// which [Input.checkPaths] selected to count its elements and from which
+	// nc.resource_path builds the record where evaluation reaches it. paths
+	// keeps each record it built, so that the queries of allow and maybe,
+	// each with its own built-in cache, build it once.
 	selections map[string]Resolved
+	paths      *pathRecords
 	// view is what the input of a bulk item shares with the other items that
 	// carry its resource ([Bulk.Item]); nil elsewhere.
 	view *resourceView
@@ -591,18 +591,11 @@ func record(r *Ref, v Resolved) Record {
 		!slices.Contains(r.domain.Classes, spectables.Class(rec.Class)) {
 		return Record{State: rec.State, Class: rec.Class, outsideKind: r.Kind}
 	}
-	for _, ix := range []struct {
-		field     string
-		overShape func() (string, bool)
-	}{
-		{fieldEqIndex, rec.EqIndex.overShape}, {fieldElementIndex, rec.ElementIndex.overShape},
-		{fieldSubsetIndex, rec.SubsetIndex.overShape}, {fieldEqIDs, rec.EqIDs.overShape},
-		{fieldSubsetIDs, rec.SubsetIDs.overShape},
-	} {
-		if !r.reads(ix.field) {
-			continue
-		}
-		if shape, over := ix.overShape(); over {
+	// EqIDs file each element under its exact deep, which has no texts, so
+	// only SubsetIDs can be over the bound; a value per item is looked up
+	// by its own item and is never refused for its index
+	if r.reads(fieldSubsetIDs) && !perItem(r) {
+		if shape, over := rec.SubsetIDs.overShape(); over {
 			big := Record{State: rec.State, TooBig: true}
 			big.tooBig.value, big.tooBig.shape = v.Value, shape
 			return big
@@ -681,13 +674,12 @@ type pathKey struct {
 }
 
 // checkPaths fails where the value at a lazily read path of the resource is
-// over a limit of recordLimits ([overLimits]), or has an index the
-// module reads that is too big to look up. It keeps the record of each path
-// whose index the module reads, and the selected value of every other path,
-// so that nc.resource_path does not select a path again and builds no record
-// that evaluation does not reach. The module reads the record of a path only
-// where evaluation reaches it, so without the check an alternative of an OR
-// ahead of it would decide whether the request fails.
+// over a limit of recordLimits ([overLimits]). It keeps the selected value of
+// every path, so that nc.resource_path does not select a path again and
+// builds no record that evaluation does not reach. The module reads the
+// record of a path only where evaluation reaches it, so without the check an
+// alternative of an OR ahead of it would decide whether the request fails. A
+// path is a value per item, so no index of it is too big to look up.
 func (in *Input) checkPaths() error {
 	for _, r := range in.refs {
 		if r.Path == "" {
@@ -699,22 +691,16 @@ func (in *Input) checkPaths() error {
 			continue
 		}
 		v := selection(in.resource, p)
-		if !r.reads(fieldEqIndex, fieldElementIndex, fieldSubsetIndex, fieldEqIDs, fieldSubsetIDs) &&
-			overLimits(v.Value, recordLimits) == withinLimits {
-			if in.selections == nil {
-				in.selections = map[string]Resolved{}
-			}
-			in.selections[r.Path] = v
-			continue
+		if over := overLimits(v.Value, recordLimits); over != withinLimits {
+			big := Record{State: string(v.State), TooBig: true}
+			big.tooBig.over = over
+			return big.err(r.ID)
 		}
-		rec := record(&Ref{Kind: spectables.KindResJSONPath, read: r.read}, v)
-		if err := rec.err(r.ID); err != nil {
-			return err
+		if in.selections == nil {
+			in.selections = map[string]Resolved{}
+			in.paths = &pathRecords{m: map[pathKey]*ast.Term{}}
 		}
-		if in.paths == nil {
-			in.paths = map[pathKey]*ast.Term{}
-		}
-		in.paths[pathKey{r.Path, r.read}] = rec.term()
+		in.selections[r.Path] = v
 	}
 	return nil
 }

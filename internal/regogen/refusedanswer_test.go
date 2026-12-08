@@ -31,8 +31,8 @@ import (
 )
 
 // refusedValueOf returns a value the agent refuses, a JSON list whose
-// elements item makes of lists, such as {"id": list}.
-type refusedValueOf func(item func(list string) string) string
+// elements item makes of values, such as {"id": value}.
+type refusedValueOf func(item func(value string) string) string
 
 // manyElementLists is a list of 16 lists of 700 distinct numbers, a value of
 // more than maxValueElements elements whose index is small.
@@ -48,12 +48,12 @@ func manyElementLists(item func(list string) string) string {
 	return "[" + strings.Join(elems, ",") + "]"
 }
 
-// tooBigLists is a list of 16 lists whose elements are equal and written
-// differently, a value whose index is too big to look up ([maxLookup]).
-func tooBigLists(item func(list string) string) string {
+// tooBigSpellings is a list of 16 strings that spell 0 differently, a value
+// whose index is too big to look up on the left of IS SUBSET ([maxLookup]).
+func tooBigSpellings(item func(value string) string) string {
 	elems := make([]string, 16)
 	for i := range elems {
-		elems[i] = item(fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i))
+		elems[i] = item(fmt.Sprintf(`"0e%d"`, i))
 	}
 	return "[" + strings.Join(elems, ",") + "]"
 }
@@ -69,9 +69,14 @@ func tooBigLists(item func(list string) string) string {
 // the projection, and the mapping tables, which make no call, also where two
 // comparisons read them. The refusal is
 // counted under the tenant of the request. The same source with a value it
-// can read counts no refusal.
+// can read counts no refusal. Only a value one for every item of a bulk, on
+// the left of IS SUBSET, has an index that can be too big, so a PIP whose
+// call sends the item's resource, and a pass of the scope, which differ per
+// item, are never refused for index ([TestAValuePerItemIsNeverRefusedForItsIndex]).
 func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
-	plain := func(list string) string { return list }
+	plain := func(value string) string { return value }
+	perItem := map[string]bool{"the answer of a GENERAL PIP": true, "a pass of the permission scope": true,
+		"a pass of the permission scope, read by two items of a bulk request": true}
 	for _, tc := range []struct {
 		name, pip string
 		calls     float64
@@ -98,7 +103,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW",
-				"resource.a CONTAINS ANY subject.entitledResources.of('order').as('owner')", ""), table(t), DefaultOptions())
+				"subject.entitledResources.of('order').as('owner') IS SUBSET resource.a", ""), table(t), DefaultOptions())
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
@@ -132,7 +137,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 			if refused != nil {
 				g = resolved(t, "VALUE", refused(plain))
 			}
-			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == subject.g",
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g IS SUBSET resource.a",
 				`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`), table(t), DefaultOptions())
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
@@ -146,7 +151,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 			if refused != nil {
 				perms = refused(plain)
 			}
-			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == subject.permissions",
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.permissions IS SUBSET resource.a",
 				mapping(`{"subject.roles": {"admin": `+perms+`}}`, `null`)), table(t), DefaultOptions())
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
@@ -166,7 +171,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 					perms = refused(plain)
 				}
 				m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW",
-					"resource.a == subject.permissions OR resource.b CONTAINS ANY subject.permissions",
+					"subject.permissions IS SUBSET resource.a OR resource.b CONTAINS ANY subject.permissions",
 					mapping(`{"subject.roles": {"admin": `+perms+`}}`, `null`)), table(t), DefaultOptions())
 				if err != nil {
 					t.Fatalf("Generate: %v", err)
@@ -185,7 +190,10 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 		for _, kind := range []struct {
 			reason  string
 			refused refusedValueOf
-		}{{"", nil}, {regobuiltins.RefusedIndex, tooBigLists}, {regobuiltins.RefusedTooBigValue, manyElementLists}} {
+		}{{"", nil}, {regobuiltins.RefusedIndex, tooBigSpellings}, {regobuiltins.RefusedTooBigValue, manyElementLists}} {
+			if kind.reason == regobuiltins.RefusedIndex && perItem[tc.name] {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s, refused for %q", tc.name, kind.reason), func(t *testing.T) {
 				pipLog := regobuiltins.NewPIPLog(nil)
 				tc.decide(t, kind.refused, &regobuiltins.HTTP{Token: own, Log: pipLog})
@@ -211,6 +219,72 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A value that differs per item of a bulk request is looked up by its own
+// item, so no index of it is refused, also on the left of IS SUBSET with 16
+// spellings of 0, where a value shared by the items would be refused: the
+// answer of a GENERAL PIP whose call sends the item's resource, for a single
+// request and for an item of a bulk, and a pass of the permission scope. The
+// comparison holds, as 0 is in the resource's list, and no refusal is
+// counted.
+func TestAValuePerItemIsNeverRefusedForItsIndex(t *testing.T) {
+	sixteen := tooBigSpellings(func(value string) string { return value })
+	const body = `{"operation": "read", "type": "doc", "resource": {"a": "r1", "b": [0]}}`
+	for _, tc := range []struct {
+		name, pip string
+		allow     func(t *testing.T, h *regobuiltins.HTTP) bool
+	}{
+		{"the answer of a GENERAL PIP, single", "subject.g", func(t *testing.T, h *regobuiltins.HTTP) bool {
+			b, pq, eh := echoBulk(t, "subject.g IS SUBSET resource.b", func(string) string { return sixteen })
+			h.Transport = eh.Transport
+			return evalSingle(t, pq, b, requestContext(h), body)
+		}},
+		{"the answer of a GENERAL PIP, an item of a bulk", "subject.g", func(t *testing.T, h *regobuiltins.HTTP) bool {
+			b, pq, eh := echoBulk(t, "subject.g IS SUBSET resource.b", func(string) string { return sixteen })
+			h.Transport = eh.Transport
+			return evalBulkItem(t, pq, b, requestContext(h), body)
+		}},
+		{"a pass of the permission scope", ScopePIP, func(t *testing.T, h *regobuiltins.HTTP) bool {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain", "values": ` +
+					tooBigSpellings(func(id string) string { return `{"id": ` + id + `}` }) + `}]}]}]}`))
+			}))
+			t.Cleanup(srv.Close)
+			tree := iterateTree(t, "DENY_UNLESS_PERMIT", "subject.permissionScope.domain IS SUBSET resource.a")
+			tree.PIPs = append(tree.PIPs, &policyir.PIP{Name: ScopePIP, Type: policyir.PIPPermissionScope, URL: srv.URL})
+			m, err := Generate(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			ctx := requestContext(h)
+			req := Request{Tenant: "t1", Body: Body{Operation: "read", ResourceType: "doc"},
+				Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`), keyA: resolved(t, "VALUE", `[0]`)}}
+			if req.Scope = m.ReadScope(ctx, &req); req.Scope.Failed {
+				t.Fatalf("ReadScope failed, want the scope the service answered")
+			}
+			in, err := Project(m, req)
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			rs, err := allowQuery(t, m).Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				t.Fatalf("Eval: %v", err)
+			}
+			return len(rs) == 1 && rs[0].Expressions[0].Value == true
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pipLog := regobuiltins.NewPIPLog(nil)
+			if !tc.allow(t, &regobuiltins.HTTP{Token: own, Log: pipLog}) {
+				t.Errorf("allow over 16 spellings of 0 IS SUBSET [0] = false, want true")
+			}
+			if got := refusedCount(t, pipLog, "t1", tc.pip, regobuiltins.RefusedIndex); got != 0 {
+				t.Errorf("authz_agent_pip_answers_refused_total{tenant=\"t1\", pip=%q, reason=%q} = %v, want 0",
+					tc.pip, regobuiltins.RefusedIndex, got)
+			}
+		})
 	}
 }
 

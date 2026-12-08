@@ -28,23 +28,24 @@ import (
 	"authz-agent/internal/legacyvalue"
 )
 
-// Two lists or two objects are equal when their members are equal pairwise,
-// and two scalars by the rule of eqtokens.go, at any depth (ADR-0083 R5, R6).
-// That rule is not transitive, so no key of a whole value gives it. A value
-// is written instead as a deep: its shape and its texts.
+// Two scalars are equal by the rule of eqtokens.go, which ignores case and
+// lets a number equal a string of its value (ADR-0083 R2 to R5). That rule
+// is not transitive, so no key of a scalar gives it. Two lists or two objects
+// are equal exactly: in the same shape, a number with a number of the same
+// value, and a string, a boolean, or null only with itself, case included
+// (R6). A value is written as a deep: its shape and its texts.
 //
-//	shape  the value with a number and a string that BigDecimal reads as #
-//	       and its value, any other string and a boolean as t: and the
-//	       folded text quoted, null as null, a list in order, and an object
-//	       by its member names with case, in name order
-//	texts  the folded text of each string that BigDecimal reads, by the
-//	       ordinal of its leaf in the shape
+//	shape  a number, and a string that BigDecimal reads, as # and its value;
+//	       any other string and a boolean as t: and the folded text quoted;
+//	       null as null; a list or an object exactly (exactOf)
+//	texts  for a string that BigDecimal reads, its folded text under the
+//	       key "0"; no other deep has texts
 //
-// Two deeps are equal when their shapes are equal and, at each leaf that is a
-// string in both, their texts are equal: "5.0" and 5 share the shape #5, and
-// "5.0" and "5.00" differ in their texts. A number beyond the range of a
-// double has the value Infinity, and the string "Infinity", which BigDecimal
-// does not read, has the shape t:"infinity".
+// Two deeps are equal when their shapes are equal and, where both have a
+// text, their texts are: "5.0" and 5 share the shape #5, and "5.0" and
+// "5.00" differ in their texts. A number beyond the range of a double has the
+// value Infinity, and the string "Infinity", which BigDecimal does not read,
+// has the shape t:"infinity".
 type deep struct {
 	shape string
 	texts map[string]string
@@ -52,15 +53,37 @@ type deep struct {
 
 // deepOf returns the deep of v; num gives the value of a number.
 func deepOf(v jsonvalue.Value, num numberValue) deep {
-	var b strings.Builder
-	d := deep{}
-	leaf := 0
-	writeDeep(&b, v, num, &d, &leaf)
-	d.shape = b.String()
-	return d
+	switch x := v.(type) {
+	case []jsonvalue.Value, *jsonvalue.Object:
+		return exactOf(x, num)
+	case nil:
+		return deep{shape: "null"}
+	case bool:
+		return deep{shape: textShape(strconv.FormatBool(x))}
+	case jsonvalue.Number:
+		return deep{shape: "#" + num(x)}
+	case string:
+		if n, ok := jsonvalue.ParseBigDecimal(x); ok {
+			return deep{shape: "#" + n.String(), texts: map[string]string{"0": legacyvalue.Fold(x)}}
+		}
+		return deep{shape: textShape(x)}
+	}
+	panic(fmt.Sprintf("regogen: %T is not a Value", v))
 }
 
-func writeDeep(b *strings.Builder, v jsonvalue.Value, num numberValue, d *deep, leaf *int) {
+// exactOf returns the deep of v that equals only the deep of a value of the
+// same shape: a list in order, an object by its member names with case in
+// name order, a number as # and its value, a string as s: and its text
+// quoted with case, a boolean as b: and its text, and null as null. It has
+// no texts. A list or an object, and an element of a list == compares, is
+// written so (ADR-0083 R6).
+func exactOf(v jsonvalue.Value, num numberValue) deep {
+	var b strings.Builder
+	writeExact(&b, v, num)
+	return deep{shape: b.String()}
+}
+
+func writeExact(b *strings.Builder, v jsonvalue.Value, num numberValue) {
 	switch x := v.(type) {
 	case []jsonvalue.Value:
 		b.WriteByte('[')
@@ -68,10 +91,9 @@ func writeDeep(b *strings.Builder, v jsonvalue.Value, num numberValue, d *deep, 
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			writeDeep(b, e, num, d, leaf)
+			writeExact(b, e, num)
 		}
 		b.WriteByte(']')
-		return
 	case *jsonvalue.Object:
 		b.WriteByte('{')
 		for i, k := range slices.Sorted(slices.Values(x.Keys())) {
@@ -81,32 +103,20 @@ func writeDeep(b *strings.Builder, v jsonvalue.Value, num numberValue, d *deep, 
 			b.WriteString(strconv.Quote(k))
 			b.WriteByte(':')
 			e, _ := x.Get(k)
-			writeDeep(b, e, num, d, leaf)
+			writeExact(b, e, num)
 		}
 		b.WriteByte('}')
-		return
-	}
-	switch x := v.(type) {
 	case nil:
 		b.WriteString("null")
 	case bool:
-		b.WriteString(textShape(strconv.FormatBool(x)))
+		b.WriteString("b:" + strconv.FormatBool(x))
 	case jsonvalue.Number:
 		b.WriteString("#" + num(x))
 	case string:
-		if n, ok := jsonvalue.ParseBigDecimal(x); ok {
-			b.WriteString("#" + n.String())
-			if d.texts == nil {
-				d.texts = map[string]string{}
-			}
-			d.texts[strconv.Itoa(*leaf)] = legacyvalue.Fold(x)
-		} else {
-			b.WriteString(textShape(x))
-		}
+		b.WriteString("s:" + strconv.Quote(x))
 	default:
 		panic(fmt.Sprintf("regogen: %T is not a Value", x))
 	}
-	*leaf++
 }
 
 // textShape is the shape of a text that BigDecimal does not read.
@@ -129,22 +139,17 @@ func stringAlias(s string) deep { return deep{shape: "x:" + strconv.Quote(legacy
 //
 // A deep a equals a deep m of its shape when they agree on the texts of the
 // leaves both have texts at, the leaves of m's group where a has a text. A
-// group of at most maxSubsetLeaves leaves holds the texts of its deeps at
-// every subset of its leaves, so a lookup is one probe per group. A larger
-// group holds them at all its leaves only, and a lookup where a lacks a text
-// at one of them scans the group. Matching texts where either side may lack
-// one has no lookup that is linear in general, so what one lookup in a shape
-// reads, its groups and the deeps it may scan, is bounded
-// ([deepIndex.overShape]).
+// group holds the texts of its deeps at every subset of its leaves, so a
+// lookup is one probe per group. A deep has a text at the leaf "0" or none,
+// so a shape has at most one group.
 //
 // The groups of an [idIndex] carry with each texts the ids of the elements
 // whose deeps have them.
 type deepIndex map[string][]*textGroup
 
 // textGroup holds the deeps that have texts at the same leaves. by maps the
-// join of a subset of the leaves to the entries of the deeps at that subset,
-// by the join of their texts: every subset for a group of at most
-// maxSubsetLeaves leaves, the whole set for a larger one.
+// join of each subset of the leaves to the entries of the deeps at that
+// subset, by the join of their texts.
 type textGroup struct {
 	leaves []string
 	by     map[string]map[string]*textEntry
@@ -158,12 +163,9 @@ type textEntry struct {
 	ids   []int
 }
 
-// maxSubsetLeaves bounds a deep index of a request's value: the leaves of a
-// group whose subsets it holds.
-const maxSubsetLeaves = 3
-
-// maxLookup bounds a deep index of a request's value: the groups and scanned
-// deeps one lookup in a shape reads.
+// maxLookup bounds the steps of one lookup in a shape of an [idIndex]: one
+// for its group, or for the shape where it has no group, and one per id it
+// returns ([idIndex.overShape]).
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxLookup = 16
@@ -189,12 +191,6 @@ func (ix deepIndex) add(d deep) {
 // element id id unless id is negative. d has texts.
 func (ix deepIndex) file(d deep, id int) {
 	gs := ix[d.shape]
-	if len(gs) > maxLookup {
-		// the index is over the bound of a lookup ([deepIndex.overShape])
-		// and is never read; looking the group up would cost the number of
-		// groups per deep
-		return
-	}
 	leaves := slices.Sorted(maps.Keys(d.texts))
 	i := slices.IndexFunc(gs, func(g *textGroup) bool { return slices.Equal(g.leaves, leaves) })
 	if i < 0 {
@@ -203,10 +199,6 @@ func (ix deepIndex) file(d deep, id int) {
 		i = len(gs) - 1
 	}
 	g := gs[i]
-	if len(leaves) > maxSubsetLeaves {
-		g.put(leaves, d, id)
-		return
-	}
 	for mask := range 1 << len(leaves) {
 		var sub []string
 		for j, l := range leaves {
@@ -258,7 +250,7 @@ func (ix deepIndex) has(d deep) bool {
 
 // find returns the entries of g whose texts agree with d at the leaves both
 // have texts at: one probe of the texts of d at the leaves of g where d has
-// texts, or, where g holds no such subset, a scan of g.
+// texts.
 func (g *textGroup) find(d deep) []*textEntry {
 	var sub, texts []string
 	for _, l := range g.leaves {
@@ -266,36 +258,10 @@ func (g *textGroup) find(d deep) []*textEntry {
 			sub, texts = append(sub, l), append(texts, x)
 		}
 	}
-	if at, ok := g.by[textsKey(sub)]; ok {
-		if e, hit := at[textsKey(texts)]; hit {
-			return []*textEntry{e}
-		}
-		return nil
+	if e, hit := g.by[textsKey(sub)][textsKey(texts)]; hit {
+		return []*textEntry{e}
 	}
-	var out []*textEntry
-	for _, e := range g.by[textsKey(g.leaves)] {
-		agree := true
-		for j, l := range g.leaves {
-			if x, ok := d.texts[l]; ok && x != e.texts[j] {
-				agree = false
-				break
-			}
-		}
-		if agree {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-// overShape returns the least shape of ix whose lookup may read more than
-// maxLookup groups and scanned deeps, and whether there is one; a value of a
-// request that holds such an index fails. A lookup reads every group of the
-// shape, and scans the deeps of a group of more than maxSubsetLeaves leaves.
-// A list whose elements of one shape spell their numbers alike has one group
-// per shape.
-func (ix deepIndex) overShape() (string, bool) {
-	return leastOver(maps.Keys(ix), func(shape string) int { return ix.lookupCost(ix[shape], false) })
+	return nil
 }
 
 // leastOver returns the least of shapes whose cost is over maxLookup, so
@@ -323,21 +289,13 @@ func sharingShape(v jsonvalue.Value, shape string) []jsonvalue.Value {
 	return out
 }
 
-// lookupCost is what one lookup in a shape whose groups are gs reads: each
-// group, and the entries of a group of more than maxSubsetLeaves leaves,
-// which it scans, or, where ids is set, every id filed in a group, which it
-// may return.
-func (deepIndex) lookupCost(gs []*textGroup, ids bool) int {
+// idsCost is what one lookup in a shape whose groups are gs may read: each
+// group, and every id filed in it, which it may return.
+func idsCost(gs []*textGroup) int {
 	read := len(gs)
 	for _, g := range gs {
-		full := g.by[textsKey(g.leaves)]
-		switch {
-		case ids:
-			for _, e := range full {
-				read += len(e.ids)
-			}
-		case len(g.leaves) > maxSubsetLeaves:
-			read += len(full)
+		for _, e := range g.by[textsKey(g.leaves)] {
+			read += len(e.ids)
 		}
 	}
 	return read
@@ -411,14 +369,15 @@ func indexDeeps(e jsonvalue.Value, num numberValue) []deep {
 	return []deep{deepOf(e, num)}
 }
 
-// eqElements returns the deeps of the elements of a list, null included, or
-// of an object as the one element, and their index: == compares two lists as
-// sets of elements and two objects as one element each (ADR-0083 R6).
+// eqElements returns the exact deeps of the elements of a list, null
+// included, or of an object as the one element, and their index: == compares
+// two lists as sets of elements and two objects as one element each, exactly
+// (ADR-0083 R6).
 func eqElements(v jsonvalue.Value, num numberValue) ([]deep, deepIndex) {
 	ds := []deep{}
 	ix := deepIndex{}
 	for _, e := range asList(v) {
-		d := deepOf(e, num)
+		d := exactOf(e, num)
 		ds = append(ds, d)
 		ix.add(d)
 	}
@@ -518,9 +477,8 @@ func deepMiss(a, ix string) string { return "not " + deepHit(a, ix) }
 const deepHitName = "deep_hit"
 
 // deepFunctions is the Rego text of the functions deepHit calls, which a
-// module holds where it calls them. The first clause of deep_group_hit probes
-// the texts at the leaves where the deep has texts, the second scans a large
-// group, as deepIndex.has does.
+// module holds where it calls them. deep_group_hit probes the texts at the
+// leaves where the deep has texts, as deepIndex.has does.
 const deepFunctions = `
 deep_hit(a, ix) if {
 	some g in object.get(ix, a[0], [])
@@ -530,12 +488,6 @@ deep_hit(a, ix) if {
 deep_group_hit(t, g) if {
 	s := [i | some i in g[0]; t[i]]
 	g[1][s][[t[i] | some i in s]]
-}
-
-deep_group_hit(t, g) if {
-	not g[1][[i | some i in g[0]; t[i]]]
-	some k in g[1][g[0]]
-	every j, l in g[0] { object.get(t, l, k[j]) == k[j] }
 }
 `
 

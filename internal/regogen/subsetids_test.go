@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -84,32 +85,80 @@ func TestTheIndexOfASharedListAnswersAsTheWalkOfIt(t *testing.T) {
 	}
 }
 
-// A shared list whose elements have one shape and numeric strings at
-// differing positions makes a group per set of positions. The index stops
-// adding groups to a shape once a lookup there would read more than
-// maxLookup, so building it stays linear in the list, and the request that
-// holds the list fails as too big.
-func TestTheIndexOfASharedListStopsGrowingAShapePastTheLookupLimit(t *testing.T) {
-	const width, n = 14, 2048
-	var items []jsonvalue.Value
-	for i := range n {
-		var e []jsonvalue.Value
-		for j := range width {
-			if i>>j&1 == 1 {
-				e = append(e, "1")
-			} else {
-				e = append(e, jsonvalue.Number("1"))
-			}
+// Strings that spell one number differently are filed under one shape with
+// an id each, and a lookup of the number reads the group and every id: the
+// index of maxLookup such strings is too big, and of one fewer is not. A list
+// nested in an element adds no id to the shape of the number, since it
+// compares exactly.
+func TestTheIndexOfASharedListCountsTheSpellingsOfOneNumber(t *testing.T) {
+	spellings := func(n int) []jsonvalue.Value {
+		l := []jsonvalue.Value{"1"}
+		for i := range n - 1 {
+			l = append(l, "1."+strings.Repeat("0", i+1))
 		}
-		items = append(items, e)
+		// a list of the number adds no id to its shape
+		return append(l, []jsonvalue.Value{"1", "1.0"})
 	}
-	ix := eqIDs(items, inputNumberValue)
-	if !ix.tooBig() {
-		t.Fatalf("eqIDs of %d lists with differing numeric-string positions: tooBig() = false, want true", n)
+	for _, tc := range []struct {
+		n    int
+		want bool
+	}{{maxLookup - 1, false}, {maxLookup, true}} {
+		if got := subsetIDs(spellings(tc.n), inputNumberValue).tooBig(); got != tc.want {
+			t.Errorf("subsetIDs of %d spellings of 1: tooBig() = %v, want %v", tc.n, got, tc.want)
+		}
+		// the number 1 written as a number in place of one string
+		mixed := append(spellings(tc.n-1), jsonvalue.Number("1"))
+		if got := subsetIDs(mixed, inputNumberValue).tooBig(); got != tc.want {
+			t.Errorf("subsetIDs of %d spellings of 1, one of them the number 1: tooBig() = %v, want %v",
+				tc.n, got, tc.want)
+		}
 	}
-	for shape, gs := range ix.groups {
-		if len(gs) > maxLookup+1 {
-			t.Errorf("shape %q holds %d groups, want at most %d", shape, len(gs), maxLookup+1)
+}
+
+// Two strings of a number that differ only in case, such as "0e1" and
+// "0E1", fold to one text and share an id, so 16 strings of 8 such pairs are
+// 8 spellings, below the limit, where 16 strings of other texts are over it.
+func TestTheIndexOfASharedListCountsSpellingsIgnoringCase(t *testing.T) {
+	pairs := make([]jsonvalue.Value, 0, maxLookup)
+	for i := range maxLookup / 2 {
+		pairs = append(pairs, fmt.Sprintf("0e%d", i), fmt.Sprintf("0E%d", i))
+	}
+	if subsetIDs(pairs, inputNumberValue).tooBig() {
+		t.Errorf("subsetIDs of %d strings of 0 that differ in pairs only in case: tooBig() = true, want false", len(pairs))
+	}
+	distinct := make([]jsonvalue.Value, 0, maxLookup)
+	for i := range maxLookup {
+		distinct = append(distinct, fmt.Sprintf("0e%d", i))
+	}
+	if !subsetIDs(distinct, inputNumberValue).tooBig() {
+		t.Errorf("subsetIDs of %d strings of 0 of other texts: tooBig() = false, want true", len(distinct))
+	}
+}
+
+// Lists that differ only in the case of their strings share a folded
+// structure text and have no number among them, so their ids are bare: the
+// index of maxLookup such lists is too big, and of one fewer is not, as for
+// spellings of one number.
+func TestTheIndexOfASharedListCountsListsThatDifferInCase(t *testing.T) {
+	lists := func(n int) []jsonvalue.Value {
+		var l []jsonvalue.Value
+		for i := range n {
+			s := []byte("aaaa")
+			for j := range s {
+				if i>>j&1 == 1 {
+					s[j] = 'A'
+				}
+			}
+			l = append(l, []jsonvalue.Value{string(s)})
+		}
+		return l
+	}
+	for _, tc := range []struct {
+		n    int
+		want bool
+	}{{maxLookup - 1, false}, {maxLookup, true}} {
+		if got := subsetIDs(lists(tc.n), inputNumberValue).tooBig(); got != tc.want {
+			t.Errorf("subsetIDs of %d lists that differ in case: tooBig() = %v, want %v", tc.n, got, tc.want)
 		}
 	}
 }
@@ -208,7 +257,7 @@ func TestTheLookupsOfAListComparisonAnswerAsItsWalk(t *testing.T) {
 			rea, ri := eqElements(w, inputNumberValue)
 			eids := eqIDs(v, inputNumberValue)
 			rx := elementIndex(w, inputNumberValue, true)
-			if rb.tooBig() || ids.tooBig() || ri.tooBig() || eids.tooBig() || rx.tooBig() {
+			if ids.tooBig() || eids.tooBig() {
 				continue
 			}
 			checked++
@@ -263,13 +312,6 @@ func TestTheLookupsOfAListComparisonAnswerAsItsWalk(t *testing.T) {
 	if checked < len(lists)*len(lists)/2 {
 		t.Errorf("checked %d pairs of %d lists, want at least half of the pairs", checked, len(lists))
 	}
-}
-
-// tooBig reports whether ix has a shape over the bound of a lookup
-// ([deepIndex.overShape]).
-func (ix deepIndex) tooBig() bool {
-	_, over := ix.overShape()
-	return over
 }
 
 // tooBig reports whether ix has a shape over the bound of a lookup

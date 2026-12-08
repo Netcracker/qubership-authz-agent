@@ -39,15 +39,15 @@ func TestLeastOverNamesTheLeastShapeOverTheLimitInAnyOrder(t *testing.T) {
 }
 
 // The 400 for a value with two shapes over the lookup limit, sixteen strings
-// that spell 0 and sixteen one-element lists of them, names the elements of
-// the least shape, the strings, on every run.
+// that spell 1 and sixteen that spell 0, names the elements of the least
+// shape, the spellings of 0, on every run.
 func TestTheErrorOfAValueWithTwoShapesOverTheLimitNamesTheLeastOne(t *testing.T) {
 	var elems []string
 	for i := range maxLookup {
-		elems = append(elems, fmt.Sprintf(`["0e%d"]`, i), fmt.Sprintf(`"0e%d"`, i))
+		elems = append(elems, fmt.Sprintf(`"1.%s"`, strings.Repeat("0", i+1)), fmt.Sprintf(`"0e%d"`, i))
 	}
 	value := "[" + strings.Join(elems, ", ") + "]"
-	m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.t == resource.a",
+	m, err := Generate(tenantWithSetAndPIPs(t, "PERMIT_UNLESS_DENY", "DENY", "subject.t IS SUBSET resource.a",
 		`{"name": "subject.t", "pipType": "TOKEN", "claim": "t"}`), table(t), DefaultOptions())
 	if err != nil {
 		t.Fatalf("Generate: %v", err)

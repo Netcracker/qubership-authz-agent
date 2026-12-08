@@ -284,7 +284,6 @@ var notListed = map[string]string{
 	"internal/jsonvalue.maxExponent":                           "the exponent of a decimal, far past any value a client or a policy writes",
 	"internal/regobuiltins.maxPaths":                           "a cache of compiled paths that empties when full; nothing fails",
 	"internal/regogen.maxEscaped":                              "an ID in a comment of the generated module",
-	"internal/regogen.maxSubsetLeaves":                         "a choice of the index of a request's value; nothing fails",
 	"internal/regogen.maxPlainClauses":                         "a choice of how the generated module evaluates a factor; nothing fails",
 	"internal/regogen/spectables.maxProblems":                  "the problems one load of the embedded specification table reports",
 	"internal/tenant.maxResponseBytes":                         "a package no binary imports",

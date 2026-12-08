@@ -367,8 +367,8 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 	}
 	if (op == spectables.OpIn || op == spectables.OpContains || op == spectables.OpEQ) &&
 		cl == spectables.ClassObject && cr == spectables.ClassObject && lref && rref {
-		// two objects are equal by their members: the same names, each value
-		// equal, a list inside in order (ADR-0083 R6)
+		// two objects are equal exactly: the same names, each value equal
+		// exactly, a list inside in order (ADR-0083 R6)
 		t, f := b.eqStructures(L, R, net)
 		// IN and CONTAINS reach the comparison through object_eq, == through
 		// eq
@@ -413,8 +413,8 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 	case spectables.OpEQ:
 		// a null element is an element of the set too
 		if isListClass(cl) && isListClass(cr) && lref && rref {
-			// two lists are equal as sets of elements, each compared by
-			// value (ADR-0083 R6)
+			// two lists are equal as sets of elements, each compared
+			// exactly (ADR-0083 R6)
 			t, f := b.eqStructures(L, R, net)
 			return out(spectables.RuleListEq, t, f)
 		}

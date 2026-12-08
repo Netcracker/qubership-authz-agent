@@ -219,20 +219,21 @@ func TestTheEntitlementsServiceIsNotCalledWithoutAToken(t *testing.T) {
 	}
 }
 
-// An answer of the entitlements service too big to look up reads as a
-// failed call, in either order of an OR, rather than failing the request:
-// the true alternative allows, and alone the operand denies.
+// An answer of the entitlements service too big to look up on the left of IS
+// SUBSET reads as a failed call, in either order of an OR, rather than
+// failing the request: the true alternative allows, and alone the operand
+// denies, though the answer is a subset of the resource's list.
 func TestAnEntitlementsAnswerTooBigToLookUpReadsAsAFailedCall(t *testing.T) {
 	ids := make([]string, 16)
 	for i := range ids {
-		ids[i] = fmt.Sprintf(`{"resourceId": ["1", "2", "3", "0e%d"]}`, i)
+		ids[i] = fmt.Sprintf(`{"resourceId": "0e%d"}`, i)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"entitlements": [{"resourceType": "order", "references": [{"name": "owner",
 			"resources": [` + strings.Join(ids, ",") + `]}]}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	const ent = "resource.a CONTAINS ANY subject.entitledResources.of('order').as('owner')"
+	const ent = "subject.entitledResources.of('order').as('owner') IS SUBSET resource.a"
 	for _, tc := range []struct {
 		condition string
 		want      bool
@@ -247,7 +248,7 @@ func TestAnEntitlementsAnswerTooBigToLookUpReadsAsAFailedCall(t *testing.T) {
 			t.Fatalf("Generate: %v", err)
 		}
 		req := Request{Entitlements: srv.URL, Body: Body{Operation: "read", ResourceType: "doc", HasResource: true,
-			Resource: mustDecode(t, `{"x": "1", "a": [["z"]]}`)},
+			Resource: mustDecode(t, `{"x": "1", "a": [0]}`)},
 			Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
 		m.Resolve(req.Body, req.Values)
 		m.ResolveSubject(&req)

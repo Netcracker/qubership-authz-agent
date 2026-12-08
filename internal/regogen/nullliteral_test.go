@@ -15,13 +15,11 @@
 package regogen
 
 import (
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
-	"authz-agent/internal/badrequest"
 	"authz-agent/internal/policyir"
 )
 
@@ -173,60 +171,6 @@ func TestTheParserKeepsResourceNullApartFromTheNullLiteral(t *testing.T) {
 				failure = fmt.Sprintf("ParseCondition(%q) equals ParseCondition(%q): %+v", tc.path, tc.literal, path)
 			}
 			known.report(t, t.Name(), failure)
-		})
-	}
-	known.checkListed(t, t.Name()+"/")
-}
-
-// A value the caller sent that is too big to look up fails the request with
-// a [badrequest.Error] wrapping errIndexTooBig, whichever operand reads it:
-// the null operand, which reads the member null of the resource, the path
-// resource.null, or another path. Both a single request and an item of a
-// bulk request fail so.
-func TestAValueTooBigToLookUpUnderNullIsABadRequest(t *testing.T) {
-	known := loadKnownFailures(t, "c16")
-	elems := make([]string, 16)
-	for i := range elems {
-		elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
-	}
-	big := "[" + strings.Join(elems, ",") + "]"
-	for _, tc := range []struct{ name, cond, member string }{
-		{"the null operand on the right of ==", "resource.a == null", "null"},
-		{"the null operand on the right of IS SUBSET", "resource.a IS SUBSET null", "null"},
-		{"the null operand on the right of CONTAINS ANY", "resource.a CONTAINS ANY null", "null"},
-		{"the path resource.null", "resource.a == resource.null", "null"},
-		{"another path", "resource.a == resource.b", "b"},
-	} {
-		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": [["z"]], "` +
-			tc.member + `": ` + big + `}}`))
-		if err != nil {
-			t.Fatalf("ReadBody: %v", err)
-		}
-		m, err := Generate(tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", tc.cond), table(t), DefaultOptions())
-		if err != nil {
-			t.Fatalf("Generate(%s): %v", tc.cond, err)
-		}
-		check := func(err error) string {
-			var br *badrequest.Error
-			if !errors.As(err, &br) || !errors.Is(err, errIndexTooBig) {
-				return fmt.Sprintf("%s with a big list under %s: err = %v, want a badrequest.Error wrapping "+
-					"errIndexTooBig", tc.cond, tc.member, err)
-			}
-			return ""
-		}
-		t.Run(tc.name+"/request", func(t *testing.T) {
-			req := Request{Body: body, Values: map[string]Resolved{}}
-			m.Resolve(body, req.Values)
-			_, err := Project(m, req)
-			known.report(t, t.Name(), check(err))
-		})
-		t.Run(tc.name+"/bulk item", func(t *testing.T) {
-			bulk, err := NewBulk(m, Request{Values: map[string]Resolved{}})
-			if err != nil {
-				t.Fatalf("NewBulk: %v", err)
-			}
-			_, err = bulk.Item(body)
-			known.report(t, t.Name(), check(err))
 		})
 	}
 	known.checkListed(t, t.Name()+"/")

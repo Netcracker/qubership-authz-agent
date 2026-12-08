@@ -423,89 +423,88 @@ func TestDecide_ARequestThatSawTheNameUnresolvedIsRefusedWhenItResolvesMidway(t 
 	}
 }
 
-// fourTexts is a list of n lists of four strings of numbers, of one shape,
-// each spelling 0 its own way: a lookup among 16 of them is over the limit,
-// and among 15 it is not.
-func fourTexts(n int) string {
+// spellings is a list of n strings that spell 0 differently: on the left of
+// IS SUBSET, a lookup among 16 of them is over the limit, and among 15 it is
+// not.
+func spellings(n int) string {
 	elems := make([]string, n)
 	for i := range elems {
-		elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
+		elems[i] = fmt.Sprintf(`"0e%d"`, i)
 	}
 	return "[" + strings.Join(elems, ",") + "]"
 }
 
-// A value that a comparison reads and that would need a lookup of more than
-// 16 groups is the caller's error, whether it comes in the body or in a claim
-// of the subject's token: the route answers 400 and logs no error. One such
-// item refuses a whole bulk request.
+// A claim of the subject's token that is the left of IS SUBSET against the
+// resource, and that holds 16 spellings of one number, would need a lookup of
+// more than 16 steps. It is the caller's error: the route answers 400 and
+// logs no error, and a bulk request is refused whole. A value of the resource
+// on the left has no such limit, since each item looks up its own value.
 func TestDecide_AValueTooBigToLookUpIsRefusedAsABadRequest(t *testing.T) {
 	const (
-		inBody    = "resource.a CONTAINS ANY resource.b"
-		inClaims  = "subject.a CONTAINS ANY subject.b"
-		claimPIPs = `{"pips": [{"tenantId": "a", "name": "subject.a", "pipType": "TOKEN", "claim": "a"},
-			{"tenantId": "a", "name": "subject.b", "pipType": "TOKEN", "claim": "b"}]}`
+		inClaims  = "subject.b IS SUBSET resource.a"
+		claimPIPs = `{"pips": [{"tenantId": "a", "name": "subject.b", "pipType": "TOKEN", "claim": "b"}]}`
 	)
 	for _, tc := range []struct {
 		name, condition, path string
-		// value is the operand whose value is too big
-		value string
-		// body is the request body with b of n lists
+		// refused is whether the value of 16 spellings is refused
+		refused bool
+		// body is the request body with resource.b of b
 		body func(b string) string
 	}{
-		{"check/resource, a value of the resource", inBody, "/access/v1/check/resource?tenant_id=a", "resource.b",
-			func(b string) string {
-				return `{"type":"doc","operation":"read","resource":{"a":[["z"]],"b":` + b + `}}`
-			}},
-		{"check/resource v2, a value of the resource", inBody, "/access/v2/check/resource?tenant_id=a", "resource.b",
-			func(b string) string {
-				return `{"type":"doc","operation":"read","resource":{"a":[["z"]],"b":` + b + `}}`
-			}},
-		{"bulk, the second of two items", inBody, "/access/v1/check/resource/bulk?tenant_id=a", "resource.b",
-			func(b string) string {
-				return `[{"id":"x","type":"doc","operation":"read","resource":{"a":[["z"]],"b":[["z"]]}},` +
-					`{"id":"y","type":"doc","operation":"read","resource":{"a":[["z"]],"b":` + b + `}}]`
-			}},
-		{"bulk/operations, a value of the resource", inBody,
-			"/access/v1/check/resource/bulk/operations?tenant_id=a", "resource.b",
-			func(b string) string {
-				return `[{"id":"x","type":"doc","operations":["read"],"resource":{"a":[["z"]],"b":` + b + `}}]`
-			}},
-		{"check/resource, a claim of the token", inClaims, "/access/v1/check/resource?tenant_id=a", "subject.b",
-			func(string) string { return `{"type":"doc","operation":"read","resource":{}}` }},
-		{"bulk, a claim of the token", inClaims, "/access/v1/check/resource/bulk?tenant_id=a", "subject.b",
+		{"check/resource, a claim of the token", inClaims, "/access/v1/check/resource?tenant_id=a", true,
+			func(string) string { return `{"type":"doc","operation":"read","resource":{"a":[0]}}` }},
+		{"bulk, a claim of the token", inClaims, "/access/v1/check/resource/bulk?tenant_id=a", true,
 			func(string) string {
-				return `[{"id":"x","type":"doc","operation":"read","resource":{}},{"id":"y","type":"doc","operation":"read","resource":{}}]`
+				return `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0]}},` +
+					`{"id":"y","type":"doc","operation":"read","resource":{"a":[1]}}]`
 			}},
-		{"check/filter, a claim of the token", inClaims,
-			"/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "subject.b",
-			func(string) string { return "" }},
+		{"check/resource v2, a claim of the token", inClaims, "/access/v2/check/resource?tenant_id=a", true,
+			func(string) string { return `{"type":"doc","operation":"read","resource":{"a":[0]}}` }},
+		{"bulk/operations, a claim of the token", inClaims, "/access/v1/check/resource/bulk/operations?tenant_id=a", true,
+			func(string) string { return `[{"id":"x","type":"doc","operations":["read"],"resource":{"a":[0]}}]` }},
+		{"bulk/operations v2, a claim of the token", inClaims,
+			"/access/v2/check/resource/bulk/operations?tenant_id=a", true,
+			func(string) string {
+				return `{"type":"doc","entries":[{"id":"x","operations":["read"],"resource":{"a":[0]}}]}`
+			}},
+		{"bulk, a value of the resource", "resource.b IS SUBSET resource.a",
+			"/access/v1/check/resource/bulk?tenant_id=a", false,
+			func(b string) string {
+				return `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0],"b":` + b + `}}]`
+			}},
 	} {
 		// app is the public surface over tenant a, which allows a read of
-		// a doc where tc.condition holds, for a subject whose claim b is b and
-		// whose claims a and b the TOKEN PIPs subject.a and subject.b read.
+		// a doc where tc.condition holds, for a subject whose claim b is b,
+		// which the TOKEN PIP subject.b reads.
 		app := func(b string) (*fiber.App, *levels) {
 			reported := &levels{}
 			stub := `package authorize_internals
 
 import rego.v1
 
-admission := {"tokenPayload": {"sub": "u1", "a": [["z"]], "b": ` + b + `}}
+admission := {"tokenPayload": {"sub": "u1", "b": ` + b + `}}
 `
 			return newPublicAppOver(t, map[string]string{"internals.rego": stub},
 				Options{Log: reported, Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", tc.condition)+`]}`,
 					claimPIPs), DefaultTenant: func() string { return "a" }}), reported
 		}
-		t.Run(tc.name+", 16 lists", func(t *testing.T) {
-			a, reported := app(fourTexts(16))
-			code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(fourTexts(16)), admin)
-			prefix := `{"message":"the value of ` + tc.value + `, whose elements `
+		t.Run(tc.name+", 16 spellings", func(t *testing.T) {
+			a, reported := app(spellings(16))
+			code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(spellings(16)), admin)
+			if lines := reported.at("error"); len(lines) != 0 {
+				t.Errorf("POST %s logged at error: %q, want no line", tc.path, lines)
+			}
+			if !tc.refused {
+				if code != http.StatusOK {
+					t.Errorf("POST %s = %d %s, want 200", tc.path, code, got)
+				}
+				return
+			}
+			const prefix = `{"message":"the value of subject.b, whose elements `
 			const limit = "so looking a value up among its elements would take more than 16 steps"
 			if code != http.StatusBadRequest || !strings.HasPrefix(got, prefix) || !strings.Contains(got, limit) {
 				t.Errorf("POST %s = %d %s, want 400 with a message that starts with %q and holds %q", tc.path, code,
 					got, prefix, limit)
-			}
-			if lines := reported.at("error"); len(lines) != 0 {
-				t.Errorf("POST %s logged at error: %q, want no line", tc.path, lines)
 			}
 			var refused []string
 			for _, line := range reported.at("debug") {
@@ -518,10 +517,43 @@ admission := {"tokenPayload": {"sub": "u1", "a": [["z"]], "b": ` + b + `}}
 					tc.path, reported.at("debug"), limit)
 			}
 		})
-		t.Run(tc.name+", 15 lists", func(t *testing.T) {
-			a, _ := app(fourTexts(15))
-			if code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(fourTexts(15)), admin); code != http.StatusOK {
+		t.Run(tc.name+", 15 spellings", func(t *testing.T) {
+			a, _ := app(spellings(15))
+			if code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(spellings(15)), admin); code != http.StatusOK {
 				t.Errorf("POST %s = %d %s, want 200", tc.path, code, got)
+			}
+		})
+	}
+}
+
+// A filter request has no resource, so a claim of 16 spellings of 0 on the
+// left of IS SUBSET resource.a, which a check request refuses, is looked up
+// in nothing there: the route answers 200. Against the operation, which
+// differs per item and which the filter request names, it looks the value up
+// and answers 400.
+func TestDecide_AFilterHasTheLimitOnlyWhereItKnowsTheRight(t *testing.T) {
+	const stub = `package authorize_internals
+
+import rego.v1
+
+admission := {"tokenPayload": {"sub": "u1", "b": SPELLINGS}}
+`
+	pips := `{"pips": [{"tenantId": "a", "name": "subject.b", "pipType": "TOKEN", "claim": "b"}]}`
+	const path = "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read"
+	for _, tc := range []struct {
+		condition string
+		want      int
+	}{
+		{"subject.b IS SUBSET resource.a", http.StatusOK},
+		{"subject.b IS SUBSET operation", http.StatusBadRequest},
+	} {
+		t.Run(tc.condition, func(t *testing.T) {
+			app := newPublicAppOver(t,
+				map[string]string{"internals.rego": strings.Replace(stub, "SPELLINGS", spellings(16), 1)},
+				Options{Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", tc.condition)+`]}`, pips),
+					DefaultTenant: func() string { return "a" }})
+			if code, got, _ := call(t, app, http.MethodPost, path, "", admin); code != tc.want {
+				t.Errorf("POST %s = %d %s, want %d", path, code, got, tc.want)
 			}
 		})
 	}
@@ -535,7 +567,7 @@ admission := {"tokenPayload": {"sub": "u1", "a": [["z"]], "b": ` + b + `}}
 func TestDecide_AMappedPermissionTooBigToLookUpFailsItsSource(t *testing.T) {
 	// app is the public surface over tenant a, whose mapping table grants
 	// the role r of every subject the permissions perms, and which allows a
-	// read of a doc whose b is "y" or whose a holds one of the permissions.
+	// read of a doc whose b is "y" or whose a holds every permission.
 	app := func(perms string) (*fiber.App, *levels) {
 		reported := &levels{}
 		const stub = `package authorize_internals
@@ -547,21 +579,21 @@ admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": ["r"]}}}
 		pips := `{"pips": [{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING",
 			"customMapping": {"subject.roles": {"r": ` + perms + `}}}]}`
 		reg := registryWithPIPs(t, `{"policySets": [`+
-			tenantSet("a", "resource.b == 'y' OR resource.a CONTAINS ANY subject.permissions")+`]}`, pips)
+			tenantSet("a", "resource.b == 'y' OR subject.permissions IS SUBSET resource.a")+`]}`, pips)
 		return newPublicAppOver(t, map[string]string{"internals.rego": stub},
 			Options{Log: reported, Snapshots: reg, DefaultTenant: func() string { return "a" }}), reported
 	}
-	// x is allowed by the permission p alone, y by its b alone
+	// x is allowed by the permissions alone, y by its b alone
 	const (
 		path  = "/access/v1/check/resource/bulk?tenant_id=a"
-		items = `[{"id":"x","type":"doc","operation":"read","resource":{"a":["p"],"b":"n"}},
+		items = `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0],"b":"n"}},
 			{"id":"y","type":"doc","operation":"read","resource":{"a":[],"b":"y"}}]`
 	)
 	for _, tc := range []struct {
 		name, perms, want string
 	}{
-		{"16 lists", fourTexts(16), `["y"]`},
-		{"the permission p", `["p"]`, `["x","y"]`},
+		{"16 spellings of 0", spellings(16), `["y"]`},
+		{"15 spellings of 0", spellings(15), `["x","y"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, reported := app(tc.perms)

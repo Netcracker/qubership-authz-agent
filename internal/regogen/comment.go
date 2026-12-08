@@ -393,15 +393,17 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # a number, and is both an own and a match token; value_key, an own token of
 # a string, is S<value> where BigDecimal reads the string and a bare S
 # otherwise; match_key is S<value> of a number and N<value> of a string that
-# BigDecimal reads. A deep is [shape, texts]: the shape writes a number and a
-# string that BigDecimal reads as #<value>, any other scalar as t: and its
-# folded text quoted, a list in order, and an object by its member names;
-# texts holds the folded text of each such string by the ordinal of its leaf.
-# Two deeps are equal when their shapes are and their texts agree wherever
-# both have one. An index maps a shape to groups [leaves, by]: the leaves that
-# have texts in its deeps, and by mapping a subset of them to the texts of the
-# deeps there. x: is the folded structure text that a string equals a list or
-# an object by.
+# BigDecimal reads. A deep is [shape, texts]. The shape of a scalar writes a
+# number and a string that BigDecimal reads as #<value>, null as null, and any
+# other scalar as t: and its folded text quoted; texts holds the folded text of such a
+# string under "0". A list or an object, and an element of a list that ==
+# reads, is written exactly and has no texts: a list in order, an object by
+# its member names, a number as #<value>, a string as s: and its text quoted,
+# a boolean as b:, null as null. Two deeps are equal when their shapes are and their texts
+# agree wherever both have one. An index maps a shape to groups [leaves, by]:
+# the leaves that have texts in its deeps, and by mapping a subset of them to
+# the texts of the deeps there. x: is the folded structure text that a string
+# equals a list or an object by.
 # A class is string, scalar (a number or a boolean), list, pip_list (a list
 # a HEADER, GENERAL, or FILTERED PIP builds from an answer of several
 # values, of any length where a GENERAL answer repeats one list),

@@ -117,20 +117,21 @@ func (k *knownFailureList) checkListed(t *testing.T, prefix string) {
 	}
 }
 
-// tooBigToLookUp is a JSON list of sixteen lists of four texts of numbers,
-// each spelling 0 its own way, so that a lookup among them is over the limit;
-// item wraps each list, as in {"id": %s}.
+// tooBigToLookUp is a JSON list of sixteen strings, each spelling 0 its own
+// way, so that a lookup among them on the left of IS SUBSET is over the
+// limit; item wraps each string, as in {"resourceId": %s}.
 func tooBigToLookUp(item string) string {
 	elems := make([]string, 16)
 	for i := range elems {
-		elems[i] = fmt.Sprintf(item, fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i))
+		elems[i] = fmt.Sprintf(item, fmt.Sprintf(`"0e%d"`, i))
 	}
 	return "[" + strings.Join(elems, ", ") + "]"
 }
 
 // A denial that rests on a source whose value the agent could not read names
 // that source in its reason, whatever made the source fail: an error of the
-// transport, a status, an answer too big to look up, or the failure of
+// transport, a status, an answer too big to look up on the left of IS SUBSET,
+// or the failure of
 // another PIP whose value the url of the PIP needs. The source is a GENERAL or
 // FILTERED PIP, the permission scope, the mapping tables, or the
 // entitlements service.
@@ -140,11 +141,6 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 	tooBig, _ := pipServer(t, http.StatusOK, tooBigToLookUp("%s"))
 	closed, _ := pipServer(t, http.StatusOK, `["x"]`)
 	closed.Close()
-	scope := func(values string) string {
-		srv, _ := pipServer(t, http.StatusOK, `{"permissionScope": [{"policies": [{"scopeItems": [
-			{"key": "domain", "values": `+values+`}]}]}]}`)
-		return srv.URL
-	}
 	entitlements := func(resources string) string {
 		srv, _ := pipServer(t, http.StatusOK, `{"entitlements": [{"resourceType": "doc", "references": [
 			{"name": "owner", "resources": `+resources+`}]}]}`)
@@ -155,10 +151,13 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 			name, typ, url)
 	}
 	const (
-		overG     = "resource.a CONTAINS ANY subject.g"
-		overScope = "resource.a CONTAINS ANY subject.permissionScope.domain"
-		overPerms = "resource.a CONTAINS ANY subject.permissions"
-		overEnt   = "resource.a CONTAINS ANY subject.entitledResources.of('doc').as('owner')"
+		overG   = "resource.a CONTAINS ANY subject.g"
+		subsetG = "subject.g IS SUBSET resource.a"
+		overEnt = "resource.a CONTAINS ANY subject.entitledResources.of('doc').as('owner')"
+		// a source on the left of IS SUBSET, where an answer too big to look
+		// up fails it
+		subsetPerms = "subject.permissions IS SUBSET resource.a"
+		subsetEnt   = "subject.entitledResources.of('doc').as('owner') IS SUBSET resource.a"
 	)
 	known := loadKnownFailureList(t, "c22")
 	for _, tc := range []struct {
@@ -167,12 +166,12 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 		{"a GENERAL PIP that answers 500", pip("subject.g", "GENERAL", failing.URL), set("a", overG), "", "subject.g"},
 		{"a GENERAL PIP that cannot be reached", pip("subject.g", "GENERAL", closed.URL), set("a", overG), "",
 			"subject.g"},
-		{"a GENERAL PIP whose answer is too big to look up", pip("subject.g", "GENERAL", tooBig.URL), set("a", overG),
-			"", "subject.g"},
+		{"a GENERAL PIP whose answer is too big to look up", pip("subject.g", "GENERAL", tooBig.URL),
+			set("a", subsetG), "", "subject.g"},
 		{"a FILTERED PIP that answers 500", pip("subject.g", "FILTERED", failing.URL), set("a", overG), "",
 			"subject.g"},
 		{"a FILTERED PIP whose answer is too big to look up", pip("subject.g", "FILTERED", tooBig.URL),
-			set("a", overG), "", "subject.g"},
+			set("a", subsetG), "", "subject.g"},
 		{"a GENERAL PIP whose url path reads a GENERAL PIP that answers 500",
 			pip("subject.g", "GENERAL", answers.URL+"/u/${subject.b}") + "," + pip("subject.b", "GENERAL", failing.URL),
 			set("a", overG), "", "subject.g"},
@@ -188,16 +187,12 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 		{"a permission scope service that answers 500",
 			pip("subject.permissionScope", "PERMISSION_SCOPE", failing.URL), scopeSet("a"), "",
 			"subject.permissionScope"},
-		{"a permission scope pass too big to look up",
-			pip("subject.permissionScope", "PERMISSION_SCOPE", scope(tooBigToLookUp(`{"id": %s}`))),
-			strings.Replace(scopeSet("a"), "subject.permissionScope.domain CONTAINS resource.a", overScope, 1), "",
-			"subject.permissionScope"},
 		{"a mapped permission too big to look up", `{"tenantId": "a", "name": "subject.permissions",
 			"pipType": "MAPPING", "customMapping": {"subject.roles": {"R": ` + tooBigToLookUp("%s") + `}}}`,
-			set("a", overPerms), "", "subject.permissions"},
+			set("a", subsetPerms), "", "subject.permissions"},
 		{"an entitlements service that answers 500", ``, set("a", overEnt), failing.URL,
 			"subject.entitledResources"},
-		{"an entitlements answer too big to look up", ``, set("a", overEnt),
+		{"an entitlements answer too big to look up", ``, set("a", subsetEnt),
 			entitlements(tooBigToLookUp(`{"resourceId": %s}`)), "subject.entitledResources"},
 	} {
 		key := t.Name() + "/" + tc.name

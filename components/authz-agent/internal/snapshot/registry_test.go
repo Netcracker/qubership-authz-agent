@@ -1738,28 +1738,30 @@ func TestTheMappingTablesGrantPermissions(t *testing.T) {
 // that depends on a failed PIP, and an item that does not is decided as
 // usual. With a permission it can compare, the first item is allowed.
 func TestAMappedPermissionTooBigToCompareFailsItsSource(t *testing.T) {
-	// sixteen lists of four strings of numbers, of one shape, each spelling
-	// 0 its own way: a lookup among them is over the limit
-	elems := make([]string, 16)
-	for i := range elems {
-		elems[i] = fmt.Sprintf(`["1", "2", "3", "0e%d"]`, i)
+	// spellings is a list of n strings, each spelling 0 its own way: on the
+	// left of IS SUBSET, a lookup among 16 of them is over the limit
+	spellings := func(n int) string {
+		elems := make([]string, n)
+		for i := range elems {
+			elems[i] = fmt.Sprintf(`"0e%d"`, i)
+		}
+		return "[" + strings.Join(elems, ",") + "]"
 	}
-	tooBig := "[" + strings.Join(elems, ",") + "]"
 	for _, tc := range []struct {
 		name, perms string
 		want        []Result
 	}{
-		{"16 lists", tooBig, []Result{{Reason: ReasonUnknown + ": subject.permissions"}, {Allowed: true}}},
-		{"the permission p", `["p"]`, []Result{{Allowed: true}, {Allowed: true}}},
+		{"16 spellings of 0", spellings(16), []Result{{Reason: ReasonUnknown + ": subject.permissions"}, {Allowed: true}}},
+		{"15 spellings of 0", spellings(15), []Result{{Allowed: true}, {Allowed: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := New(Config{}, tab(t), quiet{})
 			load(t, r, `{"tenantId": "a", "name": "subject.permissions", "pipType": "MAPPING",
 				"customMapping": {"subject.roles": {"R": `+tc.perms+`}}}`,
-				set("a", "resource.b == 'y' OR resource.a CONTAINS ANY subject.permissions"))
+				set("a", "resource.b == 'y' OR subject.permissions IS SUBSET resource.a"))
 			req := readDoc(t, "a", "", 0)
-			// the first is allowed by the permission p alone, the second by its b alone
-			for _, res := range []string{`{"a": ["p"], "b": "n"}`, `{"a": [], "b": "y"}`} {
+			// the first is allowed by the permissions alone, the second by its b alone
+			for _, res := range []string{`{"a": [0], "b": "n"}`, `{"a": [], "b": "y"}`} {
 				req.Items = append(req.Items, regogen.Body{Operation: "read", ResourceType: "doc",
 					Resource: mustObject(t, res), HasResource: true})
 			}

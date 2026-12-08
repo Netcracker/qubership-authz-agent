@@ -64,20 +64,27 @@ func (ix *idIndex) add(id int, ds []deep) {
 // maxLookup groups and ids, and whether there is one; a value of a request
 // that holds such an index fails. A nil ix has no shape over the bound. A
 // lookup reads the bare ids of the shape and every group of it, and returns
-// up to every id filed in a group, each of which the entries of all its
-// leaves hold. Deeps of one shape are numerically equal and differ only in
-// how a numeric string spells its number, so a list that holds no two
-// spellings of one number has one id per shape, unless elements that differ
-// share a text: a string, a list, and an object with the same structure
-// text, or true and "true".
+// every bare id and up to every id filed in a group, each of which the
+// entries of all its leaves hold. It costs one step for each group it reads,
+// or one for the shape where it has no group, and one for each id; a shape
+// has at most one group, as a deep has a text only under "0", so 16 elements
+// equal to one value are over the bound, whether a number among them is
+// written as a number or as a string. Deeps of one shape are numerically
+// equal and differ only in how a numeric string spells its number, so a list
+// that holds no two spellings of one number has one id per shape, unless
+// elements that differ share a shape: a string, a list, and an object with
+// the same structure text, true and "true", or objects whose members come in
+// other orders.
 func (ix *idIndex) overShape() (string, bool) {
 	if ix == nil {
 		return "", false
 	}
 	cost := func(shape string) int {
-		read := ix.groups.lookupCost(ix.groups[shape], true)
-		if b := ix.bare[shape]; len(b) > 0 {
-			read += 1 + len(b)
+		gs, b := ix.groups[shape], ix.bare[shape]
+		read := idsCost(gs) + len(b)
+		if len(gs) == 0 && len(b) > 0 {
+			// the read of a shape that has no group
+			read++
 		}
 		return read
 	}
@@ -115,11 +122,11 @@ func newIDIndex(keys [][]deep) *idIndex {
 }
 
 // eqIDs is the idIndex == looks the eq_alts of the item's list up in: each
-// element of v, read as a list, null included, by its deep.
+// element of v, read as a list, null included, by its exact deep.
 func eqIDs(v jsonvalue.Value, num numberValue) *idIndex {
 	var keys [][]deep
 	for _, e := range asList(v) {
-		keys = append(keys, []deep{deepOf(e, num)})
+		keys = append(keys, []deep{exactOf(e, num)})
 	}
 	return newIDIndex(keys)
 }
@@ -205,7 +212,7 @@ const deepIDsName = "deep_ids"
 // elements of an idIndex that have a deep equal to a, as deep_hit decides
 // equality: the bare ids of the shape of a, and those of the groups of the
 // shape, which deep_group_ids finds as deep_group_hit does, by probing the
-// texts at the leaves where a has texts or by scanning a large group.
+// texts at the leaves where a has texts.
 // deep_group_ids and deep_group_hit keep their own probes because a Rego
 // function returns one value: a probe both could call would build the set of
 // the entries it finds, and deep_hit, which runs for every element a list
@@ -220,13 +227,5 @@ deep_ids(a, ix) := {i | some i in object.get(ix[2], a[0], [])} | {i |
 deep_group_ids(t, g) := {i | some i in at[[t[j] | some j in s]]} if {
 	s := [i | some i in g[0]; t[i]]
 	at := g[1][s]
-}
-
-deep_group_ids(t, g) := {i |
-	some k, ids in g[1][g[0]]
-	every j, l in g[0] { object.get(t, l, k[j]) == k[j] }
-	some i in ids
-} if {
-	not g[1][[i | some i in g[0]; t[i]]]
 }
 `

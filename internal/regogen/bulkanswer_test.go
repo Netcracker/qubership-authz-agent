@@ -126,18 +126,19 @@ func TestTheItemsOfABulkRequestReadTheAnswerToTheirOwnCall(t *testing.T) {
 // Each item that reads the shared answer of a failed source notes the
 // source as failed, under its own cache of calls, whether or not an
 // earlier item built the record: the entitlements service answers with ids
-// too big to look up, which the call itself does not report as a failure.
+// too big to look up on the left of IS SUBSET, which the call itself does
+// not report as a failure.
 func TestEachItemThatReadsTheSharedAnswerOfAFailedSourceNotesIt(t *testing.T) {
 	ids := make([]string, 16)
 	for i := range ids {
-		ids[i] = fmt.Sprintf(`{"resourceId": ["1", "2", "3", "0e%d"]}`, i)
+		ids[i] = fmt.Sprintf(`{"resourceId": "0e%d"}`, i)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"entitlements": [{"resourceType": "order", "references": [{"name": "owner",
 			"resources": [` + strings.Join(ids, ",") + `]}]}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	m, pq := bulkAnswerModule(t, "resource.a CONTAINS ANY subject.entitledResources.of('order').as('owner')", "")
+	m, pq := bulkAnswerModule(t, "subject.entitledResources.of('order').as('owner') IS SUBSET resource.a", "")
 	b := serviceBulk(t, m, srv.URL)
 	h := &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 	for i := range 3 {
