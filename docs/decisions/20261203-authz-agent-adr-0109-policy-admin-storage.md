@@ -37,7 +37,7 @@ schema with `github.com/uptrace/bun/migrate`.
 
 We will keep the state of authz-policy-admin in one PostgreSQL database that the service reaches only through the
 DBaaS Go client, store each top-level policy set as one JSON document, and change the schema with bun migrations
-that the service applies at start, as R1 to R17 state.
+that the service applies at start, as R1 to R19 state.
 
 ### Terms
 
@@ -66,16 +66,19 @@ that the service applies at start, as R1 to R17 state.
   provides or, where a value of the chart names an existing Secret, that Secret; in the second case the chart creates
   no DBaaS object. No value of the chart holds a database address, a database user, or a database password, and the
   chart creates no PersistentVolumeClaim.
+- **R19** (`policy-admin`). A replica whose database of authz-policy-admin has an encoding other than `UTF8` stops the
+  start with an error that names the encoding.
 
 #### Data model
 
 - **R4** (`policy-admin`). The database stores each top-level policy set, with the policy sets, the policies, and the
-  rules it contains, as one value of the PostgreSQL type `json`, not `jsonb`, in one row whose key is the tenant and
-  the id of the top-level policy set. A change to any element of a top-level policy set writes the whole value of its
-  row.
+  rules it contains, as one value of the PostgreSQL type `jsonb`, in one row whose key is the tenant and the id of the
+  top-level policy set. A change to any element of a top-level policy set writes the whole value of its row.
 - **R5** (`policy-admin`). Each PIP declaration is one row whose key is the tenant and the PIP name, and the
   obligations of one domain of a tenant are one row whose key is the tenant and the domain. Each of these rows holds
-  its PIP declaration or its obligations as one value of the PostgreSQL type `json`.
+  its PIP declaration or its obligations as one value of the PostgreSQL type `jsonb`.
+- **R18** (`policy-admin`). authz-policy-admin writes each number of a value of R4 or R5 in the form in which PostgreSQL
+  prints that number as a value of the type `numeric`, with no exponent.
 - **R6** (`policy-admin`). Every table that holds an element of a tenant configuration has the tenant in its primary
   key, and every statement that reads or writes such a table selects its rows by tenant. A read for a route of
   ADR-0108 R3 that returns every tenant, and a schema migration, need not select their rows by tenant.
@@ -123,12 +126,14 @@ bun/migrate under the lock of R10, not the client's own migration support, which
 
 Replicas share one database instead of files that serve one Pod (R1). DBaaS creates the database and rotates its
 password, and a connection secret written by hand serves an installation without DBaaS through the same code path (R2,
-R3). Every route reads and writes whole top-level policy sets, so each set is one row (R4, R5). The type `json` stores
-every JSON value that the rows of R4 and R5 can hold; `jsonb` refuses a string with the escape `\u0000` and a number
-outside the range of `numeric`, so a write that holds one would fail (R4, R5). Migrations applied by the service work
-the same on both targets (R9); the bounded wait turns a stuck lock into an error (R10). A down migration run
-automatically can drop data that the next release wrote (R13). A rolling update and a rollback run the previous release
-on the new schema (R16, R17).
+R3). Every route reads and writes whole top-level policy sets, so each set is one row (R4, R5). The type `jsonb` keeps
+one form of each value whatever whitespace and order of members a write sent (R4, R5). A number written in the form in
+which PostgreSQL prints a `numeric` measures as many bytes when authz-policy-admin sends it as when the database returns
+it, so the size limits of ADR-0112 bound what the database holds (R18). In a database of another encoding, `jsonb` also
+refuses a `\u` escape of a character that the encoding lacks, which no check of a body can foresee (R19). Migrations
+applied by the service work the same on both targets (R9); the bounded wait turns a stuck lock into an error (R10). A
+down migration run automatically can drop data that the next release wrote (R13). A rolling update and a rollback run
+the previous release on the new schema (R16, R17).
 
 ### Alternatives considered
 
@@ -148,8 +153,9 @@ on the new schema (R16, R17).
   Kubernetes would need a step of its own, and a replica would run on a schema it did not check.
 - **A8. Let a schema migration break the previous release, and roll back by restoring the database.** Rejected by
   R16.
-- **A9. Store each top-level policy set, PIP declaration, and obligation domain as `jsonb`.** Rejected by R4 and R5: a
-  value with `\u0000` in a string or a number outside the range of `numeric` cannot be stored.
+- **A9. Store each top-level policy set, PIP declaration, and obligation domain as `json`, the text as the write sent
+  it.** Rejected by R4 and R5: the stored text keeps the whitespace, the order of members, and the repeated members of
+  each write.
 
 ## Consequences
 
@@ -163,7 +169,12 @@ Negative:
 - An installation without Kubernetes provides its own PostgreSQL and writes the connection secret by hand, and a cluster
   without DBaaS creates the Secret (R2, R3).
 - A change to one rule of a policy set rewrites the whole top-level policy set that contains it (R4).
-- A stored value cannot get a GIN index or use the operators of `jsonb` (R4, R5).
+- A string or a number that ADR-0112 R18 refuses cannot be stored (R4, R5).
+- A stored value comes back with its members in the order PostgreSQL keeps them, not in the order the write sent (R4,
+  R5).
+- A number comes back written out in full, such as `100` for `1e2`, and a number with a large exponent takes as many
+  bytes as its digits, up to the limit of ADR-0112 R18 (R18).
+- A replica on a database whose encoding is not `UTF8` stops the start (R19).
 - Writes to one tenant configuration run one at a time (R8).
 - A write to one tenant configuration can wait for a write to another (ADR-0112 R13, ADR-0112 R16).
 - A schema migration cannot use a statement that PostgreSQL refuses inside a transaction, such as
