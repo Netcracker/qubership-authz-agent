@@ -21,8 +21,8 @@ kichasov
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the administration routes (R2).
 - [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
-  a write commits whole (R7) and after the previous write to its tenant (R8); the `json` values that the stored size
-  sums (R4, R5).
+  a write commits whole (R7) and after the previous write to its tenant (R8); the `jsonb` values whose stored size R12
+  and R16 limit (R4, R5), and the form of their numbers (R18).
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
   the collection routes, whose responses R13 limits.
 - [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
@@ -43,18 +43,18 @@ the stored policy set from the fields of the request.
 
 We will check the policy sets and PIP declarations a write adds or changes with the reader of authz-policy-admin's own
 release, which the agent of that release uses, check every body against its request format, and answer a refused write
-with a list of its errors, as R1 to R17 state.
+with a list of its errors, as R1 to R19 state.
 
 ### Terms
 
 - **write**: a request that ADR-0111 allows, to a route of ADR-0108 R2 other than a `GET` route.
 - **stored form**: an element as authz-policy-admin stores it, after it builds the element from the fields of the
   request where the route does so.
-- **stored size**: of one or more tenant configurations, the sum of the lengths in bytes, in UTF-8, of the `json` values
-  that hold their top-level policy sets, PIP declarations, and obligations (ADR-0109 R4, R5). A tenant configuration
-  that the database does not hold as it is, such as the one a write would leave, is measured value by value. A value
-  that the database holds and that is left in place counts with its stored length, and every other value with its
-  length as authz-policy-admin would store it.
+- **stored size**: of one or more tenant configurations, the sum of the lengths in bytes, in UTF-8, of the JSON text
+  that authz-policy-admin writes for each `jsonb` value that holds their top-level policy sets, PIP declarations, and
+  obligations (ADR-0109 R4, R5, R18). For a value that the database holds, authz-policy-admin reads the value back and
+  measures the text that it would write for what it read. Any other value, such as one that a write would store, is
+  measured on the text that authz-policy-admin would write for it.
 - **written element**: a top-level policy set that a write adds or changes, or a PIP declaration that a write adds or
   replaces. A write changes a top-level policy set when it replaces the set, changes its own fields or its status, or
   adds, changes, or removes an element the set contains. A policy set or a PIP declaration that the write removes is not
@@ -71,6 +71,11 @@ with a list of its errors, as R1 to R17 state.
   finds in it an unsupported form, or marks a policy set in it as failing every evaluation, except as R17 states. A
   written top-level policy set is read whatever its status. Top-level policy sets and PIP declarations that the write
   leaves unchanged are not checked.
+- **R19** (`policy-admin`). authz-policy-admin first has the reader build the tree of each written element from its
+  stored form. For an element whose tree the reader built, authz-policy-admin applies the checks of R1 and R2 and the
+  depth limit of R10 to that tree. It applies the length limit of R10 to the stored form of the element. Except as R17
+  states, a written element whose tree the reader does not build gets one error under R1, with the reader's text, and
+  R1, R2, and R10 report no other error for it.
 - **R2** (`policy-admin`). A write is refused when a written element reads a PIP that the tenant configuration the write
   would leave does not declare, except as R17 states.
 - **R3** (`policy-admin`). A write that removes or replaces a PIP declaration is not refused because a stored policy set
@@ -83,8 +88,11 @@ with a list of its errors, as R1 to R17 state.
 - **R5** (`policy-admin`). authz-policy-admin stores every element of a write, nested elements included, with the tenant
   of the request (ADR-0111 R4) as its tenant.
 - **R6** (`policy-admin`). A member of the body of a write that its request format does not know is dropped, is not
-  stored, and does not refuse the write.
+  stored, and does not refuse the write, except as R18 states.
 - **R7** (`policy-admin`). A write whose body does not match its request format is refused.
+- **R18** (`policy-admin`). A write is refused when its body holds an object with two members of one name, a string with
+  the escape `\u0000` or with a `\u` escape of a surrogate that is not part of a pair, a number outside the range of the
+  PostgreSQL type `numeric`, or a number whose form under ADR-0109 R18 is longer than `<number limit>` characters.
 - **R8** (`policy-admin`). authz-policy-admin checks a write with the reader of its own release, the one the agent of
   that release uses, and keeps no copy of its rules.
 - **R17** (`policy-admin`). A write whose every change removes an element of the tenant configuration or sets the status
@@ -114,28 +122,37 @@ with a list of its errors, as R1 to R17 state.
 - **R14** (`policy-admin`). A write that a rule of this record refuses changes nothing and gets 400, except as R9
   states. The checks of this record read the tenant configuration that the previous write to the tenant committed
   (ADR-0109 R8).
-- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, R9 to R13, or R16 is JSON with a `message` and a
-  list of every error that the checks of this record report, with at least one for each written element and each limit
-  that a check refuses. Each error names its code, a text, and, where it concerns an element, that element by its id or
-  name. The codes are `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set marked as failing every
+- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, R9 to R13, R16, or R18 is JSON with a `message`
+  and a list of every error that the checks of this record report, with at least one for each written element and each
+  limit that a check refuses. Each error names its code, a text, and, where it concerns an element, that element by its
+  id or name. The codes are `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set marked as failing every
   evaluation), `ELEMENT_UNREADABLE` (R1, the other cases), `PIP_NOT_DECLARED` (R2), `DUPLICATE_ELEMENT` (R4),
-  `FORMAT_INVALID` (R7), and `LIMIT_EXCEEDED` (R9 to R13, R16).
+  `FORMAT_INVALID` (R7, R18), and `LIMIT_EXCEEDED` (R9 to R13, R16).
 
 ### Implementation notes
 
-Adds no requirement. The reader reads each written element on its own, so one failing element does not hide another.
+Adds no requirement. The reader reads each written element on its own, so one failing element does not hide another. The
+reader builds the tree of an element, and authz-policy-admin walks a built tree for isolated elements, unsupported
+forms, policy sets that fail every evaluation, the PIPs it reads, and its depth. authz-policy-admin computes the length
+of a number under R18 from its digits and its exponent, before it writes the number out.
 
 ### Justification
 
 A write the agent cannot load would hold back every later change of its tenant, so the author hears of it in the answer
-instead (R1, R8). A write that only removes elements or takes top-level policy sets out of `ACTIVE` lets an author take
-a broken policy set out of use without repairing it first, including one stored before these checks and one in a tenant
-over a size limit (R17). A count or size limit refuses only a write that grows past it, so a tenant over a limit can
-still shrink (R11 to R13, R16). A request with an M2M token names its tenant (ADR-0111 R3), so limits per tenant do not
-bound the database: inactive policy sets under ever new tenants would pass R11 to R13 (R16). A refusal names a policy
-set, a policy, or a rule by its id (R15), and the routes under `/access/v1/policySets/{id}` name a policy set by its id,
-so an id names one element of its kind in a tenant (R4). Deployments often replace PIP declarations before the policies
-that read them (R3). Tools that send fields of another version keep working (R6).
+instead (R1, R8). An element whose tree is not built has nothing to walk, so its one error is the reader's (R19). A tree
+keeps the parsed target or condition and not its text, so the length of the text is measured on the stored form (R19).
+`jsonb` cannot hold a string with `\u0000` or with a `\u` escape of a surrogate that is not part of a pair, or a number
+outside `numeric` (R18). Of two members with one name, it keeps only the last, which drops a member without an error
+(R18). The database returns a number written out in full, so a number of a few bytes with a large exponent would take up
+to 131072 digits in every read, in authz-policy-admin and in the agent (R18). A write that only removes elements or
+takes top-level policy sets out of `ACTIVE` lets an author take a broken policy set out of use without repairing it
+first, including one stored before these checks and one in a tenant over a size limit (R17). A count or size limit
+refuses only a write that grows past it, so a tenant over a limit can still shrink (R11 to R13, R16). A request with an
+M2M token names its tenant (ADR-0111 R3), so limits per tenant do not bound the database: inactive policy sets under
+ever new tenants would pass R11 to R13 (R16). A refusal names a policy set, a policy, or a rule by its id (R15), and the
+routes under `/access/v1/policySets/{id}` name a policy set by its id, so an id names one element of its kind in a
+tenant (R4). Deployments often replace PIP declarations before the policies that read them (R3). Tools that send fields
+of another version keep working (R6).
 
 ### Alternatives considered
 
@@ -158,6 +175,11 @@ Negative:
   larger is refused, while taking its top-level policy set out of `ACTIVE` is not (R13, R17).
 - A policy set that reads a removed PIP stays stored (R3).
 - A typo in a member name is dropped without an error (R6).
+- A body with two members of one name is refused, even in a field whose value is free JSON (R18).
+- A number with a large exponent, such as `1e100000`, is refused even though its body text is short (R18).
+- A write can send again a value that is already stored, with a `\u` escape in a string that authz-policy-admin stores
+  as sent. The database returns that character unescaped, so the value of the write measures a few bytes more than its
+  stored copy, and near a size limit the write can be refused (R12, R16).
 - Writes that make a collection response or the installation larger run one at a time across all tenants (R13, R16).
 - Once the installation is full, a write that grows a tenant is refused even when that tenant is far below its own
   limits (R16).
@@ -171,10 +193,10 @@ Follow-ups:
 
 ## Open points
 
-- **O1.** The values of `<body limit>` in R9, `<depth limit>` and `<expression limit>` in R10, `<element limit>` in R11,
-  `<tenant size limit>` in R12, `<response size limit>` in R13, and `<installation size limit>` and
-  `<installation element limit>` in R16. `<body limit>` stays at or below the body limits of the HTTP server and of
-  any gateway in front of authz-policy-admin, `<depth limit>` at or below the deepest policy set the agent's reader
-  accepts in a tenant, `<response size limit>` below what the agent reads in one response, `<installation size limit>`
-  at or above `<tenant size limit>`, and `<installation element limit>` at or above `<element limit>`. The maintainers
-  decide them for 3 tenants and 10000 policies in all.
+- **O1.** The values of `<number limit>` in R18, `<body limit>` in R9, `<depth limit>` and `<expression limit>` in R10,
+  `<element limit>` in R11, `<tenant size limit>` in R12, `<response size limit>` in R13, and
+  `<installation size limit>` and `<installation element limit>` in R16. `<body limit>` stays at or below the body
+  limits of the HTTP server and of any gateway in front of authz-policy-admin, `<depth limit>` at or below the deepest
+  policy set the agent's reader accepts in a tenant, `<response size limit>` below what the agent reads in one response,
+  `<installation size limit>` at or above `<tenant size limit>`, and `<installation element limit>` at or above
+  `<element limit>`. The maintainers decide them for 3 tenants and 10000 policies in all.
