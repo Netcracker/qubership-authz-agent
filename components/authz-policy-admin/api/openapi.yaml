@@ -99,10 +99,10 @@ paths:
       description: |
         Builds policy sets from the body and stores them in place of the
         ACTIVE SIMPLIFIED policy sets of the domain. Records of one
-        `component` and `resourceType` share a policy set, and records of one
-        operation in it share a policy; each record gives one rule. A stored
-        member the body does not know, on a policy set, a policy, or a rule
-        whose ID the PUT keeps, is kept.
+        `component` (or none) and `resourceType` share a policy set, and
+        records of one operation in it share a policy; each record gives one
+        rule. A stored member the body does not know, on a policy set, a
+        policy, or a rule whose ID the PUT keeps, is kept.
 
         The body is refused, and nothing is stored, when a record breaks the
         rules of `UploadedPolicy`, when two records build one ID, or when a
@@ -228,7 +228,12 @@ paths:
       description: |
         Returns the PIP declarations of every tenant, tenants in the byte
         order of their names and then declarations in the byte order of their
-        names. Each carries its tenant as `tenantId`.
+        names. Each carries its tenant as `tenantId`. All `MAPPING`
+        declarations of a tenant are merged into one `subject.permissions`
+        declaration (`pipType` `MAPPING`, `type` `UUID`, `cacheable` `true`,
+        no `domain`) when at least one carries a non-empty `productMapping` or
+        a `customMapping`; otherwise the tenant's `MAPPING` declarations are
+        omitted from v3.
       security:
         - authorizationHeader: []
       responses:
@@ -277,14 +282,14 @@ components:
       in: path
       required: true
       description: |
-        The domain, as the path segment reads after percent-decoding: 1 to 64
-        letters, digits, dots, underscores, and dashes, other than `.` and
-        `..`. Any other name answers 400.
+        The domain, as the path segment reads after percent-decoding: 1 to 128
+        bytes of valid UTF-8 with no control character and no `/`, other than
+        `.` and `..`. Any other name answers 400.
       schema:
         type: string
         minLength: 1
-        maxLength: 64
-        pattern: '^([A-Za-z0-9_-]|\.[A-Za-z0-9_-]|\.\.[A-Za-z0-9._-])[A-Za-z0-9._-]*$'
+        maxLength: 128
+        pattern: '^([^\x00-\x1f\x7f-\x9f/.]|\.[^.\x00-\x1f\x7f-\x9f/]|\.\.[^\x00-\x1f\x7f-\x9f/])[^\x00-\x1f\x7f-\x9f/]*$'
     TenantID:
       name: tenant_id
       in: query
@@ -400,15 +405,18 @@ components:
       type: object
       description: |
         A simplified policy as a PUT sends it. A member name matches only in
-        its case; a member of another name is dropped. `component`,
-        `resourceType`, and `operation` are required, and so is at least one
-        of `roles`, `serviceAccounts`, and `allowM2MAccess: true`. `id`, where
-        set, is a UUID. A string holds no `\u0000`, no `\u` escape of a lone
-        surrogate, and no object two members of one name; a number is one
-        PostgreSQL `numeric` takes, in at most 64 characters of the form it
-        stores. The body nests at most 64 levels.
+        its case; a member of another name is dropped. Member types are
+        checked strictly with no type conversion. `resourceType` and
+        `operation` are required and cannot be blank; `component` is optional
+        and, when sent, cannot be `null` or blank. At least one of `roles`,
+        `serviceAccounts`, and `allowM2MAccess: true` is required. `id`, where
+        set, is a UUID. Non-space whitespace in string values is replaced with
+        an ASCII space before storage. A string holds no `\u0000`, no `\u`
+        escape of a lone surrogate, and no object two members of one name; a
+        number is one PostgreSQL `numeric` takes, in at most 64 characters of
+        the form it stores. The body nests at most 64 levels.
       additionalProperties: true
-      required: [component, resourceType, operation]
+      required: [resourceType, operation]
       properties:
         component: { type: string }
         resourceType: { type: string }
@@ -437,10 +445,11 @@ components:
         mongodbPredicate: { type: string, nullable: true }
     Policy:
       type: object
-      description: A simplified policy as a GET returns it, each member present.
+      description: |
+        A simplified policy as a GET returns it. `component` is omitted when
+        the policy set has none; every other member is present.
       additionalProperties: false
       required:
-        - component
         - resourceType
         - operation
         - roles
@@ -484,10 +493,19 @@ components:
     UploadedPIP:
       type: object
       description: |
-        A PIP declaration as a PUT sends it, under the rules of the strings
-        and numbers of `UploadedPolicy`. `name` is required: 1 to 256
-        characters with no control character. A member name matches only in
-        its case; a member of another name is dropped.
+        A PIP declaration as a PUT sends it, under the strict type,
+        whitespace, string, and number rules of `UploadedPolicy`. `name` is
+        required: 1 to 256 characters with no control character. A member name
+        matches only in its case; a member of another name is dropped.
+
+        Before storage, the service normalizes each declaration: absent or
+        `null` `pipType` defaults to `GENERAL`; absent or `null` `type`
+        defaults to `UUID` and surrounding spaces on `type` are trimmed;
+        `cacheable` defaults to `true` for `GENERAL`, `MAPPING`, and
+        `FILTERED`, is set to `false` for `HEADER` and `TOKEN`, and is set to
+        `true` for `PERMISSION_SCOPE`; `cachePeriod` defaults to `60` for
+        `PERMISSION_SCOPE`; `httpMethod` is dropped for every `pipType` other
+        than `GENERAL`.
       additionalProperties: true
       required: [name]
       properties:
@@ -498,6 +516,8 @@ components:
           type: string
           nullable: true
           description: Ignored; the declaration takes the domain of the path.
+        description: { type: string, nullable: true }
+        deprecated: { type: boolean, nullable: true }
         url: { type: string, nullable: true }
         httpMethod: { type: string, nullable: true }
         header: { type: string, nullable: true }
@@ -506,10 +526,17 @@ components:
         jsonPath: { type: string, nullable: true }
         resourceType: { type: string, nullable: true }
         defaultValue: { $ref: '#/components/schemas/AnyValue' }
-        headers: { $ref: '#/components/schemas/AnyValue' }
+        headers:
+          nullable: true
+          oneOf:
+            - type: string
+            - type: array
+              items: { type: string }
+            - type: object
+              additionalProperties: { type: string }
         requestAttributes: { type: object, nullable: true }
-        productMapping: { $ref: '#/components/schemas/AnyValue' }
-        customMapping: { $ref: '#/components/schemas/AnyValue' }
+        productMapping: { $ref: '#/components/schemas/PermissionMapping' }
+        customMapping: { $ref: '#/components/schemas/PermissionMapping' }
         cacheable: { type: boolean, nullable: true }
         cachePeriod: { type: integer, nullable: true }
         query:
@@ -522,14 +549,24 @@ components:
     PIP:
       type: object
       description: |
-        A PIP declaration as stored: the known members a PUT sent, without
-        those it sent as `null`, the domain of the path, and the members the
+        A PIP declaration as stored: the known members after the defaults,
+        normalization, and whitespace replacement of `UploadedPIP` (without
+        remaining `null` members), the domain of the path, and the members the
         stored declaration of the same name held that no PUT knows.
       additionalProperties: true
       required: [name, domain]
       properties:
         name: { type: string }
         domain: { type: string }
+    PermissionMapping:
+      type: object
+      nullable: true
+      description: Object mapping attribute names to objects of permission string arrays.
+      additionalProperties:
+        type: object
+        additionalProperties:
+          type: array
+          items: { type: string }
     AnyValue:
       nullable: true
       description: Any JSON value.
@@ -621,9 +658,12 @@ components:
             $ref: '#/components/schemas/V3PIP'
     V3PIP:
       type: object
-      description: A PIP declaration as `PIP` describes it, with its tenant.
+      description: |
+        A PIP declaration as `PIP` describes it, with its tenant. The merged
+        `subject.permissions` declaration of a tenant's `MAPPING` PIPs carries
+        no `domain`.
       additionalProperties: true
-      required: [name, domain, tenantId]
+      required: [name, tenantId]
       properties:
         name: { type: string }
         domain: { type: string }

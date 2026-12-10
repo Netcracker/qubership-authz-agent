@@ -123,6 +123,18 @@ func TestBuildGroupsRecordsBySetAndPolicyTarget(t *testing.T) {
 				"set d_e_R_PolicySet resourceType == 'R'",
 				"  policy d_e_R_READ_Policy operation == 'READ'",
 				"    rule subject.roles CONTAINS ANY 'b' | true"}},
+		{"records with omitted component share a set and stay separate from a named component",
+			`[{"resourceType":"R","operation":"READ","roles":["a"]},` +
+				`{"resourceType":"R","operation":"WRITE","roles":["b"]},` +
+				rec(`"roles":["c"]`) + `]`,
+			[]string{"set d_R_PolicySet resourceType == 'R'",
+				"  policy d_R_READ_Policy operation == 'READ'",
+				"    rule subject.roles CONTAINS ANY 'a' | true",
+				"  policy d_R_WRITE_Policy operation == 'WRITE'",
+				"    rule subject.roles CONTAINS ANY 'b' | true",
+				"set d_c_R_PolicySet resourceType == 'R'",
+				"  policy d_c_R_READ_Policy operation == 'READ'",
+				"    rule subject.roles CONTAINS ANY 'c' | true"}},
 		{"conditions are stored trimmed and otherwise as sent",
 			`[` + rec(`"roles":["a"],"condition":" x GREATER THAN OR EQUAL TO 5 OR y LESS THAN OR EQUAL TO 5\t"`) +
 				`,` + rec(`"roles":["b"],"condition":"x == 'a OR b' OR y == 'c OR b'"`) + `,` +
@@ -156,7 +168,8 @@ func TestBuildWritesTheSubjectInTheStoredForm(t *testing.T) {
 		{"a service account role and a service account", `"roles":["ROLE_Viewer","ROLE_admin"],"serviceAccounts":["admin"]`,
 			"subject.serviceAccount EQUALS 'admin' OR subject.roles CONTAINS 'ROLE_admin' OR " +
 				"subject.roles CONTAINS ANY 'ROLE_Viewer' OR subject.serviceAccount IN 'admin'"},
-		{"a role with a no-break space", `"roles":["ROLE_svc "]`, "subject.roles CONTAINS ANY 'ROLE_svc '"},
+		{"a role with a trailing no-break space normalized and trimmed", `"roles":["ROLE_svc\u00a0"]`,
+			"subject.serviceAccount EQUALS 'svc' OR subject.roles CONTAINS 'ROLE_svc'"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -32,27 +32,31 @@ PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 ```
 
 Each request reads and writes one tenant: the query parameter `tenant_id` where it is not empty, else the header
-`Tenant` where it is not empty, else the default tenant (see [Default tenant](#default-tenant)). A tenant longer than
-128 bytes, not UTF-8, or holding a control character answers 400.
+`Tenant` where it is not empty, else the default tenant (see [Default tenant](#default-tenant)). A tenant or
+`domainName` longer than 128 bytes, not valid UTF-8, or holding a control character (or `/` on `domainName`) answers
+400.
 
-- `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs `component`,
-  `resourceType`, `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or
-  `allowM2MAccess: true`. The service builds policy sets from them, one for each `component` and `resourceType`, one
-  policy for each operation in it, and one rule for each record, and stores the sets in place of the ACTIVE simplified
-  policy sets of the domain. It answers 200 with no body.
+- `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs non-blank `resourceType`
+  and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or `allowM2MAccess: true`.
+  `component` is optional; when present, it cannot be `null` or blank. The service builds policy sets from them, one
+  for each `component` (or none) and `resourceType`, one policy for each operation in it, and one rule for each record,
+  and stores the sets in place of the ACTIVE simplified policy sets of the domain. It answers 200 with no body.
 - `GET .../domainPolicies/{domainName}` returns one record for each rule of the domain's simplified policy sets that
   a `PUT` of that record would store as the same rule, in the order of the IDs of the policy sets, then of their
   policies and rules. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
   service logs a warning that counts such rules and names the first ten. `?applicableForFrontend=true` returns only
   the rules of type `APPLICABLE_FOR_FRONTEND`.
-- `PUT .../domainPIPs/{domainName}` takes a JSON array of PIP declarations, each in the domain of the path, and
-  answers 201 with the declarations of the domain as the next `GET` returns them.
+- `PUT .../domainPIPs/{domainName}` takes a JSON array of PIP declarations, normalizes defaults (`pipType`, `type`,
+  `cacheable`, `cachePeriod`, `httpMethod`) as specified in [`api/openapi.yaml`](api/openapi.yaml), stores each in the
+  domain of the path, and answers 201 with the declarations of the domain as the next `GET` returns them.
 - `GET .../domainPIPs/{domainName}` returns the declarations of the domain in the byte order of their names, or 404
   with no body when the domain has none.
 
-A `PUT` keeps the members it does not know that the stored policy set, policy, rule, or declaration of the same ID or
-name held; it drops the unknown members the body sends. A `PUT` that leaves the stored values as they are changes
-nothing that v3 serves, its time included.
+Before storing, both `PUT` routes replace non-space whitespace (`\n`, `\r`, `\t`, and other Unicode whitespace) with an
+ASCII space in string values, and validate every member's JSON type strictly without converting between types. A `PUT`
+keeps the members it does not know that the stored policy set, policy, rule, or declaration of the same ID or name
+held; it drops the unknown members the body sends. A `PUT` that leaves the stored values as they are changes nothing
+that v3 serves, its time included.
 
 A `PUT` that breaks a rule of the body answers 400 and stores nothing. The `errors` of the answer hold one error for
 each refused record, member, or ID, with the code `FORMAT_INVALID` or `DUPLICATE_ELEMENT`, and the ID of the policy or
@@ -87,8 +91,11 @@ GET  /access/v3/config/pips
 
 Both require an `Authorization` header (the bearer token that the agent holds;
 the value is not validated, only presence-checked). They return the ACTIVE policy sets and the PIP declarations of
-every tenant, each with its tenant in `tenantId`. `hash` is computed from the bytes of the list the answer holds, and
-`lastModificationTimestamp` is the time of the last write that changed the list, so every replica answers the same.
+every tenant, each with its tenant in `tenantId`. For each tenant, `GET /access/v3/config/pips` merges all `MAPPING`
+declarations that carry a non-empty `productMapping` or a `customMapping` into one `subject.permissions` entry with no
+`domain` (and omits `MAPPING` declarations with neither). `hash` is computed from the bytes of the list the answer
+holds, and `lastModificationTimestamp` is the time of the last write that changed the list, so every replica answers
+the same.
 
 The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
 send no `tenant_id` and no `Tenant`.

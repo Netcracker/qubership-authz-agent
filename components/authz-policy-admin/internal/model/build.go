@@ -101,16 +101,26 @@ func Build(domain string, records []Record) ([]PolicySet, []Error) {
 		}
 		seen[triple] = true
 
-		key := [2]string{r.Component, r.ResourceType}
+		var comp string
+		var compPtr *string
+		if r.Component != nil {
+			comp = *r.Component
+			c := comp
+			compPtr = &c
+		}
+		key := [2]string{comp, r.ResourceType}
 		set := setOf[key]
 		if set == nil {
-			component := r.Component
+			setName := domain + "_" + r.ResourceType + "_PolicySet"
+			if r.Component != nil {
+				setName = domain + "_" + comp + "_" + r.ResourceType + "_PolicySet"
+			}
 			set = &PolicySet{
 				PolicySetID:        setID,
-				Name:               domain + "_" + r.Component + "_" + r.ResourceType + "_PolicySet",
+				Name:               setName,
 				Type:               typeSimplified,
 				Domain:             domain,
-				Component:          &component,
+				Component:          compPtr,
 				Status:             statusActive,
 				Target:             target(resourceTypeTarget, r.ResourceType),
 				CombiningAlgorithm: denyUnlessPermit,
@@ -123,10 +133,13 @@ func Build(domain string, records []Record) ([]PolicySet, []Error) {
 		p, found := lastPolicy[set][operationTarget+r.Operation+"'"]
 		if !found {
 			t := target(operationTarget, r.Operation)
+			policyName := domain + "_" + r.ResourceType + "_" + r.Operation + "_Policy"
+			if r.Component != nil {
+				policyName = domain + "_" + comp + "_" + r.ResourceType + "_" + r.Operation + "_Policy"
+			}
 			set.Policies = append(set.Policies, Policy{
-				PolicyID: policyID,
-				Name: domain + "_" + r.Component + "_" + r.ResourceType + "_" + r.Operation +
-					"_Policy",
+				PolicyID:           policyID,
+				Name:               policyName,
 				Target:             t,
 				CombiningAlgorithm: denyUnlessPermit,
 			})

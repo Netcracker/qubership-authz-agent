@@ -61,10 +61,10 @@ const maxDepth = 64
 const maxPIPName = 256
 
 // Record is one simplified policy: an element of the body of PUT
-// domainPolicies, and of the response of GET domainPolicies, where an absent
-// member is written as null.
+// domainPolicies, and of the response of GET domainPolicies, where component
+// is omitted when absent and every other absent member is written as null.
 type Record struct {
-	Component             string      `json:"component"`
+	Component             *string     `json:"component,omitempty"`
 	ResourceType          string      `json:"resourceType"`
 	Operation             string      `json:"operation"`
 	Roles                 []string    `json:"roles"`
@@ -91,19 +91,21 @@ type Predicates struct {
 var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ReadPolicies reads the body of PUT domainPolicies: a JSON array of
-// simplified policies. It returns the records in body order, with each id in
-// lower case, or every error it finds in the body, never both. A member is
-// read only when its name matches exactly; a member of another name, such as
-// Component, is dropped (ADR-0112 R6), and a member whose value is null counts
-// as absent.
+// simplified policies. It returns the records in body order, or every error it
+// finds in the body, never both. Each id is in lower case, and every Unicode
+// white-space character other than ASCII space in string fields is replaced by
+// ASCII space. A member is read only when its name matches exactly; a member
+// of another name, such as Component, is dropped (ADR-0112 R6), and a member
+// whose value is null counts as absent, except component, which may be omitted
+// but may not be null.
 //
-// A record is refused with [FormatInvalid] when component, resourceType, or
-// operation is missing or blank; when a member has another JSON type than its
-// own; when id is not a UUID; when predicates has no mongodbPredicate or an
-// empty one; when roles, serviceAccounts, and allowM2MAccess name no subject;
-// or when a value of roles or serviceAccounts is empty, holds only white space
-// and the control characters up to U+001F, or holds "'", " OR ", or a
-// different number of "(" and ")". An id two records share gives
+// A record is refused with [FormatInvalid] when resourceType or operation is
+// missing or blank; when component is present and null or blank; when a member
+// has another JSON type than its own; when id is not a UUID; when predicates
+// has no mongodbPredicate or an empty one; when roles, serviceAccounts, and
+// allowM2MAccess name no subject; or when a value of roles or serviceAccounts
+// is empty, holds only white space and the control characters up to U+001F, or
+// holds "'", " OR ", or a different number of "(" and ")". An id two records share gives
 // [DuplicateElement]. The errors of a record whose id is a string carry that
 // id as their element: in lower case when it is a UUID, as sent when it is
 // not a UUID and has at most 64 characters. A record with a longer id that is
@@ -169,21 +171,32 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 			e.add("id is not a UUID")
 		}
 	}
-	r.Component = required(members, "component", e)
+	if rawComp, present := members["component"]; present {
+		var comp string
+		switch {
+		case isNull(rawComp) || json.Unmarshal(rawComp, &comp) != nil:
+			e.add("component must be a string")
+		case strings.TrimFunc(comp, blankOrSpace) == "":
+			e.add("component is blank")
+		default:
+			comp = normalizeWhitespace(comp)
+			r.Component = &comp
+		}
+	}
 	r.ResourceType = required(members, "resourceType", e)
 	r.Operation = required(members, "operation", e)
 	before := len(e.texts)
-	r.Roles = optional(members, "roles", e, asStrings)
-	r.ServiceAccounts = optional(members, "serviceAccounts", e, asStrings)
+	r.Roles = normalizeStrings(optional(members, "roles", e, asStrings))
+	r.ServiceAccounts = normalizeStrings(optional(members, "serviceAccounts", e, asStrings))
 	r.AllowM2MAccess = pointer(members, "allowM2MAccess", e, asBool)
 	subjectRead := len(e.texts) == before
-	r.Condition = pointer(members, "condition", e, asString)
-	r.RSQLPredicate = pointer(members, "rsqlPredicate", e, asString)
-	r.Reason = pointer(members, "reason", e, asString)
+	r.Condition = normalizeStringPtr(pointer(members, "condition", e, asString))
+	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", e, asString))
+	r.Reason = normalizeStringPtr(pointer(members, "reason", e, asString))
 	r.ApplicableForFrontend = pointer(members, "applicableForFrontend", e, asBool)
-	r.Predicate = pointer(members, "predicate", e, asString)
-	r.SQLPredicate = pointer(members, "sqlPredicate", e, asString)
-	r.MongoDBPredicate = pointer(members, "mongodbPredicate", e, asString)
+	r.Predicate = normalizeStringPtr(pointer(members, "predicate", e, asString))
+	r.SQLPredicate = normalizeStringPtr(pointer(members, "sqlPredicate", e, asString))
+	r.MongoDBPredicate = normalizeStringPtr(pointer(members, "mongodbPredicate", e, asString))
 	if raw, ok := members["predicates"]; ok && !isNull(raw) {
 		predicates, ok := object(raw)
 		var mongo string
@@ -198,7 +211,7 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 		case mongo == "":
 			e.add("predicates.mongodbPredicate must be a non-empty string")
 		default:
-			r.Predicates = &Predicates{MongoDBPredicate: mongo}
+			r.Predicates = &Predicates{MongoDBPredicate: normalizeWhitespace(mongo)}
 		}
 	}
 	if subjectRead {
@@ -278,19 +291,32 @@ func blankOrSpace(c rune) bool { return c <= ' ' || unicode.IsSpace(c) }
 
 // ReadPIPs reads the body of PUT domainPIPs: a JSON array of PIP
 // declarations. It returns the declarations in body order, each with domain
-// set to domain, or every error it finds in the body, never both. Members are
-// read as [ReadPolicies] reads them, and tenantId is known and dropped.
+// set to domain, or every error it finds in the body, never both. Before
+// returning, it applies defaults and type-specific normalization and replaces
+// every Unicode white-space character other than ASCII space in string values
+// with ASCII space. A member is read only when its name matches exactly; a
+// member of another name is dropped, tenantId is known and dropped, and a null
+// value counts as absent for every optional member.
+//
+// Defaults and normalization: absent or null pipType becomes GENERAL; absent
+// or null type becomes UUID, and surrounding blanks on type are trimmed;
+// cacheable defaults to true for GENERAL, MAPPING, and FILTERED, is always
+// false for HEADER and TOKEN, and is always true for PERMISSION_SCOPE;
+// cachePeriod defaults to 60 for PERMISSION_SCOPE; httpMethod is dropped for
+// every pipType other than GENERAL.
 //
 // A declaration is refused with [FormatInvalid] when name is missing, empty,
 // longer than 256 characters, or holds a control character, or when a member
-// has a value that the agent's json.Unmarshal of the v3 pips array refuses:
-// query must be an object of strings, requestAttributes an object,
-// timeoutSeconds and cachePeriod a JSON integer without a fraction or an
-// exponent, cacheable a boolean, and the other members strings, except
-// defaultValue, headers, body, response, productMapping, and customMapping,
-// which may hold any JSON. A name two declarations share gives
-// [DuplicateElement]. The errors of a declaration whose name is a string of at
-// most 256 characters carry that name as their element.
+// has a JSON type outside its schema: query must be an object of strings,
+// headers a string, an array of strings, or an object of strings,
+// requestAttributes an object, productMapping and customMapping objects
+// mapping names to objects of string arrays, timeoutSeconds and cachePeriod a
+// JSON integer without a fraction or an exponent, cacheable and deprecated
+// booleans, and the other named members strings, except defaultValue, body,
+// and response, which may hold any JSON. A name two
+// declarations share gives [DuplicateElement]. The errors of a declaration
+// whose name is a string of at most 256 characters carry that name as their
+// element.
 func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
 	elements, errs := readArray(body)
 	pips := make([]PIP, len(elements))
@@ -300,6 +326,7 @@ func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
 		readPIP(raw, &pips[i], &e)
 		pips[i].Domain = &domain
 		if len(e.texts) == 0 {
+			normalizePIP(&pips[i])
 			if f, ok := first[pips[i].Name]; ok {
 				errs = append(errs, Error{Code: DuplicateElement, Element: pips[i].Name, Record: i,
 					Text: fmt.Sprintf("records %d and %d have this name", f, i)})
@@ -332,7 +359,7 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors) {
 		case strings.ContainsFunc(name, unicode.IsControl):
 			e.add("name holds a control character")
 		default:
-			p.Name = name
+			p.Name = normalizeWhitespace(name)
 		}
 	} else if _, present := members["name"]; !present || isNull(members["name"]) {
 		e.add("name is required")
@@ -343,27 +370,28 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors) {
 	}{
 		{"pipType", &p.PipType}, {"type", &p.Type}, {"url", &p.URL}, {"httpMethod", &p.HTTPMethod},
 		{"header", &p.Header}, {"claim", &p.Claim}, {"beanName", &p.BeanName}, {"jsonPath", &p.JSONPath},
-		{"resourceType", &p.ResourceType},
+		{"resourceType", &p.ResourceType}, {"description", &p.Description},
 	} {
-		*s.field = pointer(members, s.name, e, asString)
+		*s.field = normalizeStringPtr(pointer(members, s.name, e, asString))
 	}
+	p.Deprecated = pointer(members, "deprecated", e, asBool)
 	pointer(members, "domain", e, asString)
 	for _, a := range []struct {
 		name  string
 		field *json.RawMessage
 		check func(json.RawMessage) bool
 	}{
-		{"query", &p.Query, decodes[map[string]string]},
-		{"requestAttributes", &p.RequestAttributes, decodes[map[string]json.RawMessage]},
+		{"query", &p.Query, decodesStringMap},
+		{"requestAttributes", &p.RequestAttributes, decodesObject},
 		{"timeoutSeconds", &p.TimeoutSeconds, decodes[int]},
 		{"cachePeriod", &p.CachePeriod, decodes[int]},
 		{"cacheable", &p.Cacheable, decodes[bool]},
 		{"defaultValue", &p.DefaultValue, nil},
-		{"headers", &p.Headers, nil},
+		{"headers", &p.Headers, validPIPHeaders},
 		{"body", &p.Body, nil},
 		{"response", &p.Response, nil},
-		{"productMapping", &p.ProductMapping, nil},
-		{"customMapping", &p.CustomMapping, nil},
+		{"productMapping", &p.ProductMapping, validPermissionMapping},
+		{"customMapping", &p.CustomMapping, validPermissionMapping},
 	} {
 		raw, ok := members[a.name]
 		if !ok || isNull(raw) {
@@ -373,25 +401,198 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors) {
 			e.add("%s must be %s", a.name, pipKinds[a.name])
 			continue
 		}
-		*a.field = raw
+		*a.field = normalizeJSONStrings(raw)
 	}
 }
 
-// pipKinds names the JSON a PIP member must hold, for the members whose value
-// the agent decodes into a Go type.
+// normalizePIP applies the default values and type-specific normalization of
+// a PIP declaration before it is stored.
+func normalizePIP(p *PIP) {
+	if p.PipType == nil {
+		general := pipTypeGeneral
+		p.PipType = &general
+	}
+	if p.Type == nil {
+		uuidType := pipReturnUUID
+		p.Type = &uuidType
+	} else {
+		trimmed := trimBlanks(*p.Type)
+		p.Type = &trimmed
+	}
+	switch *p.PipType {
+	case pipTypeHeader, pipTypeToken:
+		p.Cacheable = json.RawMessage("false")
+	case pipTypePermissionScope:
+		p.Cacheable = json.RawMessage("true")
+		if len(p.CachePeriod) == 0 {
+			p.CachePeriod = json.RawMessage("60")
+		}
+	case pipTypeGeneral, pipTypeMapping, pipTypeFiltered:
+		if len(p.Cacheable) == 0 {
+			p.Cacheable = json.RawMessage("true")
+		}
+	}
+	if *p.PipType != pipTypeGeneral {
+		p.HTTPMethod = nil
+	}
+}
+
+const (
+	pipTypeGeneral         = "GENERAL"
+	pipTypeHeader          = "HEADER"
+	pipTypeToken           = "TOKEN"
+	pipTypeMapping         = "MAPPING"
+	pipTypeFiltered        = "FILTERED"
+	pipTypePermissionScope = "PERMISSION_SCOPE"
+	pipReturnUUID          = "UUID"
+)
+
+// pipKinds names the JSON a PIP member must hold for the typed members of a
+// PIP declaration.
 var pipKinds = map[string]string{
 	"query":             "a JSON object of strings",
 	"requestAttributes": "a JSON object",
 	"timeoutSeconds":    "a JSON integer without a fraction or an exponent",
 	"cachePeriod":       "a JSON integer without a fraction or an exponent",
 	"cacheable":         "a boolean",
+	"headers":           "a string, an array of strings, or a JSON object of strings",
+	"productMapping":    "a JSON object mapping names to objects of string arrays",
+	"customMapping":     "a JSON object mapping names to objects of string arrays",
 }
 
-// decodes reports whether json.Unmarshal decodes raw into a T, as the agent
-// decodes the member into a field of that type.
+// validPermissionMapping reports whether raw is a JSON object mapping names to
+// objects of non-null string arrays.
+func validPermissionMapping(raw json.RawMessage) bool {
+	_, ok := parsePermissionMapping(raw)
+	return ok
+}
+
+// decodes reports whether json.Unmarshal decodes raw into a T.
 func decodes[T any](raw json.RawMessage) bool {
 	var v T
 	return json.Unmarshal(raw, &v) == nil
+}
+
+// decodesObject reports whether raw is a JSON object.
+func decodesObject(raw json.RawMessage) bool {
+	_, ok := object(raw)
+	return ok
+}
+
+// decodesStringMap reports whether raw is a JSON object whose every value is a
+// JSON string (never null).
+func decodesStringMap(raw json.RawMessage) bool {
+	members, ok := object(raw)
+	if !ok {
+		return false
+	}
+	for _, v := range members {
+		var s string
+		if isNull(v) || json.Unmarshal(v, &s) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// validPIPHeaders reports whether raw is a string, an array of non-null
+// strings, or a JSON object of non-null strings.
+func validPIPHeaders(raw json.RawMessage) bool {
+	return decodes[string](raw) ||
+		(decodes[[]string](raw) && !holdsNull(raw)) ||
+		decodesStringMap(raw)
+}
+
+// normalizeWhitespace replaces every Unicode white-space character with an
+// ASCII space.
+func normalizeWhitespace(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func normalizeStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := normalizeWhitespace(*p)
+	return &s
+}
+
+func normalizeStrings(list []string) []string {
+	if list == nil {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, s := range list {
+		out[i] = normalizeWhitespace(s)
+	}
+	return out
+}
+
+// normalizeJSONStrings returns raw with every JSON string value (not object
+// keys) normalized by [normalizeWhitespace]. Numbers and other tokens keep
+// their exact bytes.
+func normalizeJSONStrings(raw json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out bytes.Buffer
+	if !writeNormalizedJSON(dec, &out) {
+		return raw
+	}
+	return out.Bytes()
+}
+
+func writeNormalizedJSON(dec *json.Decoder, out *bytes.Buffer) bool {
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	switch v := tok.(type) {
+	case json.Delim:
+		out.WriteRune(rune(v))
+		first := true
+		for dec.More() {
+			if !first {
+				out.WriteByte(',')
+			}
+			first = false
+			if v == '{' {
+				key, err := dec.Token()
+				if err != nil {
+					return false
+				}
+				enc, _ := encode(key)
+				out.Write(enc)
+				out.WriteByte(':')
+			}
+			if !writeNormalizedJSON(dec, out) {
+				return false
+			}
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		out.WriteRune(rune(end.(json.Delim)))
+	case string:
+		enc, _ := encode(normalizeWhitespace(v))
+		out.Write(enc)
+	case json.Number:
+		out.WriteString(string(v))
+	case bool:
+		if v {
+			out.WriteString("true")
+		} else {
+			out.WriteString("false")
+		}
+	case nil:
+		out.WriteString("null")
+	}
+	return true
 }
 
 // readArray checks the whole body and returns its elements. The body must be
@@ -510,12 +711,14 @@ func optional[T any](members map[string]json.RawMessage, name string, e *recordE
 func required(members map[string]json.RawMessage, name string, e *recordErrors) string {
 	v, ok := member(members, name, e, asString)
 	switch {
-	case ok && trimBlanks(v) == "":
+	case ok && strings.TrimFunc(v, blankOrSpace) == "":
 		e.add("%s is blank", name)
 	case !ok:
 		if raw, present := members[name]; !present || isNull(raw) {
 			e.add("%s is required", name)
 		}
+	default:
+		return normalizeWhitespace(v)
 	}
 	return v
 }

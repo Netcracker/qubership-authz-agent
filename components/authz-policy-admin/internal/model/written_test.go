@@ -139,6 +139,15 @@ func TestRemovalOnly(t *testing.T) {
 			}
 		})
 	}
+	t.Run("multiple removed sets including duplicate IDs match by ID", func(t *testing.T) {
+		removed := sets(t, `[{"policySetId":"s1","target":"t1"},{"policySetId":"s2","target":"t2a"},{"policySetId":"s2","target":"t2b"}]`)
+		if !RemovalOnly(removed, sets(t, `[{"policySetId":"s2","target":"t2b"}]`)) {
+			t.Errorf("RemovalOnly with duplicate removed IDs = false, want true")
+		}
+		if RemovalOnly(removed, sets(t, `[{"policySetId":"s3","target":"t3"}]`)) {
+			t.Errorf("RemovalOnly with unknown ID s3 = true, want false")
+		}
+	})
 }
 
 func TestStoredDuplicatesNamesEachIDAKeptElementOfItsKindHolds(t *testing.T) {

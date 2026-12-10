@@ -260,8 +260,8 @@ func listedResponses(doc *openapi3.T) []string {
 	return listed
 }
 
-// The DomainName parameter takes exactly the names the service stores: 1 to 64
-// letters, digits, dots, underscores, and dashes, other than "." and "..".
+// The DomainName parameter takes the names the service stores: 1 to 128 bytes
+// of valid UTF-8 with no control character and no "/", other than "." and "..".
 // The server removes a "." or ".." segment, as sent or percent-encoded, before
 // any operation runs, so no request of the golden sequence carries either as
 // a domain name, and this test checks them and the empty name on the schema
@@ -269,7 +269,11 @@ func listedResponses(doc *openapi3.T) []string {
 func TestContractDomainNameIsWhatTheServiceStores(t *testing.T) {
 	c := newContractChecker(t)
 	schema := c.doc.Components.Parameters["DomainName"].Value.Schema.Value
-	for _, name := range []string{"A", "a.b", ".a", "...", "A_b-9", strings.Repeat("d", 64)} {
+	valid := []string{
+		"A", "a.b", ".a", "...", "A_b-9", "bad!name", "my domain", "a\u00a0b",
+		"\u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430", strings.Repeat("d", 128),
+	}
+	for _, name := range valid {
 		if err := schema.VisitJSON(name); err != nil {
 			t.Errorf("DomainName refuses %q, which the service stores: %v", name, err)
 		}
@@ -277,12 +281,55 @@ func TestContractDomainNameIsWhatTheServiceStores(t *testing.T) {
 			t.Errorf("validDomain(%q) = false, want true", name)
 		}
 	}
-	for _, name := range []string{"", ".", "..", "bad!name", "a/b", strings.Repeat("d", 65)} {
+	invalid := []string{
+		"", ".", "..", "a/b", "bad\nname", "bad\x7fname", "bad\u0085name", strings.Repeat("d", 129),
+	}
+	for _, name := range invalid {
 		if err := schema.VisitJSON(name); err == nil {
 			t.Errorf("DomainName takes %q, which the service refuses", name)
 		}
 		if validDomain(name) {
 			t.Errorf("validDomain(%q) = true, want false", name)
+		}
+	}
+	// Multi-byte UTF-8 and invalid UTF-8 byte bounds are enforced by validDomain.
+	if !validDomain(strings.Repeat("\u0430", 64)) {
+		t.Errorf("validDomain(64 2-byte runes = 128 bytes) = false, want true")
+	}
+	if validDomain(strings.Repeat("\u0430", 65)) {
+		t.Errorf("validDomain(65 2-byte runes = 130 bytes) = true, want false")
+	}
+	if validDomain("a\xffb") {
+		t.Errorf("validDomain(invalid UTF-8) = true, want false")
+	}
+}
+
+// The PermissionMapping schema of UploadedPIP takes nil, empty objects, and
+// nested string arrays, and refuses scalars, null nested maps, null slices,
+// and null or non-string elements.
+func TestContractPermissionMappingIsWhatTheServiceStores(t *testing.T) {
+	c := newContractChecker(t)
+	schema := c.doc.Components.Schemas["PermissionMapping"].Value
+	for _, valid := range []any{
+		nil,
+		map[string]any{},
+		map[string]any{"subject.roles": map[string]any{"ROLE_A": []any{}}},
+		map[string]any{"subject.roles": map[string]any{"ROLE_A": []any{"p1"}}},
+	} {
+		if err := schema.VisitJSON(valid); err != nil {
+			t.Errorf("PermissionMapping refuses %#v: %v", valid, err)
+		}
+	}
+	for _, invalid := range []any{
+		123,
+		[]any{},
+		map[string]any{"subject.roles": nil},
+		map[string]any{"subject.roles": map[string]any{"ROLE_A": nil}},
+		map[string]any{"subject.roles": map[string]any{"ROLE_A": []any{nil}}},
+		map[string]any{"subject.roles": map[string]any{"ROLE_A": []any{1}}},
+	} {
+		if err := schema.VisitJSON(invalid); err == nil {
+			t.Errorf("PermissionMapping accepts %#v, want refusal", invalid)
 		}
 	}
 }
@@ -320,7 +367,7 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: policiesPath + "sales"},
 		{path: "/access/v3/config/pips"},
 		{path: defaultTenantPath},
-		{path: policiesPath + "bad!name"},
+		{path: policiesPath + "bad%0Aname"},
 		{path: pipsPath + "%2e%2e"},
 		{path: "/access/v3/config/policySets", noAuth: true},
 	} {

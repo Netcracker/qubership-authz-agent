@@ -21,22 +21,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/uptrace/bun"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
 )
 
-// domainPattern is what may appear as `{domainName}` in a request path. A
-// name outside it is refused rather than changed into a name the caller did
-// not send.
-var domainPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+// maxDomainBytes is the longest domain name, in bytes, accepted in a request path.
+const maxDomainBytes = 128
 
+// validDomain reports whether domain may appear as `{domainName}` in a request
+// path: 1 to 128 bytes of valid UTF-8 with no control character and no slash,
+// and not "." or "..". A name outside this rule is refused rather than changed
+// into a name the caller did not send.
 func validDomain(domain string) bool {
-	return domainPattern.MatchString(domain) && domain != "." && domain != ".."
+	return len(domain) > 0 &&
+		len(domain) <= maxDomainBytes &&
+		utf8.ValidString(domain) &&
+		domain != "." &&
+		domain != ".." &&
+		!strings.Contains(domain, "/") &&
+		!strings.ContainsFunc(domain, unicode.IsControl)
 }
 
 // Open returns the pool the store runs a query or a transaction on. The store
@@ -185,6 +195,10 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 		}
 		removedSets := sets(removed)
 		model.CarryUnknown(removedSets, next)
+		removedByID := make(map[string][]byte, len(removed))
+		for _, r := range removed {
+			removedByID[r.id] = r.canonical
+		}
 		docs := make([][]byte, len(next))
 		canonical := make([][]byte, len(next))
 		var written []model.PolicySet
@@ -195,7 +209,7 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 			if canonical[i], err = model.Canonical(docs[i]); err != nil {
 				return fmt.Errorf("writing the policy set %s: %w", next[i].PolicySetID, err)
 			}
-			if !slices.ContainsFunc(removed, func(r storedSet) bool { return bytes.Equal(r.canonical, canonical[i]) }) {
+			if !bytes.Equal(removedByID[next[i].PolicySetID], canonical[i]) {
 				written = append(written, next[i])
 			}
 		}

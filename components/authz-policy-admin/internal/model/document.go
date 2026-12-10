@@ -111,6 +111,8 @@ type PIP struct {
 	BeanName          *string         `json:"beanName"`
 	JSONPath          *string         `json:"jsonPath"`
 	ResourceType      *string         `json:"resourceType"`
+	Description       *string         `json:"description"`
+	Deprecated        *bool           `json:"deprecated"`
 	DefaultValue      json.RawMessage `json:"defaultValue"`
 	Headers           json.RawMessage `json:"headers"`
 	RequestAttributes json.RawMessage `json:"requestAttributes"`

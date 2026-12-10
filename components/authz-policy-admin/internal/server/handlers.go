@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -326,7 +327,8 @@ func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 	return v3Answer(c, "policySets", last, items)
 }
 
-// handleV3PIPs answers the PIP declarations of every tenant.
+// handleV3PIPs answers the PIP declarations of every tenant, merging each
+// tenant's MAPPING declarations into one subject.permissions element.
 func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
@@ -335,19 +337,31 @@ func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	if err != nil {
 		return s.internalError(c, err)
 	}
-	pips := make([]model.PIP, len(docs))
-	for i, d := range docs {
-		if err := json.Unmarshal(d.doc, &pips[i]); err != nil {
-			return s.internalError(c, err)
-		}
-		id, err := tenantID(d.tenant)
+	pips := make([]model.PIP, 0, len(docs))
+	for i := 0; i < len(docs); {
+		tenant := docs[i].tenant
+		id, err := tenantID(tenant)
 		if err != nil {
 			return s.internalError(c, err)
 		}
-		pips[i].Unknown = withTenant(pips[i].Unknown, id)
-		if d.domain.Valid {
-			pips[i].Domain = &d.domain.String
+		j := i
+		for j < len(docs) && docs[j].tenant == tenant {
+			j++
 		}
+		group := make([]model.PIP, j-i)
+		for k, d := range docs[i:j] {
+			if err := json.Unmarshal(d.doc, &group[k]); err != nil {
+				return s.internalError(c, err)
+			}
+			if d.domain.Valid {
+				group[k].Domain = &d.domain.String
+			}
+		}
+		for _, p := range model.MergeMappingPIPs(group) {
+			p.Unknown = withTenant(p.Unknown, id)
+			pips = append(pips, p)
+		}
+		i = j
 	}
 	items, err := encode(pips)
 	if err != nil {
@@ -373,11 +387,14 @@ func (s *Server) internalError(c fiber.Ctx, err error) error {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const invalidDomainMessage = "invalid domain name: allowed characters are letters, digits, dot, underscore and dash"
+const invalidDomainMessage = "invalid domain name: must be 1 to 128 bytes of UTF-8 with no control characters or slashes"
 
-// pathDomain returns `:domainName` of the request of c, and whether it
-// matches domainPattern.
+// pathDomain returns `:domainName` of the request of c after percent-decoding,
+// and whether it passes [validDomain].
 func pathDomain(c fiber.Ctx) (string, bool) {
-	domain := c.Params("domainName")
+	domain, err := url.PathUnescape(c.Params("domainName"))
+	if err != nil {
+		return "", false
+	}
 	return domain, validDomain(domain)
 }

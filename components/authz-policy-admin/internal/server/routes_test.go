@@ -243,7 +243,7 @@ func TestPuts_RefuseABodyAsTheModelDoes(t *testing.T) {
 		want             []string
 	}{
 		{"a member name in another case", policiesPath + "billing",
-			`[{"Component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],"id":"` + id + `"}]`,
+			`[{"component":"billing","ResourceType":"Invoice","operation":"READ","roles":["ROLE_A"],"id":"` + id + `"}]`,
 			[]string{"FORMAT_INVALID " + id}},
 		{"a record without a subject", policiesPath + "billing", `[` + record(`"id":"`+id+`"`) + `]`,
 			[]string{"FORMAT_INVALID " + id}},
@@ -352,6 +352,20 @@ func TestPutPolicies_RefusesAnIDAKeptPolicySetHolds(t *testing.T) {
 			billingRecord(ruleC, "ROLE_C", "") + `]`, ruleB, `[` + billingRecord(ruleA, "ROLE_A", "") + `,` +
 			billingRecord(ruleC, "ROLE_C", "") + `,` + billingRecord(ruleB, "ROLE_B", "") + `]`,
 			[]string{"DUPLICATE_ELEMENT " + ruleB}, false, false},
+		{"an unchanged second policy set alongside a changed first skips duplicate check on the unchanged set",
+			`[{"component":"billing","resourceType":"Alpha","operation":"READ","roles":["ROLE_A"],"id":"` + ruleA + `"},` +
+				`{"component":"billing","resourceType":"Beta","operation":"READ","roles":["ROLE_B"],"id":"` + ruleB + `"}]`,
+			ruleB,
+			`[{"component":"billing","resourceType":"Alpha","operation":"READ","roles":["ROLE_OTHER"],"id":"` + ruleA + `"},` +
+				`{"component":"billing","resourceType":"Beta","operation":"READ","roles":["ROLE_B"],"id":"` + ruleB + `"}]`,
+			nil, true, false},
+		{"an unchanged first policy set alongside a changed second skips duplicate check on the unchanged set",
+			`[{"component":"billing","resourceType":"Alpha","operation":"READ","roles":["ROLE_A"],"id":"` + ruleA + `"},` +
+				`{"component":"billing","resourceType":"Beta","operation":"READ","roles":["ROLE_B"],"id":"` + ruleB + `"}]`,
+			ruleA,
+			`[{"component":"billing","resourceType":"Alpha","operation":"READ","roles":["ROLE_A"],"id":"` + ruleA + `"},` +
+				`{"component":"billing","resourceType":"Beta","operation":"READ","roles":["ROLE_OTHER"],"id":"` + ruleB + `"}]`,
+			nil, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -430,8 +444,8 @@ func TestPutPIPs_AnswersWhatTheNextGETAnswers(t *testing.T) {
 		`{"name":"subject.a","pipType":"TOKEN","claim":"a","defaultValue":1e2}]`
 	put := request(t, mux, http.MethodPut, pipsPath+"billing", body)
 	get := request(t, mux, http.MethodGet, pipsPath+"billing", "")
-	want := `[{"name":"subject.a","pipType":"TOKEN","domain":"billing","claim":"a","defaultValue":100,"kept":true},` +
-		`{"name":"subject.z","pipType":"TOKEN","domain":"billing","claim":"z","defaultValue":"` + "\u00e9" + `<&>"}]`
+	want := `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"a","defaultValue":100,"cacheable":false,"kept":true},` +
+		`{"name":"subject.z","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"z","defaultValue":"` + "\u00e9" + `<&>","cacheable":false}]`
 	if put.Code != http.StatusCreated || put.Body.String() != want {
 		t.Errorf("PUT = %d %s, want 201 %s", put.Code, put.Body, want)
 	}
@@ -491,5 +505,139 @@ func TestRoutes_WriteHTMLCharactersAsTheyAre(t *testing.T) {
 			strings.Contains(body, `\u003c`) || strings.Contains(body, `\u0026`) {
 			t.Errorf("answer %d %s, want < and & as they are", rec.Code, body)
 		}
+	}
+}
+
+// PUT domainPIPs applies PIP defaults and normalization, keeps description and
+// deprecated, and refuses values of the wrong JSON type without coercion.
+func TestPutPIPs_NormalizesDefaultsAndEnforcesStrictTypes(t *testing.T) {
+	mux := newTestServer(t)
+	body := `[
+	  {"name":"subject.general","type":" JSON ","url":"http://pip/a","httpMethod":"POST","description":"dept lookup","deprecated":true},
+	  {"name":"subject.token","pipType":"TOKEN","claim":"sub","httpMethod":"GET","cacheable":true},
+	  {"name":"subject.scope","pipType":"PERMISSION_SCOPE","url":"http://pip/s","cacheable":false,"httpMethod":"POST"}
+	]`
+	put := request(t, mux, http.MethodPut, pipsPath+"billing", body)
+	want := `[{"name":"subject.general","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip/a","httpMethod":"POST","description":"dept lookup","deprecated":true,"cacheable":true},` +
+		`{"name":"subject.scope","pipType":"PERMISSION_SCOPE","type":"UUID","domain":"billing","url":"http://pip/s","cacheable":true,"cachePeriod":60},` +
+		`{"name":"subject.token","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"sub","cacheable":false}]`
+	if put.Code != http.StatusCreated || put.Body.String() != want {
+		t.Errorf("PUT = %d %s, want 201 %s", put.Code, put.Body, want)
+	}
+	get := request(t, mux, http.MethodGet, pipsPath+"billing", "")
+	if get.Code != http.StatusOK || get.Body.String() != want {
+		t.Errorf("GET = %d %s, want 200 %s", get.Code, get.Body, want)
+	}
+
+	for _, bad := range []struct {
+		name, body string
+	}{
+		{"numeric description", `[{"name":"subject.bad","description":5}]`},
+		{"string deprecated", `[{"name":"subject.bad","deprecated":"false"}]`},
+		{"numeric headers", `[{"name":"subject.bad","headers":5}]`},
+		{"string cacheable", `[{"name":"subject.bad","cacheable":"true"}]`},
+		{"string cachePeriod", `[{"name":"subject.bad","cachePeriod":"60"}]`},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"billing", bad.body), "FORMAT_INVALID subject.bad")
+		})
+	}
+}
+
+// PUT domainPolicies stores a policy with no component, GET omits component,
+// and re-uploading the GET output is idempotent; null or blank component is refused.
+func TestPutPolicies_OptionalComponentRoundTripsAndRefusesNullOrBlank(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	body := `[{"resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", body); rec.Code != http.StatusOK {
+		t.Fatalf("PUT without component = %d %s, want 200", rec.Code, rec.Body)
+	}
+	get := request(t, mux, http.MethodGet, policiesPath+"billing", "")
+	if get.Code != http.StatusOK || strings.Contains(get.Body.String(), `"component"`) {
+		t.Errorf("GET = %d %s, want 200 without component", get.Code, get.Body)
+	}
+	rev := revision(t, config, collectionPolicySets)
+	if again := request(t, mux, http.MethodPut, policiesPath+"billing", get.Body.String()); again.Code != http.StatusOK {
+		t.Fatalf("re-PUT = %d %s, want 200", again.Code, again.Body)
+	}
+	if got := revision(t, config, collectionPolicySets); got != rev {
+		t.Errorf("re-PUT raised revision from %d to %d, want unchanged", rev, got)
+	}
+	v3Body := request(t, mux, http.MethodGet, v3PolicySetsPath, "").Body.String()
+	if strings.Contains(v3Body, "_null_") || !strings.Contains(v3Body, `"name":"billing_Invoice_PolicySet"`) ||
+		!strings.Contains(v3Body, `"name":"billing_Invoice_READ_Policy"`) {
+		t.Errorf("v3 policySets = %s, want clean names without _null_", v3Body)
+	}
+
+	for _, bad := range []struct {
+		name, body string
+	}{
+		{"null component", `[{"component":null,"resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
+		{"empty component", `[{"component":"","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
+		{"NBSP component", `[{"component":"\u00a0","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			refusedWith(t, request(t, mux, http.MethodPut, policiesPath+"billing", bad.body), "FORMAT_INVALID")
+		})
+	}
+}
+
+// Simplified routes accept UTF-8 domain names up to 128 bytes with spaces or
+// non-Latin letters (storing the percent-decoded name) and refuse control
+// characters, slashes, invalid UTF-8, invalid percent escapes, and names
+// longer than 128 bytes.
+func TestSimplifiedRoutes_AcceptUTF8DomainsAndRefuseInvalidOnes(t *testing.T) {
+	mux := newTestServer(t)
+	for _, tc := range []struct{ encoded, decoded string }{
+		{"my%20domain", "my domain"},
+		{"a%C2%A0b", "a\u00a0b"},
+		{"%D0%BF%D1%80", "\u043f\u0440"},
+		{strings.Repeat("d", 128), strings.Repeat("d", 128)},
+	} {
+		if rec := request(t, mux, http.MethodPut, policiesPath+tc.encoded, billingPolicies); rec.Code != http.StatusOK {
+			t.Errorf("PUT policies %s = %d %s, want 200", tc.encoded, rec.Code, rec.Body)
+		}
+		if rec := request(t, mux, http.MethodGet, policiesPath+tc.encoded, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ROLE_ADMIN") {
+			t.Errorf("GET policies %s = %d %s, want 200 with ROLE_ADMIN", tc.encoded, rec.Code, rec.Body)
+		}
+		if rec := request(t, mux, http.MethodGet, v3PolicySetsPath, ""); !strings.Contains(rec.Body.String(), `"domain":"`+tc.decoded+`"`) {
+			t.Errorf("v3 policySets after PUT %s = %s, want decoded domain %q", tc.encoded, rec.Body, tc.decoded)
+		}
+	}
+	for _, encoded := range []string{"bad%0Aname", "bad%7Fname", "bad%2Fname", "bad%FFname", strings.Repeat("d", 129)} {
+		if rec := request(t, mux, http.MethodGet, policiesPath+encoded, ""); rec.Code != http.StatusBadRequest {
+			t.Errorf("GET policies %s = %d %s, want 400", encoded, rec.Code, rec.Body)
+		}
+	}
+	// A malformed percent escape cannot be built with httptest.NewRequest; send it on the wire.
+	resp, body := exchange(t, serve(t, context.Background(), New(nil, discardLog{}, "acme").PublicPort(), discardLog{}),
+		http.MethodGet, writeString("GET "+policiesPath+"bad%ZZname HTTP/1.1\r\nHost: authz-policy-admin.test\r\n\r\n"))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("GET policies bad%%ZZname = %d %s, want 400", resp.StatusCode, body)
+	}
+}
+
+// Both PUT routes replace non-space whitespace with ASCII spaces in string
+// values before storing, while keeping JSON object keys as sent.
+func TestPuts_NormalizeWhitespaceToSpaces(t *testing.T) {
+	mux := newTestServer(t)
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing",
+		`[{"component":"bill\ting","resourceType":"In\nvoice","operation":"READ","roles":["ROLE_ADMIN"],"reason":"line1\r\nline2\u00a0end"}]`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT policies = %d %s, want 200", rec.Code, rec.Body)
+	}
+	gotPol := request(t, mux, http.MethodGet, policiesPath+"billing", "").Body.String()
+	for _, want := range []string{`"component":"bill ing"`, `"resourceType":"In voice"`, `"reason":"line1  line2 end"`} {
+		if !strings.Contains(gotPol, want) {
+			t.Errorf("GET policies = %s, want %s", gotPol, want)
+		}
+	}
+	if rec := request(t, mux, http.MethodPut, pipsPath+"billing",
+		`[{"name":"subject.ws","pipType":"GENERAL","description":"a\nb\tc","body":{"k\tn":"v\n1"}}]`); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT pips = %d %s, want 201", rec.Code, rec.Body)
+	}
+	gotPIP := request(t, mux, http.MethodGet, pipsPath+"billing", "").Body.String()
+	if !strings.Contains(gotPIP, `"description":"a b c"`) || !strings.Contains(gotPIP, `"body":{"k\tn":"v 1"}`) {
+		t.Errorf("GET pips = %s, want normalized values and preserved key", gotPIP)
 	}
 }

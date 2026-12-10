@@ -134,8 +134,8 @@ func goldenRequests() []goldenRequest {
 		{name: "v3-policy-sets", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
 		{name: "v3-pips", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
 
-		{name: "get-policies-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: policiesPath + "bad!name", contract: breaksDomainName},
-		{name: "put-pips-of-a-domain-with-a-forbidden-character", method: http.MethodPut, path: pipsPath + "bad!name", body: `[]`, contract: breaksDomainName},
+		{name: "get-policies-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: policiesPath + "bad%0Aname", contract: breaksDomainName},
+		{name: "put-pips-of-a-domain-with-a-forbidden-character", method: http.MethodPut, path: pipsPath + "bad%0Aname", body: `[]`, contract: breaksDomainName},
 		{name: "get-policies-of-a-dot-dot-domain", method: http.MethodGet, path: policiesPath + "..", contract: normalized},
 		{name: "put-policies-with-a-body-that-is-not-json", method: http.MethodPut, path: policiesPath + "billing", body: `[{`, contract: breaksBody},
 		{name: "put-pips-with-a-body-that-is-not-json", method: http.MethodPut, path: pipsPath + "billing", body: `[{`, contract: breaksBody},
@@ -159,11 +159,11 @@ func goldenRequests() []goldenRequest {
 		{name: "put-policies-whose-json-ends-at-the-body-limit", method: http.MethodPut, path: policiesPath + "large",
 			body: policiesPaddedTo(maxBodyBytes) + "]", contract: matches},
 
-		{name: "get-pips-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: pipsPath + "bad!name",
+		{name: "get-pips-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: pipsPath + "bad%0Aname",
 			contract: breaksDomainName},
-		{name: "get-policies-of-a-64-character-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 64),
+		{name: "get-policies-of-a-128-byte-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 128),
 			contract: matches},
-		{name: "get-policies-of-a-65-character-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 65),
+		{name: "get-policies-of-a-129-byte-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 129),
 			contract: breaksDomainName},
 		// The server decodes an escaped dot segment and removes it as it
 		// removes one sent as a dot, so no handler reads the domain name "..".
@@ -206,7 +206,7 @@ func goldenRequests() []goldenRequest {
 		{name: "put-policies-of-a-null-item", method: http.MethodPut, path: policiesPath + "null", body: `[null]`,
 			contract: breaksBody},
 		{name: "put-policies-with-a-differently-cased-key", method: http.MethodPut, path: policiesPath + "sales",
-			body: `[{"Component":"sales","resourceType":"Report","operation":"READ","roles":["ROLE_A"]}]`, contract: breaksBody},
+			body: `[{"component":"sales","ResourceType":"Report","operation":"READ","roles":["ROLE_A"]}]`, contract: breaksBody},
 		{name: "put-policies-without-a-subject", method: http.MethodPut, path: policiesPath + "sales",
 			body:     `[{"component":"sales","resourceType":"Report","operation":"READ","id":"0b5d6c7e-8f90-4a1b-9c2d-3e4f5a6b7c8d"}]`,
 			contract: matches},

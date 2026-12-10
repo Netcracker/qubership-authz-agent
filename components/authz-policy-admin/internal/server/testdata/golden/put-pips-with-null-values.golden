@@ -1,6 +1,6 @@
 HTTP 201
-Content-Length: 100
+Content-Length: 151
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-[{"name":"subject.nulls","domain":"nulls","requestAttributes":{"tenant":null},"query":{"page":"1"}}]
+[{"name":"subject.nulls","pipType":"GENERAL","type":"UUID","domain":"nulls","requestAttributes":{"tenant":null},"cacheable":true,"query":{"page":"1"}}]

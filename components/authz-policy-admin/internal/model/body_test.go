@@ -43,10 +43,20 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 			[]Error{{FormatInvalid, "", -1, "the body nests deeper than 64 levels"}}},
 		{"a null record", `[null]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: the record is not a JSON object"}}},
-		{"a record of another case", `[{"Component":"c","resourceType":"R","operation":"READ","roles":["a"]}]`,
-			[]Error{{FormatInvalid, "", 0, "record 0: component is required"}}},
+		{"a record of another case", `[{"component":"c","ResourceType":"R","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType is required"}}},
+		{"a null component", `[{"component":null,"resourceType":"R","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: component must be a string"}}},
+		{"a numeric component", `[{"component":5,"resourceType":"R","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: component must be a string"}}},
 		{"a blank component", `[{"component":" \t","resourceType":"R","operation":"READ","roles":["a"]}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: component is blank"}}},
+		{"an NBSP component", `[{"component":"\u00a0","resourceType":"R","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: component is blank"}}},
+		{"an NBSP resourceType", `[{"component":"c","resourceType":"\u00a0","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType is blank"}}},
+		{"an NBSP operation", `[{"component":"c","resourceType":"R","operation":"\u00a0","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: operation is blank"}}},
 		{"a condition that is a number", `[{` + viewer + `,"condition":1}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: condition must be a string"}}},
 		{"a role that is a number", `[{"component":"c","resourceType":"R","operation":"READ","roles":[1]}]`,
@@ -76,9 +86,9 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 			[]Error{{FormatInvalid, "", 0, "record 0: predicates.mongodbPredicate must be a non-empty string"}}},
 		{"predicates that are an array", `[{` + viewer + `,"predicates":[]}]`,
 			[]Error{{FormatInvalid, "", 0, "record 0: predicates must be a JSON object"}}},
-		{"errors of two records", `[{"resourceType":"R","operation":"READ","roles":["a"]},{` + viewer + `,"rsqlPredicate":[]}]`,
+		{"errors of two records", `[{"component":"c","operation":"READ","roles":["a"]},{` + viewer + `,"rsqlPredicate":[]}]`,
 			[]Error{
-				{FormatInvalid, "", 0, "record 0: component is required"},
+				{FormatInvalid, "", 0, "record 0: resourceType is required"},
 				{FormatInvalid, "", 1, "record 1: rsqlPredicate must be a string"},
 			}},
 		{"an id of a refused record that a later record repeats", `[{` + viewer + `,"id":"` + id1 + `","reason":1},` +
@@ -173,7 +183,24 @@ func TestReadPoliciesAcceptsABody(t *testing.T) {
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
 				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+		{"component omitted", `[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"]}]`,
+			`[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
+				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
+				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+		{"whitespace replaced with spaces", `[{"component":"c\t1","resourceType":"R\n1","operation":"READ\r1",` +
+			`"roles":["ROLE_a\t1"],"serviceAccounts":["svc\n1"],"condition":"a\n==\t1","rsqlPredicate":"x==1\r\n",` +
+			`"predicates":{"mongodbPredicate":"{a:\n1}"},"reason":"line1\r\nline2","predicate":"p\t1",` +
+			`"sqlPredicate":"a\n=\t1","mongodbPredicate":"m\u00a01"}]`,
+			`[{"component":"c 1","resourceType":"R 1","operation":"READ 1","roles":["ROLE_a 1"],"serviceAccounts":["svc 1"],` +
+				`"allowM2MAccess":null,"condition":"a == 1","rsqlPredicate":"x==1  ","predicates":{"mongodbPredicate":"{a: 1}"},` +
+				`"reason":"line1  line2","applicableForFrontend":null,"id":null,"predicate":"p 1","sqlPredicate":"a = 1",` +
+				`"mongodbPredicate":"m 1"}]`},
 		{"an empty body", ` [ ] `, `[]`},
+		{"empty roles with allowM2MAccess keeps non-nil slice",
+			`[{"resourceType":"R","operation":"READ","roles":[],"allowM2MAccess":true}]`,
+			`[{"resourceType":"R","operation":"READ","roles":[],"serviceAccounts":null,"allowM2MAccess":true,` +
+				`"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,"applicableForFrontend":null,` +
+				`"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -224,6 +251,24 @@ func TestReadPIPsRefusesADeclaration(t *testing.T) {
 			[]Error{{FormatInvalid, "n", 0, "cachePeriod must be a JSON integer without a fraction or an exponent"}}},
 		{"cacheable that is a string", `[{"name":"n","cacheable":"true"}]`,
 			[]Error{{FormatInvalid, "n", 0, "cacheable must be a boolean"}}},
+		{"description that is a number", `[{"name":"n","description":5}]`,
+			[]Error{{FormatInvalid, "n", 0, "description must be a string"}}},
+		{"deprecated that is a string", `[{"name":"n","deprecated":"false"}]`,
+			[]Error{{FormatInvalid, "n", 0, "deprecated must be a boolean"}}},
+		{"deprecated that is empty string", `[{"name":"n","deprecated":""}]`,
+			[]Error{{FormatInvalid, "n", 0, "deprecated must be a boolean"}}},
+		{"headers that is a number", `[{"name":"n","headers":5}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+		{"headers array with null", `[{"name":"n","headers":["X-A",null]}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+		{"headers array with number", `[{"name":"n","headers":[1]}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+		{"headers object with number", `[{"name":"n","headers":{"X-A":1}}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+		{"headers object with null", `[{"name":"n","headers":{"X-A":null}}]`,
+			[]Error{{FormatInvalid, "n", 0, "headers must be a string, an array of strings, or a JSON object of strings"}}},
+		{"query with null value", `[{"name":"n","query":{"q":null}}]`,
+			[]Error{{FormatInvalid, "n", 0, "query must be a JSON object of strings"}}},
 		{"a name two declarations share", `[{"name":"n"},{"name":"n"}]`,
 			[]Error{{DuplicateElement, "n", 1, "records 0 and 1 have this name"}}},
 	}
@@ -260,11 +305,94 @@ func TestReadPIPsRefusesWhatTheAgentRefuses(t *testing.T) {
 
 func TestReadPIPsStoresTheDeclaration(t *testing.T) {
 	body := `[{"name":"` + strings.Repeat("\U0001F600", 256) + `","domain":"other","tenantId":"t","Url":"u",` +
-		`"defaultValue":1e400,"cachePeriod":9007199254740993,"headers":"A,B","query":null}]`
-	want := `[{"name":"` + strings.Repeat("\U0001F600", 256) + `","domain":"d","defaultValue":1e400,"headers":"A,B",` +
+		`"description":"a\nb","deprecated":true,"defaultValue":1e400,"cachePeriod":9007199254740993,` +
+		`"headers":"A,B","query":null}]`
+	want := `[{"name":"` + strings.Repeat("\U0001F600", 256) + `","pipType":"GENERAL","type":"UUID","domain":"d",` +
+		`"description":"a b","deprecated":true,"defaultValue":1e400,"headers":"A,B","cacheable":true,` +
 		`"cachePeriod":9007199254740993}]`
 	pips, errs := ReadPIPs([]byte(body), "d")
 	if got := mustMarshal(t, pips); errs != nil || got != want {
 		t.Errorf("ReadPIPs(%q) =\n%s, %+v\nwant\n%s, no error", body, got, errs, want)
+	}
+}
+
+func TestReadPIPsAppliesDefaultsAndNormalization(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"absent pipType and type default to GENERAL, UUID, cacheable true",
+			`[{"name":"subject.a","url":"http://u","httpMethod":"POST"}]`,
+			`[{"name":"subject.a","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u","httpMethod":"POST","cacheable":true}]`},
+		{"null pipType, type, and cacheable default to GENERAL, UUID, cacheable true",
+			`[{"name":"subject.nulls","pipType":null,"type":null,"cacheable":null,"url":"http://u"}]`,
+			`[{"name":"subject.nulls","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u","cacheable":true}]`},
+		{"GENERAL keeps explicit cacheable false",
+			`[{"name":"subject.g","pipType":"GENERAL","url":"http://u","cacheable":false}]`,
+			`[{"name":"subject.g","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u","cacheable":false}]`},
+		{"type trims surrounding spaces and newlines",
+			`[{"name":"subject.a","type":" \n JSON \t ","url":"http://u"}]`,
+			`[{"name":"subject.a","pipType":"GENERAL","type":"JSON","domain":"d","url":"http://u","cacheable":true}]`},
+		{"HEADER forces cacheable false and drops httpMethod",
+			`[{"name":"subject.h","pipType":"HEADER","header":"X-H","cacheable":true,"httpMethod":"GET"}]`,
+			`[{"name":"subject.h","pipType":"HEADER","type":"UUID","domain":"d","header":"X-H","cacheable":false}]`},
+		{"TOKEN forces cacheable false and drops httpMethod",
+			`[{"name":"subject.t","pipType":"TOKEN","claim":"email","cacheable":true,"httpMethod":"POST"}]`,
+			`[{"name":"subject.t","pipType":"TOKEN","type":"UUID","domain":"d","claim":"email","cacheable":false}]`},
+		{"PERMISSION_SCOPE forces cacheable true, defaults null or absent cachePeriod to 60, drops httpMethod",
+			`[{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"http://u","cacheable":false,"cachePeriod":null,"httpMethod":"POST"}]`,
+			`[{"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","type":"UUID","domain":"d","url":"http://u","cacheable":true,"cachePeriod":60}]`},
+		{"PERMISSION_SCOPE keeps explicit cachePeriod including zero",
+			`[{"name":"subject.ps1","pipType":"PERMISSION_SCOPE","url":"http://u","cachePeriod":120},` +
+				`{"name":"subject.ps0","pipType":"PERMISSION_SCOPE","url":"http://u","cachePeriod":0}]`,
+			`[{"name":"subject.ps1","pipType":"PERMISSION_SCOPE","type":"UUID","domain":"d","url":"http://u","cacheable":true,"cachePeriod":120},` +
+				`{"name":"subject.ps0","pipType":"PERMISSION_SCOPE","type":"UUID","domain":"d","url":"http://u","cacheable":true,"cachePeriod":0}]`},
+		{"MAPPING and FILTERED default cacheable to true, keep explicit false, and drop httpMethod",
+			`[{"name":"subject.m","pipType":"MAPPING","httpMethod":"GET"},` +
+				`{"name":"subject.mfalse","pipType":"MAPPING","cacheable":false,"httpMethod":"GET"},` +
+				`{"name":"subject.fdefault","pipType":"FILTERED","httpMethod":"POST"},` +
+				`{"name":"subject.f","pipType":"FILTERED","cacheable":false,"httpMethod":"POST"}]`,
+			`[{"name":"subject.m","pipType":"MAPPING","type":"UUID","domain":"d","cacheable":true},` +
+				`{"name":"subject.mfalse","pipType":"MAPPING","type":"UUID","domain":"d","cacheable":false},` +
+				`{"name":"subject.fdefault","pipType":"FILTERED","type":"UUID","domain":"d","cacheable":true},` +
+				`{"name":"subject.f","pipType":"FILTERED","type":"UUID","domain":"d","cacheable":false}]`},
+		{"whitespace normalized in name, string fields, and JSON values while keeping object keys verbatim",
+			`[{"name":"subject.w\u00a01","pipType":"GENERAL","url":"http://u\t1","defaultValue":"a\nb<&>",` +
+				`"headers":{"X-A":"v\t1"},"query":{"q":"k\r\nv"},` +
+				`"body":{"k\tn":"v\n1","nums":[1.50,1e2,true,false,null],"arr":["x\u00a0y","z\tw"]}}]`,
+			`[{"name":"subject.w 1","pipType":"GENERAL","type":"UUID","domain":"d","url":"http://u 1","defaultValue":"a b<&>",` +
+				`"headers":{"X-A":"v 1"},"cacheable":true,"query":{"q":"k  v"},` +
+				`"body":{"k\tn":"v 1","nums":[1.50,1e2,true,false,null],"arr":["x y","z w"]}}]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pips, errs := ReadPIPs([]byte(c.body), "d")
+			if got := mustMarshal(t, pips); errs != nil || got != c.want {
+				t.Errorf("ReadPIPs(%q) =\n%s, %+v\nwant\n%s, no error", c.body, got, errs, c.want)
+			}
+		})
+	}
+}
+
+func TestReadPIPsValidatesPermissionMappings(t *testing.T) {
+	for _, valid := range []string{
+		`[{"name":"subject.m","pipType":"MAPPING","productMapping":null,"customMapping":null}]`,
+		`[{"name":"subject.m","pipType":"MAPPING","productMapping":{},"customMapping":{"subject.roles":{"ROLE_A":[]}}}]`,
+		`[{"name":"subject.m","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_A":["p1"]}}}]`,
+	} {
+		if _, errs := ReadPIPs([]byte(valid), "d"); errs != nil {
+			t.Errorf("ReadPIPs(%s) = %+v, want no error", valid, errs)
+		}
+	}
+	for _, field := range []string{"productMapping", "customMapping"} {
+		for _, value := range []string{`123`, `[]`, `{"a":null}`, `{"a":{"b":null}}`, `{"a":{"b":[null]}}`, `{"a":{"b":[1]}}`} {
+			body := `[{"name":"subject.m","pipType":"MAPPING","` + field + `":` + value + `}]`
+			_, errs := ReadPIPs([]byte(body), "d")
+			wantText := field + " must be a JSON object mapping names to objects of string arrays"
+			if len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Text != wantText {
+				t.Errorf("ReadPIPs(%s) = %+v, want FORMAT_INVALID %q", body, errs, wantText)
+			}
+		}
 	}
 }

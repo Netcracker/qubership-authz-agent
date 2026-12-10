@@ -267,6 +267,54 @@ func jsonEqual(t *testing.T, got json.RawMessage, want string) bool {
 	return reflect.DeepEqual(g, w)
 }
 
+// For each tenant, v3 pips merges all MAPPING PIP declarations with a non-empty
+// productMapping or a customMapping into one subject.permissions entry with no
+// domain, and omits MAPPING declarations with neither. GET domainPIPs keeps
+// returning the individual declarations of each domain.
+func TestV3PIPs_MergesMappingPIPsPerTenant(t *testing.T) {
+	mux := newTestServer(t)
+	for _, w := range []struct{ path, body string }{
+		{pipsPath + "billing?tenant_id=t1", `[
+		  {"name":"subject.a","pipType":"TOKEN","claim":"a"},
+		  {"name":"subject.map.billing","pipType":"MAPPING","productMapping":{"roles":{"ADMIN":["p2","p1"]}},"customMapping":{"roles":{"ADMIN":["c1"]}}},
+		  {"name":"subject.map.empty","pipType":"MAPPING"}
+		]`},
+		{pipsPath + "orders?tenant_id=t1", `[
+		  {"name":"subject.z","pipType":"TOKEN","claim":"z"},
+		  {"name":"subject.map.orders","pipType":"MAPPING","productMapping":{"roles":{"ADMIN":["p1","p3"],"USER":["u1"]}},"customMapping":{}}
+		]`},
+		{pipsPath + "billing?tenant_id=t2", `[
+		  {"name":"subject.only","pipType":"TOKEN","claim":"only"},
+		  {"name":"subject.map.t2empty","pipType":"MAPPING","productMapping":{}}
+		]`},
+	} {
+		if rec := request(t, mux, http.MethodPut, w.path, w.body); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s = %d %s, want 201", w.path, rec.Code, rec.Body)
+		}
+	}
+
+	// GET domainPIPs keeps returning the individual MAPPING declarations.
+	gotDomain := request(t, mux, http.MethodGet, pipsPath+"billing?tenant_id=t1", "")
+	if gotDomain.Code != http.StatusOK || !strings.Contains(gotDomain.Body.String(), `"name":"subject.map.billing"`) ||
+		!strings.Contains(gotDomain.Body.String(), `"name":"subject.map.empty"`) {
+		t.Errorf("GET domainPIPs t1/billing = %d %s, want both MAPPING PIPs individually", gotDomain.Code, gotDomain.Body)
+	}
+
+	served := v3(t, mux, v3PIPsPath)
+	want := `[
+	  {"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"a","cacheable":false,"tenantId":"t1"},
+	  {"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{"roles":{"ADMIN":["p1","p2","p3"],"USER":["u1"]}},"customMapping":{"roles":{"ADMIN":["c1"]}},"cacheable":true,"tenantId":"t1"},
+	  {"name":"subject.z","pipType":"TOKEN","type":"UUID","domain":"orders","claim":"z","cacheable":false,"tenantId":"t1"},
+	  {"name":"subject.only","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"only","cacheable":false,"tenantId":"t2"}
+	]`
+	if !jsonEqual(t, served.PIPs, want) {
+		t.Errorf("v3 pips = %s\nwant %s", served.PIPs, want)
+	}
+	if strings.Contains(string(served.PIPs), `"subject.permissions","pipType":"MAPPING","type":"UUID","domain"`) {
+		t.Errorf("merged subject.permissions must not carry domain: %s", served.PIPs)
+	}
+}
+
 // A GET of a domain whose every rule a record restores logs no warning.
 func TestGetDomainPolicies_WarnsOfNothingWhenItSkipsNoRule(t *testing.T) {
 	config := migratedDatabase(t)

@@ -28,8 +28,12 @@ import (
 // its elements left out. A policy set of next matches a top-level policy set
 // of removed. Reordering two elements is a change, not a removal.
 func RemovalOnly(removed, next []PolicySet) bool {
+	byID := make(map[string][]*PolicySet, len(removed))
+	for i := range removed {
+		byID[removed[i].PolicySetID] = append(byID[removed[i].PolicySetID], &removed[i])
+	}
 	for i := range next {
-		if !matchesOne(removed, &next[i]) {
+		if !matchesOne(byID[next[i].PolicySetID], &next[i]) {
 			return false
 		}
 	}
@@ -38,9 +42,9 @@ func RemovalOnly(removed, next []PolicySet) bool {
 
 // matchesOne reports whether a policy set of candidates matches s as
 // [RemovalOnly] defines the match.
-func matchesOne(candidates []PolicySet, s *PolicySet) bool {
-	for i := range candidates {
-		if setMatches(&candidates[i], s) {
+func matchesOne(candidates []*PolicySet, s *PolicySet) bool {
+	for _, candidate := range candidates {
+		if setMatches(candidate, s) {
 			return true
 		}
 	}
