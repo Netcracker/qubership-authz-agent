@@ -10,10 +10,8 @@
 # registers it on, can replace the authorization policy set of every agent
 # pulling from it.
 #
-# This chart takes none of the platform's scaling blocks, no autoscaler, no
-# strategy switch and no spread constraints: the stub runs exactly one Pod on a
-# ReadWriteOnce volume, so each of them would be inert or would break the
-# attach.
+# The stub keeps its state in its PostgreSQL database (authz-agent-ADR-0109),
+# so its replicas serve the same content and can roll one after another.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,15 +29,13 @@ metadata:
     deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
     {{- end }}
 spec:
-  # Exactly one Pod, by design. The uploaded policies live on the Pod's volume
-  # with no replication, so a second Pod would serve different content and a
-  # different hash, and the agent's pull loop would flap between them. Scaling
-  # this Deployment up is never correct.
-  replicas: 1
+  # REPLICAS 0 stops the stub; without REPLICAS it runs one Pod.
+  replicas: {{ if kindIs "invalid" .Values.REPLICAS }}1{{ else }}{{ .Values.REPLICAS }}{{ end }}
   strategy:
-    # Recreate, not RollingUpdate: a surge Pod cannot attach the same
-    # ReadWriteOnce volume, so a rolling update would deadlock on the attach.
-    type: Recreate
+    # A new Pod migrates the schema before it is ready, and a Pod of the
+    # previous release keeps working on the migrated schema (ADR-0109 R16), so
+    # the two releases can serve side by side while the rollout runs.
+    type: RollingUpdate
   selector:
     matchLabels:
       name: '{{ .Values.SERVICE_NAME }}'
@@ -62,22 +58,17 @@ spec:
       # setting of the stub, which then refuses to start.
       enableServiceLinks: false
       # No runAsUser: on OpenShift the restricted SCC assigns the Pod a uid from
-      # the namespace range and rejects a pinned one. The stub writes to its
-      # PersistentVolume: on Kubernetes fsGroup makes the volume writable for the
-      # image user (10001), whose container also gets runAsGroup 10001; on
-      # OpenShift the restricted SCC assigns the uid and the fsGroup from the
-      # namespace range. Some CSI and NFS provisioners ignore fsGroup; the
-      # container then fails its startup write probe and reports the directory
-      # and uid in its logs.
+      # the namespace range and rejects a pinned one.
       securityContext:
         runAsNonRoot: true
-        {{- if eq .Values.PAAS_PLATFORM "KUBERNETES" }}
-        fsGroup: 10001
-        {{- end }}
       volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: '{{ .Values.SERVICE_NAME }}-data'
+        # The connection properties of the database, in the layout of the
+        # DBaaS Operator: metadata.json and connectionProperties.json. Not
+        # optional: a Pod without them cannot reach its database, so it waits
+        # in ContainerCreating until the Secret exists.
+        - name: database
+          secret:
+            secretName: '{{ include "authz-policy-admin.databaseSecret" . }}'
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
           image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
@@ -95,16 +86,27 @@ spec:
               value: '{{ .Values.LOG_LEVEL }}'
             - name: AUTHZ_POLICY_ADMIN_PORT
               value: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int64 | quote }}
-            # Uploaded policies and PIPs are written here as policies.json /
-            # pips.json and reloaded at startup.
-            - name: AUTHZ_POLICY_ADMIN_DATA_DIR
-              value: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
+            # The service whose database the DBaaS client looks up: the
+            # microserviceName and the namespace of its classifier. The
+            # client refuses to start without either.
+            - name: MICROSERVICE_NAME
+              value: '{{ .Values.SERVICE_NAME }}'
+            - name: MICROSERVICE_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           volumeMounts:
-            - name: data
-              mountPath: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
-          # An unwritable volume makes the process exit at startup. The startup
-          # probe turns that into a fast, obvious CrashLoopBackOff instead of a
-          # liveness-driven restart storm.
+            # The DBaaS client reads every directory under
+            # /etc/secrets/dbaas-secrets and finds the database by the
+            # classifier in its metadata.json, not by the directory name.
+            - name: database
+              mountPath: '/etc/secrets/dbaas-secrets/{{ include "authz-policy-admin.databaseSecret" . }}'
+              readOnly: true
+          # The internal port answers /health from the start, while the stub
+          # waits for its database, for the migration lock, and for its
+          # migrations; /ready answers 200 only after them (ADR-0109 R14, R15).
+          # A database that is unreachable for a long time therefore keeps the
+          # Pod unready, not restarting.
           startupProbe:
             httpGet:
               path: /health
@@ -139,10 +141,10 @@ spec:
             runAsGroup: 10001
             {{- end }}
             # Read-only on Kubernetes only, as on the platform's charts. Safe at
-            # any value: every write of the stub lands on the mounted volume,
-            # and the base image's entrypoint rebuilds the CA store only when
-            # it finds certificate files under /tmp/cert or the service-account
-            # mount, neither of which this Pod has.
+            # any value: the stub writes no file, and the base image's
+            # entrypoint rebuilds the CA store only when it finds certificate
+            # files under /tmp/cert or the service-account mount, neither of
+            # which this Pod has.
             readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
             seccompProfile:
               type: RuntimeDefault

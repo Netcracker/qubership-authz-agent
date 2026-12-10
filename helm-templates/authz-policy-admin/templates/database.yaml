@@ -1,0 +1,62 @@
+{{- /*
+The PostgreSQL database of authz-policy-admin, from DBaaS (authz-agent-ADR-0109
+R3). The InternalDatabase asks DBaaS to create the database, and the
+DatabaseSecretClaim asks the DBaaS Operator to write its connection properties
+into the Secret the Deployment mounts under /etc/secrets/dbaas-secrets.
+
+Both carry the classifier the DBaaS client of authz-policy-admin looks the
+Secret up by: microserviceName is MICROSERVICE_NAME and namespace is
+MICROSERVICE_NAMESPACE, the namespace of the Pod, and the client matches the
+whole classifier. The claim has no userRole, because the client asks for the
+default role, which is empty. The operator sends the claim's
+app.kubernetes.io/name label to DBaaS as the service that asks.
+
+With AUTHZ_POLICY_ADMIN_DATABASE_SECRET set, the Deployment mounts that Secret
+and neither object renders. Otherwise both render without a check for the
+dbaas.netcracker.com/v1 API: on a cluster without the DBaaS Operator, helm
+install fails on the unknown kind rather than installing a Pod that cannot
+reach its database.
+*/ -}}
+{{- if not .Values.AUTHZ_POLICY_ADMIN_DATABASE_SECRET }}
+{{- if not .Values.API_DBAAS_ADDRESS }}
+{{- fail "API_DBAAS_ADDRESS is empty and AUTHZ_POLICY_ADMIN_DATABASE_SECRET is not set, so authz-policy-admin gets no database. Set API_DBAAS_ADDRESS to the DBaaS aggregator, http://<aggregator>.<namespace>:<port>, and the DBaaS Operator in that namespace creates the database; or set AUTHZ_POLICY_ADMIN_DATABASE_SECRET to an existing Secret with the connection properties of one." }}
+{{- end }}
+apiVersion: dbaas.netcracker.com/v1
+kind: InternalDatabase
+metadata:
+  name: '{{ .Values.SERVICE_NAME }}-postgresql-service-db'
+  labels:
+    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
+    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
+    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    {{- if .Values.DEPLOYMENT_SESSION_ID }}
+    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    {{- end }}
+spec:
+  operatorNamespace: {{ include "coretpl.dbaasNamespace" $ | quote }}
+  classifier:
+    microserviceName: '{{ .Values.SERVICE_NAME }}'
+    namespace: '{{ .Release.Namespace }}'
+    scope: service
+  type: postgresql
+---
+apiVersion: dbaas.netcracker.com/v1
+kind: DatabaseSecretClaim
+metadata:
+  name: '{{ .Values.SERVICE_NAME }}-postgresql-service-default-claim'
+  labels:
+    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
+    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
+    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
+    {{- if .Values.DEPLOYMENT_SESSION_ID }}
+    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    {{- end }}
+spec:
+  operatorNamespace: {{ include "coretpl.dbaasNamespace" $ | quote }}
+  classifier:
+    microserviceName: '{{ .Values.SERVICE_NAME }}'
+    namespace: '{{ .Release.Namespace }}'
+    scope: service
+  type: postgresql
+  secretName: '{{ include "authz-policy-admin.databaseSecret" . }}'
+{{- end }}

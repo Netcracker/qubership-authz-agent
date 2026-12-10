@@ -36,6 +36,7 @@ executed as a Job inside that cluster. CI runs the same Makefile targets
 | **kind** | the cluster | `kind version` |
 | **kubectl** | streams the Job log, restarts Deployments | `kubectl version --client` |
 | **helm** 3.19 or later, or 4.x | installs the charts, runs the suite Job | `helm version` |
+| **curl** | sends the requests of `make e2e-policy-admin-storage`, the last step of `make e2e` | `curl --version` |
 | **Go 1.24+** (the version `test/integration/testify/go.mod` declares) | the structural tests and `go vet`; the suite itself is compiled inside its image | `go version` |
 
 The targets use no tool feature newer than these versions; `kubectl` and `kind` may be any version that supports the
@@ -68,8 +69,8 @@ docker run --rm hello-world
 ## 3. Resources
 
 The cluster is one kind node. The harness plus the agent need roughly 2 CPUs and 4 GB of memory free for Docker;
-Keycloak is the heaviest part. No host port is published. The first run pulls Keycloak into the node, which takes
-minutes on a slow network; later runs reuse it.
+Keycloak is the heaviest part. No host port is published. The first run pulls Keycloak and PostgreSQL into the node,
+which takes minutes on a slow network; later runs reuse it.
 
 ---
 
@@ -105,12 +106,14 @@ Step by step, in the order `make e2e` runs them:
 | --- | --- |
 | `e2e-cluster` | Creates the kind cluster `authz-e2e` unless it exists |
 | `e2e-images` | Builds the images above and loads them into the cluster |
-| `e2e-harness` | Generates the realm files (`make test-stand-files`), then installs the test-stand chart: Keycloak, the stubs, the tenant-manager emulator, and the client-credentials Secret; waits until they are Ready. The suite Job is a `helm test` hook, which `e2e-suite` runs |
+| `e2e-harness` | Generates the realm files (`make test-stand-files`), then installs the test-stand chart: Keycloak, the stubs, the tenant-manager emulator, the client-credentials Secret, and PostgreSQL with the database Secret of authz-policy-admin; waits until they are Ready. When it replaces the PostgreSQL Pod of a stand where authz-policy-admin is installed, it restarts authz-policy-admin, which creates its tables only when it starts. The suite Job is a `helm test` hook, which `e2e-suite` runs |
 | `e2e-install` | `helm upgrade --install` of the stub chart with its dev resource profile and `test/k8s/policy-admin-values.yaml`, then of the agent chart with its dev resource profile and `test/k8s/values.yaml`, each with `--wait` |
 | `e2e-suite` | Runs the suite Job with `helm test`, streams its log, and fails if the Job did not complete |
+| `e2e-policy-admin-storage` | Runs `test/k8s/policy-admin-storage.sh`: stores a domain in authz-policy-admin, restarts its Deployment, then scales it to two replicas, and fails unless each new Pod answers that domain and `/authz-policy-admin/hash` as the Pod that stored it did; then scales back |
 
 Each step prints a `STEP PASS/FAIL <name> <ms>` line. The Job sets `FULL_RUNTIME_SUITE=true`, so the run ends with the
-two catalog coverage checks. Expected: `--- PASS: TestRuntimeSuite`.
+two catalog coverage checks. Expected: `--- PASS: TestRuntimeSuite`, and then `policy-admin storage checks: all passed`
+from `e2e-policy-admin-storage`.
 
 Artifacts:
 
@@ -201,6 +204,7 @@ The minimum CI gate for compatibility-sensitive changes is listed in [test/readm
 | `make e2e-harness` or `make parity-harness` fails with `exists and cannot be imported into the current release: invalid ownership metadata` | The cluster still holds the harness objects an older `make e2e` or `make parity` created with `kubectl apply`. Run `make e2e-down` once, then rerun `make e2e` or `make parity`. |
 | `make e2e-harness` or `make parity-harness` runs out of its 10-minute wait | Check `kubectl -n authz-e2e get pods` (or `-n authz-parity`). A stub or tenant-manager Pod in `ErrImageNeverPull`: the images are not in the cluster, run `make e2e-images`. Keycloak still starting on the first run: the node is still pulling it, rerun the harness target. |
 | `setup.wait_for_agent` fails after Keycloak restarted outside `make e2e-harness` | Keycloak has new realm keys and the agent holds the old ones: `kubectl --context kind-authz-e2e -n authz-e2e rollout restart deploy/authz-agent` (namespace `authz-parity` for the parity stand). |
+| authz-policy-admin answers every request with 500 and `{"error":"internal error"}` while its Pod is Ready, after PostgreSQL restarted outside `make e2e-harness` | The new PostgreSQL Pod started with an empty database, and authz-policy-admin creates its tables only when it starts: `kubectl --context kind-authz-e2e -n authz-e2e rollout restart deploy/authz-policy-admin` (namespace `authz-parity` for the parity stand), then upload the policies again. |
 | A long suite stops at 10 minutes with `panic: test timed out after 10m0s`, or `make e2e-suite` or `make parity-suite` fails after 15 minutes while the Job still runs | Three limits bound a suite run: `-test.timeout` in `suite.args` (600s), `suite.activeDeadlineSeconds` of the Job (900), and the `helm test` wait, `E2E_SUITE_TIMEOUT` or `PARITY_SUITE_TIMEOUT` (15m). Raise them together, each no lower than the one before: the first two in the stand's values file, which `make e2e-harness` or `make parity-harness` applies, and the third on the suite target, for example `make parity-suite PARITY_SUITE_TIMEOUT=5h30m`. |
 | Need logs after a run | `make e2e-logs`, then look under `test/artifacts/kind/`. |
 | Cluster left behind | `make e2e-down`. |
