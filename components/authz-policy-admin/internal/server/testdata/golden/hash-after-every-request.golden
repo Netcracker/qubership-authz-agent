@@ -1,4 +1,4 @@
 HTTP 200
 Content-Type: application/json
 
-{"domains":["BSS","EMPTY","LARGE","OSS"],"hash":"58105e105e4a662c","pipsHash":"c138f115c0c5d44e","policiesHash":"58105e105e4a662c","revision":7}
+{"domains":["BSS","EMPTY","LARGE","NULL","NULL-ITEM","NULL-PROPERTIES","NULLS","OSS","SALES"],"hash":"445fef1e0518b1be","pipsHash":"a7e311fc338fb105","policiesHash":"445fef1e0518b1be","revision":14}

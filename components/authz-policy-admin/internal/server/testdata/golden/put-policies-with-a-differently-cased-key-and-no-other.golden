@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+{"count":1,"domain":"SALES","hash":"c91c62a68ba4a6e5","revision":11,"status":"updated"}
