@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 116
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"invalid domain name: must be 1 to 128 bytes of UTF-8 with no control characters or slashes","errors":[]}

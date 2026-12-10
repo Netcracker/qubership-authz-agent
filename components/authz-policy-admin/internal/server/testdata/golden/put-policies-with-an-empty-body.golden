@@ -1,6 +1,6 @@
-HTTP 400
-Content-Length: 106
+HTTP 415
+Content-Length: 79
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-{"message":"the body is not a JSON array of the request format: unexpected end of JSON input","errors":[]}
+{"message":"the Content-Type of the body must be application/json","errors":[]}

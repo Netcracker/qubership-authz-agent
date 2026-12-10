@@ -89,9 +89,9 @@ type Config struct {
 	LockWait time.Duration
 	// LockPoll is the pause between two tries of the lock.
 	LockPoll time.Duration
-	// CheckTimeout bounds two things: the connection check, which is the
-	// call of Open and the SELECT 1 after it together, and each try of the
-	// lock, which LockWait also cuts short.
+	// CheckTimeout bounds three things: the connection check (the call of Open
+	// and the SELECT 1 after it together), the database encoding query, and
+	// each try of the lock, which LockWait also cuts short.
 	CheckTimeout time.Duration
 	// Migrations are the migrations to apply.
 	Migrations *migrate.Migrations
@@ -100,14 +100,18 @@ type Config struct {
 	afterLock func(context.Context, *bun.DB) error
 }
 
-// ErrUnreachable marks an error of Open or of the connection check: the
-// caller may retry, since no query of the migrator has run yet.
+// ErrUnreachable marks an error of Open, of the connection check, or of
+// querying the database encoding: the caller may retry, since no query of the
+// migrator has run yet.
 var ErrUnreachable = errors.New("connection check")
 
-// Run opens the migrator's pool, narrows it, checks the connection, takes the
-// advisory lock, applies the migrations that are not marked as applied, and
-// releases the lock. An error of Open or of the connection check wraps
-// [ErrUnreachable]; any later error names the step that failed.
+// Run opens the migrator's pool, narrows it, checks the connection and the
+// encoding of the database, takes the advisory lock, applies the migrations
+// that are not marked as applied, and releases the lock. An error of Open, of
+// the connection check, or of querying the database encoding wraps
+// [ErrUnreachable]; any later error names the step that failed. A database
+// whose encoding is not UTF8 fails Run before the lock, without wrapping
+// [ErrUnreachable], with an error that names the encoding (ADR-0109 R19).
 func Run(ctx context.Context, cfg Config) (err error) {
 	checkCtx, cancel := context.WithTimeout(ctx, cfg.CheckTimeout)
 	defer cancel()
@@ -123,6 +127,11 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	Narrow(db)
 	if err := Check(checkCtx, db, cfg.CheckTimeout); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	encCtx, encCancel := context.WithTimeout(ctx, cfg.CheckTimeout)
+	defer encCancel()
+	if err := checkEncoding(encCtx, db); err != nil {
+		return err
 	}
 	if err := waitForLock(ctx, db, cfg); err != nil {
 		return err
@@ -150,6 +159,23 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	return nil
 }
 
+// checkEncoding returns an error unless the database db is connected to has
+// the encoding UTF8. jsonb in a database of another encoding refuses a string
+// with a character that the encoding lacks, which a body in UTF-8 may hold.
+func checkEncoding(ctx context.Context, db *bun.DB) error {
+	var name, encoding string
+	if err := db.QueryRowContext(ctx,
+		"SELECT current_database(), pg_encoding_to_char(encoding) FROM pg_database WHERE datname = current_database()",
+	).Scan(&name, &encoding); err != nil {
+		return fmt.Errorf("%w: reading the encoding of the database: %w", ErrUnreachable, err)
+	}
+	if encoding != "UTF8" {
+		return fmt.Errorf("the database %q has the encoding %s; authz-policy-admin needs a database with the encoding UTF8",
+			name, encoding)
+	}
+	return nil
+}
+
 // Retry is how [Start] repeats [Run] while the database is unreachable.
 type Retry struct {
 	// First is the pause after the first failed attempt. Each later pause is
@@ -162,11 +188,13 @@ type Retry struct {
 	WarnEvery time.Duration
 }
 
-// Start calls [Run] until it returns nil, and repeats it after an error of
-// Open or of the connection check, which leaves nothing done. That includes
+// Start calls [Run] until it returns nil, and repeats it after an error that
+// wraps [ErrUnreachable] (an error of Open, of the connection check, or of
+// querying the database encoding), which leaves nothing done. That includes
 // connection properties Open cannot use, such as a url that does not parse:
 // the source Open reads them from can change while Start waits. Any other
-// error ends Start: an error of a step after the check, and the end of ctx.
+// error ends Start: a confirmed non-UTF8 encoding, an error of a step after
+// the encoding check, and the end of ctx.
 func Start(ctx context.Context, cfg Config, retry Retry) error {
 	pause := retry.First
 	var warned time.Time

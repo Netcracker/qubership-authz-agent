@@ -1,6 +1,0 @@
-HTTP 200
-Content-Length: 13
-Content-Type: application/json; charset=utf-8
-X-Request-Id: <id>
-
-[{"name":""}]

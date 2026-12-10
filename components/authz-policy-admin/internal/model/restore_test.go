@@ -47,7 +47,7 @@ func TestRestoreGivesTheRecordOfEachRule(t *testing.T) {
 		`"mongodbPredicate":null},` +
 		`{"component":"c","resourceType":" ALL","operation":"ALL","roles":null,"serviceAccounts":["s"],` +
 		`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-		`"applicableForFrontend":false,"id":"882bd476-97da-55c0-2cad-e38767fe9ac1","predicate":null,` +
+		`"applicableForFrontend":false,"id":"2c334dcd-6e19-681d-053a-4d2da66b1bf3","predicate":null,` +
 		`"sqlPredicate":null,"mongodbPredicate":""}]`
 	records, skipped := Restore("d", build(t, "d", body), false)
 	if got := mustMarshal(t, records); got != want || skipped != nil {
@@ -132,8 +132,22 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 		{"a set with externalId", func(s *PolicySet) { s.ExternalID = ptr("e") }},
 		{"another set algorithm", func(s *PolicySet) { s.CombiningAlgorithm = "PERMIT_UNLESS_DENY" }},
 		{"another policy algorithm", func(s *PolicySet) { s.Policies[0].CombiningAlgorithm = "PERMIT_UNLESS_DENY" }},
-		{"a set without component", func(s *PolicySet) { s.Component = nil }},
 		{"a blank component", func(s *PolicySet) { s.Component = ptr(" ") }},
+		{"a component with a tab", func(s *PolicySet) { s.Component = ptr("c\t1") }},
+		{"a resourceType with a tab", func(s *PolicySet) { s.Target = ptr("resourceType == 'R\t1'") }},
+		{"an operation with a tab", func(s *PolicySet) { s.Policies[0].Target = ptr("operation == 'READ\t1'") }},
+		{"a role with a tab", func(s *PolicySet) {
+			s.Policies[0].Rules[0].Target = ptr("subject.roles CONTAINS ANY 'ROLE_V\t1'")
+		}},
+		{"a service account with a tab", func(s *PolicySet) {
+			s.Policies[0].Rules[0].Target = ptr("subject.serviceAccount IN 'svc\t1'")
+		}},
+		{"a condition with a newline", func(s *PolicySet) { s.Policies[0].Rules[0].Condition = ptr("a == 1\nAND b == 2") }},
+		{"an rsqlPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].RSQLPredicate = ptr("a==\t1") }},
+		{"a reason with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].Name = ptr("why\tnot") }},
+		{"a predicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].Predicate = ptr("p\t1") }},
+		{"a sqlPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].SQLPredicate = ptr("s\t1") }},
+		{"a mongodbPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].MongoDBPredicate = ptr("{\t}") }},
 		{"a set without target", func(s *PolicySet) { s.Target = nil }},
 		{"an empty resourceType", func(s *PolicySet) { s.Target = ptr("resourceType == ''") }},
 		{"a policy without target", func(s *PolicySet) { s.Policies[0].Target = nil }},
@@ -162,6 +176,27 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a set without component is restored and round-trips", func(t *testing.T) {
+		sets := build(t, "d", `[{"resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],"id":"`+id1+`"}]`)
+		if sets[0].Component != nil || sets[0].Name != "d_R_PolicySet" || sets[0].Policies[0].Name != "d_R_READ_Policy" {
+			t.Fatalf("Build without component = %+v", sets[0])
+		}
+		records, skipped := Restore("d", sets, false)
+		if len(records) != 1 || skipped != nil || records[0].Component != nil {
+			t.Fatalf("Restore without component = %+v, skipped %q; want one record with nil component", records, skipped)
+		}
+		raw := mustMarshal(t, records)
+		if strings.Contains(raw, `"component"`) {
+			t.Errorf("restored JSON %s includes component; want it omitted", raw)
+		}
+		again, errs := ReadPolicies([]byte(raw))
+		if errs != nil {
+			t.Fatalf("ReadPolicies(%s) = %+v, want no error", raw, errs)
+		}
+		if _, errs := Build("d", again); errs != nil {
+			t.Fatalf("Build after round-trip = %+v, want no error", errs)
+		}
+	})
 	t.Run("the set as built, with an unknown key in the rule", func(t *testing.T) {
 		sets := build(t, "d", `[`+rec(`"roles":["ROLE_Viewer"],"id":"`+id1+`"`)+`]`)
 		sets[0].Policies[0].Rules[0].Unknown = map[string]json.RawMessage{"x": []byte("1")}
@@ -243,7 +278,8 @@ func TestRestoreAndTheAgentReadEveryBuiltSubject(t *testing.T) {
 				if r == nil && s == nil && !m2m {
 					continue
 				}
-				record := Record{Component: "c", ResourceType: "R", Operation: "READ", Roles: r,
+				comp := "c"
+				record := Record{Component: &comp, ResourceType: "R", Operation: "READ", Roles: r,
 					ServiceAccounts: s, AllowM2MAccess: &m2m}
 				sets, errs := Build("d", []Record{record})
 				if errs != nil {

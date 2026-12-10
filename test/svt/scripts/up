@@ -166,8 +166,8 @@ HTTP_CODE=$(printf '%s' "${MERGED_PIPS}" | curl -s -o /dev/null -w "%{http_code}
   --data-binary @- \
   "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies/domainPIPs/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
 
-if [ "${HTTP_CODE}" != "200" ]; then
-  log "ERROR: PIP upload to authz-policy-admin failed (HTTP ${HTTP_CODE})"
+if [ "${HTTP_CODE}" != "201" ]; then
+  log "ERROR: PIP upload to authz-policy-admin failed (HTTP ${HTTP_CODE}, want 201)"
   exit 1
 fi
 log "PIPs seeded into authz-policy-admin"

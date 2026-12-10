@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 335
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"component":"sales","resourceType":"Report","operation":"READ","roles":["ROLE_A"],"serviceAccounts":null,"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,"applicableForFrontend":false,"id":"f4d5b93e-b6ff-a810-eef0-ca3dc2566210","predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]

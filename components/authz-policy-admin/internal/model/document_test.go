@@ -37,8 +37,8 @@ const fullSet = `{"policySetId":"s","name":"n","type":"REGULAR","domain":"d","co
 
 // fullPIP is a PIP declaration with every known key.
 const fullPIP = `{"name":"subject.x","pipType":"GENERAL","type":"t","domain":"d","url":"http://h","httpMethod":"GET",` +
-	`"header":"h","claim":"c","beanName":"b","jsonPath":"$.x","resourceType":"R","defaultValue":1,` +
-	`"headers":["H"],"requestAttributes":{"a":1},"productMapping":{},"customMapping":{},"cacheable":true,` +
+	`"header":"h","claim":"c","beanName":"b","jsonPath":"$.x","resourceType":"R","description":"desc","deprecated":false,` +
+	`"defaultValue":1,"headers":["H"],"requestAttributes":{"a":1},"productMapping":{},"customMapping":{},"cacheable":true,` +
 	`"cachePeriod":5,"query":{"q":"v"},"body":{},"timeoutSeconds":3,"response":{}}`
 
 func TestStoredKeysAreTheKeysTheExportReaderKnows(t *testing.T) {

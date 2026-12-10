@@ -235,7 +235,7 @@ func TestStart_ServesTheInternalPortWhileTheDatabaseIsUnreachable(t *testing.T) 
 	}
 
 	close(reachable)
-	for _, url := range []string{internal + "/ready", public + "/authz-policy-admin/hash"} {
+	for _, url := range []string{internal + "/ready", public + "/access/v1/simplifiedPolicies/domainPolicies/billing"} {
 		if got, err := getWithin(url, 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
 			t.Errorf("GET %s once the database is prepared = %d, %v, want 200", url, got, err)
 		}
@@ -360,7 +360,7 @@ func TestStart_WarnsWhenARequestOutlastsTheShutdown(t *testing.T) {
 	}
 	answered := make(chan int, 1)
 	go func() {
-		resp, err := http.Get("http://" + ports[0].addr + "/authz-policy-admin/hash")
+		resp, err := http.Get("http://" + ports[0].addr + "/access/v1/simplifiedPolicies/domainPolicies/billing")
 		if err != nil {
 			answered <- 0
 			return
@@ -372,7 +372,7 @@ func TestStart_WarnsWhenARequestOutlastsTheShutdown(t *testing.T) {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		cancel()
-		t.Fatal("GET /authz-policy-admin/hash did not reach the store within 5s")
+		t.Fatal("GET domainPolicies did not reach the store within 5s")
 	}
 	cancel()
 	select {
@@ -390,10 +390,10 @@ func TestStart_WarnsWhenARequestOutlastsTheShutdown(t *testing.T) {
 	select {
 	case got := <-answered:
 		if got != http.StatusInternalServerError {
-			t.Errorf("GET /authz-policy-admin/hash once its route returned = %d, want 500 on the connection it was sent on", got)
+			t.Errorf("GET domainPolicies once its route returned = %d, want 500 on the connection it was sent on", got)
 		}
 	case <-time.After(5 * time.Second):
-		t.Error("GET /authz-policy-admin/hash got no answer within 5s of its route returning")
+		t.Error("GET domainPolicies got no answer within 5s of its route returning")
 	}
 }
 
@@ -533,6 +533,7 @@ func TestDbaasDatabase_ServesThroughTheDBaaSClient(t *testing.T) {
 	}
 	policies := `[{"component":"SALES","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`
 	req, _ := http.NewRequest(http.MethodPut, public+"/access/v1/simplifiedPolicies/domainPolicies/SALES", strings.NewReader(policies))
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT = %v, %v, want 200", resp, err)

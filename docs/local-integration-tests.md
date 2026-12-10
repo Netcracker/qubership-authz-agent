@@ -109,7 +109,7 @@ Step by step, in the order `make e2e` runs them:
 | `e2e-harness` | Generates the realm files (`make test-stand-files`), then installs the test-stand chart: Keycloak, the stubs, the tenant-manager emulator, the client-credentials Secret, and PostgreSQL with the database Secret of authz-policy-admin; waits until they are Ready. When it replaces the PostgreSQL Pod of a stand where authz-policy-admin is installed, it restarts authz-policy-admin, which creates its tables only when it starts. The suite Job is a `helm test` hook, which `e2e-suite` runs |
 | `e2e-install` | `helm upgrade --install` of the stub chart with its dev resource profile and `test/k8s/policy-admin-values.yaml`, then of the agent chart with its dev resource profile and `test/k8s/values.yaml`, each with `--wait` |
 | `e2e-suite` | Runs the suite Job with `helm test`, streams its log, and fails if the Job did not complete |
-| `e2e-policy-admin-storage` | Runs `test/k8s/policy-admin-storage.sh`: stores a domain in authz-policy-admin, restarts its Deployment, then scales it to two replicas, and fails unless each new Pod answers that domain and `/authz-policy-admin/hash` as the Pod that stored it did; then scales back |
+| `e2e-policy-admin-storage` | Runs `test/k8s/policy-admin-storage.sh`: stores a domain in authz-policy-admin, restarts its Deployment, then scales it to two replicas, and fails unless each new Pod answers that domain and both v3 routes as the Pod that stored it did; then scales back |
 
 Each step prints a `STEP PASS/FAIL <name> <ms>` line. The Job sets `FULL_RUNTIME_SUITE=true`, so the run ends with the
 two catalog coverage checks. Expected: `--- PASS: TestRuntimeSuite`, and then `policy-admin storage checks: all passed`

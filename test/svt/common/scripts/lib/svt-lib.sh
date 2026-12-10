@@ -167,8 +167,8 @@ svt_upload_seeds() {
     -H "Content-Type: application/json" \
     --data-binary @- \
     "${base}/domainPIPs/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
-  if [ "${code}" != "200" ]; then
-    svt_log "ERROR: PIP re-seed failed (HTTP ${code})"
+  if [ "${code}" != "201" ]; then
+    svt_log "ERROR: PIP re-seed failed (HTTP ${code}, want 201)"
     exit 1
   fi
 }

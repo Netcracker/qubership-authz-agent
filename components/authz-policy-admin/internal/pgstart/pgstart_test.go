@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/migrate"
 
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
@@ -143,6 +144,39 @@ func TestRun_AppliesEachMigrationOnce(t *testing.T) {
 	}
 	if got := applied(t, config); len(got) != 1 || got[0] != createItems.Name {
 		t.Errorf("applied migrations = %q, want [%s] once", got, createItems.Name)
+	}
+}
+
+// TestRun_AppliesEachMigrationOnce runs on a database in UTF8.
+func TestRun_StopsBeforeTheLockOnADatabaseNotInUTF8(t *testing.T) {
+	config := pgtest.Database(t)
+	config.Database += "_latin1"
+	if _, err := pgtest.Admin(t).Exec(context.Background(), "CREATE DATABASE "+config.Database+
+		" ENCODING 'LATIN1' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C'"); err != nil {
+		t.Fatalf("create database %s: %v", config.Database, err)
+	}
+	err := Run(context.Background(), testConfig(config, migrations(createItems)))
+	if err == nil || !strings.Contains(err.Error(), "the encoding LATIN1") || errors.Is(err, ErrUnreachable) {
+		t.Errorf("Run on a LATIN1 database: err = %v, want a final error that names the encoding LATIN1", err)
+	}
+	if tableExists(t, config, "bun_migrations") {
+		t.Error("Run on a LATIN1 database created bun_migrations, want no migration step run")
+	}
+}
+
+// A read of the encoding that fails returns that error wrapped with
+// [ErrUnreachable], and no verdict on the encoding.
+func TestCheckEncoding_ReturnsTheErrorOfItsRead(t *testing.T) {
+	config := pgtest.Database(t)
+	sqldb := stdlib.OpenDB(*config)
+	defer func() { _ = sqldb.Close() }()
+	db := bun.NewDB(sqldb, pgdialect.New())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := checkEncoding(ctx, db)
+	if !errors.Is(err, ErrUnreachable) || !errors.Is(err, context.Canceled) ||
+		!strings.Contains(err.Error(), "reading the encoding of the database: ") {
+		t.Errorf("checkEncoding with an ended context = %v, want the read error wrapped with ErrUnreachable", err)
 	}
 }
 
@@ -672,6 +706,38 @@ func TestRun_StopsWhenItsContextEndsWhileWaitingForTheLock(t *testing.T) {
 				t.Error("the migrator's table exists, want no query of the migrator without the lock")
 			}
 		})
+	}
+}
+
+// A transient failure or timeout while querying the database encoding wraps
+// ErrUnreachable so Start stays in its retry loop (a confirmed non-UTF8
+// encoding is covered by TestRun_StopsBeforeTheLockOnADatabaseNotInUTF8).
+func TestRun_EncodingQueryFailureWrapsErrUnreachable(t *testing.T) {
+	config := pgtest.Database(t)
+	proxied := config.Copy()
+	proxied.Host, proxied.Port = lockProxy(t, config, "pg_encoding_to_char", frozen)
+	cfg := testConfig(proxied, migrations(createItems))
+	cfg.CheckTimeout = 300 * time.Millisecond
+	err := Run(context.Background(), cfg)
+	if !errors.Is(err, ErrUnreachable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Run with frozen encoding query = %v, want error wrapping ErrUnreachable and context.DeadlineExceeded", err)
+	}
+	if tableExists(t, config, "bun_migrations") {
+		t.Error("bun_migrations exists, want no migration query after failed encoding check")
+	}
+}
+
+// checkEncoding gets its own CheckTimeout budget separate from Open + SELECT 1,
+// so two queries that each take more than half of CheckTimeout (sum > CheckTimeout,
+// each < CheckTimeout) still succeed.
+func TestRun_EncodingQueryGetsItsOwnCheckTimeout(t *testing.T) {
+	config := pgtest.Database(t)
+	proxied := config.Copy()
+	proxied.Host, proxied.Port = lockProxy(t, config, "SELECT ", 300*time.Millisecond)
+	cfg := testConfig(proxied, migrations(createItems))
+	cfg.CheckTimeout = 500 * time.Millisecond
+	if err := Run(context.Background(), cfg); err != nil {
+		t.Errorf("Run with 300ms per SELECT and 500ms CheckTimeout = %v, want nil", err)
 	}
 }
 

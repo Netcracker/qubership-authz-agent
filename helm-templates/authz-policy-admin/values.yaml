@@ -58,8 +58,8 @@ LOG_LEVEL: info
 # are loaded at runtime and stored in the stub's database:
 #
 #   kubectl port-forward svc/authz-policy-admin 18090:18090
-#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPolicies/SALES -d @policies.json
-#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPIPs/SALES     -d @pips.json
+#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPolicies/SALES -H 'Content-Type: application/json' -d @policies.json
+#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPIPs/SALES     -H 'Content-Type: application/json' -d @pips.json
 #
 # The stub keeps the policies and PIPs of each domain apart, and its v3 export
 # is the union of every domain. With MESH_ROUTES_ENABLED the same paths are
