@@ -28,7 +28,7 @@ services:
     environment:
       AUTHZ_POLICY_ADMIN_PORT: "18090"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:18090/authz-policy-admin/hash || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8181/ready || exit 1"]
       interval: 2s
       timeout: 2s
       retries: 10

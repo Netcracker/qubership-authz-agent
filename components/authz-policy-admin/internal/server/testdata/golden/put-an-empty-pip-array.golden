@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+{"count":0,"domain":"EMPTY","hash":"c138f115c0c5d44e","revision":6,"status":"updated"}

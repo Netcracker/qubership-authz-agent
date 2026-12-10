@@ -714,7 +714,7 @@ fi
 
 # ── The authz-policy-admin chart ─────────────────────────────────────────
 #
-# The access-control stub is a chart of its own. It renders the claim, the
+# authz-policy-admin is a chart of its own. It renders the claim, the
 # Deployment and the Service under the stub's own name, one Pod under Recreate
 # and no autoscaler, takes the platform sizing keys, and registers its upload
 # API on the mesh only where MESH_ROUTES_ENABLED.
@@ -754,6 +754,47 @@ for line in "cpu: '123m'" "cpu: '456m'" "memory: '111Mi'" "memory: '999Mi'" "eph
     fail "the stub chart does not render ${line}"
   fi
 done
+
+# The platform logger reads LOGGING_LEVEL_ROOT before LOG_LEVEL. If the chart
+# set LOGGING_LEVEL_ROOT, the stub would log at that level and ignore the
+# LOG_LEVEL it checks at start.
+if [[ "${stub_deployment}" != *"LOGGING_LEVEL_ROOT"* ]]; then
+  pass "the stub chart renders no LOGGING_LEVEL_ROOT"
+else
+  fail "the stub chart renders LOGGING_LEVEL_ROOT, which overrides the LOG_LEVEL it passes"
+fi
+
+# The probes go to the internal port: /health answers while the process
+# serves, and /ready once it can take requests.
+stub_probes="$(grep -A3 -E '^ +(startup|readiness|liveness)Probe:' <<<"${stub_deployment}" | grep -E 'Probe:|path:|port:' | tr -d " '\"" | paste -sd ' ' -)"
+if [[ "${stub_probes}" == "startupProbe: path:/health port:internal readinessProbe: path:/ready port:internal livenessProbe: path:/health port:internal" ]]; then
+  pass "the stub Pod probes /health for startup and liveness and /ready for readiness on its internal port"
+else
+  fail "the stub Pod probes render ${stub_probes}, expected startup and liveness on /health and readiness on /ready, all on port internal"
+fi
+if [[ "${stub_deployment}" == *"name: internal"*"containerPort: 8181"* ]]; then
+  pass "the stub container names its port 8181 internal"
+else
+  fail "the stub container does not declare containerPort 8181 named internal"
+fi
+# The public port cannot take 8181 as well; the stub refuses it at start, and
+# the schema refuses it at install. Helm's error names the key and the failed
+# "not" keyword of its schema, not the value.
+if same_port="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set AUTHZ_POLICY_ADMIN_PORT=8181 2>&1)"; then
+  fail "the stub chart must refuse AUTHZ_POLICY_ADMIN_PORT 8181, the internal port, and it rendered"
+elif [[ "${same_port}" == *"AUTHZ_POLICY_ADMIN_PORT"*"not"* ]]; then
+  pass "the stub chart refuses AUTHZ_POLICY_ADMIN_PORT 8181, the internal port"
+else
+  fail "the stub chart refuses AUTHZ_POLICY_ADMIN_PORT 8181 for another reason than its not-8181 rule: $(head -3 <<<"${same_port}")"
+fi
+
+# Kubernetes passes the address of the Service authz-policy-admin as
+# AUTHZ_POLICY_ADMIN_PORT=tcp://..., which the stub refuses at start.
+if [[ "${stub_deployment}" == *"enableServiceLinks: false"* ]]; then
+  pass "the stub Pod gets no Service variables"
+else
+  fail "the stub Pod must set enableServiceLinks: false"
+fi
 
 # The stub calls no Kubernetes API, so no token of the default ServiceAccount
 # is mounted into it.
@@ -960,25 +1001,29 @@ fi
 
 # ── Log level ────────────────────────────────────────────────────────────
 #
-# Both services log through the platform logger, which resolves its root level
-# from logging.level.root, and LOGGING_LEVEL_ROOT is the variable that sets
-# that property. Without this env entry the level could only be changed by
-# editing the Deployment, so what the charts have to render is the variable,
-# under the name the logger reads, on both services.
+# Both services log through the platform logger. Without an env entry for the
+# level it could only be changed by editing the Deployment, so each chart
+# renders the variable its service reads: LOGGING_LEVEL_ROOT for the agent, and
+# LOG_LEVEL, the name of its values key, for authz-policy-admin, which checks
+# that variable at start.
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
-  rendered="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT)"
+  variable=LOGGING_LEVEL_ROOT
+  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
+    variable=LOG_LEVEL
+  fi
+  rendered="$(env_value_of "${chart}" "${variable}")"
   if [[ "${rendered}" == "info" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT info by default"
+    pass "${name} renders ${variable} info by default"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${rendered}', expected info"
+    fail "${name} renders ${variable} '${rendered}', expected info"
   fi
 
-  raised="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT --set LOG_LEVEL=debug)"
+  raised="$(env_value_of "${chart}" "${variable}" --set LOG_LEVEL=debug)"
   if [[ "${raised}" == "debug" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT from LOG_LEVEL"
+    pass "${name} renders ${variable} from LOG_LEVEL"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${raised}' for LOG_LEVEL=debug, expected debug"
+    fail "${name} renders ${variable} '${raised}' for LOG_LEVEL=debug, expected debug"
   fi
 
   # A level the logger does not parse leaves it at info, which reads in
