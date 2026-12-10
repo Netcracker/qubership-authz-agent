@@ -344,6 +344,30 @@ func WaitForACStub(authzPolicyAdminURL string, timeout time.Duration, requestID 
 	return fmt.Errorf("authz-policy-admin not ready at %s after %v", authzPolicyAdminURL, timeout)
 }
 
+// DefaultTenantOfPolicyAdmin returns the body of GET
+// /access/v1/technical/defaultTenant on the authz-policy-admin, the key of the
+// policy data of the default tenant, and an error for any status but 200.
+func DefaultTenantOfPolicyAdmin(authzPolicyAdminURL, requestID string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, authzPolicyAdminURL+"/access/v1/technical/defaultTenant", nil)
+	if err != nil {
+		return "", err
+	}
+	setRequestIDHeader(req, requestID)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET /access/v1/technical/defaultTenant answered %d %s", resp.StatusCode, body)
+	}
+	return string(body), nil
+}
+
 // DoHTTP executes an HTTP request and returns status code and body bytes.
 func DoHTTP(method, rawURL string, headers map[string]string, body interface{}) (int, []byte, error) {
 	code, b, _, _, err := DoHTTPFull(method, rawURL, headers, body)

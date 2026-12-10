@@ -204,7 +204,7 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[string]bool) {
 	failing := Mux(New(func(context.Context) (*bun.DB, error) {
 		return nil, errors.New("the database is unreachable")
-	}, discardLog{}).PublicRoutes())
+	}, discardLog{}, "acme").PublicRoutes())
 	for _, r := range []goldenRequest{
 		{method: http.MethodGet, path: policiesPath + "SALES"},
 		{method: http.MethodPut, path: policiesPath + "SALES", body: `[]`},
@@ -269,8 +269,8 @@ func TestContractDomainNameIsWhatTheStubStores(t *testing.T) {
 
 // The method patterns of the public routes are the operations of the
 // document, so a route is added to both or to neither. Every pattern without
-// a method is a fallback: the 405 of a simplified-policy path of the
-// document, or the 404 of "/".
+// a method is a fallback: the 405 of a path of the document, or the 404 of
+// "/".
 func TestContractListsThePublicRoutes(t *testing.T) {
 	c := newContractChecker(t)
 	var operations, paths []string
@@ -281,7 +281,7 @@ func TestContractListsThePublicRoutes(t *testing.T) {
 		}
 	}
 	var patterns []string
-	for _, route := range New(nil, discardLog{}).PublicRoutes() {
+	for _, route := range New(nil, discardLog{}, "acme").PublicRoutes() {
 		method, path, found := strings.Cut(route.Pattern, " ")
 		if !found {
 			if route.Pattern != "/" && !slices.Contains(paths, route.Pattern) {
@@ -310,6 +310,7 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: policiesPath + "SALES"},
 		{path: "/access/v3/config/pips"},
 		{path: "/authz-policy-admin/hash"},
+		{path: defaultTenantPath},
 		{path: policiesPath + "bad!name"},
 		{path: pipsPath + "%2e%2e"},
 		{path: "/access/v3/config/policySets", noAuth: true},

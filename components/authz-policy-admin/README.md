@@ -53,6 +53,15 @@ Both require an `Authorization` header (the bearer token that the agent holds;
 the value is not validated, only presence-checked).  They return the union of
 all domains.
 
+### Default tenant
+
+```text
+GET  /access/v1/technical/defaultTenant
+```
+
+Returns the key of the policy data of the default tenant, the tenant of a request that names none, as `text/plain`:
+the value of `AUTHZ_DEFAULT_TENANT`, or `default`. It checks no token.
+
 ### Store status
 
 ```text
@@ -98,6 +107,8 @@ route lists answer 404 or 405.
 | `AUTHZ_POLICY_ADMIN_PORT` | `18090` | TCP port of the public routes, from 1 to 65535 other than 8181, the internal port |
 | `MICROSERVICE_NAME` | none | The `microserviceName` of the classifier of the database; see [Database](#database). The Helm chart sets it to `SERVICE_NAME` |
 | `MICROSERVICE_NAMESPACE` | none | The `namespace` of the classifier of the database. The Helm chart sets it to the namespace of the Pod |
+| `AUTHZ_DEFAULT_TENANT` | `default` | The name of the default tenant, the tenant of a request that names none. The name is the key of the policy data of the tenant, used as given with no white space removed: 1 to 128 bytes of UTF-8 text without control characters |
+| `AUTHZ_TENANT_MANAGER_URL` | empty | Not supported: the service does not ask tenant-manager for the key of the default tenant. A value that is not blank stops the start |
 
 An empty variable takes its default; `MICROSERVICE_NAME` and
 `MICROSERVICE_NAMESPACE` have none. The service checks these variables before
@@ -106,6 +117,8 @@ it listens, and stops with exit status 1 on:
 - a value that its row does not accept;
 - `MICROSERVICE_NAME` or `MICROSERVICE_NAMESPACE` unset or empty, with
   `MICROSERVICE_NAME is not set; the DBaaS client puts it in the classifier of the database it looks for`;
+- `AUTHZ_TENANT_MANAGER_URL` set to a value that is not blank, with
+  `AUTHZ_TENANT_MANAGER_URL is set, and authz-policy-admin does not translate the default tenant through tenant-manager yet; …`;
 - a set variable whose name, in upper case, begins with `AUTHZ_POLICY_ADMIN_`
   and that is not a row of this table as written, such as
   `AUTHZ_POLICY_ADMIN_DATA_DIR` or `authz_policy_admin_data_dir`. A name that

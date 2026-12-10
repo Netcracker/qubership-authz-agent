@@ -78,7 +78,7 @@ func newTestServer(t *testing.T) *http.ServeMux {
 // as a replica of the service has.
 func serverOn(t *testing.T, config *pgx.ConnConfig, log Logger) *http.ServeMux {
 	t.Helper()
-	return Mux(New(poolOn(t, config), log).PublicRoutes())
+	return Mux(New(poolOn(t, config), log, "acme").PublicRoutes())
 }
 
 // asRole returns config for a new login role that holds the privileges of

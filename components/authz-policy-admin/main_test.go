@@ -169,7 +169,7 @@ func containerDatabase(t *testing.T) database {
 // socket held a moment ago.
 func testPorts(t *testing.T, open server.Open, ready *atomic.Bool) []port {
 	t.Helper()
-	ports := build(open, "18090", ready.Load)
+	ports := build(open, settings{publicPort: "18090", defaultTenant: "default"}, ready.Load)
 	for i := range ports {
 		ports[i].addr = freeAddress(t)
 	}
@@ -486,10 +486,11 @@ func heldPort(t *testing.T) string {
 // database.
 var identity = []string{"MICROSERVICE_NAME=authz-policy-admin", "MICROSERVICE_NAMESPACE=authz-test"}
 
-// The platform logger writes to stdout, so stderr holds only what logStop
-// writes. The test holds the internal port, 8181, unless another process
-// holds it already.
-func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
+// holdInternalPort holds the internal port, 8181, until the test ends, unless
+// another process holds it already, so that a start run by [runMain] stops
+// before it reaches the database.
+func holdInternalPort(t *testing.T) {
+	t.Helper()
 	switch internal, err := net.Listen("tcp", "0.0.0.0:"+internalPort); {
 	case errors.Is(err, syscall.EADDRINUSE):
 	case err != nil:
@@ -497,6 +498,12 @@ func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 	default:
 		t.Cleanup(func() { _ = internal.Close() })
 	}
+}
+
+// The platform logger writes to stdout, so stderr holds only what logStop
+// writes.
+func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
+	holdInternalPort(t)
 	for _, tt := range []struct {
 		name string
 		env  []string
@@ -506,6 +513,10 @@ func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 			"AUTHZ_POLICY_ADMIN_PORT accepts a port number from 1 to 65535"},
 		{"no service name", []string{"MICROSERVICE_NAMESPACE=authz-test"},
 			"MICROSERVICE_NAME is not set; the DBaaS client puts it in the classifier of the database it looks for"},
+		{"a tenant-manager URL", append([]string{"AUTHZ_TENANT_MANAGER_URL=http://tenant-manager:8080"}, identity...),
+			"AUTHZ_TENANT_MANAGER_URL is set, and authz-policy-admin does not translate the default tenant through " +
+				"tenant-manager yet; leave it empty, and set AUTHZ_DEFAULT_TENANT to the key of the policy data of the " +
+				"default tenant"},
 		{"an M2M_AUTH_MODE the DBaaS client refuses", append([]string{"M2M_AUTH_MODE=bogus"}, identity...),
 			`the DBaaS client refused to start: M2M_AUTH_MODE has unsupported value "bogus"`},
 		{"two refused variables", []string{"AUTHZ_POLICY_ADMIN_PORT=http", "AUTHZ_POLICY_ADMIN_DATA_DIR=/data"},
@@ -529,6 +540,16 @@ func TestStart_WritesOneLineThatSaysWhyItStopped(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A start that has read its settings reports the default tenant it serves
+// before it reaches the database.
+func TestStart_ReportsTheDefaultTenant(t *testing.T) {
+	holdInternalPort(t)
+	stdout, _, _ := runMain(t, append([]string{"AUTHZ_DEFAULT_TENANT=acme", "LOG_LEVEL=info"}, identity...)...)
+	if want := `default tenant: "acme", used as given`; !strings.Contains(stdout, want) {
+		t.Errorf("stdout of authz-policy-admin with AUTHZ_DEFAULT_TENANT=acme:\n%s\nwant a line with %q", stdout, want)
 	}
 }
 
@@ -556,7 +577,8 @@ func TestStart_LogLevelSetsTheLevelOfTheLog(t *testing.T) {
 // childEnvironment is the environment of this test process without the
 // variables that the command reads or refuses and without the ones that set
 // the level of the platform logger: every name that, in upper case, begins
-// with AUTHZ_POLICY_ADMIN_ or MICROSERVICE_ or is M2M_AUTH_MODE, and every
+// with AUTHZ_POLICY_ADMIN_ or MICROSERVICE_ or is M2M_AUTH_MODE,
+// AUTHZ_DEFAULT_TENANT, or AUTHZ_TENANT_MANAGER_URL, and every
 // name that begins with log.level or logging.level once folded as
 // configloader folds it, to lower case with dots for underscores.
 func childEnvironment() []string {
@@ -566,6 +588,7 @@ func childEnvironment() []string {
 		upper := strings.ToUpper(name)
 		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
 		if strings.HasPrefix(upper, "AUTHZ_POLICY_ADMIN_") || strings.HasPrefix(upper, "MICROSERVICE_") || upper == "M2M_AUTH_MODE" ||
+			upper == "AUTHZ_DEFAULT_TENANT" || upper == "AUTHZ_TENANT_MANAGER_URL" ||
 			strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") {
 			continue
 		}

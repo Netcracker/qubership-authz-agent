@@ -6,7 +6,8 @@ info:
     HTTP contract of the public port of authz-policy-admin, the policy stub:
     port 18090 by default, set by `AUTHZ_POLICY_ADMIN_PORT`. It carries the
     simplified-policy API, which takes the policies and PIPs of a domain, the
-    v3 config API, which authz-agent pulls, and the status of the store.
+    v3 config API, which authz-agent pulls, the default tenant, and the status
+    of the store.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -24,6 +25,8 @@ info:
         `Content-Type`, and `Content-Length` of that GET, and no body.
       - Any method other than GET, HEAD, and PUT on a simplified-policy
         path answers 405 with `Allow: GET, PUT`.
+      - Any method other than GET and HEAD on
+        `/access/v1/technical/defaultTenant` answers 405 with `Allow: GET`.
       - Any other method or path answers 404.
 
     Every error answers `text/plain` (see `components/responses`).
@@ -38,6 +41,8 @@ tags:
     description: The policies and PIPs of one domain, as uploaded.
   - name: v3
     description: The policies and PIPs of every domain, in the shape authz-agent pulls.
+  - name: tenant
+    description: The default tenant of the deployment.
   - name: status
     description: The state of the store.
 paths:
@@ -199,6 +204,26 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalError'
+  /access/v1/technical/defaultTenant:
+    get:
+      operationId: getDefaultTenant
+      tags: [tenant]
+      summary: The key of the policy data of the default tenant.
+      description: |
+        Returns the key of the policy data of the default tenant, the tenant
+        of a request that names none: the value of `AUTHZ_DEFAULT_TENANT` as
+        set, or `default` when it is unset or empty. The stub checks no token
+        on this operation.
+      responses:
+        '200':
+          description: The key, with no line break after it.
+          content:
+            text/plain:
+              schema:
+                type: string
+                minLength: 1
+                maxLength: 128
+              example: default
   /authz-policy-admin/hash:
     get:
       operationId: getStatus
