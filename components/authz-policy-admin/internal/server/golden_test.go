@@ -42,6 +42,9 @@ type goldenRequest struct {
 	body   string
 	// noAuth sends the request without an Authorization header.
 	noAuth bool
+	// contentEncoding, when set, is sent as the Content-Encoding header. The
+	// body is sent as it is either way.
+	contentEncoding string
 	// contract is how the request stands against api/openapi.yaml.
 	contract contract
 }
@@ -120,22 +123,25 @@ func goldenRequests() []goldenRequest {
 
 		{name: "get-policies-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: policiesPath + "bad!name", contract: breaksDomainName},
 		{name: "put-pips-of-a-domain-with-a-forbidden-character", method: http.MethodPut, path: pipsPath + "bad!name", body: `[]`, contract: breaksDomainName},
-		{name: "get-policies-of-a-dot-dot-domain", method: http.MethodGet, path: policiesPath + "..", contract: redirected},
+		{name: "get-policies-of-a-dot-dot-domain", method: http.MethodGet, path: policiesPath + "..", contract: normalized},
 		{name: "put-policies-with-a-body-that-is-not-json", method: http.MethodPut, path: policiesPath + "BSS", body: `[{`, contract: breaksBody},
 		{name: "put-pips-with-a-body-that-is-not-json", method: http.MethodPut, path: pipsPath + "BSS", body: `[{`, contract: breaksBody},
 		{name: "delete-policies", method: http.MethodDelete, path: policiesPath + "BSS", contract: unrouted},
 		{name: "post-pips", method: http.MethodPost, path: pipsPath + "BSS", body: `[]`, contract: unrouted},
 		{name: "post-v3-policy-sets", method: http.MethodPost, path: "/access/v3/config/policySets", contract: unrouted},
 		{name: "get-an-unknown-path-under-access", method: http.MethodGet, path: "/access/v2/config/policySets", contract: unrouted},
+		{name: "get-v3-pips-with-a-trailing-slash", method: http.MethodGet, path: "/access/v3/config/pips/", contract: unrouted},
+		{name: "get-v3-pips-in-another-case", method: http.MethodGet, path: "/access/v3/config/PIPS", contract: unrouted},
 		{name: "get-an-unknown-path-under-template", method: http.MethodGet, path: "/template/v1/templates", contract: unrouted},
 
 		{name: "put-policies-of-exactly-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
 			body: policiesPaddedTo(maxBodyBytes), contract: matches},
 		{name: "put-policies-one-byte-over-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
 			body: policiesPaddedTo(maxBodyBytes + 1), contract: matches},
-		// The bracket past the limit would make the JSON invalid, so the 200
-		// shows that the stub never reads it. The document check reads one
-		// JSON value and ignores what follows, so the request matches.
+		// The JSON of the body ends at the limit and one more byte follows,
+		// so the 413 shows that the server refuses the body by its length.
+		// The document check reads one JSON value and ignores what follows,
+		// so the request matches.
 		{name: "put-policies-whose-json-ends-at-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
 			body: policiesPaddedTo(maxBodyBytes) + "]", contract: matches},
 
@@ -145,23 +151,25 @@ func goldenRequests() []goldenRequest {
 			contract: matches},
 		{name: "get-policies-of-a-65-character-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 65),
 			contract: breaksDomainName},
-		// An escaped dot segment is not cleaned before routing, so the
-		// handler reads the domain name ".." and refuses it.
+		// The server decodes an escaped dot segment and removes it as it
+		// removes one sent as a dot, so no handler reads the domain name "..".
 		{name: "get-policies-of-an-escaped-dot-dot-domain", method: http.MethodGet, path: policiesPath + "%2e%2e",
-			contract: breaksDomainName},
+			contract: normalized},
 		{name: "put-pips-of-an-escaped-dot-dot-domain", method: http.MethodPut, path: pipsPath + "%2e%2e", body: `[]`,
-			contract: breaksDomainName},
+			contract: normalized},
 		{name: "get-an-escaped-dot-dot-path-under-v3", method: http.MethodGet, path: "/access/v3/config/%2e%2e",
-			contract: unrouted},
+			contract: normalized},
+		{name: "get-v3-policy-sets-through-an-escaped-dot-dot-segment", method: http.MethodGet,
+			path: "/access/v3/config/x/%2e%2e/policySets", contract: normalized},
 		{name: "delete-policies-of-an-escaped-dot-dot-domain", method: http.MethodDelete, path: policiesPath + "%2e%2e",
-			contract: unrouted},
+			contract: normalized},
 		{name: "put-policies-of-a-dot-domain", method: http.MethodPut, path: policiesPath + ".", body: `[]`,
-			contract: redirected},
+			contract: normalized},
 		{name: "get-a-path-with-an-empty-segment", method: http.MethodGet, path: "//access/v3/config/pips",
-			contract: redirected},
+			contract: unrouted},
 
-		// The parser's message holds a double quote, so the text of the 400 is
-		// not valid JSON. The error lies inside the first JSON value, where a
+		// The parser's message holds a double quote, which the body of the 400
+		// escapes. The error lies inside the first JSON value, where a
 		// validator that reads one value finds it too.
 		{name: "put-policies-whose-parser-error-has-a-quote", method: http.MethodPut, path: policiesPath + "SALES",
 			body: `["a" "b"]`, contract: breaksBody},
@@ -169,6 +177,14 @@ func goldenRequests() []goldenRequest {
 			contract: breaksBody},
 		{name: "put-policies-with-an-empty-body", method: http.MethodPut, path: policiesPath + "SALES",
 			contract: breaksBody},
+		{name: "put-policies-with-a-content-encoding", method: http.MethodPut, path: policiesPath + "SALES", body: `[]`,
+			contentEncoding: "gzip", contract: matches},
+		{name: "put-policies-with-the-identity-content-encoding-in-another-case", method: http.MethodPut,
+			path: policiesPath + "SALES", body: `[]`, contentEncoding: "Identity", contract: matches},
+		{name: "put-pips-with-a-content-encoding", method: http.MethodPut, path: pipsPath + "SALES", body: `[]`,
+			contentEncoding: "gzip", contract: matches},
+		{name: "put-pips-over-the-body-limit", method: http.MethodPut, path: pipsPath + "LARGE",
+			body: strings.Repeat(" ", maxBodyBytes) + "[]", contract: matches},
 		{name: "put-policies-of-null", method: http.MethodPut, path: policiesPath + "NULL", body: `null`, contract: matches},
 		{name: "get-policies-of-null", method: http.MethodGet, path: policiesPath + "NULL", contract: matches},
 		{name: "put-policies-of-a-null-item", method: http.MethodPut, path: policiesPath + "NULL-ITEM", body: `[null]`,
@@ -217,6 +233,9 @@ func send(mux http.Handler, r goldenRequest) *httptest.ResponseRecorder {
 	if r.body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if r.contentEncoding != "" {
+		req.Header.Set("Content-Encoding", r.contentEncoding)
+	}
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec
@@ -224,7 +243,8 @@ func send(mux http.Handler, r goldenRequest) *httptest.ResponseRecorder {
 
 // goldenRecord renders the status, every header sorted by name, and the body
 // of a response, with the time in lastModificationTimestamp replaced by
-// <timestamp>.
+// <timestamp> and the value of X-Request-Id, which differs from request to
+// request, by <id>.
 func goldenRecord(rec *httptest.ResponseRecorder) string {
 	var b strings.Builder
 	b.WriteString("HTTP " + strconv.Itoa(rec.Code) + "\n")
@@ -234,7 +254,11 @@ func goldenRecord(rec *httptest.ResponseRecorder) string {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		b.WriteString(name + ": " + strings.Join(rec.Header()[name], ", ") + "\n")
+		value := strings.Join(rec.Header()[name], ", ")
+		if name == "X-Request-Id" {
+			value = "<id>"
+		}
+		b.WriteString(name + ": " + value + "\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(goldenTimestamp.ReplaceAllString(rec.Body.String(), `"lastModificationTimestamp":"<timestamp>"`))

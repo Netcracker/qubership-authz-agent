@@ -69,16 +69,16 @@ func poolOn(t *testing.T, config *pgx.ConnConfig) Open {
 
 // newTestServer returns the public routes of a server over a new migrated
 // database.
-func newTestServer(t *testing.T) *http.ServeMux {
+func newTestServer(t *testing.T) http.Handler {
 	t.Helper()
 	return serverOn(t, migratedDatabase(t), discardLog{})
 }
 
 // serverOn returns the public routes of a server with its own pool on config,
 // as a replica of the service has.
-func serverOn(t *testing.T, config *pgx.ConnConfig, log Logger) *http.ServeMux {
+func serverOn(t *testing.T, config *pgx.ConnConfig, log Logger) http.Handler {
 	t.Helper()
-	return Mux(New(poolOn(t, config), log, "acme").PublicRoutes())
+	return handlerFor(t, New(poolOn(t, config), log, "acme").PublicPort())
 }
 
 // asRole returns config for a new login role that holds the privileges of
@@ -127,15 +127,9 @@ func (l *recordLog) lines() []string {
 	return append([]string(nil), l.errors...)
 }
 
-func do(t *testing.T, mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
+func do(t *testing.T, mux http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return doContext(context.Background(), t, mux, method, path, body)
-}
-
-// doContext is [do] with ctx as the context of the request.
-func doContext(ctx context.Context, t *testing.T, mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)

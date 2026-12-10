@@ -1,4 +1,6 @@
 HTTP 200
-Content-Type: application/json
+Content-Length: 87
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
 {"count":1,"domain":"NULLS","hash":"a7e311fc338fb105","revision":14,"status":"updated"}

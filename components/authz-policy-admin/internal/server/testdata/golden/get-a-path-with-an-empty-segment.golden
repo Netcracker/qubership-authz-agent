@@ -1,6 +1,6 @@
-HTTP 307
-Content-Type: text/html; charset=utf-8
-Location: /access/v3/config/pips
+HTTP 404
+Content-Length: 59
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-<a href="/access/v3/config/pips">Temporary Redirect</a>.
-
+{"message":"no route for this method and path","errors":[]}

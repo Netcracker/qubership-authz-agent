@@ -18,13 +18,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -33,6 +36,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	basemodel "github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3/model"
 	"github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3/model/rest"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/uptrace/bun"
 
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
 	"authz-agent/components/authz-policy-admin/internal/server"
@@ -166,9 +171,11 @@ func containerDatabase(t *testing.T) database {
 }
 
 // testPorts returns the ports of build over open, on loopback addresses no
-// socket held a moment ago.
+// socket held a moment ago, with a registry of their own for the metrics of
+// the internal port until t ends.
 func testPorts(t *testing.T, open server.Open, ready *atomic.Bool) []port {
 	t.Helper()
+	freshRegistry(t)
 	ports := build(open, settings{publicPort: "18090", defaultTenant: "default"}, ready.Load)
 	for i := range ports {
 		ports[i].addr = freeAddress(t)
@@ -282,6 +289,208 @@ func TestStart_ReturnsWhenItsContextEndsWhilePreparingTheDatabase(t *testing.T) 
 	}
 }
 
+// A port whose application cannot be built stops the start with the name of
+// the port and the cause: here the metrics of the internal port, registered
+// before the start.
+func TestStart_StopsWhenAPortCannotBeBuilt(t *testing.T) {
+	records(t)
+	ready := &atomic.Bool{}
+	ports := testPorts(t, nil, ready)
+	if _, err := server.App(context.Background(), ports[1].spec, logger); err != nil {
+		t.Fatalf("building the internal port before the start: %v", err)
+	}
+	err := start(context.Background(), ports, func(context.Context) error { return nil }, ready)
+	var registered prometheus.AlreadyRegisteredError
+	if !errors.As(err, &registered) || !strings.HasPrefix(err.Error(), "building the internal port: ") {
+		t.Errorf("start = %v, want a prometheus.AlreadyRegisteredError in an error naming the internal port", err)
+	}
+}
+
+// The start builds the application of the public port before it binds any
+// port: a public port that cannot be built stops the start before the
+// internal port is bound and before migrate runs. Building an application
+// writes state that the requests of a port already serving read. The test
+// holds the internal address, so a start that binds it first stops with the
+// bind error instead.
+func TestStart_BuildsBothPortsBeforeServingEither(t *testing.T) {
+	records(t)
+	ready := &atomic.Bool{}
+	ports := testPorts(t, nil, ready)
+	ports[0].spec.Metrics = true
+	held, err := net.Listen("tcp", ports[1].addr)
+	if err != nil {
+		t.Fatalf("holding the internal address %s: %v", ports[1].addr, err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	migrated := false
+	err = start(context.Background(), ports, func(context.Context) error {
+		migrated = true
+		return nil
+	}, ready)
+	var registered prometheus.AlreadyRegisteredError
+	if !errors.As(err, &registered) || !strings.HasPrefix(err.Error(), "building the public port: ") {
+		t.Errorf("start = %v, want a prometheus.AlreadyRegisteredError in an error naming the public port", err)
+	}
+	if migrated {
+		t.Errorf("start ran migrate, want the start stopped before migrate")
+	}
+}
+
+// A request still in a route a second after the start ends keeps its
+// connection until the route returns, and the start warns that the port did
+// not shut down in time.
+func TestStart_WarnsWhenARequestOutlastsTheShutdown(t *testing.T) {
+	rep := records(t)
+	entered, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	var once sync.Once
+	ready := &atomic.Bool{}
+	ports := testPorts(t, func(context.Context) (*bun.DB, error) {
+		once.Do(func() { close(entered) })
+		<-released
+		return nil, errors.New("released at the end of the test")
+	}, ready)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, ready) }()
+	if got, err := getWithin("http://"+ports[1].addr+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		cancel()
+		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
+	}
+	answered := make(chan int, 1)
+	go func() {
+		resp, err := http.Get("http://" + ports[0].addr + "/authz-policy-admin/hash")
+		if err != nil {
+			answered <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		answered <- resp.StatusCode
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("GET /authz-policy-admin/hash did not reach the store within 5s")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("start = %v after its context ended, want the end of the context", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("start did not return within 10s after its context ended")
+	}
+	if !rep.contains("warn", "shutting a port down") {
+		t.Errorf("logged %q, want a warning that a port did not shut down in time", rep.lines)
+	}
+	release()
+	select {
+	case got := <-answered:
+		if got != http.StatusInternalServerError {
+			t.Errorf("GET /authz-policy-admin/hash once its route returned = %d, want 500 on the connection it was sent on", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("GET /authz-policy-admin/hash got no answer within 5s of its route returning")
+	}
+}
+
+// A start that ends with no request in a route shuts its ports down without
+// a warning.
+func TestStart_ShutsDownWithoutAWarningWhenNoRequestIsInARoute(t *testing.T) {
+	rep := records(t)
+	ready := &atomic.Bool{}
+	ports := testPorts(t, nil, ready)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, ready) }()
+	if got, err := getWithin("http://"+ports[1].addr+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		cancel()
+		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("start = %v after its context ended, want the end of the context", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("start did not return within 10s after its context ended")
+	}
+	if n := rep.count("warn", "shutting a port down"); n != 0 {
+		t.Errorf("logged %d warnings that a port did not shut down in time, want none: %q", n, rep.lines)
+	}
+}
+
+// Every line that the start writes to stdout is a record of the platform
+// logger, which a log collector parses line by line, so Fiber's startup
+// banner stays off.
+func TestStart_PrintsNoStartupBanner(t *testing.T) {
+	records(t)
+	ready := &atomic.Bool{}
+	ports := testPorts(t, nil, ready)
+	stdout := captureStdout(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- start(ctx, ports, func(context.Context) error { return nil }, ready) }()
+	if got, err := getWithin("http://"+ports[1].addr+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		cancel()
+		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("start = %v after its context ended, want the end of the context", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("start did not return within 10s after its context ended")
+	}
+	out := stdout()
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
+		if !platformRecord.MatchString(line) {
+			t.Errorf("stdout while both ports served has the line %q, want only records of the platform logger; stdout:\n%s", line, out)
+			break
+		}
+	}
+}
+
+// platformRecord matches the start of a record of the platform logger: the
+// time and the level in brackets.
+var platformRecord = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2}T[\d:.]+\] \[[A-Z]+\] `)
+
+// captureStdout points os.Stdout at a pipe until the returned function is
+// called or the test ends. The function returns what was written meanwhile.
+func captureStdout(t *testing.T) func() string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	saved := os.Stdout
+	os.Stdout = w
+	var written strings.Builder
+	copied := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&written, r)
+		close(copied)
+	}()
+	var once sync.Once
+	stop := func() string {
+		once.Do(func() {
+			os.Stdout = saved
+			_ = w.Close()
+			<-copied
+			_ = r.Close()
+		})
+		return written.String()
+	}
+	t.Cleanup(func() { stop() })
+	return stop
+}
+
 // A port in use stops the start with its address. The internal port is bound
 // before the database is reached, the public port after it.
 func TestStart_RefusesAPortInUse(t *testing.T) {
@@ -294,8 +503,8 @@ func TestStart_RefusesAPortInUse(t *testing.T) {
 			ports[i].addr = held
 			var migrated bool
 			err := start(context.Background(), ports, func(context.Context) error { migrated = true; return nil }, ready)
-			if err == nil || !strings.Contains(err.Error(), "listening on "+held+": ") {
-				t.Errorf("start with the %s port in use = %v, want an error naming %s", name, err, held)
+			if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "listening on "+held+": ") {
+				t.Errorf("start with the %s port in use = %v, want EADDRINUSE in an error naming %s", name, err, held)
 			}
 			if wantMigrated := name == "public"; migrated != wantMigrated {
 				t.Errorf("with the %s port in use the database was prepared: %v, want %v", name, migrated, wantMigrated)

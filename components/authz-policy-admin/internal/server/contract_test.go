@@ -49,9 +49,10 @@ const (
 	breaksDomainName contract = "breaks the domainName parameter"
 	// breaksBody: the body is outside the request body of the operation.
 	breaksBody contract = "breaks the request body"
-	// redirected: the path has a dot or an empty segment, and the stub
-	// answers 307 with the cleaned path before any operation runs.
-	redirected contract = "is redirected"
+	// normalized: the path has a "." or ".." segment, as sent or
+	// percent-encoded, which the server removes before it selects a route,
+	// so no operation of the path as sent runs.
+	normalized contract = "has a dot segment"
 	// unrouted: the document has no operation for the method and path.
 	unrouted contract = "has no operation"
 )
@@ -93,13 +94,13 @@ var validationOptions = &openapi3filter.Options{
 
 // check returns how r stands against the document and the ID of the
 // operation that takes r, or "" when none does. rec is the stub's answer to
-// r; a 307 with a Location makes r redirected. Wherever an operation takes
-// r, check also validates rec against it, whether or not r breaks the
-// operation, and fails t when the operation does not describe rec.
+// r. Wherever an operation takes r, check also validates rec against it,
+// whether or not r breaks the operation, and fails t when the operation does
+// not describe rec.
 func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.ResponseRecorder) (contract, string) {
 	t.Helper()
-	if rec.Code == http.StatusTemporaryRedirect && rec.Header().Get("Location") != "" {
-		return redirected, ""
+	if hasDotSegment(r.path) {
+		return normalized, ""
 	}
 	// The router matches the scheme and host of servers, so the request is
 	// built on the first of them.
@@ -140,6 +141,18 @@ func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.Res
 		t.Errorf("%s %s answered %d outside %s: %v", r.method, r.path, rec.Code, route.Operation.OperationID, err)
 	}
 	return got, route.Operation.OperationID
+}
+
+// hasDotSegment reports whether a segment of the path of target is "." or
+// "..", as sent or percent-encoded.
+func hasDotSegment(target string) bool {
+	path, _, _ := strings.Cut(target, "?")
+	for _, segment := range strings.Split(path, "/") {
+		if decoded, err := url.PathUnescape(segment); err == nil && (decoded == "." || decoded == "..") {
+			return true
+		}
+	}
+	return false
 }
 
 // classify names the place of the document that err from ValidateRequest
@@ -202,9 +215,9 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 // store cannot be opened, checks that each answers a 500 the document states,
 // and records each operation and status in answered.
 func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[string]bool) {
-	failing := Mux(New(func(context.Context) (*bun.DB, error) {
+	failing := handlerFor(t, New(func(context.Context) (*bun.DB, error) {
 		return nil, errors.New("the database is unreachable")
-	}, discardLog{}, "acme").PublicRoutes())
+	}, discardLog{}, "acme").PublicPort())
 	for _, r := range []goldenRequest{
 		{method: http.MethodGet, path: policiesPath + "SALES"},
 		{method: http.MethodPut, path: policiesPath + "SALES", body: `[]`},
@@ -243,9 +256,10 @@ func listedResponses(doc *openapi3.T) []string {
 
 // The DomainName parameter takes exactly the names the stub stores: 1 to 64
 // letters, digits, dots, underscores, and dashes, other than "." and "..".
-// A literal dot segment is redirected before any operation runs, and the
-// golden sequence refuses ".." only as %2e%2e, so this test checks "." and
-// the empty name on the schema directly.
+// The server removes a "." or ".." segment, as sent or percent-encoded, before
+// any operation runs, so no request of the golden sequence carries either as
+// a domain name, and this test checks them and the empty name on the schema
+// directly.
 func TestContractDomainNameIsWhatTheStubStores(t *testing.T) {
 	c := newContractChecker(t)
 	schema := c.doc.Components.Parameters["DomainName"].Value.Schema.Value
@@ -267,29 +281,19 @@ func TestContractDomainNameIsWhatTheStubStores(t *testing.T) {
 	}
 }
 
-// The method patterns of the public routes are the operations of the
-// document, so a route is added to both or to neither. Every pattern without
-// a method is a fallback: the 405 of a path of the document, or the 404 of
-// "/".
+// The public routes are the operations of the document, so a route is added
+// to both or to neither.
 func TestContractListsThePublicRoutes(t *testing.T) {
 	c := newContractChecker(t)
-	var operations, paths []string
+	var operations []string
 	for path, item := range c.doc.Paths.Map() {
-		paths = append(paths, path)
 		for method := range item.Operations() {
 			operations = append(operations, method+" "+path)
 		}
 	}
 	var patterns []string
 	for _, route := range New(nil, discardLog{}, "acme").PublicRoutes() {
-		method, path, found := strings.Cut(route.Pattern, " ")
-		if !found {
-			if route.Pattern != "/" && !slices.Contains(paths, route.Pattern) {
-				t.Errorf("the fallback %q is not a path of %s", route.Pattern, contractDocument)
-			}
-			continue
-		}
-		patterns = append(patterns, method+" "+path)
+		patterns = append(patterns, route.Method+" "+openAPIPath(route.Path))
 	}
 	slices.Sort(operations)
 	slices.Sort(patterns)
@@ -353,4 +357,16 @@ func overTheWire(t *testing.T, server *httptest.Server, method string, r goldenR
 	}
 	_ = resp.Body.Close()
 	return resp
+}
+
+// openAPIPath returns path, a path in the syntax of Fiber, in the syntax of
+// OpenAPI: each :parameter segment becomes {parameter}.
+func openAPIPath(path string) string {
+	segments := strings.Split(path, "/")
+	for i, s := range segments {
+		if name, ok := strings.CutPrefix(s, ":"); ok {
+			segments[i] = "{" + name + "}"
+		}
+	}
+	return strings.Join(segments, "/")
 }

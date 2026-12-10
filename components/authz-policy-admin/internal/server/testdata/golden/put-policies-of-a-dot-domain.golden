@@ -1,3 +1,6 @@
-HTTP 307
-Location: /access/v1/simplifiedPolicies/domainPolicies
+HTTP 404
+Content-Length: 59
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
+{"message":"no route for this method and path","errors":[]}
