@@ -7,7 +7,7 @@ require (
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/lestrrat-go/jwx/v3 v3.4.0
 	github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0
-	github.com/netcracker/qubership-core-lib-go/v3 v3.16.0
+	github.com/netcracker/qubership-core-lib-go/v3 v3.16.1
 	github.com/open-policy-agent/opa v1.23.0
 )
 
@@ -77,7 +77,5 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
-	golang.org/x/tools v0.52.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
