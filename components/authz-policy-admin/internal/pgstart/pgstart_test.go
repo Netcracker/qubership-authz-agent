@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/migrate"
 
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
@@ -143,6 +144,38 @@ func TestRun_AppliesEachMigrationOnce(t *testing.T) {
 	}
 	if got := applied(t, config); len(got) != 1 || got[0] != createItems.Name {
 		t.Errorf("applied migrations = %q, want [%s] once", got, createItems.Name)
+	}
+}
+
+// TestRun_AppliesEachMigrationOnce runs on a database in UTF8.
+func TestRun_StopsBeforeTheLockOnADatabaseNotInUTF8(t *testing.T) {
+	config := pgtest.Database(t)
+	config.Database += "_latin1"
+	if _, err := pgtest.Admin(t).Exec(context.Background(), "CREATE DATABASE "+config.Database+
+		" ENCODING 'LATIN1' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C'"); err != nil {
+		t.Fatalf("create database %s: %v", config.Database, err)
+	}
+	err := Run(context.Background(), testConfig(config, migrations(createItems)))
+	if err == nil || !strings.Contains(err.Error(), "the encoding LATIN1") || errors.Is(err, ErrUnreachable) {
+		t.Errorf("Run on a LATIN1 database: err = %v, want a final error that names the encoding LATIN1", err)
+	}
+	if tableExists(t, config, "bun_migrations") {
+		t.Error("Run on a LATIN1 database created bun_migrations, want no migration step run")
+	}
+}
+
+// A read of the encoding that fails returns that error, wrapped, and no
+// verdict on the encoding.
+func TestCheckEncoding_ReturnsTheErrorOfItsRead(t *testing.T) {
+	config := pgtest.Database(t)
+	sqldb := stdlib.OpenDB(*config)
+	defer func() { _ = sqldb.Close() }()
+	db := bun.NewDB(sqldb, pgdialect.New())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := checkEncoding(ctx, db)
+	if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "reading the encoding of the database: ") {
+		t.Errorf("checkEncoding with an ended context = %v, want the read error, wrapped", err)
 	}
 }
 

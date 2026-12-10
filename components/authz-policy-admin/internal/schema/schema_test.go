@@ -53,7 +53,11 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 	conn := pgtest.Connect(t, config)
 	for _, s := range []string{
 		`UPDATE stub_state SET revision = 7`,
-		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('policies', 'BSS', '[]'), ('pips', 'OSS', '[]')`,
+		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('policies', 'billing', '[]'), ('pips', 'orders', '[]')`,
+		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
+		 VALUES ('t', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '{"x": 1}')`,
+		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t', 'p', 'billing', '{"name": "p"}')`,
+		`UPDATE collection_state SET revision = 3, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
 	} {
 		if _, err := conn.Exec(context.Background(), s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -70,6 +74,39 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 	}
 	if after := state(t, conn); after != before {
 		t.Errorf("after the migrations ran again the database holds\n%s\nwant what it held before\n%s", after, before)
+	}
+}
+
+// The model migration leaves policy_sets and pips empty, and admin_state and
+// collection_state with only the rows it inserts (ADR-0108 R8).
+func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
+	config := pgtest.Database(t)
+	fence := &pgstart.Fence{}
+	if err := pgstart.Run(context.Background(), pgstart.Config{
+		Open:         pgstart.OpenWith(config, fence, nil),
+		Fence:        fence,
+		LockKey:      1,
+		LockWait:     10 * time.Second,
+		LockPoll:     50 * time.Millisecond,
+		CheckTimeout: 5 * time.Second,
+		Migrations:   Migrations(),
+	}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	conn := pgtest.Connect(t, config)
+	for query, want := range map[string]string{
+		`SELECT count(*)::text FROM policy_sets`:                                                          "0",
+		`SELECT count(*)::text FROM pips`:                                                                 "0",
+		`SELECT string_agg(id::text, ',') FROM admin_state`:                                               "1",
+		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`: "pips:0,policySets:0",
+	} {
+		var got string
+		if err := conn.QueryRow(context.Background(), query).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		if got != want {
+			t.Errorf("%s = %s, want %s", query, got, want)
+		}
 	}
 }
 
@@ -119,6 +156,10 @@ func state(t *testing.T, conn *pgx.Conn) string {
 		`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
 		`SELECT kind, domain, encode(body, 'hex') FROM stub_domain_documents ORDER BY 1, 2`,
 		`SELECT id, revision FROM stub_state ORDER BY 1`,
+		`SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets ORDER BY 1, 2`,
+		`SELECT tenant, name, domain, document::text FROM pips ORDER BY 1, 2`,
+		`SELECT id FROM admin_state ORDER BY 1`,
+		`SELECT collection, revision, last_modified::text FROM collection_state ORDER BY 1`,
 	} {
 		rows, err := conn.Query(context.Background(), q)
 		if err != nil {

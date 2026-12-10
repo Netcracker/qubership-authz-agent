@@ -25,6 +25,16 @@
         "name": "ROLE_CANT_READ_ORDERS",
         "composite": false,
         "clientRole": false
+      },
+      {
+        "name": "ROLE_M2M",
+        "composite": false,
+        "clientRole": false
+      },
+      {
+        "name": "ROLE_svc-e2e",
+        "composite": false,
+        "clientRole": false
       }
     ]
   },
@@ -131,6 +141,38 @@
         }
       ],
       "realmRoles": ["ROLE_ADMINISTRATOR"]
+    },
+    {
+      "username": "m2m-e2e",
+      "email": "m2m-e2e@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "M2M",
+      "lastName": "Account",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["ROLE_M2M"]
+    },
+    {
+      "username": "svc-e2e",
+      "email": "svc-e2e@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Service",
+      "lastName": "Account",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["ROLE_svc-e2e"]
     }
   ]
 }

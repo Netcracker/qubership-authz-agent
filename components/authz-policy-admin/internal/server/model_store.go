@@ -1,0 +1,479 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/uptrace/bun"
+
+	"authz-agent/components/authz-policy-admin/internal/model"
+)
+
+// domainPattern is what may appear as `{domainName}` in a request path. A
+// name outside it is refused rather than changed into a name the caller did
+// not send.
+var domainPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+func validDomain(domain string) bool {
+	return domainPattern.MatchString(domain) && domain != "." && domain != ".."
+}
+
+// Open returns the pool the store runs a query or a transaction on. The store
+// calls it once for each request and does not close the pool.
+type Open func(ctx context.Context) (*bun.DB, error)
+
+// Collections of collection_state.
+const (
+	collectionPolicySets = "policySets"
+	collectionPIPs       = "pips"
+)
+
+// The type and the status of the policy sets PUT domainPolicies writes.
+const (
+	typeSimplified = "SIMPLIFIED"
+	statusActive   = "ACTIVE"
+)
+
+// store keeps the policy sets and the PIP declarations of each tenant in
+// PostgreSQL (ADR-0109). It keeps nothing in memory between requests, so the
+// stores of several replicas over one database answer the same.
+//
+// Every query of a route that reads or writes one tenant takes the tenant as a
+// parameter; only the reads of the v3 export read all tenants (ADR-0109 R6).
+// A write runs under READ COMMITTED and first locks the one row of
+// admin_state, so the writes of all replicas take effect one after the other,
+// each on what the previous one committed (ADR-0109 R7, R8; ADR-0112 R14).
+type store struct {
+	open Open
+	log  Logger
+
+	// afterRead, when set, runs in a write right after the read of the
+	// tenant's stored state; tests use it.
+	afterRead func()
+	// afterRevision, when set, runs in a read of the v3 export between the
+	// read of collection_state and the read of the documents; tests use it.
+	afterRevision func()
+}
+
+// refusal is the error a write returns from its transaction to roll it back
+// and refuse the body with errs.
+type refusal struct {
+	errs []model.Error
+}
+
+func (r *refusal) Error() string { return fmt.Sprintf("%d errors", len(r.errs)) }
+
+// write runs fn in a transaction that holds the lock of the writes. It
+// returns the errors of a [refusal] that fn returns, with the transaction
+// rolled back.
+func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) ([]model.Error, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.Tx.ExecContext(ctx, `SELECT 1 FROM admin_state WHERE id = 1 FOR UPDATE`); err != nil {
+			return fmt.Errorf("locking admin_state: %w", err)
+		}
+		return fn(ctx, tx.Tx)
+	})
+	var r *refusal
+	if errors.As(err, &r) {
+		return r.errs, nil
+	}
+	return nil, err
+}
+
+// bumpRevision raises the revision of collection and sets its time to the
+// time of the call. clock_timestamp, not now: now is the start of the
+// transaction, and a write that waited longer for the lock would record a time
+// before the write it waited for.
+func bumpRevision(ctx context.Context, tx *sql.Tx, collection string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE collection_state SET revision = revision + 1,
+		last_modified = clock_timestamp() WHERE collection = $1`, collection); err != nil {
+		return fmt.Errorf("raising the revision of %s: %w", collection, err)
+	}
+	return nil
+}
+
+// storedSet is one row of policy_sets.
+type storedSet struct {
+	id, status, typ string
+	domain          sql.NullString
+	// canonical is the document as [model.Canonical] writes it.
+	canonical []byte
+	set       model.PolicySet
+}
+
+// readSets reads the policy sets of tenant in the order of their IDs.
+func readSets(ctx context.Context, tx *sql.Tx, tenant string) ([]storedSet, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id::text, status, type, domain, document::text FROM policy_sets
+		WHERE tenant = $1 ORDER BY id`, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("reading the policy sets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []storedSet
+	for rows.Next() {
+		var r storedSet
+		var doc []byte
+		if err := rows.Scan(&r.id, &r.status, &r.typ, &r.domain, &doc); err != nil {
+			return nil, fmt.Errorf("reading the policy sets: %w", err)
+		}
+		if err := json.Unmarshal(doc, &r.set); err != nil {
+			return nil, fmt.Errorf("reading the policy set %s: %w", r.id, err)
+		}
+		if r.canonical, err = model.Canonical(doc); err != nil {
+			return nil, fmt.Errorf("reading the policy set %s: %w", r.id, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// document returns the bytes the database stores for v: its JSON with each
+// number in the form the database writes back (ADR-0109 R18).
+func document(v any) ([]byte, error) {
+	raw, err := encode(v)
+	if err != nil {
+		return nil, err
+	}
+	return model.NumericNumbers(raw), nil
+}
+
+// putPolicies replaces the ACTIVE SIMPLIFIED policy sets of domain of tenant
+// with next (PUT domainPolicies). It returns the errors that refuse the write,
+// in which case it changes nothing. A write that leaves the stored values as
+// they are changes neither the revision nor its time.
+func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []model.PolicySet) ([]model.Error, error) {
+	return s.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		var removed, kept []storedSet
+		for _, r := range stored {
+			if r.typ == typeSimplified && r.status == statusActive && r.domain.Valid && r.domain.String == domain {
+				removed = append(removed, r)
+			} else {
+				kept = append(kept, r)
+			}
+		}
+		removedSets := sets(removed)
+		model.CarryUnknown(removedSets, next)
+		docs := make([][]byte, len(next))
+		canonical := make([][]byte, len(next))
+		var written []model.PolicySet
+		for i := range next {
+			if docs[i], err = document(next[i]); err != nil {
+				return fmt.Errorf("writing the policy set %s: %w", next[i].PolicySetID, err)
+			}
+			if canonical[i], err = model.Canonical(docs[i]); err != nil {
+				return fmt.Errorf("writing the policy set %s: %w", next[i].PolicySetID, err)
+			}
+			if !slices.ContainsFunc(removed, func(r storedSet) bool { return bytes.Equal(r.canonical, canonical[i]) }) {
+				written = append(written, next[i])
+			}
+		}
+		if !model.RemovalOnly(removedSets, next) {
+			if errs := model.StoredDuplicates(written, sets(kept)); errs != nil {
+				return &refusal{errs}
+			}
+		}
+		if sameValues(removed, canonical) {
+			return nil
+		}
+		ids := make([]string, len(removed))
+		for i, r := range removed {
+			ids[i] = r.id
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM policy_sets WHERE tenant = $1 AND id::text = ANY($2)`,
+			tenant, ids); err != nil {
+			return fmt.Errorf("removing the policy sets of domain %q: %w", domain, err)
+		}
+		for i := range next {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO policy_sets (tenant, id, status, type, domain, document)
+				VALUES ($1, $2, $3, $4, $5, $6::jsonb)`, tenant, next[i].PolicySetID, statusActive, typeSimplified,
+				domain, string(docs[i])); err != nil {
+				return fmt.Errorf("writing the policy set %s: %w", next[i].PolicySetID, err)
+			}
+		}
+		return bumpRevision(ctx, tx, collectionPolicySets)
+	})
+}
+
+// sameValues reports whether the stored values of removed are, as a
+// multiset, the values next will be written as.
+func sameValues(removed []storedSet, next [][]byte) bool {
+	if len(removed) != len(next) {
+		return false
+	}
+	a := make([]string, len(removed))
+	for i, r := range removed {
+		a[i] = string(r.canonical)
+	}
+	b := make([]string, len(next))
+	for i, n := range next {
+		b[i] = string(n)
+	}
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+func sets(rows []storedSet) []model.PolicySet {
+	out := make([]model.PolicySet, len(rows))
+	for i, r := range rows {
+		out[i] = r.set
+	}
+	return out
+}
+
+// policySets returns the policy sets of tenant, in the order of their IDs.
+func (s *store) policySets(ctx context.Context, tenant string) ([]model.PolicySet, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.DB.QueryContext(ctx, `SELECT document::text FROM policy_sets WHERE tenant = $1 ORDER BY id`, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("reading the policy sets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []model.PolicySet
+	for rows.Next() {
+		var doc []byte
+		var set model.PolicySet
+		if err := rows.Scan(&doc); err != nil {
+			return nil, fmt.Errorf("reading the policy sets: %w", err)
+		}
+		if err := json.Unmarshal(doc, &set); err != nil {
+			return nil, fmt.Errorf("reading a policy set: %w", err)
+		}
+		out = append(out, set)
+	}
+	return out, rows.Err()
+}
+
+// querier is what the reads need of a pool or a transaction.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// domainPIPs returns the PIP declarations of domain of tenant in the byte
+// order of their names, each with domain set; an empty non-nil slice when
+// there are none.
+func domainPIPs(ctx context.Context, q querier, tenant, domain string) ([]model.PIP, error) {
+	rows, err := q.QueryContext(ctx, `SELECT document::text FROM pips WHERE tenant = $1 AND domain = $2
+		ORDER BY name COLLATE "C"`, tenant, domain)
+	if err != nil {
+		return nil, fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []model.PIP{}
+	for rows.Next() {
+		var doc []byte
+		var pip model.PIP
+		if err := rows.Scan(&doc); err != nil {
+			return nil, fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+		}
+		if err := json.Unmarshal(doc, &pip); err != nil {
+			return nil, fmt.Errorf("reading a PIP declaration of domain %q: %w", domain, err)
+		}
+		pip.Domain = &domain
+		out = append(out, pip)
+	}
+	return out, rows.Err()
+}
+
+// getPIPs returns the PIP declarations of domain of tenant as [domainPIPs]
+// does.
+func (s *store) getPIPs(ctx context.Context, tenant, domain string) ([]model.PIP, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return domainPIPs(ctx, db.DB, tenant, domain)
+}
+
+// putPIPs replaces the PIP declarations of domain of tenant with next (PUT
+// domainPIPs) and returns the declarations of the domain as GET domainPIPs
+// reads them in the same transaction, or the errors that refuse the write.
+// A write that leaves the stored values as they are changes neither the
+// revision nor its time.
+func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model.PIP) ([]model.PIP, []model.Error,
+	error) {
+	var out []model.PIP
+	errs, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT name, domain, document::text FROM pips WHERE tenant = $1`, tenant)
+		if err != nil {
+			return fmt.Errorf("reading the PIP declarations: %w", err)
+		}
+		var removed []model.PIP
+		removedCanonical := map[string]string{}
+		otherDomain := map[string]sql.NullString{}
+		for rows.Next() {
+			var name string
+			var d sql.NullString
+			var doc []byte
+			if err := rows.Scan(&name, &d, &doc); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("reading the PIP declarations: %w", err)
+			}
+			if !d.Valid || d.String != domain {
+				otherDomain[name] = d
+				continue
+			}
+			var pip model.PIP
+			if err := json.Unmarshal(doc, &pip); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("reading the PIP declaration %q: %w", name, err)
+			}
+			c, err := model.Canonical(doc)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("reading the PIP declaration %q: %w", name, err)
+			}
+			removed = append(removed, pip)
+			removedCanonical[name] = string(c)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("reading the PIP declarations: %w", err)
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		var refused []model.Error
+		for _, p := range next {
+			d, taken := otherDomain[p.Name]
+			if !taken {
+				continue
+			}
+			where := "without a domain"
+			if d.Valid {
+				where = fmt.Sprintf("in the domain %q", d.String)
+			}
+			refused = append(refused, model.Error{Code: model.DuplicateElement, Element: p.Name, Record: -1,
+				Text: "a PIP declaration with this name is stored " + where})
+		}
+		if refused != nil {
+			return &refusal{refused}
+		}
+		model.CarryUnknownPIPs(removed, next)
+		docs := make([][]byte, len(next))
+		same := len(next) == len(removed)
+		for i := range next {
+			if docs[i], err = document(next[i]); err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+			}
+			c, err := model.Canonical(docs[i])
+			if err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+			}
+			if removedCanonical[next[i].Name] != string(c) {
+				same = false
+			}
+		}
+		if !same {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND domain = $2`, tenant,
+				domain); err != nil {
+				return fmt.Errorf("removing the PIP declarations of domain %q: %w", domain, err)
+			}
+			for i := range next {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+					VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
+					return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+				}
+			}
+			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+				return err
+			}
+		}
+		out, err = domainPIPs(ctx, tx, tenant, domain)
+		return err
+	})
+	return out, errs, err
+}
+
+// tenantDocument is one stored document and the tenant it belongs to.
+type tenantDocument struct {
+	tenant string
+	domain sql.NullString
+	doc    []byte
+}
+
+// exported reads, in one REPEATABLE READ transaction, the time of the last
+// write of collection and the documents query returns, so that the time and
+// the documents describe one committed state (ADR-0109 R7, ADR-0110 R8).
+// query returns the tenant, the domain, and the document of each row.
+func (s *store) exported(ctx context.Context, collection, query string) (time.Time, []tenantDocument, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	var last time.Time
+	var docs []tenantDocument
+	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
+		func(ctx context.Context, tx bun.Tx) error {
+			if err := tx.Tx.QueryRowContext(ctx, `SELECT last_modified FROM collection_state WHERE collection = $1`,
+				collection).Scan(&last); err != nil {
+				return fmt.Errorf("reading the state of %s: %w", collection, err)
+			}
+			if s.afterRevision != nil {
+				s.afterRevision()
+			}
+			rows, err := tx.Tx.QueryContext(ctx, query)
+			if err != nil {
+				return fmt.Errorf("reading %s: %w", collection, err)
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var d tenantDocument
+				if err := rows.Scan(&d.tenant, &d.domain, &d.doc); err != nil {
+					return fmt.Errorf("reading %s: %w", collection, err)
+				}
+				docs = append(docs, d)
+			}
+			return rows.Err()
+		})
+	return last, docs, err
+}
+
+// exportedPolicySets reads the ACTIVE top-level policy sets of every tenant, in
+// the byte order of the tenants and then the order of the IDs.
+func (s *store) exportedPolicySets(ctx context.Context) (time.Time, []tenantDocument, error) {
+	return s.exported(ctx, collectionPolicySets, `SELECT tenant, domain, document::text FROM policy_sets
+		WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
+}
+
+// exportedPIPs reads the PIP declarations of every tenant, in the byte order
+// of the tenants and then of the names.
+func (s *store) exportedPIPs(ctx context.Context) (time.Time, []tenantDocument, error) {
+	return s.exported(ctx, collectionPIPs, `SELECT tenant, domain, document::text FROM pips
+		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
+}

@@ -1,0 +1,457 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/pgtest"
+	"authz-agent/internal/acconfig"
+	"authz-agent/internal/simplifiedpolicies"
+)
+
+// envelope is a v3 answer, its list kept as the bytes the answer holds.
+type envelope struct {
+	Hash                      string          `json:"hash"`
+	LastModificationTimestamp string          `json:"lastModificationTimestamp"`
+	PolicySets                json.RawMessage `json:"policySets"`
+	PIPs                      json.RawMessage `json:"pips"`
+}
+
+// v3 GETs path from mux and fails t unless it answers 200 with an envelope.
+func v3(t *testing.T, mux http.Handler, path string) envelope {
+	t.Helper()
+	rec := request(t, mux, http.MethodGet, path, "")
+	var e envelope
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &e) != nil {
+		t.Fatalf("GET %s = %d %s, want 200 with an envelope", path, rec.Code, rec.Body)
+	}
+	return e
+}
+
+// modified returns the time of e.
+func (e envelope) modified(t *testing.T) time.Time {
+	t.Helper()
+	at, err := time.Parse("2006-01-02T15:04:05.000000", e.LastModificationTimestamp)
+	if err != nil {
+		t.Fatalf("lastModificationTimestamp %q: %v", e.LastModificationTimestamp, err)
+	}
+	return at
+}
+
+// A PUT that leaves the served values as they are changes neither the
+// revision nor the v3 answer; one that changes them changes the revision, the
+// hash, and the time, and the time does not go back.
+func TestV3_ChangesOnlyWithTheServedValues(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	seed(t, mux)
+	first := v3(t, mux, v3PolicySetsPath)
+	rev := revision(t, config, collectionPolicySets)
+
+	request(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies)
+	if again := v3(t, mux, v3PolicySetsPath); again.Hash != first.Hash ||
+		again.LastModificationTimestamp != first.LastModificationTimestamp ||
+		string(again.PolicySets) != string(first.PolicySets) || revision(t, config, collectionPolicySets) != rev {
+		t.Errorf("after the same PUT again, v3 = %+v, revision %d, want %+v, revision %d",
+			again, revision(t, config, collectionPolicySets), first, rev)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	request(t, mux, http.MethodPut, policiesPath+"billing",
+		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_OTHER"]}]`)
+	changed := v3(t, mux, v3PolicySetsPath)
+	if changed.Hash == first.Hash || !changed.modified(t).After(first.modified(t)) ||
+		revision(t, config, collectionPolicySets) != rev+1 {
+		t.Errorf("after a PUT that changes billing, v3 = %+v and revision %d, want a new hash, a later time than %s, and revision %d",
+			changed, revision(t, config, collectionPolicySets), first.LastModificationTimestamp, rev+1)
+	}
+
+	request(t, mux, http.MethodPut, policiesPath+"orders", `[]`)
+	if got := revision(t, config, collectionPolicySets); got != rev+2 {
+		t.Errorf("after PUT [] of the seeded orders, revision = %d, want %d", got, rev+2)
+	}
+}
+
+// A PUT that waits for the lock of the writes records a time no earlier than
+// the end of its wait.
+func TestV3_TimeOfAWriteIsNotBeforeItsWaitForTheLock(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	holder := pgtest.Connect(t, config)
+	tx, err := holder.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec(context.Background(), `SELECT 1 FROM admin_state WHERE id = 1 FOR UPDATE`); err != nil {
+		t.Fatalf("lock admin_state: %v", err)
+	}
+	done := make(chan int)
+	go func() { done <- do(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies).Code }()
+	waitForLockWait(t, config)
+	var released time.Time
+	if err := tx.QueryRow(context.Background(), `SELECT clock_timestamp()`).Scan(&released); err != nil {
+		t.Fatalf("read clock_timestamp: %v", err)
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("PUT = %d, want 200", code)
+	}
+	if got := v3(t, mux, v3PolicySetsPath).modified(t); got.Before(released.UTC().Truncate(time.Microsecond)) {
+		t.Errorf("lastModificationTimestamp = %s, want no earlier than the release of the lock, %s", got, released.UTC())
+	}
+}
+
+// v3 answers the time and the policy sets of one committed state when a PUT
+// commits between its read of the time and its read of the policy sets.
+func TestV3_AnswersOneCommittedState(t *testing.T) {
+	config := migratedDatabase(t)
+	writer := serverOn(t, config, discardLog{})
+	seed(t, writer)
+	srv := New(poolOn(t, config), discardLog{}, "acme")
+	reader := handlerFor(t, srv.PublicPort())
+	before := request(t, reader, http.MethodGet, v3PolicySetsPath, "").Body.String()
+
+	var once sync.Once
+	srv.st.afterRevision = func() {
+		once.Do(func() {
+			if rec := do(t, writer, http.MethodPut, policiesPath+"orders", `[]`); rec.Code != http.StatusOK {
+				t.Errorf("PUT between the two reads = %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+	if got := request(t, reader, http.MethodGet, v3PolicySetsPath, "").Body.String(); got != before {
+		t.Errorf("with a PUT committed between its reads, v3 answered\n%s\nwant the state before the PUT\n%s", got, before)
+	}
+	srv.st.afterRevision = nil
+	if got := request(t, reader, http.MethodGet, v3PolicySetsPath, "").Body.String(); got == before {
+		t.Errorf("after the PUT v3 still answers %s", got)
+	}
+}
+
+// v3 serves the ACTIVE roots of every tenant, a nested policy set in any
+// status, each set, policy, and rule with the tenant of its row as tenantId,
+// targets and conditions in the role form, and the hash of the bytes of the
+// list it answers.
+func TestV3_ServesThePolicySetsOfEveryTenant(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	request(t, mux, http.MethodPut, policiesPath+"billing?tenant_id=t2",
+		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_A"],"allowM2MAccess":true}]`)
+	rule := `{"ruleId":"r","ruleType":"DEFAULT","effect":"ALLOW","target":"subject.isM2M","tenantId":"other"}`
+	nested := func(id, status string) string {
+		return `{"policySetId":"` + id + `","name":"n","type":"SIMPLIFIED","status":"` + status +
+			`","combiningAlgorithm":"DENY_UNLESS_PERMIT"}`
+	}
+	exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+		('t1', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+		 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED","status":"ACTIVE",`+
+		`"combiningAlgorithm":"DENY_UNLESS_PERMIT","tenantId":"other","policies":[{"policyId":"p","name":"p",`+
+		`"combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[`+rule+`]}],"policySets":[`+
+		nested("22222222-2222-2222-2222-222222222222", "INACTIVE")+`]}')`)
+	served := v3(t, mux, v3PolicySetsPath)
+	var sets []map[string]any
+	if err := json.Unmarshal(served.PolicySets, &sets); err != nil {
+		t.Fatalf("policySets: %v", err)
+	}
+	if len(sets) != 2 || sets[0]["tenantId"] != "t1" || sets[1]["tenantId"] != "t2" {
+		t.Fatalf("policySets = %s, want the root of t1, then that of t2", served.PolicySets)
+	}
+	if n := strings.Count(string(served.PolicySets), `"tenantId"`); n != 7 {
+		t.Errorf("policySets holds tenantId %d times, want once on each of 3 sets, 2 policies, 2 rules: %s",
+			n, served.PolicySets)
+	}
+	if !strings.Contains(string(served.PolicySets), `"target":"subject.roles CONTAINS 'ROLE_M2M'"`) ||
+		!strings.Contains(string(served.PolicySets), `"policySets":[]`) {
+		t.Errorf("policySets = %s, want the target of each rule in the role form and an empty list of nested sets",
+			served.PolicySets)
+	}
+	sum := sha256.Sum256(served.PolicySets)
+	if want := hex.EncodeToString(sum[:])[:16]; served.Hash != want {
+		t.Errorf("hash = %s, want %s, the first 16 hex digits of SHA-256 of the policySets bytes", served.Hash, want)
+	}
+
+	exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+		('t1', '33333333-3333-3333-3333-333333333333', 'INACTIVE', 'SIMPLIFIED', 'billing', '`+
+		nested("33333333-3333-3333-3333-333333333333", "INACTIVE")+`')`)
+	if got := v3(t, mux, v3PolicySetsPath); got.Hash != served.Hash {
+		t.Errorf("an INACTIVE root changed the hash from %s to %s", served.Hash, got.Hash)
+	}
+}
+
+// v3 serves the target of a policy set and of a policy and the condition of
+// a rule in the role form, and keeps the unknown keys of each object beside
+// its tenantId. A PIP declaration takes its domain from the domain it is
+// stored under.
+func TestV3_ServesStoredFormsInTheRoleFormWithTheirUnknownKeys(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+		('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+		 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED","status":"ACTIVE",`+
+		`"target":"subject.isM2M","combiningAlgorithm":"DENY_UNLESS_PERMIT","x":1,"y":2,"policies":[{"policyId":"p",`+
+		`"name":"p","target":"subject.isM2M","combiningAlgorithm":"DENY_UNLESS_PERMIT","z":3,"rules":[{"ruleId":"r",`+
+		`"ruleType":"DEFAULT","effect":"ALLOW","condition":"subject.isM2M","w":4}]}]}')`,
+		`INSERT INTO pips (tenant, name, domain, document) VALUES
+		('acme', 'subject.p', 'billing', '{"name":"subject.p","pipType":"TOKEN","claim":"c","x":1,"y":2}')`)
+	roleForm := `"subject.roles CONTAINS 'ROLE_M2M'"`
+	var sets []struct {
+		Target   string `json:"target"`
+		X        int    `json:"x"`
+		Y        int    `json:"y"`
+		Policies []struct {
+			Target string `json:"target"`
+			Z      int    `json:"z"`
+			Rules  []struct {
+				Condition string `json:"condition"`
+				W         int    `json:"w"`
+			} `json:"rules"`
+		} `json:"policies"`
+	}
+	served := v3(t, mux, v3PolicySetsPath)
+	if err := json.Unmarshal(served.PolicySets, &sets); err != nil || len(sets) != 1 || len(sets[0].Policies) != 1 ||
+		len(sets[0].Policies[0].Rules) != 1 {
+		t.Fatalf("policySets = %s, want one set with one policy with one rule", served.PolicySets)
+	}
+	set, policy, rule := sets[0], sets[0].Policies[0], sets[0].Policies[0].Rules[0]
+	if want := roleForm[1 : len(roleForm)-1]; set.Target != want || policy.Target != want || rule.Condition != want {
+		t.Errorf("targets of the set and the policy and the condition of the rule = %q, %q, %q, want each %q",
+			set.Target, policy.Target, rule.Condition, want)
+	}
+	if set.X != 1 || set.Y != 2 || policy.Z != 3 || rule.W != 4 {
+		t.Errorf("policySets = %s, want the unknown keys x and y of the set, z of the policy, and w of the rule",
+			served.PolicySets)
+	}
+	pips := v3(t, mux, v3PIPsPath)
+	want := `[{"name":"subject.p","pipType":"TOKEN","domain":"billing","claim":"c","tenantId":"acme","x":1,"y":2}]`
+	if !jsonEqual(t, pips.PIPs, want) {
+		t.Errorf("pips = %s, want %s", pips.PIPs, want)
+	}
+}
+
+// jsonEqual reports whether got and want are JSON texts of one value.
+func jsonEqual(t *testing.T, got json.RawMessage, want string) bool {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("%s: %v", got, err)
+	}
+	if err := json.Unmarshal([]byte(want), &w); err != nil {
+		t.Fatalf("%s: %v", want, err)
+	}
+	return reflect.DeepEqual(g, w)
+}
+
+// A GET of a domain whose every rule a record restores logs no warning.
+func TestGetDomainPolicies_WarnsOfNothingWhenItSkipsNoRule(t *testing.T) {
+	config := migratedDatabase(t)
+	log := &recordLog{}
+	mux := serverOn(t, config, log)
+	seed(t, mux)
+	if rec := request(t, mux, http.MethodGet, policiesPath+"billing", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET = %d %s", rec.Code, rec.Body)
+	}
+	if warned := log.warned(); len(warned) != 0 {
+		t.Errorf("warnings = %q, want none", warned)
+	}
+}
+
+// discardWarnings drops what the converter of the agent reports.
+type discardWarnings struct{}
+
+func (discardWarnings) Warnf(string, ...any) {}
+
+// What v3 serves, the converter of the agent reads back: each record as a
+// policy with its roles, allowM2MAccess as ROLE_M2M and a service account s
+// as ROLE_s, and each PIP of a type the agent serves by its name; it skips a
+// PERMISSION_SCOPE declaration by its own rule.
+func TestV3_TheAgentReadsWhatItServes(t *testing.T) {
+	mux := newTestServer(t)
+	records := `[
+	  {"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]},
+	  {"component":"billing","resourceType":"Invoice","operation":"UPDATE","roles":["ROLE_ADMIN"],
+	   "condition":"subject.tenantId == resource.tenantId"},
+	  {"component":"billing","resourceType":"Invoice","operation":"LIST","roles":["ROLE_USER"],
+	   "rsqlPredicate":"ownerId==${subject.id}"},
+	  {"component":"billing","resourceType":"Invoice","operation":"CREATE","roles":[],"allowM2MAccess":true},
+	  {"component":"billing","resourceType":"Invoice","operation":"DELETE","roles":[],"serviceAccounts":["svc-e2e"]}
+	]`
+	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", records); rec.Code != http.StatusOK {
+		t.Fatalf("PUT policies = %d %s", rec.Code, rec.Body)
+	}
+	raw := request(t, mux, http.MethodGet, v3PolicySetsPath, "").Body.Bytes()
+	got, _, err := acconfig.ConvertPolicySets(raw, discardWarnings{})
+	if err != nil {
+		t.Fatalf("ConvertPolicySets: %v", err)
+	}
+	if _, err := simplifiedpolicies.NormalizePolicies(got); err != nil {
+		t.Fatalf("NormalizePolicies: %v", err)
+	}
+	roles := map[string][]string{}
+	for _, p := range got {
+		for _, r := range p.Roles {
+			roles[p.Operation] = append(roles[p.Operation], r.(string))
+		}
+	}
+	want := map[string][]string{"READ": {"ROLE_ADMIN"}, "UPDATE": {"ROLE_ADMIN"}, "LIST": {"ROLE_USER"},
+		"CREATE": {"ROLE_M2M"}, "DELETE": {"ROLE_svc-e2e"}}
+	for op, w := range want {
+		if !slices.Equal(roles[op], w) {
+			t.Errorf("roles of %s = %q, want %q (all: %+v)", op, roles[op], w, got)
+		}
+	}
+
+	pips := `[
+	  {"name":"subject.token","pipType":"TOKEN","type":"UUID","claim":"tenant_id"},
+	  {"name":"subject.header","pipType":"HEADER","type":"UUID","header":"X-Org-Id"},
+	  {"name":"subject.general","pipType":"GENERAL","type":"JSON","url":"http://pip:8090","httpMethod":"POST",
+	   "jsonPath":"$.value","requestAttributes":{"resourceType":"Invoice"}},
+	  {"name":"subject.scope","pipType":"PERMISSION_SCOPE","type":"UUID","url":"http://pip:8090","cacheable":true,
+	   "cachePeriod":1}
+	]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", pips); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT PIPs = %d %s", rec.Code, rec.Body)
+	}
+	converted, err := acconfig.ConvertPIPs(request(t, mux, http.MethodGet, v3PIPsPath, "").Body.Bytes(), discardWarnings{})
+	if err != nil {
+		t.Fatalf("ConvertPIPs: %v", err)
+	}
+	var names []string
+	for _, p := range converted {
+		names = append(names, p.Name)
+	}
+	if want := []string{"subject.general", "subject.header", "subject.token"}; !slices.Equal(names, want) {
+		t.Errorf("converted PIP names = %q, want %q", names, want)
+	}
+}
+
+// GET domainPolicies filters on applicableForFrontend only for the value
+// true, in any case, and answers the records in the order of the IDs of their
+// policy sets.
+func TestGetDomainPolicies_FiltersOnlyOnTrue(t *testing.T) {
+	mux := newTestServer(t)
+	request(t, mux, http.MethodPut, policiesPath+"billing", `[
+	  {"component":"billing","resourceType":"Zeta","operation":"READ","roles":["ROLE_A"],"applicableForFrontend":true},
+	  {"component":"billing","resourceType":"Alpha","operation":"READ","roles":["ROLE_B"]}]`)
+	count := func(query string) int {
+		var records []model.Record
+		rec := request(t, mux, http.MethodGet, policiesPath+"billing"+query, "")
+		if err := json.Unmarshal(rec.Body.Bytes(), &records); err != nil {
+			t.Fatalf("GET %s = %d %s", query, rec.Code, rec.Body)
+		}
+		return len(records)
+	}
+	for query, want := range map[string]int{"": 2, "?applicableForFrontend=TRUE": 1, "?applicableForFrontend=true": 1,
+		"?applicableForFrontend=1": 2, "?applicableForFrontend=false": 2} {
+		if got := count(query); got != want {
+			t.Errorf("GET %s answered %d records, want %d", query, got, want)
+		}
+	}
+}
+
+// Twelve rules that no record restores give one warning that counts them
+// and names the first ten.
+func TestGetDomainPolicies_WarnsOnceOfTheRulesItSkips(t *testing.T) {
+	config := migratedDatabase(t)
+	log := &recordLog{}
+	mux := serverOn(t, config, log)
+	rules := make([]string, 12)
+	for i := range rules {
+		rules[i] = `{"ruleId":"rule-` + string(rune('a'+i)) + `","ruleType":"DEFAULT","effect":"DENY"}`
+	}
+	exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+		('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+		 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED","domain":"billing",`+
+		`"status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"p","name":"p",`+
+		`"combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[`+strings.Join(rules, ",")+`]}]}')`)
+	if rec := request(t, mux, http.MethodGet, policiesPath+"billing", ""); rec.Code != http.StatusOK || rec.Body.String() != "[]" {
+		t.Errorf("GET = %d %s, want 200 []", rec.Code, rec.Body)
+	}
+	warned := log.warned()
+	if len(warned) != 1 || !strings.Contains(warned[0], ": 12 rules") || !strings.Contains(warned[0], `"rule-j"]`) ||
+		strings.Contains(warned[0], "rule-k") {
+		t.Errorf("warnings = %q, want one that counts 12 rules and names rule-a to rule-j", warned)
+	}
+}
+
+// A PUT keeps the unknown keys of the stored set, policy, and rule it
+// rewrites, numbers included, as numeric holds them, and leaves another
+// domain as it was.
+func TestPutPolicies_KeepsTheUnknownKeysOfWhatItRewrites(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	seed(t, mux)
+	big := "1" + strings.Repeat("0", 400)
+	exec(t, config, `UPDATE policy_sets SET document = jsonb_set(jsonb_set(jsonb_set(document, '{x}', '9007199254740993'),
+		'{policies,0,x}', '`+big+`'), '{policies,0,rules,0,x}', '"kept"') WHERE domain = 'billing'`)
+	read := func(domain string) string {
+		var doc string
+		if err := pgtest.Connect(t, config).QueryRow(context.Background(),
+			`SELECT document::text FROM policy_sets WHERE domain = $1`, domain).Scan(&doc); err != nil {
+			t.Fatalf("read the document of %s: %v", domain, err)
+		}
+		return doc
+	}
+	orders := read("orders")
+	rec := request(t, mux, http.MethodPut, policiesPath+"billing",
+		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"],"sqlPredicate":"a"}]`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	doc := read("billing")
+	for _, want := range []string{`"x": 9007199254740993`, `"x": ` + big, `"x": "kept"`, `"sqlPredicate": "a"`} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("stored document = %s, want it to hold %s", doc, want)
+		}
+	}
+	if got := read("orders"); got != orders {
+		t.Errorf("the document of orders = %s, want it as it was, %s", got, orders)
+	}
+}
+
+// For each number, the check of the body refuses it exactly when PostgreSQL
+// refuses it as jsonb, and the form [model.NumericText] gives is the text
+// PostgreSQL writes back.
+func TestNumbers_AsPostgreSQLStoresThem(t *testing.T) {
+	conn := pgtest.Connect(t, migratedDatabase(t))
+	numbers := []string{"1.50", "1.50e1", "1.5e1", "1E+2", "-0", "-0.0", "0.000", "1e-7", "123.456e-2",
+		"9007199254740993", "0e1073741823", "0e1073741824", "0e2000000000", "0e-16383", "0e-16384",
+		"1e131071", "1e131072", "1e-16383", "1e-16384", "1." + strings.Repeat("0", 16383), "1." + strings.Repeat("0", 16384)}
+	for _, n := range numbers {
+		var text string
+		err := conn.QueryRow(context.Background(), `SELECT $1::jsonb::text`, n).Scan(&text)
+		body := []byte(`[{"name":"subject.p","defaultValue":` + n + `}]`)
+		refused := model.CheckStorable(body, model.PIPBody, 1<<20) != nil
+		if refused != (err != nil) {
+			t.Errorf("%.40s: CheckStorable refuses it %t, PostgreSQL refuses it %t (%v)", n, refused, err != nil, err)
+		}
+		if err == nil && model.NumericText(n) != text {
+			t.Errorf("NumericText(%.40s) = %.60s, want %.60s as PostgreSQL writes it", n, model.NumericText(n), text)
+		}
+	}
+}

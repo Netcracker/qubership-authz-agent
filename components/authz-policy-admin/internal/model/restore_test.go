@@ -47,7 +47,7 @@ func TestRestoreGivesTheRecordOfEachRule(t *testing.T) {
 		`"mongodbPredicate":null},` +
 		`{"component":"c","resourceType":" ALL","operation":"ALL","roles":null,"serviceAccounts":["s"],` +
 		`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-		`"applicableForFrontend":false,"id":"882bd476-97da-55c0-2cad-e38767fe9ac1","predicate":null,` +
+		`"applicableForFrontend":false,"id":"2c334dcd-6e19-681d-053a-4d2da66b1bf3","predicate":null,` +
 		`"sqlPredicate":null,"mongodbPredicate":""}]`
 	records, skipped := Restore("d", build(t, "d", body), false)
 	if got := mustMarshal(t, records); got != want || skipped != nil {

@@ -276,8 +276,15 @@ const ACStubDomain = "RUNTIME"
 // next tick.
 // authzPolicyAdminURL is the host-published URL of the authz-policy-admin (e.g. http://localhost:18090).
 func UploadPoliciesToACStub(authzPolicyAdminURL string, policies []byte, requestID string) error {
+	return UploadPoliciesToDomain(authzPolicyAdminURL, ACStubDomain, policies, requestID)
+}
+
+// UploadPoliciesToDomain replaces the simplified policies of domain in the
+// authz-policy-admin at authzPolicyAdminURL with policies. A test that seeds
+// a domain of its own leaves the policies of [ACStubDomain] as they are.
+func UploadPoliciesToDomain(authzPolicyAdminURL, domain string, policies []byte, requestID string) error {
 	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequest("PUT", authzPolicyAdminURL+"/access/v1/simplifiedPolicies/domainPolicies/"+ACStubDomain, bytes.NewReader(policies))
+	req, err := http.NewRequest("PUT", authzPolicyAdminURL+"/access/v1/simplifiedPolicies/domainPolicies/"+domain, bytes.NewReader(policies))
 	if err != nil {
 		return err
 	}
@@ -292,7 +299,7 @@ func UploadPoliciesToACStub(authzPolicyAdminURL string, policies []byte, request
 
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("authz-policy-admin policy upload failed: %d %s", resp.StatusCode, string(b))
+		return fmt.Errorf("authz-policy-admin policy upload to domain %s failed: %d %s", domain, resp.StatusCode, string(b))
 	}
 	return nil
 }
@@ -314,23 +321,26 @@ func UploadPIPsToACStub(authzPolicyAdminURL string, pips []byte, requestID strin
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != 201 {
 		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("authz-policy-admin PIP upload failed: %d %s", resp.StatusCode, string(b))
+		return fmt.Errorf("authz-policy-admin PIP upload failed: %d %s, want 201", resp.StatusCode, string(b))
 	}
 	return nil
 }
 
-// WaitForACStub polls the authz-policy-admin until it responds with 200 or timeout.
+// WaitForACStub polls GET /access/v3/config/policySets of the
+// authz-policy-admin until it answers 200, which it does only once it reads
+// its database, or until timeout.
 func WaitForACStub(authzPolicyAdminURL string, timeout time.Duration, requestID string) error {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 2 * time.Second}
 	for time.Now().Before(deadline) {
-		req, err := http.NewRequest("GET", authzPolicyAdminURL+"/authz-policy-admin/hash", nil)
+		req, err := http.NewRequest("GET", authzPolicyAdminURL+"/access/v3/config/policySets", nil)
 		if err != nil {
 			time.Sleep(500 * time.Millisecond)
 			continue
 		}
+		req.Header.Set("Authorization", "Bearer test")
 		setRequestIDHeader(req, requestID)
 		resp, err := client.Do(req)
 		if err == nil {

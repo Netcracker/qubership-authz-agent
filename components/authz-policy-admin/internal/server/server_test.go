@@ -144,6 +144,7 @@ func TestApp_RefusesABodyOverTheLimitOfThePort(t *testing.T) {
 func TestApp_StoresAChunkedBodyOfExactlyTheLimit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, policiesPath+"LARGE", strings.NewReader(policiesPaddedTo(maxBodyBytes)))
 	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Content-Type", "application/json")
 	req.ContentLength, req.TransferEncoding = -1, []string{"chunked"}
 	rec := httptest.NewRecorder()
 	newTestServer(t).ServeHTTP(rec, req)
@@ -364,6 +365,7 @@ func TestPublicRoutes_RefuseAContentEncodingOtherThanIdentity(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPut, policiesPath+"ENCODED", strings.NewReader("[]"))
 			req.Header.Set("Authorization", "Bearer test")
+			req.Header.Set("Content-Type", "application/json")
 			for _, e := range tt.encodings {
 				req.Header.Add("Content-Encoding", e)
 			}

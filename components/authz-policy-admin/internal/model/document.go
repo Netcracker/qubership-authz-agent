@@ -320,61 +320,192 @@ func isNull(raw json.RawMessage) bool {
 
 // CarryUnknown copies the unknown keys of the stored objects to the objects of
 // next that replace them (ADR-0109 R17): a policy set, a policy, or a rule of
-// next gets the unknown keys of the stored object with the same ID, at any
-// depth, and the iterate or customPredicate object in it gets those of the
-// same object in that stored one. A key next already holds keeps its value. An
-// object of next without a stored match gets none.
+// next gets the unknown keys of a stored object of its kind with the same ID,
+// at any depth, and the iterate or customPredicate object in it gets those of
+// the same object in that stored one. A key next already holds keeps its
+// value. An object of next without a stored match gets none.
+//
+// stored may hold one ID more than once. Of the stored objects with the ID,
+// the object of next takes the first, in the order of stored and then of each
+// document, that has the same IDs of the policy sets and the policy above it;
+// failing that, the first whose known members, without the objects nested in
+// it, have the same values; failing that, the first.
 func CarryUnknown(stored, next []PolicySet) {
-	sets := map[string]*PolicySet{}
-	policies := map[string]*Policy{}
-	rules := map[string]*Rule{}
-	var index func(list []PolicySet)
-	index = func(list []PolicySet) {
-		for i := range list {
-			s := &list[i]
-			sets[s.PolicySetID] = s
-			for j := range s.Policies {
-				p := &s.Policies[j]
-				policies[p.PolicyID] = p
-				for k := range p.Rules {
-					rules[p.Rules[k].RuleID] = &p.Rules[k]
-				}
+	occurrences := map[occurrenceKey][]occurrence{}
+	walk(stored, func(o occurrence) {
+		k := occurrenceKey{o.kind, o.id}
+		occurrences[k] = append(occurrences[k], o)
+	})
+	walk(next, func(o occurrence) {
+		old := pick(occurrences[occurrenceKey{o.kind, o.id}], o)
+		if old == nil {
+			return
+		}
+		switch o.kind {
+		case kindSet:
+			s, from := o.set, old.set
+			s.Unknown = merged(s.Unknown, from.Unknown)
+			if s.Iterate != nil && from.Iterate != nil {
+				s.Iterate.Unknown = merged(s.Iterate.Unknown, from.Iterate.Unknown)
 			}
-			index(s.PolicySets)
+		case kindPolicy:
+			o.policy.Unknown = merged(o.policy.Unknown, old.policy.Unknown)
+		case kindRule:
+			r, from := o.rule, old.rule
+			r.Unknown = merged(r.Unknown, from.Unknown)
+			if r.CustomPredicate != nil && from.CustomPredicate != nil {
+				r.CustomPredicate.Unknown = merged(r.CustomPredicate.Unknown, from.CustomPredicate.Unknown)
+			}
+		}
+	})
+}
+
+// pick returns the stored occurrence that o takes its unknown keys from, as
+// [CarryUnknown] chooses it, or nil when candidates is empty.
+func pick(candidates []occurrence, o occurrence) *occurrence {
+	switch len(candidates) {
+	case 0:
+		return nil
+	case 1:
+		return &candidates[0]
+	}
+	for i := range candidates {
+		if slices.Equal(candidates[i].ancestors, o.ancestors) {
+			return &candidates[i]
 		}
 	}
-	index(stored)
-	var carry func(list []PolicySet)
-	carry = func(list []PolicySet) {
-		for i := range list {
-			s := &list[i]
-			if old := sets[s.PolicySetID]; old != nil {
-				s.Unknown = merged(s.Unknown, old.Unknown)
-				if s.Iterate != nil && old.Iterate != nil {
-					s.Iterate.Unknown = merged(s.Iterate.Unknown, old.Iterate.Unknown)
-				}
-			}
-			for j := range s.Policies {
-				p := &s.Policies[j]
-				if old := policies[p.PolicyID]; old != nil {
-					p.Unknown = merged(p.Unknown, old.Unknown)
-				}
-				for k := range p.Rules {
-					r := &p.Rules[k]
-					old := rules[r.RuleID]
-					if old == nil {
-						continue
-					}
-					r.Unknown = merged(r.Unknown, old.Unknown)
-					if r.CustomPredicate != nil && old.CustomPredicate != nil {
-						r.CustomPredicate.Unknown = merged(r.CustomPredicate.Unknown, old.CustomPredicate.Unknown)
-					}
-				}
-			}
-			carry(s.PolicySets)
+	own := o.own()
+	for i := range candidates {
+		if bytes.Equal(candidates[i].own(), own) {
+			return &candidates[i]
 		}
 	}
-	carry(next)
+	return &candidates[0]
+}
+
+// elementKind is the kind of an element of a policy set: a policy set, a
+// policy, or a rule.
+type elementKind int
+
+const (
+	kindSet elementKind = iota
+	kindPolicy
+	kindRule
+)
+
+func (k elementKind) String() string {
+	return [...]string{"policy set", "policy", "rule"}[k]
+}
+
+type occurrenceKey struct {
+	kind elementKind
+	id   string
+}
+
+// occurrence is one policy set, policy, or rule in a list of policy sets.
+type occurrence struct {
+	kind elementKind
+	id   string
+	// ancestors holds the IDs of the policy sets and the policy that contain
+	// the element, outermost first.
+	ancestors []string
+	// root is the ID of the top-level policy set that contains the element.
+	root   string
+	set    *PolicySet
+	policy *Policy
+	rule   *Rule
+}
+
+// own returns the canonical JSON of the known members of the element, without
+// its unknown keys and without the objects nested in it.
+func (o occurrence) own() []byte {
+	var v any
+	switch o.kind {
+	case kindSet:
+		s := *o.set
+		s.Unknown, s.Policies, s.PolicySets = nil, nil, nil
+		if s.Iterate != nil {
+			it := *s.Iterate
+			it.Unknown = nil
+			s.Iterate = &it
+		}
+		v = s
+	case kindPolicy:
+		p := *o.policy
+		p.Unknown, p.Rules = nil, nil
+		v = p
+	case kindRule:
+		r := *o.rule
+		r.Unknown = nil
+		if r.CustomPredicate != nil {
+			c := *r.CustomPredicate
+			c.Unknown = nil
+			r.CustomPredicate = &c
+		}
+		v = r
+	}
+	raw, err := encode(v)
+	if err != nil {
+		return nil
+	}
+	c, err := Canonical(raw)
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
+// walk calls visit for each policy set, policy, and rule of sets, in document
+// order, a container before what it contains. The pointers of the occurrence
+// point into sets.
+func walk(sets []PolicySet, visit func(occurrence)) {
+	type item struct {
+		set       *PolicySet
+		ancestors []string
+		root      string
+	}
+	var stack []item
+	for i := len(sets) - 1; i >= 0; i-- {
+		stack = append(stack, item{&sets[i], nil, sets[i].PolicySetID})
+	}
+	for len(stack) > 0 {
+		it := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		s := it.set
+		visit(occurrence{kind: kindSet, id: s.PolicySetID, ancestors: it.ancestors, root: it.root, set: s})
+		inside := append(slices.Clip(it.ancestors), s.PolicySetID)
+		for j := range s.Policies {
+			p := &s.Policies[j]
+			visit(occurrence{kind: kindPolicy, id: p.PolicyID, ancestors: inside, root: it.root, policy: p})
+			inPolicy := append(slices.Clip(inside), p.PolicyID)
+			for k := range p.Rules {
+				visit(occurrence{kind: kindRule, id: p.Rules[k].RuleID, ancestors: inPolicy, root: it.root,
+					rule: &p.Rules[k]})
+			}
+		}
+		for j := len(s.PolicySets) - 1; j >= 0; j-- {
+			stack = append(stack, item{&s.PolicySets[j], inside, it.root})
+		}
+	}
+}
+
+// Canonical returns raw, a JSON text, in one form for every text of the same
+// value: object members sorted by name, no white space outside strings,
+// strings as encoding/json writes them without HTML escapes, and numbers as
+// [NumericText] writes them. Two values that the database stores as the same
+// jsonb value have the same canonical form.
+func Canonical(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	out, err := encode(v)
+	if err != nil {
+		return nil, err
+	}
+	return NumericNumbers(out), nil
 }
 
 // CarryUnknownPIPs copies the unknown keys of each stored PIP declaration to

@@ -105,7 +105,10 @@ var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // and the control characters up to U+001F, or holds "'", " OR ", or a
 // different number of "(" and ")". An id two records share gives
 // [DuplicateElement]. The errors of a record whose id is a string carry that
-// id as their element: in lower case when it is a UUID, as sent otherwise.
+// id as their element: in lower case when it is a UUID, as sent when it is
+// not a UUID and has at most 64 characters. A record with a longer id that is
+// not a UUID, or with no id, has errors without an element, whose text starts
+// with "record <i>: ".
 func ReadPolicies(body []byte) ([]Record, []Error) {
 	elements, errs := readArray(body)
 	records := make([]Record, len(elements))
@@ -158,11 +161,10 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 		e.add("the record is not a JSON object")
 		return
 	}
+	e.element = recordElement(members)
 	if v, ok := member(members, "id", e, asString); ok {
-		e.element = v
 		if id := strings.ToLower(v); uuidForm.MatchString(id) {
 			r.ID = &id
-			e.element = id
 		} else {
 			e.add("id is not a UUID")
 		}
@@ -204,6 +206,38 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 			e.add("%s", text)
 		}
 	}
+}
+
+// maxIDElement is the longest id that is not a UUID, in characters, that an
+// error names as its element.
+const maxIDElement = 64
+
+// recordElement returns what an error of the record with members names as its
+// element: the id in lower case when it is a UUID, the id as sent when it has
+// at most maxIDElement characters, and "" otherwise.
+func recordElement(members map[string]json.RawMessage) string {
+	var id string
+	if json.Unmarshal(members["id"], &id) != nil {
+		return ""
+	}
+	if lower := strings.ToLower(id); uuidForm.MatchString(lower) {
+		return lower
+	}
+	if utf8.RuneCountInString(id) > maxIDElement {
+		return ""
+	}
+	return id
+}
+
+// pipElement returns what an error of the PIP declaration with members names
+// as its element: the name when it is a string of at most maxPIPName
+// characters, and "" otherwise.
+func pipElement(members map[string]json.RawMessage) string {
+	var name string
+	if json.Unmarshal(members["name"], &name) != nil || utf8.RuneCountInString(name) > maxPIPName {
+		return ""
+	}
+	return name
 }
 
 // checkSubject returns what is wrong with the subject of r: a value of roles
@@ -287,11 +321,9 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors) {
 		e.add("the record is not a JSON object")
 		return
 	}
+	e.element = pipElement(members)
 	if name, ok := member(members, "name", e, asString); ok {
 		n := utf8.RuneCountInString(name)
-		if n <= maxPIPName {
-			e.element = name
-		}
 		switch {
 		case n == 0:
 			e.add("name is empty")

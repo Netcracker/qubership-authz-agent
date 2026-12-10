@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 151
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"the tenant of the request is refused","errors":[{"code":"FORMAT_INVALID","text":"the query parameter tenant_id is longer than 128 bytes"}]}

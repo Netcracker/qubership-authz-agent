@@ -1,6 +1,0 @@
-HTTP 400
-Content-Length: 120
-Content-Type: application/json; charset=utf-8
-X-Request-Id: <id>
-
-{"message":"the body is not a JSON array of the request format: invalid character '\"' after array element","errors":[]}

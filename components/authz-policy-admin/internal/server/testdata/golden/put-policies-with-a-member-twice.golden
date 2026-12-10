@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 152
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"the body of the request is refused","errors":[{"code":"FORMAT_INVALID","text":"record 0: reason: the object has two members of this name"}]}

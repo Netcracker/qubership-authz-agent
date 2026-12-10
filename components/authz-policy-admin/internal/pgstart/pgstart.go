@@ -104,10 +104,12 @@ type Config struct {
 // caller may retry, since no query of the migrator has run yet.
 var ErrUnreachable = errors.New("connection check")
 
-// Run opens the migrator's pool, narrows it, checks the connection, takes the
-// advisory lock, applies the migrations that are not marked as applied, and
-// releases the lock. An error of Open or of the connection check wraps
-// [ErrUnreachable]; any later error names the step that failed.
+// Run opens the migrator's pool, narrows it, checks the connection and the
+// encoding of the database, takes the advisory lock, applies the migrations
+// that are not marked as applied, and releases the lock. An error of Open or
+// of the connection check wraps [ErrUnreachable]; any later error names the
+// step that failed. A database whose encoding is not UTF8 fails Run before the
+// lock, with an error that names the encoding (ADR-0109 R19).
 func Run(ctx context.Context, cfg Config) (err error) {
 	checkCtx, cancel := context.WithTimeout(ctx, cfg.CheckTimeout)
 	defer cancel()
@@ -123,6 +125,9 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	Narrow(db)
 	if err := Check(checkCtx, db, cfg.CheckTimeout); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	if err := checkEncoding(checkCtx, db); err != nil {
+		return err
 	}
 	if err := waitForLock(ctx, db, cfg); err != nil {
 		return err
@@ -146,6 +151,23 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}
 	if !released {
 		return fmt.Errorf("releasing advisory lock %d: the session did not hold it", cfg.LockKey)
+	}
+	return nil
+}
+
+// checkEncoding returns an error unless the database db is connected to has
+// the encoding UTF8. jsonb in a database of another encoding refuses a string
+// with a character that the encoding lacks, which a body in UTF-8 may hold.
+func checkEncoding(ctx context.Context, db *bun.DB) error {
+	var name, encoding string
+	if err := db.QueryRowContext(ctx,
+		"SELECT current_database(), pg_encoding_to_char(encoding) FROM pg_database WHERE datname = current_database()",
+	).Scan(&name, &encoding); err != nil {
+		return fmt.Errorf("reading the encoding of the database: %w", err)
+	}
+	if encoding != "UTF8" {
+		return fmt.Errorf("the database %q has the encoding %s; authz-policy-admin needs a database with the encoding UTF8",
+			name, encoding)
 	}
 	return nil
 }

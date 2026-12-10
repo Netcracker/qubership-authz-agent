@@ -31,8 +31,8 @@ func TestBuildDerivesTheIDsFromTheRecordText(t *testing.T) {
 		set, policy, rule  string
 	}{
 		{"one role", "d", `{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_Viewer"]}`,
-			"37845a7d-00d5-d4e6-edb9-4844a6b60918", "845a7d00-d5d4-e6ed-b948-44a6b60918a9",
-			"5a7d00d5-d4e6-edb9-4844-a6b60918a914"},
+			"b16fb252-497f-f0d1-719f-19ad4faea46e", "6fb25249-7ff0-d171-9f19-ad4faea46e08",
+			"b252497f-f0d1-719f-19ad-4faea46e083f"},
 		{"values as sent but the condition trimmed", "d", `{"component":"c","resourceType":"R",` +
 			`"operation":" READ ","roles":["ROLE_M2M","ROLE_admin"],"serviceAccounts":["svc"],` +
 			`"allowM2MAccess":false,"condition":"  x == 1 ","rsqlPredicate":"a==1"}`,
@@ -58,11 +58,11 @@ func TestBuildWritesTheSimplifiedSet(t *testing.T) {
 	body := `[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_Viewer"],` +
 		`"condition":" x == 1 ","reason":"why","applicableForFrontend":true,"rsqlPredicate":"a==1",` +
 		`"predicates":{"mongodbPredicate":"{}"},"mongodbPredicate":"ignored","predicate":"p","sqlPredicate":"a = 1"}]`
-	want := `[{"policySetId":"88739242-4ab5-d62e-578f-9ce4df387da4","name":"d_c_R_PolicySet","type":"SIMPLIFIED",` +
+	want := `[{"policySetId":"369964f5-af91-cc68-e93f-7b14b33117b4","name":"d_c_R_PolicySet","type":"SIMPLIFIED",` +
 		`"domain":"d","component":"c","status":"ACTIVE","target":"resourceType == 'R'",` +
-		`"combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"7392424a-b5d6-2e57-8f9c-e4df387da453",` +
+		`"combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"9964f5af-91cc-68e9-3f7b-14b33117b460",` +
 		`"name":"d_c_R_READ_Policy","target":"operation == 'READ'","combiningAlgorithm":"DENY_UNLESS_PERMIT",` +
-		`"rules":[{"ruleId":"92424ab5-d62e-578f-9ce4-df387da4530f","name":"why","ruleType":"APPLICABLE_FOR_FRONTEND",` +
+		`"rules":[{"ruleId":"64f5af91-cc68-e93f-7b14-b33117b46050","name":"why","ruleType":"APPLICABLE_FOR_FRONTEND",` +
 		`"target":"subject.roles CONTAINS ANY 'ROLE_Viewer'","condition":"x == 1","effect":"ALLOW",` +
 		`"rsqlPredicate":"a==1","sqlPredicate":"a = 1","mongodbPredicate":"{}","predicate":"p"}]}]}]`
 	if got := mustMarshal(t, build(t, "d", body)); got != want {
@@ -171,7 +171,7 @@ func TestBuildWritesTheSubjectInTheStoredForm(t *testing.T) {
 // TestBuildSkipsOnlyARecordWithoutAnIDWhoseIDsRepeat covers which record of
 // two with the same derivation text gives a rule.
 func TestBuildSkipsOnlyARecordWithoutAnIDWhoseIDsRepeat(t *testing.T) {
-	const derived = "5a7d00d5-d4e6-edb9-4844-a6b60918a914" // the rule ID derive gives the first record
+	const derived = "b252497f-f0d1-719f-19ad-4faea46e083f" // the rule ID derive gives the first record
 	first := `"roles":["ROLE_Viewer"]`
 	cases := []struct {
 		name, second string
@@ -212,7 +212,7 @@ func TestBuildSkipsOnlyARecordWithoutAnIDWhoseIDsRepeat(t *testing.T) {
 }
 
 func TestBuildRefusesIDsTwoBuiltElementsShare(t *testing.T) {
-	const derived = "5a7d00d5-d4e6-edb9-4844-a6b60918a914"
+	const derived = "b252497f-f0d1-719f-19ad-4faea46e083f"
 	cases := []struct {
 		name, body string
 		want       []Error
@@ -220,12 +220,12 @@ func TestBuildRefusesIDsTwoBuiltElementsShare(t *testing.T) {
 		{"two components with ids", `[` + rec(`"roles":["ROLE_Viewer"],"id":"`+id1+`"`) + `,` +
 			rec(`"roles":["ROLE_Viewer"],"component":"e","id":"`+id2+`"`) + `]`,
 			[]Error{
-				{DuplicateElement, "37845a7d-00d5-d4e6-edb9-4844a6b60918", 1, "records 0 and 1 build two policy sets with this id"},
-				{DuplicateElement, "845a7d00-d5d4-e6ed-b948-44a6b60918a9", 1, "records 0 and 1 build two policies with this id"},
+				{DuplicateElement, "b16fb252-497f-f0d1-719f-19ad4faea46e", 1, "records 0 and 1 build two policy sets with this id"},
+				{DuplicateElement, "6fb25249-7ff0-d171-9f19-ad4faea46e08", 1, "records 0 and 1 build two policies with this id"},
 			}},
 		{"two ALL records of one set with ids", `[` + rec(`"operation":"ALL","roles":["a"],"id":"`+id1+`"`) + `,` +
 			rec(`"operation":"ALL","roles":["a"],"id":"`+id2+`"`) + `]`,
-			[]Error{{DuplicateElement, "441dfd65-495b-7779-9b88-cd5d74b9d846", 1, "records 0 and 1 build two policies with this id"}}},
+			[]Error{{DuplicateElement, "49a5d526-deeb-3fcd-e346-bc5e29edf472", 1, "records 0 and 1 build two policies with this id"}}},
 		{"an id equal to the rule ID derived for an earlier record", `[` + rec(`"roles":["ROLE_Viewer"]`) + `,` +
 			rec(`"roles":["ROLE_Viewer"],"sqlPredicate":"x","id":"`+derived+`"`) + `]`,
 			[]Error{{DuplicateElement, derived, 1, "records 0 and 1 build two rules with this id"}}},

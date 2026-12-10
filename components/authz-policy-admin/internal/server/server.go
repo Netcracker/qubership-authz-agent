@@ -255,20 +255,22 @@ type errorBody struct {
 	Errors  []errorEntry `json:"errors"`
 }
 
-// errorEntry is one error of a request: its code and a text.
+// errorEntry is one error of a request: its code, a text, and the id or the
+// name of the element it concerns, where it concerns one.
 type errorEntry struct {
-	Code string `json:"code"`
-	Text string `json:"text"`
+	Code    string `json:"code"`
+	Text    string `json:"text"`
+	Element string `json:"element,omitempty"`
 }
 
 // refuse answers status with message and no errors.
 func refuse(c fiber.Ctx, status int, message string) error {
-	return c.Status(status).JSON(errorBody{Message: message, Errors: []errorEntry{}})
+	return answerJSON(c, status, errorBody{Message: message, Errors: []errorEntry{}})
 }
 
 // tooLarge answers 413 for a body over limit bytes.
 func tooLarge(c fiber.Ctx, limit int) error {
-	return c.Status(http.StatusRequestEntityTooLarge).JSON(errorBody{
+	return answerJSON(c, http.StatusRequestEntityTooLarge, errorBody{
 		Message: "the body of the request is too large",
 		Errors: []errorEntry{{
 			Code: "LIMIT_EXCEEDED",

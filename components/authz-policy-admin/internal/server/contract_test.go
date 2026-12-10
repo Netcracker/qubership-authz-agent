@@ -41,7 +41,7 @@ type contract string
 
 const (
 	// matches: an operation of the document takes the request as it is. The
-	// stub may still refuse it, as it refuses a body over its limit.
+	// service may still refuse it, as it refuses a body over its limit.
 	matches contract = "matches its operation"
 	// breaksSecurity: the request has no Authorization header.
 	breaksSecurity contract = "breaks the security requirement"
@@ -81,7 +81,7 @@ func newContractChecker(t *testing.T) *contractChecker {
 
 // validationOptions turns on the check that the status is one the operation
 // lists, and admits any non-empty Authorization header, the only check the
-// stub makes of it.
+// service makes of it.
 var validationOptions = &openapi3filter.Options{
 	IncludeResponseStatus: true,
 	AuthenticationFunc: func(_ context.Context, in *openapi3filter.AuthenticationInput) error {
@@ -93,8 +93,8 @@ var validationOptions = &openapi3filter.Options{
 }
 
 // check returns how r stands against the document and the ID of the
-// operation that takes r, or "" when none does. rec is the stub's answer to
-// r. Wherever an operation takes r, check also validates rec against it,
+// operation that takes r, or "" when none does. rec is the answer of the
+// service to r. Wherever an operation takes r, check also validates rec against it,
 // whether or not r breaks the operation, and fails t when the operation does
 // not describe rec.
 func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.ResponseRecorder) (contract, string) {
@@ -111,15 +111,22 @@ func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.Res
 	if !r.noAuth {
 		req.Header.Set("Authorization", "Bearer test")
 	}
-	if r.body != "" {
+	switch {
+	case r.contentType == "-":
+	case r.contentType != "":
+		req.Header.Set("Content-Type", r.contentType)
+	case r.body != "":
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if r.tenant != "" {
+		req.Header.Set("Tenant", r.tenant)
 	}
 	route, params, err := c.router.FindRoute(req)
 	if err != nil {
 		return unrouted, ""
 	}
 	// The router returns a path parameter as it was sent, percent escapes
-	// included; the stub reads it decoded.
+	// included; the service reads it decoded.
 	for name, value := range params {
 		decoded, err := url.PathUnescape(value)
 		if err != nil {
@@ -175,7 +182,7 @@ func classify(err error) contract {
 
 // Every public route takes and answers what api/openapi.yaml states. The
 // golden sequence runs on a server of its own, and each response is checked
-// as the stub sent it: the golden files replace the timestamps. Each request
+// as the service sent it: the golden files replace the timestamps. Each request
 // stands against the document as its contract says, and every status the
 // document lists for an operation is answered by some request, the store
 // failure included.
@@ -219,13 +226,12 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		return nil, errors.New("the database is unreachable")
 	}, discardLog{}, "acme").PublicPort())
 	for _, r := range []goldenRequest{
-		{method: http.MethodGet, path: policiesPath + "SALES"},
-		{method: http.MethodPut, path: policiesPath + "SALES", body: `[]`},
-		{method: http.MethodGet, path: pipsPath + "SALES"},
-		{method: http.MethodPut, path: pipsPath + "SALES", body: `[]`},
+		{method: http.MethodGet, path: policiesPath + "sales"},
+		{method: http.MethodPut, path: policiesPath + "sales", body: `[]`},
+		{method: http.MethodGet, path: pipsPath + "sales"},
+		{method: http.MethodPut, path: pipsPath + "sales", body: `[]`},
 		{method: http.MethodGet, path: "/access/v3/config/policySets"},
 		{method: http.MethodGet, path: "/access/v3/config/pips"},
-		{method: http.MethodGet, path: "/authz-policy-admin/hash"},
 	} {
 		rec := send(failing, r)
 		if rec.Code != http.StatusInternalServerError {
@@ -254,18 +260,18 @@ func listedResponses(doc *openapi3.T) []string {
 	return listed
 }
 
-// The DomainName parameter takes exactly the names the stub stores: 1 to 64
+// The DomainName parameter takes exactly the names the service stores: 1 to 64
 // letters, digits, dots, underscores, and dashes, other than "." and "..".
 // The server removes a "." or ".." segment, as sent or percent-encoded, before
 // any operation runs, so no request of the golden sequence carries either as
 // a domain name, and this test checks them and the empty name on the schema
 // directly.
-func TestContractDomainNameIsWhatTheStubStores(t *testing.T) {
+func TestContractDomainNameIsWhatTheServiceStores(t *testing.T) {
 	c := newContractChecker(t)
 	schema := c.doc.Components.Parameters["DomainName"].Value.Schema.Value
 	for _, name := range []string{"A", "a.b", ".a", "...", "A_b-9", strings.Repeat("d", 64)} {
 		if err := schema.VisitJSON(name); err != nil {
-			t.Errorf("DomainName refuses %q, which the stub stores: %v", name, err)
+			t.Errorf("DomainName refuses %q, which the service stores: %v", name, err)
 		}
 		if !validDomain(name) {
 			t.Errorf("validDomain(%q) = false, want true", name)
@@ -273,7 +279,7 @@ func TestContractDomainNameIsWhatTheStubStores(t *testing.T) {
 	}
 	for _, name := range []string{"", ".", "..", "bad!name", "a/b", strings.Repeat("d", 65)} {
 		if err := schema.VisitJSON(name); err == nil {
-			t.Errorf("DomainName takes %q, which the stub refuses", name)
+			t.Errorf("DomainName takes %q, which the service refuses", name)
 		}
 		if validDomain(name) {
 			t.Errorf("validDomain(%q) = true, want false", name)
@@ -311,9 +317,8 @@ func TestHeadAnswersAsGet(t *testing.T) {
 	server := httptest.NewServer(newTestServer(t))
 	t.Cleanup(server.Close)
 	for _, r := range []goldenRequest{
-		{path: policiesPath + "SALES"},
+		{path: policiesPath + "sales"},
 		{path: "/access/v3/config/pips"},
-		{path: "/authz-policy-admin/hash"},
 		{path: defaultTenantPath},
 		{path: policiesPath + "bad!name"},
 		{path: pipsPath + "%2e%2e"},

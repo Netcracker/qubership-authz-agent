@@ -1,6 +1,0 @@
-HTTP 200
-Content-Length: 117
-Content-Type: application/json; charset=utf-8
-X-Request-Id: <id>
-
-{"domains":[],"hash":"4f53cda18c2baa0c","pipsHash":"4f53cda18c2baa0c","policiesHash":"4f53cda18c2baa0c","revision":0}

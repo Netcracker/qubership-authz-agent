@@ -68,10 +68,11 @@ func freshRegistry(t *testing.T) {
 
 // request sends a request with an Authorization header and the body `[]` to
 // app, and returns its status and body.
-func request(t *testing.T, app *fiber.App, method, path string) (int, string) {
+func request(t *testing.T, app *fiber.App, method, path string, sent ...string) (int, string) {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(`[]`))
+	req := httptest.NewRequest(method, path, strings.NewReader(strings.Join(append(sent, "[]")[:1], "")))
 	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
@@ -97,8 +98,8 @@ func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 }
 
 // Every route a port lists is one of the routes the port may serve: on the
-// public port the simplified-policy routes that the stub serves, the default
-// tenant, and the hash route; on the internal port the probes, with the
+// public port the simplified-policy routes, the v3 routes, and the default
+// tenant; on the internal port the probes, with the
 // metrics served beside them.
 // [TestBuild_EveryPortRefusesUnlistedRequests] sends each of [probedMethods]
 // that a path does not list to that path and requires 404 or 405.
@@ -111,7 +112,6 @@ func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 			"GET /access/v1/technical/defaultTenant",
 			"GET /access/v3/config/pips",
 			"GET /access/v3/config/policySets",
-			"GET /authz-policy-admin/hash",
 			"PUT /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"PUT /access/v1/simplifiedPolicies/domainPolicies/:domainName",
 		},
@@ -160,8 +160,8 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	ports := build(containerDatabase(t).store, testSettings, func() bool { return true })
 	built := appsOf(t, ports)
 	const (
-		policies = "/access/v1/simplifiedPolicies/domainPolicies/BSS"
-		pips     = "/access/v1/simplifiedPolicies/domainPIPs/BSS"
+		policies = "/access/v1/simplifiedPolicies/domainPolicies/billing"
+		pips     = "/access/v1/simplifiedPolicies/domainPIPs/billing"
 		unknown  = "/access/v1/config/unknown"
 		template = "/template/v1/templates"
 	)
@@ -186,11 +186,22 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 		unlisted[p.name] = append(unlisted[p.name], unlistedMethods(p)...)
 	}
 	public := built["public"]
-	hash := func() string {
-		_, body := request(t, public, http.MethodGet, "/authz-policy-admin/hash")
-		return body
+	for path, body := range map[string]string{
+		policies: `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`,
+		pips:     `[{"name":"subject.tenant","pipType":"TOKEN","claim":"tenant_id"}]`,
+	} {
+		if code, answer := request(t, public, http.MethodPut, path, body); code >= 300 {
+			t.Fatalf("PUT %s = %d %s", path, code, answer)
+		}
 	}
-	before := hash()
+	// state is what v3 serves: the policy sets and the PIPs, each with the
+	// time of the last write that changed it.
+	state := func() string {
+		_, sets := request(t, public, http.MethodGet, "/access/v3/config/policySets")
+		_, pipList := request(t, public, http.MethodGet, "/access/v3/config/pips")
+		return sets + "\n" + pipList
+	}
+	before := state()
 
 	for _, p := range ports {
 		for _, c := range unlisted[p.name] {
@@ -199,13 +210,13 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 			}
 		}
 	}
-	if after := hash(); after != before {
-		t.Errorf("GET /authz-policy-admin/hash after the unlisted requests = %s, want %s", after, before)
+	if after := state(); after != before {
+		t.Errorf("v3 after the unlisted requests serves\n%s\nwant\n%s", after, before)
 	}
 
-	request(t, public, http.MethodPut, policies)
-	if after := hash(); after == before {
-		t.Errorf("GET /authz-policy-admin/hash after PUT %s = %s, want a revision other than in %s", policies, after, before)
+	request(t, public, http.MethodPut, policies, `[]`)
+	if after := state(); after == before {
+		t.Errorf("v3 after PUT [] of %s serves %s, as before it", policies, after)
 	}
 }
 

@@ -17,12 +17,11 @@ a dev install, passed with `-f`.
 ## HTTP API
 
 [`api/openapi.yaml`](api/openapi.yaml) states the request and response formats of every route on the public port, and
-the contract test of `internal/server` checks the stub's answers against it. The sections below summarize the routes.
+the contract test of `internal/server` checks the service's answers against it. The sections below summarize the routes.
 
 ### Simplified-policy API (northbound, for seeding policies)
 
-These paths mirror the access-control v1 simplified-policy surface, so callers
-that already load policies into access-control work unchanged.
+These paths are those of the existing service, so callers that already load policies there work unchanged.
 
 ```text
 GET  /access/v1/simplifiedPolicies/domainPolicies/{domainName}
@@ -32,12 +31,45 @@ GET  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 ```
 
-PUT body for policies: a JSON array of simplified-policy objects.
-PUT body for PIPs:     a JSON array of simplified-PIP objects.
+Each request reads and writes one tenant: the query parameter `tenant_id` where it is not empty, else the header
+`Tenant` where it is not empty, else the default tenant (see [Default tenant](#default-tenant)). A tenant longer than
+128 bytes, not UTF-8, or holding a control character answers 400.
 
-A PUT body is at most 10 MiB and is read as sent, with no `Content-Encoding`.
-Every error answers a JSON object with a `message` and an `errors` array, with
-the one exception that [`api/openapi.yaml`](api/openapi.yaml) names.
+- `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs `component`,
+  `resourceType`, `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or
+  `allowM2MAccess: true`. The service builds policy sets from them, one for each `component` and `resourceType`, one
+  policy for each operation in it, and one rule for each record, and stores the sets in place of the ACTIVE simplified
+  policy sets of the domain. It answers 200 with no body.
+- `GET .../domainPolicies/{domainName}` returns one record for each rule of the domain's simplified policy sets that
+  a `PUT` of that record would store as the same rule, in the order of the IDs of the policy sets, then of their
+  policies and rules. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
+  service logs a warning that counts such rules and names the first ten. `?applicableForFrontend=true` returns only
+  the rules of type `APPLICABLE_FOR_FRONTEND`.
+- `PUT .../domainPIPs/{domainName}` takes a JSON array of PIP declarations, each in the domain of the path, and
+  answers 201 with the declarations of the domain as the next `GET` returns them.
+- `GET .../domainPIPs/{domainName}` returns the declarations of the domain in the byte order of their names, or 404
+  with no body when the domain has none.
+
+A `PUT` keeps the members it does not know that the stored policy set, policy, rule, or declaration of the same ID or
+name held; it drops the unknown members the body sends. A `PUT` that leaves the stored values as they are changes
+nothing that v3 serves, its time included.
+
+A `PUT` that breaks a rule of the body answers 400 and stores nothing. The `errors` of the answer hold one error for
+each refused record, member, or ID, with the code `FORMAT_INVALID` or `DUPLICATE_ELEMENT`, and the ID of the policy or
+the name of the declaration in `element` where the error concerns one. An error without `element` names the record by
+its index in the body, as in `record 0: reason: the object has two members of this name`. The body is refused when:
+
+- a record lacks a required member, holds a member of the wrong type, or has an `id` that is not a UUID;
+- two records build one ID, or two declarations share a name;
+- a policy set, policy, or rule the `PUT` writes has the ID of one of the same kind that another policy set of the
+  tenant holds, or a declaration's name is declared in another domain of the tenant. A `PUT` that only removes
+  elements is not refused for such an ID;
+- a string holds `\u0000` or a `\u` escape of a lone surrogate, an object holds two members of one name, or a number
+  is one PostgreSQL `numeric` refuses or takes more than 64 characters in the form PostgreSQL stores.
+
+A `PUT` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
+`application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
+array, with the one exception that [`api/openapi.yaml`](api/openapi.yaml) names.
 
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
@@ -54,8 +86,12 @@ GET  /access/v3/config/pips
 ```
 
 Both require an `Authorization` header (the bearer token that the agent holds;
-the value is not validated, only presence-checked).  They return the union of
-all domains.
+the value is not validated, only presence-checked). They return the ACTIVE policy sets and the PIP declarations of
+every tenant, each with its tenant in `tenantId`. `hash` is computed from the bytes of the list the answer holds, and
+`lastModificationTimestamp` is the time of the last write that changed the list, so every replica answers the same.
+
+The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
+send no `tenant_id` and no `Tenant`.
 
 ### Default tenant
 
@@ -65,27 +101,6 @@ GET  /access/v1/technical/defaultTenant
 
 Returns the key of the policy data of the default tenant, the tenant of a request that names none, as `text/plain`:
 the value of `AUTHZ_DEFAULT_TENANT`, or `default`. It checks no token.
-
-### Store status
-
-```text
-GET  /authz-policy-admin/hash
-```
-
-Returns a JSON object with:
-
-```json
-{
-  "hash":         "<sha256 of policies>",
-  "policiesHash": "<sha256 of policies>",
-  "pipsHash":     "<sha256 of PIPs>",
-  "revision":     <integer, incremented on each upload>,
-  "domains":      ["<domain1>", "<domain2>"]
-}
-```
-
-`hash` and `policiesHash` are the same value; `hash` is kept for callers
-written against an earlier version of the stub.
 
 ### Internal port
 
@@ -184,7 +199,8 @@ claim in place. The database does not take the policies over:
    and save each domain with `GET` on its
    `/access/v1/simplifiedPolicies/domainPolicies/{domainName}` and
    `/access/v1/simplifiedPolicies/domainPIPs/{domainName}`.
-2. After it, `PUT` each saved body back to the same path.
+2. After it, `PUT` each saved body back to the same path. The service checks each body, and v0.1.0 took any array:
+   a refused `PUT` names what it refused in `errors`. Fix the body and send it again.
 3. Delete the claim:
 
    ```bash

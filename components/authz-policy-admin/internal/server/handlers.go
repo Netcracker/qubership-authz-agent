@@ -15,33 +15,40 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+
+	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 )
 
 // maxBodyBytes is the largest body, in bytes, that the public port accepts.
 const maxBodyBytes = 10 << 20
 
+// maxStoredNumber is the longest number, in characters of the form the
+// database stores, that a body may hold (ADR-0112 R18).
+const maxStoredNumber = 64
+
 // Server serves the routes of the public port over one store.
 //
-// The paths are access-control's own, prefix included: this stub stands in for
-// access-control, so the endpoints it supports have to be reachable at the URLs
-// access-control serves them at (authz-agent-ADR-0073). Nothing here is
-// authenticated, which is why the stub is limited to development and test
-// namespaces.
+// The paths are those of the existing service, prefix included, so that its
+// callers reach this service at the URLs they use. Nothing here is
+// authenticated: the v3 routes only check that Authorization is not empty.
 type Server struct {
 	st *store
-	// defaultTenant is the key of the policy data of the default tenant.
+	// defaultTenant is the tenant of a request that selects none.
 	defaultTenant string
 }
 
 // New returns the server whose store runs its queries on the pool that open
-// returns, and which serves defaultTenant as the key of the policy data of the
-// default tenant.
+// returns, and which takes defaultTenant as the tenant of a request that
+// selects none.
 func New(open Open, log Logger, defaultTenant string) *Server {
 	return &Server{st: &store{open: open, log: log}, defaultTenant: defaultTenant}
 }
@@ -61,85 +68,144 @@ func (s *Server) PublicPort() Port {
 // PublicRoutes returns the routes of the public port.
 func (s *Server) PublicRoutes() []Route {
 	return []Route{
-		// Simplified-policy API — access-control's northbound config surface.
-		// GET and PUT are what this stub supports; access-control also serves
-		// POST / PATCH / DELETE on the PIP path, and those answer 405 here rather
-		// than pretending to work.
 		{http.MethodGet, domainPoliciesPath, s.handleGetDomainPolicies},
 		{http.MethodPut, domainPoliciesPath, s.handlePutDomainPolicies},
 		{http.MethodGet, domainPIPsPath, s.handleGetDomainPIPs},
 		{http.MethodPut, domainPIPsPath, s.handlePutDomainPIPs},
-
-		// v3 config export — what the agent's PolicyPuller reads. Serves the union
-		// of every domain.
 		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
 		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
-
-		// The key of the policy data of the default tenant. The route checks no
-		// token.
 		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
-
-		// The status of the store: its hashes, revision and domains. It carries no
-		// policy content.
-		{http.MethodGet, "/authz-policy-admin/hash", s.handleHash},
 	}
 }
 
 // ── Simplified-policy API ─────────────────────────────────────────────────────
 
-func (s *Server) handleGetDomainPolicies(c fiber.Ctx) error {
-	return handleGetDomain[simplifiedPolicy](s, kindPolicies, c)
-}
-
-func (s *Server) handlePutDomainPolicies(c fiber.Ctx) error {
-	return handlePutDomain[simplifiedPolicy](s, kindPolicies, c)
-}
-
-func (s *Server) handleGetDomainPIPs(c fiber.Ctx) error {
-	return handleGetDomain[simplifiedPIP](s, kindPIPs, c)
-}
-
-func (s *Server) handlePutDomainPIPs(c fiber.Ctx) error {
-	return handlePutDomain[simplifiedPIP](s, kindPIPs, c)
-}
-
-func handleGetDomain[T any](s *Server, kind string, c fiber.Ctx) error {
-	domain, ok := pathDomain(c)
-	if !ok {
-		return refuse(c, http.StatusBadRequest, invalidDomainMessage)
+// domainAndTenant returns the domain of the path and the tenant of the request
+// of c, or answers 400 and returns ok false.
+func (s *Server) domainAndTenant(c fiber.Ctx) (domain, tenant string, ok bool, err error) {
+	domain, valid := pathDomain(c)
+	if !valid {
+		return "", "", false, refuse(c, http.StatusBadRequest, invalidDomainMessage)
 	}
-	items, err := domainItems[T](c.Context(), s.st, kind, domain)
+	tenant, tenantErr := requestTenant(c, s.defaultTenant)
+	if tenantErr != nil {
+		return "", "", false, refused(c, "the tenant of the request is refused", []model.Error{*tenantErr})
+	}
+	return domain, tenant, true, nil
+}
+
+// writableBody answers 415 and returns false unless the body of c is JSON in
+// no Content-Encoding but identity.
+func writableBody(c fiber.Ctx) (bool, error) {
+	if !identityEncoded(c) {
+		return false, refuse(c, http.StatusUnsupportedMediaType,
+			"a Content-Encoding other than identity is not supported")
+	}
+	if !jsonBody(c) {
+		return false, refuse(c, http.StatusUnsupportedMediaType, "the Content-Type of the body must be application/json")
+	}
+	return true, nil
+}
+
+// handleGetDomainPolicies answers the simplified policies of the domain that
+// the tenant's policy sets give back, as [model.Restore] restores them, in
+// the order of the policy sets by ID.
+func (s *Server) handleGetDomainPolicies(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
+	if !ok {
+		return err
+	}
+	sets, err := s.st.policySets(c.Context(), tenant)
 	if err != nil {
 		return s.internalError(c, err)
 	}
-	return c.Status(http.StatusOK).JSON(items)
+	frontendOnly := strings.EqualFold(c.Query("applicableForFrontend"), "true")
+	records, skipped := model.Restore(domain, sets, frontendOnly)
+	if len(skipped) > 0 {
+		s.st.log.Warnf("GET domainPolicies of tenant %q, domain %q: %d rules are not answered, as no record "+
+			"PUT would store as the same rule; the first are %q", tenant, domain, len(skipped), skipped[:min(10, len(skipped))])
+	}
+	if records == nil {
+		records = []model.Record{}
+	}
+	return answerJSON(c, http.StatusOK, records)
 }
 
-// handlePutDomain answers 200 only once the transaction that stored the body
-// has committed.
-func handlePutDomain[T any](s *Server, kind string, c fiber.Ctx) error {
-	domain, ok := pathDomain(c)
+// handlePutDomainPolicies replaces the ACTIVE SIMPLIFIED policy sets of the
+// domain with those the body builds, and answers 200 with no body once the
+// transaction has committed.
+func (s *Server) handlePutDomainPolicies(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
 	if !ok {
-		return refuse(c, http.StatusBadRequest, invalidDomainMessage)
+		return err
 	}
-	if !identityEncoded(c) {
-		return refuse(c, http.StatusUnsupportedMediaType, "a Content-Encoding other than identity is not supported")
+	if ok, err := writableBody(c); !ok {
+		return err
 	}
 	// BodyRaw, not Body: Body decodes a Content-Encoding and answers a decoded
 	// body over the limit itself.
 	raw := c.BodyRaw()
-	var items []T
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return refuse(c, http.StatusBadRequest, "the body is not a JSON array of the request format: "+err.Error())
+	errs := model.CheckStorable(raw, model.PolicyBody, maxStoredNumber)
+	records, formatErrs := model.ReadPolicies(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
 	}
-	hash, revision, err := put[T](c.Context(), s.st, kind, domain, raw)
+	sets, errs := model.Build(domain, records)
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	errs, err = s.st.putPolicies(c.Context(), tenant, domain, sets)
 	if err != nil {
 		return s.internalError(c, err)
 	}
-	return c.Status(http.StatusOK).JSON(map[string]any{
-		"status": "updated", "domain": domain, "count": len(items),
-		"hash": hash, "revision": revision,
-	})
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerEmpty(c, http.StatusOK)
+}
+
+// handleGetDomainPIPs answers the PIP declarations of the domain in the byte
+// order of their names, or 404 with no body when the domain has none.
+func (s *Server) handleGetDomainPIPs(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
+	if !ok {
+		return err
+	}
+	pips, err := s.st.getPIPs(c.Context(), tenant, domain)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(pips) == 0 {
+		return answerEmpty(c, http.StatusNotFound)
+	}
+	return answerJSON(c, http.StatusOK, pips)
+}
+
+// handlePutDomainPIPs replaces the PIP declarations of the domain with the
+// body, and answers 201 with the declarations of the domain as GET
+// domainPIPs reads them, once the transaction has committed.
+func (s *Server) handlePutDomainPIPs(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.PIPBody, maxStoredNumber)
+	pips, formatErrs := model.ReadPIPs(raw, domain)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	stored, errs, err := s.st.putPIPs(c.Context(), tenant, domain, pips)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusCreated, stored)
 }
 
 // identityEncoded reports whether every coding that the request of c names in
@@ -159,34 +225,135 @@ func identityEncoded(c fiber.Ctx) bool {
 
 // ── v3 config export ──────────────────────────────────────────────────────────
 
+// v3Answer answers 200 with the envelope of a v3 export: the hash of the bytes
+// of items, the time of last, and items, as {"hash", "lastModificationTimestamp",
+// key}.
+func v3Answer(c fiber.Ctx, key string, last time.Time, items []byte) error {
+	sum := sha256.Sum256(items)
+	hash, err := encode(hex.EncodeToString(sum[:])[:16])
+	if err != nil {
+		return err
+	}
+	stamp, err := encode(last.UTC().Format("2006-01-02T15:04:05.000000"))
+	if err != nil {
+		return err
+	}
+	body := make([]byte, 0, len(items)+len(key)+80)
+	body = append(body, `{"hash":`...)
+	body = append(body, hash...)
+	body = append(body, `,"lastModificationTimestamp":`...)
+	body = append(body, stamp...)
+	body = append(body, `,"`+key+`":`...)
+	body = append(body, items...)
+	body = append(body, '}')
+	return sendJSON(c, http.StatusOK, body)
+}
+
+// tenantID returns the JSON string of tenant, the value of tenantId in a v3
+// export.
+func tenantID(tenant string) (json.RawMessage, error) {
+	return encode(tenant)
+}
+
+// withTenant sets tenantId to id in unknown, which it returns.
+func withTenant(unknown map[string]json.RawMessage, id json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(unknown)+1)
+	for k, v := range unknown {
+		out[k] = v
+	}
+	out["tenantId"] = id
+	return out
+}
+
+// roleForm returns expr as [roleform.ToRoleForm] serves it, or nil for nil.
+func roleForm(expr *string) *string {
+	if expr == nil {
+		return nil
+	}
+	served := roleform.ToRoleForm(*expr)
+	return &served
+}
+
+// exportSet changes set, and every set, policy, and rule in it, to the form
+// the v3 export serves: targets and conditions in the role form, tenantId
+// set, and an empty list of policy sets where it has none.
+func exportSet(set *model.PolicySet, id json.RawMessage) {
+	set.Target = roleForm(set.Target)
+	set.Unknown = withTenant(set.Unknown, id)
+	for i := range set.Policies {
+		p := &set.Policies[i]
+		p.Target = roleForm(p.Target)
+		p.Unknown = withTenant(p.Unknown, id)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			r.Target = roleForm(r.Target)
+			r.Condition = roleForm(r.Condition)
+			r.Unknown = withTenant(r.Unknown, id)
+		}
+	}
+	if set.PolicySets == nil {
+		set.PolicySets = []model.PolicySet{}
+	}
+	for i := range set.PolicySets {
+		exportSet(&set.PolicySets[i], id)
+	}
+}
+
+// handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant.
 func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	policies, hash, err := export[simplifiedPolicy](c.Context(), s.st, kindPolicies)
+	last, docs, err := s.st.exportedPolicySets(c.Context())
 	if err != nil {
 		return s.internalError(c, err)
 	}
-	return c.Status(http.StatusOK).JSON(v3PolicySetsResponse{
-		Hash:                      hash,
-		LastModificationTimestamp: timestamp(),
-		PolicySets:                toV3PolicySets(policies),
-	})
+	sets := make([]model.PolicySet, len(docs))
+	for i, d := range docs {
+		if err := json.Unmarshal(d.doc, &sets[i]); err != nil {
+			return s.internalError(c, err)
+		}
+		id, err := tenantID(d.tenant)
+		if err != nil {
+			return s.internalError(c, err)
+		}
+		exportSet(&sets[i], id)
+	}
+	items, err := encode(sets)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	return v3Answer(c, "policySets", last, items)
 }
 
+// handleV3PIPs answers the PIP declarations of every tenant.
 func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	pips, hash, err := export[simplifiedPIP](c.Context(), s.st, kindPIPs)
+	last, docs, err := s.st.exportedPIPs(c.Context())
 	if err != nil {
 		return s.internalError(c, err)
 	}
-	return c.Status(http.StatusOK).JSON(v3PIPsResponse{
-		Hash:                      hash,
-		LastModificationTimestamp: timestamp(),
-		PIPs:                      toV3PIPs(pips),
-	})
+	pips := make([]model.PIP, len(docs))
+	for i, d := range docs {
+		if err := json.Unmarshal(d.doc, &pips[i]); err != nil {
+			return s.internalError(c, err)
+		}
+		id, err := tenantID(d.tenant)
+		if err != nil {
+			return s.internalError(c, err)
+		}
+		pips[i].Unknown = withTenant(pips[i].Unknown, id)
+		if d.domain.Valid {
+			pips[i].Domain = &d.domain.String
+		}
+	}
+	items, err := encode(pips)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	return v3Answer(c, "pips", last, items)
 }
 
 // ── Default tenant ────────────────────────────────────────────────────────────
@@ -195,24 +362,6 @@ func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 // SendString sets.
 func (s *Server) handleDefaultTenant(c fiber.Ctx) error {
 	return c.SendString(s.defaultTenant)
-}
-
-// ── Status ────────────────────────────────────────────────────────────────────
-
-func (s *Server) handleHash(c fiber.Ctx) error {
-	st, err := s.st.status(c.Context())
-	if err != nil {
-		return s.internalError(c, err)
-	}
-	return c.Status(http.StatusOK).JSON(map[string]any{
-		// `hash` is kept for callers written against the single-counter version
-		// of this stub.
-		"hash":         st.policiesHash,
-		"policiesHash": st.policiesHash,
-		"pipsHash":     st.pipsHash,
-		"revision":     st.revision,
-		"domains":      st.domains,
-	})
 }
 
 // internalError logs err and answers 500 with a body that carries none of its
@@ -231,8 +380,4 @@ const invalidDomainMessage = "invalid domain name: allowed characters are letter
 func pathDomain(c fiber.Ctx) (string, bool) {
 	domain := c.Params("domainName")
 	return domain, validDomain(domain)
-}
-
-func timestamp() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000000")
 }

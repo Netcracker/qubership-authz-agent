@@ -1,6 +1,6 @@
-HTTP 200
-Content-Length: 84
+HTTP 400
+Content-Length: 155
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-{"count":2,"domain":"BSS","hash":"c138f115c0c5d44e","revision":5,"status":"updated"}
+{"message":"the body of the request is refused","errors":[{"code":"DUPLICATE_ELEMENT","text":"records 0 and 1 have this name","element":"subject.tenant"}]}

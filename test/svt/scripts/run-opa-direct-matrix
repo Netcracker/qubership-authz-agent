@@ -207,14 +207,17 @@ seed_via_authz_policy_admin() {
   local payload_file=$2
   local path="/access/v1/simplifiedPolicies/${kind}/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}"
   local http_code
+  # A PUT of PIPs answers 201, a PUT of policies 200.
+  local want=200
+  [[ "${kind}" == "domainPIPs" ]] && want=201
 
   http_code=$(curl -s -o /dev/null -w "%{http_code}" -X PUT \
     -H "Content-Type: application/json" \
     -d @"${payload_file}" \
     "http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}${path}")
 
-  if [[ "${http_code}" != "200" ]]; then
-    log "ERROR: seed failed for ${path} (HTTP ${http_code})"
+  if [[ "${http_code}" != "${want}" ]]; then
+    log "ERROR: seed failed for ${path} (HTTP ${http_code}, want ${want})"
     exit 1
   fi
 }

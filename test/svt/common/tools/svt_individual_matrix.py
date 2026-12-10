@@ -803,8 +803,10 @@ def seed_via_authz_policy_admin(kind: str, payload_file: Path) -> None:
         raw_payload=payload_file.read_bytes(),
         timeout=60,
     )
-    if status != 200:
-        raise RuntimeError(f"seed failed for {path}: HTTP {status} {body}")
+    # A PUT of PIPs answers 201, a PUT of policies 200.
+    want = 201 if kind == "domainPIPs" else 200
+    if status != want:
+        raise RuntimeError(f"seed failed for {path}: HTTP {status} {body}, want {want}")
 
 
 def summarize_jtl_payload(path: Path) -> dict[str, Any]:

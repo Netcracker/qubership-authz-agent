@@ -1,6 +1,6 @@
 HTTP 200
-Content-Length: 188
+Content-Length: 260
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"},{"name":"tenant","pipType":"HTTP","url":"http://tenant-manager:8080/api/v4/tenants/{tenant}","httpMethod":"GET","jsonPath":"$.id"}]
+[{"name":"subject.department","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip:8080/api/v1/department","httpMethod":"GET","jsonPath":"$.id"},{"name":"subject.tenant","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"tenant_id"}]

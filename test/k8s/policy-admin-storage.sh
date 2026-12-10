@@ -17,11 +17,11 @@
 # Checks that authz-policy-admin keeps its policies in its database rather than
 # in its Pod, against the release `make e2e-install` installed:
 #
-#   1. It stores the domain STORAGE_CHECK and reads back the domain and
-#      /authz-policy-admin/hash.
+#   1. It stores the domain STORAGE_CHECK and reads back the domain and the
+#      two v3 answers, /access/v3/config/policySets and /access/v3/config/pips.
 #   2. It restarts the Deployment and waits until every Pod that answered step
-#      1 is gone; the new Pod answers both requests as step 1 read them.
-#   3. It scales the Deployment to two replicas; each Pod answers both
+#      1 is gone; the new Pod answers the three requests as step 1 read them.
+#   3. It scales the Deployment to two replicas; each Pod answers the three
 #      requests as step 1 read them.
 #   4. It empties the domain, so no suite that runs later on the stand pulls
 #      the check's policy, and scales back to the replica count it found. On
@@ -42,7 +42,12 @@ port=18090
 domain=STORAGE_CHECK
 domain_path="/access/v1/simplifiedPolicies/domainPolicies/${domain}"
 # A component and a resource type that no suite uses.
-body='[{"component":"authz-policy-admin-storage-check","resourceType":"STORAGE_CHECK","operation":"READ"}]'
+body='[{"component":"authz-policy-admin-storage-check","resourceType":"STORAGE_CHECK","operation":"READ","roles":["ROLE_STORAGE_CHECK"]}]'
+# The v3 answers carry the hash of their list and the time of the last write
+# that changed it, so a Pod that reads the same database answers them byte for
+# byte as the Pod that stored the domain.
+sets_path=/access/v3/config/policySets
+pips_path=/access/v3/config/pips
 
 forward_pids=()
 forward_port=
@@ -92,11 +97,12 @@ forward() {
 # request sends the method $2 to the path $3 on the forwarded port, with the
 # JSON body $4 when given, and prints the body of the answer. It fails, naming
 # the Pod or the moment $1, when the answer is not 2xx or none comes within 10
-# seconds. The stub writes the same bytes for the same stored content, so the
-# bodies compare as text.
+# seconds. The service writes the same bytes for the same stored content, so
+# the bodies compare as text. The v3 routes need an Authorization header, and
+# the others ignore it.
 request() {
   local who="$1" method="$2" path="$3" body="${4-}" args out status
-  args=(-sS --max-time 10 -X "${method}" -w '\n%{http_code}')
+  args=(-sS --max-time 10 -X "${method}" -H 'Authorization: Bearer storage-check' -w '\n%{http_code}')
   if [[ $# -ge 4 ]]; then
     args+=(-H 'Content-Type: application/json' --data "${body}")
   fi
@@ -138,8 +144,9 @@ forward "deploy/${name}"
 written=1
 request "before the restart, the Deployment" PUT "${domain_path}" "${body}" >/dev/null
 domain_stored="$(request "before the restart, the Deployment" GET "${domain_path}")"
-hash_stored="$(request "before the restart, the Deployment" GET /authz-policy-admin/hash)"
-echo "stored ${domain}: ${hash_stored}"
+sets_stored="$(request "before the restart, the Deployment" GET "${sets_path}")"
+pips_stored="$(request "before the restart, the Deployment" GET "${pips_path}")"
+echo "stored ${domain}: ${domain_stored}"
 
 pods_before="$("${kubectl[@]}" get pods -l "name=${name}" -o jsonpath='{.items[*].metadata.name}')"
 "${kubectl[@]}" rollout restart "deploy/${name}"
@@ -149,7 +156,8 @@ for pod in ${pods_before}; do
 done
 forward "deploy/${name}"
 same "after the restart, the Deployment" "${domain_path}" "${domain_stored}"
-same "after the restart, the Deployment" /authz-policy-admin/hash "${hash_stored}"
+same "after the restart, the Deployment" "${sets_path}" "${sets_stored}"
+same "after the restart, the Deployment" "${pips_path}" "${pips_stored}"
 echo "ok: ${pods_before} gone, and the Pods that replaced them answer as before"
 
 scaled=1
@@ -162,7 +170,8 @@ fi
 for pod in ${pods}; do
   forward "pod/${pod}"
   same "${pod}" "${domain_path}" "${domain_stored}"
-  same "${pod}" /authz-policy-admin/hash "${hash_stored}"
+  same "${pod}" "${sets_path}" "${sets_stored}"
+  same "${pod}" "${pips_path}" "${pips_stored}"
 done
 echo "ok: each of ${pods//$'\n'/ } answers as the Pod that stored ${domain}"
 
