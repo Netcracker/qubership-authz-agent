@@ -35,8 +35,8 @@ kichasov
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
   ADR-0105 R2, the provider `kubernetes` in every installation, and ADR-0105 R5, which by default loads the keys of
   that provider from the API server at an in-cluster address.
-- [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](https://github.com/Netcracker/qubership-authz-agent/pull/235),
-  proposed in #235: the container target, on which R1 and R6 hold as on Kubernetes.
+- [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md):
+  the container target, on which R1 holds as on Kubernetes.
 
 ## Context
 
