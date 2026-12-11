@@ -287,9 +287,9 @@ for idx in "${!SCENARIOS[@]}"; do
 
   acquire_user_tokens
 
-  log "seeding policies + PIPs into authz-policy-admin for ${scenario}..."
-  seed_via_authz_policy_admin "domainPolicies" "${scenario_dir}/policies.json"
+  log "seeding PIPs + policies into authz-policy-admin for ${scenario}..."
   seed_via_authz_policy_admin "domainPIPs" "${scenario_dir}/pips.json"
+  seed_via_authz_policy_admin "domainPolicies" "${scenario_dir}/policies.json"
   # Wait one full pull tick plus a margin for the new data to reach OPA.
   sleep "${SVT_PULL_WAIT_SECONDS}"
 

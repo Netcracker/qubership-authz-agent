@@ -68,14 +68,6 @@
   },
   {
     "component": "RUNTIME_TESTS",
-    "resourceType": "ATTR_MISS_TEST",
-    "operation": "READ",
-    "roles": ["ROLE_ADMINISTRATOR"],
-    "condition": "resource.ownerId == subject.nonExistentAttr",
-    "rsqlPredicate": "ownerId==${subject.nonExistentAttr}"
-  },
-  {
-    "component": "RUNTIME_TESTS",
     "resourceType": "MULTI_FRAG_ITEM",
     "operation": "READ",
     "roles": ["ROLE_ADMINISTRATOR"],

@@ -105,11 +105,19 @@ paths:
         policy, or a rule whose ID the PUT keeps, is kept.
 
         The body is refused, and nothing is stored, when a record breaks the
-        rules of `UploadedPolicy`, when two records build one ID, or when a
+        rules of `UploadedPolicy`, when two records build one ID, when a
         policy set, policy, or rule the PUT writes has the ID of one of the
-        same kind that another policy set of the tenant holds. A PUT that only
-        removes elements is not refused for such an ID. A PUT that leaves the
-        stored values as they are changes neither the revision nor the
+        same kind that another policy set of the tenant holds, when a written
+        policy set fails or is isolated by the policy reader
+        (`ELEMENT_UNREADABLE`), carries an unsupported form
+        (`FORM_NOT_EXECUTABLE`), references a PIP not declared in the tenant
+        configuration including `subject.permissionScope` (`PIP_NOT_DECLARED`),
+        exceeds nesting depth or expression length limits (`LIMIT_EXCEEDED`),
+        or grows the tenant or installation past its element or stored-size
+        limits (`LIMIT_EXCEEDED`). A PUT that only removes elements is not
+        refused by reader, PIP-reference, duplicate, expression, depth,
+        tenant-size, or installation limits. A PUT that leaves the stored
+        values as they are changes neither the revision nor the
         `lastModificationTimestamp` of v3.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
@@ -167,9 +175,15 @@ paths:
         keeps, is kept.
 
         The body is refused, and nothing is stored, when a declaration breaks
-        the rules of `UploadedPIP`, when two declarations share a name, or
-        when a name is declared in another domain of the tenant or with no
-        domain. A PUT that leaves the stored values as they are changes
+        the rules of `UploadedPIP`, when two declarations share a name, when a
+        name is declared in another domain of the tenant or with no domain,
+        when a written declaration fails reader or semantic validation, or when
+        the write grows the tenant or installation past its element or
+        stored-size limits (`LIMIT_EXCEEDED`). A PUT that only removes
+        declarations is not refused by reader, semantic, duplicate,
+        tenant-size, or installation limits. Removing or replacing a PIP
+        declaration is never refused because an unchanged stored policy set
+        reads it. A PUT that leaves the stored values as they are changes
         neither the revision nor the `lastModificationTimestamp` of v3.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
@@ -331,12 +345,13 @@ components:
     BadRequest:
       description: |
         The domain name is outside `DomainName`, the tenant is outside
-        `tenant_id`, or, on PUT, the body is refused. `errors` holds one
-        error for each refused element: a record, a member of one, or two
-        records that build one ID. An error that concerns a policy, a rule,
-        or a PIP declaration names its ID or its name in `element`; one that
-        does not starts its text with `record <i>: `, the index of the record
-        in the body.
+        `tenant_id`, or, on PUT, the body is refused. `errors` holds every
+        error reported for the write. An error that concerns a policy set, a
+        policy, a rule, or a PIP declaration names its ID or its name in
+        `element`. A record-level error without `element` starts its text with
+        `record <i>: `, the index of the record in the body; whole-body errors
+        and tenant or installation `LIMIT_EXCEEDED` errors carry neither
+        `element` nor a `record <i>: ` prefix.
       content:
         application/json:
           schema:
@@ -394,13 +409,19 @@ components:
       properties:
         code:
           type: string
-          enum: [FORMAT_INVALID, DUPLICATE_ELEMENT, LIMIT_EXCEEDED]
+          enum:
+            - ELEMENT_UNREADABLE
+            - FORM_NOT_EXECUTABLE
+            - PIP_NOT_DECLARED
+            - DUPLICATE_ELEMENT
+            - FORMAT_INVALID
+            - LIMIT_EXCEEDED
         text:
           type: string
           description: What is refused, in a sentence for a person.
         element:
           type: string
-          description: The ID of the policy or rule, or the name of the PIP declaration, the error concerns.
+          description: The ID of the policy set, policy, or rule, or the name of the PIP declaration, the error concerns.
     UploadedPolicy:
       type: object
       description: |
@@ -506,6 +527,42 @@ components:
         `true` for `PERMISSION_SCOPE`; `cachePeriod` defaults to `60` for
         `PERMISSION_SCOPE`; `httpMethod` is dropped for every `pipType` other
         than `GENERAL`.
+
+        Each added or changed declaration is validated against the policy
+        reader and semantic PIP rules:
+
+        - `name` must match `^subject(\.[a-zA-Z_][a-zA-Z0-9_]*)+$`.
+          `subject.permissions` and `subject.permissions.*` are reserved for
+          and required on `MAPPING` PIPs; `subject.permissionScope` and
+          `subject.permissionScope.*` are reserved for and required on
+          `PERMISSION_SCOPE` PIPs.
+        - `pipType` must be `GENERAL`, `FILTERED`, `HEADER`, `TOKEN`,
+          `MAPPING`, or `PERMISSION_SCOPE`.
+        - `type` must be `UUID`, `REGULAR`, or `JSON`. `JSON` is allowed only
+          for `GENERAL` and requires a non-blank `jsonPath` of at most 256
+          characters starting with `$` that compiles in the agent's JSONPath
+          subset.
+        - `HEADER` requires a non-blank `header` other than `authorization` or
+          `tenant`.
+        - `TOKEN` requires a non-blank `claim`.
+        - `PERMISSION_SCOPE` requires a non-blank `url` of at most 2048
+          characters; among `${subject}` and `${subject.*}` placeholders, only
+          `${subject.id}` is allowed.
+        - `GENERAL` and `FILTERED` require a non-blank `url` or `beanName`.
+          When `url` is non-blank, the service validates `url` length and
+          placeholders (same rules as `PERMISSION_SCOPE`), `headers` names
+          (forbidding blank items, `authorization`, and `tenant`),
+          `resourceType` (required non-blank for `FILTERED`), and `httpMethod`
+          (`GET` or `POST` for `GENERAL`). `requestAttributes` is always
+          validated regardless of `url` or `beanName`, forbidding `${...}`
+          placeholders in keys, bare `${subject}`, invalid `resource.*` paths,
+          and subject references other than built-in attributes or declared
+          `HEADER`/`TOKEN` PIPs.
+        - `MAPPING` validates outer keys of `productMapping` and
+          `customMapping` as built-in subject attributes or declared
+          `HEADER`/`TOKEN` PIPs.
+        - Extension fields (`query`, `body`, `timeoutSeconds`, `response`, and
+          `headers` as a JSON object) are refused with `FORM_NOT_EXECUTABLE`.
       additionalProperties: true
       required: [name]
       properties:

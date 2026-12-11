@@ -58,18 +58,33 @@ keeps the members it does not know that the stored policy set, policy, rule, or 
 held; it drops the unknown members the body sends. A `PUT` that leaves the stored values as they are changes nothing
 that v3 serves, its time included.
 
-A `PUT` that breaks a rule of the body answers 400 and stores nothing. The `errors` of the answer hold one error for
-each refused record, member, or ID, with the code `FORMAT_INVALID` or `DUPLICATE_ELEMENT`, and the ID of the policy or
-the name of the declaration in `element` where the error concerns one. An error without `element` names the record by
-its index in the body, as in `record 0: reason: the object has two members of this name`. The body is refused when:
+A `PUT` that breaks a validation rule answers 400 and stores nothing. The `errors` of the answer hold every error
+reported for the write, with the code `ELEMENT_UNREADABLE`, `FORM_NOT_EXECUTABLE`, `PIP_NOT_DECLARED`,
+`DUPLICATE_ELEMENT`, `FORMAT_INVALID`, or `LIMIT_EXCEEDED`, and the ID of the policy set, policy, or rule, or the name
+of the declaration in `element` where the error concerns one. A record-level error without `element` names the record
+by its index in the body, as in `record 0: reason: the object has two members of this name`; whole-body errors and
+tenant or installation `LIMIT_EXCEEDED` errors carry neither `element` nor a `record <i>:` prefix. Upload PIP
+declarations before policy sets that reference them. A write is refused when:
 
 - a record lacks a required member, holds a member of the wrong type, or has an `id` that is not a UUID;
 - two records build one ID, or two declarations share a name;
 - a policy set, policy, or rule the `PUT` writes has the ID of one of the same kind that another policy set of the
-  tenant holds, or a declaration's name is declared in another domain of the tenant. A `PUT` that only removes
-  elements is not refused for such an ID;
+  tenant holds, or a declaration's name is declared in another domain of the tenant;
 - a string holds `\u0000` or a `\u` escape of a lone surrogate, an object holds two members of one name, or a number
-  is one PostgreSQL `numeric` refuses or takes more than 64 characters in the form PostgreSQL stores.
+  is one PostgreSQL `numeric` refuses or takes more than 64 characters in the form PostgreSQL stores;
+- a written policy set or PIP declaration fails or is isolated by the policy reader (`ELEMENT_UNREADABLE`), carries an
+  unsupported form such as invalid condition syntax, unsupported JSONPath, nested `iterate`, or PIP extension fields
+  `query`, `body`, `timeoutSeconds`, `response`, or object `headers` (`FORM_NOT_EXECUTABLE`), or references a PIP not
+  declared in the tenant configuration (`PIP_NOT_DECLARED`);
+- a written PIP declaration breaks the semantic rules in [`api/openapi.yaml`](api/openapi.yaml) (`FORMAT_INVALID`,
+  `PIP_NOT_DECLARED`, or `FORM_NOT_EXECUTABLE`);
+- a written policy set nests deeper than 8 levels or holds a target or condition longer than 65,536 characters
+  (`LIMIT_EXCEEDED`);
+- the write grows the tenant past 50,000 elements or 16 MiB stored JSON, or grows the installation past 150,000
+  elements or 64 MiB stored JSON (`LIMIT_EXCEEDED`).
+
+A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, or installation limits. Removing
+or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
 
 A `PUT` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
@@ -204,10 +219,13 @@ claim in place. The database does not take the policies over:
 
 1. Before `helm upgrade`, list the domains with `GET /authz-policy-admin/hash`,
    and save each domain with `GET` on its
-   `/access/v1/simplifiedPolicies/domainPolicies/{domainName}` and
-   `/access/v1/simplifiedPolicies/domainPIPs/{domainName}`.
-2. After it, `PUT` each saved body back to the same path. The service checks each body, and v0.1.0 took any array:
-   a refused `PUT` names what it refused in `errors`. Fix the body and send it again.
+   `/access/v1/simplifiedPolicies/domainPIPs/{domainName}` and
+   `/access/v1/simplifiedPolicies/domainPolicies/{domainName}`.
+2. After it, `PUT` every saved `domainPIPs` body first and then every saved
+   `domainPolicies` body back to the same path, so policy validation finds
+   every declared PIP. The service checks each body, and v0.1.0 took any array:
+   a refused `PUT` names what it refused in `errors`. Fix the body and send it
+   again.
 3. Delete the claim:
 
    ```bash

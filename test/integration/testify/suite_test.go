@@ -127,18 +127,16 @@ func (s *RuntimeSuite) SetupSuite() {
 		return nil
 	})
 
+	s.SetupStep("setup.pip_upload", func() error {
+		return UploadPIPsToACStub(s.cfg.ACStubURL, DefaultE2EPIPs(s.cfg.PIPStubInternalURL), s.currentRequestID())
+	})
+
 	s.SetupStep("setup.policy_upload", func() error {
 		policies, err := os.ReadFile("testdata/runtime-simplified-policies.json")
 		if err != nil {
 			return err
 		}
 		return UploadPoliciesToACStub(s.cfg.ACStubURL, policies, s.currentRequestID())
-	})
-
-	s.SetupStep("setup.pip_upload", func() error {
-		pips := fmt.Sprintf(`[{"name":"subject.allowedCustomers","url":"%s/api/v1/pip/allowed","requestAttributes":{"resourceType":"Customer"}}]`,
-			s.cfg.PIPStubInternalURL)
-		return UploadPIPsToACStub(s.cfg.ACStubURL, []byte(pips), s.currentRequestID())
 	})
 
 	s.SetupStep("setup.wait_for_agent", func() error {

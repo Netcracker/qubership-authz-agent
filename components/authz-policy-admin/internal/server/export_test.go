@@ -276,16 +276,16 @@ func TestV3PIPs_MergesMappingPIPsPerTenant(t *testing.T) {
 	for _, w := range []struct{ path, body string }{
 		{pipsPath + "billing?tenant_id=t1", `[
 		  {"name":"subject.a","pipType":"TOKEN","claim":"a"},
-		  {"name":"subject.map.billing","pipType":"MAPPING","productMapping":{"roles":{"ADMIN":["p2","p1"]}},"customMapping":{"roles":{"ADMIN":["c1"]}}},
-		  {"name":"subject.map.empty","pipType":"MAPPING"}
+		  {"name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":["p2","p1"]}},"customMapping":{"subject.roles":{"ADMIN":["c1"]}}},
+		  {"name":"subject.permissions.empty","pipType":"MAPPING"}
 		]`},
 		{pipsPath + "orders?tenant_id=t1", `[
 		  {"name":"subject.z","pipType":"TOKEN","claim":"z"},
-		  {"name":"subject.map.orders","pipType":"MAPPING","productMapping":{"roles":{"ADMIN":["p1","p3"],"USER":["u1"]}},"customMapping":{}}
+		  {"name":"subject.permissions.orders","pipType":"MAPPING","productMapping":{"subject.roles":{"ADMIN":["p1","p3"],"USER":["u1"]}},"customMapping":{}}
 		]`},
 		{pipsPath + "billing?tenant_id=t2", `[
 		  {"name":"subject.only","pipType":"TOKEN","claim":"only"},
-		  {"name":"subject.map.t2empty","pipType":"MAPPING","productMapping":{}}
+		  {"name":"subject.permissions.t2empty","pipType":"MAPPING","productMapping":{}}
 		]`},
 	} {
 		if rec := request(t, mux, http.MethodPut, w.path, w.body); rec.Code != http.StatusCreated {
@@ -295,15 +295,15 @@ func TestV3PIPs_MergesMappingPIPsPerTenant(t *testing.T) {
 
 	// GET domainPIPs keeps returning the individual MAPPING declarations.
 	gotDomain := request(t, mux, http.MethodGet, pipsPath+"billing?tenant_id=t1", "")
-	if gotDomain.Code != http.StatusOK || !strings.Contains(gotDomain.Body.String(), `"name":"subject.map.billing"`) ||
-		!strings.Contains(gotDomain.Body.String(), `"name":"subject.map.empty"`) {
+	if gotDomain.Code != http.StatusOK || !strings.Contains(gotDomain.Body.String(), `"name":"subject.permissions.billing"`) ||
+		!strings.Contains(gotDomain.Body.String(), `"name":"subject.permissions.empty"`) {
 		t.Errorf("GET domainPIPs t1/billing = %d %s, want both MAPPING PIPs individually", gotDomain.Code, gotDomain.Body)
 	}
 
 	served := v3(t, mux, v3PIPsPath)
 	want := `[
 	  {"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"a","cacheable":false,"tenantId":"t1"},
-	  {"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{"roles":{"ADMIN":["p1","p2","p3"],"USER":["u1"]}},"customMapping":{"roles":{"ADMIN":["c1"]}},"cacheable":true,"tenantId":"t1"},
+	  {"name":"subject.permissions","pipType":"MAPPING","type":"UUID","productMapping":{"subject.roles":{"ADMIN":["p1","p2","p3"],"USER":["u1"]}},"customMapping":{"subject.roles":{"ADMIN":["c1"]}},"cacheable":true,"tenantId":"t1"},
 	  {"name":"subject.z","pipType":"TOKEN","type":"UUID","domain":"orders","claim":"z","cacheable":false,"tenantId":"t1"},
 	  {"name":"subject.only","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"only","cacheable":false,"tenantId":"t2"}
 	]`
@@ -340,6 +340,18 @@ func (discardWarnings) Warnf(string, ...any) {}
 // PERMISSION_SCOPE declaration by its own rule.
 func TestV3_TheAgentReadsWhatItServes(t *testing.T) {
 	mux := newTestServer(t)
+	pips := `[
+	  {"name":"subject.tenantId","pipType":"TOKEN","type":"UUID","claim":"tenant_id"},
+	  {"name":"subject.header","pipType":"HEADER","type":"UUID","header":"X-Org-Id"},
+	  {"name":"subject.general","pipType":"GENERAL","type":"JSON","url":"http://pip:8090","httpMethod":"POST",
+	   "jsonPath":"$.value","requestAttributes":{"resourceType":"Invoice"}},
+	  {"name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","type":"UUID","url":"http://pip:8090","cacheable":true,
+	   "cachePeriod":1}
+	]`
+	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", pips); rec.Code != http.StatusCreated {
+		t.Fatalf("PUT PIPs = %d %s", rec.Code, rec.Body)
+	}
+
 	records := `[
 	  {"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]},
 	  {"component":"billing","resourceType":"Invoice","operation":"UPDATE","roles":["ROLE_ADMIN"],
@@ -374,17 +386,6 @@ func TestV3_TheAgentReadsWhatItServes(t *testing.T) {
 		}
 	}
 
-	pips := `[
-	  {"name":"subject.token","pipType":"TOKEN","type":"UUID","claim":"tenant_id"},
-	  {"name":"subject.header","pipType":"HEADER","type":"UUID","header":"X-Org-Id"},
-	  {"name":"subject.general","pipType":"GENERAL","type":"JSON","url":"http://pip:8090","httpMethod":"POST",
-	   "jsonPath":"$.value","requestAttributes":{"resourceType":"Invoice"}},
-	  {"name":"subject.scope","pipType":"PERMISSION_SCOPE","type":"UUID","url":"http://pip:8090","cacheable":true,
-	   "cachePeriod":1}
-	]`
-	if rec := request(t, mux, http.MethodPut, pipsPath+"billing", pips); rec.Code != http.StatusCreated {
-		t.Fatalf("PUT PIPs = %d %s", rec.Code, rec.Body)
-	}
 	converted, err := acconfig.ConvertPIPs(request(t, mux, http.MethodGet, v3PIPsPath, "").Body.Bytes(), discardWarnings{})
 	if err != nil {
 		t.Fatalf("ConvertPIPs: %v", err)
@@ -393,7 +394,7 @@ func TestV3_TheAgentReadsWhatItServes(t *testing.T) {
 	for _, p := range converted {
 		names = append(names, p.Name)
 	}
-	if want := []string{"subject.general", "subject.header", "subject.token"}; !slices.Equal(names, want) {
+	if want := []string{"subject.general", "subject.header", "subject.tenantId"}; !slices.Equal(names, want) {
 		t.Errorf("converted PIP names = %q, want %q", names, want)
 	}
 }
