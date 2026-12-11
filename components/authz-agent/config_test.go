@@ -15,34 +15,62 @@
 package main
 
 import (
+	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/internal/pips"
 )
 
-func fromMap(values map[string]string) lookup {
-	return func(key, fallback string) string {
-		if v, ok := values[key]; ok {
-			return v
-		}
-		return fallback
+// environ turns values into the entries of an environment, NAME=value, in the
+// order of their names.
+func environ(values map[string]string) []string {
+	var entries []string
+	for name, value := range values {
+		entries = append(entries, name+"="+value)
 	}
+	slices.Sort(entries)
+	return entries
+}
+
+// mustLoad is loadConfig over values; a refused value fails the test.
+func mustLoad(t *testing.T, values map[string]string) config {
+	t.Helper()
+	cfg, err := loadConfig(environ(values))
+	if err != nil {
+		t.Fatalf("loadConfig(%v) error = %v, want none", values, err)
+	}
+	return cfg
+}
+
+// refusal is the error of loadConfig over values; a configuration that
+// loadConfig accepts fails the test.
+func refusal(t *testing.T, values map[string]string) string {
+	t.Helper()
+	_, err := loadConfig(environ(values))
+	if err == nil {
+		t.Fatalf("loadConfig(%v) error = nil, want a refusal", values)
+	}
+	return err.Error()
 }
 
 // TestLoadConfig_EnvironmentOnly: the settings come from the environment
 // keys, with the service defaults behind them.
 func TestLoadConfig_EnvironmentOnly(t *testing.T) {
-	cfg := loadConfig(fromMap(map[string]string{}))
+	cfg := mustLoad(t, map[string]string{})
 	if cfg.Addr != "0.0.0.0:8181" || cfg.PublicAddr != "0.0.0.0:8080" {
 		t.Fatalf("default addresses: %+v", cfg)
 	}
-	cfg = loadConfig(fromMap(map[string]string{
-		"authz.http.addr":   ":9090",
-		"authz.public.addr": ":9091",
-	}))
+	cfg = mustLoad(t, map[string]string{
+		"AUTHZ_HTTP_ADDR":   ":9090",
+		"AUTHZ_PUBLIC_ADDR": ":9091",
+	})
 	if cfg.Addr != ":9090" || cfg.PublicAddr != ":9091" {
 		t.Fatalf("addresses from env: %+v", cfg)
 	}
@@ -51,9 +79,9 @@ func TestLoadConfig_EnvironmentOnly(t *testing.T) {
 // TestLoadConfig_LoopsOnTheServicesOwn: on its own the service takes its
 // files from their default paths and leaves the address of every service
 // it calls empty, which keeps the policy pull and the realm lookup off;
-// each key of the loops is read with the spellings the pap-client accepted.
+// each key of the loops is read from its variable.
 func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
-	cfg := loadConfig(fromMap(map[string]string{}))
+	cfg := mustLoad(t, map[string]string{})
 	wantAuthn := authn.Config{File: "/etc/authz/trusted-providers.json", Required: true, HTTPTimeout: 5 * time.Second, HTTPRetries: 3,
 		TenantManagerURL: "", ReloadInterval: 30 * time.Second}
 	if cfg.Authn != wantAuthn {
@@ -68,20 +96,20 @@ func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
 	if cfg.M2M != wantM2M {
 		t.Errorf("default m2m = %+v, want %+v", cfg.M2M, wantM2M)
 	}
-	cfg = loadConfig(fromMap(map[string]string{
-		"authz.trusted.providers.file":            "/p.json",
-		"authz.jwks.bootstrap.required":           "off",
-		"authz.jwks.http.timeout":                 "2",
-		"authz.jwks.http.retries":                 "20",
-		"authz.trusted.providers.reload.interval": "0",
-		"authz.tenant.manager.url":                "http://tm:8080",
-		"authz.pap.client.source.url":             "http://policy-admin:18090/",
-		"authz.pap.client.pull.interval":          "2",
-		"authz.m2m.token.url":                     "http://idp/token",
-		"authz.m2m.client.id.file":                "/id",
-		"authz.m2m.client.secret.file":            "/secret",
-		"authz.m2m.renew.before.seconds":          "30",
-	}))
+	cfg = mustLoad(t, map[string]string{
+		"AUTHZ_TRUSTED_PROVIDERS_FILE":            "/p.json",
+		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":           "false",
+		"AUTHZ_JWKS_HTTP_TIMEOUT":                 "2",
+		"AUTHZ_JWKS_HTTP_RETRIES":                 "20",
+		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": "0",
+		"AUTHZ_TENANT_MANAGER_URL":                "http://tm:8080",
+		"AUTHZ_PAP_CLIENT_SOURCE_URL":             "http://policy-admin:18090/",
+		"AUTHZ_PAP_CLIENT_PULL_INTERVAL":          "2",
+		"AUTHZ_M2M_TOKEN_URL":                     "http://idp/token",
+		"AUTHZ_M2M_CLIENT_ID_FILE":                "/id",
+		"AUTHZ_M2M_CLIENT_SECRET_FILE":            "/secret",
+		"AUTHZ_M2M_RENEW_BEFORE_SECONDS":          "30",
+	})
 	if cfg.Authn.File != "/p.json" || cfg.Authn.Required || cfg.Authn.HTTPTimeout != 2*time.Second || cfg.Authn.HTTPRetries != 20 ||
 		cfg.Authn.ReloadInterval != 0 || cfg.Authn.TenantManagerURL != "http://tm:8080" {
 		t.Errorf("trusted providers from env = %+v", cfg.Authn)
@@ -99,34 +127,373 @@ func TestLoadConfig_LoopsOnTheServicesOwn(t *testing.T) {
 // AUTHZ_TRUSTED_PROVIDERS_FILE runs the service without trusted providers,
 // so loadConfig keeps it empty rather than taking the default path.
 func TestLoadConfig_EmptyProvidersFileStaysEmpty(t *testing.T) {
-	cfg := loadConfig(fromMap(map[string]string{"authz.trusted.providers.file": ""}))
+	cfg := mustLoad(t, map[string]string{"AUTHZ_TRUSTED_PROVIDERS_FILE": ""})
 	if cfg.Authn.File != "" {
-		t.Errorf("loadConfig() with authz.trusted.providers.file empty: Authn.File = %q, want empty", cfg.Authn.File)
+		t.Errorf("loadConfig() with AUTHZ_TRUSTED_PROVIDERS_FILE empty: Authn.File = %q, want empty", cfg.Authn.File)
 	}
 }
 
-// TestLoadConfig_NetcrackerTokenFileIsFixed: the agent's token file of ADR-0096
-// has no setting, so no key moves it and no empty key clears it.
-func TestLoadConfig_NetcrackerTokenFileIsFixed(t *testing.T) {
-	for _, value := range []string{"/t", ""} {
-		cfg := loadConfig(func(string, string) string { return value })
-		if got, want := cfg.M2M.TokenFile, "/var/run/secrets/tokens/netcracker/token"; got != want {
-			t.Errorf("loadConfig with every key set to %q: TokenFile = %q, want %q", value, got, want)
+// eachURL ends an error that refuses a URL: the URL form, stated once after
+// every refusal.
+const eachURL = "; each URL setting expects an http or https URL with a host, a port from 1 to 65535 if it has one, " +
+	"and no user, query, or fragment, in the characters RFC 3986 allows"
+
+func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
+	for _, tt := range []struct {
+		name, key, value, want string
+	}{
+		{"a unit after the seconds", "AUTHZ_PAP_CLIENT_PULL_INTERVAL", "2s",
+			`AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
+		{"a fraction of a second", "AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", "1.5",
+			`AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL="1.5": expected an integer number of seconds from 0 to 9223372036`},
+		{"a space before the seconds", "AUTHZ_JWKS_HTTP_TIMEOUT", " 5",
+			`AUTHZ_JWKS_HTTP_TIMEOUT=" 5": expected an integer number of seconds from 1 to 9223372036`},
+		{"seconds below the minimum", "AUTHZ_JWKS_HTTP_TIMEOUT", "0",
+			`AUTHZ_JWKS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
+		{"negative seconds", "AUTHZ_M2M_RENEW_BEFORE_SECONDS", "-1",
+			`AUTHZ_M2M_RENEW_BEFORE_SECONDS="-1": expected an integer number of seconds from 0 to 9223372036`},
+		{"more seconds than a duration holds", "AUTHZ_PAP_CLIENT_PULL_INTERVAL", "9223372037",
+			`AUTHZ_PAP_CLIENT_PULL_INTERVAL="9223372037": expected an integer number of seconds from 0 to 9223372036`},
+		{"an entitlements timeout without an entitlements URL", "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT", "0",
+			`AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036`},
+		{"a count below the minimum", "AUTHZ_JWKS_HTTP_RETRIES", "0",
+			`AUTHZ_JWKS_HTTP_RETRIES="0": expected an integer from 1 to 100`},
+		{"a count in words", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "three",
+			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="three": expected an integer from 1 to 100`},
+		{"a count above the maximum", "AUTHZ_JWKS_HTTP_RETRIES", "101",
+			`AUTHZ_JWKS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
+		{"an entitlements count above the maximum", "AUTHZ_ENTITLEMENTS_HTTP_RETRIES", "101",
+			`AUTHZ_ENTITLEMENTS_HTTP_RETRIES="101": expected an integer from 1 to 100`},
+		{"a count above the range of int", "AUTHZ_JWKS_HTTP_RETRIES", "9223372036854775808",
+			`AUTHZ_JWKS_HTTP_RETRIES="9223372036854775808": expected an integer from 1 to 100`},
+		{"yes for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "yes",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="yes": expected true or false`},
+		{"1 for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "1",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="1": expected true or false`},
+		{"on for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "on",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="on": expected true or false`},
+		{"0 for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "0",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="0": expected true or false`},
+		{"no for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "no",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="no": expected true or false`},
+		{"off for a boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "off",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="off": expected true or false`},
+		{"a misspelled boolean", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "ture",
+			`AUTHZ_JWKS_BOOTSTRAP_REQUIRED="ture": expected true or false`},
+		{"an unknown log level", "LOG_LEVEL", "verbose",
+			`LOG_LEVEL="verbose": expected one of debug, info, warn, error, fatal`},
+		{"a space before the log level", "LOG_LEVEL", " info",
+			`LOG_LEVEL=" info": expected one of debug, info, warn, error, fatal`},
+		{"a listen address without a port", "AUTHZ_PUBLIC_ADDR", "bogus",
+			`AUTHZ_PUBLIC_ADDR="bogus": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8080`},
+		{"a negative port", "AUTHZ_HTTP_ADDR", "0.0.0.0:-1",
+			`AUTHZ_HTTP_ADDR="0.0.0.0:-1": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8181`},
+		{"a port above 65535", "AUTHZ_HTTP_ADDR", ":65536",
+			`AUTHZ_HTTP_ADDR=":65536": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8181`},
+		{"a port by its service name", "AUTHZ_PUBLIC_ADDR", ":http",
+			`AUTHZ_PUBLIC_ADDR=":http": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8080`},
+		{"a port with a plus sign", "AUTHZ_PUBLIC_ADDR", ":+80",
+			`AUTHZ_PUBLIC_ADDR=":+80": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8080`},
+		{"a space before the listen address", "AUTHZ_PUBLIC_ADDR", " 0.0.0.0:8080",
+			`AUTHZ_PUBLIC_ADDR=" 0.0.0.0:8080": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8080`},
+		{"an empty port", "AUTHZ_PUBLIC_ADDR", "0.0.0.0:",
+			`AUTHZ_PUBLIC_ADDR="0.0.0.0:": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8080`},
+		{"four numbers that are no IP address", "AUTHZ_PUBLIC_ADDR", "999.1.1.1:8080",
+			`AUTHZ_PUBLIC_ADDR="999.1.1.1:8080": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8080`},
+		{"a host name label that ends in a hyphen", "AUTHZ_HTTP_ADDR", "agent-.local:8181",
+			`AUTHZ_HTTP_ADDR="agent-.local:8181": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8181`},
+		{"a host name label that starts with a hyphen", "AUTHZ_HTTP_ADDR", "-agent.local:8181",
+			`AUTHZ_HTTP_ADDR="-agent.local:8181": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8181`},
+		{"a host name with an empty label", "AUTHZ_HTTP_ADDR", "agent..local:8181",
+			`AUTHZ_HTTP_ADDR="agent..local:8181": expected <host>:<port>, where the host is empty, an IP address, or a host name, and the port is from 0 to 65535, such as 0.0.0.0:8181`},
+		{"a URL without a scheme", "AUTHZ_TENANT_MANAGER_URL", "tenant-manager:8080",
+			`AUTHZ_TENANT_MANAGER_URL has no http or https scheme` + eachURL},
+		{"a path with no scheme", "AUTHZ_M2M_TOKEN_URL", "/auth/realms/cloud-common/protocol/openid-connect/token",
+			`AUTHZ_M2M_TOKEN_URL has no http or https scheme` + eachURL},
+		{"a URL with an empty host", "AUTHZ_M2M_TOKEN_URL", "http://:8080/token",
+			`AUTHZ_M2M_TOKEN_URL has no host` + eachURL},
+		{"a URL of another scheme", "AUTHZ_PAP_CLIENT_SOURCE_URL", "ftp://authz-policy-admin",
+			`AUTHZ_PAP_CLIENT_SOURCE_URL has no http or https scheme` + eachURL},
+		{"a URL with a query", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080?x=1",
+			`AUTHZ_ENTITLEMENTS_URL has a query` + eachURL},
+		{"a URL that ends in a fragment mark", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:8080#",
+			`AUTHZ_TENANT_MANAGER_URL has a fragment` + eachURL},
+		{"a URL with a user and a password", "AUTHZ_TENANT_MANAGER_URL", "http://user:s3cret@tenant-manager:8080",
+			`AUTHZ_TENANT_MANAGER_URL has a user` + eachURL},
+		{"a password before the host with no scheme", "AUTHZ_TENANT_MANAGER_URL", "svc:s3cret@tenant-manager:8080",
+			`AUTHZ_TENANT_MANAGER_URL has no http or https scheme` + eachURL},
+		{"a URL port that is not a number", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:abc",
+			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL (invalid port ":abc" after host)` + eachURL},
+		{"a URL port above 65535", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:65536",
+			`AUTHZ_TENANT_MANAGER_URL has a port outside 1 to 65535` + eachURL},
+		{"URL port 0", "AUTHZ_M2M_TOKEN_URL", "https://idp:0/token",
+			`AUTHZ_M2M_TOKEN_URL has a port outside 1 to 65535` + eachURL},
+		{"a space before a URL", "AUTHZ_ENTITLEMENTS_URL", " http://entitlements:8080",
+			`AUTHZ_ENTITLEMENTS_URL has " " at position 1, which RFC 3986 does not allow` + eachURL},
+		{"a space after a URL path", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080/ ",
+			`AUTHZ_ENTITLEMENTS_URL has " " at position 26, which RFC 3986 does not allow` + eachURL},
+		{"a space inside a URL path", "AUTHZ_PAP_CLIENT_SOURCE_URL", "http://authz-policy-admin:18090/a b",
+			`AUTHZ_PAP_CLIENT_SOURCE_URL has " " at position 34, which RFC 3986 does not allow` + eachURL},
+		{"a letter outside ASCII in a URL path", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080/caf\u00e9",
+			"AUTHZ_ENTITLEMENTS_URL has \"\u00e9\" at position 29, which RFC 3986 does not allow" + eachURL},
+		{"a placeholder left in a URL", "AUTHZ_PAP_CLIENT_SOURCE_URL", "http://${PAP_HOST}:8080",
+			`AUTHZ_PAP_CLIENT_SOURCE_URL has "{" at position 9, which RFC 3986 does not allow` + eachURL},
+		{"a URL of spaces", "AUTHZ_ENTITLEMENTS_URL", "   ",
+			`AUTHZ_ENTITLEMENTS_URL has " " at position 1, which RFC 3986 does not allow` + eachURL},
+		{"a space in the password of a URL", "AUTHZ_TENANT_MANAGER_URL", "http://svc:pa ss@tenant-manager:8080",
+			`AUTHZ_TENANT_MANAGER_URL has a character that RFC 3986 does not allow at position 14` + eachURL},
+		{"a scheme that starts with a digit", "AUTHZ_TENANT_MANAGER_URL", "1http://tm",
+			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL (first path segment in URL cannot contain colon)` + eachURL},
+		{"a URL with a user that does not parse", "AUTHZ_TENANT_MANAGER_URL", "http://svc:s3cret@[::1",
+			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL` + eachURL},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := refusal(t, map[string]string{tt.key: tt.value}); got != tt.want {
+				t.Errorf("loadConfig() with %s=%q refused with %q, want %q", tt.key, tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_ReadsAnAcceptedValue(t *testing.T) {
+	for _, tt := range []struct {
+		name, key, value string
+		read             func(config) any
+		want             any
+	}{
+		{"the minimum of a timeout", "AUTHZ_JWKS_HTTP_TIMEOUT", "1",
+			func(c config) any { return c.Authn.HTTPTimeout }, time.Second},
+		{"zero seconds where zero is allowed", "AUTHZ_PAP_CLIENT_PULL_INTERVAL", "0",
+			func(c config) any { return c.Pull.Interval }, time.Duration(0)},
+		{"the most seconds a duration holds", "AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL", "9223372036",
+			func(c config) any { return c.Authn.ReloadInterval }, 9223372036 * time.Second},
+		{"seconds with a plus sign", "AUTHZ_M2M_RENEW_BEFORE_SECONDS", "+30",
+			func(c config) any { return c.M2M.RenewBefore }, 30 * time.Second},
+		{"the minimum of a count", "AUTHZ_JWKS_HTTP_RETRIES", "1",
+			func(c config) any { return c.Authn.HTTPRetries }, 1},
+		{"false in capitals", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "FALSE",
+			func(c config) any { return c.Authn.Required }, false},
+		{"true in mixed case", "AUTHZ_JWKS_BOOTSTRAP_REQUIRED", "True",
+			func(c config) any { return c.Authn.Required }, true},
+		{"port 0, which picks a free port", "AUTHZ_HTTP_ADDR", "127.0.0.1:0",
+			func(c config) any { return c.Addr }, "127.0.0.1:0"},
+		{"the highest port with no host", "AUTHZ_PUBLIC_ADDR", ":65535",
+			func(c config) any { return c.PublicAddr }, ":65535"},
+		{"an IPv6 listen address", "AUTHZ_PUBLIC_ADDR", "[::1]:8080",
+			func(c config) any { return c.PublicAddr }, "[::1]:8080"},
+		{"a host name", "AUTHZ_HTTP_ADDR", "localhost:8181",
+			func(c config) any { return c.Addr }, "localhost:8181"},
+		{"a host name of several labels", "AUTHZ_HTTP_ADDR", "authz-agent.default.svc:8181",
+			func(c config) any { return c.Addr }, "authz-agent.default.svc:8181"},
+		{"an https URL with its scheme in capitals", "AUTHZ_TENANT_MANAGER_URL", "HTTPS://tenant-manager.example.com",
+			func(c config) any { return c.Authn.TenantManagerURL }, "HTTPS://tenant-manager.example.com"},
+		{"a URL with the highest port", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:65535",
+			func(c config) any { return c.Authn.TenantManagerURL }, "http://tenant-manager:65535"},
+		{"a URL with port 1", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:1",
+			func(c config) any { return c.Authn.TenantManagerURL }, "http://tenant-manager:1"},
+		{"a URL with an IPv6 host", "AUTHZ_M2M_TOKEN_URL", "http://[::1]:8080/token",
+			func(c config) any { return c.M2M.TokenURL }, "http://[::1]:8080/token"},
+		{"a URL with a percent-encoded space in its path", "AUTHZ_PAP_CLIENT_SOURCE_URL", "http://authz-policy-admin:18090/a%20b",
+			func(c config) any { return c.Pull.SourceURL }, "http://authz-policy-admin:18090/a%20b"},
+		{"the largest count", "AUTHZ_JWKS_HTTP_RETRIES", "100",
+			func(c config) any { return c.Authn.HTTPRetries }, 100},
+		{"a host name that ends in a dot", "AUTHZ_PUBLIC_ADDR", "localhost.:0",
+			func(c config) any { return c.PublicAddr }, "localhost.:0"},
+		{"a URL path with every character RFC 3986 allows there", "AUTHZ_PAP_CLIENT_SOURCE_URL",
+			"http://authz-policy-admin:18090/AZaz09-._~!$&'()*+,;=:@%2F",
+			func(c config) any { return c.Pull.SourceURL }, "http://authz-policy-admin:18090/AZaz09-._~!$&'()*+,;=:@%2F"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.read(mustLoad(t, map[string]string{tt.key: tt.value})); got != tt.want {
+				t.Errorf("loadConfig() with %s=%q read %v, want %v", tt.key, tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfig_TakesALogLevelInCapitals(t *testing.T) {
+	mustLoad(t, map[string]string{"LOG_LEVEL": "INFO"})
+}
+
+// LOG_LEVEL_PACKAGE_AUTHZ-AGENT is among the other names because configloader,
+// through which the platform logger reads the level, nests it under the key of
+// LOG_LEVEL and then returns no value for LOG_LEVEL.
+func TestLoadConfig_ChecksTheLogLevelUnderLOG_LEVELAlone(t *testing.T) {
+	got := refusal(t, map[string]string{
+		"LOG_LEVEL":                     "verbose",
+		"LOGGING_LEVEL_ROOT":            "verbose",
+		"log_level":                     "verbose",
+		"LOG_LEVEL_X":                   "verbose",
+		"LOG_LEVEL_PACKAGE_AUTHZ-AGENT": "verbose",
+		"LOGGING_LEVEL_AUTHZ-AGENT":     "verbose",
+	})
+	if want := `LOG_LEVEL="verbose": expected one of debug, info, warn, error, fatal`; got != want {
+		t.Errorf("loadConfig() with LOG_LEVEL and five other log level names set to verbose refused with %q, want %q", got, want)
+	}
+}
+
+func TestLoadConfig_RefusesAnAUTHZ_VariableThatIsNoSetting(t *testing.T) {
+	_, err := loadConfig([]string{
+		"AUTHZ_HTTP_ADDR=127.0.0.1:0",
+		"authz_jwks_http_timeout=0",
+		"Authz_Pap_Client_Pull_Interval=30",
+		"AUTHZ_PAP_CLIENT_PULL_INTERVALS=30",
+		"AUTHZ_PAP_CLIENT_TOKEN_FILE=/var/run/secrets/tokens/netcracker/token",
+		"AUTHZ_UNKNOWN=1",
+		"AUTHZ_UNKNOWN=2",
+		"AUTHZ_EMPTY=",
+		"AUTHZ_AGENT_SERVICE_HOST=10.0.0.1",
+		"authz_agent_service_port=8080",
+		"AUTHZ_AGENT_SERVICE=10.0.0.1",
+		"AUTHZ_AGENT_PORT=tcp://10.0.0.1:8080",
+		"AUTHZ_AGENT_PORT_8080_TCP_ADDR=10.0.0.1",
+		"AUTHZ_AGENT_PORTS=8080",
+		"AUTHZ_POLICY_ADMIN_LOG_LEVEL=debug",
+		"authz_policy_admin_port_name=web",
+		"authz_policy_admin_data_dir=/data",
+		"AUTHZ_POLICY_ADMINISTRATOR=1",
+		"XAUTHZ_UNKNOWN=1",
+		"AUTHZ=1",
+	})
+	if err == nil {
+		t.Fatal("loadConfig() error = nil, want a refusal of the AUTHZ_ variables that are no setting")
+	}
+	got := strings.Split(err.Error(), "; ")
+	other := "a setting's name, or a name that contains _SERVICE_ or _PORT_, ends in _PORT, or begins with AUTHZ_POLICY_ADMIN_"
+	want := []string{
+		"AUTHZ_AGENT_PORTS is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_AGENT_SERVICE is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_EMPTY is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_PAP_CLIENT_PULL_INTERVALS is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_PAP_CLIENT_TOKEN_FILE is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_POLICY_ADMINISTRATOR is set, but the agent has no setting of this name: expected " + other,
+		"AUTHZ_UNKNOWN is set, but the agent has no setting of this name: expected " + other,
+		"Authz_Pap_Client_Pull_Interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL",
+		"authz_jwks_http_timeout is set, but the agent has no setting of this name: expected AUTHZ_JWKS_HTTP_TIMEOUT",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("loadConfig() refusals =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The second entry of a name stays unread, as it does for os.Getenv; an
+// environment from os.Environ holds no such entry.
+func TestLoadConfig_ReadsTheFirstEntryOfAName(t *testing.T) {
+	cfg, err := loadConfig([]string{"AUTHZ_HTTP_ADDR=127.0.0.1:1", "AUTHZ_HTTP_ADDR=127.0.0.1:2"})
+	if err != nil {
+		t.Fatalf("loadConfig() with AUTHZ_HTTP_ADDR set twice: %v", err)
+	}
+	if want := "127.0.0.1:1"; cfg.Addr != want {
+		t.Errorf("loadConfig() with AUTHZ_HTTP_ADDR=127.0.0.1:1 and then 127.0.0.1:2: Addr = %q, want %q", cfg.Addr, want)
+	}
+}
+
+func TestLoadConfig_EmptyValuesTakeTheDefaults(t *testing.T) {
+	empty := map[string]string{
+		"AUTHZ_JWKS_BOOTSTRAP_REQUIRED":           "",
+		"AUTHZ_JWKS_HTTP_TIMEOUT":                 "",
+		"AUTHZ_JWKS_HTTP_RETRIES":                 "",
+		"AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": "",
+		"AUTHZ_PAP_CLIENT_PULL_INTERVAL":          "",
+		"AUTHZ_M2M_RENEW_BEFORE_SECONDS":          "",
+		"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT":         "",
+		"AUTHZ_ENTITLEMENTS_HTTP_RETRIES":         "",
+		"LOG_LEVEL":                               "",
+		"AUTHZ_HTTP_ADDR":                         "",
+		"AUTHZ_PUBLIC_ADDR":                       "",
+		"AUTHZ_TENANT_MANAGER_URL":                "",
+		"AUTHZ_PAP_CLIENT_SOURCE_URL":             "",
+		"AUTHZ_ENTITLEMENTS_URL":                  "",
+		"AUTHZ_M2M_TOKEN_URL":                     "",
+	}
+	if got, want := mustLoad(t, empty), mustLoad(t, nil); got != want {
+		t.Errorf("loadConfig() with the variables empty = %+v, want the defaults %+v", got, want)
+	}
+}
+
+func TestLoadConfig_RefusesEveryInvalidValueInOneError(t *testing.T) {
+	got := refusal(t, map[string]string{
+		"AUTHZ_JWKS_HTTP_TIMEOUT":     "0",
+		"AUTHZ_TENANT_MANAGER_URL":    "1http://tm",
+		"AUTHZ_PAP_CLIENT_SOURCE_URL": "pap:8080",
+		"LOG_LEVEL":                   "verbose",
+		"AUTHZ_UNKNOWN":               "1",
+	})
+	want := `AUTHZ_JWKS_HTTP_TIMEOUT="0": expected an integer number of seconds from 1 to 9223372036; ` +
+		`AUTHZ_TENANT_MANAGER_URL does not parse as a URL (first path segment in URL cannot contain colon); ` +
+		`AUTHZ_PAP_CLIENT_SOURCE_URL has no http or https scheme; ` +
+		`LOG_LEVEL="verbose": expected one of debug, info, warn, error, fatal; ` +
+		`AUTHZ_UNKNOWN is set, but the agent has no setting of this name: expected a setting's name, ` +
+		`or a name that contains _SERVICE_ or _PORT_, ends in _PORT, or begins with AUTHZ_POLICY_ADMIN_` + eachURL
+	if got != want {
+		t.Errorf("loadConfig() with five invalid variables refused with\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestLoadConfig_PinsTheEntitlementsPIPOnlyWithAURL(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		values map[string]string
+		want   *pips.EntitlementsConfig
+	}{
+		{"no URL", map[string]string{"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": "2"}, nil},
+		{"an empty URL", map[string]string{"AUTHZ_ENTITLEMENTS_URL": ""}, nil},
+		{"a URL with a trailing slash", map[string]string{"AUTHZ_ENTITLEMENTS_URL": "http://entitlements-mock:8080/"},
+			&pips.EntitlementsConfig{URL: "http://entitlements-mock:8080", HTTPTimeoutSeconds: 5, HTTPRetries: 3}},
+		{"a URL with its timeout and retries", map[string]string{
+			"AUTHZ_ENTITLEMENTS_URL":          "http://entitlements-mock:8080",
+			"AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": "2",
+			"AUTHZ_ENTITLEMENTS_HTTP_RETRIES": "10",
+		}, &pips.EntitlementsConfig{URL: "http://entitlements-mock:8080", HTTPTimeoutSeconds: 2, HTTPRetries: 10}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mustLoad(t, tt.values).Pull.Entitlements; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("loadConfig(%v) entitlements = %+v, want %+v", tt.values, got, tt.want)
+			}
+		})
+	}
+}
+
+// agentVariables are the environment variables that loadConfig reads.
+func agentVariables() map[string]bool {
+	s := newSettings(nil)
+	s.config()
+	return s.read
+}
+
+// The settings table is the first table under "## Configuration" in
+// README.md; its first column holds the names of one row's variables.
+func TestSettingsTable_NamesEverySettingTheAgentReads(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(readme), "\n## Configuration\n")
+	if !found {
+		t.Fatal("README.md has no section ## Configuration")
+	}
+	var table []string
+	for _, line := range strings.Split(section, "\n") {
+		if strings.HasPrefix(line, "|") {
+			table = append(table, line)
+		} else if len(table) > 0 {
+			break
 		}
 	}
-}
-
-// TestLoadConfig_MalformedNumbersKeepTheDefaults: a duration, a count, or
-// a flag that does not parse keeps its default rather than switching a
-// loop off.
-func TestLoadConfig_MalformedNumbersKeepTheDefaults(t *testing.T) {
-	cfg := loadConfig(fromMap(map[string]string{
-		"authz.jwks.http.timeout":        "soon",
-		"authz.jwks.http.retries":        "0",
-		"authz.jwks.bootstrap.required":  "maybe",
-		"authz.pap.client.pull.interval": "-1",
-	}))
-	if cfg.Authn.HTTPTimeout != authn.DefaultHTTPTimeout || cfg.Authn.HTTPRetries != authn.DefaultHTTPRetries || !cfg.Authn.Required || cfg.Pull.Interval != pull.DefaultInterval {
-		t.Errorf("malformed values: %+v %+v, want the defaults", cfg.Authn, cfg.Pull)
+	var rows []string
+	for _, line := range table[min(2, len(table)):] {
+		quoted := strings.Split(strings.Split(line, "|")[1], "`")
+		for i := 1; i < len(quoted); i += 2 {
+			rows = append(rows, quoted[i])
+		}
+	}
+	var read []string
+	for name := range agentVariables() {
+		read = append(read, name)
+	}
+	slices.Sort(rows)
+	slices.Sort(read)
+	if !slices.Equal(rows, read) {
+		t.Errorf("settings table in README.md names\n%q\nwant the variables loadConfig reads\n%q", rows, read)
 	}
 }
