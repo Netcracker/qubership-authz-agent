@@ -1,3 +1,28 @@
 version: "2"
 run:
   timeout: 10m
+linters:
+  enable:
+    - forbidigo
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # Direct calls to the functions and methods of the Go 1.26 standard library
+        # and of golang.org/x/sys/unix that list an OS directory or build an fs.FS
+        # over one. The standard library builds an fs.FS over an OS directory only
+        # with os.DirFS and (*os.Root).FS, so those two stand for fs.ReadDir,
+        # fs.WalkDir, fs.Glob, template.ParseFS, and http.ServeFileFS over one. A
+        # call through an interface, an fs.FS written by hand, and a third-party
+        # loader, such as OPA's, are outside the rule.
+        - pattern: >-
+            ^(os\.ReadDir|os\.DirFS|\*?os\.File\.(ReadDir|Readdir|Readdirnames)|\*?os\.Root\.FS|filepath\.(Walk|WalkDir|Glob)|ioutil\.ReadDir|http\.(Dir|ServeFile)|(syscall|unix)\.(ReadDirent|Getdents|Getdirentries|FindFirstFile|FindNextFile)|\*?template\.Template\.ParseGlob|template\.ParseGlob|parser\.ParseDir|build\.(Import|ImportDir)|\*?build\.Context\.(Import|ImportDir))$
+          msg: >-
+            read a configuration directory with configdir.Read: it skips the entries
+            Kubernetes adds and refuses a file system root that holds lost+found. For any
+            other directory, add //nolint:forbidigo with the reason
+  exclusions:
+    rules:
+      - path: _test\.go$
+        linters:
+          - forbidigo
