@@ -36,7 +36,7 @@ kichasov
   the provider `kubernetes` that the chart writes in every installation (ADR-0105 R2) and the token for the API server
   that the chart mounts (ADR-0105 R6).
 - [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md):
-  the term Cluster CA, and the cluster CA in the system roots of the agent's container (ADR-0106 R2, R6).
+  the term Cluster CA, and the cluster CA in the system roots of the agent's container (ADR-0106 R2).
 
 ## Context
 

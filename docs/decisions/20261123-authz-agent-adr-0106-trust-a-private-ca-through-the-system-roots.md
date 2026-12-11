@@ -36,7 +36,7 @@ kichasov
   ADR-0105 R2, the provider `kubernetes` in every installation, and ADR-0105 R5, which by default loads the keys of
   that provider from the API server at an in-cluster address.
 - [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](https://github.com/Netcracker/qubership-authz-agent/pull/235),
-  proposed in #235: the container target, on which R1 and R6 hold as on Kubernetes.
+  proposed in #235: R1 holds in that runtime as on Kubernetes.
 
 ## Context
 
@@ -46,9 +46,17 @@ every application namespace and puts the CAs it is given into it. It passes the 
 `SSL_SECRET`, unless the environment names another Secret, and the MD5 of its bundle as `CERTIFICATE_BUNDLE_MD5SUM`
 ([#344](https://github.com/Netcracker/qubership-authz-agent/issues/344)).
 
-The platform's images take a private CA from `/tmp/cert`: the entrypoint of the base image `qubership-core-base` adds
-the certificates in the `.crt`, `.cer`, and `.pem` files under `/tmp/cert` to the trust store of a container that it
-starts ([#319](https://github.com/Netcracker/qubership-authz-agent/issues/319#issuecomment-7096026256)).
+The platform's images take a private CA from `/tmp/cert`. Before the application starts, the entrypoint of the base
+image `qubership-core-base` adds the PEM certificates in the `.crt`, `.cer`, and `.pem` files in `/tmp/cert` to the
+system trust store of the container
+([README of qubership-core-base-images](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/README.md#adding-custom-certificates),
+[entrypoint](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/images/entrypoint.sh#L62-L75)).
+The entrypoint runs as the user that the container runs as, so it adds only the files that this user can read in a
+directory it can list. A Go program that names no CA of its own verifies a server's certificate against that trust
+store, unless `SSL_CERT_FILE` or `SSL_CERT_DIR` in its environment overrides the file or the directories from which Go
+reads its roots
+([`tls.Config`](https://pkg.go.dev/crypto/tls#Config), `RootCAs`;
+[`x509.SystemCertPool`](https://pkg.go.dev/crypto/x509#SystemCertPool)).
 
 ## Decision
 
@@ -57,14 +65,12 @@ joining those roots, never through a setting of the agent.
 
 ### Terms
 
-- **System roots**: the certificates that the agent's process takes from its container through the environment variables
-  `SSL_CERT_FILE` and `SSL_CERT_DIR` to verify the certificate of a server, as opposed to a CA that a request or a
-  setting of the agent names.
+- **System roots**: the system trust store of the agent's container, to which the entrypoint of the base image adds
+  certificates from `/tmp/cert` (Context), as opposed to a CA that a request or a setting of the agent names.
 - **Cluster CA**: the CA that signs the certificate of the Kubernetes API server. The key `ca.crt` of the ConfigMap
   `kube-root-ca.crt` in the agent's namespace holds it.
 - **Provider file**, **provider `kubernetes`**, **Kubernetes token**, **required source**, **in-cluster address**: as
   ADR-0104 defines them.
-- **Container target**: as ADR-0101 (#235) defines it.
 - **Token for the API server**: as ADR-0094 defines it.
 - **Policy source**: as ADR-0093 defines it.
 
@@ -75,30 +81,29 @@ joining those roots, never through a setting of the agent.
 - **R1** (`keys`, `client`, `startup`, `policy`, `chart`). Every HTTPS request that the agent sends verifies the
   server's certificate against the system roots and against no other CA.
 
-#### The image
-
-- **R6** (`image`, `startup`). While the environment variables `SSL_CERT_FILE` and `SSL_CERT_DIR` of the agent's
-  container keep the values that the image sets, the system roots hold the CA certificates that the image of the running
-  container ships and the PEM certificates in the files directly in `/tmp/cert` that the agent's process can list and
-  read, as those files are when the container starts, and no other certificate. A symbolic link directly in `/tmp/cert`
-  counts as the file that it points to, and a file in a subdirectory of `/tmp/cert` counts only through a symbolic link
-  directly in `/tmp/cert` that points to it.
-
 #### The chart
 
-- **R2** (`chart`). On Kubernetes, the chart puts the cluster CA into a file directly in `/tmp/cert`. The agent's
-  process can list `/tmp/cert` and read that file. The content of that file follows the key `ca.crt` of the ConfigMap
-  `kube-root-ca.crt` as the kubelet updates a mounted ConfigMap.
+- **R2** (`chart`). On Kubernetes, the chart puts the cluster CA into a file directly in `/tmp/cert` that the entrypoint
+  of the base image adds to the system roots (Context). The user that the agent's container runs as can list `/tmp/cert`
+  and read that file.
 - **R4** (`chart`). When `SSL_SECRET` names a Secret, the chart puts each key of that Secret into a file directly in
-  `/tmp/cert`, except a key whose file would take the place of the file of R2: R2 takes precedence over R4. The agent's
-  process can read each such file, and the content of each such file follows its key as the kubelet updates a mounted
-  Secret. A value of `SSL_SECRET` that is not empty and names no Secret in the agent's namespace keeps the Pod from
-  starting.
-- **R5** (`chart`). The chart puts no file into `/tmp/cert` other than those of R2 and R4, leaves `SSL_CERT_FILE` and
-  `SSL_CERT_DIR` at the values that the image sets, and changes the system roots in no other way.
+  `/tmp/cert`, except a key whose file would take the place of the file of R2: R2 takes precedence over R4. The user
+  that the agent's container runs as can read each such file. A value of `SSL_SECRET` that is not empty and names no
+  Secret in the agent's namespace keeps the Pod from starting.
+- **R5** (`image`, `chart`). The chart puts no file into `/tmp/cert` other than those of R2 and R4, and adds no
+  certificate to the system roots in another way. Neither the agent's Dockerfile nor the chart sets `SSL_CERT_FILE` or
+  `SSL_CERT_DIR`.
 - **R7** (`chart`). When `SSL_SECRET` names a Secret, the agent's Pod template sets the environment variable
   `CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM` to the value of `CERTIFICATE_BUNDLE_MD5SUM`, so an upgrade that changes that
   value recreates the agent's Pods. In that name, `<SSL_SECRET>` stands for the value of `SSL_SECRET` as written.
+
+#### The image and the chart
+
+- **R8** (`image`, `chart`). The agent's image and chart follow the
+  [usage guide of `qubership-core-base`](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/agent-packages/qubership-dockerfile-usage/.apm/skills/qubership-dockerfile-usage/SKILL.md#runtime-contract)
+  on the entrypoint and the writable paths: the image keeps the entrypoint of the base image and runs the agent as
+  `CMD` in exec form, and when the root file system of the agent's container is read-only, the chart mounts the
+  writable paths that the guide lists.
 
 ### Justification
 
@@ -106,42 +111,34 @@ One set of CAs serves every request and every target, so the code holds no CA se
 source, and tenant-manager trust a private CA the same way as Keycloak and the API server (R1).
 
 R1 removes every CA setting of the agent, so on Kubernetes the chart puts the CAs that the agent needs into `/tmp/cert`
-(R2, R4), and R6 makes them part of the system roots. The chart writes the provider `kubernetes` in every installation
-(ADR-0105 R2), so the agent accepts Kubernetes tokens in every installation on Kubernetes. That provider loads its keys
-from the API server at an in-cluster address by default (ADR-0105 R5), and always while the Pod holds the token for the
-API server (ADR-0104 R28). The cluster CA signs the certificate of the API server, so every installation on Kubernetes
-gets the cluster CA (R2). An installation whose values move the keys away from the API server gets it too, and every
-HTTPS request there trusts the cluster CA, a cost the Negative consequences accept. The ConfigMap `kube-root-ca.crt` is
-in every namespace and holds the CA that the service-account volume of a Pod gets, so the agent needs no service-account
-volume, which ADR-0094 R31 turns off (R2).
+(R2, R4), and the entrypoint of the base image adds them to the system roots (Context). That holds only while the agent
+runs behind the entrypoint and the entrypoint can write the paths it uses. R8 has the image and the chart follow the
+usage guide of the base image on both, and the guide does not yet list every path that the entrypoint writes for a CA
+([qubership-core-base-images#388](https://github.com/Netcracker/qubership-core-base-images/issues/388)). `SSL_CERT_FILE`
+and `SSL_CERT_DIR` are CA settings that Go reads from the environment (Context), so they fall under R1 like every other
+CA setting of the agent (R5). The entrypoint adds only the files that it can read (Context), so the chart makes
+`/tmp/cert` listable and its files readable for the user that the agent's container runs as (R2, R4). The chart writes
+the provider `kubernetes` in every installation (ADR-0105 R2), so the agent accepts Kubernetes tokens in every
+installation on Kubernetes. That provider loads its keys from the API server at an in-cluster address by default
+(ADR-0105 R5), and always while the Pod holds the token for the API server (ADR-0104 R28). The cluster CA signs the
+certificate of the API server, so every installation on Kubernetes gets the cluster CA (R2). An installation whose
+values move the keys away from the API server gets it too, and every HTTPS request there trusts the cluster CA, a cost
+the Negative consequences accept. The ConfigMap `kube-root-ca.crt` is in every namespace and holds the CA that the
+service-account volume of a Pod gets, so the agent needs no service-account volume, which ADR-0094 R31 turns off (R2).
 
 The deployer passes `SSL_SECRET` to every service, so the agent trusts the CAs of the platform's servers with no setting
-of its own, and a server that an https URL names is trusted from the first start of the agent's container after the
-deployer has put its CA into that Secret and the CA has reached `/tmp/cert` (R4, R6). The CAs of the platform's servers
-reach the agent that way, so the chart adds no CA under the platform's setting `INTERNAL_TLS_ENABLED` (R5).
+of its own, and a server that an https URL names is trusted in the agent's Pods that start after the deployer has put
+its CA into that Secret (R4, R7). The CAs of the platform's servers reach the agent that way, so the chart adds no CA
+under the platform's setting `INTERNAL_TLS_ENABLED` (R5).
 
 The provider `kubernetes` is a required source (ADR-0104 R6, R25). While it loads its keys from the API server, as at
 the default address of ADR-0105 R5, a key of the Secret of `SSL_SECRET` whose file took the place of the cluster CA's
 would keep the agent from loading those keys and from becoming ready (ADR-0104 R25, ADR-0091 R14). So R4 gives R2
 precedence (R4).
 
-The image and the agent build the system roots on every target, so one rule states what they hold on Kubernetes and on
-the container target alike (R6). They follow `/tmp/cert` as it is when the container starts, so a CA removed from
-`/tmp/cert` stops being trusted at the next start of the container on both targets, a restart after a crash or a failed
-liveness probe included, and a CA withdrawn after a compromise needs no new Pod. The agent takes them when it starts
-rather than at its first HTTPS request, so that moment does not depend on when the request comes (R6). They hold the CA
-certificates of the running image, so an upgrade of the image brings its public CAs, and they hold no other certificate,
-so the image and the listing of `/tmp/cert` show every certificate that the agent trusts (R6). Every file directly in
-`/tmp/cert` counts whatever its name, and a symbolic link counts as its target, because the chart puts every key of a
-Secret there whatever its name and Kubernetes mounts those keys as symbolic links (R4, R6). The agent's process takes
-the system roots through the two variables that R6 names, so R6 holds while they keep the values that the image sets:
-the chart leaves them at those values (R5), and on the container target the operator, who owns the environment of the
-container, does the same (#235). A file that the process cannot list or read adds nothing to the system roots, so the
-chart makes `/tmp/cert` listable and its files readable (R2, R4), and on the container target the operator does (#235).
-
-The system roots follow `/tmp/cert` only when a container starts (R6), and the deployer passes a new
-`CERTIFICATE_BUNDLE_MD5SUM` when the bundle of `defaultsslcertificate` changes, so the new Pods trust the new CAs (R7).
-R7 names the variable `CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM`, as the architect decided on 2026-11-25 (#344).
+The deployer passes a new `CERTIFICATE_BUNDLE_MD5SUM` when the bundle of `defaultsslcertificate` changes, so an upgrade
+with a changed bundle recreates the agent's Pods, and the new Pods trust the new CAs (R7). R7 names the variable
+`CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM`, as the architect decided on 2026-11-25 (#344).
 
 ### Alternatives considered
 
@@ -159,14 +156,6 @@ R7 names the variable `CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM`, as the architect
 - **A8. Name the Secret with the CAs in a chart value of the agent's own, `CA_CERTIFICATES_SECRET`, instead of
   `SSL_SECRET`.** Rejected by R4: an installation by the deployer would trust none of the environment's CAs until an
   operator set that value, while the deployer already passes `SSL_SECRET` to every service.
-- **A9. Keep the system roots of an earlier start of the container until the Pod is recreated, as copies of the CAs in
-  an `emptyDir` do.** Rejected by R2, R4, and R6: a CA removed from the Secret after a compromise would stay trusted
-  after a restart of the container, and the two targets would stop trusting it at different moments.
-- **A10. Take only the files in `/tmp/cert` whose names end in `.crt`, `.cer`, or `.pem`, as the entrypoint of the base
-  image does.** Rejected by R6: R4 puts every key of the Secret into `/tmp/cert` whatever its name, and the chart does
-  not know the keys of that Secret.
-- **A11. Take the system roots at the first HTTPS request of the agent, as a Go program does by default.** Rejected by
-  R6: a CA written into `/tmp/cert` after the start and before that request would be trusted without a restart.
 
 ## Consequences
 
@@ -178,31 +167,29 @@ Negative:
 - The requests that carry the token for the API server trust every certificate of the system roots, not the cluster CA
   alone. A certificate for `kubernetes.default.svc` that a certificate of the Secret of `SSL_SECRET` issues, or that the
   Secret holds itself, passes verification, and its holder can receive that token.
-- A change of the CAs, a removal included, takes effect at the next start of the agent's container (R6). An upgrade that
-  changes `CERTIFICATE_BUNDLE_MD5SUM` recreates the Pods, and their new containers read `/tmp/cert` as it is then (R6,
-  R7). A change of the cluster CA in the ConfigMap `kube-root-ca.crt`, or of the Secret of `SSL_SECRET` outside the
-  deployer, reaches `/tmp/cert` once the kubelet writes it, which can take a minute. It takes effect at the next start
-  of each container of the agent after that write. `kubectl rollout restart` recreates the Pods, which start with
-  `/tmp/cert` as it is then. Until each container starts again, the agent trusts the certificates of its earlier start.
-- An operator who changes `SSL_CERT_FILE` or `SSL_CERT_DIR` in the agent's container changes the certificates that the
-  agent trusts, and R6 then no longer applies.
-- A file in `/tmp/cert` that the agent's process cannot list or read, or a file that holds no PEM certificate, such as
-  one with a certificate in DER, adds nothing to the system roots, and the agent reports no error (R6).
-- A key of the Secret of `SSL_SECRET` that holds a certificate other than a CA, such as the certificate of a server,
-  adds that certificate to the system roots too (R4, R6), and a key that holds a private key, such as `tls.key`, is
-  readable in the agent's container (R4).
+- A change of the CAs, a removal included, reaches the agent with new Pods. An upgrade that changes
+  `CERTIFICATE_BUNDLE_MD5SUM` recreates the Pods (R7). A change of the cluster CA in the ConfigMap `kube-root-ca.crt`,
+  or of the Secret of `SSL_SECRET` outside the deployer, reaches the agent once its Pods are recreated, such as by
+  `kubectl rollout restart`. This record promises nothing about the system roots of a container that restarts in a
+  running Pod.
+- A key of the Secret of `SSL_SECRET` whose name does not end in `.crt`, `.cer`, or `.pem` adds nothing to the system
+  roots (R4, Context).
+- A certificate other than a CA in the Secret of `SSL_SECRET`, such as the certificate of a server in the key
+  `tls.crt`, joins the system roots too, and a key that holds a private key, such as `tls.key`, is readable in the
+  agent's container (R4).
+- The user that the agent's container runs as can write to the system trust store, so code that runs as the agent can
+  add a CA there. The agent trusts that CA from its next start until the Pod is recreated, or, without Kubernetes, until
+  the container is recreated without its volumes.
 - A key of the Secret of `SSL_SECRET` whose file would take the place of the cluster CA's is left out of `/tmp/cert`
   (R4).
 
 Follow-ups:
 
-- #235 adds the layer `container` to the reading guide, replaces ADR-0101 R35 with a citation of R6, gives the operator
-  the duty to leave `SSL_CERT_FILE` and `SSL_CERT_DIR` at the values that the image sets and to make `/tmp/cert`
-  listable and its files readable to the agent's process, and drops what ADR-0101 says about how the image builds the
-  system roots: the entrypoint, the tmpfs at the paths of the trust store, and the limits on file names. Whichever of
-  #235 and this change merges second adds the tag `container` to R6 and links the two records to each other's files
-  under Related ADRs.
+- Whichever of #235 and this change merges second links the two records to each other's files under Related ADRs, and
+  removes from ADR-0101 each citation of a rule that this record does not have, together with what that rule alone
+  supported.
 - The section on trusting a private CA that #250 adds to `components/authz-agent/README.md`, and its comment on
-  `SSL_SECRET` in `helm-templates/authz-agent/values.yaml`, name the Secret of R4, the files in `/tmp/cert` that R6
-  counts, the moment of R6, and the cluster CA of R2 once the chart puts it into `/tmp/cert`.
+  `SSL_SECRET` in `helm-templates/authz-agent/values.yaml`, name the Secret of R4, the names of the files that the base
+  image takes from `/tmp/cert` (Context), the new Pods that a change of the CAs needs (R7, Negative consequences), and
+  the cluster CA of R2 once the chart puts it into `/tmp/cert`.
 - #344 checks on a stand which keys `defaultsslcertificate` holds, because R4 puts every key into `/tmp/cert`.
