@@ -48,6 +48,32 @@ MONITORING_ENABLED: true
 # template leaves it writable, as the platform's charts do. The agent writes
 # nothing to its file system.
 READONLY_CONTAINER_FILE_SYSTEM_ENABLED: true
+# Name of the Secret with the CA certificates of the environment. The platform's
+# deployer creates `defaultsslcertificate` in every application namespace and
+# sets this value to it by default, unless the environment names another Secret.
+# The agent trusts the PEM certificates in every key of the Secret, whatever the
+# key's name, in addition to the public CAs of its image, for every HTTPS server
+# it calls, such as the identity provider, the policy source, and the PIPs. A
+# key that holds no PEM certificate, such as a certificate in DER, adds nothing,
+# and the agent logs no error for it. The chart's default, empty, mounts nothing;
+# a Helm install without the deployer names a Secret of its own when one of
+# those servers presents a certificate that a private CA signed.
+#
+# The Pod mounts the Secret read-only at /tmp/cert, and the agent reads the
+# certificates when its container starts. A change of the Secret, a removed
+# certificate included, takes effect at the next start of the container after
+# the kubelet has updated the mounted files, which can take a minute.
+# `kubectl rollout restart` starts new Pods with the Secret as it is then. A
+# name with no Secret behind it keeps the new Pod in ContainerCreating with the
+# event:
+#   MountVolume.SetUp failed for volume "ssl-secret" : secret "<name>" not found
+SSL_SECRET: ''
+# MD5 of the bundle in the Secret that SSL_SECRET names, which the deployer
+# passes; the default is the MD5 of empty input. With SSL_SECRET set, the Pod
+# template carries it as CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM, so an upgrade
+# that passes a new CERTIFICATE_BUNDLE_MD5SUM recreates the Pods and they trust
+# the new certificates.
+CERTIFICATE_BUNDLE_MD5SUM: "d41d8cd98f00b204e9800998ecf8427e"
 # The app.kubernetes.io/managed-by label of every object but the Pod template.
 # Cloud-Deployer overrides it (argocd installs set `argocd`).
 MANAGED_BY: "saasDeployer"

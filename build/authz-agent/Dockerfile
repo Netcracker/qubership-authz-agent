@@ -20,10 +20,23 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -tags "${GO_BUILD_TAGS}" -o /out/authz-agent ./components/authz-agent
 
 # The platform base image: CA bundle, uid 10001 in the root group.
-FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.2@sha256:e8f95ea40d06ac086ab2e378d610ffd1e8df1c79bbd475af299800551de7a766
+FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.2@sha256:e8f95ea40d06ac086ab2e378d610ffd1e8df1c79bbd475af299800551de7a766 AS base
+
+FROM base
 COPY --chmod=555 --from=builder /out/authz-agent /usr/local/bin/authz-agent
+# The agent trusts the CA bundle of this image and the PEM certificates in the
+# files directly in /tmp/cert (ADR-0106 R6). The bundle is a copy that root owns,
+# outside the image's VOLUMEs: uid 10001 can write the base image's bundle in
+# /etc/ssl/certs, and a runtime that keeps the volume at /etc/ssl/certs when it
+# re-creates the container from a newer image keeps the older bundle there. The
+# copy goes into a directory that exists already: a directory that COPY --chmod
+# creates gets the mode of the file, and at 444 no process can enter it.
+COPY --chown=0:0 --chmod=444 --from=base /etc/ssl/certs/ca-certificates.crt /etc/ssl/authz-agent-ca-certificates.crt
+ENV SSL_CERT_FILE=/etc/ssl/authz-agent-ca-certificates.crt \
+    SSL_CERT_DIR=/tmp/cert
 USER 10001:10001
-# The binary is the entrypoint rather than a CMD behind the base image's
-# entrypoint script, whose certificate loading is not needed until the service
-# talks TLS itself.
+# The binary is the entrypoint, and the base image's entrypoint does not run.
+# Its copy of /tmp/cert into the system trust store is not needed, because Go
+# reads /tmp/cert itself, and its 10-second hold on SIGTERM is replaced by the
+# chart's preStop pause.
 ENTRYPOINT ["/usr/local/bin/authz-agent"]

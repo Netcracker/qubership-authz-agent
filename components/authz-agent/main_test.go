@@ -16,13 +16,24 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"go/version"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -203,6 +214,160 @@ func TestGet(t *testing.T) {
 	configloader.Init(configloader.EnvPropertySource())
 	if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "/p.json" {
 		t.Errorf("get() with the variable set = %q, want /p.json", got)
+	}
+}
+
+// rootsProbeDir names the variable that makes
+// [TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart] run as the child it starts,
+// with the test's directory as its value.
+const rootsProbeDir = "AUTHZ_AGENT_TEST_ROOTS_DIR"
+
+// TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart: the child is this test binary,
+// so the package's init runs with the child's SSL_CERT_DIR, and the child writes
+// a second CA there only after init has returned. A third CA sits in the
+// directory from the start in DER, which the agent does not read.
+func TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart(t *testing.T) {
+	if dir := os.Getenv(rootsProbeDir); dir != "" {
+		verifyAfterALateCA(dir)
+		return
+	}
+	// Go reads SSL_CERT_FILE and SSL_CERT_DIR on macOS and Windows only from
+	// Go 1.27 on, under the GODEBUG setting below.
+	goVersion, _, _ := strings.Cut(runtime.Version(), " ")
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && version.Compare(goVersion, "go1.27") < 0 {
+		t.Skipf("%s on %s reads no roots from SSL_CERT_FILE or SSL_CERT_DIR", runtime.Version(), runtime.GOOS)
+	}
+	dir := t.TempDir()
+	certDir := filepath.Join(dir, "cert")
+	if err := os.Mkdir(certDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeCAAndLeaf(t, filepath.Join(certDir, "at-start.crt"), filepath.Join(dir, "at-start-leaf.pem"))
+	writeCAAndLeaf(t, filepath.Join(dir, "late.crt"), filepath.Join(dir, "late-leaf.pem"))
+	derCA := filepath.Join(certDir, "der.crt")
+	writeCAAndLeaf(t, derCA, filepath.Join(dir, "der-leaf.pem"))
+	toDER(t, derCA)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart$")
+	// The GODEBUG setting makes macOS and Windows read the two variables as
+	// Linux does, where the module's go version alone would not.
+	child.Env = append(os.Environ(), rootsProbeDir+"="+dir, "GODEBUG=x509sslcertoverrideplatform=1",
+		"SSL_CERT_FILE="+filepath.Join(dir, "no-bundle.crt"), "SSL_CERT_DIR="+certDir)
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if want := "at-start-leaf.pem: verified\n"; !strings.Contains(string(out), want) {
+		t.Errorf("a leaf of the CA in SSL_CERT_DIR at start: output\n%s\nlacks %q", out, want)
+	}
+	if want := "late-leaf.pem: x509: certificate signed by unknown authority"; !strings.Contains(string(out), want) {
+		t.Errorf("a leaf of the CA written into SSL_CERT_DIR after init: output\n%s\nlacks %q", out, want)
+	}
+	if want := "der-leaf.pem: x509: certificate signed by unknown authority"; !strings.Contains(string(out), want) {
+		t.Errorf("a leaf of the CA in SSL_CERT_DIR in DER: output\n%s\nlacks %q", out, want)
+	}
+}
+
+// verifyAfterALateCA copies late.crt from dir into SSL_CERT_DIR and prints, for
+// each leaf in dir, the result of verifying it against the system roots.
+func verifyAfterALateCA(dir string) {
+	ca, err := os.ReadFile(filepath.Join(dir, "late.crt"))
+	if err == nil {
+		err = os.WriteFile(filepath.Join(os.Getenv("SSL_CERT_DIR"), "late.crt"), ca, 0o644)
+	}
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	for _, name := range []string{"at-start-leaf.pem", "late-leaf.pem", "der-leaf.pem"} {
+		result := "verified"
+		if err := verifyLeaf(filepath.Join(dir, name)); err != nil {
+			result = err.Error()
+		}
+		fmt.Printf("%s: %s\n", name, result)
+	}
+}
+
+// verifyLeaf verifies the PEM certificate in file against the system roots.
+func verifyLeaf(file string) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return fmt.Errorf("%s holds no PEM block", file)
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	_, err = leaf.Verify(x509.VerifyOptions{})
+	return err
+}
+
+// writeCAAndLeaf writes a new CA certificate to caFile and a server certificate
+// that the CA signed to leafFile, both in PEM and valid for an hour either side
+// of now.
+func writeCAAndLeaf(t *testing.T, caFile, leafFile string) {
+	t.Helper()
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: filepath.Base(caFile)},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "server.test"},
+		DNSNames:     []string{"server.test"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, der := range map[string][]byte{caFile: caDER, leafFile: leafDER} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// toDER rewrites the PEM certificate in file as DER.
+func toDER(t *testing.T, file string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		t.Fatalf("%s holds no PEM block", file)
+	}
+	if err := os.WriteFile(file, block.Bytes, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

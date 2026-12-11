@@ -20,6 +20,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"net"
 	"os"
 	"os/signal"
@@ -57,6 +58,13 @@ func init() {
 	configloader.Init(configloader.EnvPropertySource())
 	serviceloader.Register(1, &security.DummyFiberServerSecurityMiddleware{})
 	logger = logging.GetLogger("authz-agent")
+	// Every HTTPS request of the agent trusts the certificates that
+	// SSL_CERT_FILE and SSL_CERT_DIR hold when the process starts (ADR-0106
+	// R6). Go loads them at its first certificate check unless something asks
+	// earlier, and a CA written into /tmp/cert before that check would then be
+	// trusted without a restart. An error here is not lost: every certificate
+	// check then fails with it.
+	_, _ = x509.SystemCertPool()
 }
 
 func main() {

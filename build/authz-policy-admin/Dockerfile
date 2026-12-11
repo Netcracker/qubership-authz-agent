@@ -26,4 +26,8 @@ USER 10001:10001
 
 EXPOSE 18090
 
-CMD ["authz-policy-admin"]
+# The binary is the entrypoint. The stub calls no HTTPS server, so it needs no
+# trust store from the base image's entrypoint, and it gets SIGTERM with no
+# delay: its single Pod is recreated by every rollout, so no other Pod takes
+# its requests meanwhile.
+ENTRYPOINT ["/usr/local/bin/authz-policy-admin"]

@@ -56,6 +56,7 @@ The agent reads these files at fixed paths, and the deployment puts them there:
 | Path | What |
 | --- | --- |
 | `/var/run/secrets/tokens/netcracker/token` | The token for `netcracker`, the projected token that the platform's charts mount here, read every 15 seconds when `AUTHZ_M2M_TOKEN_URL` is empty |
+| `/tmp/cert` | The certificates of private CAs, read when the container starts; the image sets this path in `SSL_CERT_DIR`, see [Trusting a private CA](#trusting-a-private-ca) |
 
 The policy source is the only way policies reach the agent.
 
@@ -70,6 +71,45 @@ rules, and 503 with the reason and its details until then. `GET /ready`, on the 
 `{"status":"ready"}` after. A pull that fails later keeps the loaded policies and both verdicts. An empty
 `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull, and `/ready` then
 answers 200 as soon as the trusted providers meet the bootstrap rules, with no policies loaded.
+
+## Trusting a private CA
+
+The agent trusts the PEM certificates in the files directly in `/tmp/cert` in its container, in addition to the public
+CAs of its image, for every HTTPS server it calls, such as the identity provider, the policy source, and the PIPs. It
+reads those files when the container starts, so a certificate added, replaced, or removed later takes effect at the next
+start of the container.
+
+A file counts whatever its name, and a symbolic link counts as the file it points to; a file in a subdirectory of
+`/tmp/cert` counts only through such a link. A file that holds no PEM certificate, such as a certificate in DER, adds
+nothing, and the agent logs no error for it.
+
+The image sets the two variables that Go reads the system roots from: `SSL_CERT_FILE` to the CA bundle of the image and
+`SSL_CERT_DIR` to `/tmp/cert`. A container that sets either variable itself replaces that part of the roots. With
+another `SSL_CERT_DIR`, the agent trusts the certificates in that directory instead of those in `/tmp/cert`. With
+another `SSL_CERT_FILE`, it trusts the certificates in that file instead of the public CAs of the image. Set to the
+empty string, either variable counts as unset, and Go reads its default paths, which do not include `/tmp/cert`. The
+chart sets neither variable.
+
+On Kubernetes, the chart mounts at `/tmp/cert` the Secret that the value
+[`SSL_SECRET`](../../helm-templates/authz-agent/values.yaml) names, one file per key. The platform's deployer adds the
+CAs of the environment to the Secret `defaultsslcertificate` and sets that value to it, unless the environment names
+another Secret. The deployer also passes the MD5 of the certificates in that Secret in `CERTIFICATE_BUNDLE_MD5SUM`, and
+an upgrade of the agent that passes a new MD5 recreates its Pods, so they trust the new certificates. A Helm install
+without the deployer leaves `SSL_SECRET` empty. To give such an install a private CA:
+
+1. Create a Secret in the agent's namespace that holds the CA certificate in PEM, here from the file `corporate-ca.crt`:
+
+   ```bash
+   kubectl create secret generic corporate-ca --from-file=corporate-ca.crt
+   ```
+
+2. Set `SSL_SECRET` to the name of that Secret, `corporate-ca` here.
+3. After you change the Secret, start new Pods with `kubectl rollout restart deployment/authz-agent`: they mount the
+   Secret as it is then. A container that restarts in a running Pod sees the change only after the kubelet has updated
+   the mounted files, which can take a minute.
+
+A value of `SSL_SECRET` that names no Secret in the agent's namespace keeps the Pod in `ContainerCreating` with the
+event `MountVolume.SetUp failed for volume "ssl-secret" : secret "<name>" not found`.
 
 ## Running it
 

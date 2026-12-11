@@ -516,6 +516,34 @@ for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; 
   fi
 done
 
+# SSL_SECRET names the Secret that the agent Pod mounts read-only at /tmp/cert
+# (ADR-0106 R4). The volume is not optional, so a missing Secret keeps the Pod
+# from starting, and every key is readable. The Pod template carries
+# CERTIFICATE_BUNDLE_MD5SUM in the variable CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM
+# (R7), so an upgrade that passes a new MD5 recreates the Pods. The default
+# renders none of it: no ssl-secret volume, nothing at /tmp/cert, and no such
+# variable. Neither render sets SSL_CERT_FILE or SSL_CERT_DIR (R5), which the
+# image sets.
+ca_deployment="$(deployment_of --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef)"
+ca_default="$(deployment_of)"
+ca_volume="$(grep -B1 -E '^ +mountPath: /tmp/cert$' <<<"${ca_deployment}" | awk '$1 == "-" && $2 == "name:" {print $3}' || true)"
+ca_entries="$(grep -A4 -E "^ +- name: ${ca_volume:-none}\$" <<<"${ca_deployment}" || true)"
+ca_md5="$(grep -A1 -E "^ +- name: 'CERTIFICATE_BUNDLE_corporate-ca_MD5SUM'\$" <<<"${ca_deployment}" | awk '$1 == "value:" {print $2}' || true)"
+ca_summary="secret=$(awk '$1 == "secretName:" {print $2}' <<<"${ca_entries}") readOnly=$(awk '$1 == "readOnly:" {print $2}' <<<"${ca_entries}") optional=$(awk '$1 == "optional:" {print $2}' <<<"${ca_entries}" | grep . || echo none) mode=$(awk '$1 == "defaultMode:" {print $2}' <<<"${ca_entries}") md5=${ca_md5:-none} default=$(grep -c -E 'ssl-secret|/tmp/cert|CERTIFICATE_BUNDLE_' <<<"${ca_default}" || true) ssl_cert_env=$(grep -c SSL_CERT_ <<<"${ca_deployment}${ca_default}" || true)"
+if [[ "${ca_summary}" == "secret='corporate-ca' readOnly=true optional=none mode=292 md5='0123456789abcdef0123456789abcdef' default=0 ssl_cert_env=0" ]]; then
+  pass "SSL_SECRET mounts the named Secret read-only, required, and readable at /tmp/cert and sets CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM, the default does neither, and no render sets SSL_CERT_FILE or SSL_CERT_DIR"
+else
+  fail "SSL_SECRET renders ${ca_summary}, expected secret='corporate-ca' readOnly=true optional=none mode=292 md5='0123456789abcdef0123456789abcdef' default=0 ssl_cert_env=0"
+fi
+
+# The agent's container pauses 10 seconds before it gets SIGTERM, so the
+# Service drops the Pod from its endpoints while the agent still serves.
+prestop_of() { deployment_of "$@" | sed -n '/^          lifecycle:/,/^          [a-zA-Z#]/p' | sed '$d'; }
+expect_block prestop_of "the agent's container pauses 10 seconds in preStop" '          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "10"]'
+
 # Every gateway route ends on the public port and reaches it under the path the
 # caller sent: a gateway publishes nothing on the internal port.
 mesh="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --show-only templates/mesh-routes.yaml 2>&1 || true)"
