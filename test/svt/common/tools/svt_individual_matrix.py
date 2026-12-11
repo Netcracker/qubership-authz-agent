@@ -957,8 +957,8 @@ def run_transport(
     write_tokens_properties(tokens_file, tokens)
 
     restart_opa()
-    seed_via_authz_policy_admin("domainPolicies", generated_dir / "policies.json")
     seed_via_authz_policy_admin("domainPIPs", generated_dir / "pips.json")
+    seed_via_authz_policy_admin("domainPolicies", generated_dir / "policies.json")
     # Wait one full pull tick plus a margin for the seeded data to reach OPA.
     time.sleep(SVT_PULL_WAIT_SECONDS)
 

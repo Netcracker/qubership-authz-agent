@@ -1,0 +1,319 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package validate
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/internal/policyir"
+)
+
+// predicateSubjectRefRE matches ${subject.<key>} placeholders in filter
+// predicate templates, matching extractPlaceholderKeys in simplifiedpolicies.
+var predicateSubjectRefRE = regexp.MustCompile(`\$\{subject\.([^}]+)\}`)
+
+var emptyPIPsDoc = []byte(`{"pips":[]}`)
+
+// PolicySets validates each written top-level policy set on its own using
+// [policyir.FromRegular] (ADR-0112 R1, R2, R10, R15, R19). Every set is
+// checked regardless of its stored status. When FromRegular cannot build a
+// tree for a set, PolicySets reports one [model.ElementUnreadable] error with
+// the reader's message and reports no other error for that set (R19).
+func PolicySets(tenant string, written []model.PolicySet, declaredPIPs map[string]struct{}, lim Limits) []model.Error {
+	if len(written) == 0 {
+		return nil
+	}
+	tenantJSON, err := encodeNoEscape(tenant)
+	if err != nil {
+		return []model.Error{{Code: model.ElementUnreadable, Record: -1, Text: err.Error()}}
+	}
+	var errs []model.Error
+	for i := range written {
+		errs = append(errs, validatePolicySet(tenant, tenantJSON, &written[i], declaredPIPs, lim)...)
+	}
+	return errs
+}
+
+func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.PolicySet,
+	declaredPIPs map[string]struct{}, lim Limits) []model.Error {
+	// Wrap the top-level set with tenantId and status ACTIVE so FromRegular
+	// reads inactive or draft top-level sets too (ADR-0112 R1). Nested sets
+	// keep their own status.
+	wrapped := *s
+	wrapped.Status = "ACTIVE"
+	wrapped.Unknown = withKey(s.Unknown, "tenantId", tenantJSON)
+	setBytes, err := encodeNoEscape(wrapped)
+	if err != nil {
+		return []model.Error{{
+			Code:    model.ElementUnreadable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    err.Error(),
+		}}
+	}
+	setsDoc := make([]byte, 0, len(setBytes)+len(`{"policySets":[]}`))
+	setsDoc = append(setsDoc, `{"policySets":[`...)
+	setsDoc = append(setsDoc, setBytes...)
+	setsDoc = append(setsDoc, `]}`...)
+
+	exp, err := policyir.FromRegular(setsDoc, emptyPIPsDoc)
+	if err != nil {
+		return []model.Error{{
+			Code:    model.ElementUnreadable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    err.Error(),
+		}}
+	}
+	if failErr, failed := exp.Failed[tenant]; failed {
+		return []model.Error{{
+			Code:    model.ElementUnreadable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    failErr.Error(),
+		}}
+	}
+	tree, ok := exp.Trees[tenant]
+	if !ok {
+		reason := "policy set did not produce a tree"
+		if len(exp.Orphans) > 0 {
+			reason = exp.Orphans[0].Error()
+		}
+		return []model.Error{{
+			Code:    model.ElementUnreadable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    reason,
+		}}
+	}
+
+	var errs []model.Error
+	checkTreeSets(s.PolicySetID, tree.Sets, &errs)
+	for _, f := range tree.Unsupported() {
+		errs = append(errs, model.Error{
+			Code:    model.FormNotExecutable,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    fmt.Sprintf("%s: unsupported %s: %s", f.Where, f.Form, f.Text),
+		})
+	}
+
+	missing := map[string]struct{}{}
+	collectMissingPIPs(tree, declaredPIPs, missing)
+	for name := range slices.Values(slices.Sorted(maps.Keys(missing))) {
+		errs = append(errs, model.Error{
+			Code:    model.PIPNotDeclared,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    fmt.Sprintf("PIP %q is not declared", name),
+		})
+	}
+
+	if depth := policySetDepth(s); depth > lim.MaxSetDepth {
+		errs = append(errs, model.Error{
+			Code:    model.LimitExceeded,
+			Element: s.PolicySetID,
+			Record:  -1,
+			Text:    fmt.Sprintf("policy set nesting depth %d exceeds limit %d", depth, lim.MaxSetDepth),
+		})
+	}
+	checkExprLengths(s.PolicySetID, s, lim.MaxExprChars, &errs)
+	return errs
+}
+
+func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Error) {
+	for _, ps := range sets {
+		if ps.Isolated != "" {
+			text := ps.Isolated
+			if ps.ID != "" && ps.ID != rootID {
+				text = fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.Isolated)
+			}
+			*errs = append(*errs, model.Error{
+				Code:    model.ElementUnreadable,
+				Element: rootID,
+				Record:  -1,
+				Text:    text,
+			})
+		}
+		if ps.AlwaysFails != "" {
+			text := ps.AlwaysFails
+			if ps.ID != "" && ps.ID != rootID {
+				text = fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.AlwaysFails)
+			}
+			*errs = append(*errs, model.Error{
+				Code:    model.FormNotExecutable,
+				Element: rootID,
+				Record:  -1,
+				Text:    text,
+			})
+		}
+		checkTreeSets(rootID, ps.Sets, errs)
+	}
+}
+
+func collectMissingPIPs(tree *policyir.Tree, declared map[string]struct{}, missing map[string]struct{}) {
+	for _, g := range tree.Simplified {
+		for _, sp := range g.Policies {
+			collectConditionPIPs(sp.Condition, declared, missing)
+			collectPredicatePIPs(sp.Predicates, declared, missing)
+		}
+	}
+	var walkSets func(sets []*policyir.PolicySet)
+	walkSets = func(sets []*policyir.PolicySet) {
+		for _, ps := range sets {
+			collectConditionPIPs(ps.Target, declared, missing)
+			if ps.Iterate != nil {
+				if _, exists := declared["subject.permissionScope"]; !exists {
+					missing["subject.permissionScope"] = struct{}{}
+				}
+			}
+			for _, p := range ps.Policies {
+				collectConditionPIPs(p.Target, declared, missing)
+				for _, r := range p.Rules {
+					collectConditionPIPs(r.Target, declared, missing)
+					collectConditionPIPs(r.Condition, declared, missing)
+					collectPredicatePIPs(r.Predicates, declared, missing)
+				}
+			}
+			walkSets(ps.Sets)
+		}
+	}
+	walkSets(tree.Sets)
+}
+
+func collectConditionPIPs(c *policyir.Condition, declared map[string]struct{}, missing map[string]struct{}) {
+	if c == nil {
+		return
+	}
+	for _, d := range c.Disjuncts {
+		for _, atom := range d {
+			cmp, ok := atom.(policyir.Compare)
+			if !ok {
+				continue
+			}
+			for _, op := range []policyir.Operand{cmp.Left, cmp.Right} {
+				switch o := op.(type) {
+				case policyir.PIPRef:
+					if _, exists := declared[o.Name]; !exists {
+						missing[o.Name] = struct{}{}
+					}
+				case policyir.Subject:
+					if o.Attr == policyir.SubjectPermissionScope {
+						if _, exists := declared["subject.permissionScope"]; !exists {
+							missing["subject.permissionScope"] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func collectPredicatePIPs(preds policyir.Predicates, declared map[string]struct{}, missing map[string]struct{}) {
+	for _, dialect := range policyir.Dialects() {
+		tmpl, ok := preds.Text[dialect]
+		if !ok {
+			continue
+		}
+		for _, m := range predicateSubjectRefRE.FindAllStringSubmatch(tmpl, -1) {
+			key := m[1]
+			if isBuiltInSubjectRef(key) {
+				continue
+			}
+			name := "subject." + key
+			if key == "permissionScope" || strings.HasPrefix(key, "permissionScope.") {
+				name = "subject.permissionScope"
+			}
+			if _, exists := declared[name]; !exists {
+				missing[name] = struct{}{}
+			}
+		}
+	}
+}
+
+// isBuiltInSubjectRef reports whether key (the text after "subject.") names a
+// built-in subject attribute that requires no PIP declaration.
+func isBuiltInSubjectRef(key string) bool {
+	switch key {
+	case "id", "name", "type", "serviceAccount", "roles", "scopes", "permissions", "isM2M":
+		return true
+	}
+	return false
+}
+
+func policySetDepth(s *model.PolicySet) int {
+	maxChild := 0
+	for i := range s.PolicySets {
+		if d := policySetDepth(&s.PolicySets[i]); d > maxChild {
+			maxChild = d
+		}
+	}
+	return 1 + maxChild
+}
+
+func checkExprLengths(rootID string, s *model.PolicySet, limit int, errs *[]model.Error) {
+	checkExprLen(rootID, "policy set "+s.PolicySetID+" target", s.Target, limit, errs)
+	for i := range s.Policies {
+		p := &s.Policies[i]
+		checkExprLen(rootID, "policy "+p.PolicyID+" target", p.Target, limit, errs)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			checkExprLen(rootID, "rule "+r.RuleID+" target", r.Target, limit, errs)
+			checkExprLen(rootID, "rule "+r.RuleID+" condition", r.Condition, limit, errs)
+		}
+	}
+	for i := range s.PolicySets {
+		checkExprLengths(rootID, &s.PolicySets[i], limit, errs)
+	}
+}
+
+func checkExprLen(rootID, where string, expr *string, limit int, errs *[]model.Error) {
+	if expr == nil {
+		return
+	}
+	if n := utf8.RuneCountInString(*expr); n > limit {
+		*errs = append(*errs, model.Error{
+			Code:    model.LimitExceeded,
+			Element: rootID,
+			Record:  -1,
+			Text:    fmt.Sprintf("%s is %d characters long, exceeding limit %d", where, n, limit),
+		})
+	}
+}
+
+func encodeNoEscape(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
+func withKey(unknown map[string]json.RawMessage, key string, val json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(unknown)+1)
+	maps.Copy(out, unknown)
+	out[key] = val
+	return out
+}

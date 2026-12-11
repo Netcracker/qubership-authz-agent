@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 189
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"the body of the request is refused","errors":[{"code":"ELEMENT_UNREADABLE","text":"pip 0: \"subject.unknownType\": pipType \"CUSTOM\" unknown","element":"subject.unknownType"}]}

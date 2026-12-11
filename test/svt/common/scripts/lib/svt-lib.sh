@@ -155,20 +155,20 @@ svt_upload_seeds() {
   # the current data on its first tick regardless.
   local base code
   base="http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies"
-  code=$(svt_merged_seed_policies | curl -s -o /dev/null -w "%{http_code}" -X PUT \
-    -H "Content-Type: application/json" \
-    --data-binary @- \
-    "${base}/domainPolicies/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
-  if [ "${code}" != "200" ]; then
-    svt_log "ERROR: policy re-seed failed (HTTP ${code})"
-    exit 1
-  fi
   code=$(svt_merged_seed_pips | curl -s -o /dev/null -w "%{http_code}" -X PUT \
     -H "Content-Type: application/json" \
     --data-binary @- \
     "${base}/domainPIPs/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
   if [ "${code}" != "201" ]; then
     svt_log "ERROR: PIP re-seed failed (HTTP ${code}, want 201)"
+    exit 1
+  fi
+  code=$(svt_merged_seed_policies | curl -s -o /dev/null -w "%{http_code}" -X PUT \
+    -H "Content-Type: application/json" \
+    --data-binary @- \
+    "${base}/domainPolicies/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
+  if [ "${code}" != "200" ]; then
+    svt_log "ERROR: policy re-seed failed (HTTP ${code})"
     exit 1
   fi
 }

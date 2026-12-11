@@ -23,15 +23,24 @@ import (
 	"strings"
 )
 
+func (s *RuntimeSuite) uploadMergedPIPs(overrides []byte) {
+	s.T().Helper()
+	merged, err := MergeE2EPIPs(s.cfg.PIPStubInternalURL, overrides)
+	s.Require().NoError(err, "merge e2e PIP overrides failed")
+	s.Require().NoError(UploadPIPsToACStub(s.cfg.ACStubURL, merged, s.currentRequestID()), "pip stub upload failed")
+	s.T().Cleanup(func() {
+		_ = UploadPIPsToACStub(s.cfg.ACStubURL, DefaultE2EPIPs(s.cfg.PIPStubInternalURL), s.currentRequestID())
+	})
+	s.waitForACPull()
+}
+
 func (s *RuntimeSuite) TestTokenPIPFilter() {
 	s.Step("token_pip_filter.upload_token_pips", func() {
 		pips := `[
 			{"name":"subject.emailFromToken","pipType":"TOKEN","claim":"email"},
 			{"name":"subject.deptFromToken","pipType":"TOKEN","claim":"department","defaultValue":"unknown"}
 		]`
-		err := UploadPIPsToACStub(s.cfg.ACStubURL, []byte(pips), s.currentRequestID())
-		s.Require().NoError(err, "pip stub upload failed")
-		s.waitForACPull()
+		s.uploadMergedPIPs([]byte(pips))
 	})
 
 	s.Step("token_pip_filter.positive_alias_in_filter", func() {
@@ -69,9 +78,7 @@ func (s *RuntimeSuite) TestPIPFailureDenies() {
 		pips := fmt.Sprintf(`[
 			{"name":"subject.brokenPip","url":"%s/nonexistent/path","requestAttributes":{"resourceType":"PIP_FAIL_TEST"}}
 		]`, pipStubInternal)
-		err := UploadPIPsToACStub(s.cfg.ACStubURL, []byte(pips), s.currentRequestID())
-		s.Require().NoError(err, "pip stub upload failed")
-		s.waitForACPull()
+		s.uploadMergedPIPs([]byte(pips))
 	})
 
 	// The answer alone cannot tell a failed PIP from a policy that never
@@ -101,9 +108,7 @@ func (s *RuntimeSuite) TestPIPGeneralActivation() {
 		pips := fmt.Sprintf(`[
 			{"name":"subject.allowedCustomers","url":"%s/api/v1/pip/allowed","requestAttributes":{"resourceType":"Customer"}}
 		]`, pipStubInternal)
-		err := UploadPIPsToACStub(s.cfg.ACStubURL, []byte(pips), s.currentRequestID())
-		s.Require().NoError(err, "pip stub upload failed")
-		s.waitForACPull()
+		s.uploadMergedPIPs([]byte(pips))
 	})
 
 	s.Step("pip_general.active_pip_called", func() {
@@ -244,9 +249,7 @@ func (s *RuntimeSuite) TestPIPJsonPathExtraction() {
 		pips := fmt.Sprintf(`[
 			{"name":"subject.allowedCustomers","pipType":"GENERAL","type":"JSON","jsonPath":"$.ids","url":"%s/api/v1/pip/meta","httpMethod":"POST","requestAttributes":{"resourceType":"Customer"}}
 		]`, pipStubInternal)
-		err := UploadPIPsToACStub(s.cfg.ACStubURL, []byte(pips), s.currentRequestID())
-		s.Require().NoError(err, "pip stub upload failed")
-		s.waitForACPull()
+		s.uploadMergedPIPs([]byte(pips))
 	})
 
 	s.Step("pip_jsonpath.pin_json_response", func() {
@@ -276,10 +279,7 @@ func (s *RuntimeSuite) TestPIPJsonPathExtraction() {
 	})
 
 	s.Step("pip_jsonpath.restore_legacy_pip", func() {
-		pips := fmt.Sprintf(`[
-			{"name":"subject.allowedCustomers","url":"%s/api/v1/pip/allowed","requestAttributes":{"resourceType":"Customer"}}
-		]`, pipStubInternal)
-		err := UploadPIPsToACStub(s.cfg.ACStubURL, []byte(pips), s.currentRequestID())
+		err := UploadPIPsToACStub(s.cfg.ACStubURL, DefaultE2EPIPs(pipStubInternal), s.currentRequestID())
 		s.Require().NoError(err, "pip stub upload failed")
 		s.waitForACPull()
 	})

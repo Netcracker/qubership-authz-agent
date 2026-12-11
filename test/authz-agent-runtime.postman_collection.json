@@ -443,24 +443,6 @@
             "description": "PIP for brokenPip fails, so the answer is false."
           },
           "response": []
-        },
-        {
-          "name": "Missing subject attribute (expected false)",
-          "request": {
-            "method": "POST",
-            "header": [
-              {"key": "Content-Type", "value": "application/json"},
-              {"key": "Authorization", "value": "{{admin_bearer}}"}
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"type\": \"ATTR_MISS_TEST\",\n  \"operation\": \"READ\",\n  \"resource\": {\"ownerId\": \"X\"}\n}",
-              "options": {"raw": {"language": "json"}}
-            },
-            "url": "{{authz_base_url}}/access/v1/check/resource?tenant_id={{tenant_id}}",
-            "description": "The policy reads subject.nonExistentAttr, so the answer is false."
-          },
-          "response": []
         }
       ]
     },

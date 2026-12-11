@@ -47,7 +47,8 @@ var stubTables = migration{
 // policy_sets holds each top-level policy set of a tenant as one jsonb
 // document, with its status, type, and domain beside it for the queries;
 // pips holds each PIP declaration of a tenant; the one row of admin_state is
-// the lock that orders the writes; and collection_state holds, for policySets
+// the lock that orders the writes and holds the installation-wide source_bytes
+// and source_elements counters (ADR-0112 R16); and collection_state holds, for policySets
 // and pips, a revision and the time of the last write that changed the
 // collection. The tables of the stub store stay until a later migration
 // removes them (ADR-0109 R16).
@@ -73,7 +74,11 @@ var modelTables = migration{
 			PRIMARY KEY (tenant, name)
 		)`,
 		`CREATE INDEX IF NOT EXISTS pips_by_domain ON pips (tenant, domain, name)`,
-		`CREATE TABLE IF NOT EXISTS admin_state (id integer PRIMARY KEY CHECK (id = 1))`,
+		`CREATE TABLE IF NOT EXISTS admin_state (
+			id integer PRIMARY KEY CHECK (id = 1),
+			source_bytes bigint NOT NULL DEFAULT 0,
+			source_elements bigint NOT NULL DEFAULT 0
+		)`,
 		`INSERT INTO admin_state (id) VALUES (1) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS collection_state (
 			collection text PRIMARY KEY,

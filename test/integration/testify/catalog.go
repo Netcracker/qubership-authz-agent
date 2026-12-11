@@ -49,8 +49,8 @@ var Catalog = []StepEntry{
 	{"setup.token_acquire_valid", "order-reader, admin", "POST (Keycloak /token)", "-", "-", "ROLE_ORDER_MANAGEMENT_RO_USER, ROLE_ADMINISTRATOR"},
 	{"setup.wait_for_authz_policy_admin", "n/a", "GET /access/v3/config/policySets", "-", "-", "none"},
 	{"setup.default_tenant", "n/a", "GET /access/v1/technical/defaultTenant", "-", "-", "none"},
-	{"setup.policy_upload", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 	{"setup.pip_upload", "n/a", epUploadPIPs, "-", "-", "none"},
+	{"setup.policy_upload", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 	{"setup.wait_for_agent", "admin", epCheckResource, "-", "-", "ROLE_ADMINISTRATOR"},
 
 	// ── policy_admin_subjects ─────────────────────────────────────────────

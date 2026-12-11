@@ -57,6 +57,7 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
 		 VALUES ('t', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '{"x": 1}')`,
 		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t', 'p', 'billing', '{"name": "p"}')`,
+		`UPDATE admin_state SET source_bytes = 42, source_elements = 3 WHERE id = 1`,
 		`UPDATE collection_state SET revision = 3, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
 	} {
 		if _, err := conn.Exec(context.Background(), s); err != nil {
@@ -97,7 +98,7 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 	for query, want := range map[string]string{
 		`SELECT count(*)::text FROM policy_sets`:                                                          "0",
 		`SELECT count(*)::text FROM pips`:                                                                 "0",
-		`SELECT string_agg(id::text, ',') FROM admin_state`:                                               "1",
+		`SELECT string_agg(id || ':' || source_bytes || ':' || source_elements, ',') FROM admin_state`:     "1:0:0",
 		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`: "pips:0,policySets:0",
 	} {
 		var got string
@@ -158,7 +159,7 @@ func state(t *testing.T, conn *pgx.Conn) string {
 		`SELECT id, revision FROM stub_state ORDER BY 1`,
 		`SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets ORDER BY 1, 2`,
 		`SELECT tenant, name, domain, document::text FROM pips ORDER BY 1, 2`,
-		`SELECT id FROM admin_state ORDER BY 1`,
+		`SELECT id, source_bytes, source_elements FROM admin_state ORDER BY 1`,
 		`SELECT collection, revision, last_modified::text FROM collection_state ORDER BY 1`,
 	} {
 		rows, err := conn.Query(context.Background(), q)

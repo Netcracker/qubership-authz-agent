@@ -116,3 +116,30 @@ func StoredDuplicates(written, kept []PolicySet) []Error {
 	})
 	return errs
 }
+
+// RemovalOnlyPIPs reports whether replacing a domain's stored PIP declarations
+// with next only removes declarations (ADR-0112 R17): every element of next
+// has a stored counterpart in removedCanonical with the same name and equal
+// canonical JSON bytes. An empty next returns true.
+func RemovalOnlyPIPs(removedCanonical map[string]string, next []PIP, nextCanonical [][]byte) bool {
+	for i := range next {
+		stored, ok := removedCanonical[next[i].Name]
+		if !ok || stored != string(nextCanonical[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// CountPolicySetElements returns the total number of policy sets, policies, and
+// rules in s at every depth, counting s itself as 1 (ADR-0112 R11, R16).
+func CountPolicySetElements(s *PolicySet) int {
+	n := 1
+	for i := range s.Policies {
+		n += 1 + len(s.Policies[i].Rules)
+	}
+	for i := range s.PolicySets {
+		n += CountPolicySetElements(&s.PolicySets[i])
+	}
+	return n
+}

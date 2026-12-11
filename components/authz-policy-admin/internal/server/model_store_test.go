@@ -69,6 +69,7 @@ func stored(t *testing.T, config *pgx.ConnConfig) string {
 		`SELECT tenant, id::text, status, type, coalesce(domain, '-'), document::text FROM policy_sets
 		 ORDER BY tenant COLLATE "C", id`,
 		`SELECT tenant, name, coalesce(domain, '-'), document::text FROM pips ORDER BY tenant COLLATE "C", name COLLATE "C"`,
+		`SELECT source_bytes::text, source_elements::text FROM admin_state ORDER BY id`,
 		`SELECT collection, revision::text, last_modified::text FROM collection_state ORDER BY collection`,
 	} {
 		rows, err := conn.Query(context.Background(), q)

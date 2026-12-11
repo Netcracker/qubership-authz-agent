@@ -102,6 +102,16 @@ func goldenRequests() []goldenRequest {
 		{name: "v3-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v3/config/policySets", noAuth: true, contract: breaksSecurity},
 		{name: "v3-pips-without-authorization", method: http.MethodGet, path: "/access/v3/config/pips", noAuth: true, contract: breaksSecurity},
 
+		{name: "put-pips-with-a-repeated-name", method: http.MethodPut, path: pipsPath + "billing",
+			body: "[" + tokenPIP + "," + strings.Replace(tokenPIP, "TOKEN", "HEADER", 1) + "]", contract: matches},
+		{name: "put-pips", method: http.MethodPut, path: pipsPath + "billing", body: "[" + tokenPIP + "," + httpPIP + "]",
+			contract: matches},
+		{name: "get-pips", method: http.MethodGet, path: pipsPath + "billing", contract: matches},
+		{name: "put-pips-with-a-name-declared-in-another-domain", method: http.MethodPut, path: pipsPath + "orders",
+			body: "[" + tokenPIP + "]", contract: matches},
+		{name: "put-an-empty-pip-array", method: http.MethodPut, path: pipsPath + "empty", body: `[]`, contract: matches},
+		{name: "get-pips-of-an-unknown-domain", method: http.MethodGet, path: pipsPath + "nope", contract: matches},
+
 		{name: "put-policies", method: http.MethodPut, path: policiesPath + "billing", body: policies, contract: matches},
 		{name: "get-policies", method: http.MethodGet, path: policiesPath + "billing", contract: matches},
 		{name: "put-the-same-policies-again", method: http.MethodPut, path: policiesPath + "billing", body: policies, contract: matches},
@@ -113,16 +123,6 @@ func goldenRequests() []goldenRequest {
 		{name: "get-policies-of-an-unknown-domain", method: http.MethodGet, path: policiesPath + "nope", contract: matches},
 		{name: "get-policies-applicable-for-the-frontend", method: http.MethodGet,
 			path: policiesPath + "billing?applicableForFrontend=true", contract: matches},
-
-		{name: "put-pips-with-a-repeated-name", method: http.MethodPut, path: pipsPath + "billing",
-			body: "[" + tokenPIP + "," + strings.Replace(tokenPIP, "TOKEN", "HEADER", 1) + "]", contract: matches},
-		{name: "put-pips", method: http.MethodPut, path: pipsPath + "billing", body: "[" + tokenPIP + "," + httpPIP + "]",
-			contract: matches},
-		{name: "get-pips", method: http.MethodGet, path: pipsPath + "billing", contract: matches},
-		{name: "put-pips-with-a-name-declared-in-another-domain", method: http.MethodPut, path: pipsPath + "orders",
-			body: "[" + tokenPIP + "]", contract: matches},
-		{name: "put-an-empty-pip-array", method: http.MethodPut, path: pipsPath + "empty", body: `[]`, contract: matches},
-		{name: "get-pips-of-an-unknown-domain", method: http.MethodGet, path: pipsPath + "nope", contract: matches},
 
 		{name: "put-policies-of-a-tenant-by-parameter", method: http.MethodPut, path: policiesPath + "billing?tenant_id=tenant-b",
 			body: `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_B"]}]`, contract: matches},
@@ -225,11 +225,21 @@ func goldenRequests() []goldenRequest {
 			body: `[{"name":null,"pipType":"TOKEN","claim":"a"}]`, contract: breaksBody},
 		{name: "head-policies", method: http.MethodHead, path: policiesPath + "sales", contract: unrouted},
 		{name: "put-pips-with-null-values", method: http.MethodPut, path: pipsPath + "nulls", body: `[
-  {"name":"subject.nulls","defaultValue":null,"headers":null,"body":null,"response":null,
-   "requestAttributes":{"tenant":null},"query":{"page":"1"}}
+  {"name":"subject.nulls","url":"http://pip:8080/nulls","defaultValue":null,"headers":null,"body":null,"response":null,
+   "requestAttributes":{"tenant":null}}
 ]`, contract: matches},
 		{name: "get-pips-with-null-values", method: http.MethodGet, path: pipsPath + "nulls", contract: matches},
 		{name: "v3-pips-with-null-values", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
+		{name: "put-pips-with-unsupported-query-extension", method: http.MethodPut, path: pipsPath + "invalid",
+			body: `[{"name":"subject.ext","url":"http://pip:8080/ext","query":{"page":"1"}}]`, contract: matches},
+		{name: "put-pips-with-unknown-pip-type", method: http.MethodPut, path: pipsPath + "invalid",
+			body: `[{"name":"subject.unknownType","pipType":"CUSTOM"}]`, contract: matches},
+		{name: "put-pips-with-prohibited-header", method: http.MethodPut, path: pipsPath + "invalid",
+			body: `[{"name":"subject.authHeader","pipType":"HEADER","header":"Authorization"}]`, contract: matches},
+		{name: "put-policies-with-undeclared-pip", method: http.MethodPut, path: policiesPath + "invalid",
+			body: `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"],"condition":"subject.missing == 'x'"}]`, contract: matches},
+		{name: "put-policies-with-broken-condition-syntax", method: http.MethodPut, path: policiesPath + "invalid",
+			body: `[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"],"condition":"resource.a == 1 && resource.b == 2"}]`, contract: matches},
 		{name: "v3-policy-sets-after-every-request", method: http.MethodGet, path: "/access/v3/config/policySets",
 			contract: matches},
 	}
