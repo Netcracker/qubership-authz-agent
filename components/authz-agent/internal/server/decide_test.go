@@ -437,45 +437,27 @@ func spellings(n int) string {
 // A claim of the subject's token that is the left of IS SUBSET against the
 // resource, and that holds 16 spellings of one number, would need a lookup of
 // more than 16 steps. It is the caller's error: the route answers 400 and
-// logs no error, and a bulk request is refused whole. A value of the resource
-// on the left has no such limit, since each item looks up its own value.
+// logs no error, and a bulk request is refused whole.
 func TestDecide_AValueTooBigToLookUpIsRefusedAsABadRequest(t *testing.T) {
 	const (
 		inClaims  = "subject.b IS SUBSET resource.a"
 		claimPIPs = `{"pips": [{"tenantId": "a", "name": "subject.b", "pipType": "TOKEN", "claim": "b"}]}`
 	)
 	for _, tc := range []struct {
-		name, condition, path string
-		// refused is whether the value of 16 spellings is refused
-		refused bool
-		// body is the request body with resource.b of b
-		body func(b string) string
+		name, path, body string
 	}{
-		{"check/resource, a claim of the token", inClaims, "/access/v1/check/resource?tenant_id=a", true,
-			func(string) string { return `{"type":"doc","operation":"read","resource":{"a":[0]}}` }},
-		{"bulk, a claim of the token", inClaims, "/access/v1/check/resource/bulk?tenant_id=a", true,
-			func(string) string {
-				return `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0]}},` +
-					`{"id":"y","type":"doc","operation":"read","resource":{"a":[1]}}]`
-			}},
-		{"check/resource v2, a claim of the token", inClaims, "/access/v2/check/resource?tenant_id=a", true,
-			func(string) string { return `{"type":"doc","operation":"read","resource":{"a":[0]}}` }},
-		{"bulk/operations, a claim of the token", inClaims, "/access/v1/check/resource/bulk/operations?tenant_id=a", true,
-			func(string) string { return `[{"id":"x","type":"doc","operations":["read"],"resource":{"a":[0]}}]` }},
-		{"bulk/operations v2, a claim of the token", inClaims,
-			"/access/v2/check/resource/bulk/operations?tenant_id=a", true,
-			func(string) string {
-				return `{"type":"doc","entries":[{"id":"x","operations":["read"],"resource":{"a":[0]}}]}`
-			}},
-		{"bulk, a value of the resource", "resource.b IS SUBSET resource.a",
-			"/access/v1/check/resource/bulk?tenant_id=a", false,
-			func(b string) string {
-				return `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0],"b":` + b + `}}]`
-			}},
+		{"check/resource", "/access/v1/check/resource?tenant_id=a",
+			`{"type":"doc","operation":"read","resource":{"a":[0]}}`},
+		{"bulk", "/access/v1/check/resource/bulk?tenant_id=a",
+			`[{"id":"x","type":"doc","operation":"read","resource":{"a":[0]}},` +
+				`{"id":"y","type":"doc","operation":"read","resource":{"a":[1]}}]`},
+		{"check/resource v2", "/access/v2/check/resource?tenant_id=a",
+			`{"type":"doc","operation":"read","resource":{"a":[0]}}`},
+		{"bulk/operations", "/access/v1/check/resource/bulk/operations?tenant_id=a",
+			`[{"id":"x","type":"doc","operations":["read"],"resource":{"a":[0]}}]`},
+		{"bulk/operations v2", "/access/v2/check/resource/bulk/operations?tenant_id=a",
+			`{"type":"doc","entries":[{"id":"x","operations":["read"],"resource":{"a":[0]}}]}`},
 	} {
-		// app is the public surface over tenant a, which allows a read of
-		// a doc where tc.condition holds, for a subject whose claim b is b,
-		// which the TOKEN PIP subject.b reads.
 		app := func(b string) (*fiber.App, *levels) {
 			reported := &levels{}
 			stub := `package authorize_internals
@@ -485,20 +467,14 @@ import rego.v1
 admission := {"tokenPayload": {"sub": "u1", "b": ` + b + `}}
 `
 			return newPublicAppOver(t, map[string]string{"internals.rego": stub},
-				Options{Log: reported, Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", tc.condition)+`]}`,
+				Options{Log: reported, Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", inClaims)+`]}`,
 					claimPIPs), DefaultTenant: func() string { return "a" }}), reported
 		}
 		t.Run(tc.name+", 16 spellings", func(t *testing.T) {
 			a, reported := app(spellings(16))
-			code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(spellings(16)), admin)
+			code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body, admin)
 			if lines := reported.at("error"); len(lines) != 0 {
 				t.Errorf("POST %s logged at error: %q, want no line", tc.path, lines)
-			}
-			if !tc.refused {
-				if code != http.StatusOK {
-					t.Errorf("POST %s = %d %s, want 200", tc.path, code, got)
-				}
-				return
 			}
 			const prefix = `{"message":"the value of subject.b, whose elements `
 			const limit = "so looking a value up among its elements would take more than 16 steps"
@@ -519,10 +495,30 @@ admission := {"tokenPayload": {"sub": "u1", "b": ` + b + `}}
 		})
 		t.Run(tc.name+", 15 spellings", func(t *testing.T) {
 			a, _ := app(spellings(15))
-			if code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body(spellings(15)), admin); code != http.StatusOK {
+			if code, got, _ := call(t, a, http.MethodPost, tc.path, tc.body, admin); code != http.StatusOK {
 				t.Errorf("POST %s = %d %s, want 200", tc.path, code, got)
 			}
 		})
+	}
+}
+
+// The lookup limit on a shared claim does not apply when each bulk item
+// supplies its own list.
+func TestDecide_ABulkItemCanCompareSixteenSpellingsOfTheSameValue(t *testing.T) {
+	const path = "/access/v1/check/resource/bulk?tenant_id=a"
+	sets := `{"policySets":[` + tenantSet("a", "resource.b IS SUBSET resource.a") + `]}`
+	reported := &levels{}
+	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+		Options{Log: reported, Snapshots: registry(t, sets), DefaultTenant: func() string { return "a" }})
+	for _, n := range []int{15, 16} {
+		body := `[{"id":"x","type":"doc","operation":"read","resource":{"a":[0],"b":` + spellings(n) + `}}]`
+		code, got, _ := call(t, app, http.MethodPost, path, body, admin)
+		if code != http.StatusOK || got != `["x"]` {
+			t.Errorf("POST %s with %d spellings = %d %s, want 200 [\"x\"]", path, n, code, got)
+		}
+	}
+	if lines := reported.at("error"); len(lines) != 0 {
+		t.Errorf("POST %s logged at error: %q, want no line", path, lines)
 	}
 }
 
