@@ -1077,11 +1077,19 @@ func TestAFilterOverAScopePassOfTooManyElementsIsTheFilterOfAFailedScope(t *test
 		return srv
 	}
 	failing, _ := pipServer(t, http.StatusInternalServerError, `oops`)
-	failed := filter(t, failing)
-	if got := filter(t, pass(10000)); got == failed {
-		t.Errorf("Filter(doc, read) with a pass of 10000 elements = %s, the filter of a failed scope", got)
-	}
-	if got := filter(t, pass(10001)); got != failed {
-		t.Errorf("Filter(doc, read) with a pass of 10001 elements = %s, want %s as with a failed scope", got, failed)
+	both := answerOf("(doc.allowed.eq(1)).or(doc.open.eq(1))", `{ "$or": [ {"allowed": 1},{"open": 1} ] }`,
+		"(allowed==1),(open==1)", "(allowed=1) or (open=1)")
+	for _, tc := range []struct {
+		name  string
+		scope *httptest.Server
+		want  string
+	}{
+		{"failed call", failing, deny},
+		{"10000 elements", pass(10000), both},
+		{"10001 elements", pass(10001), deny},
+	} {
+		if got := filter(t, tc.scope); got != tc.want {
+			t.Errorf("Filter(doc, read) with %s = %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
