@@ -127,11 +127,10 @@ type Record struct {
 	// of a string that BigDecimal does not read is the bare prefix S, which
 	// no token equals.
 	Key, ValueKey, MatchKey *string
-	// ElementKeys holds the match tokens of the elements of a list that are
-	// not null, a list or an object among them by its folded
-	// [legacyvalue.StructureText], or
-	// those of a value read as a list of one; ElementOwnKeys holds their own
-	// tokens.
+	// ElementKeys holds the distinct match tokens of the non-null elements
+	// of a list or of a value read as a list of one. A list or object among
+	// them contributes its folded [legacyvalue.StructureText].
+	// ElementOwnKeys holds the distinct own tokens.
 	ElementKeys, ElementOwnKeys []string
 	// ElementStringKeys holds the folded text of each string element of a
 	// list or of a value read as a list of one: the keys a list or an object
@@ -974,18 +973,18 @@ func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record)
 // the [legacyvalue.Record.Keys] of l, one for each element that is not null,
 // in the order of l.
 func stringElementKeys(l []jsonvalue.Value, keys []string) []string {
-	out := []string{}
+	out := newMembershipKeys()
 	j := 0
 	for _, e := range l {
 		if e == nil {
 			continue
 		}
 		if _, ok := e.(string); ok {
-			out = append(out, keys[j])
+			out.add(keys[j])
 		}
 		j++
 	}
-	return out
+	return out.keys
 }
 
 // subset sets SubsetIndex, where the module reads it.
@@ -1024,9 +1023,11 @@ func Project(m *Module, req Request) (*Input, error) {
 		if err := checkRoles(req.Roles); err != nil {
 			return nil, err
 		}
-	}
-	for _, r := range req.Roles {
-		in.FoldedRoles = append(in.FoldedRoles, legacyvalue.Fold(r))
+		roles := newMembershipKeys()
+		for _, r := range req.Roles {
+			roles.add(legacyvalue.Fold(r))
+		}
+		in.FoldedRoles = roles.keys
 	}
 	for _, r := range m.Refs {
 		if r.Pass || r.Path != "" {
@@ -1159,12 +1160,12 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 
 func strTerm(s string) *ast.Term { return ast.StringTerm(s) }
 
-func strsTerm(ss []string) *ast.Term {
+func stringTerms(ss []string) []*ast.Term {
 	ts := make([]*ast.Term, len(ss))
 	for i, s := range ss {
 		ts[i] = ast.StringTerm(s)
 	}
-	return ast.ArrayTerm(ts...)
+	return ts
 }
 
 func (r Record) term() *ast.Term {
@@ -1203,9 +1204,9 @@ func (in *Input) Value() ast.Value {
 // scope_passes, and scope_failed of the input's Value.
 func (in *Input) subjectMembers() [][2]*ast.Term {
 	return [][2]*ast.Term{
-		{strTerm(memberFoldedRoles), strsTerm(in.FoldedRoles)},
+		{strTerm(memberFoldedRoles), ast.SetTerm(stringTerms(in.FoldedRoles)...)},
 		{strTerm(memberM2M), ast.BooleanTerm(in.M2M)},
-		{strTerm(memberSubjectGroups), strsTerm(in.SubjectGroups)},
+		{strTerm(memberSubjectGroups), ast.ArrayTerm(stringTerms(in.SubjectGroups)...)},
 		{strTerm(memberScopePasses), ast.ArrayTerm(in.Passes...)},
 		{strTerm(memberScopeFailed), ast.BooleanTerm(in.ScopeFailed)},
 	}

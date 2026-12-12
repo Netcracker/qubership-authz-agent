@@ -141,11 +141,29 @@ func scalarTokensOfRecord(e jsonvalue.Value, lv legacyvalue.Record) scalarTokens
 	return scalarTokens{key: *lv.Key}
 }
 
-// listTokens returns the match and the own tokens of the elements of l that
+// membershipKeys keeps each key once, in order of first appearance.
+// Repeating a key would visit every group filed under it again.
+type membershipKeys struct {
+	keys []string
+	seen map[string]struct{}
+}
+
+func newMembershipKeys() membershipKeys {
+	return membershipKeys{keys: []string{}, seen: make(map[string]struct{})}
+}
+
+func (s *membershipKeys) add(key string) {
+	if _, ok := s.seen[key]; !ok {
+		s.seen[key] = struct{}{}
+		s.keys = append(s.keys, key)
+	}
+}
+
+// listTokens returns the distinct match and own tokens of the elements of l that
 // are not null: a scalar by its tokens, and a list or an object by its key in
 // keys, the [legacyvalue.Record.Keys] of l, which holds them in the order of l.
 func listTokens(l []jsonvalue.Value, keys []string) (match, own []string) {
-	match, own = []string{}, []string{}
+	matches, owners := newMembershipKeys(), newMembershipKeys()
 	j := 0
 	for _, e := range l {
 		if e == nil {
@@ -166,10 +184,14 @@ func listTokens(l []jsonvalue.Value, keys []string) (match, own []string) {
 		default:
 			t = scalarTokens{key: k}
 		}
-		match = append(match, t.match()...)
-		own = append(own, t.own()...)
+		for _, key := range t.match() {
+			matches.add(key)
+		}
+		for _, key := range t.own() {
+			owners.add(key)
+		}
 	}
-	return match, own
+	return matches.keys, owners.keys
 }
 
 // splitTokens splits tokens into those a scalar of the class string or
