@@ -30,8 +30,8 @@ func TestAGeneralAnswerThatRepeatsOneListIsAGeneralList(t *testing.T) {
 	for _, tc := range []struct {
 		condition, body string
 		want            Result
-		// wantFilter is empty where the condition reads the resource, whose
-		// filter is not one answer for every row
+		// Without a resource or a row predicate, check/filter cannot rule
+		// out the DENY rule whose condition reads resource.a.
 		wantFilter string
 	}{
 		{"subject.g == '[x]'", `[["x"], ["x"]]`, Result{Allowed: true}, allow},
@@ -39,10 +39,10 @@ func TestAGeneralAnswerThatRepeatsOneListIsAGeneralList(t *testing.T) {
 		{"'x' IN subject.g", `[["x"], ["x"]]`, denied, deny},
 		{"'[x]' == subject.g", `[["x"], ["x"]]`, denied, deny},
 		{"'x' IN subject.g", `[[], []]`, Result{Allowed: true}, allow},
-		{"resource.a CONTAINS subject.g", `[["y"], ["y"]]`, denied, ""},
-		{"resource.a CONTAINS subject.g", `[["z"], ["z"]]`, Result{Allowed: true}, ""},
-		{"resource.a NOT CONTAINS subject.g", `[["z"], ["z"]]`, denied, ""},
-		{"resource.a NOT CONTAINS subject.g", `["y", "z"]`, Result{Allowed: true}, ""},
+		{"resource.a CONTAINS subject.g", `[["y"], ["y"]]`, denied, deny},
+		{"resource.a CONTAINS subject.g", `[["z"], ["z"]]`, Result{Allowed: true}, deny},
+		{"resource.a NOT CONTAINS subject.g", `[["z"], ["z"]]`, denied, deny},
+		{"resource.a NOT CONTAINS subject.g", `["y", "z"]`, Result{Allowed: true}, deny},
 	} {
 		t.Run(tc.condition+" over "+tc.body, func(t *testing.T) {
 			srv, _ := pipServer(t, http.StatusOK, tc.body)
@@ -51,7 +51,7 @@ func TestAGeneralAnswerThatRepeatsOneListIsAGeneralList(t *testing.T) {
 			if got := decide(t, r, readDoc(t, "a", "y", 1)); got[0] != tc.want {
 				t.Errorf("Decide(%s, PIP answers %s) = %+v, want %+v", tc.condition, tc.body, got[0], tc.want)
 			}
-			if got := filterOf(t, r, "a", "read"); tc.wantFilter != "" && got != tc.wantFilter {
+			if got := filterOf(t, r, "a", "read"); got != tc.wantFilter {
 				t.Errorf("Filter(%s, PIP answers %s) = %s, want %s", tc.condition, tc.body, got, tc.wantFilter)
 			}
 		})

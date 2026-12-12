@@ -74,6 +74,9 @@ func TestTheAnswersOfABulkRequestShareOneMemoryBudget(t *testing.T) {
 
 			got := namedSources(decide(t, r, readDoc(t, "a", "y", 8)))
 
+			if len(got) != 8 {
+				t.Fatalf("got %d decisions for 8 items, want 8", len(got))
+			}
 			oneFailed := []string{ReasonUnknown + ": subject.p1", ReasonUnknown + ": subject.p2", ReasonUnknown + ": subject.p3"}
 			for i, res := range got {
 				switch {
