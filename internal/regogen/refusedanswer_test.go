@@ -58,21 +58,11 @@ func tooBigSpellings(item func(value string) string) string {
 	return "[" + strings.Join(elems, ",") + "]"
 }
 
-// A value that the agent reads from a source and refuses counts in
-// authz_agent_pip_answers_refused_total under its reason, once for the
-// decision request: index for a value too big to look up, too_big_value for a
-// value over a limit of recordLimits (here its elements), while its call stays counted under the
-// outcome ok, so the calls counter still shows a source that answers. This
-// holds for each place the agent reads such a value: the answer of a GENERAL
-// PIP, of the entitlements service, a pass of the permission scope, also
-// read by the items of a bulk request, a value the request resolved before
-// the projection, and the mapping tables, which make no call, also where two
-// comparisons read them. The refusal is
-// counted under the tenant of the request. The same source with a value it
-// can read counts no refusal. Only a value one for every item of a bulk, on
-// the left of IS SUBSET, has an index that can be too big, so a PIP whose
-// call sends the item's resource, and a pass of the scope, which differ per
-// item, are never refused for index ([TestAValuePerItemIsNeverRefusedForItsIndex]).
+// A value refused after a successful call counts once per decision request
+// in authz_agent_pip_answers_refused_total for the tenant. The reason is
+// index for a value too big to look up and too_big_value for a value over
+// a size limit. The call still counts as ok. A value within both limits
+// counts no refusal. See [TestAValuePerItemIsNeverRefusedForItsIndex].
 func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 	plain := func(value string) string { return value }
 	perItem := map[string]bool{"the answer of a GENERAL PIP": true, "a pass of the permission scope": true,
@@ -405,26 +395,31 @@ func TestASourceValueOverEachSizeLimitIsRefusedAsATooBigValue(t *testing.T) {
 		return "[" + strings.Join(elems, ",") + "]"
 	}
 	long := func(n int) string { return `["` + strings.Repeat("x", n) + `"]` }
-	for _, tc := range []struct {
-		name, value, limit string
-	}{
-		{"within every limit", ints(maxValueElements - 1), ""},
-		{"a string at the text limit", long(maxTextBytes), ""},
-		{"text at the total limit", textList("x", maxValueText), ""},
+	read := func(t *testing.T, value string) ([]refusal, bool) {
+		t.Helper()
+		var got []refusal
+		failed := false
+		sourceRecord(&Ref{}, resolved(t, "VALUE", value), func() { failed = true }, func(r refusal) { got = append(got, r) })
+		return got, failed
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"elements at the limit", ints(maxValueElements)},
+		{"a string at the text limit", long(maxTextBytes)},
+		{"text at the total limit", textList("x", maxValueText)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, failed := read(t, tc.value); len(got) != 0 || failed {
+				t.Fatalf("refusals = %v, failed = %v; want none and a source that does not fail", got, failed)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, value, limit string }{
 		{"elements over the limit", ints(maxValueElements + 1), fmt.Sprint(maxValueElements)},
 		{"a string over the text limit", long(maxTextBytes + 1), fmt.Sprint(maxTextBytes)},
 		{"text over the total limit", textList("x", maxValueText+1), fmt.Sprint(maxValueText)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got []refusal
-			failed := false
-			sourceRecord(&Ref{}, resolved(t, "VALUE", tc.value), func() { failed = true }, func(r refusal) { got = append(got, r) })
-			if tc.limit == "" {
-				if len(got) != 0 || failed {
-					t.Fatalf("refusals = %v, failed = %v; want none and a source that does not fail", got, failed)
-				}
-				return
-			}
+			got, failed := read(t, tc.value)
 			if len(got) != 1 || got[0].reason != regobuiltins.RefusedTooBigValue || !strings.Contains(got[0].why, tc.limit) || !failed {
 				t.Fatalf("refusals = %+v, failed = %v; want one %q whose warning names %s, and a failed source",
 					got, failed, regobuiltins.RefusedTooBigValue, tc.limit)
