@@ -101,3 +101,17 @@ func textsOf[V any](m map[string]V) []string {
 	}
 	return out
 }
+
+func TestThePoolSharesADeepWithANumericSpelling(t *testing.T) {
+	p := newTermPool()
+	decimal := deepOf("1.0", inputNumberValue)
+	a, b := p.deep(decimal), p.deep(deepOf("1.0", inputNumberValue))
+	if a != b {
+		t.Errorf("the deep of \"1.0\" occupies terms %p and %p, want one", a, b)
+	}
+	for _, value := range []jsonvalue.Value{"1.00", jsonvalue.Number("1")} {
+		if other := p.deep(deepOf(value, inputNumberValue)); other == a {
+			t.Errorf("the deep of %s shares a term with \"1.0\", want separate terms", jsonvalue.Encode(value))
+		}
+	}
+}

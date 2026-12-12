@@ -28,27 +28,17 @@ import (
 	"authz-agent/internal/legacyvalue"
 )
 
-// Two scalars are equal by the rule of eqtokens.go, which ignores case and
-// lets a number equal a string of its value (ADR-0083 R2 to R5). That rule
-// is not transitive, so no key of a scalar gives it. Two lists or two objects
-// are equal exactly: in the same shape, a number with a number of the same
-// value, and a string, a boolean, or null only with itself, case included
-// (R6). A value is written as a deep: its shape and its texts.
+// deep holds a value's shape and, for a numeric string, its folded spelling.
+// Two values match if their shapes agree and either spelling is empty or
+// both spellings agree. Thus "5.0" and "5.00" each match 5 but do not match
+// each other (ADR-0083 R2 to R5). A numeric string is never empty.
 //
-//	shape  a number, and a string that BigDecimal reads, as # and its value;
-//	       any other string and a boolean as t: and the folded text quoted;
-//	       null as null; a list or an object exactly (exactOf)
-//	texts  for a string that BigDecimal reads, its folded text under the
-//	       key "0"; no other deep has texts
-//
-// Two deeps are equal when their shapes are equal and, where both have a
-// text, their texts are: "5.0" and 5 share the shape #5, and "5.0" and
-// "5.00" differ in their texts. A number beyond the range of a double has the
-// value Infinity, and the string "Infinity", which BigDecimal does not read,
-// has the shape t:"infinity".
+// A shape is # and the numeric value for numbers and numeric strings, t:
+// and the quoted folded text for other strings and booleans, null for null,
+// and the exact shape of a list or object ([exactOf], R6).
 type deep struct {
 	shape string
-	texts map[string]string
+	text  string
 }
 
 // deepOf returns the deep of v; num gives the value of a number.
@@ -64,7 +54,7 @@ func deepOf(v jsonvalue.Value, num numberValue) deep {
 		return deep{shape: "#" + num(x)}
 	case string:
 		if n, ok := jsonvalue.ParseBigDecimal(x); ok {
-			return deep{shape: "#" + n.String(), texts: map[string]string{"0": legacyvalue.Fold(x)}}
+			return deep{shape: "#" + n.String(), text: legacyvalue.Fold(x)}
 		}
 		return deep{shape: textShape(x)}
 	}
@@ -75,7 +65,7 @@ func deepOf(v jsonvalue.Value, num numberValue) deep {
 // same shape: a list in order, an object by its member names with case in
 // name order, a number as # and its value, a string as s: and its text
 // quoted with case, a boolean as b: and its text, and null as null. It has
-// no texts. A list or an object, and an element of a list == compares, is
+// no spelling. A list or an object, and an element of a list == compares, is
 // written so (ADR-0083 R6).
 func exactOf(v jsonvalue.Value, num numberValue) deep {
 	var b strings.Builder
@@ -134,134 +124,43 @@ func structureAlias(e jsonvalue.Value) deep {
 
 func stringAlias(s string) deep { return deep{shape: "x:" + strconv.Quote(legacyvalue.Fold(s))} }
 
-// deepIndex holds the deeps of a value's elements by their shape, and the
-// deeps of one shape in groups by the leaves that have texts.
-//
-// A deep a equals a deep m of its shape when they agree on the texts of the
-// leaves both have texts at, the leaves of m's group where a has a text. A
-// group holds the texts of its deeps at every subset of its leaves, so a
-// lookup is one probe per group. A deep has a text at the leaf "0" or none,
-// so a shape has at most one group.
-//
-// The groups of an [idIndex] carry with each texts the ids of the elements
-// whose deeps have them.
-type deepIndex map[string][]*textGroup
+// deepIndex maps each shape to the numeric spellings that can match it.
+// An empty spelling matches any spelling of the shape. A shape needs a
+// set only when several numeric strings spell the same number.
+type deepIndex map[string]spellings
 
-// textGroup holds the deeps that have texts at the same leaves. by maps the
-// join of each subset of the leaves to the entries of the deeps at that
-// subset, by the join of their texts.
-type textGroup struct {
-	leaves []string
-	by     map[string]map[string]*textEntry
+type spellings struct {
+	one  string
+	many map[string]bool
 }
 
-// textEntry is the texts of deeps at a subset of the leaves of their group,
-// and, in an [idIndex], the ids of the elements filed under those deeps in
-// the order filed.
-type textEntry struct {
-	texts []string
-	ids   []int
-}
-
-// maxLookup bounds the steps of one lookup in a shape of an [idIndex]: one
-// for its group, or for the shape where it has no group, and one per id it
-// returns ([idIndex.overShape]).
+// maxLookup bounds the steps of one lookup in an [idIndex], one for the
+// shape and one per id it returns ([idIndex.overShape]).
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxLookup = 16
 
-// add files the deep d.
 func (ix deepIndex) add(d deep) {
-	if len(d.texts) == 0 {
-		// a deep without texts equals any deep of its shape, so the shape
-		// needs no other group, in whatever order the deeps come; most
-		// elements, a string that is not a number among them, are such
-		// deeps, and their shapes share one list
-		ix[d.shape] = noTextsShape
-		return
-	}
-	if gs := ix[d.shape]; len(gs) == 1 && gs[0] == noTextsGroup {
-		// any deep of the shape is a hit already
-		return
-	}
-	ix.file(d, -1)
-}
-
-// file adds the texts of the deep d to the group of its leaves, with the
-// element id id unless id is negative. d has texts.
-func (ix deepIndex) file(d deep, id int) {
-	gs := ix[d.shape]
-	leaves := slices.Sorted(maps.Keys(d.texts))
-	i := slices.IndexFunc(gs, func(g *textGroup) bool { return slices.Equal(g.leaves, leaves) })
-	if i < 0 {
-		gs = append(gs, &textGroup{leaves: leaves, by: map[string]map[string]*textEntry{}})
-		ix[d.shape] = gs
-		i = len(gs) - 1
-	}
-	g := gs[i]
-	for mask := range 1 << len(leaves) {
-		var sub []string
-		for j, l := range leaves {
-			if mask>>j&1 == 1 {
-				sub = append(sub, l)
-			}
-		}
-		g.put(sub, d, id)
+	s, ok := ix[d.shape]
+	switch {
+	case !ok || d.text == "":
+		ix[d.shape] = spellings{one: d.text}
+	case s.many != nil:
+		s.many[d.text] = true
+	case s.one != "" && s.one != d.text:
+		ix[d.shape] = spellings{many: map[string]bool{s.one: true, d.text: true}}
 	}
 }
 
-// noTextsGroup is the group of the deeps without texts, and noTextsShape the
-// groups of a shape that holds one. Every such shape shares them, and add
-// never changes them.
-var (
-	noTextsGroup = &textGroup{by: map[string]map[string]*textEntry{"": {"": {}}}}
-	noTextsShape = []*textGroup{noTextsGroup}
-)
-
-// put adds the texts of d at the leaves sub to g, with the element id id
-// unless id is negative.
-func (g *textGroup) put(sub []string, d deep, id int) {
-	texts := make([]string, len(sub))
-	for j, l := range sub {
-		texts[j] = d.texts[l]
-	}
-	k, tk := textsKey(sub), textsKey(texts)
-	if g.by[k] == nil {
-		g.by[k] = map[string]*textEntry{}
-	}
-	e := g.by[k][tk]
-	if e == nil {
-		e = &textEntry{texts: texts}
-		g.by[k][tk] = e
-	}
-	if id >= 0 && (len(e.ids) == 0 || e.ids[len(e.ids)-1] != id) {
-		e.ids = append(e.ids, id)
-	}
-}
-
-// textsKey joins texts, or leaves, with a separator that no text BigDecimal
-// reads holds.
-func textsKey(texts []string) string { return strings.Join(texts, "\x00\x01") }
-
-// has reports whether ix holds a deep equal to d.
 func (ix deepIndex) has(d deep) bool {
-	return slices.ContainsFunc(ix[d.shape], func(g *textGroup) bool { return len(g.find(d)) > 0 })
-}
-
-// find returns the entries of g whose texts agree with d at the leaves both
-// have texts at: one probe of the texts of d at the leaves of g where d has
-// texts.
-func (g *textGroup) find(d deep) []*textEntry {
-	var sub, texts []string
-	for _, l := range g.leaves {
-		if x, ok := d.texts[l]; ok {
-			sub, texts = append(sub, l), append(texts, x)
-		}
+	s, ok := ix[d.shape]
+	if !ok || d.text == "" {
+		return ok
 	}
-	if e, hit := g.by[textsKey(sub)][textsKey(texts)]; hit {
-		return []*textEntry{e}
+	if s.many != nil {
+		return s.many[d.text]
 	}
-	return nil
+	return s.one == "" || s.one == d.text
 }
 
 // leastOver returns the least of shapes whose cost is over maxLookup, so
@@ -287,18 +186,6 @@ func sharingShape(v jsonvalue.Value, shape string) []jsonvalue.Value {
 		}
 	}
 	return out
-}
-
-// idsCost is what one lookup in a shape whose groups are gs may read: each
-// group, and every id filed in it, which it may return.
-func idsCost(gs []*textGroup) int {
-	read := len(gs)
-	for _, g := range gs {
-		for _, e := range g.by[textsKey(g.leaves)] {
-			read += len(e.ids)
-		}
-	}
-	return read
 }
 
 // deepAny reports whether a deep of some element of alts is in ix; deepAll
@@ -391,23 +278,6 @@ func asList(v jsonvalue.Value) []jsonvalue.Value {
 	return []jsonvalue.Value{v}
 }
 
-// A deep is the pair [shape, texts] in a module, an array rather than an
-// object because a request holds one per element of a list and an array costs
-// a quarter of the bytes. Most deeps have no texts, and they share one empty
-// object.
-var noTexts = ast.NewTerm(ast.NewObject())
-
-func (p *termPool) textsTerm(texts map[string]string) *ast.Term {
-	if len(texts) == 0 {
-		return noTexts
-	}
-	o := ast.NewObject()
-	for _, i := range slices.Sorted(maps.Keys(texts)) {
-		o.Insert(p.str(i), p.str(texts[i]))
-	}
-	return ast.NewTerm(o)
-}
-
 func deepsTerm(ds []deep) *ast.Term { return newTermPool().deepsTerm(ds) }
 
 func (p *termPool) deepsTerm(ds []deep) *ast.Term {
@@ -428,44 +298,22 @@ func (p *termPool) altsTerm(alts [][]deep) *ast.Term {
 	return ast.ArrayTerm(ts...)
 }
 
-// term writes each shape as a list of its groups, a group as the pair of its
-// leaves and the object from a subset of them, a list, to the set of the
-// texts there. A shape a deep without texts has needs only that deep's group,
-// since such a deep equals any deep of its shape, and all such shapes share
-// one term.
+// term maps each shape to the empty string, one numeric spelling, or a
+// set of spellings. The empty string matches every spelling of that shape.
 func (ix deepIndex) term() *ast.Term { return ix.termIn(newTermPool()) }
 
 func (ix deepIndex) termIn(p *termPool) *ast.Term {
 	o := ast.NewObject()
 	for _, shape := range slices.Sorted(maps.Keys(ix)) {
-		gs := ix[shape]
-		if slices.ContainsFunc(gs, func(g *textGroup) bool { return len(g.leaves) == 0 }) {
-			o.Insert(p.str(shape), noTextsGroups)
-			continue
+		s := ix[shape]
+		if s.many == nil {
+			o.Insert(p.str(shape), p.str(s.one))
+		} else {
+			o.Insert(p.str(shape), p.keysTerm(slices.Sorted(maps.Keys(s.many))))
 		}
-		ts := make([]*ast.Term, len(gs))
-		for i, g := range gs {
-			by := ast.NewObject()
-			for _, k := range slices.Sorted(maps.Keys(g.by)) {
-				set := ast.NewSet()
-				for _, tk := range slices.Sorted(maps.Keys(g.by[k])) {
-					set.Add(p.strsTerm(g.by[k][tk].texts))
-				}
-				var sub []string
-				if k != "" {
-					sub = strings.Split(k, "\x00\x01")
-				}
-				by.Insert(p.strsTerm(sub), ast.NewTerm(set))
-			}
-			ts[i] = ast.ArrayTerm(p.strsTerm(g.leaves), ast.NewTerm(by))
-		}
-		o.Insert(p.str(shape), ast.ArrayTerm(ts...))
 	}
 	return ast.NewTerm(o)
 }
-
-var noTextsGroups = ast.ArrayTerm(ast.ArrayTerm(ast.ArrayTerm(),
-	ast.ObjectTerm([2]*ast.Term{ast.ArrayTerm(), ast.SetTerm(ast.ArrayTerm())})))
 
 // deepHit is the Rego text that holds where the index ix has a deep equal to
 // the deep a, as deepIndex.has decides; deepMiss its negation. Both call
@@ -476,18 +324,23 @@ func deepMiss(a, ix string) string { return "not " + deepHit(a, ix) }
 
 const deepHitName = "deep_hit"
 
-// deepFunctions is the Rego text of the functions deepHit calls, which a
-// module holds where it calls them. deep_group_hit probes the texts at the
-// leaves where the deep has texts, as deepIndex.has does.
+// deep_hit follows [deepIndex.has]. A deep is [shape, spelling].
 const deepFunctions = `
 deep_hit(a, ix) if {
-	some g in object.get(ix, a[0], [])
-	deep_group_hit(a[1], g)
+	a[1] == ""
+	ix[a[0]]
 }
 
-deep_group_hit(t, g) if {
-	s := [i | some i in g[0]; t[i]]
-	g[1][s][[t[i] | some i in s]]
+deep_hit(a, ix) if {
+	ix[a[0]] == ""
+}
+
+deep_hit(a, ix) if {
+	ix[a[0]] == a[1]
+}
+
+deep_hit(a, ix) if {
+	ix[a[0]][a[1]]
 }
 `
 

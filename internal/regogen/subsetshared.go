@@ -296,27 +296,18 @@ func deepsOf(t *ast.Term) ([]deep, error) {
 	return out, err
 }
 
-// deepFromTerm reads the term of a deep ([deep.term]) back.
+// deepFromTerm reads the pair [shape, spelling] that [termPool.deep] writes.
 func deepFromTerm(t *ast.Term) (deep, error) {
 	a, ok := t.Value.(*ast.Array)
 	if !ok || a.Len() != 2 {
 		return deep{}, errNotAField
 	}
 	shape, ok := a.Elem(0).Value.(ast.String)
-	texts, ok2 := a.Elem(1).Value.(ast.Object)
+	text, ok2 := a.Elem(1).Value.(ast.String)
 	if !ok || !ok2 {
 		return deep{}, errNotAField
 	}
-	d := deep{shape: string(shape)}
-	if texts.Len() > 0 {
-		d.texts = make(map[string]string, texts.Len())
-		texts.Foreach(func(k, v *ast.Term) {
-			ks, _ := k.Value.(ast.String)
-			vs, _ := v.Value.(ast.String)
-			d.texts[string(ks)] = string(vs)
-		})
-	}
-	return d, nil
+	return deep{shape: string(shape), text: string(text)}, nil
 }
 
 // deepIndexOf reads the term of a deepIndex ([deepIndex.term]) back.
@@ -328,77 +319,24 @@ func deepIndexOf(t *ast.Term) (deepIndex, error) {
 	ix := deepIndex{}
 	var err error
 	o.Foreach(func(k, v *ast.Term) {
-		shape, _ := k.Value.(ast.String)
-		gs, ok := v.Value.(*ast.Array)
+		shape, ok := k.Value.(ast.String)
 		if !ok {
 			err = errNotAField
 			return
 		}
-		gs.Foreach(func(gt *ast.Term) {
-			g, e := textGroupOf(gt)
-			if e != nil {
-				err = e
+		add := func(v *ast.Term) {
+			text, ok := v.Value.(ast.String)
+			if !ok {
+				err = errNotAField
 				return
 			}
-			if len(g.leaves) == 0 {
-				ix[string(shape)] = noTextsShape
-				return
-			}
-			ix[string(shape)] = append(ix[string(shape)], g)
-		})
+			ix.add(deep{shape: string(shape), text: string(text)})
+		}
+		if many, ok := v.Value.(ast.Set); ok {
+			many.Foreach(add)
+		} else {
+			add(v)
+		}
 	})
 	return ix, err
-}
-
-// textGroupOf reads the term of a group of a deepIndex back.
-func textGroupOf(t *ast.Term) (*textGroup, error) {
-	pair, ok := t.Value.(*ast.Array)
-	if !ok || pair.Len() != 2 {
-		return nil, errNotAField
-	}
-	leaves, err := stringsOf(pair.Elem(0))
-	if err != nil {
-		return nil, err
-	}
-	by, ok := pair.Elem(1).Value.(ast.Object)
-	if !ok {
-		return nil, errNotAField
-	}
-	g := &textGroup{leaves: leaves, by: map[string]map[string]*textEntry{}}
-	by.Foreach(func(k, v *ast.Term) {
-		sub, e := stringsOf(k)
-		set, ok := v.Value.(ast.Set)
-		if e != nil || !ok {
-			err = errNotAField
-			return
-		}
-		at := map[string]*textEntry{}
-		set.Foreach(func(tt *ast.Term) {
-			texts, e := stringsOf(tt)
-			if e != nil {
-				err = e
-				return
-			}
-			at[textsKey(texts)] = &textEntry{texts: texts}
-		})
-		g.by[textsKey(sub)] = at
-	})
-	return g, err
-}
-
-func stringsOf(t *ast.Term) ([]string, error) {
-	a, ok := t.Value.(*ast.Array)
-	if !ok {
-		return nil, errNotAField
-	}
-	out := make([]string, 0, a.Len())
-	var err error
-	a.Foreach(func(e *ast.Term) {
-		s, ok := e.Value.(ast.String)
-		if !ok {
-			err = errNotAField
-		}
-		out = append(out, string(s))
-	})
-	return out, err
 }

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 
@@ -33,64 +32,43 @@ import (
 // list, built once per request, that returns the ids of the left elements it
 // equals. The comparison holds where the ids found cover every left element.
 
-// idIndex finds the elements of a list that equal a deep. It is a
-// [deepIndex] whose entries carry the ids of the elements filed under them,
-// and bare, the ids of the elements filed under a deep without texts by its
-// shape: such a deep equals any deep of its shape, so it needs no group, as
-// in a deepIndex, and an element without numeric strings, which most are,
-// costs one id in bare per deep. Elements filed under the same deeps share
-// an id, so need is the count of ids, and a lookup returns each id once
-// whatever the duplicates.
+// idIndex finds the ids of list elements that match a deep. A lookup
+// always returns the bare ids of the shape. A numeric string also finds
+// its own spelling, and a number finds all spellings of that shape.
 type idIndex struct {
-	need   int
-	groups deepIndex
-	bare   map[string][]int
+	need    int
+	bare    map[string][]int
+	spelled map[deep][]int
 }
 
-// add files the element id id under each deep of ds.
 func (ix *idIndex) add(id int, ds []deep) {
 	for _, d := range ds {
-		if len(d.texts) > 0 {
-			ix.groups.file(d, id)
+		if d.text == "" {
+			if ids := ix.bare[d.shape]; len(ids) == 0 || ids[len(ids)-1] != id {
+				ix.bare[d.shape] = append(ids, id)
+			}
 			continue
 		}
-		if b := ix.bare[d.shape]; len(b) == 0 || b[len(b)-1] != id {
-			ix.bare[d.shape] = append(b, id)
-		}
+		ix.spelled[d] = append(ix.spelled[d], id)
+		all := deep{shape: d.shape}
+		ix.spelled[all] = append(ix.spelled[all], id)
 	}
 }
 
-// overShape returns the least shape of ix whose lookup may read more than
-// maxLookup groups and ids, and whether there is one; a value of a request
-// that holds such an index fails. A nil ix has no shape over the bound. A
-// lookup reads the bare ids of the shape and every group of it, and returns
-// every bare id and up to every id filed in a group, each of which the
-// entries of all its leaves hold. It costs one step for each group it reads,
-// or one for the shape where it has no group, and one for each id; a shape
-// has at most one group, as a deep has a text only under "0", so 16 elements
-// equal to one value are over the bound, whether a number among them is
-// written as a number or as a string. Deeps of one shape are numerically
-// equal and differ only in how a numeric string spells its number, so a list
-// that holds no two spellings of one number has one id per shape, unless
-// elements that differ share a shape: a string, a list, and an object with
-// the same structure text, true and "true", or objects whose members come in
-// other orders.
+// overShape returns the least shape whose lookup can exceed maxLookup.
+// One step reads the shape and one reads each id. A number finds every
+// spelling, so the cost includes all their ids. Distinct elements can
+// also share a folded structure text, such as ["a"], ["A"], and "[a]".
 func (ix *idIndex) overShape() (string, bool) {
 	if ix == nil {
 		return "", false
 	}
 	cost := func(shape string) int {
-		gs, b := ix.groups[shape], ix.bare[shape]
-		read := idsCost(gs) + len(b)
-		if len(gs) == 0 && len(b) > 0 {
-			// the read of a shape that has no group
-			read++
-		}
-		return read
+		return 1 + len(ix.bare[shape]) + len(ix.spelled[deep{shape: shape}])
 	}
 	shapes := func(yield func(string) bool) {
-		for shape := range ix.groups {
-			if !yield(shape) {
+		for d := range ix.spelled {
+			if d.text == "" && !yield(d.shape) {
 				return
 			}
 		}
@@ -103,13 +81,22 @@ func (ix *idIndex) overShape() (string, bool) {
 	return leastOver(shapes, cost)
 }
 
-// newIDIndex gives the elements ids by the text of keys, so that elements
+// Each element has at most two keys, its deep and a structure alias.
+// No shape is empty, so missing keys and a null element stay distinct
+// from every element that has a key.
+func elementPair(ds []deep) [2]deep {
+	var pair [2]deep
+	copy(pair[:len(ds)], ds)
+	return pair
+}
+
+// newIDIndex gives the elements ids by their keys, so that elements
 // with the same keys share an id, and files each element's keys once.
 func newIDIndex(keys [][]deep) *idIndex {
-	ix := &idIndex{groups: deepIndex{}, bare: map[string][]int{}}
-	ids := map[string]int{}
+	ix := &idIndex{spelled: map[deep][]int{}, bare: map[string][]int{}}
+	ids := map[[2]deep]int{}
 	for _, ds := range keys {
-		k := deepsTerm(ds).String()
+		k := elementPair(ds)
 		if _, ok := ids[k]; ok {
 			continue
 		}
@@ -151,43 +138,35 @@ func subsetIDs(v jsonvalue.Value, num numberValue) *idIndex {
 	return newIDIndex(keys)
 }
 
-// term writes ix as [need, groups, bare]: groups as [deepIndex.term] writes
-// them, with the object from the texts at a subset of a group's leaves to the
-// list of their ids in place of the set of those texts, and bare as the
-// object from a shape to the list of its bare ids.
+// term writes ix as [need, spelled, bare]. A deep looks up its pair
+// in spelled and its shape in bare.
 func (ix *idIndex) term() *ast.Term { return ix.termIn(newTermPool()) }
 
 func (ix *idIndex) termIn(p *termPool) *ast.Term {
-	groups := ast.NewObject()
-	for _, shape := range slices.Sorted(maps.Keys(ix.groups)) {
-		gs := ix.groups[shape]
-		ts := make([]*ast.Term, len(gs))
-		for i, g := range gs {
-			by := ast.NewObject()
-			for _, k := range slices.Sorted(maps.Keys(g.by)) {
-				at := ast.NewObject()
-				for _, tk := range slices.Sorted(maps.Keys(g.by[k])) {
-					e := g.by[k][tk]
-					at.Insert(p.strsTerm(e.texts), p.idsTerm(e.ids))
-				}
-				var sub []string
-				if k != "" {
-					sub = strings.Split(k, "\x00\x01")
-				}
-				by.Insert(p.strsTerm(sub), ast.NewTerm(at))
-			}
-			ts[i] = ast.ArrayTerm(p.strsTerm(g.leaves), ast.NewTerm(by))
-		}
-		groups.Insert(p.str(shape), ast.ArrayTerm(ts...))
+	spelled := ast.NewObject()
+	for d, ids := range ix.spelled {
+		spelled.Insert(p.deep(d), p.idsTerm(ids))
 	}
 	bare := ast.NewObject()
 	for _, shape := range slices.Sorted(maps.Keys(ix.bare)) {
 		bare.Insert(p.str(shape), p.idsTerm(ix.bare[shape]))
 	}
-	return ast.ArrayTerm(p.int(ix.need), ast.NewTerm(groups), ast.NewTerm(bare))
+	return ast.ArrayTerm(p.int(ix.need), ast.NewTerm(spelled), ast.NewTerm(bare))
 }
 
 func (p *termPool) idsTerm(ids []int) *ast.Term {
+	if len(ids) == 1 {
+		id := ids[0]
+		if t := p.singletons[id]; t != nil {
+			return t
+		}
+		if p.singletons == nil {
+			p.singletons = map[int]*ast.Term{}
+		}
+		t := ast.ArrayTerm(p.int(id))
+		p.singletons[id] = t
+		return t
+	}
 	ts := make([]*ast.Term, len(ids))
 	for i, id := range ids {
 		ts[i] = p.int(id)
@@ -208,24 +187,8 @@ func regoIDsFound(alts, ids string, objects bool) string {
 
 const deepIDsName = "deep_ids"
 
-// deepIDFunctions is the Rego text of deep_ids, which returns the ids of the
-// elements of an idIndex that have a deep equal to a, as deep_hit decides
-// equality: the bare ids of the shape of a, and those of the groups of the
-// shape, which deep_group_ids finds as deep_group_hit does, by probing the
-// texts at the leaves where a has texts.
-// deep_group_ids and deep_group_hit keep their own probes because a Rego
-// function returns one value: a probe both could call would build the set of
-// the entries it finds, and deep_hit, which runs for every element a list
-// comparison looks up and stops at the first entry it finds, would pay for
-// that set.
+// deep_ids returns all matching bare ids and the ids of the matching
+// numeric spellings, as [idIndex.add] files them.
 const deepIDFunctions = `
-deep_ids(a, ix) := {i | some i in object.get(ix[2], a[0], [])} | {i |
-	some g in object.get(ix[1], a[0], [])
-	some i in deep_group_ids(a[1], g)
-}
-
-deep_group_ids(t, g) := {i | some i in at[[t[j] | some j in s]]} if {
-	s := [i | some i in g[0]; t[i]]
-	at := g[1][s]
-}
+deep_ids(a, ix) := {i | some i in ix[2][a[0]]} | {i | some i in ix[1][a]}
 `

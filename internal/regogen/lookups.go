@@ -134,13 +134,13 @@ func lookupFor(item, index string) string {
 }
 
 // literalLookup returns the row of [lookups] that looks the literals of alts
-// up in an element_index: by their shapes where no deep of them has texts,
+// up in an element_index: by their shapes where none has a numeric spelling,
 // since such a literal equals an element exactly where the index holds its
 // shape, and by their deeps otherwise.
 func literalLookup(alts [][]deep) string {
 	for _, ds := range alts {
 		for _, d := range ds {
-			if len(d.texts) > 0 {
+			if d.text != "" {
 				return lookupLiteralDeepsInElementIndex
 			}
 		}
@@ -153,7 +153,7 @@ func inForm(x lookupItem, ix string) (string, string) {
 }
 
 // literalShapeForm looks the literals of x up in ix by the shapes of their
-// deeps, whose texts it does not read; [literalLookup] chooses it only for
+// deeps, whose spellings it does not read; [literalLookup] chooses it only for
 // literals whose deeps have none.
 func literalShapeForm(x lookupItem, ix string) (string, string) {
 	var shapes []*ast.Term

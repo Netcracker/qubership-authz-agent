@@ -30,8 +30,8 @@ import (
 // subsetIDLists are lists whose elements equal one another in every way
 // IS SUBSET and == tell apart: by text ignoring case, a number by its value
 // against a numeric string, a list or an object against its structure text,
-// two spellings of one number, duplicates, null, objects, and a list of more
-// numeric strings than the index keeps every subset of.
+// two spellings of one number, duplicates, null, objects, and nested lists
+// of numbers and numeric strings.
 var subsetIDLists = []string{
 	`[]`,
 	`["a"]`,
@@ -40,6 +40,7 @@ var subsetIDLists = []string{
 	`[5]`,
 	`["5.0"]`,
 	`["5.00", 5]`,
+	`["5.0", "5.00"]`,
 	`[1e1, "10"]`,
 	`[true, "TRUE"]`,
 	`[null]`,
@@ -86,7 +87,7 @@ func TestTheIndexOfASharedListAnswersAsTheWalkOfIt(t *testing.T) {
 }
 
 // Strings that spell one number differently are filed under one shape with
-// an id each, and a lookup of the number reads the group and every id: the
+// an id each, and a lookup of the number reads the shape and every id: the
 // index of maxLookup such strings is too big, and of one fewer is not. A list
 // nested in an element adds no id to the shape of the number, since it
 // compares exactly.
@@ -164,7 +165,7 @@ func TestTheIndexOfASharedListCountsListsThatDifferInCase(t *testing.T) {
 }
 
 // Lists that differ and share a structure text are filed under one entry of
-// that text with a number each, and a lookup of the text reads its group and
+// that text with a number each, and a lookup of the text reads its shape and
 // every number: the index of maxLookup such lists is too big, and of one
 // fewer is not.
 func TestTheIndexOfASharedListCountsTheNumbersAnAliasReturns(t *testing.T) {

@@ -78,7 +78,7 @@ func TestAShapeWithADeepWithoutTextsHoldsEveryDeepOfIt(t *testing.T) {
 	plain := deepOf(jsonvalue.Number("1"), inputNumberValue)
 	spelled := deepOf("1", inputNumberValue)
 	other := deepOf("01", inputNumberValue)
-	if plain.shape != spelled.shape || len(plain.texts) != 0 || len(spelled.texts) == 0 {
+	if plain.shape != spelled.shape || plain.text != "" || spelled.text != "1" {
 		t.Fatalf("deeps of 1 and \"1\" = %v and %v, want one shape, texts for the second only", plain, spelled)
 	}
 	for name, order := range map[string][]deep{"without texts first": {plain, spelled},
@@ -92,8 +92,8 @@ func TestAShapeWithADeepWithoutTextsHoldsEveryDeepOfIt(t *testing.T) {
 		if !ix.has(other) {
 			t.Errorf("%s: has(%v) = false, want true", name, other)
 		}
-		if gs := ix[alone.shape]; len(gs) != 1 {
-			t.Errorf("%s: groups of %s = %d, want 1", name, alone.shape, len(gs))
+		if !ix.has(alone) {
+			t.Errorf("%s: index lost the unrelated deep %v", name, alone)
 		}
 	}
 	ix := deepIndex{}
@@ -372,8 +372,8 @@ func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
 }
 
 // A list shared by the items of a bulk on the left of IS SUBSET is looked up
-// through its idIndex, which returns every id a group holds. A list of n
-// strings that spell 0 each its own way has one group of one leaf, so its
+// through its idIndex, which returns every id of a shape. A list of n
+// strings that spell 0 in different ways has one shape. Its
 // deepIndex is looked up in one probe while its idIndex returns n ids: 16
 // such strings are too big to look up, and 15 are not. From a token claim the
 // list fails the request with errIndexTooBig, and from a GENERAL PIP it reads

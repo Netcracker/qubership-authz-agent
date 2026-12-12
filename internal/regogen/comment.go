@@ -393,17 +393,16 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # a number, and is both an own and a match token; value_key, an own token of
 # a string, is S<value> where BigDecimal reads the string and a bare S
 # otherwise; match_key is S<value> of a number and N<value> of a string that
-# BigDecimal reads. A deep is [shape, texts]. The shape of a scalar writes a
-# number and a string that BigDecimal reads as #<value>, null as null, and any
-# other scalar as t: and its folded text quoted; texts holds the folded text of such a
-# string under "0". A list or an object, and an element of a list that ==
-# reads, is written exactly and has no texts: a list in order, an object by
-# its member names, a number as #<value>, a string as s: and its text quoted,
-# a boolean as b:, null as null. Two deeps are equal when their shapes are and their texts
-# agree wherever both have one. An index maps a shape to groups [leaves, by]:
-# the leaves that have texts in its deeps, and by mapping a subset of them to
-# the texts of the deeps there. x: is the folded structure text that a string
-# equals a list or an object by.
+# BigDecimal reads. A deep is [shape, spelling]. A number and a numeric
+# string have shape #<value>, null has shape null, and any other scalar has
+# shape t: followed by its quoted folded text. Only a numeric string has a
+# nonempty spelling, its folded text. A list, an object, and each element
+# that == compares have exact shapes. List order matters, object member
+# order does not, and strings keep their case. Two deeps match when their
+# shapes agree and either spelling is empty or both spellings agree.
+# An index maps a shape to the empty string for any spelling, one spelling,
+# or a set of spellings. The prefix x: marks the folded structure text that
+# a string can match a list or an object by.
 # A class is string, scalar (a number or a boolean), list, pip_list (a list
 # a HEADER, GENERAL, or FILTERED PIP builds from an answer of several
 # values, of any length where a GENERAL answer repeats one list),
