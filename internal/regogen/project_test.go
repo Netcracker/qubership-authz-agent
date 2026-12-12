@@ -207,13 +207,11 @@ func TestARecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 			s := &side{ref: &r}
 			for f, has := range map[string][2]bool{fieldElementKeys: {rec.ElementKeys != nil, whole.ElementKeys != nil},
 				fieldTextKey: {rec.TextKey != nil, whole.TextKey != nil}, fieldEqAlts: {rec.EqAlts != nil, whole.EqAlts != nil},
-				fieldElementAlts: {rec.ElementAlts != nil, whole.ElementAlts != nil}} {
+				fieldElementAlts:  {rec.ElementAlts != nil, whole.ElementAlts != nil},
+				fieldElementIndex: {rec.ElementIndex != nil, whole.ElementIndex != nil}} {
 				reads := strings.Contains(m.Text, s.field(f))
-				switch f {
-				case fieldEqAlts:
+				if f == fieldEqAlts {
 					reads = reads || strings.Contains(m.Text, s.field(fieldEqIndex))
-				case fieldElementAlts:
-					reads = reads || strings.Contains(m.Text, s.field(fieldElementIndex))
 				}
 				if has[0] != (reads && has[1]) {
 					t.Errorf("the module reads %s of %s: %v, the record of every field holds it: %v, "+

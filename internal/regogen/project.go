@@ -1000,11 +1000,12 @@ func (rec *Record) subset(r *Ref, v jsonvalue.Value) {
 
 // elements sets ElementAlts and ElementIndex, where the module reads them.
 func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
-	if !r.reads(fieldElementAlts, fieldElementIndex) {
-		return
+	if r.reads(fieldElementAlts) {
+		rec.ElementAlts = elementAlts(v, inputNumberValue)
 	}
-	rec.ElementAlts = elementAlts(v, inputNumberValue)
-	rec.ElementIndex = elementIndex(v, inputNumberValue, true)
+	if r.reads(fieldElementIndex) {
+		rec.ElementIndex = elementIndex(v, inputNumberValue, true)
+	}
 }
 
 // Project builds the input of the module for a request. It fails when the
@@ -1150,64 +1151,8 @@ func strsTerm(ss []string) *ast.Term {
 }
 
 func (r Record) term() *ast.Term {
-	p := newTermPool()
-	o := ast.NewObject([2]*ast.Term{strTerm(fieldState), strTerm(r.State)})
-	if r.Class != "" {
-		o.Insert(strTerm(fieldClass), strTerm(r.Class))
-	}
-	if r.Key != nil {
-		o.Insert(strTerm(fieldKey), strTerm(*r.Key))
-	}
-	if r.ValueKey != nil {
-		o.Insert(strTerm(fieldValueKey), strTerm(*r.ValueKey))
-	}
-	if r.MatchKey != nil {
-		o.Insert(strTerm(fieldMatchKey), strTerm(*r.MatchKey))
-	}
-	if r.ElementKeys != nil {
-		o.Insert(strTerm(fieldElementKeys), p.keysTerm(r.ElementKeys))
-	}
-	if r.ElementOwnKeys != nil {
-		o.Insert(strTerm(fieldElementOwnKeys), p.keysTerm(r.ElementOwnKeys))
-	}
-	if r.ElementStringKeys != nil {
-		o.Insert(strTerm(fieldElementStringKeys), p.keysTerm(r.ElementStringKeys))
-	}
-	if r.Text != nil {
-		o.Insert(strTerm(fieldText), strTerm(*r.Text))
-	}
-	if r.HasNull {
-		o.Insert(strTerm(fieldHasNull), ast.BooleanTerm(true))
-	}
-	if r.TextKey != nil {
-		o.Insert(strTerm(fieldTextKey), strTerm(*r.TextKey))
-	}
-	if r.EqAlts != nil {
-		o.Insert(strTerm(fieldEqAlts), p.deepsTerm(r.EqAlts))
-		o.Insert(strTerm(fieldEqIndex), r.EqIndex.termIn(p))
-	}
-	if r.Length != nil {
-		o.Insert(strTerm(fieldLength), p.int(*r.Length))
-	}
-	if r.ElementAlts != nil {
-		o.Insert(strTerm(fieldElementAlts), p.altsTerm(r.ElementAlts))
-		o.Insert(strTerm(fieldElementIndex), r.ElementIndex.termIn(p))
-	}
-	if r.Number != nil {
-		o.Insert(strTerm(fieldNumber), orderKey(*r.Number))
-	}
-	if r.BeyondDouble != nil {
-		o.Insert(strTerm(fieldBeyondDouble), strTerm(*r.BeyondDouble))
-	}
-	if r.SubsetIndex != nil {
-		o.Insert(strTerm(fieldSubsetIndex), r.SubsetIndex.termIn(p))
-	}
-	if r.EqIDs != nil {
-		o.Insert(strTerm(fieldEqIDs), r.EqIDs.termIn(p))
-	}
-	if r.SubsetIDs != nil {
-		o.Insert(strTerm(fieldSubsetIDs), r.SubsetIDs.termIn(p))
-	}
+	o := ast.NewObject()
+	r.fields(0, func(field string, value *ast.Term) { o.Insert(strTerm(field), value) })
 	return ast.NewTerm(o)
 }
 
@@ -1492,13 +1437,11 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	if rec.Length != nil && emit.has(fieldLength) {
 		put(fieldLength, p.int(*rec.Length))
 	}
-	if rec.ElementAlts != nil {
-		if emit.has(fieldElementAlts) {
-			put(fieldElementAlts, p.altsTerm(rec.ElementAlts))
-		}
-		if emit.has(fieldElementIndex) {
-			put(fieldElementIndex, rec.ElementIndex.termIn(p))
-		}
+	if rec.ElementAlts != nil && emit.has(fieldElementAlts) {
+		put(fieldElementAlts, p.altsTerm(rec.ElementAlts))
+	}
+	if rec.ElementIndex != nil && emit.has(fieldElementIndex) {
+		put(fieldElementIndex, rec.ElementIndex.termIn(p))
 	}
 	if rec.Number != nil && emit.has(fieldNumber) {
 		put(fieldNumber, orderKey(*rec.Number))
