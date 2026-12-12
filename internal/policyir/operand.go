@@ -345,3 +345,14 @@ func validateSubject(s Subject) error {
 	}
 	return nil
 }
+
+// ResourcePath returns the path the profile reads for a resource operand written
+// with path: one that opens with a bracket, such as resource['x'], is a path
+// from the member resource of the resource, resource.resource['x']
+// (root_bracket=NESTED).
+func ResourcePath(path string) string {
+	if strings.HasPrefix(path, "[") {
+		return ".resource" + path
+	}
+	return path
+}

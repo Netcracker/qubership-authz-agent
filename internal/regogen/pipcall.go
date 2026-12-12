@@ -782,7 +782,7 @@ func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 	if path == "" {
 		return bodyFit{kind: bodyResource, whole: true}
 	}
-	c, err := regobuiltins.CompilePath(readPath(path))
+	c, err := regobuiltins.CompilePath(policyir.ResourcePath(path))
 	return bodyFit{kind: bodyResource, path: c, err: err}
 }
 

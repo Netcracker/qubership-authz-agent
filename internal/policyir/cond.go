@@ -232,7 +232,7 @@ func compiles(o Operand) error {
 	if !ok {
 		return nil
 	}
-	if _, err := jsonpath.Compile(r.Path); err != nil {
+	if _, err := jsonpath.Compile(ResourcePath(r.Path)); err != nil {
 		return fmt.Errorf("resource path %q: %w; a frontend writes such a path as an Unsupported operand", r.Path, err)
 	}
 	return nil

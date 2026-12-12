@@ -690,7 +690,7 @@ func normalizeIndexes(path string) string {
 // end when dot, or an [Unsupported] one quoting text, the operand as written,
 // when [jsonpath.Compile] refuses the path.
 func (p *parser) resource(path, text string, dot bool) Operand {
-	if _, err := jsonpath.Compile(path); err != nil {
+	if _, err := jsonpath.Compile(ResourcePath(path)); err != nil {
 		return Unsupported{Form: FormJSONPath, Text: text}
 	}
 	return Resource{Path: path, TrailingDot: dot}

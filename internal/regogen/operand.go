@@ -160,17 +160,6 @@ func specPath(o policyir.Resource) string {
 	return o.Path
 }
 
-// readPath returns the path the profile reads for a resource operand written
-// with path: one that opens with a bracket, such as resource['x'], is a path
-// from the member resource of the resource, resource.resource['x']
-// (root_bracket=NESTED).
-func readPath(path string) string {
-	if strings.HasPrefix(path, "[") {
-		return ".resource" + path
-	}
-	return path
-}
-
 func specKey(parts ...any) string {
 	b, err := json.Marshal(parts)
 	if err != nil {
@@ -434,16 +423,6 @@ func (g *gen) ref(o policyir.Operand, kind spectables.Kind, network bool) (*Ref,
 	if !ok {
 		return nil, fmt.Errorf("kind %s has no domain", kind)
 	}
-	if res, ok := o.(policyir.Resource); ok && kind != spectables.KindNull && kind != spectables.KindResource {
-		bounded := false
-		if p, err := jsonpath.Compile(res.Path); err == nil {
-			bounded = p.Bounded()
-		}
-		var err error
-		if dom, err = g.pathDomain(dom, res.TrailingDot, bounded); err != nil {
-			return nil, err
-		}
-	}
 	id, err := refText(key)
 	if err != nil {
 		return nil, err
@@ -456,11 +435,17 @@ func (g *gen) ref(o policyir.Operand, kind spectables.Kind, network bool) (*Ref,
 	_, pass := o.(policyir.PassValue)
 	r := &Ref{ID: id, Var: v, Key: key, Kind: kind, Network: network, Pass: pass, read: fieldsKnown, domain: dom}
 	if res, ok := o.(policyir.Resource); ok {
-		path := readPath(res.Path)
+		path := policyir.ResourcePath(res.Path)
+		if err := g.compileResourcePath(r, path, res.TrailingDot); err != nil {
+			return nil, err
+		}
+		if kind != spectables.KindNull && kind != spectables.KindResource {
+			if r.domain, err = g.pathDomain(dom, res.TrailingDot, r.sel != nil && r.sel.Bounded()); err != nil {
+				return nil, err
+			}
+		}
 		if kind == spectables.KindResJSONPath && !res.TrailingDot {
 			r.Network, r.Path = true, path
-		} else if err := g.compileResourcePath(r, path, res.TrailingDot); err != nil {
-			return nil, err
 		}
 	}
 	g.refs[key] = r

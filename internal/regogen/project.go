@@ -685,12 +685,7 @@ func (in *Input) checkPaths() error {
 		if r.Path == "" {
 			continue
 		}
-		p, err := regobuiltins.CompilePath(r.Path)
-		if err != nil {
-			// nc.resource_path fails on it the same way
-			continue
-		}
-		v := selection(in.resource, p)
+		v := selection(in.resource, r.sel)
 		if over := overLimits(v.Value, recordLimits); over != withinLimits {
 			big := Record{State: string(v.State), TooBig: true}
 			big.tooBig.over = over
