@@ -30,7 +30,8 @@ development stub that serves six of these routes without checking a token and ke
 ## Decision
 
 We will build authz-policy-admin in this repository as the service that stores tenant configurations and serves them.
-It serves the routes that R2, R3, and R4 list, and keeps and changes tenant configurations as R6 to R9 state.
+It serves the routes that R2, R3, and R4 list, states their formats in its OpenAPI document (R10), and keeps and
+changes tenant configurations as R6 to R9 state.
 
 ### Terms
 
@@ -81,7 +82,8 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
   | `GET` | `/access/v1/pip/export` |
   | `DELETE` | `/access/v1/pip/delete/{name}` |
   | `PUT` | `/access/v1/pip/replaceAll` |
-  | `GET` | `/access/v1/permissions/list` and `/access/v1/permissions/list/{role}` |
+  | `GET` | `/access/v1/permissions/list` |
+  | `GET` | `/access/v1/permissions/list/{role}` |
   | `POST` | `/access/v1/permissions/assign` |
   | `PUT` | `/access/v2/obligations/domainObligations/{domain}` |
   | `GET` | `/access/v1/technical/defaultTenant` |
@@ -99,11 +101,15 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
   | `GET` | `/access/v1/pip/export/all` |
 
 - **R4** (`policy-admin`). authz-policy-admin serves `GET /api-version`.
-- **R5** (`policy-admin`). On a request with a method and a path under `/access/` or `/template/` that R2 and R3 do not
-  list, authz-policy-admin changes no tenant configuration and answers with status 404 or 405. This holds on every
-  port of authz-policy-admin. A `HEAD` request to a path that R2 or R3 lists with `GET` is outside this rule, and so is
-  a request that the HTTP server of authz-policy-admin refuses before it selects a route, because the request exceeds
-  a limit that the server applies to every request or because the server cannot read it as an HTTP request.
+- **R5** (`policy-admin`). authz-policy-admin registers no route under `/access/` or `/template/` other than the routes
+  of R2 and R3, and `HEAD` on a path that R2 or R3 lists with `GET`. Any other request under `/access/` or `/template/`,
+  on any port that authz-policy-admin opens, changes no tenant configuration and gets an HTTP error status: 404 when no
+  route matches the path, 405 when the path matches a listed route for an unlisted method that the HTTP server supports,
+  or the HTTP server's standard refusal status (such as 400, 413, 415, 431, or 501) when the server rejects the request
+  before routing.
+- **R10** (`policy-admin`). The OpenAPI document of authz-policy-admin in this repository states the request and
+  response formats of the routes of R2, R3, and R4, and contract tests check the responses of authz-policy-admin against
+  it.
 
 #### Tenant configuration
 
@@ -112,10 +118,10 @@ It serves the routes that R2, R3, and R4 list, and keeps and changes tenant conf
   obligation from a Kubernetes object such as a ConfigMap.
 - **R8** (`policy-admin`). authz-policy-admin adds, replaces, or removes elements of a tenant configuration only
   while it handles a request for that tenant to a route of R2 other than a `GET` route, and it copies no element of one
-  tenant configuration into another. Creating and deleting a tenant configuration are such changes. So it changes no
-  tenant configuration on a timer, at start, or because it learns of a tenant in another way, such as from
-  tenant-manager. The rule does not cover the import of existing tenant configurations that a later record decides, or
-  a rewrite of stored elements into another storage format that changes no response of a route of R2 or R3.
+  tenant configuration into another. Creating and deleting a tenant configuration are such changes. No timer, start
+  step, or external event such as a notification from tenant-manager changes a tenant configuration. The rule does not
+  cover the import of existing tenant configurations that a later record decides, or a rewrite of stored elements into
+  another storage format that changes no response of a route of R2 or R3.
 - **R9** (`policy-admin`). A request to authz-policy-admin adds, replaces, or removes elements of one tenant
   configuration at most.
 
@@ -134,9 +140,10 @@ Callers create, read, and change one policy set, the policy sets it contains, an
 (R3). The routes of R2 can set every element of a tenant configuration, so layers and templates would be a second way
 to change it, with storage and tests of their own (R6, R7). Writing in the background needs one writer among the
 replicas, and an installation without Kubernetes has no Kubernetes objects to read (R7, R8). A request that changes
-every tenant lets one write token erase them all (R9). A request that the HTTP server refuses before it selects a route
-reaches no route and changes nothing (R5). One repository builds both services from one version of the reader and of
-the token packages (R1).
+every tenant lets one write token erase them all (R9). Allowing the HTTP server's standard refusal statuses before
+routing avoids workarounds for ordinary server behavior while keeping unlisted requests side-effect free (R5). Keeping
+the route formats in one OpenAPI document lets formats evolve with contract tests instead of duplicating schemas across
+records (R10). One repository builds both services from one version of the reader and of the token packages (R1).
 
 ### Alternatives considered
 
@@ -165,8 +172,8 @@ Positive:
 
 Negative:
 
-- A caller of a route under `/access/` or `/template/` that R2 and R3 do not list gets status 404 or 405, unless the
-  HTTP server refuses the request before it selects a route (R5).
+- A caller of a method and path under `/access/` or `/template/` that R2 and R3 do not list gets 404, 405, or the HTTP
+  server's standard refusal status before routing, such as 501 for an unsupported HTTP method (R5).
 - A new tenant has no configuration until a service or a configuration tool loads one, and the agent denies its requests
   until then (R7, R8).
 - A change that should reach every tenant goes to each tenant configuration through a route of R2 (R7, R8).
@@ -179,4 +186,5 @@ Follow-ups:
   and the import of existing tenant configurations. The record on access also decides who can delete the configuration
   of a tenant that tenant-manager no longer knows, and the chart record decides through which gateways callers in other
   namespaces reach the routes of R2 and R3.
-- The OpenAPI document of authz-policy-admin, with the request and response formats of the routes of R2 and R3.
+- The OpenAPI document of authz-policy-admin, with the request and response formats of the routes of R2, R3, and R4
+  and its contract tests (R10).
