@@ -20,9 +20,10 @@ info:
         `Incoming-Token` and `Authorization-Type` headers are
         modelled as per-operation header parameters because they are
         optional supplements, not standalone auth schemes.
-      - `additionalProperties` is set explicitly on every schema. Open
-        shapes (`additionalProperties: true`) are limited to the
-        per-resource attribute bag (`resource`).
+      - Every object schema declares `additionalProperties`. Only resource
+        attributes (`resource`) and custom predicate parameters (`params`)
+        accept arbitrary JSON values. The operation and predicate maps
+        declare the schema of their values.
       - `info.version` mirrors the authz-agent release version. The
         canonical source-of-truth is
         `helm-templates/authz-agent/Chart.yaml` (`version` field). The
@@ -987,6 +988,27 @@ components:
         Body must be present (legacy thin-client convention) but is
         unused; all inputs come from query parameters.
       additionalProperties: false
+    CustomFilterLogic:
+      description: A path names a predicate in `data`. A logical operator combines one or more expressions.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [path]
+          properties:
+            path:
+              type: string
+        - type: object
+          additionalProperties: false
+          required: [op, apply]
+          properties:
+            op:
+              type: string
+              enum: [AND, OR, NOT]
+            apply:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/CustomFilterLogic'
     CheckFilterResponse:
       type: object
       additionalProperties: false
@@ -1019,14 +1041,25 @@ components:
           description: The condition in SQL; `null` without an SQL predicate.
         customFilterCondition:
           type: object
+          additionalProperties: false
           nullable: true
           description: The custom predicates as `logic`, joined by `AND`, `OR` and `NOT`, and their `data`; `null` without a custom predicate.
           required: [logic, data]
           properties:
-            logic: {}
+            logic:
+              $ref: '#/components/schemas/CustomFilterLogic'
             data:
               type: object
-              additionalProperties: true
+              additionalProperties:
+                type: object
+                additionalProperties: false
+                required: [predicate, params]
+                properties:
+                  predicate:
+                    type: string
+                  params:
+                    type: object
+                    additionalProperties: true
     ApiVersionResponse:
       type: object
       additionalProperties: false

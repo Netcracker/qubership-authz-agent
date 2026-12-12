@@ -221,3 +221,41 @@ func TestSpecDriftDetection(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomFilterResponse(t *testing.T) {
+	doc := loadSpecForLint(t)
+	const (
+		atom  = `{"path":"a1"}`
+		tree  = `{"op":"OR","apply":[{"path":"a1"},{"op":"NOT","apply":[{"path":"a2"}]}]}`
+		entry = `{"predicate":"owner","params":{"user":{"id":"x"},"groups":[null,1,true]}}`
+		data  = `{"a1":` + entry + `,"a2":{"predicate":"closed","params":{}}}`
+	)
+	for _, tc := range []struct {
+		name, custom string
+		valid        bool
+	}{
+		{"absent", `null`, true},
+		{"single predicate", `{"logic":` + atom + `,"data":{"a1":` + entry + `}}`, true},
+		{"nested predicates", `{"logic":` + tree + `,"data":` + data + `}`, true},
+		{"extra field", `{"logic":` + atom + `,"data":` + data + `,"extra":42}`, false},
+		{"extra predicate field", `{"logic":` + atom + `,"data":{"a1":{"predicate":"owner","params":{},"extra":42}}}`, false},
+		{"missing params", `{"logic":` + atom + `,"data":{"a1":{"predicate":"owner"}}}`, false},
+		{"invalid nested logic", `{"logic":{"op":"NOT","apply":[{"name":"a1"}]},"data":` + data + `}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := driftFixture{
+				Method:         http.MethodPost,
+				Path:           "/access/v1/check/filter",
+				RequestHeaders: map[string]string{"Content-Type": "application/json"},
+				RequestBody:    json.RawMessage(`{}`),
+				StatusCode:     http.StatusOK,
+				ResponseBody: json.RawMessage(`{"calculationResult":"USE_FILTER_CONDITION","filterCondition":null,` +
+					`"mongodbFilterCondition":null,"rsqlFilterCondition":"owner==x","sqlFilterCondition":null,` +
+					`"customFilterCondition":` + tc.custom + `}`),
+			}
+			if err := validateFixture(t, doc, f); (err == nil) != tc.valid {
+				t.Errorf("valid = %t, want %t, validation error = %v", err == nil, tc.valid, err)
+			}
+		})
+	}
+}
