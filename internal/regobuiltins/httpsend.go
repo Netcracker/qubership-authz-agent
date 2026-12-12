@@ -380,8 +380,7 @@ func FailedPIPs(ctx context.Context) []string {
 // [FailedPIPs] names failed under the cache of ctx, where the call got an
 // answer: a status other than 200, or a redirect the call does not follow.
 // Each names the PIP and the status or the condition the redirect breaks,
-// and no url: the reason of a denial they go into reaches the caller of
-// the API, and the warnings of [PIPLog] carry the urls. A PIP
+// without the URL. The warnings of [PIPLog] carry the URLs. A PIP
 // with several such calls, as the items of a bulk request make, has the
 // cause of the call that ended first, which need not be the one its item
 // sent.

@@ -158,15 +158,16 @@ request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz
 
 The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its value
 goes into the url as written, and it may hold only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and `~`, and
-may not be empty, `.`, or `..`. For any other value the agent makes no call: the source fails, the reason of a denial
-reads `PIP resolution failed: subject.g`, and the agent's log has a warning that names the PIP, its tenant by ID, and
-the first character it refused:
+may not be empty, `.`, or `..`. For any other value the agent makes no call and the source fails. A warning names the
+PIP, its tenant by ID and, for an invalid character, the first character it refused.
 
 ```text
 PIP "subject.g" of tenant "default": call not made (the value of ${subject.id} holds "?", which a value in a url may not hold), so the PIP fails
 ```
 
-The warning is written once for each PIP and kind of reason, whatever character it names.
+The agent warns once for each PIP and kind of reason, whatever character it names. The permission scope and
+entitlements services also count a URL refusal when a supplied subject ID is empty or names a dot segment.
+An absent or null ID makes no call and counts no URL refusal.
 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
 gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under
@@ -181,12 +182,12 @@ reason under `failures` names the character, as in `the url holds "\u00a0", whic
 
 A PIP, the entitlements service, and the permission scope are read only from an answer with status 200. Any other status
 fails the source, 204 and every other 2xx included: a DENY rule over a failed PIP applies, an operand on
-`subject.entitledResources` fails, and so does an iterate over the permission scope. The reason of such a denial names
-the source after `PIP resolution failed`, then the status, for example `PIP resolution failed: subject.g; PIP
-"subject.g" answered 204; only 200 is read`. The reason reaches the caller and names no url: the url, without its user
-information, query, and fragment and cut to the length [Limits](#limits) gives, is in a warning of the agent's log. A
-url that holds an `@` outside its user information, or names a user under a scheme other than `http` and `https`, is
-shown as `<hidden: may hold a password>`, as a setting is.
+`subject.entitledResources` fails, and so does an iterate over the permission scope. The agent records an internal
+reason for a denial, for example `PIP resolution failed: subject.g; PIP "subject.g" answered 204; only 200 is read`.
+The resource check and bulk APIs return the decision without that reason. To diagnose a source failure, check the
+PIP counters and warnings. A warning shows the URL without its user information, query or fragment and cuts it to the
+length in [Limits](#limits). The agent shows a URL as `<hidden: may hold a password>` if it has an `@` outside its user
+information or names a user under a scheme other than `http` and `https`.
 
 A call follows a redirect (301, 302, 303, 307, or 308 with a `Location`) when all of these hold:
 
@@ -307,7 +308,7 @@ evaluates. The rest of the tenant is served, and the part decides a check reques
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
 
-The reason of such a denial starts with `PIP resolution failed`, followed, where it has names to give, by `:` and a
+The internal reason starts with `PIP resolution failed`, followed, where it has names to give, by `:` and a
 sorted list of the sources the denial may rest on: the PIPs whose call failed during the request, the sources that
 failed before evaluation, such as `subject.entitledResources` when no entitlements URL is set and no call is made, and
 every part under `failures` that a check request reads, a policy as `policy <id>` and a set as `set <id>`, as in `PIP

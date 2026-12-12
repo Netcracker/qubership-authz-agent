@@ -137,9 +137,9 @@ type sourceState struct {
 	recovered time.Time
 }
 
-// PIPLog counts the calls of PIPs and their redirects, and writes the
-// records of the agent's log about them. The records carry the urls, which
-// the reason of a denial leaves out since it reaches the caller of the API.
+// PIPLog counts source calls, redirects and values refused after a
+// successful call or a mapping lookup. Its warnings can name the URL
+// of a call. The internal reason for a denial omits it.
 // Each PIP is told apart by its name and the tenant of the decision request
 // that calls it.
 //
