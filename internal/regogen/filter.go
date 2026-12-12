@@ -500,7 +500,7 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 	if m.filter == nil {
 		return FilterAnswer{}, errors.New("the module answers check/resource, not check/filter")
 	}
-	e := &filterEval{m: m, ctx: ctx, req: req, st: st, approx: m.filter.approx,
+	e := &filterEval{m: m, req: req, st: st, approx: m.filter.approx,
 		sub: &substituter{m: m, ctx: ctx, req: req, general: map[string]sourceValue{}}}
 	a, err := e.top(m.filter)
 	if errors.Is(err, errDenyAll) || errors.Is(err, errFilterTooLong) {

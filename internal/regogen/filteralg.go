@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -254,7 +253,6 @@ func negations(gs []*fexpr) []*fexpr {
 // filterEval holds what one evaluation of the filter reads.
 type filterEval struct {
 	m   *Module
-	ctx context.Context
 	req *Request
 	st  *Statuses
 	// vetoAll is set where a failed condition denies some row.
