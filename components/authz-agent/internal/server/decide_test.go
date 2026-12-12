@@ -696,6 +696,8 @@ func TestDecide_OnlyApplicableTargetsReadAnOversizedResourceField(t *testing.T) 
 		status int
 	}{
 		{"'doc' == resourceType", 200}, {"resourceType == 'doc'", 200}, {"resourceType != 'user'", 200}, {"resourceType == ''", 200}, {"false", 200},
+		{"'a' == 'b'", 200}, {"'a' != 'A'", 200}, {"operation == resourceType", 200}, {"operation != operation", 200}, {"resourceType != resourceType", 200},
+		{"'a' == 'A'", 400}, {"operation != resourceType", 400}, {"resourceType == resourceType", 400},
 		{"'user' == resourceType", 400}, {"resourceType != 'doc'", 400}, {"subject.id == 'u1' OR resourceType == 'doc'", 400}, {"resourceType == 'doc' OR subject.id == 'u1'", 400},
 	} {
 		set := strings.Replace(tenantSet("a", "resource.b == 'y'"), "resourceType == 'doc'", tc.target, 1)

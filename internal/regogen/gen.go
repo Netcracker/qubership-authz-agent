@@ -254,6 +254,7 @@ type groupOwner struct {
 }
 
 type gen struct {
+	targets   map[*policyir.Condition][][]leafRails
 	groupUses map[groupOwner]map[string]bool
 	locals    localSources
 	current   *policyir.Condition
@@ -470,7 +471,8 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // when the tree holds a form the agent cannot execute; the generator then
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
-	g := &gen{groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
+	g := &gen{targets: map[*policyir.Condition][][]leafRails{},
+		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
@@ -1159,6 +1161,9 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			decl, _ := g.tree.PIP(pipName(s.ref.Key))
 			g.failAt(g.conditionSite(), decl.Name, g.locals[decl].fault())
 		}
+	}
+	if targetPlaces[place] && g.fixedOp == nil {
+		g.targets[c] = cc.groups
 	}
 	g.condMemo[k] = cc
 	return cc, nil

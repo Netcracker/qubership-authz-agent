@@ -49,7 +49,7 @@ func TestAnInapplicableSetDoesNotReadThePermissionScope(t *testing.T) {
 	}
 	load(t, r, pips, user)
 	want := read()
-	for _, target := range []string{"'doc' == resourceType", "resourceType != 'user'", "false", "resourceType == ''", "resourceType == 'doc'"} {
+	for _, target := range []string{"operation == resourceType", "'a' == 'b'", "'doc' == resourceType", "resourceType != 'user'", "false", "resourceType == ''", "resourceType == 'doc'"} {
 		load(t, r, pips, user, strings.Replace(scopeSet("a"), "resourceType == 'doc'", target, 1))
 		before := len(calls())
 		if got := read(); !reflect.DeepEqual(got, want) {

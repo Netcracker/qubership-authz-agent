@@ -136,6 +136,11 @@ func TestAnAlternativeTargetKeepsTheReadIfItCouldApply(t *testing.T) {
 		{"operation != 'read' OR resourceType == 'user'", true},
 		{"'read' != operation", false},
 		{"false OR resourceType == 'doc'", false},
+		{"operation == resourceType OR resourceType == 'doc'", false},
+		{"operation == resourceType OR subject.id == 'u'", true},
+		{"operation == resourceType OR resourceType == 'user'", true},
+		{"operation IN 'write','remove'", false},
+		{"operation IN 'read','remove'", true},
 		{"resourceType == 'doc' OR subject.id == 'u'", true},
 		{"resourceType == 'doc' AND resource.a == 'x'", false},
 		{"resourceType == 'doc' OR resourceType == 'invoice'", false},
@@ -267,49 +272,73 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 }
 
 func TestOnlyGroupsOfApplicableRulesEnterTheInput(t *testing.T) {
-	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.permissions CONTAINS 'p1'")
-	tree.Sets[0].Policies[0].Rules[0].Target = nil
-	var write []string
-	for i := 0; i < 5; i++ {
-		if i > 0 {
-			other := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", fmt.Sprintf("subject.permissions CONTAINS 'p%d'", i+1)).Sets[0]
-			other.ID = fmt.Sprintf("s%d", i+1)
-			other.Policies[0].ID = fmt.Sprintf("p%d", i+1)
-			other.Policies[0].Rules[0].ID = fmt.Sprintf("r%d", i+1)
-			tree.Sets = append(tree.Sets, other)
-		}
-		opt := agentOptions()
-		m, err := Generate(tree, table(t), opt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := Request{Body: Body{Operation: "write", ResourceType: "doc"}, Values: map[string]Resolved{keySubjPermissions: resolved(t, "VALUE", `["p1","p2","p3","p4","p5"]`)}}
-		in, err := Project(m, req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if i == 0 {
-			write = in.SubjectGroups
-			if len(write) != 1 {
-				t.Fatalf("write groups = %v, want one", write)
+	for _, expr := range []string{"operation == 'read'", "operation == resourceType OR operation == 'read'"} {
+		t.Run(expr, func(t *testing.T) {
+			target, err := policyir.ParseCondition(expr, policyir.PlaceRuleTarget, "")
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if !slices.Equal(in.SubjectGroups, write) {
-			t.Errorf("write with %d read sets got groups %v, want %v", i, in.SubjectGroups, write)
-		}
-		if got := evalInput(t, m, in, "decision"); got != "permit" {
-			t.Errorf("write with %d read sets = %v, want permit", i, got)
-		}
-		req.Body.Operation = "read"
-		read, err := Project(m, req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(read.SubjectGroups) != i+1 || !slices.Contains(read.SubjectGroups, write[0]) {
-			t.Errorf("read groups = %v, want %v and %d additional groups", read.SubjectGroups, write, i)
-		}
-		if got := evalInput(t, m, read, "decision"); got != "permit" {
-			t.Errorf("read = %v, want permit", got)
-		}
+			tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.permissions CONTAINS 'p1'")
+			tree.Sets[0].Policies[0].Rules[0].Target = nil
+			var write, wantRead []string
+			for i := 0; i < 5; i++ {
+				if i > 0 {
+					single := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", fmt.Sprintf("subject.permissions CONTAINS 'p%d'", i+1))
+					control, err := Generate(single, table(t), agentOptions())
+					if err != nil {
+						t.Fatal(err)
+					}
+					one, err := Project(control, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: map[string]Resolved{keySubjPermissions: resolved(t, "VALUE", fmt.Sprintf(`["p%d"]`, i+1))}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(one.SubjectGroups) != 1 {
+						t.Fatalf("read with p%d alone got %v, want one group", i+1, one.SubjectGroups)
+					}
+					wantRead = append(wantRead, one.SubjectGroups[0])
+					slices.Sort(wantRead)
+					other := single.Sets[0]
+					other.Policies[0].Rules[0].Target = target
+					other.ID = fmt.Sprintf("s%d", i+1)
+					other.Policies[0].ID = fmt.Sprintf("p%d", i+1)
+					other.Policies[0].Rules[0].ID = fmt.Sprintf("r%d", i+1)
+					tree.Sets = append(tree.Sets, other)
+				}
+				opt := agentOptions()
+				m, err := Generate(tree, table(t), opt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := Request{Body: Body{Operation: "write", ResourceType: "doc"}, Values: map[string]Resolved{keySubjPermissions: resolved(t, "VALUE", `["p1","p2","p3","p4","p5"]`)}}
+				in, err := Project(m, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					write = in.SubjectGroups
+					wantRead = slices.Clone(write)
+					if len(write) != 1 {
+						t.Fatalf("write groups = %v, want one", write)
+					}
+				}
+				if !slices.Equal(in.SubjectGroups, write) {
+					t.Errorf("write with %d read sets got groups %v, want %v", i, in.SubjectGroups, write)
+				}
+				if got := evalInput(t, m, in, "decision"); got != "permit" {
+					t.Errorf("write with %d read sets = %v, want permit", i, got)
+				}
+				req.Body.Operation = "read"
+				read, err := Project(m, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(read.SubjectGroups, wantRead) {
+					t.Errorf("read groups = %v, want %v", read.SubjectGroups, wantRead)
+				}
+				if got := evalInput(t, m, read, "decision"); got != "permit" {
+					t.Errorf("read = %v, want permit", got)
+				}
+			}
+		})
 	}
 }

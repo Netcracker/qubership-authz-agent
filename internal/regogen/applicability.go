@@ -33,8 +33,8 @@ func exact(s string) keyPart { return keyPart{legacyvalue.Fold(s), true} }
 type readKey struct{ typ, op keyPart }
 
 type restriction struct {
-	key    readKey
-	except []readKey
+	key          readKey
+	falseClauses [][]*test
 }
 
 // A guard keeps alternatives with exclusions together. Expanding the
@@ -48,10 +48,10 @@ func (k readKey) matches(b readKey) bool {
 	return (!k.typ.set || k.typ == b.typ) && (!k.op.set || k.op == b.op)
 }
 
-func (g *guard) allows(b readKey) bool {
+func (g *guard) allows(b readKey, e *groupEval) bool {
 	for ; g != nil; g = g.parent {
 		if !slices.ContainsFunc(g.alternatives, func(r restriction) bool {
-			return r.key.matches(b) && !slices.ContainsFunc(r.except, func(k readKey) bool { return k.matches(b) })
+			return r.key.matches(b) && !slices.ContainsFunc(r.falseClauses, e.clauseHolds)
 		}) {
 			return false
 		}
@@ -74,61 +74,93 @@ func (k readKey) intersect(other readKey) (readKey, bool) {
 	return k, other.matches(k)
 }
 
-// restrict keeps necessary conditions only. A leaf we cannot decide
-// from the request keys leaves the conjunction possible.
-func restrict(d []policyir.Atom) (restriction, bool) {
+// keyEquality extracts the indexable part of a comparison.
+func keyEquality(c policyir.Compare) (readKey, bool) {
+	if c.Op != policyir.OpEQ {
+		return readKey{}, false
+	}
+	field, value := c.Left, c.Right
+	if _, ok := field.(policyir.String); ok {
+		field, value = value, field
+	}
+	lit, ok := value.(policyir.String)
+	if !ok {
+		return readKey{}, false
+	}
+	switch field.(type) {
+	case policyir.Operation:
+		return readKey{op: exact(lit.Value)}, true
+	case policyir.ResourceType:
+		return readKey{typ: exact(lit.Value)}, true
+	}
+	return readKey{}, false
+}
+
+// keyClauses keeps the translator's proofs of falsehood that need only
+// the two request keys. A missing test leaves the comparison possible.
+func keyClauses(d dnf) [][]*test {
+	index := func(ref string) int {
+		switch ref {
+		case "resourceType":
+			return 0
+		case "operation":
+			return 1
+		case "":
+			return -1
+		}
+		return -2
+	}
+	var out [][]*test
+next:
+	for _, cl := range d {
+		var tests []*test
+		for _, x := range cl {
+			if x.test == nil || !groupTests[x.test.kind] || x.test.kind == "m2m" {
+				continue next
+			}
+			t := *x.test
+			t.refIndex, t.rightRefIndex = index(t.ref), index(t.rightRef)
+			if t.refIndex == -2 || t.rightRefIndex == -2 {
+				continue next
+			}
+			tests = append(tests, &t)
+		}
+		out = append(out, tests)
+	}
+	return out
+}
+
+func restrict(d []policyir.Atom, rails []leafRails) (restriction, bool) {
 	var r restriction
-	for _, a := range d {
-		switch x := a.(type) {
-		case policyir.Const:
-			if !x.Value {
-				return restriction{}, false
-			}
-		case policyir.Compare:
-			if x.Op != policyir.OpEQ && x.Op != policyir.OpNE {
+	for i, a := range d {
+		if cmp, ok := a.(policyir.Compare); ok {
+			if k, indexed := keyEquality(cmp); indexed {
+				if r.key, ok = r.key.intersect(k); !ok {
+					return restriction{}, false
+				}
 				continue
-			}
-			field, literal := x.Left, x.Right
-			if _, ok := field.(policyir.String); ok {
-				field, literal = literal, field
-			}
-			lit, ok := literal.(policyir.String)
-			if !ok {
-				continue
-			}
-			var k readKey
-			switch field.(type) {
-			case policyir.Operation:
-				k.op = exact(lit.Value)
-			case policyir.ResourceType:
-				k.typ = exact(lit.Value)
-			default:
-				continue
-			}
-			if x.Op == policyir.OpNE {
-				r.except = append(r.except, k)
-				continue
-			}
-			if r.key, ok = r.key.intersect(k); !ok {
-				return restriction{}, false
 			}
 		}
+		if rails[i].f.isTrue() {
+			return restriction{}, false
+		}
+		r.falseClauses = append(r.falseClauses, keyClauses(rails[i].f)...)
 	}
 	return r, true
 }
 
 // under intersects the possible keys of a target with its ancestors.
 // Equality alone needs at most one entry per distinct type and operation pair.
-func under(parents []readSiteKey, c *policyir.Condition) []readSiteKey {
-	if c == nil || len(parents) == 0 {
+func (g *gen) under(parents []readSiteKey, c *policyir.Condition) []readSiteKey {
+	if len(g.targets[c]) == 0 || len(parents) == 0 {
 		return parents
 	}
 	var alternatives []restriction
 	exclusions := false
-	for _, d := range c.Disjuncts {
-		if r, ok := restrict(d); ok {
+	for i, d := range c.Disjuncts {
+		if r, ok := restrict(d, g.targets[c][i]); ok {
 			alternatives = append(alternatives, r)
-			exclusions = exclusions || len(r.except) > 0
+			exclusions = exclusions || len(r.falseClauses) > 0
 		}
 	}
 	filter := parents[0].guard
@@ -211,7 +243,7 @@ func (g *gen) readIndex(m *Module) readIndex {
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
 				if access, ok := a.(policyir.Access); ok {
-					dst.access = append(dst.access, legacyvalue.Fold(access.Operation))
+					dst.access = append(dst.access, access.Operation)
 				}
 			}
 		}
@@ -227,7 +259,7 @@ func (g *gen) readIndex(m *Module) readIndex {
 	}
 	var visit func([]readSiteKey, *policyir.PolicySet)
 	visit = func(parents []readSiteKey, s *policyir.PolicySet) {
-		keys := under(parents, s.Target)
+		keys := g.under(parents, s.Target)
 		for _, k := range keys {
 			add(k, s.Target)
 			if s.Iterate != nil && s.AlwaysFails == "" && s.Isolated == "" {
@@ -235,12 +267,12 @@ func (g *gen) readIndex(m *Module) readIndex {
 			}
 		}
 		for _, p := range s.Policies {
-			pk := under(keys, p.Target)
+			pk := g.under(keys, p.Target)
 			for _, k := range pk {
 				add(k, p.Target)
 			}
 			for _, r := range p.Rules {
-				for _, k := range under(pk, r.Target) {
+				for _, k := range g.under(pk, r.Target) {
 					add(k, r.Target)
 					add(k, r.Condition)
 					predicate(k, predicateID{s.ID, p.ID, r.ID})
@@ -280,6 +312,18 @@ func (g *gen) readIndex(m *Module) readIndex {
 	return idx
 }
 
+type requestKeys struct{ typ, op string }
+
+// evaluator binds the two slots of keyClauses once for all guards.
+// Keep the original spelling for comparisons that read the text.
+func (k requestKeys) evaluator() groupEval {
+	scalar := func(value string) Record {
+		r := &Ref{read: fieldsKnown | fieldBit(fieldElementKeys) | fieldBit(fieldElementOwnKeys)}
+		return buildRecord(r, Resolved{State: spectables.StateValue, Value: value})
+	}
+	return groupEval{recs: []Record{scalar(k.typ), scalar(k.op)}, loaded: []int8{1, 1}}
+}
+
 // ForBodies selects the reads a request may need before it resolves the
 // subject. A bulk request shares the union. An item selects its own resource
 // reads again. Non-string keys keep the whole plan.
@@ -288,33 +332,43 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 		return m
 	}
 	view := *m
-	view.selected = map[*reads]bool{}
+	if m.ix != nil {
+		view.selected = map[*reads]bool{}
+	}
 	view.Refs, view.placeholders, view.narrowed = nil, nil, nil
 	view.Iterates, view.readsRoles = false, false
 	selected := map[*Ref]fieldsUsed{}
-	visited := map[readKey]bool{}
-	var queue []readKey
+
+	visited := map[requestKeys]bool{}
+	var queue []requestKeys
 	for _, b := range bodies {
 		typ, tok := b.ResourceType.(string)
 		op, ook := b.Operation.(string)
 		if !tok || !ook {
 			return m
 		}
-		queue = append(queue, readKey{typ: exact(typ), op: exact(op)})
+		queue = append(queue, requestKeys{typ, op})
 	}
 	for len(queue) > 0 {
-		k := queue[0]
+		raw := queue[0]
 		queue = queue[1:]
-		if visited[k] {
+		if visited[raw] {
 			continue
 		}
-		visited[k] = true
+		visited[raw] = true
+		k := readKey{exact(raw.typ), exact(raw.op)}
+		var e groupEval
 		for _, key := range []readKey{{}, {typ: k.typ}, {op: k.op}, k} {
 			for filter, d := range m.index[key] {
-				if !filter.allows(k) {
+				if filter != nil && e.recs == nil {
+					e = raw.evaluator()
+				}
+				if !filter.allows(k, &e) {
 					continue
 				}
-				view.selected[d] = true
+				if view.selected != nil {
+					view.selected[d] = true
+				}
 				view.Iterates = view.Iterates || d.iterate
 				view.readsRoles = view.readsRoles || d.roles
 				for _, r := range d.refs {
@@ -331,7 +385,7 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 					}
 				}
 				for _, op := range d.access {
-					queue = append(queue, readKey{typ: k.typ, op: keyPart{op, true}})
+					queue = append(queue, requestKeys{raw.typ, op})
 				}
 			}
 		}
