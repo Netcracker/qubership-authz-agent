@@ -2241,7 +2241,7 @@ func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
 			// earlier answers leave one and a half bodies of the budget
 			earlier := maxRequestDecoded - cost - cost/2
 			want := earlier + cost
-			if answerOf([]byte(tc.body)).Failed {
+			if tc.outcome == outcomeBody {
 				want = earlier + len(tc.body)
 			}
 			synctest.Test(t, func(t *testing.T) {
@@ -2494,4 +2494,43 @@ func TestHTTPSend_RetriesAfterTheLeaderPanics(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCallsAnswer_RechecksTheBudgetAfterAnEqualBodyWasRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const body = `"value"`
+		raw := []byte(body)
+		first := &flight{done: make(chan struct{})}
+		c := &calls{decoded: maxRequestDecoded, inflight: map[string]*flight{body: first}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		var admitted bool
+		var waitErr error
+		go func() {
+			defer close(done)
+			_, admitted, waitErr = c.answer(ctx, raw)
+		}()
+		synctest.Wait()
+		if _, ok := c.decode(body, raw, first); ok {
+			t.Fatal("first body admitted at the full budget")
+		}
+		c.mu.Lock()
+		stale := c.inflight[body] == first
+		c.mu.Unlock()
+		if stale {
+			cancel()
+			<-done
+			t.Fatal("the refused body is still in flight")
+		}
+		<-done
+		if admitted || waitErr != nil {
+			t.Errorf("answer while the budget is full = admitted %v, error %v, want a refusal", admitted, waitErr)
+		}
+		c.release(decodedCost(raw))
+		k, ok, err := c.answer(ctx, raw)
+		if err != nil || !ok || k.text != body {
+			t.Errorf("answer after space became available = %q, admitted %v, error %v, want %q", k.text, ok, err, body)
+		}
+	})
 }
