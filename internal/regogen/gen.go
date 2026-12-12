@@ -99,8 +99,11 @@ func DefaultOptions() Options {
 // not modify its fields or the data they refer to. Call [Module.ReleaseSource]
 // before sharing the module if the queries no longer need the source.
 type Module struct {
-	index  readIndex
-	locals localSources
+	// narrowed holds the fields of network operands whose applicable
+	// comparisons need fewer fields than the generated module names.
+	narrowed map[string]fieldSet
+	index    readIndex
+	locals   localSources
 	// Text is the Rego source.
 	Text string
 	// Refs are the operands the module reads, in the order they were
@@ -245,7 +248,7 @@ type simpKid struct {
 type gen struct {
 	locals   localSources
 	current  *policyir.Condition
-	operands map[*policyir.Condition][]*Ref
+	operands map[*policyir.Condition][]*side
 	tab      *spectables.Table
 	tree     *policyir.Tree
 	opt      Options
@@ -458,7 +461,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // when the tree holds a form the agent cannot execute; the generator then
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
-	g := &gen{operands: map[*policyir.Condition][]*Ref{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
+	g := &gen{operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},

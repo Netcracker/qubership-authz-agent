@@ -988,6 +988,15 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		pip, _ = t.Value.(ast.String)
 	}
 	in, _ := bctx.Context.Value(inputKey{}).(*Input)
+	if in != nil && in.module != nil && in.module.narrowed != nil {
+		key := r.Key
+		if key == "" {
+			key = string(pip)
+		}
+		if fields, ok := in.module.narrowed[key]; ok {
+			r.read = fields
+		}
+	}
 	var rs *records
 	switch {
 	case in == nil:
@@ -1016,6 +1025,9 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		return rec.term(), nil
 	}
 	key, body := recordKey(fn, resp, opts)
+	if in.module != nil && in.module.narrowed != nil {
+		key += fmt.Sprintf("/%d", r.read)
+	}
 	return rs.answer(bctx.Context, key, regobuiltins.CallKey(bctx.Context, q), body, string(pip), failed, build)
 }
 

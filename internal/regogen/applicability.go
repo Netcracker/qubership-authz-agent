@@ -66,7 +66,13 @@ func (k readKey) under(c *policyir.Condition) readKey {
 
 type predicateID struct{ set, policy, rule string }
 
+type fieldsUsed struct {
+	read     fieldSet
+	segments bool
+}
+
 type reads struct {
+	fields         map[*Ref]fieldsUsed
 	refs           []*Ref
 	access         []string
 	placeholders   []string
@@ -97,7 +103,17 @@ func (g *gen) readIndex(m *Module) readIndex {
 			return
 		}
 		dst := idx.at(k)
-		dst.refs = append(dst.refs, g.operands[c]...)
+		for _, side := range g.operands[c] {
+			if dst.fields == nil {
+				dst.fields = map[*Ref]fieldsUsed{}
+			}
+			r := side.ref
+			use, seen := dst.fields[r]
+			if !seen {
+				dst.refs = append(dst.refs, r)
+			}
+			dst.fields[r] = fieldsUsed{use.read | side.read, use.segments || side.segments}
+		}
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
 				if access, ok := a.(policyir.Access); ok {
@@ -157,19 +173,11 @@ func (g *gen) readIndex(m *Module) readIndex {
 			delete(idx, k)
 			continue
 		}
-		seen := map[*Ref]bool{}
-		refs := d.refs[:0]
 		for _, r := range d.refs {
-			if seen[r] {
-				continue
-			}
-			seen[r] = true
-			refs = append(refs, r)
 			if r.pip != nil {
 				d.placeholders = append(d.placeholders, pipPlaceholders(r.pip, r.plan, m.pips)...)
 			}
 		}
-		d.refs = refs
 	}
 	return idx
 }
@@ -182,9 +190,9 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 		return m
 	}
 	view := *m
-	view.Refs, view.placeholders = nil, nil
+	view.Refs, view.placeholders, view.narrowed = nil, nil, nil
 	view.Iterates, view.readsRoles = false, false
-	seen := map[*Ref]bool{}
+	selected := map[*Ref]fieldsUsed{}
 	visited := map[readKey]bool{}
 	var queue []readKey
 	for _, b := range bodies {
@@ -210,10 +218,12 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 			view.Iterates = view.Iterates || d.iterate
 			view.readsRoles = view.readsRoles || d.roles
 			for _, r := range d.refs {
-				if !seen[r] {
+				use, seen := selected[r]
+				if !seen {
 					view.Refs = append(view.Refs, r)
-					seen[r] = true
 				}
+				fields := d.fields[r]
+				selected[r] = fieldsUsed{use.read | fields.read, use.segments || fields.segments}
 			}
 			for _, p := range d.placeholders {
 				if !slices.Contains(view.placeholders, p) {
@@ -223,6 +233,28 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 			for _, op := range d.access {
 				queue = append(queue, readKey{typ: k.typ, op: op})
 			}
+		}
+	}
+	for i, r := range view.Refs {
+		use := selected[r]
+		// The operation and resource type are always present. Other
+		// references need only the fields of applicable comparisons.
+		if use.read == 0 || use.read == r.read && use.segments == r.Segments {
+			continue
+		}
+		item := *r
+		item.read, item.Segments = use.read, use.segments
+		item.emit &= use.read | fieldsKnown | fieldBit(fieldClass) | fieldBit(fieldState)
+		view.Refs[i] = &item
+		if r.Network {
+			if view.narrowed == nil {
+				view.narrowed = map[string]fieldSet{}
+			}
+			key := r.ID
+			if r.ent != nil {
+				key = r.Key
+			}
+			view.narrowed[key] = use.read
 		}
 	}
 	slices.SortFunc(view.Refs, func(a, b *Ref) int { return a.order - b.order })

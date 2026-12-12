@@ -86,9 +86,17 @@ func (s *side) points() []point {
 	return out
 }
 
+// use tracks both the fields required by this comparison and the union
+// needed when generating the module.
+func (s *side) use(f string) {
+	bit := fieldBit(f)
+	s.read |= bit
+	s.ref.read |= bit
+}
+
 // field is the expression that reads one field of the side's value record.
 func (s *side) field(f string) string {
-	s.ref.read |= fieldBit(f)
+	s.use(f)
 	if s.ref.Network {
 		return "p_" + s.ref.Var + "." + f
 	}
@@ -665,7 +673,6 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleListEq {
 		// the same reading with a list on the left, which equals the empty
 		// list as a set only when it has no element
-		L.ref.read |= fieldBit(fieldLength)
 		eq := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldLength) + " == 0", fact: vfact(L)}})
 		ne := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldLength) + " > 0", fact: vfact(L)}})
 		if op == spectables.OpNE {

@@ -123,7 +123,7 @@ func (b *tb) use(s *side, f string) {
 	if s.ref == nil {
 		return
 	}
-	s.ref.read |= fieldBit(f)
+	s.use(f)
 	if b.fields[s] == nil {
 		b.fields[s] = map[string]bool{}
 	}
@@ -402,7 +402,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		t := conj(L.bind(), clause{call})
 		if !L.ref.Network {
 			if guards := segmentGuards(R.pattern, L); len(guards) > 0 {
-				L.ref.Segments = true
+				L.ref.Segments, L.segments = true, true
 				t = conj(guards, t)
 			}
 		}

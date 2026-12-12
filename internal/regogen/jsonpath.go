@@ -77,7 +77,13 @@ func jsonPathFunction() func(*rego.Rego) {
 			if !selected {
 				return nil, nil
 			}
-			return in.path(sel, string(p), fieldSet(fs))
+			readFields := fieldSet(fs)
+			if in.module != nil && in.module.narrowed != nil {
+				if fields, ok := in.module.narrowed["resource"+string(p)]; ok {
+					readFields = fields
+				}
+			}
+			return in.path(sel, string(p), readFields)
 		})
 }
 

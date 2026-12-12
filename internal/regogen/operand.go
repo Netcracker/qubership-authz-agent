@@ -123,10 +123,12 @@ type litVal struct {
 // side is one operand of a comparison: a literal, a pattern, a reference, or a
 // value the generator knows to be in one state.
 type side struct {
-	kind    spectables.Kind
-	lit     *litVal
-	pattern string
-	ref     *Ref
+	read     fieldSet
+	segments bool
+	kind     spectables.Kind
+	lit      *litVal
+	pattern  string
+	ref      *Ref
 	// fixed is the only state the operand can be in at this leaf, when the
 	// generator knows it: subject.permissionScope outside a pass of iterate.
 	fixed spectables.State
@@ -513,8 +515,9 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 	if err != nil {
 		return nil, err
 	}
+	s := &side{kind: kind, ref: r, read: fieldsKnown}
 	if g.current != nil && r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType {
-		g.operands[g.current] = append(g.operands[g.current], r)
+		g.operands[g.current] = append(g.operands[g.current], s)
 	}
 	if p, ok := o.(policyir.PIPRef); ok && r.pip == nil &&
 		(kind == spectables.KindPIPGeneral || kind == spectables.KindPIPFiltered) {
@@ -525,7 +528,7 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 	if e, ok := o.(policyir.Entitled); ok && r.ent == nil {
 		r.ent = &policyir.Entitled{ResourceType: e.ResourceType, As: e.As}
 	}
-	return &side{kind: kind, ref: r}, nil
+	return s, nil
 }
 
 // splitList reads a literal list of two or more quoted strings as the

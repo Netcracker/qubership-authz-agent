@@ -169,3 +169,34 @@ func TestANestedTargetCannotReplaceAnAncestorConstraint(t *testing.T) {
 		}
 	}
 }
+
+func TestTheApplicableComparisonChoosesTheLookupIndex(t *testing.T) {
+	const pip = `{"name":"subject.t","pipType":"TOKEN","claim":"t"}`
+	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.t IS NOT NULL", pip)
+	other := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.t IS SUBSET resource.a", pip).Sets[0]
+	other.ID = "s2"
+	other.Target = nil
+	other.Policies[0].ID = "p2"
+	other.Policies[0].Rules[0].ID = "r2"
+	other.Policies[0].Rules[0].Target = tree.Sets[0].Policies[0].Rules[0].Target
+	tree.Sets[0].Policies[0].Rules[0].Target = nil
+	tree.Sets = append(tree.Sets, other)
+	m, err := Generate(tree, table(t), agentOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := resolved(t, "VALUE", tooBigSpellings(func(s string) string { return s }))
+	for _, tc := range []struct {
+		op   string
+		want error
+	}{{"write", nil}, {"read", errIndexTooBig}} {
+		b := Body{ResourceType: "doc", Operation: tc.op}
+		req := Request{Body: b, Values: map[string]Resolved{`["subj","t"]`: v, keyA: resolved(t, "VALUE", `["x"]`)}}
+		if _, err := Project(m, req); !errors.Is(err, tc.want) {
+			t.Errorf("Project %s: %v, want %v", tc.op, err, tc.want)
+		}
+		if _, err := NewBulk(m.ForBodies([]Body{b, b}), req); !errors.Is(err, tc.want) {
+			t.Errorf("bulk %s: %v, want %v", tc.op, err, tc.want)
+		}
+	}
+}

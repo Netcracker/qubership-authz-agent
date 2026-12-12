@@ -279,6 +279,7 @@ func prepareView(views map[any]*resourceView, body Body, refs []*Ref) (*resource
 	for _, r := range refs {
 		if resourceOperand(r) || r.Path != "" || r.pip != nil && pipReadsItem(r.plan) {
 			ids = binary.AppendUvarint(ids, uint64(r.order))
+			ids = binary.AppendUvarint(ids, uint64(r.read))
 		}
 	}
 	key = struct {
