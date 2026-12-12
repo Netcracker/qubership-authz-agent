@@ -52,6 +52,8 @@ var Catalog = []StepEntry{
 	{"setup.pip_upload", "n/a", epUploadPIPs, "-", "-", "none"},
 	{"setup.wait_for_agent", "admin", epCheckResource, "-", "-", "ROLE_ADMINISTRATOR"},
 
+	{"check.body_over_4_mib.413", "n/a", "POST all check routes", "-", "-", "none"},
+
 	// ── check_resource ───────────────────────────────────────────────────
 	{"check_resource.order_read.rls_deny", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"check_resource.incoming_token_used_for_subject", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},

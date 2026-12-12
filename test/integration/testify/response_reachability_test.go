@@ -48,12 +48,9 @@ const filterTooBigToLookUp = "v1 check/filter answers 400 only for a value too b
 // (TestDecide_TheDefaultTenantIsRefusedUntilItsNameIsResolved).
 const defaultTenantUnresolved = "check-route 503 needs tenant-manager not to resolve AUTHZ_DEFAULT_TENANT; the harness emulator resolves it before the suite runs. Covered by the server unit tests."
 
-// previewBulkOperationsUnexercised justifies the fully-unexercised /preview
-// bulk/operations routes. They share their handler with the /access siblings,
-// which route_security.{v1,v2}_bulk_operations.implemented exercise, so the
-// suite sends none of the /preview requests and the declared statuses
-// (200/400/401/403) stay unexercised.
-const previewBulkOperationsUnexercised = "preview bulk/operations shares its handler with the /access sibling, which the suite exercises; the /preview variant is not exercised."
+// Only the body limit test calls the preview routes. The access routes
+// exercise the same handlers for the responses that depend on the request.
+const previewBulkOperationsUnexercised = "The access routes cover the shared bulk/operations handlers."
 
 // healthUnavailableUnexercised justifies GET /health 503. The agent returns
 // it only while OPA is not ready or the strict-mode JWKS bootstrap has not
@@ -99,8 +96,7 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 503}: defaultTenantUnresolved,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 503}: defaultTenantUnresolved,
 
-	// /preview bulk/operations: fully unexercised (200/400/401/403), since
-	// the suite only hits the /access siblings; the 503 is listed above.
+	// The 503 of /preview bulk/operations is listed above.
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 200}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 400}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 401}: previewBulkOperationsUnexercised,
