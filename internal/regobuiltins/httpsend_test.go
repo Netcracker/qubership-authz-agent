@@ -642,6 +642,34 @@ func TestDecodedCost_CountsTheTextTwiceAndEachValue(t *testing.T) {
 	}
 }
 
+func TestHTTPSend_NamesAnAnswerOverTheBudgetByItself(t *testing.T) {
+	body := "[" + strings.Repeat(`{"a":0},`, (maxResponseBody-9)/8) + `{"a":0}]`
+	var log records
+	h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return answer(r, body), nil
+	})}
+	resp := sendAt(t, WithCalls(h.Context(t.Context())), "http://pip.test/a", "subject.g")
+	msg := resp.Get(ast.StringTerm("error"))
+	if msg == nil || !strings.Contains(msg.String(), "this answer alone") {
+		t.Errorf("error = %v, want the answer alone to exceed the memory budget", msg)
+	}
+	if len(log) != 1 || !strings.Contains(log[0], "this answer alone") || strings.Contains(log[0], "bulk") {
+		t.Errorf("warnings = %q, want a smaller answer without advice on bulk size", log)
+	}
+	if n := testutil.ToFloat64(h.Log.calls.WithLabelValues("", "subject.g", outcomeTooBig)); n != 1 {
+		t.Errorf("too_big = %v, want 1", n)
+	}
+}
+
+func TestNoteTooBigRecord_AdvisesReducingTheScopeForOneSubject(t *testing.T) {
+	var log records
+	h := &HTTP{Log: NewPIPLog(&log)}
+	NoteTooBigRecord(h.Context(t.Context()), "subject.permissionScope")
+	if len(log) != 1 || !strings.Contains(log[0], "fewer policies or fewer IDs for one subject") || strings.Contains(log[0], "bulk") {
+		t.Errorf("warnings = %q, want a smaller scope for one subject", log)
+	}
+}
+
 // The answers one decision request keeps are bounded together: under one
 // cache of calls, as the items of a bulk request share, answers whose
 // [decodedCost] sums to exactly [maxRequestDecoded] stand, and the call of a
@@ -710,8 +738,8 @@ func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
 	}
 	wantWarn := `warn: PIP "subject.c": the call of ` + srv.URL + `/c failed (the answers of this decision request ` +
 		`would take over 128 MiB of memory together, the most the agent keeps for one request), so the PIP fails ` +
-		`for this decision request; make the PIPs return smaller bodies, such as only the attributes the policies ` +
-		`read, or send fewer items in one bulk request`
+		`for this decision request; make the PIP return a smaller body, such as only the attributes the policies ` +
+		`read or, if items make distinct calls, send fewer items in one bulk request`
 	if !slices.Contains(log, wantWarn) {
 		t.Errorf("records =\n%s\nwant\n%s", strings.Join(log, "\n"), wantWarn)
 	}
@@ -2502,14 +2530,13 @@ func TestCallsAnswer_RechecksTheBudgetAfterAnEqualBodyWasRefused(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan struct{})
-		var admitted bool
 		var waitErr error
 		go func() {
 			defer close(done)
-			_, admitted, waitErr = c.answer(ctx, raw)
+			_, waitErr = c.answer(ctx, raw)
 		}()
 		synctest.Wait()
-		if _, ok := c.decode(body, raw, first); ok {
+		if _, ok := c.decode(body, raw, first, decodedCost(raw)); ok {
 			t.Fatal("first body admitted at the full budget")
 		}
 		c.mu.Lock()
@@ -2521,13 +2548,13 @@ func TestCallsAnswer_RechecksTheBudgetAfterAnEqualBodyWasRefused(t *testing.T) {
 			t.Fatal("the refused body is still in flight")
 		}
 		<-done
-		if admitted || waitErr != nil {
-			t.Errorf("answer while the budget is full = admitted %v, error %v, want a refusal", admitted, waitErr)
+		if waitErr != errRequestBudget {
+			t.Errorf("answer while the budget is full = %v, want a refusal", waitErr)
 		}
 		c.release(decodedCost(raw))
-		k, ok, err := c.answer(ctx, raw)
-		if err != nil || !ok || k.text != body {
-			t.Errorf("answer after space became available = %q, admitted %v, error %v, want %q", k.text, ok, err, body)
+		k, err := c.answer(ctx, raw)
+		if err != nil || k.text != body {
+			t.Errorf("answer after space became available = %q, error %v, want %q", k.text, err, body)
 		}
 	})
 }

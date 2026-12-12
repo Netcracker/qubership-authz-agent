@@ -871,28 +871,31 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			maxResponseBody>>20)
 		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers; the "+
-				"agent holds every answer, decoded, until the decision request ends, so make the service return a "+
-				"smaller body, such as only the attributes the policies read", src, at.RequestText(httpclient.ShownURL), err)
+				"agent holds every answer, decoded, until the decision request ends, so %s",
+				src, at.RequestText(httpclient.ShownURL), err, smallerAnswer(src.pip))
 		})
 		return nil, true, codeTransport, err
 	}
-	k, admitted, err := c.answer(query, raw)
-	if err != nil {
-		// the query ended while an equal body was decoded for another call:
-		// no outcome, as for a body whose reading the query ended
+	k, err := c.answer(query, raw)
+	switch err {
+	case nil:
+	case errAnswerBudget, errRequestBudget:
+		way := "request"
+		if err == errAnswerBudget {
+			way = "answer"
+		}
+		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" "+way+" "+httpclient.Origin(at.URL), func() string {
+			advice := smallerAnswer(src.pip)
+			if err == errRequestBudget {
+				advice += " or, if items make distinct calls, send fewer items in one bulk request"
+			}
+			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails for this decision request; %s",
+				src, at.RequestText(httpclient.ShownURL), err, advice)
+		})
+		return nil, true, codeTransport, err
+	default:
+		// The query ended while another call decoded an equal body.
 		return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", err)}
-	}
-	if !admitted {
-		err := fmt.Errorf("the answers of this decision request would take over %d MiB of memory together, the "+
-			"most the agent keeps for one request", maxRequestDecoded>>20)
-		// a way of its own: the next decision request may read the same
-		// answer
-		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" request "+httpclient.Origin(at.URL), func() string {
-			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails for this decision request; make "+
-				"the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer "+
-				"items in one bulk request", src, at.RequestText(httpclient.ShownURL), err)
-		})
-		return nil, true, codeTransport, err
 	}
 	failed := logAnswer(ctx, h.Log, src, at, k.ans)
 	return response(resp, k.text), failed, "", nil
@@ -932,26 +935,34 @@ type flight struct {
 	ok bool
 }
 
+var (
+	errAnswerBudget = fmt.Errorf("this answer alone would take over %d MiB of memory once decoded, "+
+		"the most the agent keeps for one request", maxRequestDecoded>>20)
+	errRequestBudget = fmt.Errorf("the answers of this decision request would take over %d MiB of memory "+
+		"together, the most the agent keeps for one request", maxRequestDecoded>>20)
+)
+
 // answer returns the text and answer of raw, the body of status 200 a call
 // got, kept under c so that [ReadAnswer] does not decode it again, and
-// reports whether [maxRequestDecoded] admits it. A body equal to one c keeps,
+// reports [errAnswerBudget] or [errRequestBudget] if the answer alone or
+// the sum exceeds [maxRequestDecoded]. A body equal to one c keeps,
 // or to one another call is decoding, is neither counted nor decoded again:
 // the call takes that text and answer, or waits for the decoding to end.
 // Where the budget refused that body, the call tries the budget itself. A
 // wait ends with the cause of query where query ends first, and the decoding
 // goes on for the call that does it. A nil c decodes raw and admits it.
-func (c *calls) answer(query context.Context, raw []byte) (kept, bool, error) {
+func (c *calls) answer(query context.Context, raw []byte) (kept, error) {
 	if c == nil {
-		return kept{text: string(raw), ans: answerOf(raw)}, true, nil
+		return kept{text: string(raw), ans: answerOf(raw)}, nil
 	}
 	for {
 		if query.Err() != nil {
-			return kept{}, false, context.Cause(query)
+			return kept{}, context.Cause(query)
 		}
 		c.mu.Lock()
 		if k, ok := c.answers[string(raw)]; ok {
 			c.mu.Unlock()
-			return k, true, nil
+			return k, nil
 		}
 		f, decoding := c.inflight[string(raw)]
 		if !decoding {
@@ -962,17 +973,24 @@ func (c *calls) answer(query context.Context, raw []byte) (kept, bool, error) {
 			}
 			c.inflight[text] = f
 			c.mu.Unlock()
-			k, ok := c.decode(text, raw, f)
-			return k, ok, nil
+			cost := decodedCost(raw)
+			k, ok := c.decode(text, raw, f, cost)
+			if ok {
+				return k, nil
+			}
+			if cost > maxRequestDecoded {
+				return kept{}, errAnswerBudget
+			}
+			return kept{}, errRequestBudget
 		}
 		c.mu.Unlock()
 		select {
 		case <-f.done:
 		case <-query.Done():
-			return kept{}, false, context.Cause(query)
+			return kept{}, context.Cause(query)
 		}
 		if f.ok {
-			return f.k, true, nil
+			return f.k, nil
 		}
 	}
 }
@@ -993,10 +1011,16 @@ func Charge(ctx context.Context, n int) bool {
 // request: it counts under [RefusedTooBigRecord] and warns
 // ([NoteRefusedAnswer]).
 func NoteTooBigRecord(ctx context.Context, pip string) {
-	NoteRefusedAnswer(ctx, pip, RefusedTooBigRecord, fmt.Sprintf("the records the agent derives from the answers of "+
-		"this decision request would take over %d MiB of memory together, so the PIP fails for this request; "+
-		"make the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer items "+
-		"in one bulk request", maxRequestDecoded>>20))
+	NoteRefusedAnswer(ctx, pip, RefusedTooBigRecord, fmt.Sprintf("the derived record would take the estimated "+
+		"memory for answers and records past %d MiB, so the PIP fails for this request; %s",
+		maxRequestDecoded>>20, smallerAnswer(pip)))
+}
+
+func smallerAnswer(pip string) string {
+	if pip == "subject.permissionScope" {
+		return "make the permission scope service return fewer policies or fewer IDs for one subject"
+	}
+	return "make the PIP return a smaller body, such as only the attributes the policies read"
 }
 
 // Uncharge takes n bytes that [Charge] added under ctx back from the sum,
@@ -1010,8 +1034,7 @@ func Uncharge(ctx context.Context, n int) {
 // decodes it, keeps it under c, and ends f with the result. A body that
 // does not decode counts as its length: c keeps its text alone, the key of
 // the answer and the raw_body of every response.
-func (c *calls) decode(text string, raw []byte, f *flight) (k kept, ok bool) {
-	cost := decodedCost(raw)
+func (c *calls) decode(text string, raw []byte, f *flight, cost int) (k kept, ok bool) {
 	admitted := false
 	defer func() {
 		// also where answerOf panics: a flight left open would hold every
