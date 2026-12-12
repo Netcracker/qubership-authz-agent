@@ -981,6 +981,13 @@ func pipOptions(opts *ast.Term) (*Ref, string, error) {
 // and otherwise the value the body or its path jp selects, read as the
 // specification's resolve_pip reads it.
 func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, error) {
+	return readPIPResponse(bctx, resp, jp, maxValueElements+1)
+}
+
+// readPIPResponse keeps at most stop distinct elements for a record.
+// One past the limit is enough for sourceRecord to refuse the value.
+// A filter passes zero to read all elements.
+func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, jp string, stop int) (Resolved, error) {
 	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil {
 		return Resolved{}, fmt.Errorf("nc.pip.record: %w", err)
@@ -1025,7 +1032,7 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 				return Resolved{State: spectables.StateSingleOdd, Value: x}, nil
 			}
 		}
-		l := dedupe(x)
+		l := dedupeUntil(x, stop)
 		switch len(l) {
 		case 0:
 			return Resolved{State: spectables.StatePIPEmpty}, nil
@@ -1052,13 +1059,27 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 // repeat of a shorter spelling and its record is refused ([record]) whichever
 // comes first.
 func dedupe(l []jsonvalue.Value) []jsonvalue.Value {
-	seen := make(map[string]bool, len(l))
-	out := make([]jsonvalue.Value, 0, len(l))
+	return dedupeUntil(l, 0)
+}
+
+// dedupeUntil stops at stop distinct elements, or reads all of l for zero.
+// A long list of repeats only needs storage for the distinct values.
+func dedupeUntil(l []jsonvalue.Value, stop int) []jsonvalue.Value {
+	size := min(len(l), 16)
+	seen := make(map[string]bool, size)
+	out := make([]jsonvalue.Value, 0, size)
 	for _, e := range l {
 		k := ""
 		if n, ok := e.(jsonvalue.Number); ok && len(n) <= maxTextBytes {
+			// Cache only the first spelling of each distinct number.
+			if seen["m"+string(n)] {
+				continue
+			}
 			if d, ok := jsonvalue.ParseDecimal(string(n)); ok {
 				k = "n" + d.String()
+				if !seen[k] {
+					seen["m"+string(n)] = true
+				}
 			}
 		}
 		if k == "" {
@@ -1067,6 +1088,9 @@ func dedupe(l []jsonvalue.Value) []jsonvalue.Value {
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, e)
+			if len(out) == stop {
+				break
+			}
 		}
 	}
 	return out

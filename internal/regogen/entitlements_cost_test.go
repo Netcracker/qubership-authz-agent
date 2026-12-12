@@ -62,10 +62,10 @@ func TestEntResolve_TimeGrowsLinearlyWithTheIDsOfTheAnswer(t *testing.T) {
 				}
 				return best
 			}
-			small, large := took(10000), took(40000)
+			small, large := took(maxValueElements/4), took(maxValueElements)
 			if large > 8*small {
-				t.Errorf("entResolve over 40000 ids took %v, %.1f times the %v of 10000; want at most 8 times, as 4 times the ids take about 4 times as long",
-					large, float64(large)/float64(small), small)
+				t.Errorf("entResolve over %d ids took %v, %.1f times the %v of %d; want at most 8 times, as 4 times the ids take about 4 times as long",
+					maxValueElements, large, float64(large)/float64(small), small, maxValueElements/4)
 			}
 		})
 	}

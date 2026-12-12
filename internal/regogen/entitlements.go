@@ -161,6 +161,10 @@ func entResolve(bctx rego.BuiltinContext, resp *ast.Term, typ string, as []strin
 				if k := pyKey(id); !seen[k] {
 					seen[k] = true
 					ids = append(ids, id)
+					if len(ids) > maxValueElements {
+						// sourceRecord refuses this value for its size.
+						return Resolved{State: spectables.StateValue, Value: ids}
+					}
 				}
 			}
 		}

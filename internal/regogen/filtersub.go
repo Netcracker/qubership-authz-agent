@@ -447,7 +447,7 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
-	r, err := pipResolve(rego.BuiltinContext{Context: s.ctx}, resp, jp)
+	r, err := readPIPResponse(rego.BuiltinContext{Context: s.ctx}, resp, jp, 0)
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
