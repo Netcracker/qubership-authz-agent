@@ -20,7 +20,7 @@ kichasov
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
   the `Authorization` header (R1), the M2M token (R6, R7, R21), and `CALLER_TENANT_MISMATCH` (R4).
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
-  the default tenant (R10 to R14).
+  the default tenant (R10 to R14, R22).
 - [authz-agent-ADR-0094: Accept Kubernetes service account tokens from the namespaces of the installation](20261029-authz-agent-adr-0094-kubernetes-service-account-tokens.md):
   the checks of a Kubernetes token.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
@@ -44,7 +44,7 @@ configuration of their tenant with a user token. The deployment of test environm
 ## Decision
 
 We will verify the token of every request to a route of ADR-0108 R2 or R3 as the agent does, take the tenant of a user
-token from the token, and allow each route only to the callers that R8 lists, as R1 to R9 state.
+token from the token, and allow each route only to the callers that R8 lists, as R1 and R3 to R9 state.
 
 ### Terms
 
@@ -63,24 +63,32 @@ token from the token, and allow each route only to the callers that R8 lists, as
 - **R1** (`policy-admin`). A request to a route of ADR-0108 R2 or R3, on any port, needs a token in `Authorization`
   that passes ADR-0092 R1 and the checks of ADR-0091, ADR-0094, and ADR-0104, where the namespaces of the installation
   are those of authz-policy-admin. A `HEAD` request to a path that ADR-0108 R2 or R3 lists with `GET` is handled as
-  that `GET` request under R1 to R9.
+  that `GET` request under R1 and R3 to R9.
   A request that fails gets 401 with the code of the check it failed, or 503 with `TOKEN_KEYS_UNAVAILABLE` when the
-  keys of its token cannot be loaded. `GET /api-version` needs no token.
-- **R2** (`policy-admin`). A token is an M2M token under the rules of ADR-0092 R6, R7, and R21.
+  keys of its token cannot be loaded. `GET /api-version` needs no token. R1 runs first, before R3, R5, and R8.
 
 #### Tenant
 
 - **R3** (`policy-admin`). The tenant of the request of a user token is its non-empty `tenant-id` claim, or the default
-  tenant when the token has none; a non-empty `tenant_id` parameter or a non-empty `Tenant` header that names another
-  tenant gets 403 with `CALLER_TENANT_MISMATCH`. The tenant of the request of an M2M token is the first of the non-empty
-  `tenant_id` parameter, the non-empty `Tenant` header, and the default tenant. Tenants are compared byte for byte.
+  tenant when the token has no `tenant-id` claim. A user token whose `tenant-id` claim is present but is not a
+  non-empty string (such as a non-string JSON value, an empty string, or only whitespace) gets 401 with
+  `TOKEN_FORMAT_INVALID`, before R5 runs. The tenant of the request of an M2M token on a route of ADR-0108 R2 is the
+  first of the non-empty `tenant_id` parameter, the non-empty `Tenant` header, and the default tenant; repeated
+  `tenant_id` parameters or repeated `Tenant` headers with different non-empty values get 400 as a malformed request,
+  before R5 runs. After R5 passes where applicable, a user token with any non-empty `tenant_id` parameter or `Tenant`
+  header that differs from its tenant of the request gets 403 with `CALLER_TENANT_MISMATCH`. Tenants are compared byte
+  for byte.
 - **R4** (`policy-admin`). A request to a route of ADR-0108 R2 reads and changes only the tenant configuration of its
-  tenant of the request, whatever tenant its body names.
+  tenant of the request, and stores every element it writes, nested elements included, with that tenant as its tenant,
+  whatever tenant its body names.
 - **R5** (`policy-admin`). authz-policy-admin takes the default tenant from the same settings and in the same way as the
-  agent does under ADR-0093 R10 to R14. Until it has the default tenant, it is not ready and answers every request to a
-  route of ADR-0108 R2 or R3 with 503 and `DEFAULT_TENANT_NOT_TRANSLATED`. Only with an address in
-  `AUTHZ_TENANT_MANAGER_URL` does it read the settings of the token that ADR-0096 gives the agent, and it sends that
-  token to tenant-manager. `GET /access/v1/technical/defaultTenant` returns the default tenant.
+  agent does under ADR-0093 R10 to R14. Until it has the default tenant, it is not ready and answers with 503 and
+  `DEFAULT_TENANT_NOT_TRANSLATED` any request that passes R1 and the input-syntax checks of R3 and requires the default
+  tenant: `GET /access/v1/technical/defaultTenant`, a request to a route of ADR-0108 R2 whose tenant of the request
+  falls back to the default tenant under R3, and a request with a user token to a route of ADR-0108 R3. Only with an
+  address in `AUTHZ_TENANT_MANAGER_URL` does authz-policy-admin read the settings of the token that ADR-0096 gives the
+  agent, and it sends that token only to the operator-configured `AUTHZ_TENANT_MANAGER_URL`.
+  `GET /access/v1/technical/defaultTenant` returns the default tenant.
 
 #### Roles
 
@@ -96,7 +104,8 @@ token from the token, and allow each route only to the callers that R8 lists, as
 
 #### Routes
 
-- **R8** (`policy-admin`). A request that passes R1 and R3 is allowed when its caller is in the row of its route:
+- **R8** (`policy-admin`). After R1, R3, and R5 pass in their order, a request is allowed when its caller is in the
+  row of its route:
 
   | Routes | Allowed callers |
   | --- | --- |
@@ -107,8 +116,9 @@ token from the token, and allow each route only to the callers that R8 lists, as
 
   A tenant administrator of the default tenant is one whose tenant of the request is the default tenant. A request
   whose caller is not in the row of its route gets 403 with `CALLER_NOT_ALLOWED`.
-- **R9** (`policy-admin`). A request that R1, R3, R5, or R8 refuses gets the status and the reason code that the rule
-  names, and the refusal takes the form that ADR-0095 R6 to R14 and R17 give a refusal of the agent.
+- **R9** (`policy-admin`). A request that R1, R3 (other than its 400 for conflicting tenant parameters or headers), R5,
+  or R8 refuses gets the status and the reason code that the rule names, and the refusal takes the form that ADR-0095
+  R6 to R14 and R17 give a refusal of the agent.
 
 ### Implementation notes
 
@@ -117,10 +127,15 @@ once, before an administration route runs.
 
 ### Justification
 
-The distribution routes return every tenant, so only callers that serve every tenant read them (R8). A user token names
-its tenant itself, so a request cannot move it to another tenant (R3, R4). Configuration tools write to many tenants
-with one M2M token, so a policy manager is bound to no tenant, and only roles that an installation lists make one (R7,
-R8). The Java clients send a token with a poll (R1).
+The distribution routes return every tenant, so every verified M2M caller in the installation is trusted to read all
+tenants' configurations for policy evaluation (R8). Operators control the provider files, the topology ConfigMap, the
+database connection secret, `AUTHZ_DEFAULT_TENANT`, `AUTHZ_TENANT_MANAGER_URL`, `AUTHZ_TENANT_ADMIN_ROLE`, and
+`AUTHZ_POLICY_MANAGER_ROLES`; authz-policy-admin sends its own outgoing token only to `AUTHZ_TENANT_MANAGER_URL` (R5).
+Running R1 before R5 keeps unauthenticated requests from revealing readiness state, and scoping R5 to requests that
+need the default tenant aligns with ADR-0093 R22 (R1, R5). A user token names its tenant itself, so a request cannot
+move it to another tenant, and a malformed `tenant-id` claim never falls back to the default tenant (R3, R4).
+Configuration tools write to many tenants with one M2M token, so a policy manager is bound to no tenant, and only roles
+that an installation lists make one (R7, R8). The Java clients send a token with a poll (R1).
 
 ### Alternatives considered
 
@@ -151,8 +166,8 @@ Negative:
 - An M2M token of any realm that holds a listed role is a policy manager and writes every tenant, and so is a Kubernetes
   service account with a listed name in any namespace of the installation (R7, ADR-0094 R17).
 - Until an installation sets `AUTHZ_POLICY_MANAGER_ROLES`, only tenant administrators write tenant configurations (R7).
-- While tenant-manager does not answer at start, a new replica is not ready and answers the routes of ADR-0108 R2 and R3
-  with 503 (R5).
+- While tenant-manager does not answer at start, a new replica is not ready and answers requests that require the
+  default tenant with 503 (R5).
 
 Follow-ups:
 
