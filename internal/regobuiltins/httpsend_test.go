@@ -757,11 +757,11 @@ func TestHTTPSend_FailsACallPastTheAnswersOfItsDecisionRequest(t *testing.T) {
 func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
 	dense := "[" + strings.Repeat("[],", (maxResponseBody-4)/3) + "[]"
 	for _, tc := range []struct {
-		name, first string
-		wantStatus  string
+		name, first           string
+		wantStatus, wantError string
 	}{
-		{"a body that does not decode", dense, "200"},
-		{"the same body closed", dense + "]", ""},
+		{"a body that does not decode", dense, "200", ""},
+		{"the same body closed", dense + "]", "", "nc.http.send GET <url>/second for PIP subject.second: " + errRequestBudget.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// earlier answers leave the estimate of the first body
@@ -788,7 +788,7 @@ func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
 					t.Fatalf("Send %s: %v", path, err)
 				}
 				if e := resp.Get(ast.StringTerm("error")); e != nil {
-					return "", e.Get(ast.StringTerm("message")).String()
+					return "", string(e.Get(ast.StringTerm("message")).Value.(ast.String))
 				}
 				return resp.Get(ast.StringTerm("status_code")).String(), ""
 			}
@@ -798,9 +798,10 @@ func TestHTTPSend_ReleasesTheBudgetOfABodyThatDoesNotDecode(t *testing.T) {
 
 			status, msg := call("/second")
 
-			if status != tc.wantStatus || tc.wantStatus == "" && !strings.Contains(msg, "would take over 128 MiB") {
-				t.Errorf("the call after it: status %q, error %s; want status %q, or a too_big error where empty",
-					status, msg, tc.wantStatus)
+			wantError := strings.Replace(tc.wantError, "<url>", srv.URL, 1)
+			if status != tc.wantStatus || msg != wantError {
+				t.Errorf("the second call: status %q, error %q, want status %q, error %q",
+					status, msg, tc.wantStatus, wantError)
 			}
 		})
 	}
@@ -2195,8 +2196,8 @@ func sendAt(t *testing.T, ctx context.Context, url, pip string) *ast.Term {
 // cache counts once and is not decoded again, whatever PIP called: of two
 // calls that get the same body, which takes over half of what earlier
 // answers left of maxRequestDecoded, both are answers, where a body that
-// differs in one byte fails with too_big. Each call records its own outcome, so a broken
-// body that two PIPs get warns of each.
+// differs in one byte fails with too_big. Each call records its own
+// outcome, so a broken body that two PIPs get warns of each.
 func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
 	half := "[" + strings.Repeat("[],", (maxResponseBody-4)/3) + "[]]"
 	cost := decodedCost([]byte(half))
@@ -2250,9 +2251,8 @@ func TestHTTPSend_CountsABodyEqualToAKeptOneOnce(t *testing.T) {
 // Two calls of distinct urls that get equal bodies while one of them is
 // decoding share that decoding: the body is decoded once and counted once,
 // so a body over half of what earlier answers left of maxRequestDecoded
-// answers both calls, both
-// responses hold one string, and each call records its own outcome. A body
-// that does not decode counts as its length.
+// answers both calls. Both responses hold one string and each call records
+// its own outcome. A body that does not decode counts as its length.
 func TestHTTPSend_DecodesEqualBodiesInFlightOnce(t *testing.T) {
 	dense := "[" + strings.Repeat("[],", (maxResponseBody-4)/3) + "[]"
 	for _, tc := range []struct {

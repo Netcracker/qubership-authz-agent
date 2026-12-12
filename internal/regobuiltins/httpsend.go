@@ -54,9 +54,9 @@ const DefaultTimeout = 2 * time.Second
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBody = 2 << 20
 
-// maxRequestDecoded is the most heap, in bytes, that the answers nc.http.send
-// keeps under the cache of one decision request ([WithCalls]) may take
-// together, as [decodedCost] estimates it before a body is decoded: a call
+// maxRequestDecoded limits the answers kept for one decision request
+// ([WithCalls]) to 128 MiB (134217728 bytes) of estimated heap.
+// [decodedCost] estimates that cost before decoding each body. A call
 // whose body would take the sum past it fails with the outcome too_big, and
 // the answers kept before it stand. Of several calls made at once, the one
 // that fails is the one that reserves its estimate when too little of the
@@ -438,27 +438,22 @@ const (
 	codeURL       = "url"
 )
 
-// httpSend sends one HTTP request and returns its response: status_code
-// and raw_body. Unlike http.send, the response has no body member and no
-// headers member: every reader decodes raw_body through [ReadAnswer] and
-// reads no header, and the cache of a decision request would hold either
-// member until the request ends, a second decoded copy of the answer or
-// headers outside [maxRequestDecoded]. The
-// body of an answer with a status other than 200 is not read: raw_body is
-// empty, since no source reads that body ([StatusRead]).
+// httpSend sends one HTTP request and returns status_code and raw_body.
+// Readers decode raw_body through [ReadAnswer]. The cache of [WithCalls]
+// thus holds neither a second decoded copy of the answer nor response
+// headers outside [maxRequestDecoded]. A status other than 200 leaves
+// raw_body empty because no source reads that body ([StatusRead]).
 //
-// The call follows the redirects [httpclient.Check] admits, up to [httpclient.MaxRedirects], and
-// presents the agent's token on each; the answer at the end of them is the
-// response, which the cache of [WithCalls] keeps under the request the call
-// started with.
-// A failed call (a url [CheckURL] refuses, no token, a timeout, a transport
-// error, a redirect the call does not follow, a body over 2 MiB, or a body
-// whose estimated memory would take the answers of the decision request past
-// [maxRequestDecoded]) is an error of the function, or,
-// with raise_error false, a response with status_code 0 and error {code,
-// message}. A status code of any value is a response, not a failure: the
-// caller reads it. A request that is not an object of the documented shape
-// is always an error.
+// The call follows up to [httpclient.MaxRedirects] redirects that
+// [httpclient.Check] admits, presenting the agent's token on each request.
+// The cache keeps the final response under the original request.
+//
+// A refused URL, missing token, timeout, transport error, refused redirect
+// or body over [maxResponseBody] or [maxRequestDecoded] fails the call.
+// A failed call returns an error unless raise_error is false. In that
+// case the response has status_code 0 and an error with code and message.
+// The caller interprets HTTP status codes. A request outside the documented
+// shape always returns an error.
 func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 	c, _ := bctx.Context.Value(callsKey{}).(*calls)
 	if c == nil {
@@ -513,13 +508,11 @@ func Send(ctx context.Context, req *ast.Term) (*ast.Term, error) {
 	return httpSend(rego.BuiltinContext{Context: ctx}, req)
 }
 
-// NoteFailed notes under the cache of ctx that pip failed, so that
-// [FailedPIPs] names it beside the PIPs whose call failed. Two callers note
-// it: a rule of the generated module that reads a failed call of pip, and
-// the substitution of check/filter for a call it does not make. Under a ctx that has ended it notes
-// nothing: such a rule reads a call its query abandoned as failed, though
-// the PIP did nothing wrong. A call the agent refuses to make is noted by
-// [NoteRefused].
+// NoteFailed records a failure of pip in the cache of ctx for [FailedPIPs].
+// The generated module calls it for a failed call and check/filter for
+// a substitution that fails before the call. It ignores a cancelled or
+// expired context because a rule can see a call abandoned by its query
+// as a failure. [NoteRefused] records a call the agent refuses to make.
 func NoteFailed(ctx context.Context, pip string) {
 	if ctx.Err() != nil {
 		return
@@ -613,10 +606,9 @@ type sent struct {
 	// Its resp or err is that of a failed call all the same, so a query
 	// that still reads it fails closed.
 	abandoned bool
-	// cause is why a call that got an answer failed, empty for any other
-	// call: the condition of an [httpclient.RedirectError] for a redirect the call does
-	// not follow, and the status of an answer whose status [StatusRead]
-	// does not read. It names no url.
+	// cause identifies a refused redirect by the condition of its
+	// [httpclient.RedirectError] or an unread status by its code
+	// ([StatusRead]). It is empty for other calls and names no URL.
 	cause string
 }
 
