@@ -75,7 +75,7 @@ func TestARecordStopsAtTheFirstDistinctElementPastTheLimit(t *testing.T) {
 				}
 				if tc.distinct > maxValueElements {
 					if source == "general" {
-						filter, err := readPIPResponse(rego.BuiltinContext{}, resp, "", 0)
+						filter, err := readPIPResponse(rego.BuiltinContext{}, resp, nil, 0)
 						all, _ := filter.Value.([]jsonvalue.Value)
 						if err != nil || len(all) != tc.distinct {
 							t.Errorf("filter read %d elements, %v, want all %d", len(all), err, tc.distinct)

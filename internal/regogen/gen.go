@@ -26,6 +26,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/ast"
 
+	"authz-agent/internal/jsonpath"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -142,7 +143,8 @@ type Module struct {
 	// condition or a filter predicate of the tenant reads ([gen.plan]); a module
 	// of [Generate] holds the plans of PIPs only a predicate reads too, and
 	// never calls them.
-	plans map[*policyir.PIP]*callPlan
+	plans      map[*policyir.PIP]*callPlan
+	replyPaths map[string]*jsonpath.Path
 
 	// filter is the tree a module of [GenerateFilter] answers the statuses
 	// of; nil for a module of [Generate].
@@ -625,6 +627,14 @@ func (g *gen) newModule() *Module {
 		m.mapIx = g.mappingIndex()
 	}
 	m.plans = g.plans
+	for _, plan := range m.plans {
+		if plan.reply != nil {
+			if m.replyPaths == nil {
+				m.replyPaths = make(map[string]*jsonpath.Path)
+			}
+			m.replyPaths[plan.jp] = plan.reply
+		}
+	}
 	m.index = g.readIndex(m)
 	return m
 }
@@ -648,7 +658,7 @@ func (g *gen) plan(decl *policyir.PIP) *callPlan {
 	if g.plans == nil {
 		g.plans = map[*policyir.PIP]*callPlan{}
 	}
-	p := planCall(decl)
+	p := planCall(decl, g.tree.PIP)
 	g.plans[decl] = p
 	return p
 }

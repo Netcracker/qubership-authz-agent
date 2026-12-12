@@ -1133,7 +1133,7 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 			in.calls.Insert(strTerm(r.ID), entCall(req))
 			continue
 		}
-		in.calls.Insert(strTerm(r.ID), pipCall(r, req, m.pips))
+		in.calls.Insert(strTerm(r.ID), pipCall(r, req))
 		if v, ok := req.Values[r.Key]; ok {
 			in.pipValues[r.ID] = v
 		}

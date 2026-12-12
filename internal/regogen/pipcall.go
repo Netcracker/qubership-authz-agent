@@ -72,22 +72,28 @@ func pipText(r *Ref) string {
 // selects the whole body; "" for a declaration whose body is the value. It
 // fails for a path outside the subset [jsonpath] accepts.
 func pipPath(decl *policyir.PIP) (string, error) {
+	jp, _, err := compileReplyPath(decl)
+	return jp, err
+}
+
+func compileReplyPath(decl *policyir.PIP) (string, *jsonpath.Path, error) {
 	jp := decl.JSONPath
 	if jp == "" || decl.ReturnType != "JSON" {
-		return "", nil
+		return "", nil, nil
 	}
 	switch {
 	case jp == rootPath:
-		return rootPath, nil
+		// The empty path selects the root.
 	case strings.HasPrefix(jp, "$"):
 		jp = jp[1:]
 	case !strings.HasPrefix(jp, "["):
 		jp = "." + jp
 	}
-	if _, err := jsonpath.CompileRootKey(jp); err != nil {
-		return "", fmt.Errorf("jsonPath %q of PIP %s: %w", decl.JSONPath, decl.Name, err)
+	path, err := jsonpath.CompileRootKey(strings.TrimPrefix(jp, rootPath))
+	if err != nil {
+		return "", nil, fmt.Errorf("jsonPath %q of PIP %s: %w", decl.JSONPath, decl.Name, err)
 	}
-	return jp, nil
+	return jp, path, nil
 }
 
 // rootPath is the path of [pipPath] that selects the whole body. Any other
@@ -184,6 +190,12 @@ func pipPlaceholders(decl *policyir.PIP, plan *callPlan, pips func(string) (*pol
 // [pipCall] builds, whether the call reads the item of a bulk request
 // ([pipReadsItem]), and what the load checks ([gen.fitPIP]) all read body.
 type callPlan struct {
+	// sources holds one selection per placeholder. reply selects the
+	// response, with jp identifying it in the generated rule.
+	sources  map[string]bodyFit
+	jp       string
+	reply    *jsonpath.Path
+	replyErr error
 	// method is the HTTP method of the call.
 	method string
 	// body holds the requestAttributes a call sends, decoded, by key in
@@ -221,14 +233,16 @@ type callAttr struct {
 // httpMethod that is not an HTTP token ([validMethod]) refuse every call,
 // since the agent cannot send it. The generator plans each declaration once
 // ([gen.plan]), and a module keeps the plans ([Module.plans]).
-func planCall(decl *policyir.PIP) *callPlan {
+func planCall(decl *policyir.PIP, pips func(string) (*policyir.PIP, bool)) *callPlan {
 	p := &callPlan{nullBody: decl.RequestAttributes == nil}
+	p.jp, p.reply, p.replyErr = compileReplyPath(decl)
 	var attrs []callAttr
 	for _, k := range slices.Sorted(mapsKeys(decl.RequestAttributes)) {
 		v, err := jsonvalue.Decode([]byte(decl.RequestAttributes[k]))
 		if err != nil {
 			// policyir keeps a value as compacted JSON
-			return &callPlan{refused: fmt.Sprintf("requestAttributes %q is not JSON", k)}
+			p.refused = fmt.Sprintf("requestAttributes %q is not JSON", k)
+			return p
 		}
 		attrs = append(attrs, callAttr{k, v})
 	}
@@ -250,6 +264,15 @@ func planCall(decl *policyir.PIP) *callPlan {
 	p.sends = p.refused == "" && !p.noURL && p.method != "GET" && p.urlErr == nil
 	if p.sends {
 		p.body = attrs
+		p.sources = make(map[string]bodyFit)
+		for _, a := range attrs {
+			mapAttrPlaceholders(a.value, func(expr string) jsonvalue.Value {
+				if _, ok := p.sources[expr]; !ok {
+					p.sources[expr] = bodySource(expr, pips)
+				}
+				return nil
+			})
+		}
 	}
 	return p
 }
@@ -278,7 +301,7 @@ func tokenChar(c byte) bool {
 // nc.http.send, or the q of [stateCall] for a call the agent does not make:
 // ERROR for one [planCall] refuses, and a [refusedCall] for one whose url
 // [callURL] refuses.
-func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast.Term {
+func pipCall(r *Ref, req *Request) *ast.Term {
 	decl, plan := r.pip, r.plan
 	if st, refused := remoteRefused(req); refused {
 		return stateCall(decl.Name, st)
@@ -296,7 +319,7 @@ func pipCall(r *Ref, req *Request, pips func(string) (*policyir.PIP, bool)) *ast
 	if plan.sends && !plan.nullBody {
 		ra := ast.NewObject()
 		for _, a := range plan.body {
-			ra.Insert(ast.StringTerm(a.key), jsonTerm(substituteAttr(a.value, req, pips)))
+			ra.Insert(ast.StringTerm(a.key), jsonTerm(substituteAttr(a.value, req, plan.sources)))
 		}
 		body = ast.NewTerm(ra)
 	}
@@ -639,9 +662,9 @@ func remoteRefused(req *Request) (spectables.State, bool) {
 // substituteAttr returns the value v of requestAttributes with a string that
 // is one placeholder of the subject or the resource replaced by its value, as
 // [mapAttrPlaceholders] finds them.
-func substituteAttr(v jsonvalue.Value, req *Request, pips func(string) (*policyir.PIP, bool)) jsonvalue.Value {
+func substituteAttr(v jsonvalue.Value, req *Request, sources map[string]bodyFit) jsonvalue.Value {
 	return mapAttrPlaceholders(v, func(expr string) jsonvalue.Value {
-		val, _ := placeholderValue(expr, req, pips)
+		val, _ := placeholderValue(expr, req, sources[expr])
 		return val
 	})
 }
@@ -677,8 +700,7 @@ func mapAttrPlaceholders(v jsonvalue.Value, f func(expr string) jsonvalue.Value)
 // [attrPIP] names gives the value as its declaration reads it; any other
 // subject placeholder reads the subject as a condition does
 // ([subjectPlaceholder]).
-func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PIP, bool)) (jsonvalue.Value, bool) {
-	ph := bodySource(expr, pips)
+func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, bool) {
 	switch ph.kind {
 	case bodySubject:
 		return subjectPlaceholder(expr, req)
@@ -720,9 +742,17 @@ func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PI
 	if src := req.locals[p]; src != nil {
 		return bodyValue(nvToken, src.token(p, req.Claims, true)), true
 	}
-	v := tokenPIP(p, req.Claims)
+	if ph.path == nil {
+		return nil, true
+	}
+	claims := req.Claims
+	if claims == nil {
+		claims = jsonvalue.NewObject()
+	}
+	sel := ph.path.Select(claims)
+	v := selectedToken(p, sel, true, nil, true)
 	if _, applies := tokenDefault(p); !applies {
-		if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {
+		if sel.Kind == jsonpath.KindMany {
 			if l, _ := sel.Value.([]jsonvalue.Value); len(l) == 0 {
 				v = Resolved{State: spectables.StateEmptySel}
 			}
@@ -751,8 +781,8 @@ type bodyFit struct {
 	kind bodyKind
 	// fit is what [declSource] gives for the PIP a bodyPIP placeholder reads.
 	fit sourceFit
-	// path is the compiled path of a bodyResource placeholder, nil for the
-	// whole resource and for a path outside the subset.
+	// path selects a resource value or a TOKEN claim. It is nil for
+	// the whole resource and for a path outside the subset.
 	path *jsonpath.Path
 	// err is set where the path of a bodyResource placeholder, or the claim
 	// of the TOKEN PIP a bodyPIP placeholder reads, is outside the subset
@@ -778,7 +808,7 @@ func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 		}
 		out := bodyFit{kind: bodyPIP, fit: declSource(expr, pips)}
 		if out.fit.state == "" && p.Type == policyir.PIPToken {
-			_, out.err = claimPath(p)
+			out.path, out.err = claimPath(p)
 		}
 		return out
 	case expr == "resourceType":
@@ -975,19 +1005,40 @@ func pipOptions(opts *ast.Term) (*Ref, string, error) {
 	return r, string(jp), nil
 }
 
+// replyPath uses the path the module compiled at load. A stand-alone
+// call of the built-in has no module and carries the path in its options.
+func replyPath(bctx rego.BuiltinContext, jp string) (*jsonpath.Path, error) {
+	if bctx.Context != nil {
+		if in, ok := bctx.Context.Value(inputKey{}).(*Input); ok && in.module != nil {
+			if p := in.module.replyPaths[jp]; p != nil {
+				return p, nil
+			}
+		}
+	}
+	return regobuiltins.CompileRootKeyPath(strings.TrimPrefix(jp, rootPath))
+}
+
 // pipResolve returns the value of a GENERAL or FILTERED PIP whose call
 // answered resp, an object of nc.http.send: ERROR for an answer
 // [regobuiltins.ReadAnswer] reads as failed, a null body for an empty one,
 // and otherwise the value the body or its path jp selects, read as the
 // specification's resolve_pip reads it.
 func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, error) {
-	return readPIPResponse(bctx, resp, jp, maxValueElements+1)
+	var path *jsonpath.Path
+	if jp != "" {
+		var err error
+		path, err = replyPath(bctx, jp)
+		if err != nil {
+			return Resolved{}, err
+		}
+	}
+	return readPIPResponse(bctx, resp, path, maxValueElements+1)
 }
 
 // readPIPResponse keeps at most stop distinct elements for a record.
 // One past the limit is enough for sourceRecord to refuse the value.
 // A filter passes zero to read all elements.
-func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, jp string, stop int) (Resolved, error) {
+func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path, stop int) (Resolved, error) {
 	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil {
 		return Resolved{}, fmt.Errorf("nc.pip.record: %w", err)
@@ -1001,12 +1052,8 @@ func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, jp string, stop i
 	case nil:
 		return Resolved{State: spectables.StatePIPNull}, nil
 	default:
-		if jp != "" {
-			p, err := regobuiltins.CompileRootKeyPath(strings.TrimPrefix(jp, rootPath))
-			if err != nil {
-				return Resolved{}, err
-			}
-			sel := p.Select(x)
+		if path != nil {
+			sel := path.Select(x)
 			if sel.Kind != jsonpath.KindOne || sel.Value == nil {
 				return Resolved{State: spectables.StatePIPNull}, nil
 			}

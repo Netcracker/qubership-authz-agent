@@ -519,8 +519,8 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 	if p, ok := o.(policyir.PIPRef); ok && r.pip == nil &&
 		(kind == spectables.KindPIPGeneral || kind == spectables.KindPIPFiltered) {
 		r.pip, _ = g.tree.PIP(p.Name)
-		r.pipPath, _ = pipPath(r.pip)
 		r.plan = g.plan(r.pip)
+		r.pipPath = r.plan.jp
 	}
 	if e, ok := o.(policyir.Entitled); ok && r.ent == nil {
 		r.ent = &policyir.Entitled{ResourceType: e.ResourceType, As: e.As}

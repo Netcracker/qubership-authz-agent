@@ -339,7 +339,7 @@ func (b *Bulk) itemCalls(body Body, refs []*Ref) ast.Object {
 				b.in.calls.Foreach(o.Insert)
 			}
 		}
-		o.Insert(strTerm(r.ID), pipCall(r, &req, b.m.pips))
+		o.Insert(strTerm(r.ID), pipCall(r, &req))
 	}
 	return o
 }

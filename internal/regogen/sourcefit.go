@@ -316,10 +316,10 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 		out.refused = policyir.Join("; ", refused...)
 		return out
 	}
-	if _, err := pipPath(decl); err != nil {
-		refused = append(refused, policyir.Excerpt(err.Error()))
-	}
 	plan := g.plan(decl)
+	if plan.replyErr != nil {
+		refused = append(refused, policyir.Excerpt(plan.replyErr.Error()))
+	}
 	switch {
 	case plan.refused != "":
 		fail(decl.Name, policyir.Excerpt(plan.refused))
@@ -333,7 +333,7 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 				return nil
 			}
 			seen[expr] = true
-			ph := bodySource(expr, g.tree.PIP)
+			ph := plan.sources[expr]
 			if src := g.locals[ph.fit.decl]; src != nil && src.refusal != "" {
 				fail(ph.fit.decl.Name, src.fault())
 			}

@@ -429,7 +429,8 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if decl.ReturnType == "JSON" || decl.ReturnType == "REGULAR" {
 		kind = valList
 	}
-	q := pipCall(&Ref{pip: decl, plan: s.m.plans[decl]}, s.req, s.m.pips)
+	plan := s.m.plans[decl]
+	q := pipCall(&Ref{pip: decl, plan: plan}, s.req)
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
 	} else if ok {
@@ -443,11 +444,10 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}
-	jp, err := pipPath(decl)
-	if err != nil {
+	if plan.replyErr != nil {
 		return sourceValue{}, errDenyAll
 	}
-	r, err := readPIPResponse(rego.BuiltinContext{Context: s.ctx}, resp, jp, 0)
+	r, err := readPIPResponse(rego.BuiltinContext{Context: s.ctx}, resp, plan.reply, 0)
 	if err != nil {
 		return sourceValue{}, errDenyAll
 	}

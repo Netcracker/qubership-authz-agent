@@ -884,8 +884,7 @@ func TestACallItsDeclarationRefusesIsNotARefusedURL(t *testing.T) {
 		{"a url with the scheme ftp", &policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "ftp://g"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q := pipCall(&Ref{pip: tc.decl, plan: planCall(tc.decl)}, &Request{Values: subjectValues(t, `"u1"`)},
-				func(string) (*policyir.PIP, bool) { return nil, false })
+			q := pipCall(&Ref{pip: tc.decl, plan: planCall(tc.decl, nil)}, &Request{Values: subjectValues(t, `"u1"`)})
 			st, noCall, err := callState(q)
 			if err != nil || !noCall || st != spectables.StateError {
 				t.Fatalf("pipCall = %v, want a call not made with the state ERROR", q)
@@ -913,7 +912,7 @@ func TestAnHTTPMethodIsCheckedBeforeItsCaseIsChanged(t *testing.T) {
 		{"lınk", "", `the httpMethod "lınk" is not an HTTP method`},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
-			p := planCall(&policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g", HTTPMethod: tc.method})
+			p := planCall(&policyir.PIP{Name: "subject.g", Type: policyir.PIPGeneral, URL: "http://g", HTTPMethod: tc.method}, nil)
 			switch {
 			case p.refused != tc.refused:
 				t.Errorf("planCall(httpMethod %q) refused = %q, want %q", tc.method, p.refused, tc.refused)
@@ -947,7 +946,7 @@ func TestARequestAttributeWithoutAValueGoesInAsNull(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pips := func(name string) (*policyir.PIP, bool) { return tc.x, name == "subject.x" }
-			q := pipCall(&Ref{pip: decl, plan: planCall(decl)}, &Request{Values: subjectValues(t, `"u1"`), Claims: claims}, pips)
+			q := pipCall(&Ref{pip: decl, plan: planCall(decl, pips)}, &Request{Values: subjectValues(t, `"u1"`), Claims: claims})
 			if _, noCall, _ := callState(q); noCall {
 				t.Fatalf("pipCall = %v, want a call", q)
 			}
@@ -978,7 +977,8 @@ func TestAPIPRegistersTheBodyPlaceholdersOnlyWhereItsCallSendsThem(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: tc.url, HTTPMethod: tc.method,
 				RequestAttributes: map[string]string{"perms": `"${subject.permissions}"`}}
-			got := pipPlaceholders(decl, planCall(decl), func(string) (*policyir.PIP, bool) { return nil, false })
+			lookup := func(string) (*policyir.PIP, bool) { return nil, false }
+			got := pipPlaceholders(decl, planCall(decl, lookup), lookup)
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("pipPlaceholders = %q, want %q", got, tc.want)
 			}
@@ -1002,18 +1002,35 @@ func TestACallThatSendsNoBodyReadsNoneOfItsAttributes(t *testing.T) {
 		t.Run(tc.method, func(t *testing.T) {
 			decl := &policyir.PIP{Name: "subject.f", Type: policyir.PIPGeneral, URL: "http://f", HTTPMethod: tc.method,
 				RequestAttributes: map[string]string{"items": `"${resource.items}"`}}
-			plan := planCall(decl)
+			plan := planCall(decl, func(string) (*policyir.PIP, bool) { return nil, false })
 			if got := pipReadsItem(plan); got != tc.readsItem {
 				t.Errorf("pipReadsItem = %t, want %t", got, tc.readsItem)
 			}
 			if got := len(plan.body) > 0; got != tc.body {
 				t.Errorf("plan.body = %v, want some %t", plan.body, tc.body)
 			}
-			q := pipCall(&Ref{pip: decl, plan: plan}, &Request{Values: subjectValues(t, `"u1"`)},
-				func(string) (*policyir.PIP, bool) { return nil, false })
+			q := pipCall(&Ref{pip: decl, plan: plan}, &Request{Values: subjectValues(t, `"u1"`)})
 			if got := q.Value.(ast.Object).Get(ast.StringTerm("body")) != nil; got != tc.body {
 				t.Errorf("q = %v, want a body %t", q, tc.body)
 			}
 		})
+	}
+}
+
+func TestPIPPlan_KeepsThePathsOfTheRequestAndReply(t *testing.T) {
+	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'x'", `{"name":"subject.g","pipType":"GENERAL","url":"http://g","type":"JSON","jsonPath":"$.value","requestAttributes":{"a":"${resource.items}"}}`)
+	m, err := Generate(tree, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	decl, _ := tree.PIP("subject.g")
+	plan := m.plans[decl]
+	if plan == nil || plan.sources["resource.items"].path == nil || plan.reply == nil {
+		t.Fatalf("missing path in plan %+v", plan)
+	}
+	in := &Input{module: m}
+	path, err := replyPath(rego.BuiltinContext{Context: in.Context(t.Context())}, ".value")
+	if err != nil || path != plan.reply {
+		t.Errorf("replyPath = %p, %v, want the loaded path %p", path, err, plan.reply)
 	}
 }
