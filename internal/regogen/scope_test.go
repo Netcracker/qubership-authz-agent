@@ -287,23 +287,23 @@ func TestReadScope_CountsARefusedURL(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	for _, tc := range []struct {
-		name, url string
-		noID      bool
-		failed    bool
-		refused   float64
+		name, url, id string
+		failed        bool
+		refused       float64
 	}{
-		{"a url with the scheme ftp", "ftp://scope", false, true, 1},
-		{"a url with the scheme ftp, without a subject.id", "ftp://scope", true, true, 0},
-		{"no url", "", false, true, 0},
-		{"a url the agent takes", srv.URL, false, false, 0},
+		{"a url with the scheme ftp", "ftp://scope", `"u1"`, true, 1},
+		{"a url with the scheme ftp, without a subject.id", "ftp://scope", "", true, 0},
+		{"a refused url and a refused id", "ftp://scope", `".."`, true, 1},
+		{"no url", "", `"u1"`, true, 0},
+		{"a url the agent takes", srv.URL, `"u1"`, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log warnings
 			pipLog := regobuiltins.NewPIPLog(&log)
 			h := &regobuiltins.HTTP{Token: own, Log: pipLog}
-			req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
-			if tc.noID {
-				req.Values = map[string]Resolved{}
+			req := Request{Tenant: "t1", Values: map[string]Resolved{}}
+			if tc.id != "" {
+				req.Values[keySubjID] = resolved(t, "VALUE", tc.id)
 			}
 			tree := iterateTree(t, "DENY_UNLESS_PERMIT", "subject.permissionScope.domain CONTAINS resource.domain")
 			tree.PIPs = append(tree.PIPs, &policyir.PIP{Name: ScopePIP, Type: policyir.PIPPermissionScope, URL: tc.url})

@@ -519,11 +519,10 @@ func tenantHeaders(req *Request) ast.Object {
 // subjectCall returns the q of the call the agent makes to the service at
 // base for the subject of req, for the source pip: a GET with no body and
 // with [tenantHeaders], of the url that joins base, before, the subject.id
-// of req as one path segment, and after. Without base, without a subject.id
+// of req as one path segment, and after. Without base or a subject.id
 // value ([noValue] gives formFail for every state without one, ADR-0098 R18),
-// or with one that cannot stand as a segment of the path ([pathSegment]),
-// it returns the q of a call the agent does not make, of state ERROR
-// ([stateCall]).
+// it returns a [stateCall] of state ERROR. An id that [pathSegment] refuses
+// gives a [refusedCall], so the refusal counts under the outcome url.
 func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 	id := req.Values[keySubjID]
 	if base == "" || noValue(nvSubjectScalar, id.State, inPath) != formValue {
@@ -531,7 +530,8 @@ func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 	}
 	seg, ok := pathSegment(id.Value)
 	if !ok {
-		return stateCall(pip, spectables.StateError)
+		return refusedCall(pip, "subject.id is empty or names a dot segment of the path",
+			regobuiltins.CallDigest(base, jsonvalue.Encode(id.Value)))
 	}
 	return ast.ObjectTerm(
 		ast.Item(ast.StringTerm("method"), ast.StringTerm("GET")),

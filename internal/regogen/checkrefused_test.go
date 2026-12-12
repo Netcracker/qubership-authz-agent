@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -108,4 +110,51 @@ func pipCallCount(t *testing.T, c prometheus.Collector, pip, outcome string) flo
 		}
 	}
 	return 0
+}
+
+func TestSubjectServicesCountARefusedPathSegmentOnce(t *testing.T) {
+	ents, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW",
+		"subject.entitledResources.of('order').as('owner') CONTAINS 'o1'", ""), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := &Module{scopePIP: &policyir.PIP{Name: ScopePIP, Type: policyir.PIPPermissionScope, URL: "http://scope"}}
+	for _, tc := range []struct {
+		name     string
+		id       Resolved
+		refusals int
+	}{
+		{"absent", Resolved{}, 0},
+		{"null", Resolved{State: "NULL"}, 0},
+		{"empty", resolved(t, "VALUE", `""`), 1},
+		{"dot", resolved(t, "VALUE", `"."`), 1},
+		{"parent", resolved(t, "VALUE", `".."`), 1},
+		{"empty list", resolved(t, "VALUE", `[]`), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log warnings
+			pipLog := regobuiltins.NewPIPLog(&log)
+			h := &regobuiltins.HTTP{Token: own, Log: pipLog, Transport: fixedAnswer{http.StatusOK, `{}`}}
+			ctx := regobuiltins.WithCalls(h.Context(context.Background()))
+			req := Request{Entitlements: "http://ent", Body: Body{ResourceType: "doc", Operation: "read"},
+				Values: map[string]Resolved{keySubjID: tc.id}}
+			for range 2 {
+				if !scope.ReadScope(ctx, &req).Failed {
+					t.Error("ReadScope succeeded without a usable subject.id")
+				}
+			}
+			evalAllowTwice(t, ents, req, ctx)
+			for _, pip := range []string{ScopePIP, entitlementsPIP} {
+				if got := pipCallCount(t, pipLog, pip, "url"); got != float64(tc.refusals) {
+					t.Errorf("URL refusals for %s = %v, want %d", pip, got, tc.refusals)
+				}
+				if got := strings.Count(strings.Join(log, "\n"), `PIP "`+pip+`": call not made`); got != tc.refusals {
+					t.Errorf("warnings for %s = %q, want %d refusals", pip, log, tc.refusals)
+				}
+			}
+			if got := regobuiltins.Sent(ctx); got != 0 {
+				t.Errorf("calls made = %d, want none", got)
+			}
+		})
+	}
 }

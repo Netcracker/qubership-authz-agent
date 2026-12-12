@@ -117,7 +117,9 @@ func TestEntCall_GetsForTheSubjectOrMakesNoCall(t *testing.T) {
 		noCall = append(noCall, Request{Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", v)}})
 	}
 	for _, req := range noCall {
-		if got := entCall(&req); !got.Equal(stateCall(entitlementsPIP, "ERROR")) {
+		got := entCall(&req)
+		if state, noCall, err := callState(got); err != nil || !noCall || state != "ERROR" ||
+			!got.Get(ast.StringTerm("pip")).Equal(ast.StringTerm(entitlementsPIP)) {
 			t.Errorf("entCall(%+v) = %v, want no call, ERROR", req, got)
 		}
 	}

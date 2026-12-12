@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
@@ -75,13 +76,17 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		return failed
 	}
 	q := subjectCall(req, ScopePIP, m.scopePIP.URL, scopeBefore, scopeAfter)
-	if _, noCall, _ := callState(q); noCall {
+	_, noCall, _ := callState(q)
+	if noCall && q.Get(ast.StringTerm(queryWhy)) == nil {
 		return failed
 	}
 	if urlErr != nil {
 		// a call that would be made, noted as nc.http.send notes a url it
 		// refuses
-		noteFailedCall(ctx, refusedCall(ScopePIP, urlErr.Error(), regobuiltins.CallDigest(m.scopePIP.URL)))
+		q = refusedCall(ScopePIP, urlErr.Error(), regobuiltins.CallDigest(m.scopePIP.URL))
+	}
+	if noCall || urlErr != nil {
+		noteFailedCall(ctx, q)
 		return failed
 	}
 	type passRef struct{ key, scopeKey string }
