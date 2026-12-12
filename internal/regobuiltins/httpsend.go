@@ -262,8 +262,8 @@ type call struct {
 	done chan struct{}
 	resp *ast.Term
 	err  error
-	// abandoned is set when the query that made the call ended before the
-	// call did, so the call has no answer for anyone.
+	// abandoned tells waiters to retry after a panic or a query that
+	// ended before its call did.
 	abandoned bool
 }
 
@@ -478,18 +478,23 @@ func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 		}
 		c.mu.Unlock()
 		if !ok {
+			// A panic also leaves no answer. Let it propagate after waking
+			// the waiters so one of them can retry the call.
+			e.abandoned = true
+			defer func() {
+				if e.abandoned {
+					c.mu.Lock()
+					delete(c.m, key)
+					c.mu.Unlock()
+				}
+				close(e.done)
+			}()
 			r := send(bctx.Context, a)
-			e.resp, e.err = r.resp, r.err
-			if r.abandoned {
-				c.mu.Lock()
-				delete(c.m, key)
-				c.mu.Unlock()
-				e.abandoned = true
-			} else {
+			if !r.abandoned {
 				c.note(a, r.failed, r.cause)
+				e.resp, e.err, e.abandoned = r.resp, r.err, false
 			}
-			close(e.done)
-			return e.resp, e.err
+			return r.resp, r.err
 		}
 		select {
 		case <-e.done:

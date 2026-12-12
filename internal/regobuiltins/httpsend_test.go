@@ -2434,3 +2434,64 @@ func TestCallKeyNamesEqualRequestsByOneKeyAndKeepsItForTheObject(t *testing.T) {
 		t.Errorf("CallKey without a cache = %q, want the text of the request %q", k, want)
 	}
 }
+
+func TestHTTPSend_RetriesAfterTheLeaderPanics(t *testing.T) {
+	for _, stage := range []string{"transport", "decoder"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				var n atomic.Int32
+				panicOnce := func() {
+					if n.Add(1) == 1 {
+						<-release
+						panic("leader")
+					}
+				}
+				decode := decodeBody
+				if stage == "decoder" {
+					decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+						panicOnce()
+						return decode(raw)
+					}
+					defer func() { decodeBody = decode }()
+				}
+				rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if stage == "transport" {
+						panicOnce()
+					}
+					return answer(r, "1"), nil
+				})
+				ctx := WithCalls((&HTTP{Token: ownToken, Transport: rt}).Context(context.Background()))
+				q := ast.MustParseTerm(`{"url":"http://pip.test/a","pip":"subject.a"}`)
+				panicked := make(chan any, 1)
+				go func() {
+					defer func() { panicked <- recover() }()
+					_, _ = Send(ctx, q)
+				}()
+				synctest.Wait()
+				follower, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					got, err := Send(follower, q)
+					if err != nil || got == nil || !ast.StringTerm("1").Equal(got.Get(ast.StringTerm("raw_body"))) {
+						t.Errorf("Send after panic = %v, %v, want the body 1", got, err)
+					}
+				}()
+				synctest.Wait()
+				close(release)
+				<-done
+				if got := <-panicked; got != "leader" {
+					t.Errorf("panic = %v, want leader", got)
+				}
+				if got := n.Load(); got != 2 {
+					t.Errorf("%s calls = %d, want the leader and one retry", stage, got)
+				}
+				if !Charge(ctx, maxRequestDecoded-decodedCost([]byte("1"))) {
+					t.Error("the failed call kept part of the budget")
+				}
+			})
+		})
+	}
+}
