@@ -174,7 +174,9 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
   message that says the body is not valid UTF-8. Each of the two messages answers a body that breaks only its own rule.
   Any other body that cannot be read, such as one that is not JSON or breaks two rules, gets `400` with one message
   that lists every rule: one JSON value nested at most 10000 levels deep, each key once within an object, and UTF-8
-  with no lone surrogate escape.
+  with no lone surrogate escape. The message gives the byte offset of the first fault in the decoded body.
+  For a fault within a bulk item it also gives the item index. Both start at zero. In `bulk/operations`, the index
+  identifies the item or `entries` element even if it asks for several operations.
 - `/access/v1/check/filter` requires no query parameter: without `resourceType` the policies decide an empty type.
 - Wrong-address variants of implemented compatibility endpoints return `404`.
 - `tenant_id`, else the `Tenant` header, selects the tenant whose policies decide; without either, the default tenant

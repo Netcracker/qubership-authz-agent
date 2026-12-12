@@ -16,6 +16,7 @@ package legacy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -31,6 +32,15 @@ func doc(s string) jsonvalue.Value {
 		panic(err)
 	}
 	return v
+}
+
+// reason returns the refusal without the byte offset, which the location
+// tests check separately.
+func reason(err *RequestError) string {
+	if err != nil && err.Err != nil {
+		return err.Err.Error()
+	}
+	return message(err)
 }
 
 // message is the error's message, or "" for a nil error.
@@ -106,7 +116,7 @@ func TestCheckResource(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := CheckResource([]byte(tc.body))
-			if message(err) != tc.err {
+			if reason(err) != tc.err {
 				t.Fatalf("CheckResource(%s) error = %q, want %q", tc.body, message(err), tc.err)
 			}
 			if got := decoded(got); !reflect.DeepEqual(got, tc.want) {
@@ -158,7 +168,7 @@ func TestCheckResourceBulk(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			resources, ids, err := CheckResourceBulk([]byte(tc.body))
-			if message(err) != tc.err {
+			if reason(err) != tc.err {
 				t.Fatalf("CheckResourceBulk(%s) error = %q, want %q", tc.body, message(err), tc.err)
 			}
 			if len(resources) != tc.n {
@@ -240,7 +250,7 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			resources, _, err := CheckResourceBulkOperations([]byte(tc.body))
-			if message(err) != tc.err {
+			if reason(err) != tc.err {
 				t.Fatalf("CheckResourceBulkOperations(%s) error = %q, want %q", tc.body, message(err), tc.err)
 			}
 			if len(resources) != tc.n {
@@ -331,7 +341,7 @@ func TestCheckResourceBulkOperationsV2_Refusals(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := CheckResourceBulkOperationsV2([]byte(tc.body))
-			if message(err) != tc.err {
+			if reason(err) != tc.err {
 				t.Errorf("CheckResourceBulkOperationsV2(%s) error = %q, want %q", tc.body, message(err), tc.err)
 			}
 		})
@@ -381,7 +391,7 @@ func TestCheckResource_NamesTheFaultOfABodyOnlyWhereItIsTheOnlyKind(t *testing.T
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := CheckResource([]byte(tc.body))
-			if err != tc.want {
+			if !errors.Is(err, tc.want) {
 				t.Errorf("CheckResource(%.40q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
 		})
@@ -407,16 +417,16 @@ func TestCheckResourceBulk_ClassifiesTheBodyItReceived(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := CheckResourceBulk([]byte(tc.body)); err != tc.want {
+			if _, _, err := CheckResourceBulk([]byte(tc.body)); !errors.Is(err, tc.want) {
 				t.Errorf("CheckResourceBulk(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
-			if _, err := CheckResource([]byte(tc.body)); err != tc.want {
+			if _, err := CheckResource([]byte(tc.body)); !errors.Is(err, tc.want) {
 				t.Errorf("CheckResource(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
-			if _, _, err := CheckResourceBulkOperations([]byte(tc.body)); err != tc.want {
+			if _, _, err := CheckResourceBulkOperations([]byte(tc.body)); !errors.Is(err, tc.want) {
 				t.Errorf("CheckResourceBulkOperations(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
-			if _, _, err := CheckResourceBulkOperationsV2([]byte(tc.body)); err != tc.want {
+			if _, _, err := CheckResourceBulkOperationsV2([]byte(tc.body)); !errors.Is(err, tc.want) {
 				t.Errorf("CheckResourceBulkOperationsV2(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
 		})
@@ -730,8 +740,56 @@ func TestArrayRefusesATextThatIsNotOneArray(t *testing.T) {
 	atLimit := `[` + repeat(`{"type":"T","operation":"R"}`, maxItems)
 	for _, body := range []string{`[{"type":"T","operation":"R"}] [1]`, `[{"type":"T","operation":"R"}`, `[1 2]`, `[1,]`,
 		atLimit + `,]`} {
-		if _, _, err := CheckResourceBulk([]byte(body)); err != errUnreadable {
+		if _, _, err := CheckResourceBulk([]byte(body)); !errors.Is(err, errUnreadable) {
 			t.Errorf("CheckResourceBulk(%.80s) error = %v, want %v", body, describe(err), describe(errUnreadable))
 		}
 	}
+}
+
+func TestTheJSONRefusalLocatesTheFirstFaultInTheDecodedBody(t *testing.T) {
+	cases := []struct {
+		name          string
+		parse         func([]byte) *RequestError
+		before, after string
+		item          string
+	}{
+		{"a repeated key after a multibyte character", singleError, ` {"k":"☃",`, `"k":2}`, ""},
+		{"a repeated key in the second item", bulkError, ` [ {},{"k":1,`, `"k":2}]`, " in bulk item 1"},
+		{"a repeated key after two operations", operationsError, `[{"operations":["x","y"]},{"k":1,`, `"k":2}]`, " in bulk item 1"},
+		{"invalid text in the second item", bulkError, "[{}, \"", "\xff\"]", " in bulk item 1"},
+		{"an incomplete item", bulkError, `[{"k":1`, "", " in bulk item 0"},
+		{"a second value", singleError, `{}  `, `{}`, ""},
+		{"an unpaired surrogate in an entry", entriesError, `{"entries":[{},{"id":"`, `\ud800"}]}`, " in bulk item 1"},
+		{"a numeric key in an object", entriesError, `{"entries":{"2":{"a":1,`, `"a":2}}}`, ""},
+		{"an unrelated entries field", singleError, `{"entries":[{"a":1,`, `"a":2}]}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.parse([]byte(tc.before + tc.after))
+			suffix := fmt.Sprintf(" The JSON reader stopped at byte offset %d%s.", len(tc.before), tc.item)
+			if err == nil || !strings.HasSuffix(err.Message, suffix) {
+				t.Errorf("refusal = %q, want suffix %q", message(err), suffix)
+			}
+		})
+	}
+}
+
+func singleError(raw []byte) *RequestError {
+	_, err := CheckResource(raw)
+	return err
+}
+
+func bulkError(raw []byte) *RequestError {
+	_, _, err := CheckResourceBulk(raw)
+	return err
+}
+
+func operationsError(raw []byte) *RequestError {
+	_, _, err := CheckResourceBulkOperations(raw)
+	return err
+}
+
+func entriesError(raw []byte) *RequestError {
+	_, _, err := CheckResourceBulkOperationsV2(raw)
+	return err
 }

@@ -76,19 +76,73 @@ var (
 // route does not read, such as an array where it reads an object, is "bad
 // request".
 func malformed(raw []byte) *RequestError {
-	switch {
-	case reads(raw):
-		return errBadRequest
-	case reads(raw, jsontext.AllowDuplicateNames(true)):
-		return errRepeatedKey
-	case reads(raw, jsontext.AllowInvalidUTF8(true)):
-		return errInvalidText
-	}
-	return errUnreadable
+	return malformedBody(raw, "")
 }
 
-// reads reports whether a JSON reader with opts reads raw whole as one JSON
-// value.
+// malformedBody reports offsets from the start of the decoded body.
+// items is the JSON Pointer prefix of the route's items, or "" for a
+// single resource. Only an array index may appear in the message.
+func malformedBody(raw []byte, items string) *RequestError {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	_, err := dec.ReadValue()
+	var offset int64
+	var index string
+	if err == nil {
+		rest := bytes.TrimLeft(raw[dec.InputOffset():], " \t\n\r")
+		if len(rest) == 0 {
+			return errBadRequest
+		}
+		offset = int64(len(raw) - len(rest))
+	} else if fault, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+		offset = fault.ByteOffset
+		if path, found := strings.CutPrefix(string(fault.JSONPointer), items); found && items != "" {
+			if name, _, _ := strings.Cut(path, "/"); name != "" && hasItemArray(raw, items) {
+				index = " in bulk item " + name
+			}
+		}
+	}
+	reason := errUnreadable
+	switch {
+	case reads(raw, jsontext.AllowDuplicateNames(true)):
+		reason = errRepeatedKey
+	case reads(raw, jsontext.AllowInvalidUTF8(true)):
+		reason = errInvalidText
+	}
+	return &RequestError{
+		Message: reason.Message + " The JSON reader stopped at byte offset " + strconv.FormatInt(offset, 10) + index + ".",
+		Err:     reason,
+	}
+}
+
+// hasItemArray distinguishes an array index from an object key at the
+// same JSON Pointer, such as the "1" in {"entries":{"1":{}}}.
+func hasItemArray(raw []byte, items string) bool {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	if items == "/" {
+		return dec.PeekKind() == '['
+	}
+	if dec.PeekKind() != '{' {
+		return false
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return false
+	}
+	for dec.PeekKind() == '"' {
+		key, err := dec.ReadToken()
+		if err != nil {
+			return false
+		}
+		if key.String() == "entries" {
+			return dec.PeekKind() == '['
+		}
+		if _, err := dec.ReadValue(); err != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// reads reports whether the reader accepts raw as one JSON value with opts.
 func reads(raw []byte, opts ...jsontext.Options) bool {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw), opts...)
 	if _, err := dec.ReadValue(); err != nil {
@@ -323,7 +377,7 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	}
 	var b v2Body
 	if err := decode(body, &b); err != nil {
-		return nil, nil, malformed(body)
+		return nil, nil, malformedBody(body, "/entries/")
 	}
 	if err := required("type", b.Type); err != nil {
 		return nil, nil, err
@@ -486,12 +540,12 @@ func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 		return nil, errBadRequest
 	}
 	if trimmed[0] != '[' {
-		return nil, malformed(raw)
+		return nil, malformedBody(raw, "/")
 	}
 	// the decoder reads each element under the rules of [decode]
 	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
 	if _, err := dec.ReadToken(); err != nil {
-		return nil, malformed(raw)
+		return nil, malformedBody(raw, "/")
 	}
 	items := []json.RawMessage{}
 	for dec.PeekKind() != ']' {
@@ -499,22 +553,22 @@ func array(raw []byte, limit int) ([]json.RawMessage, *RequestError) {
 			// one more element makes the request too big; a comma with no
 			// element after it makes it malformed
 			if _, err := dec.ReadValue(); err != nil {
-				return nil, malformed(raw)
+				return nil, malformedBody(raw, "/")
 			}
 			return nil, errTooManyItems
 		}
 		item, err := dec.ReadValue()
 		if err != nil {
-			return nil, malformed(raw)
+			return nil, malformedBody(raw, "/")
 		}
 		// item points into the decoder's buffer, which the next read reuses
 		items = append(items, json.RawMessage(item.Clone()))
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return nil, malformed(raw)
+		return nil, malformedBody(raw, "/")
 	}
 	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, malformed(raw)
+		return nil, malformedBody(raw, "/")
 	}
 	return items, nil
 }
