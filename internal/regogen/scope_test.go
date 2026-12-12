@@ -515,7 +515,8 @@ func TestReadScope_ReusesTheDecodedIDOfACachedCall(t *testing.T) {
 		}
 		return id
 	}
-	if read() != read() {
+	first := read()
+	if read() != first {
 		t.Error("the cached call decoded its domain ID again")
 	}
 }

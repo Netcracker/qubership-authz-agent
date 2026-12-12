@@ -340,7 +340,9 @@ func TestReplayTransport_UsesTheWholeEncodedBody(t *testing.T) {
 		}
 		resp, err := tr.RoundTrip(req)
 		if resp != nil {
-			resp.Body.Close()
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				t.Errorf("closing replay response: %v", closeErr)
+			}
 		}
 		if (err == nil) != tc.matched {
 			t.Errorf("replay with last element %s returned %v, want matched %v", tc.list[len(tc.list)-2:], err, tc.matched)

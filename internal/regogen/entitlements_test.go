@@ -299,7 +299,8 @@ func TestEntResolve_ReusesTheDecodedResourceID(t *testing.T) {
 		}
 		return id
 	}
-	if read() != read() {
+	first := read()
+	if read() != first {
 		t.Error("the same call decoded its resource ID twice")
 	}
 }

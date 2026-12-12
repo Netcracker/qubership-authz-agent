@@ -121,7 +121,7 @@ func writeJSONString(b *strings.Builder, s string, limit int, request bool) bool
 			case c == '"' || c == '\\':
 				b.WriteByte('\\')
 				b.WriteByte(c)
-			case c >= 0x20 && !(request && (c == '<' || c == '>' || c == '&')):
+			case c >= 0x20 && (!request || c != '<' && c != '>' && c != '&'):
 				b.WriteByte(c)
 			case c == '\b':
 				b.WriteString(`\b`)

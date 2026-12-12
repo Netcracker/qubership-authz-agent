@@ -128,11 +128,12 @@ func hasItemArray(raw []byte, items string) bool {
 		return false
 	}
 	for dec.PeekKind() == '"' {
-		key, err := dec.ReadToken()
-		if err != nil {
+		rawKey, err := dec.ReadValue()
+		var key string
+		if err != nil || decode(rawKey, &key) != nil {
 			return false
 		}
-		if key.String() == "entries" {
+		if key == "entries" {
 			return dec.PeekKind() == '['
 		}
 		if _, err := dec.ReadValue(); err != nil {

@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"authz-agent/internal/jsonvalue"
@@ -83,7 +84,9 @@ func (x *fexpr) key() string {
 	h := sha256.New()
 	h.Write([]byte(x.kind))
 	if x.kind == "leaf" {
-		fmt.Fprintf(h, "%d\x00%s", x.term.variant, x.term.key)
+		h.Write([]byte(strconv.Itoa(x.term.variant)))
+		h.Write([]byte{0})
+		h.Write([]byte(x.term.key))
 	}
 	for _, p := range x.parts {
 		h.Write([]byte(p.key()))
@@ -127,16 +130,22 @@ func (t *fterm) digest() [sha256.Size]byte {
 	h := sha256.New()
 	for _, d := range sortedKeys(t.text) {
 		sum := sha256.Sum256([]byte(strings.Join(t.text[d], "")))
-		fmt.Fprintf(h, "%s\x00", d)
+		h.Write([]byte(d))
+		h.Write([]byte{0})
 		h.Write(sum[:])
 	}
 	if c := t.custom; c != nil {
 		// Hash each parameter on its own. Several parameters can refer to
 		// the same value, so the whole object can be much larger than it.
-		fmt.Fprintf(h, "%d:%s", len(c.Predicate), c.Predicate)
+		writeField := func(s string) {
+			h.Write([]byte(strconv.Itoa(len(s))))
+			h.Write([]byte{':'})
+			h.Write([]byte(s))
+		}
+		writeField(c.Predicate)
 		for _, name := range sortedKeys(c.Params) {
 			sum := sha256.Sum256([]byte(jsonvalue.Encode(c.Params[name])))
-			fmt.Fprintf(h, "%d:%s", len(name), name)
+			writeField(name)
 			h.Write(sum[:])
 		}
 	}
