@@ -89,3 +89,41 @@ func TestTheLoadChecksTheListAndLookupLimitsOfADefault(t *testing.T) {
 		})
 	}
 }
+
+func TestALookupLimitOnADefaultDependsOnTheComparison(t *testing.T) {
+	numbers := make([]string, maxLookup)
+	for i := range numbers {
+		numbers[i] = fmt.Sprintf("0e%d", i)
+	}
+	for _, source := range []struct{ decl, withoutLookup string }{
+		{`"pipType":"HEADER","header":"X-H"`, "deny"},
+		{`"pipType":"TOKEN","claim":"h"`, "permit"},
+	} {
+		decl := source.decl
+		pip := fmt.Sprintf(`{"name":"subject.h",%s,"defaultValue":%q}`, decl, strings.Join(numbers, ","))
+		for _, tc := range []struct {
+			condition, want string
+			faults          int
+		}{
+			{"subject.h IS NOT NULL", source.withoutLookup, 0},
+			{"subject.h IS SUBSET resource.a", "unknown", 1},
+		} {
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", tc.condition, pip), table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.Failures) != tc.faults {
+				t.Errorf("%s %s: failures %+v, want %d", decl, tc.condition, m.Failures, tc.faults)
+			}
+			req := Request{Body: Body{ResourceType: "doc", Operation: "read"}, Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["x"]`)}}
+			m.ResolveSubject(&req)
+			in, err := Project(m, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := evalInput(t, m, in, "decision"); got != tc.want {
+				t.Errorf("%s %s: decision %v, want %s", decl, tc.condition, got, tc.want)
+			}
+		}
+	}
+}

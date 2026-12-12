@@ -53,7 +53,9 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 			ref := &Ref{read: fieldsKnown | fieldBit(fieldSubsetIDs)}
 			if rec := record(ref, src.fallback); rec.TooBig {
 				src.refusal = rec.refusal().reason
-				src.fallback = Resolved{State: spectables.StateError}
+				if src.failsWithoutLookup() {
+					src.fallback = Resolved{State: spectables.StateError}
+				}
 			}
 		}
 		out[p] = src
@@ -62,13 +64,16 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 }
 
 func (g *gen) checkDefault(site readSite, p *policyir.PIP) {
-	if src := g.locals[p]; src != nil && src.refusal != "" {
+	if src := g.locals[p]; src.failsWithoutLookup() {
 		g.failAt(site, p.Name, src.fault())
 	}
 }
 
 func (locals localSources) read(p *policyir.PIP, req *Request) Resolved {
-	src := locals[p]
+	return locals[p].read(p, req)
+}
+
+func (src *localSource) read(p *policyir.PIP, req *Request) Resolved {
 	if p.Type == policyir.PIPHeader {
 		return readHeader(p, req.Headers, src)
 	}

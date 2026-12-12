@@ -1143,6 +1143,12 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	if cc.three {
 		g.stats.ThreeValuedConds++
 	}
+	for _, s := range g.operands[c] {
+		if s.ref.refusedDefault && s.read.has(fieldSubsetIDs) {
+			decl, _ := g.tree.PIP(pipName(s.ref.Key))
+			g.failAt(g.conditionSite(), decl.Name, g.locals[decl].fault())
+		}
+	}
 	g.condMemo[k] = cc
 	return cc, nil
 }

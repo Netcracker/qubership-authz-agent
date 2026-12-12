@@ -753,7 +753,7 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, b
 			return h, true
 		}
 		noHeader := bodyValue(nvHeader, Resolved{State: spectables.StatePIPEmpty})
-		if src := req.locals[p]; src != nil && src.refusal != "" {
+		if src := req.locals[p]; src.failsWithoutLookup() {
 			return noHeader, true
 		}
 		if p.DefaultValue == "" {

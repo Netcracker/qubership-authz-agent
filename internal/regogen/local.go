@@ -80,7 +80,15 @@ func (m *Module) ResolveSubject(req *Request) []string {
 			if !ok {
 				continue
 			}
-			v = m.locals.read(decl, req)
+			src := m.locals[decl]
+			if src != nil && src.refusal != "" && r.reads(fieldSubsetIDs) {
+				// Only the indexed comparison needs a fallback that fits
+				// the lookup limit. Other readers use the original list.
+				indexed := *src
+				indexed.fallback = Resolved{State: spectables.StateError}
+				src = &indexed
+			}
+			v = src.read(decl, req)
 		case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
 			// the module calls them itself
 			continue
