@@ -16,6 +16,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/valyala/fasthttp"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
@@ -409,5 +411,88 @@ func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestBothPortsLimitTheBodyAfterEachDecoding(t *testing.T) {
+	internal, public := fiber.New(internalConfig()), fiber.New(publicConfig())
+	srv := server.Register(internal, nil, server.Options{})
+	srv.RegisterPublic(public)
+	internal.Post("/echo", func(c *fiber.Ctx) error {
+		if len(c.BodyRaw()) != maxRequestBody {
+			return c.SendStatus(http.StatusBadRequest)
+		}
+		return c.SendStatus(http.StatusOK)
+	})
+	for _, tc := range []struct {
+		encoding string
+		encode   func([]byte, []byte) []byte
+	}{
+		{"gzip", fasthttp.AppendGzipBytes},
+		{"deflate", fasthttp.AppendDeflateBytes},
+		{"br", fasthttp.AppendBrotliBytes},
+		{"brotli", fasthttp.AppendBrotliBytes},
+		{"gzip, deflate", func(dst, src []byte) []byte {
+			return fasthttp.AppendGzipBytes(dst, fasthttp.AppendDeflateBytes(nil, src))
+		}},
+		{"gzip, gzip", func(dst, src []byte) []byte {
+			return fasthttp.AppendGzipBytes(dst, fasthttp.AppendGzipBytes(nil, src))
+		}},
+	} {
+		for _, size := range []int{maxRequestBody, maxRequestBody + 1} {
+			payload := tc.encode(nil, []byte("[]"+strings.Repeat(" ", size-2)))
+			for _, endpoint := range []struct {
+				port string
+				app  *fiber.App
+				path string
+			}{
+				{"internal", internal, "/echo"},
+				{"public", public, "/access/v1/check/resource/bulk/operations"},
+			} {
+				t.Run(fmt.Sprintf("%s %s %d bytes", endpoint.port, tc.encoding, size), func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodPost, endpoint.path, bytes.NewReader(payload))
+					req.Header.Set("Content-Encoding", tc.encoding)
+					resp, err := endpoint.app.Test(req, 5000)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = resp.Body.Close() }()
+					want := http.StatusOK
+					if size > maxRequestBody {
+						want = http.StatusRequestEntityTooLarge
+					}
+					if resp.StatusCode != want {
+						t.Errorf("POST %s = %d, want %d", endpoint.path, resp.StatusCode, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T) {
+	app := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(app)
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		want    int
+	}{
+		{"a second encoding that cannot be read", []byte("[]"), http.StatusBadRequest},
+		{"a body too large to decode again", bytes.Repeat([]byte(" "), maxRequestBody+1), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fasthttp.AppendGzipBytes(nil, tc.payload)
+			req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource/bulk/operations", bytes.NewReader(body))
+			req.Header.Set("Content-Encoding", "gzip, gzip")
+			resp, err := app.Test(req, 5000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != tc.want {
+				t.Errorf("POST with a second gzip step = %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
 	}
 }

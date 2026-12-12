@@ -37,6 +37,7 @@ import (
 func (s *Server) RegisterPublic(app *fiber.App) {
 	app.Use(s.recoverPanic("public"))
 	app.Use(s.requestID)
+	app.Use(s.decodeBody)
 	app.All("/access/v1/check/resource/bulk/operations", s.checkResourceBulkOperations(false))
 	app.All("/preview/v1/check/resource/bulk/operations", s.checkResourceBulkOperations(false))
 	app.All("/access/v1/check/resource/bulk", s.checkResourceBulk)
@@ -142,7 +143,7 @@ func countTenants(h *snapshot.Health) *TenantCounts {
 
 func (s *Server) checkResource(v2 bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		resources, err := legacy.CheckResource(c.Body())
+		resources, err := legacy.CheckResource(c.BodyRaw())
 		if err != nil {
 			return s.refuse(c, err)
 		}
@@ -153,7 +154,7 @@ func (s *Server) checkResource(v2 bool) fiber.Handler {
 }
 
 func (s *Server) checkResourceBulk(c *fiber.Ctx) error {
-	resources, ids, err := legacy.CheckResourceBulk(c.Body())
+	resources, ids, err := legacy.CheckResourceBulk(c.BodyRaw())
 	if err != nil {
 		return s.refuse(c, err)
 	}
@@ -169,7 +170,7 @@ func (s *Server) checkResourceBulkOperations(v2 bool) fiber.Handler {
 		parse = legacy.CheckResourceBulkOperationsV2
 	}
 	return func(c *fiber.Ctx) error {
-		resources, entries, err := parse(c.Body())
+		resources, entries, err := parse(c.BodyRaw())
 		if err != nil {
 			return s.refuse(c, err)
 		}

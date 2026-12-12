@@ -53,7 +53,8 @@ import (
 var logger logging.Logger
 
 // maxRequestBody is the largest body of a request to either surface, 4 MiB
-// (4194304 bytes); the server answers a longer one with 413. The agent
+// (4194304 bytes) on the wire and after each decoding step. The server
+// answers a longer one with 413 before parsing the JSON. The agent
 // decodes the whole body before it reads a value, which takes up to about 60
 // times its size for a body of many small objects.
 //

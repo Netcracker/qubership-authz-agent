@@ -807,9 +807,9 @@ components:
   responses:
     RequestBodyTooLarge:
       description: |
-        The request body is longer than 4194304 bytes (4 MiB). The agent
-        answers before it reads the token or decodes the body, so no other check
-        runs. Send a smaller resource, or fewer items in one bulk request.
+        The request body exceeds 4194304 bytes (4 MiB) on the wire or after
+        a decompression step. The agent answers before it reads the token or
+        parses the JSON. Send a smaller resource or fewer items in one bulk request.
       content:
         text/plain:
           schema:
