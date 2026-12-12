@@ -15,10 +15,11 @@
 package regogen
 
 import (
-	"authz-agent/internal/policyir"
 	"errors"
 	"strings"
 	"testing"
+
+	"authz-agent/internal/policyir"
 )
 
 func TestOnlyValuesOfApplicableRulesCanFailARequest(t *testing.T) {
@@ -145,3 +146,26 @@ func TestAnAlternativeTargetKeepsTheReadIfItCouldApply(t *testing.T) {
 const setForReadTest = `{"policySets":[{"policySetId":"s","tenantId":"t1","status":"ACTIVE","target":"TARGET","combiningAlgorithm":"DENY_UNLESS_PERMIT",
  "policies":[{"policyId":"p","tenantId":"t1","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT",
  "rules":[{"ruleId":"r","tenantId":"t1","target":"true","condition":"resource.b == 'y'","effect":"ALLOW"}]}]}]}`
+
+func TestANestedTargetCannotReplaceAnAncestorConstraint(t *testing.T) {
+	for _, field := range []string{"resourceType", "operation"} {
+		raw := strings.Replace(setForReadTest, "TARGET", field+" == 'doc'", 1)
+		raw = strings.Replace(raw, `"target":"true"`, `"target":"`+field+` == 'user'"`, 1)
+		tree, err := policyir.FromRegular([]byte(raw), []byte(`{"pips":[]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Generate(tree.Trees["t1"], table(t), agentOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"doc", "user"} {
+			b := Body{ResourceType: key, Operation: key, Resource: mustDecode(t, `{"b":"x"}`), HasResource: true}
+			values := map[string]Resolved{}
+			m.Resolve(b, values)
+			if len(values) != 0 {
+				t.Errorf("inconsistent %s targets read %v for %q", field, values, key)
+			}
+		}
+	}
+}

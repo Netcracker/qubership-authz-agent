@@ -24,7 +24,10 @@ import (
 
 // A readKey restricts reads to a resource type, an operation, or both.
 // An empty field puts no restriction on that dimension.
-type readKey struct{ typ, op string }
+type readKey struct {
+	typ, op    string
+	impossible bool
+}
 
 // under keeps only necessary equalities. The request always supplies the
 // operation and type. If either rules out the target, its other operands
@@ -42,12 +45,21 @@ func (k readKey) under(c *policyir.Condition) readKey {
 		if !ok {
 			continue
 		}
+		var key *string
 		switch eq.Left.(type) {
 		case policyir.ResourceType:
-			k.typ = legacyvalue.Fold(lit.Value)
+			key = &k.typ
 		case policyir.Operation:
-			k.op = legacyvalue.Fold(lit.Value)
+			key = &k.op
+		default:
+			continue
 		}
+		value := legacyvalue.Fold(lit.Value)
+		if *key != "" && *key != value {
+			k.impossible = true
+			return k
+		}
+		*key = value
 	}
 	return k
 }
@@ -140,7 +152,11 @@ func (g *gen) readIndex(m *Module) readIndex {
 			predicate(k, predicateID{sg.ID, p.ID, ""})
 		}
 	}
-	for _, d := range idx {
+	for k, d := range idx {
+		if k.impossible {
+			delete(idx, k)
+			continue
+		}
 		seen := map[*Ref]bool{}
 		refs := d.refs[:0]
 		for _, r := range d.refs {
@@ -177,7 +193,7 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 		if !tok || !ook {
 			return m
 		}
-		queue = append(queue, readKey{legacyvalue.Fold(typ), legacyvalue.Fold(op)})
+		queue = append(queue, readKey{typ: legacyvalue.Fold(typ), op: legacyvalue.Fold(op)})
 	}
 	for len(queue) > 0 {
 		k := queue[0]
@@ -205,7 +221,7 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 				}
 			}
 			for _, op := range d.access {
-				queue = append(queue, readKey{k.typ, op})
+				queue = append(queue, readKey{typ: k.typ, op: op})
 			}
 		}
 	}
