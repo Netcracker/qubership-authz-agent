@@ -236,8 +236,8 @@ scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request cou
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON, or a permission
 scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit of a PIP response, one
-whose estimated memory would take the answers of the decision request past their limit, or a permission scope over
-the policies the agent reads, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`, or
+whose estimated memory would exceed the budget of the decision request, or a permission scope with too many
+policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`, or
 `url` (no call made, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source, and the
 warning for a permission scope names what is at fault.
 
@@ -245,8 +245,9 @@ warning for a permission scope names what is at fault.
 read and then refused, each of which fails the source for its decision request though the call that brought it counts
 `ok`. The reasons are `too_big_record` (a record that would take what the decision request keeps past its limit, see
 [Limits](#limits)), `index` (a list too big to look up, see [The limit on looking up spellings of one
-number](#the-limit-on-looking-up-spellings-of-one-number)), and `too_big_value` (a value over the limits on its elements
-or texts, see [The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal counts once for each
+number](#the-limit-on-looking-up-spellings-of-one-number)), and `too_big_value` (too many elements or too many bytes in
+strings, member keys and numbers, individually or in total, see
+[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal counts once for each
 call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be `subject.permissions`,
 the mapping tables, which make no call. A source whose calls count `ok` while this counter grows answers, and the agent
 cannot use what it answers. A refusal writes a warning at most once per interval for each source and reason, and leaves

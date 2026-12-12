@@ -165,11 +165,12 @@ func TestPIPLog_A200WithAnEmptyOrJSONBodyCountsOK(t *testing.T) {
 }
 
 // The counters reach /prometheus only through the PIPLog registered as a
-// collector, so a registry that gathers it holds both families.
-func TestPIPLog_IsACollectorOfBothCounters(t *testing.T) {
+// collector, so a registry that gathers it holds all three families.
+func TestPIPLog_CollectsCallsRedirectsAndRefusals(t *testing.T) {
 	r := NewPIPLog(nil)
 	a := source{tenant: "A", pip: "subject.a"}
 	r.ok(a)
+	r.refused(a, RefusedTooBigValue, "too many elements")
 	r.record(a, nil, mustURL(t, "http://pip.example/a"),
 		httpclient.At{URL: mustURL(t, "http://pip.example/b"), Redirected: true, OriginShown: true})
 	reg := prometheus.NewPedanticRegistry()
@@ -183,8 +184,18 @@ func TestPIPLog_IsACollectorOfBothCounters(t *testing.T) {
 	var names []string
 	for _, f := range families {
 		names = append(names, f.GetName())
+		switch f.GetName() {
+		case "authz_agent_pip_answers_refused_total":
+			if !strings.Contains(f.GetHelp(), "strings, member keys and numbers") {
+				t.Errorf("help does not say which bytes count: %q", f.GetHelp())
+			}
+		case "authz_agent_pip_calls_total":
+			if !strings.Contains(f.GetHelp(), "too many policies") {
+				t.Errorf("help does not say what limits a scope: %q", f.GetHelp())
+			}
+		}
 	}
-	if want := []string{"authz_agent_pip_calls_total", "authz_agent_pip_redirects_total"}; !slices.Equal(names, want) {
+	if want := []string{"authz_agent_pip_answers_refused_total", "authz_agent_pip_calls_total", "authz_agent_pip_redirects_total"}; !slices.Equal(names, want) {
 		t.Errorf("families gathered from PIPLog = %q, want %q", names, want)
 	}
 }

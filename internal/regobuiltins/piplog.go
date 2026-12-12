@@ -188,8 +188,8 @@ func NewPIPLog(log Logger) *PIPLog {
 				"outcome, to find a source that stopped answering: ok (status 200 with an empty body or one JSON " +
 				"value), status (any other status), body (status 200 with a body that is not JSON, or a permission " +
 				"scope of a shape the agent cannot read), timeout, transport (no connection or a broken response), " +
-				"too_big (a body over 2 MiB, answers past 128 MiB of memory in one decision request, or a " +
-				"permission scope over the policies the agent reads), redirect (a redirect not followed), " +
+				"too_big (a body over its size limit, an answer over the memory budget of the decision request, " +
+				"or a permission scope with too many policies), redirect (a redirect not followed), " +
 				"no_token (the agent has no token to present), or url (no call made, for a url or a value in it the " +
 				"agent refuses). Every outcome but ok fails the source; what the agent refuses of an ok answer " +
 				"is counted in authz_agent_pip_answers_refused_total. Equal calls of one decision request count " +
@@ -197,20 +197,18 @@ func NewPIPLog(log Logger) *PIPLog {
 		}, []string{"tenant", "pip", "outcome"}),
 		refusals: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_answers_refused_total",
-			Help: "Values of a PIP, the entitlements service, the permission scope, or the mapping tables that " +
-				"the agent read and then refused, which fails the source for the decision request though its " +
-				"call counted ok, by tenant, PIP, and reason: too_big_record (a record that would take what one " +
-				"decision request keeps past 128 MiB of memory), index (a list of elements that are equal and " +
-				"written differently, too big to look up in linear time), or too_big_value (a value of more " +
-				"than 10000 elements, with a text of more than 64 KiB, or with more than 1 MiB of texts). Tells a source whose calls succeed " +
-				"from one whose answers the agent cannot use.",
+			Help: "Values refused after a successful call or a mapping lookup, by tenant, PIP and reason. " +
+				"A refusal fails the source for the decision request. Reasons are too_big_record (a derived record " +
+				"would exceed the memory budget of the request), index (a list of equal elements written " +
+				"differently is too big to look up in linear time), or too_big_value (too many elements or " +
+				"too many bytes in strings, member keys and numbers, individually or in total).",
 		}, []string{"tenant", "pip", "reason"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",
 			Help: "Redirects in answers of a PIP, the entitlements service, or the permission scope service, by " +
 				"tenant, PIP, and outcome: followed, or refused because the Location names another host " +
 				"(another_host), another port (another_port), or another scheme (another_scheme), is not a 303 of a " +
-				"request other than GET (method), or is past the 5th redirect of a call (too_many). " +
+				"request other than GET (method), or exceeds the redirect limit of the call (too_many). " +
 				"A PIP with any such redirect has a url the operator should replace with the address that answers.",
 		}, []string{"tenant", "pip", "outcome"}),
 		log:     log,
