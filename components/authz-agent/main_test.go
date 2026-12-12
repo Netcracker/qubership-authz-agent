@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -39,6 +40,7 @@ import (
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
+	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
 	"authz-agent/components/authz-agent/internal/snapshot"
@@ -143,22 +145,114 @@ func TestReport(t *testing.T) {
 	}
 }
 
+// TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds: the token source
+// is observed through Bearer(). While ctx lasts, a change of the
+// file reaches it within one WatchInterval; a change made after ctx ended
+// does not.
+func TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "token")
+		writeToken(t, file, "first")
+		cfg := config{M2M: m2m.Config{TokenFile: file, WatchInterval: time.Second}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		tokens := m2m.New(cfg.M2M, logger)
+		returned := make(chan struct{})
+		go func() {
+			newPuller(ctx, cfg.Pull, tokens)
+			close(returned)
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("newPuller has not returned with the token source running")
+		}
+		if got, _ := tokens.Bearer(); got != "first" {
+			t.Errorf("Bearer() after newPuller = %q, want %q", got, "first")
+		}
+
+		writeToken(t, file, "second")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got, _ := tokens.Bearer(); got != "second" {
+			t.Errorf("Bearer() one interval after the file changed = %q, want %q", got, "second")
+		}
+
+		cancel()
+		synctest.Wait()
+		writeToken(t, file, "third")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got, _ := tokens.Bearer(); got != "second" {
+			t.Errorf("Bearer() one interval after ctx ended and the file changed = %q, want %q", got, "second")
+		}
+	})
+}
+
+// TestNewPuller_FetchesWithTheTokenFromTheFile: the first pull of
+// [pull.Puller.Run] waits up to 15 seconds for the source's first token, so
+// the test needs no wait of its own. The 20 seconds the test allows outlast
+// that wait, so a puller whose source never delivers a token fails on the
+// Authorization header rather than on the time limit.
+func TestNewPuller_FetchesWithTheTokenFromTheFile(t *testing.T) {
+	authorization := make(chan string, 1)
+	policySource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/access/v3/config/policySets" {
+			select {
+			case authorization <- r.Header.Get("Authorization"):
+			default:
+			}
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer policySource.Close()
+	file := filepath.Join(t.TempDir(), "token")
+	writeToken(t, file, "agent-token")
+	cfg := config{
+		Pull: pull.Config{SourceURL: policySource.URL, Interval: time.Hour},
+		M2M:  m2m.Config{TokenFile: file},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	puller := newPuller(ctx, cfg.Pull, m2m.New(cfg.M2M, logger))
+	go puller.Run(ctx)
+	select {
+	case got := <-authorization:
+		if got != "Bearer agent-token" {
+			t.Errorf("Authorization of the policy sets request = %q, want %q", got, "Bearer agent-token")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("no request for the policy sets reached the policy source within 20 seconds")
+	}
+}
+
+// writeToken writes token to file, replacing what the file held.
+func writeToken(t *testing.T, file, token string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestGet: a variable set to the empty string is returned as the empty
 // string, where configloader alone would fall back to the default; an
 // unset variable takes the default, and a set one is returned as set.
 func TestGet(t *testing.T) {
-	t.Setenv("AUTHZ_TENANT_MANAGER_URL", "")
-	if got := get("authz.tenant.manager.url", "http://tenant-manager:8080"); got != "" {
+	t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "")
+	if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "" {
 		t.Errorf("get() with the variable empty = %q, want empty", got)
 	}
-	if got := get("authz.tenant.manager.unset", "fallback"); got != "fallback" {
+	if got := get("authz.trusted.providers.unset", "fallback"); got != "fallback" {
 		t.Errorf("get() with the variable unset = %q, want the fallback", got)
 	}
-	t.Setenv("AUTHZ_TENANT_MANAGER_URL", "http://tm:1")
+	t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "/p.json")
 	// init read the environment before t.Setenv; a fresh Init sees the value.
 	configloader.Init(configloader.EnvPropertySource())
-	if got := get("authz.tenant.manager.url", "http://tenant-manager:8080"); got != "http://tm:1" {
-		t.Errorf("get() with the variable set = %q, want http://tm:1", got)
+	if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "/p.json" {
+		t.Errorf("get() with the variable set = %q, want /p.json", got)
 	}
 }
 

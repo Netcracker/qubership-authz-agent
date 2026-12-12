@@ -31,7 +31,7 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
-// config is what the service needs to start. Every value comes from the
+// config is what the service needs to start. Every setting comes from the
 // environment through configloader: AUTHZ_HTTP_ADDR is `authz.http.addr`,
 // and so on.
 type config struct {
@@ -44,8 +44,8 @@ type config struct {
 	Authn authn.Config
 	// Pull configures the policy pull; [pull.Config] says what disables it.
 	Pull pull.Config
-	// M2M configures the agent's own token; empty TokenURL and TokenFile
-	// disable it.
+	// M2M configures the agent's own token: client credentials when
+	// TokenURL is set, the file at [m2m.DefaultTokenFile] otherwise.
 	M2M m2m.Config
 	// DefaultTenant is the display name of the tenant a check request is
 	// decided in when it names none; tenant-manager resolves it to the
@@ -87,7 +87,7 @@ func loadConfig(get lookup) (config, error) {
 			Required:         s.boolean("authz.jwks.bootstrap.required", true),
 			HTTPTimeout:      s.seconds("authz.jwks.http.timeout", authn.DefaultHTTPTimeout, 1),
 			HTTPRetries:      s.count("authz.jwks.http.retries", authn.DefaultHTTPRetries),
-			TenantManagerURL: s.optionalURL("authz.tenant.manager.url", "http://tenant-manager:8080"),
+			TenantManagerURL: s.optionalURL("authz.tenant.manager.url", ""),
 			ReloadInterval:   s.seconds("authz.trusted.providers.reload.interval", authn.DefaultReloadInterval, 0),
 		},
 		Pull: pull.Config{
@@ -100,7 +100,7 @@ func loadConfig(get lookup) (config, error) {
 			ClientIDFile:     s.nonEmpty("authz.m2m.client.id.file", m2m.DefaultClientIDFile, "a file name"),
 			ClientSecretFile: s.nonEmpty("authz.m2m.client.secret.file", m2m.DefaultClientSecretFile, "a file name"),
 			RenewBefore:      s.seconds("authz.m2m.renew.before.seconds", m2m.DefaultRenewBefore, 0),
-			TokenFile:        s.text("authz.pap.client.token.file", m2m.DefaultTokenFile),
+			TokenFile:        m2m.DefaultTokenFile,
 			WatchInterval:    m2m.DefaultWatchInterval,
 		},
 		DefaultTenant:   s.nonEmpty("authz.default.tenant", "default", "a tenant display name"),

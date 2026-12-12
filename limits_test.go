@@ -297,7 +297,7 @@ var notListed = map[string]string{
 	"internal/token/keys.maxRetryDelay":                        "token limits wait for the pull requests on tokens",
 	"internal/token/outbound.DefaultHTTPTimeout":               "token limits wait for the pull requests on tokens",
 	"internal/token/outbound.maxBackoff":                       "token limits wait for the pull requests on tokens",
-	"internal/token/outbound.maxTokenResponseBytes":            "token limits wait for the pull requests on tokens",
+	"internal/token/outbound.maxExpiresIn":                     "token limits wait for the pull requests on tokens",
 	"internal/token/outbound.maxExp":                           "token limits wait for the pull requests on tokens",
 	"internal/token/verify.maxNumericDate":                     "token limits wait for the pull requests on tokens",
 }

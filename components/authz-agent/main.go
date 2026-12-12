@@ -117,16 +117,7 @@ func main() {
 		providers = authn.New(cfg.Authn, eng, logger)
 		providers.Bootstrap(ctx)
 	}
-	var tokens *m2m.Source
-	if cfg.M2M.TokenURL != "" || cfg.M2M.TokenFile != "" {
-		tokens = m2m.New(cfg.M2M, logger)
-	}
-	var source pull.Tokens
-	ownToken := func() (string, error) { return "", m2m.ErrNoToken }
-	if tokens != nil {
-		source = tokens
-		ownToken = tokens.Bearer
-	}
+	tokens := m2m.New(cfg.M2M, logger)
 	table, err := regogen.DefaultTable()
 	if err != nil {
 		logger.Errorf("specification table: %v", err)
@@ -134,13 +125,13 @@ func main() {
 	}
 	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
-		HTTP: &regobuiltins.HTTP{Token: ownToken, Timeout: cfg.PIPTimeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
+		HTTP: &regobuiltins.HTTP{Token: tokens.Bearer, Timeout: cfg.PIPTimeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
 			Log: pipLog},
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)
 	cfg.Pull.Snapshots = snapshots
 	tenant := newDefaultTenant(cfg.DefaultTenant, cfg.Authn.TenantManagerURL, logger)
-	puller := pull.New(cfg.Pull, source, logger)
+	puller := newPuller(ctx, cfg.Pull, tokens)
 	opts := server.Options{
 		Log:                   logger,
 		PullNow:               puller.PullNow,
@@ -165,12 +156,7 @@ func main() {
 	registerMetrics(prometheus.DefaultRegisterer, snapshots, pipLog, srv)
 	srv.RegisterPublic(public)
 
-	if tokens != nil {
-		go tokens.Run(ctx)
-	}
-	if puller != nil {
-		go puller.Run(ctx)
-	}
+	go puller.Run(ctx)
 	go tenant.Run(ctx, 10*time.Second)
 	if providers != nil {
 		go providers.Run(ctx)
@@ -178,6 +164,13 @@ func main() {
 	if serve(ctx, stop, cfg, len(modules), public, internal) {
 		os.Exit(1)
 	}
+}
+
+// newPuller starts the token source shared by the puller and the PIPs.
+// The caller starts the puller.
+func newPuller(ctx context.Context, cfg pull.Config, tokens *m2m.Source) *pull.Puller {
+	go tokens.Run(ctx)
+	return pull.New(cfg, tokens, logger)
 }
 
 // registerMetrics registers on reg the metrics of the snapshots, the PIP
@@ -260,10 +253,11 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 	return failed.Load()
 }
 
-// get reads one key through configloader, except that an environment
-// variable set to the empty string is returned as the empty string:
-// configloader falls back to the default there, and the chart sets a URL to
-// "" to switch it off.
+// get reads one key through configloader, except that it returns the empty
+// string for an environment variable set to the empty string, where
+// configloader returns fallback. The caller decides what an empty value
+// means: an empty AUTHZ_TRUSTED_PROVIDERS_FILE runs the service without
+// trusted providers.
 func get(key, fallback string) string {
 	if value, ok := os.LookupEnv(envName(key)); ok && value == "" {
 		return ""
