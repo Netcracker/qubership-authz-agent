@@ -183,3 +183,27 @@ func TestBulkSharesTheSourceButOnlyReadNeedsItsIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterChecksTheOperationBeforeReadingScope(t *testing.T) {
+	srv, calls := countingServer(t, "/api/v1/permission-scope/user/u1/policies", `{"permissionScope":[]}`)
+	r := New(Config{HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+	pips := `{"tenantId":"a","name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"` + srv.URL + `"}`
+	load(t, r, pips, scopeSet("a"), strings.Replace(set("a", "true"), "s-a", "other", 1))
+	op := strings.Repeat("x", 65537)
+	req := FilterRequest{Subject: readDoc(t, "a", "x", 1).Subject, ResourceType: "doc", Operation: &op}
+	_, err := r.Filter(t.Context(), req)
+	var bad *badrequest.Error
+	if !errors.As(err, &bad) {
+		t.Fatalf("Filter error = %v, want a bad request", err)
+	}
+	if n := len(calls()); n != 0 {
+		t.Errorf("scope calls before rejection = %d, want 0", n)
+	}
+	op = "read"
+	if _, err := r.Filter(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(calls()); n != 1 {
+		t.Errorf("scope calls after valid filter = %d, want 1", n)
+	}
+}

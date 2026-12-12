@@ -57,7 +57,11 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	m := s.Filter.ForBodies([]regogen.Body{body})
 	in, _, ctx := r.prepare(ctx, m, req.Subject, subj)
 	if m.Iterates {
-		in.Scope = m.ReadScope(ctx, &in)
+		in.LoadScope = func() *regogen.Scope {
+			// Filter reads the same passes again when it renders the predicates.
+			in.Scope = m.ReadScope(ctx, &in)
+			return in.Scope
+		}
 	}
 	in.Body = body
 	p, err := regogen.Project(m, in)
