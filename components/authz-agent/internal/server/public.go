@@ -201,20 +201,14 @@ func lastQuery(c *fiber.Ctx, key string) string {
 	return value
 }
 
-// refuse writes a request that fails because of what the caller sent, an
-// err that is or wraps a [badrequest.Error]: 400 with the Message of the
-// first one in its chain, and err whole in the debug log, followed by the Err
-// of that [badrequest.Error] where its text differs from the Message.
+// refuse sends the first [badrequest.Error] message to the caller and
+// logs the whole wrapped error at debug.
 func (s *Server) refuse(c *fiber.Ctx, err error) error {
 	message := err.Error()
-	logged := message
 	if re, ok := errors.AsType[*badrequest.Error](err); ok {
 		message = re.Message
-		if re.Err != nil && re.Err.Error() != re.Message {
-			logged += ": " + re.Err.Error()
-		}
 	}
-	s.opts.Log.DebugC(c.UserContext(), "legacy request rejected path=%s: %s", c.Path(), logged)
+	s.opts.Log.DebugC(c.UserContext(), "legacy request rejected path=%s: %s", c.Path(), err)
 	return c.Status(http.StatusBadRequest).JSON(fiber.Map{"message": message})
 }
 
