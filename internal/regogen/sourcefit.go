@@ -140,13 +140,13 @@ func placeholderSource(expr string, iterate, mapped bool, pips func(string) (*po
 	return fit, valUUID
 }
 
-// mappingKeySource is the declaration half of [Module.mappingKeyValues]: what the
-// declarations decide about the subject attribute the key of a mapping table
-// names; read is false where the key grants nothing whatever the request,
-// a key outside subject. or over subject.permissions itself
-// (mapping_self_key=EMPTY). A permission scope key is SCOPE_OUTSIDE, since a
-// mapping is read outside any pass of an iterate; a built-in attribute of
-// the subject leaves the state to the request; any other name reads the PIP
+// mappingKeySource returns what the declarations alone determine about
+// the attribute a mapping key names ([Module.mappingKeyValues]). A key
+// that lacks the subject. prefix or names subject.permissions itself
+// grants nothing, so read is false (mapping_self_key=EMPTY).
+// A permission scope key is SCOPE_OUTSIDE because the agent reads
+// mappings outside any pass of an iterate. The request determines the
+// state of a built-in subject attribute. Any other name reads the PIP
 // [declSource] finds, and a GENERAL or FILTERED PIP there is ERROR, since a
 // key reads no PIP the agent calls.
 func mappingKeySource(key string, pips func(string) (*policyir.PIP, bool)) (fit sourceFit, read bool) {
@@ -404,8 +404,12 @@ func (g *gen) readMappings(s readSite) []Rejection {
 					Reason: f.Reason, Filter: s.filter}))
 			}
 		case g.mapSet != s.set:
-			g.failAt(s, pipNamePermissions, policyir.Textf("%d faults of keys of its mapping tables, listed under set %s",
-				len(fails), policyir.Quote(g.mapSet)))
+			unit := "faults"
+			if len(fails) == 1 {
+				unit = "fault"
+			}
+			g.failAt(s, pipNamePermissions, policyir.Textf("%d %s of keys of its mapping tables, listed under set %s",
+				len(fails), unit, policyir.Quote(g.mapSet)))
 		}
 		if !s.filter {
 			for _, i := range g.mapDetail {

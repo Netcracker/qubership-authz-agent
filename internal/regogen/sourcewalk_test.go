@@ -123,9 +123,8 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 // predicate, a parameter of a customPredicate, a placeholder of the
 // requestAttributes of a PIP, the key of a MAPPING PIP's table read by a
 // condition, by a predicate, and by the requestAttributes of a PIP, and the
-// permission scope of an iterate. A
-// place names the fault of the source it reads, which is not always the
-// source the place names:
+// permission scope of an iterate. A place names the fault of the source it
+// reads, which can differ from the source it names:
 //
 //   - requestAttributes read a declared PIP only where it is a TOKEN or a
 //     HEADER PIP; any other placeholder reads the subject. A value a
@@ -621,35 +620,46 @@ func TestAMappingKeyTwoTablesShareNamesBothOfThem(t *testing.T) {
 		}
 		return `{"policySets": [` + strings.Join(out, ",") + `]}`
 	}
-	exp, err := policyir.FromRegular([]byte(sets(2)), []byte(`{"pips": [
+	for _, tc := range []struct {
+		secondKey string
+		named     []string
+		summary   string
+	}{
+		{"subject.g", []string{"subject.m1", "subject.m2"}, `2 faults of keys of its mapping tables, listed under set "s0"`},
+		{"subject.roles", []string{"subject.m1"}, `1 fault of keys of its mapping tables, listed under set "s0"`},
+	} {
+		t.Run(tc.secondKey, func(t *testing.T) {
+			exp, err := policyir.FromRegular([]byte(sets(2)), []byte(`{"pips": [
 		{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 		{"tenantId": "t1", "name": "subject.m1", "pipType": "MAPPING", "customMapping": {"subject.g": {"a": ["p"]}}},
-		{"tenantId": "t1", "name": "subject.m2", "pipType": "MAPPING", "customMapping": {"subject.g": {"b": ["q"]}}},
+		{"tenantId": "t1", "name": "subject.m2", "pipType": "MAPPING", "customMapping": {"`+tc.secondKey+`": {"b": ["q"]}}},
 		{"tenantId": "t1", "name": "subject.m3", "pipType": "MAPPING", "customMapping": {"subject.roles": {"R": ["r"]}}}]}`))
-	if err != nil {
-		t.Fatalf("FromRegular: %v", err)
-	}
-	m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
-	var named, summary []string
-	for _, f := range m.Failures {
-		switch {
-		case f.Set.String() == "s0":
-			named = append(named, f.PIP.String())
-			if want := "the key subject.g of its table: a key of a mapping table reads no GENERAL PIP"; f.Reason.String() != want {
-				t.Errorf("failure of %s under s0: %q, want %q", f.PIP, f.Reason, want)
+			if err != nil {
+				t.Fatalf("FromRegular: %v", err)
 			}
-		case f.Set.String() == "s1":
-			summary = append(summary, f.Reason.String())
-		}
-	}
-	if want := []string{"subject.m1", "subject.m2"}; !slices.Equal(named, want) {
-		t.Errorf("failures under s0 name %q, want %q", named, want)
-	}
-	if len(summary) != 1 || !strings.Contains(summary[0], "2 faults") {
-		t.Errorf("failures under s1: %q, want one that counts 2 faults", summary)
+			m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			var named, summary []string
+			for _, f := range m.Failures {
+				switch {
+				case f.Set.String() == "s0":
+					named = append(named, f.PIP.String())
+					if want := "the key subject.g of its table: a key of a mapping table reads no GENERAL PIP"; f.Reason.String() != want {
+						t.Errorf("failure of %s under s0: %q, want %q", f.PIP, f.Reason, want)
+					}
+				case f.Set.String() == "s1":
+					summary = append(summary, f.Reason.String())
+				}
+			}
+			if !slices.Equal(named, tc.named) {
+				t.Errorf("failures under s0 name %q, want %q", named, tc.named)
+			}
+			if !slices.Equal(summary, []string{tc.summary}) {
+				t.Errorf("failures under s1: %q, want only %q", summary, tc.summary)
+			}
+		})
 	}
 }
 
