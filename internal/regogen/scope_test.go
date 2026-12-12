@@ -146,6 +146,33 @@ func TestScopeAnswer_ReadsOneGrantPerPolicy(t *testing.T) {
 	}
 }
 
+func TestScopeAnswer_NamesThePartOfTheGrantItCannotRead(t *testing.T) {
+	grant := func(items string) string {
+		return `{"permissionScope":[{"policies":[{"scopeItems":` + items + `}]}]}`
+	}
+	for _, tc := range []struct{ body, want string }{
+		{"", "no body"},
+		{`{}`, "a body with no member permissionScope"},
+		{`{"permissionScope":5}`, "a permissionScope that is not a list"},
+		{`{"permissionScope":[{}]}`, "an entry of permissionScope with no member policies"},
+		{`{"permissionScope":[{"policies":5}]}`, "policies that are not a list"},
+		{`{"permissionScope":[{"policies":[{}]}]}`, "a policy with no member scopeItems"},
+		{grant("5"), "scopeItems that are not a list"},
+		{grant(`["a"]`), "a scope item that is not an object"},
+		{grant(`[{"values":5}]`), "values of a scope item that are not a list"},
+		{grant(`[{"values":[5]}]`), "a value of a scope item that is not an object"},
+		{grant(`[{"values":[{}]}]`), "a value of a scope item with no member id"},
+		{grant(`[{"key":["a"]}]`), "a scope item whose key is a list or an object"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			_, ok, fault := scopeAnswer(rego.BuiltinContext{}, entAnswer(200, tc.body))
+			if ok || fault.way != "shape" || fault.what != tc.want {
+				t.Errorf("scopeAnswer(%s) = ok %t, fault %+v, want a shape failure naming %q", tc.body, ok, fault, tc.want)
+			}
+		})
+	}
+}
+
 // An answer of the scope service holds at most maxScopePasses policies,
 // counted over all of its permission scopes.
 func TestScopeAnswer_FailsOverTheLimitOfPolicies(t *testing.T) {
