@@ -395,16 +395,13 @@ func TestAConditionOverAPermissionScopePIPByItsNameFailsItsLeaf(t *testing.T) {
 	}
 }
 
-// An answer of status 200 that fails the scope writes one warning that names
-// what is at fault: a body the agent cannot read as a permission scope, or more
-// than maxScopePasses policies. The
-// call counts under the outcome that names the fault, body for the shape and
-// too_big for a limit (ADR-0098 R14), and a second request with the same
-// answer writes no second warning. A failed status writes only the warning
-// nc.http.send writes for it, and a scope the agent reads writes none and
-// counts under ok. A second read under the same calls takes the answer they
-// kept, so the check sees no answer, and that read still fails the scope and
-// counts nothing.
+// An unreadable permission scope with status 200 counts as body, and one
+// with more than maxScopePasses policies counts as too_big (ADR-0098 R14).
+// Each writes one warning that names the fault. A second request with
+// the same answer writes no second warning. A failed status writes only
+// the warning from nc.http.send. A readable scope counts as ok without
+// a warning. A second read of the cached answer keeps the same outcome
+// without running the check or counting the call again.
 func TestReadScope_CountsAndWarnsOfAnAnswerOfStatus200ItCannotRead(t *testing.T) {
 	policies := func(n int) string {
 		return `{"permissionScope": [{"policies": [` + strings.Repeat(`{"scopeItems": []},`, n-1) +

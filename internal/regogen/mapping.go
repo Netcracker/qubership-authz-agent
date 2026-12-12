@@ -49,10 +49,10 @@ import (
 // product_mapping_only_without_custom=true, custom_mapping_empty_counts=true,
 // roles_empty=ABSENT, scope_outside_iterate=SCOPE_OUTSIDE.
 //
-// The tables are decoded and indexed by attribute when the module is
-// generated ([mappingIndex]), and a request reads each attribute once, so it costs time
-// linear in the values of the subject's attributes and in the permissions
-// granted, not in the product of the tables and an attribute's values.
+// The generator decodes the tables and indexes them by attribute
+// ([mappingIndex]). A request reads each attribute once. Its cost grows
+// linearly with the values of the subject's attributes and the number of
+// permissions granted.
 func (m *Module) permissions(req *Request) Resolved {
 	if len(m.mappings) == 0 {
 		return Resolved{State: spectables.StateAbsent}
@@ -167,8 +167,8 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 	return ix
 }
 
-// match returns the values of the keys that name attr whose text equals the text
-// of one of vals ignoring case: a scalar by its [legacyvalue.Text], so the
+// match returns the values of keys for attr that match any of vals by
+// text, ignoring case. It reads a scalar by [legacyvalue.Text], so the
 // number 5.0 matches the value "5.0" and not "5", a list or an object by its
 // [legacyvalue.StructureText], and null nothing. A text two values share
 // adds its hits once.

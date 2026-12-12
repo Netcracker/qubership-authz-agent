@@ -1009,11 +1009,10 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 	}
 }
 
-// A read error of an answer at a url fetch hides names the kind of the
-// cause, not its text, which names the address and the port url.Parse took
-// from the part of the url that may hold a password: at a url a redirect
-// made, and at a configured url whose password holds a slash, so that its @
-// lies outside the user information.
+// When a read fails at a hidden URL, the error identifies the kind of
+// failure. Its original text could expose the address and port parsed
+// from a password. This applies both after a redirect and when a slash
+// in a configured password puts the @ outside the user information.
 func TestPull_FetchNamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.T) {
 	reset := &net.OpError{Op: "read", Net: "tcp",
 		Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 40000},
