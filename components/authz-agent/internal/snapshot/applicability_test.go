@@ -48,18 +48,22 @@ func TestAnInapplicableSetDoesNotReadThePermissionScope(t *testing.T) {
 	}
 	load(t, r, pips, user)
 	want := read()
-	load(t, r, pips, user, scopeSet("a"))
-	if got := read(); !reflect.DeepEqual(got, want) {
-		t.Errorf("check, bulk, filter with a doc set = %+v, want %+v", got, want)
+	for _, target := range []string{"'doc' == resourceType", "resourceType != 'user'", "false", "resourceType == ''", "resourceType == 'doc'"} {
+		load(t, r, pips, user, strings.Replace(scopeSet("a"), "resourceType == 'doc'", target, 1))
+		before := len(calls())
+		if got := read(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: check, bulk, filter = %+v, want %+v", target, got, want)
+		}
+		if got := len(calls()) - before; got != 0 {
+			t.Errorf("%s: %d scope calls, want none", target, got)
+		}
 	}
-	if got := calls(); len(got) != 0 {
-		t.Errorf("calls for user = %v, want none", got)
-	}
+	before := len(calls())
 	req.Items[1].ResourceType = "doc"
 	if got := decide(t, r, req); !got[0].Allowed || !got[1].Allowed {
 		t.Errorf("mixed bulk = %+v, want both allowed", got)
 	}
-	if got := calls(); len(got) != 1 {
+	if got := calls()[before:]; len(got) != 1 {
 		t.Errorf("calls including mixed bulk = %v, want one", got)
 	}
 }

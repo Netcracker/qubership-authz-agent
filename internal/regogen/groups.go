@@ -103,7 +103,8 @@ func subjectClauses(d dnf) ([][]*test, bool) {
 // group returns a one-clause disjunction that reads the subject group of the
 // conjunction of the factors. The factors stay apart: their product is what
 // the group saves the module.
-func (g *gen) group(factors ...dnf) dnf {
+func (c *cond) group(factors ...dnf) dnf {
+	g := c.g
 	type f struct {
 		key string
 		d   dnf
@@ -152,6 +153,10 @@ func (g *gen) group(factors ...dnf) dnf {
 		}
 		g.groups[id] = grp
 	}
+	if g.groupUses[c.owner] == nil {
+		g.groupUses[c.owner] = map[string]bool{}
+	}
+	g.groupUses[c.owner][id] = true
 	var as []string
 	var all dnf
 	for _, x := range fs {
@@ -174,7 +179,8 @@ func (l leafRails) grouped() bool {
 
 // groupedT is the true rail of one disjunct with its subject-only leaves, and
 // subj, in one group.
-func (g *gen) groupedT(grp []leafRails, subj dnf) dnf {
+func (c *cond) groupedT(grp []leafRails, subj dnf) dnf {
+	g := c.g
 	factors, rest := []dnf{}, []dnf{}
 	if subj != nil {
 		factors = append(factors, subj)
@@ -187,12 +193,12 @@ func (g *gen) groupedT(grp []leafRails, subj dnf) dnf {
 		}
 	}
 	x := g.productAll(rest)
-	return g.product(g.group(factors...), x)
+	return g.product(c.group(factors...), x)
 }
 
 // groupedF is the union of the false rails of one disjunct's leaves, the
 // subject-only ones in one group.
-func (g *gen) groupedF(grp []leafRails) dnf {
+func (c *cond) groupedF(grp []leafRails) dnf {
 	var subj, rest []dnf
 	for _, l := range grp {
 		if l.grouped() {
@@ -203,7 +209,7 @@ func (g *gen) groupedF(grp []leafRails) dnf {
 	}
 	out := union(rest...)
 	if subj != nil {
-		out = union(g.group(union(subj...)), out)
+		out = union(c.group(union(subj...)), out)
 	}
 	return out
 }
@@ -213,13 +219,13 @@ func (g *gen) groupedF(grp []leafRails) dnf {
 func (c *cond) tWithSubject(subj dnf) dnf {
 	if c.isTrue != nil {
 		if *c.isTrue {
-			return c.g.group(subj)
+			return c.group(subj)
 		}
 		return dnfFalse
 	}
 	ts := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
-		ts[i] = c.g.groupedT(grp, subj)
+		ts[i] = c.groupedT(grp, subj)
 	}
 	return union(ts...)
 }
@@ -238,6 +244,9 @@ func EvalGroups(m *Module, in *Input) []string {
 		for _, g := range gs {
 			if !e.seen[g] {
 				e.seen[g] = true
+				if m.selected != nil && !slices.ContainsFunc(m.groupReads[ix.ids[g]], func(d *reads) bool { return m.selected[d] }) {
+					continue
+				}
 				if e.groupHolds(ix.groups[g]) {
 					out = append(out, ix.ids[g])
 				}

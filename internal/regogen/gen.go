@@ -101,9 +101,11 @@ func DefaultOptions() Options {
 type Module struct {
 	// narrowed holds the fields of network operands whose applicable
 	// comparisons need fewer fields than the generated module names.
-	narrowed map[string]fieldSet
-	index    readIndex
-	locals   localSources
+	narrowed   map[string]fieldSet
+	index      readIndex
+	groupReads map[string][]*reads
+	selected   map[*reads]bool
+	locals     localSources
 	// Text is the Rego source.
 	Text string
 	// Refs are the operands the module reads, in the order they were
@@ -245,14 +247,21 @@ type simpKid struct {
 	c     *cond
 }
 
+type groupOwner struct {
+	condition *policyir.Condition
+	// A simplified policy can match roles without a condition.
+	roles *policyir.SimplifiedPolicy
+}
+
 type gen struct {
-	locals   localSources
-	current  *policyir.Condition
-	operands map[*policyir.Condition][]*side
-	tab      *spectables.Table
-	tree     *policyir.Tree
-	opt      Options
-	nodes    spectables.Nodes
+	groupUses map[groupOwner]map[string]bool
+	locals    localSources
+	current   *policyir.Condition
+	operands  map[*policyir.Condition][]*side
+	tab       *spectables.Table
+	tree      *policyir.Tree
+	opt       Options
+	nodes     spectables.Nodes
 	// readsRoles is set once a simplified policy names a role
 	// ([Module.readsRoles]).
 	readsRoles bool
@@ -461,7 +470,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // when the tree holds a form the agent cannot execute; the generator then
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
-	g := &gen{operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
+	g := &gen{groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
@@ -815,6 +824,7 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 		// roles: the specification evaluates no condition for it, so the
 		// profile's absent expression does not apply
 		c := g.constCond(true)
+		c.owner.roles = p
 		if p.Condition != nil {
 			var err error
 			if c, err = g.cond(p.Condition, spectables.PlaceSimplified, ""); err != nil {
@@ -1032,6 +1042,7 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 // cond is a condition with its rails. groups holds the leaves of each
 // disjunct.
 type cond struct {
+	owner  groupOwner
 	g      *gen
 	isTrue *bool
 	groups [][]leafRails
@@ -1091,7 +1102,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	saved := g.current
 	g.current = c
 	defer func() { g.current = saved }()
-	cc := &cond{g: g, text: condText(c), split: true}
+	cc := &cond{owner: groupOwner{condition: c}, g: g, text: condText(c), split: true}
 	g.where.place = place
 	for _, d := range c.Disjuncts {
 		var leaves []leafRails
@@ -1778,7 +1789,7 @@ func (c *cond) build() {
 	alts := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
 		if g.opt.Groups {
-			ts[i] = g.groupedT(grp, nil)
+			ts[i] = c.groupedT(grp, nil)
 			continue
 		}
 		lt := make([]dnf, len(grp))
@@ -1865,10 +1876,10 @@ func (c *cond) notFalse(r failedReading) dnf {
 
 // disjunctF is the false rail of the disjunct of the leaves grp: the union
 // of their false rails, with [Options.Groups] read through one subject group
-// for the subject-only leaves ([gen.groupedF]).
+// for the subject-only leaves ([cond.groupedF]).
 func (c *cond) disjunctF(grp []leafRails) dnf {
 	if c.g.opt.Groups {
-		return c.g.groupedF(grp)
+		return c.groupedF(grp)
 	}
 	lf := make([]dnf, len(grp))
 	for j, l := range grp {
@@ -1915,7 +1926,7 @@ func (c *cond) decidedWithoutFailure() dnf {
 // its leaves is false. One such disjunct suffices for the condition. With
 // Options.Groups, a subject-only leaf reads the group of its true rail; the
 // leaves that neither fail nor read a record that may lie outside its domain
-// share one group of their true rails, as [gen.groupedT] does.
+// share one group of their true rails, as [cond.groupedT] does.
 func (c *cond) notFRails(failed bool) dnf {
 	g := c.g
 	ds := make([]dnf, len(c.groups))
@@ -1940,13 +1951,13 @@ func (c *cond) notFRails(failed bool) dnf {
 			case grouped && u.isFalse():
 				sub = append(sub, l.t)
 			case grouped:
-				fs = append(fs, union(g.group(l.t), u))
+				fs = append(fs, union(c.group(l.t), u))
 			default:
 				fs = append(fs, union(l.t, u))
 			}
 		}
 		if sub != nil {
-			fs = append(fs, g.group(sub...))
+			fs = append(fs, c.group(sub...))
 		}
 		ds[i] = g.productAll(fs)
 	}
@@ -2265,14 +2276,14 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 		for _, k := range n.simp {
 			var body dnf
 			if f == onFailedRail && g.opt.Groups {
-				parts = append(parts, g.product(dnf{k.match}, g.product(g.group(k.roles), k.c.failedU())))
+				parts = append(parts, g.product(dnf{k.match}, g.product(k.c.group(k.roles), k.c.failedU())))
 				continue
 			}
 			if g.opt.Groups {
 				if !f.hi || !k.c.three {
 					body = k.c.tWithSubject(k.roles)
 				} else {
-					body = g.product(g.group(k.roles), k.c.notF())
+					body = g.product(k.c.group(k.roles), k.c.notF())
 				}
 				parts = append(parts, g.product(dnf{k.match}, body))
 				continue

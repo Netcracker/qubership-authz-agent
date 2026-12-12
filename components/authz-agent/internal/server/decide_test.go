@@ -689,3 +689,21 @@ func TestDecide_TheValueLimitNamesTheOriginalBulkItem(t *testing.T) {
 		}
 	}
 }
+
+func TestDecide_OnlyApplicableTargetsReadAnOversizedResourceField(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		status int
+	}{
+		{"'doc' == resourceType", 200}, {"resourceType == 'doc'", 200}, {"resourceType != 'user'", 200}, {"resourceType == ''", 200}, {"false", 200},
+		{"'user' == resourceType", 400}, {"resourceType != 'doc'", 400}, {"subject.id == 'u1' OR resourceType == 'doc'", 400}, {"resourceType == 'doc' OR subject.id == 'u1'", 400},
+	} {
+		set := strings.Replace(tenantSet("a", "resource.b == 'y'"), "resourceType == 'doc'", tc.target, 1)
+		app := newPublicAppOver(t, map[string]string{"internals.rego": "package authorize_internals\nimport rego.v1\nadmission := {\"tokenPayload\": {\"sub\": \"u1\"}}\n"}, Options{Snapshots: registryWithPIPs(t, `{"policySets":[`+set+`]}`, `{"pips":[]}`), DefaultTenant: func() string { return "a" }})
+		body := `{"type":"user","operation":"read","resource":{"b":"` + strings.Repeat("x", 65537) + `"}}`
+		code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource?tenant_id=a", body, admin)
+		if code != tc.status {
+			t.Errorf("%s: check = %d %s, want %d", tc.target, code, got, tc.status)
+		}
+	}
+}
