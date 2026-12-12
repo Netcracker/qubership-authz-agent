@@ -239,6 +239,20 @@ func HiddenCause(err error) error {
 	return &hiddenCause{kind: causeKind(err), err: err}
 }
 
+// IsTimeout reports whether a deadline or a timeout in the transport
+// ended the request, including a read of its response body.
+func IsTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	for ; err != nil; err = errors.Unwrap(err) {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			return true
+		}
+	}
+	return false
+}
+
 func causeKind(err error) string {
 	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
 		return "the url does not parse"
@@ -246,7 +260,7 @@ func causeKind(err error) string {
 	if le, ok := errors.AsType[locationError](err); ok {
 		return le.Error()
 	}
-	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() || errors.Is(err, context.DeadlineExceeded) {
+	if IsTimeout(err) {
 		return "timeout"
 	}
 	if dns, ok := errors.AsType[*net.DNSError](err); ok {

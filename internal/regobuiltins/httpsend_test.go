@@ -1334,30 +1334,27 @@ func TestPIPLog_WarnsWhenAPIPStartsFailingWithAStatusAndNamesTheURL(t *testing.T
 // informational record, so that the failure after it, a minute later, warns
 // again.
 func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
-	srv, _ := pipServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/stall":
-			select {
-			case <-r.Context().Done():
-			case <-time.After(2 * time.Second):
-			}
-		case "/500":
-			w.WriteHeader(http.StatusInternalServerError)
-		default:
-			_, _ = w.Write([]byte(`1`))
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/stall" {
+			return nil, context.DeadlineExceeded
 		}
+		resp := answer(r, "1")
+		if r.URL.Path == "/500" {
+			resp.StatusCode = http.StatusInternalServerError
+		}
+		return resp, nil
 	})
 	var log records
 	pipLog := NewPIPLog(&log)
 	clock := time.Unix(0, 0)
 	pipLog.now = func() time.Time { return clock }
-	ctx := (&HTTP{Token: ownToken, Log: pipLog, Timeout: 50 * time.Millisecond}).Context(context.Background())
+	ctx := (&HTTP{Token: ownToken, Log: pipLog, Transport: rt}).Context(context.Background())
 
 	for _, path := range []string{"/stall", "/500", "/500", "/ok", "/500"} {
 		if path == "/ok" {
 			clock = clock.Add(recordInterval)
 		}
-		_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+path+`?u=1", "pip": "subject.a", "raise_error": false})`)
+		_, _ = sendEval(t, ctx, `nc.http.send({"url": "http://pip.test`+path+`?u=1", "pip": "subject.a", "raise_error": false})`)
 	}
 
 	for outcome, want := range map[string]float64{"timeout": 1, "status": 3, "ok": 1, "transport": 0} {
@@ -1365,10 +1362,10 @@ func TestPIPLog_CountsEachCallAndRecordsEachTransition(t *testing.T) {
 			t.Errorf("authz_agent_pip_calls_total{pip=\"subject.a\", outcome=%q} = %v, want %v", outcome, got, want)
 		}
 	}
-	status := `warn: PIP "subject.a": ` + srv.URL + `/500 answered 500, and the agent reads only 200, so the PIP ` +
+	status := `warn: PIP "subject.a": http://pip.test/500 answered 500, and the agent reads only 200, so the PIP ` +
 		`fails; make the service answer 200, or set the url of the PIP to an address that does`
 	want := records{
-		`warn: PIP "subject.a": the call of ` + srv.URL + `/stall failed (no response within 50ms), so the PIP ` +
+		`warn: PIP "subject.a": the call of http://pip.test/stall failed (transport timeout waiting for the response), so the PIP ` +
 			`fails until a call of it answers`,
 		status,
 		`info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure logged earlier`,
@@ -1420,7 +1417,7 @@ func TestPIPLog_NamesTheSettingOfATimeoutThatEndsACall(t *testing.T) {
 			`the call of http://pip.test/answer failed (no response within 40ms), so the PIP fails until a call ` +
 			`of it answers`},
 		{"a deadline of the transport before the agent's PIP timeout", call("/headers", ""), `warn: PIP ` +
-			`"subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the PIP fails ` +
+			`"subject.a": the call of http://pip.test/headers failed (transport timeout waiting for the response), so the PIP fails ` +
 			`until a call of it answers`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1525,7 +1522,7 @@ func TestPIPLog_WarnsOfTheSettingAfterATimeoutThatNamesNone(t *testing.T) {
 		}
 
 		want := records{
-			`warn: PIP "subject.a": the call of http://pip.test/headers failed (no response within 50ms), so the ` +
+			`warn: PIP "subject.a": the call of http://pip.test/headers failed (transport timeout waiting for the response), so the ` +
 				`PIP fails until a call of it answers`,
 			`warn: PIP "subject.a": the call of http://pip.test/answer failed (no response within 50ms, set by ` +
 				`AUTHZ_PIP_TIMEOUT), so the PIP fails until a call of it answers; make the service ` +
@@ -2533,4 +2530,33 @@ func TestCallsAnswer_RechecksTheBudgetAfterAnEqualBodyWasRefused(t *testing.T) {
 			t.Errorf("answer after space became available = %q, admitted %v, error %v, want %q", k.text, ok, err, body)
 		}
 	})
+}
+
+func TestHTTPSend_CountsTransportTimeoutsAtBothStages(t *testing.T) {
+	for _, stage := range []string{"headers", "body"} {
+		t.Run(stage, func(t *testing.T) {
+			var log records
+			h := &HTTP{Token: ownToken, Log: NewPIPLog(&log), Timeout: time.Minute, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					err := &net.DNSError{IsTimeout: true, Err: "transport timeout"}
+					if stage == "headers" {
+						return nil, err
+					}
+					return &http.Response{StatusCode: http.StatusOK, Request: r, Body: io.NopCloser(iotest.ErrReader(err))}, nil
+				})}
+			got := sendAt(t, h.Context(t.Context()), "http://pip.test/a", "subject.a")
+			e := got.Get(ast.StringTerm("error"))
+			if e == nil || !ast.StringTerm("timeout").Equal(e.Get(ast.StringTerm("code"))) {
+				t.Errorf("Send at %s = %v, want error.code timeout", stage, got)
+			}
+			for label, want := range map[string]float64{"timeout": 1, "transport": 0} {
+				if n := testutil.ToFloat64(h.Log.calls.WithLabelValues("", "subject.a", label)); n != want {
+					t.Errorf("outcome %s = %v, want %v", label, n, want)
+				}
+			}
+			if len(log) != 1 || !strings.Contains(log[0], "transport") || strings.Contains(log[0], "1m0s") || strings.Contains(log[0], "AUTHZ_PIP_TIMEOUT") {
+				t.Errorf("records = %q, want a transport timeout without the agent timer", log)
+			}
+		})
+	}
 }

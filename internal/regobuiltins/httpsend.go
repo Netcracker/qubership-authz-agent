@@ -808,8 +808,13 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	// The warning names the setting only where the call's own timer ended
 	// the call and that timer's duration came from the setting.
 	timedOut := func(what string) error {
+		if !errors.Is(context.Cause(ctx), errCallTimeout) {
+			err := errors.New("transport timeout waiting for the response")
+			fail(codeTimeout, err)
+			return err
+		}
 		err := fmt.Errorf("%s within %s", what, timeout)
-		if setting == "" || !errors.Is(context.Cause(ctx), errCallTimeout) {
+		if setting == "" {
 			fail(codeTimeout, err)
 			return err
 		}
@@ -831,7 +836,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 			// no outcome: the PIP did nothing wrong
 			return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", context.Cause(ctx))}
 		}
-		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errCallTimeout) || httpclient.IsTimeout(err) {
 			return nil, true, codeTimeout, timedOut("no response")
 		}
 		if ue, ok := errors.AsType[*url.Error](err); ok {
@@ -854,7 +859,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		if abandoned(err) {
 			return nil, true, abandonedCode(err), &abandonedError{err: fmt.Errorf("the query ended first: %w", context.Cause(ctx))}
 		}
-		if errors.Is(err, errCallTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errCallTimeout) || httpclient.IsTimeout(err) {
 			return nil, true, codeTimeout, timedOut("no complete response")
 		}
 		err = fmt.Errorf("read the response: %w", httpclient.Cause(err, at, httpclient.ShownURL))
