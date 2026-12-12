@@ -107,7 +107,8 @@ func Check(to *url.URL, status int, via []*http.Request) *Refusal {
 // is the request [Do] sent. to is the At of next. refused is the error Do
 // returns for the redirect, or nil where the client follows it. On a
 // redirect the client follows, a Hook may set headers of next, such as a
-// token that changes between requests.
+// token that changes between requests. Concurrent calls to [Do] on one
+// client can invoke the hook concurrently.
 type Hook func(next *http.Request, via []*http.Request, to At, refused *RedirectError)
 
 // RedirectError is the error of [Do] for a redirect its client refuses.
@@ -183,21 +184,16 @@ func (a At) RequestText(sent func(*url.URL) string) string {
 	return "the redirect target on " + a.Text(sent) + " (from " + sent(a.start) + ")"
 }
 
-// chainAt returns the At of the last request of chain, whose first request
-// is the one the caller sent and whose every other request a redirect made.
-// Its origin is shown only where no url of chain needs hiding: none of the url the
-// caller sent and each Location, as the server wrote it or as resolved, is
-// [Hidden], and every Location parses. One url that needs hiding hides
-// every url after it, since each followed redirect keeps the origin of the
-// first url ([Check]), whose host may then hold part of a password. After
-// such a url, a refused Location on another host is hidden as well: its
-// server may have copied the host of the first url into it. The resolved
-// url alone does not tell, because net/http drops a dot segment, and an @
-// in it, while resolving. A client of [New] also
-// keeps the decision of each followed redirect and hides every url after a
-// hidden one, so a transport that answers each step with the same
-// *http.Response, whose Location chain then reads again, does not show an
-// origin it hid.
+// chainAt returns the At of the last request in chain. It hides the
+// origin if the initial URL or any Location needs hiding ([Hidden]) or
+// fails to parse. It checks each Location both as sent and as resolved,
+// since net/http can drop a dot segment containing an @ during resolution.
+//
+// Once a URL needs hiding, later requests can still carry its host, which
+// may contain part of a password. Even a refused Location on another host
+// may copy that host. A client of [New] remembers the decision for each
+// redirect it follows in case the transport reuses a response and changes
+// its Location.
 func chainAt(chain []*http.Request) At {
 	last := chain[len(chain)-1]
 	if len(chain) == 1 {
@@ -343,10 +339,9 @@ func ShownURL(u *url.URL) string {
 // password outside the password field. In http://reader:123/x@host,
 // [url.Parse] reads reader:123 as the host. In reader:s3cret@host/x it
 // reads s3cret@host/x as the opaque part. In reader://s3cret@host/x it
-// reads s3cret as the user name. A message that names any part of u, such as its
-// scheme, names none where Hidden reports true. The agent shows the urls
-// of its settings by the same rule, so that a setting and a request sent to
-// it are hidden alike.
+// reads s3cret as the user name. When Hidden reports true, messages
+// show no part of u, even its scheme. The same rule applies to URLs in
+// settings and to requests that use them.
 func Hidden(u *url.URL) bool {
 	return AtOutsideUserinfo(u) || u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https"
 }
@@ -474,7 +469,8 @@ func (t refusingUnparsedLocation) CancelRequest(req *http.Request) {
 }
 
 // Client is an HTTP client that follows only the redirects [Check] admits.
-// [New] builds it and [Do] alone sends with it.
+// Callers may use [Do] concurrently on one Client if the transport and
+// hook passed to [New] are safe for concurrent use.
 type Client struct {
 	c *http.Client
 }
