@@ -48,7 +48,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. It may not be empty |
 | `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
-| `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed` |
+| `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed: subject.entitledResources` |
 | `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from `AUTHZ_PAP_CLIENT_TOKEN_FILE` instead |
 | `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
 | `AUTHZ_M2M_RENEW_BEFORE_SECONDS` | `60` | Seconds before its expiry that the token is refreshed, at half its lifetime at the earliest. The refresh starts at least a tenth of the lifetime before the expiry, so with a smaller value, `0` included, a token that lives 300 seconds is refreshed 30 seconds before its expiry; a refresh that takes longer than that leaves no token to present until it completes |
@@ -172,9 +172,9 @@ An absent or null ID makes no call and counts no URL refusal.
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
 gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under
 `failures` at load and never calls it, so every condition that reads it finds the source failed. The same holds for a
-url whose scheme is not `http` or `https`, that names no host, or that does not parse, and for a url that holds, once
-`${subject.id}` is replaced, a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a Unicode space such as U+00A0 or
-U+3000, a control character from U+0080 to U+009F, or a second `#`: a url the legacy service would fail to call. The
+URL with a scheme other than `http` or `https`, no host, a port above 65535, or invalid syntax. After substitution the
+URL must contain none of the following characters. The agent refuses a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`,
+`|`, `}`, a Unicode space such as U+00A0 or U+3000, a control character from U+0080 to U+009F, and a second `#`. The
 reason under `failures` names the character, as in `the url holds "\u00a0", which a url may not hold`.
 `requestAttributes` are not limited this way: their values go into the JSON body of the request.
 
@@ -293,11 +293,12 @@ and one informational record per interval. This bounds the log even when a PIP a
 A change inside that interval is written by the first call of the PIP after it. The counter is not limited this way.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
-`another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and
-port) that the call follows writes a warning that names both urls without their queries. The agent remembers a bounded
-number of warnings of followed redirects and refused urls, and of PIPs whose failures it has warned about, and past
-either bound writes no warning for a new one. [Limits](#limits) gives the interval and both bounds. A PIP that redirects
-at all should have its url set to the final address, the one that answers 200.
+`another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host,
+and port) that the call follows writes a warning with the original URL stripped of user information, query and
+fragment. For the target it shows only the origin. The agent limits how many followed redirects, refused URLs and
+failing PIPs it remembers. Once a limit is reached, it stops warning about new ones in that category. [Limits](#limits)
+gives the interval and both bounds. A PIP that redirects at all should have its url set to the final address, the one
+that answers 200.
 
 ### Parts the agent cannot evaluate
 
@@ -343,7 +344,8 @@ names it the same way: `policy set b: policy p: isolated: ...`.
 In all of these, an ID or a name longer than its limit ([Limits](#limits)) is cut and followed by `…`, after the closing
 quote where the ID is quoted. A condition, a jsonPath, or an error that a reason or a form quotes keeps, where longer
 than its limit, its start and its end, with ` … ` between them. The reason of a failure and the text of a form are cut
-at their limit too. The `rejected` reason of a candidate names how many forms the candidate holds and the first of them, cut at its limit; `rejected.forms` lists every form.
+at their limit too. The `rejected` reason gives the number of forms and the first form, cut at its limit.
+See `rejected.forms` for the full list.
 
 ## The tenant of a request
 
@@ -375,6 +377,16 @@ whose value is `null`, reads as a subject without roles. The subject token is th
 roles of a token in `Authorization` that does not give the subject; ADR-0095 R2 refuses such a token, and one that
 gives the subject, with 401 `TOKEN_ROLES_INVALID`, which #477 tracks.
 
+## Which policies apply to a request
+
+A policy whose target rules out a request cannot change its decision or cause the agent to read more data or call
+another source. For example, adding a policy for documents that reads the permission scope leaves checks and filters
+for users unchanged. In a bulk request that includes both users and documents, the documents can still require that
+call. This assumes the tenant's shared declarations stay the same.
+
+When a target might apply, the agent checks the values its conditions may read. Reordering alternatives of an `OR`
+does not let a request bypass a [value limit](#the-limits-on-the-size-of-a-value).
+
 ## Comparisons in conditions
 
 The rules by which a condition compares two values are
@@ -387,33 +399,33 @@ policy author can write and what a client can receive.
 `IS NOT SUBSET` compare two strings ignoring case: `"abc"` equals `"ABC"`, and `'x' IN resource.l` holds for
 `l = ["X"]`. The same holds for an element of a list compared with a string.
 
-Two lists, or two objects, compare exactly: a string inside keeps its case, a number inside equals only a number of
-the same value, and the names of the members of an object keep their case. So `resource.l == resource.m` is false for
-`l = ["X"]` and `m = ["x"]`, and for `l = [5]` and `m = ["5"]`, and true for `l = [5]` and `m = [5.0]`. `==` and `!=`
+Two lists, or two objects, compare exactly: a string inside keeps its case, a number inside equals only a number of the
+same value, and the names of the members of an object keep their case. So `resource.l == resource.m` is false for `l =
+["X"]` and `m = ["x"]`, and for `l = [5]` and `m = ["5"]`, and true for `l = [5]` and `m = [5.0]`. `==` and `!=`
 compare the outer lists as sets: their order and repeats do not matter, while each element compares exactly, so a list
 inside keeps its order and repeats: `[1, 2] == [2, 1, 1]` holds, and `[[1, 2]] == [[2, 1, 1]]` does not. A list or an
-object that is an element of a list compares the same way where `IN`, `CONTAINS`, `CONTAINS ANY`, or `IS SUBSET` compares
-it with another list or object.
+object that is an element of a list compares the same way where `IN`, `CONTAINS`, `CONTAINS ANY`, or `IS SUBSET`
+compares it with another list or object.
 
-`MATCH` and `NOT MATCH` are the only tests of a string with case. A pattern compares a string exactly only when it holds none of
-`*`, `?`, `.`, and the pair `()`, which match more than themselves, and none of `(`, `)`, `[`, `]`, `{`, `}`, `+`, `^`,
-`$`, `|`, and `\`, which keep their meaning in a regular expression.
+`MATCH` and `NOT MATCH` are the only tests of a string with case. A pattern compares a string exactly only when it
+holds none of `*`, `?`, `.`, and the pair `()`, which match more than themselves, and none of `(`, `)`, `[`, `]`, `{`,
+`}`, `+`, `^`, `$`, `|`, and `\`, which keep their meaning in a regular expression.
 
 The regular expression a pattern stands for follows the RE2 syntax of the Go `regexp` package, not that of Java. A
 pattern that this syntax refuses, such as `a)|(b` or the backreference `(a)\1`, leaves its policy out of
 the evaluation: the decision of the policy, or of the set whose target holds the pattern, is unknown under its target,
 and the tenant's other policies are evaluated as usual. A set of simplified policies with such a pattern in a condition
 is a part the agent cannot evaluate as a whole ([Parts the agent cannot evaluate](#parts-the-agent-cannot-evaluate)).
-The tenant then counts as `failing`, and the internal `/health` names the set, the policy, and the pattern under
-`failures`.
+The tenant then counts as `failing`. The internal `/health` lists the isolated node under both `dropped` and `failures`.
 
 An operand written `subject.<name>` reads the subject: a built-in attribute such as `subject.roles`, a key such as
 `subject.permissionScope.region`, or a PIP of that name. An operand that is none of these, such as `subject.roles[0]`,
 `subject.x-y`, or `subject.a.`, leaves its policy, the set whose target holds it, or its set of simplified policies out
-of the evaluation in the same way, and the internal `/health` lists it under `dropped` with the reason
-`operand subject.roles[0] names no subject attribute, subject.permissionScope.<key>, or PIP; write resource.subject.roles[0] to read the resource, or test a subject attribute by its name, such as subject.roles CONTAINS 'admin'`.
-The admin refuses such a condition on upload. A `MATCH` pattern written `subject.x-y` is the text of the pattern and
-is not affected.
+of the evaluation in the same way. In both `dropped` and `failures` the reason starts with `isolated:` followed by the
+rule name if the operand occurs in a rule, as in `isolated: rule "r1": operand subject.roles[0] names no subject
+attribute, subject.permissionScope.<key>, or PIP`. To read the resource, write `resource.subject.roles[0]`. To check
+a role, write `subject.roles CONTAINS 'admin'`. The admin refuses an invalid operand on upload. A `MATCH` pattern
+written `subject.x-y` is the text of the pattern.
 
 A comparison with `subject.isM2M`, such as `subject.isM2M == true`, is never true. The condition `subject.isM2M` alone
 tests whether the token is M2M. The internal `/health` lists each such comparison under the tenant's `warnings`. The
@@ -433,12 +445,12 @@ protect. The bodies, the limits on a value, and the memory of the answers bound 
 The other limits bound the time of a decision, the shape of what the agent reads, the pull, and the text it writes.
 
 **A request.** The body bounds the memory of the decoded request: a body of many small objects takes up to about 60
-times its size once decoded. The agent projects every item of a bulk request before it decides any, and decides a few
-at a time.
+times its size once decoded. The agent checks the values of all items in a bulk request before deciding any item.
+It builds the records for those decisions a few items at a time.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
-| Body of a request to either port | 4 MiB | 413 | `components/authz-agent.maxRequestBody` |
+| Body of a request to either port, on the wire and after each decompression step | 4 MiB | 413 before JSON parsing | `components/authz-agent.maxRequestBody` |
 | UTF-8 bytes of each substituted predicate, each dialect of a filter, and the compact JSON of `customFilterCondition` without HTML escaping | 1 MiB | `check/filter` answers `DENY` for the whole filter | `internal/regogen.maxFilterBytes` |
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
 | Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
@@ -473,7 +485,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
-| Levels of nested lists and objects in a JSON value: the resource of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a resource; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
+| Levels of nested lists and objects in a JSON value: the entire body of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a request; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
 | Levels of nested policy sets, a top-level set being at level 1 | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
 
 **The pull and the default tenant.** These limits bound the work outside a decision request.
@@ -492,12 +504,12 @@ how often the agent warns. Nothing fails over them.
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | A condition, a jsonPath, or an error that a reason or a form quotes | 512 bytes | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
-| The reason of a failure or the text of a form | 4096 bytes | The rest is left out | `internal/policyir.MaxText` |
+| The reason of a failure or the text of a form | 4096 bytes | The start and end remain, with ` … ` between them | `internal/policyir.MaxText` |
 | An ID or a name in `/health` or in a warning of a load | 64 bytes | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
 | Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
-| Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The rest is left out | `internal/regogen.maxElementText` |
+| Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The start and end remain, with `…` between them | `internal/regogen.maxElementText` |
 | PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
 | Time between two warnings of one PIP that fails the same way | 60 s | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
 | Ways of failing of one PIP that get an interval of their own | 8 | The further ways share one interval | `internal/regobuiltins.maxWays` |
@@ -534,23 +546,24 @@ legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 le
 
 A request fails when the list on the left of `IS SUBSET` or `IS NOT SUBSET` is one value for every resource of the
 request, such as a subject attribute, while the list on its right differs per resource: a value of the resource, the
-operation, the resource type, a pass of the permission scope, or the answer of a PIP whose call sends the resource. It fails when the list
-on the left holds too many elements, written differently even ignoring case, that one value can equal: the numbers
-`"1"`, `"1.0"`, and `"01"` written as strings, a list and the string that spells it, such as `["a"]` and `"[a]"`, lists
-whose strings differ only in case, such as `["a"]` and `["A"]`, which the string `"[a]"` equals, or lists of one object
-whose members come in other orders, so that looking a value up among its elements would take more than 16 steps. Sixteen
-such elements equal to one number reach the limit, whether they are all strings or one of them is the number itself; a
-repeated element counts once, and so do two that differ only in case, such as `"0e1"` and `"0E1"`. Such a value is the
-caller's error when the request carries it: in a token claim that a TOKEN PIP or a built-in subject attribute reads, or
-in a header that a HEADER PIP reads. A value of the resource, the same value against a literal or a value one for every
-resource, and any value under another operator have no such limit. A `check/filter` request has no resource, so it
-compares no value of the resource, and has the limit where the right is another operand that differs per resource: the
-operation, the resource type, a pass of the permission scope, or the answer of a PIP whose call sends the resource. The
-agent answers such a request, `check/resource` in each version and bulk form or `check/filter`, with 400, as it answers
-a malformed body, and logs it at `debug`. The value is one for every item of a bulk request, so the whole request fails.
-The `message` of the response names the operand and up to four of the spellings that compare equal, each once and cut to
-40 bytes, then the count of the other spellings, as in `the value of subject.t, whose elements "1", "1.0", "01", "1e0",
-and 12 more compare equal to one value:`, and goes on with:
+operation, the resource type, a pass of the permission scope, or the answer of a PIP whose call sends the resource. It
+fails when the list on the left holds too many elements, written differently even ignoring case, that one value can
+equal: the numbers `"1"`, `"1.0"`, and `"01"` written as strings, a list and the string that spells it, such as `["a"]`
+and `"[a]"`, lists whose strings differ only in case, such as `["a"]` and `["A"]`, which the string `"[a]"` equals, or
+lists of one object whose members come in other orders, so that looking a value up among its elements would take more
+than 16 steps. Sixteen such elements equal to one number reach the limit, whether they are all strings or one of them
+is the number itself; a repeated element counts once, and so do two that differ only in case, such as `"0e1"` and
+`"0E1"`. Such a value is the caller's error when the request carries it: in a token claim that a TOKEN PIP or a
+built-in subject attribute reads, or in a header that a HEADER PIP reads. A value of the resource, the same value
+against a literal or a value one for every resource, and any value under another operator have no such limit. A
+`check/filter` request has no resource, so it compares no value of the resource, and has the limit where the right is
+another operand that differs per resource: the operation, the resource type, a pass of the permission scope, or the
+answer of a PIP whose call sends the resource. The agent answers such a request, `check/resource` in each version and
+bulk form or `check/filter`, with 400, as it answers a malformed body, and logs it at `debug`. The value is one for
+every item of a bulk request, so the whole request fails. The `message` of the response names the operand and up to
+four of the spellings that compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in
+`the value of subject.t, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one value:`, and goes on
+with:
 
 ```text
 a list holds too many elements that are equal and written differently, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]", so looking a value up among its elements would take more than 16 steps; the limit keeps the cost of a request linear in its size, and writing equal elements the same way, such as "1" everywhere, stays below it
@@ -568,22 +581,14 @@ resources of a bulk request are decided as usual.
 
 A value that a condition reads holds at most 10000 elements: the elements of its lists and the members of its objects,
 counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. Each string, member key, and number in it is at
-most 64 KiB long, and all of them together at most 1 MiB, counted in bytes. To compare a value, the agent builds a
-record that takes about 1.5 KB of memory for each element where the conditions read every index, and several times the
-bytes of each string, member key, and number. Within the three limits the largest record measured, of 10000 strings
-of 100 bytes, keeps about 18 MB and takes 34 MB while it is built. 10000 UUIDs take about 360 KB of the 1 MiB. The
-limits are the same wherever the value comes from. They also apply to the roles of the token where a simplified policy
-names a role, as they do where a condition reads `subject.roles`.
-
-The limits bound each value, not the request: a condition that reads several values of the request can take that
-memory for each of them.
+most 64 KiB long, and all of them together at most 1 MiB, counted in bytes. A list of 10000 UUIDs uses about 360 KB
+of the 1 MiB. Comparing values can take much more memory than their text. With every index in use, a list of 10000
+distinct numeric strings such as `"0.0"` through `"9999.0"` kept about 26 MiB in a measurement of one record and its
+Rego value. Each value a condition reads can cost that much. The same limits apply to the roles of the token when a
+simplified policy names a role and when a condition reads `subject.roles`.
 
 A value the request carries over any of the limits, in the body, a token claim, or a header, fails the request with 400,
 as a malformed body does, and one such item refuses a whole bulk request.
-The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
-internal `/health` lists the fault. A request that needs that default reads a failed source. An explicit header or
-claim within the limits still works. Shorten the default in the declaration to restore the fallback.
-
 The `message` of the response names the operand, as in:
 
 ```text
@@ -607,6 +612,17 @@ value too big to look up
 ([The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number)). The refusal
 counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_value`, and writes a warning that names
 the limit.
+
+The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
+internal `/health` lists the fault. A request that needs that default reads a failed source. An explicit header or
+claim within the limits still works. Shorten the default in the declaration to restore the fallback.
+
+### The size of a filter
+
+`check/filter` allows up to 1 MiB of UTF-8 text for each predicate after substitution and for each dialect of the
+combined filter. Two dialects can each use the full 1 MiB. The same limit applies separately to the compact JSON of
+`customFilterCondition`, before HTML escaping. If any one limit is exceeded, the result is `DENY` for the whole
+filter. The agent never returns a truncated condition.
 
 ### The memory of the answers of a request
 

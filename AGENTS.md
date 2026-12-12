@@ -19,7 +19,7 @@ The indexes of a record (`internal/regogen`) take every string, integer, and dee
 record of a list of short strings keeps over 100 times the list's bytes in heap, and a copy per index multiplies that.
 `TestTheFieldsOfARecordHoldEachTextInOneTerm` fails when an index builds its own term for a text another one holds.
 
-The Limits section of `components/authz-agent/README.md` lists every limit a client or an operator meets. A new limit is a named constant whose doc comment ends with the sentence `The Limits section of components/authz-agent/README.md lists this limit.`, and a row of that table names the constant and its value. `go test .` at the module root fails when the two disagree.
+The Limits section of `components/authz-agent/README.md` lists every limit a client or an operator meets. A new limit is a named constant whose doc comment ends with the sentence `The Limits section of components/authz-agent/README.md lists this limit.`, and a row in one of the tables in that section names the constant and its value. `go test .` at the module root fails when the two disagree.
 It also fails when a constant named `max…`, `Max…`, or `Default…Timeout` has neither the sentence nor an entry with its reason in `notListed` of `limits_test.go`.
 
 A test that measures how that cost grows with the size of the input builds only under `//go:build unix && complexity`.

@@ -143,8 +143,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | Runtime auth compatibility | `P0` | Keycloak-issued token flow, OIDC discovery bootstrap, `Authorization` admission token and `Incoming-Token` subject token, admission `401` mapping, deterministic DENY reasons, policies pulled from the policy source | the kind harness under `test/k8s/` via `make e2e` |
 | Public route wiring | `P1` | Per-route request and response translation, public non-exposure of `/authorize` and `/access/v1/authorize`, malformed body handling, query/header propagation | Runtime stack checks on kind (`test/k8s/`) |
 | Simplified policy compatibility | `P1` | Policies without a condition, explicit-role wildcard targets `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL`, malformed entries | Go tests of `internal/regogen` |
-| Deferred legacy v1 bulk operations and preview APIs | `Deferred` | Historical baseline only: `/access/v1/check/resource/bulk/operations` and `/preview/v1/check/resource/bulk/operations` are not implemented in the current repository snapshot and currently return `404`; no active implementation handover exists | Runtime `404` assertions only |
-| Deferred legacy v2 APIs and `/api-version` | `Deferred` | Historical baseline only: `/access/v2/check/resource`, `/access/v2/check/resource/bulk/operations`, `/preview/v2/check/resource/bulk/operations`, `/access/v2/check/filter`, and `/api-version` are not implemented in the current repository snapshot and currently return `404`; no active implementation handover exists | Runtime `404` assertions only |
+| Bulk operations and preview | `P1` | Both versions of `/access` and `/preview` map each resource and operation to a decision | Go tests of `components/authz-agent/internal/server` and runtime checks |
+| Legacy v2 and API version | `P1` | Resource and filter requests, static response of `GET /api-version` | Runtime route checks |
 | Large-input and resilience checks | `P2` | Large bulk payloads, large simplified policy import, duplicate IDs, empty optional resource objects, startup failure when authn data is missing | Dedicated regression suite |
 
 ## Required Test Cases By Contract Area
@@ -153,7 +153,9 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 
 - Each item of a request gets `ALLOW` or `DENY` from the module of the request's tenant.
 - Multi-resource response preserves request order.
-- A tenant with no published policies denies every item with the reason `no policies are published for tenant <id>`, unless the agent refuses the subject token's `realm_access.roles`; then every item gets the reason of that refusal instead.
+- A tenant with no published policies denies every item with the reason `no policies are published for tenant <id>`,
+  unless the agent refuses the subject token's `realm_access.roles`; then every item gets the reason of that refusal
+  instead.
 - The policies of one tenant never decide a request of another tenant.
 - Malformed payloads are rejected deterministically.
 
@@ -185,11 +187,12 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - `userId` compatibility path remains isolated and must be covered explicitly if a future handover activates it.
 - Error responses keep the legacy-compatible `{ "message": "..." }` shape where required.
 
-### 3. Deferred Legacy v1/v2 Bulk Operation APIs
+### 3. Bulk operations, preview and v2 routes
 
-- The historical baseline includes v1 bulk-operations/preview routes and v2 routes, but they are not implemented in the current repository snapshot.
-- Current runtime behavior for these endpoints is `404`, and runtime route-security coverage asserts that absence explicitly.
-- No active committed implementation handover currently exists for these deferred endpoints.
+- Check each resource and operation on the v1 and v2 `check/resource/bulk/operations` routes under both `/access`
+  and `/preview`.
+- Check the resource and filter responses on `/access/v2/check/resource` and `/access/v2/check/filter`.
+- Verify the static response of `GET /api-version`.
 
 ### 4. Authentication and Token Source
 
@@ -199,12 +202,14 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - Valid `Authorization` + invalid subject token returns `200` with a denial.
 - Missing token returns `401` unless anonymous mode is explicitly allowed.
 - An object-form `subject` in the decision input is rejected.
-- Authorization roles are derived only from `realm_access.roles`; non-realm claims like `groups`, `authorities`, direct `roles`, and `resource_access.*.roles` are ignored.
+- Authorization roles are derived only from `realm_access.roles`; non-realm claims like `groups`, `authorities`, direct
+  `roles`, and `resource_access.*.roles` are ignored.
 
 ### 5. Simplified Policy Compatibility
 
 - A policy with only `roles/resourceType/operation` allows its target with no condition.
-- Explicit-role wildcard policies `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL` remain supported and produce unconditional access within their declared scope.
+- Explicit-role wildcard policies `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL` remain supported and produce
+  unconditional access within their declared scope.
 - A malformed simplified policy is left out of its tenant and listed under `dropped` in the internal `/health`.
 - Real sample fixtures (from the internal source repository) stay loadable.
 
@@ -216,7 +221,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - The agent pulls the policies and PIPs the suite uploads to the `authz-policy-admin` stub.
 - OIDC discovery bootstrap populates runtime authn data before compatibility checks run.
 - The public surface answers every supported check route with the decision of the tenant's generated policies.
-- `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses a payload of 1001 items with `400`.
+- `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses
+  a payload of 1001 items with `400`.
 
 ## Minimum CI Gate
 
@@ -230,23 +236,3 @@ The minimum CI gate for compatibility-sensitive changes should run:
 For running the runtime suite locally on a clean machine — prerequisites, the
 images the stack needs, ports, target platform, and troubleshooting — see
 [docs/local-integration-tests.md](../docs/local-integration-tests.md).
-
-If deferred legacy endpoints are explicitly brought back into active scope in a future handover, the runtime gate should be expanded together with that implementation to cover:
-
-1. `GET /api-version`
-2. V1 bulk-operations and preview endpoints
-3. V2 resource, bulk-operations, preview, and filter endpoints
-
-## Current Gap Summary
-
-The repository already has a solid baseline for:
-
-- the decision of the generated policies;
-- policy language coverage;
-- token verification and subject normalization;
-- runtime auth precedence checks for `/access/v1/check/resource`.
-
-The main recommended additions are:
-
-- continued hardening of the already implemented surface as behavior evolves;
-- deferred legacy endpoints only if a future handover explicitly brings them back into active implementation scope.
