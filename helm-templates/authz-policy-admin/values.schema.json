@@ -156,7 +156,7 @@
       "$id": "#/properties/LOG_LEVEL",
       "type": "string",
       "title": "The LOG_LEVEL schema",
-      "description": "Root log level of the service, passed to the container as LOGGING_LEVEL_ROOT",
+      "description": "Root log level of the service, passed to the container as LOG_LEVEL",
       "default": "info",
       "examples": [
         "info",
@@ -174,13 +174,16 @@
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_PORT",
       "type": "integer",
       "title": "The AUTHZ_POLICY_ADMIN_PORT schema",
-      "description": "HTTP port of the stub, used for the container port and the Service port",
+      "description": "HTTP port of the stub, used for the container port and the Service port; any port but 8181, which the internal port of the probes and metrics takes",
       "default": 18090,
       "examples": [
         18090
       ],
       "minimum": 1,
-      "maximum": 65535
+      "maximum": 65535,
+      "not": {
+        "const": 8181
+      }
     },
     "AUTHZ_POLICY_ADMIN_DATA_DIR": {
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_DATA_DIR",
