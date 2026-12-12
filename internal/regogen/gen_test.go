@@ -4145,7 +4145,7 @@ func TestAJSONPathOperandIsReadFromTheResource(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Generate: %v", err)
 					}
-					if !strings.Contains(m.Text, "nc.resource_path(input.resource") {
+					if !strings.Contains(m.Text, "nc.resource_path(") {
 						t.Fatalf("the module does not read the path through nc.resource_path:\n%s", m.Text)
 					}
 					if evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc", Resource: doc, HasResource: doc != nil}}) {

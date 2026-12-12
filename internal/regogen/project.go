@@ -214,8 +214,6 @@ type Input struct {
 	// reference ID; ScopeFailed is [Scope.Failed].
 	Passes      []map[string]Record
 	ScopeFailed bool
-	resource    jsonvalue.Value
-	docs        *regobuiltins.Documents
 	refs        []*Ref
 	// selections holds the value at each lazily read path of resource,
 	// which [Input.checkPaths] selected to count its elements and from which
@@ -681,12 +679,12 @@ type pathKey struct {
 // record of a path only where evaluation reaches it, so without the check an
 // alternative of an OR ahead of it would decide whether the request fails. A
 // path is a value per item, so no index of it is too big to look up.
-func (in *Input) checkPaths() error {
+func (in *Input) checkPaths(resource jsonvalue.Value) error {
 	for _, r := range in.refs {
 		if r.Path == "" {
 			continue
 		}
-		v := selection(in.resource, r.sel)
+		v := selection(resource, r.sel)
 		if over := overLimits(v.Value, recordLimits); over != withinLimits {
 			big := Record{State: string(v.State), TooBig: true}
 			big.tooBig.over = over
@@ -1007,12 +1005,9 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
 	m = m.ForBodies([]Body{req.Body})
-	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments(),
+	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs,
 		refused: &refusals{},
 		records: &records{}}
-	if req.Body.HasResource {
-		in.resource = req.Body.Resource
-	}
 	if m.readsRoles {
 		if err := checkRoles(req.Roles); err != nil {
 			return nil, err
@@ -1047,10 +1042,8 @@ func Project(m *Module, req Request) (*Input, error) {
 		}
 		in.Records[r.ID] = rec
 	}
-	if req.Body.HasResource {
-		if err := in.checkPaths(); err != nil {
-			return nil, err
-		}
+	if err := in.checkPaths(req.Body.Resource); err != nil {
+		return nil, err
 	}
 	if m.Iterates {
 		if req.Scope == nil {
@@ -1209,9 +1202,8 @@ func (r Record) term() *ast.Term {
 
 // Value returns the input as a Rego value: the maps [recordFields] from a
 // reference ID to a field of its record, then folded_roles, m2m,
-// subject_groups, scope_passes (the passes, each with the same maps of its
-// pass values), scope_failed, for a module with a lazily read resource path
-// resource, the document, and for a module with a GENERAL or FILTERED PIP
+// subject_groups, scope_passes (only the fields read of the pass values),
+// scope_failed, and for a module with a GENERAL or FILTERED PIP
 // pip_requests, the requests of its calls. A network PIP's record is not in
 // it: its function pip_<Var> returns it. The input of an item of a bulk
 // request also holds shared_passes, true, where the module has rules the
@@ -1228,24 +1220,10 @@ func (in *Input) Value() ast.Value {
 	for _, kv := range in.subjectMembers() {
 		o.Insert(kv[0], kv[1])
 	}
-	if in.resourceMember() {
-		res := ast.NullTerm()
-		if in.resource != nil {
-			// a jsonvalue.Value always has a term
-			res, _ = in.docs.Term(in.resource)
-		}
-		o.Insert(strTerm(memberResource), res)
-	}
 	if in.calls != nil {
 		o.Insert(strTerm(memberPIPRequests), ast.NewTerm(in.calls))
 	}
 	return o
-}
-
-// resourceMember reports whether the input carries the member resource: the
-// module reads a resource path lazily.
-func (in *Input) resourceMember() bool {
-	return slices.ContainsFunc(in.refs, func(r *Ref) bool { return r.Path != "" })
 }
 
 // subjectMembers returns the members folded_roles, m2m, subject_groups,
@@ -1332,7 +1310,6 @@ const (
 	// memberSharedPass names, in the input of the query of the passes the
 	// items of a bulk request share, the one rule it decides.
 	memberSharedPass  = "shared_pass"
-	memberResource    = "resource"
 	memberPIPRequests = "pip_requests"
 )
 

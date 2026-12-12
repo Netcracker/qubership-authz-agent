@@ -21,8 +21,8 @@ import (
 type inputKey struct{}
 
 // Context returns ctx with in; evaluate the module's query with it. Four
-// functions read in from it: nc.resource_path, to find input.resource as the
-// document it was built from; [answerRecord], to share the record of a
+// functions read in from it: nc.resource_path, to read a selection of the
+// resource; [answerRecord], to share the record of a
 // source's answer among the items of a bulk request; nc.list.compare, to
 // share a list comparison among those items; and nc.bulk.pass, to read the
 // answer of an iterate pass those items share.
@@ -33,5 +33,5 @@ type inputKey struct{}
 // uncounted.
 func (in *Input) Context(ctx context.Context) context.Context {
 	in.refused.note(ctx)
-	return context.WithValue(in.docs.Context(ctx), inputKey{}, in)
+	return context.WithValue(ctx, inputKey{}, in)
 }

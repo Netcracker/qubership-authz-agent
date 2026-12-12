@@ -67,7 +67,7 @@ type Ref struct {
 	// pass of input.scope_passes, not in the input itself.
 	Pass bool
 	// Path is the resource path of a reference read lazily, with Network
-	// set: nc.resource_path(input.resource, Path) returns its record.
+	// set: nc.resource_path(Path, read) returns its record.
 	Path string
 	// pip is the declaration of a GENERAL or FILTERED PIP, whose record the
 	// function pip_<Var> of the module returns, pipPath the path [pipPath]

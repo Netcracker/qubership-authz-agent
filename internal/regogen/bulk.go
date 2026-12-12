@@ -249,8 +249,7 @@ func (b *records) first(k string) bool {
 }
 
 // resourceView is what the items of a bulk request derive from one decoded
-// resource: the records of the resource operands, the term of the member
-// resource, the records of the lazily read paths, and the requests of the
+// resource: the records of the resource operands, the records of the lazily read paths, and the requests of the
 // GENERAL and FILTERED PIPs and of the entitlements service. The items whose
 // bodies carry the same decoded value share one view, so what it holds is
 // derived once per request, not once per item.
@@ -259,19 +258,9 @@ type resourceView struct {
 	// records holds the record of each resource operand read by the item, by
 	// reference ID; err is the first error a record or a lazily read path
 	// gave, which fails every item that carries the resource.
-	records map[string]Record
-	err     error
-	// term is the member resource, which [resourceView.memberTerm] builds in
-	// docs at the first item evaluated, on that item's worker.
-	termOnce sync.Once
-	term     *ast.Term
-	docs     *regobuiltins.Documents
-	// paths holds the record of each lazily read path, which path builds at
-	// its first nc.resource_path call. selections holds the value the view
-	// selected at each path ([Input.checkPaths]). pathsMu guards paths, since the
-	// items are evaluated concurrently.
-	pathsMu    sync.Mutex
-	paths      map[pathKey]*ast.Term
+	records    map[string]Record
+	err        error
+	paths      *pathRecords
 	selections map[string]Resolved
 	// calls is the [Input] member of the same name, which
 	// [resourceView.setCalls] builds at the first item that carries the
@@ -334,12 +323,12 @@ func (b *Bulk) view(res jsonvalue.Value, refs []*Ref) *resourceView {
 }
 
 func (b *Bulk) newView(res jsonvalue.Value, refs []*Ref) *resourceView {
-	v := &resourceView{resource: res, docs: regobuiltins.NewDocuments(), records: map[string]Record{}}
-	probe := &Input{resource: res, refs: refs, refused: b.in.refused}
-	if v.err = probe.checkPaths(); v.err != nil {
+	v := &resourceView{resource: res, records: map[string]Record{}}
+	probe := &Input{refs: refs, refused: b.in.refused}
+	if v.err = probe.checkPaths(res); v.err != nil {
 		return v
 	}
-	v.paths, v.selections = map[pathKey]*ast.Term{}, probe.selections
+	v.paths, v.selections = probe.paths, probe.selections
 	body := Body{Resource: res, HasResource: true}
 	for _, r := range refs {
 		if !resourceOperand(r) {
@@ -353,38 +342,6 @@ func (b *Bulk) newView(res jsonvalue.Value, refs []*Ref) *resourceView {
 		v.records[r.ID] = rec
 	}
 	return v
-}
-
-// memberTerm returns the term of the view's resource. Every item reads its
-// docs only after this call, so no query reads them while they are built.
-func (v *resourceView) memberTerm() *ast.Term {
-	v.termOnce.Do(func() {
-		// a jsonvalue.Value always has a term
-		v.term, _ = v.docs.Term(v.resource)
-	})
-	return v.term
-}
-
-// path returns the record of the lazily read path p of the view's resource
-// as read reads it, built at its first call.
-func (v *resourceView) path(p string, read fieldSet) (*ast.Term, error) {
-	v.pathsMu.Lock()
-	defer v.pathsMu.Unlock()
-	k := pathKey{p, read}
-	if r, ok := v.paths[k]; ok {
-		return r, nil
-	}
-	var r *ast.Term
-	var err error
-	if sel, ok := v.selections[p]; ok {
-		r, err = selectedPathRecord(sel, p, read)
-	} else {
-		r, err = jsonPathRecord(v.resource, p, read)
-	}
-	if err == nil {
-		v.paths[k] = r
-	}
-	return r, err
 }
 
 // setCalls sets the requests of the PIPs of in, the input of an item that
@@ -624,19 +581,18 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		failed:        slices.Clip(b.in.failed),
 		refused:       b.in.refused,
 		refs:          refs,
-		docs:          regobuiltins.NewDocuments(),
 		bulk:          b,
 	}
 	if body.HasResource {
-		in.resource = body.Resource
-		if in.view = b.view(body.Resource, refs); in.view != nil {
-			if in.view.err != nil {
-				return nil, in.view.err
-			}
-			in.docs = in.view.docs
-		} else if err := in.checkPaths(); err != nil {
-			return nil, err
+		in.view = b.view(body.Resource, refs)
+	}
+	if in.view != nil {
+		if in.view.err != nil {
+			return nil, in.view.err
 		}
+		in.paths, in.selections = in.view.paths, in.view.selections
+	} else if err := in.checkPaths(body.Resource); err != nil {
+		return nil, err
 	}
 	for _, r := range in.refs {
 		if !itemOperand(r) {
@@ -701,17 +657,6 @@ func (b *Bulk) value(in *Input) ast.Value {
 	}
 	if in.calls != nil {
 		o.Insert(strTerm(memberPIPRequests), ast.NewTerm(in.calls))
-	}
-	if in.resourceMember() {
-		res := ast.NullTerm()
-		switch {
-		case in.view != nil:
-			res = in.view.memberTerm()
-		case in.resource != nil:
-			// a jsonvalue.Value always has a term
-			res, _ = in.docs.Term(in.resource)
-		}
-		o.Insert(strTerm(memberResource), res)
 	}
 	return o
 }

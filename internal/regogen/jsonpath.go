@@ -27,33 +27,19 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// A resource path with brackets, .., *, ?, or a call (kind res:jsonpath) and
-// without one dot at its end is read lazily: the clause that reads it binds
-// the rule path_<var>, the record that nc.resource_path(input.resource, path,
-// read) returns with the fields the module reads. The projection selects
-// every such path of the resource before the query, so a value too big to
-// compare fails the request whichever clauses run, and nc.resource_path
-// builds the record from the value selected, where evaluation reaches it. A
-// path the projection did not select, such as one over a request without a
-// resource, nc.resource_path selects itself. Any other resource path is in
-// the input before the query.
+// The projection checks every selected value before evaluation. A clause
+// that needs the value asks for its record by path. No query needs a second
+// copy of the document just to identify the selection.
 
 // JSONPathDecl declares nc.resource_path as generated modules call it.
 var JSONPathDecl = &ast.Builtin{
 	Name: "nc.resource_path",
-	Decl: types.NewFunction(types.Args(types.Named("doc", types.A), types.Named("path", types.S),
+	Decl: types.NewFunction(types.Args(types.Named("path", types.S),
 		types.Named("read", types.N)),
 		types.Named("record", types.NewObject(nil, types.NewDynamicProperty(types.S, types.A)))),
 }
 
-// Builtins returns the built-in functions a generated module calls: those of
-// [regobuiltins]; nc.resource_path, which [JSONPathRecord] answers, and which
-// one query calls once per path; nc.pip.record, which reads the response of a
-// GENERAL or FILTERED PIP into its record; nc.ent.record, which reads the
-// answer of the entitlements service; nc.list.compare, which answers a
-// comparison of two lists the items of a bulk share; and nc.bulk.pass, which
-// answers a rule over iterate passes the items of a bulk share
-// ([Bulk.SharePasses]).
+// Builtins returns the built-in functions a generated module calls.
 func Builtins() []func(*rego.Rego) {
 	return append(regobuiltins.Options(), pipRecordFunction(), jsonPathFunction(), entRecordFunction(),
 		listCompareFunction(), bulkPassFunction())
@@ -62,21 +48,15 @@ func Builtins() []func(*rego.Rego) {
 // pathText returns the rule that holds the record of the lazily read
 // resource path of r.
 func pathText(r *Ref) string {
-	return fmt.Sprintf("path_%s := r if r := nc.resource_path(input.%s, %s, %d)\n\n", r.Var, memberResource,
+	return fmt.Sprintf("path_%s := r if r := nc.resource_path(%s, %d)\n\n", r.Var,
 		lit(r.Path), r.read)
 }
 
-// jsonPathFunction is the implementation of nc.resource_path. It builds the
-// record of a path from the value the projection selected, and keeps it in
-// the request's [Input], or for an item of a bulk request in the item's
-// resourceView, which the items that share the resource share. A path the
-// projection did not select it keeps in the query's built-in cache by the
-// identity of the document, the path, and the fields read. OPA's Memoize
-// would key the cache by the text of the arguments, which prints the whole
-// resource on every call.
+// jsonPathFunction builds each requested record once across the queries
+// for one resource, including the operations that share a bulk view.
 func jsonPathFunction() func(*rego.Rego) {
-	return rego.Function3(&rego.Function{Name: JSONPathDecl.Name, Decl: JSONPathDecl.Decl},
-		func(bctx rego.BuiltinContext, doc, path, read *ast.Term) (*ast.Term, error) {
+	return rego.Function2(&rego.Function{Name: JSONPathDecl.Name, Decl: JSONPathDecl.Decl},
+		func(bctx rego.BuiltinContext, path, read *ast.Term) (*ast.Term, error) {
 			p, ok := path.Value.(ast.String)
 			if !ok {
 				return nil, errNotAPath
@@ -89,41 +69,15 @@ func jsonPathFunction() func(*rego.Rego) {
 			if !ok {
 				return nil, errNotAFieldSet
 			}
-			// the module passes input.resource, whose paths the projection
-			// has selected already
-			if in, ok := bctx.Context.Value(inputKey{}).(*Input); ok {
-				// the items of a bulk request that share the resource share
-				// its records too
-				if v := in.view; v != nil && doc.Value == v.memberTerm().Value {
-					return v.path(string(p), fieldSet(fs))
-				}
-				if s, ok := in.selections[string(p)]; ok {
-					return in.path(s, string(p), fieldSet(fs))
-				}
+			in, ok := bctx.Context.Value(inputKey{}).(*Input)
+			if !ok {
+				return nil, rego.NewHaltError(pathError("nc.resource_path: missing projection"))
 			}
-			// a key holds an object or a list, whose identity is a pointer;
-			// another value, such as null, is not looked up
-			cached := bctx.Cache != nil
-			switch doc.Value.(type) {
-			case *ast.Array, ast.Object:
-			default:
-				cached = false
+			sel, selected := in.selections[string(p)]
+			if !selected {
+				return nil, nil
 			}
-			key := jsonPathKey{doc.Value, string(p), fieldSet(fs)}
-			if cached {
-				if r, ok := bctx.Cache.Get(key); ok {
-					return r.(*ast.Term), nil
-				}
-			}
-			d, err := regobuiltins.JSONOf(bctx, doc)
-			if err != nil {
-				return nil, err
-			}
-			r, err := jsonPathRecord(d, string(p), fieldSet(fs))
-			if err == nil && cached {
-				bctx.Cache.Put(key, r)
-			}
-			return r, err
+			return in.path(sel, string(p), fieldSet(fs))
 		})
 }
 
@@ -149,14 +103,6 @@ func (in *Input) path(sel Resolved, p string, read fieldSet) (*ast.Term, error) 
 		c.m[k] = r
 	}
 	return r, err
-}
-
-// jsonPathKey keys a record of nc.resource_path in the query's built-in
-// cache.
-type jsonPathKey struct {
-	doc  ast.Value
-	path string
-	read fieldSet
 }
 
 // Capabilities returns the capabilities of [regobuiltins] with

@@ -884,3 +884,41 @@ func TestTheItemsOfABulkRequestShareTheRequestOfAPIPThatReadsNoPartOfThem(t *tes
 			shared, own, items[0].calls)
 	}
 }
+
+// The selected value, including a null or absent value, suffices for both
+// the single query and every operation that shares the resource.
+func TestAPathNeedsNoCopyOfTheResourceInRego(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a[0] == 'x'"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBulk(m, Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		doc   string
+		allow bool
+	}{
+		{`{"a":["x"],"unused":[1,2]}`, true}, {`{"a":[null]}`, false}, {`{}`, false}, {`null`, false},
+	} {
+		t.Run(tc.doc, func(t *testing.T) {
+			body, err := ReadBody([]byte(`{"operation":"read","type":"doc","resource":` + tc.doc + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			alone, err := Project(m, Request{Body: body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, in := range []*Input{alone, bulkItem(t, b, body), bulkItem(t, b, body)} {
+				if got := in.Value().(ast.Object).Get(ast.StringTerm("resource")); got != nil {
+					t.Error("input carries a copy of the resource")
+				}
+				if got := evalInput(t, m, in, "allow"); got != tc.allow {
+					t.Errorf("allow = %v, want %v", got, tc.allow)
+				}
+			}
+		})
+	}
+}
