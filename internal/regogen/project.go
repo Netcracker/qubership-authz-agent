@@ -361,34 +361,27 @@ var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal a
 	"keeps the cost of a request linear in its size, and writing equal elements the same way, such as \"1\" "+
 	"everywhere, stays below it", maxLookup)
 
-// maxValueElements bounds the elements of one value that a record is built
-// of: the elements of its lists and the members of its objects, counted at
-// every level of nesting. A record keeps several terms for each element, about
-// 1.5 KB in all where the module reads every index, so without the bound a
-// request body or a PIP answer of a few MiB would build a record of
-// gigabytes. maxTextBytes and maxValueText bound the memory that grows with
-// the bytes of its texts. A subject's 1200 permissions stay far below
-// maxValueElements.
+// maxValueElements bounds the total number of list elements and object
+// members at all levels of one value. With all indexes in use, a record
+// and its Rego value for 10000 distinct numeric strings such as "0.0"
+// through "9999.0" kept about 26 MiB. A subject's 1200 permissions fit
+// well below this limit. [maxTextBytes] and [maxValueText] bound the
+// size of the texts in the record.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxValueElements = 10000
 
-// maxTextBytes bounds the bytes of each string, member key, and number of a
-// value that a record is built of. A record keeps the text of an element
-// several times over, in its terms and in the keys of its indexes, so a
-// record took about 7 times the bytes of one long string at its peak.
-// Conditions compare names, identifiers, and codes, which stay far below it.
+// maxTextBytes limits each string, member key and number in a value to
+// 64 KiB (65536 bytes). Several indexes may hold a copy of the text,
+// such as the exact and case-folded forms of a string.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxTextBytes = 64 << 10
 
-// maxValueText bounds the bytes of all the strings, member keys, and numbers
-// of a value that a record is built of, counted at every level of nesting.
-// Without it, a value within maxValueElements and maxTextBytes, such as
-// 10000 strings of 3 KiB, built a record that kept about 151 MB and
-// allocated 401 MB; at the bound the worst shape measured, 10000
-// strings of 100 bytes, keeps about 18 MB and allocates 34 MB. 10000 UUIDs
-// take about 360 KB of it.
+// maxValueText limits all strings, member keys and numbers in one value
+// to a total of 1 MiB (1048576 bytes), counting every level of nesting.
+// Even a value within [maxValueElements] and [maxTextBytes] can hold
+// 10000 strings of 3 KiB. A list of 10000 UUIDs uses about 360 KB.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxValueText = 1 << 20

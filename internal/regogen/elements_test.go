@@ -495,47 +495,60 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 		}
 		return roles
 	}
+	checkUnused := func(t *testing.T, roles []string) {
+		t.Helper()
+		body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z"}}`))
+		if err != nil {
+			t.Fatalf("ReadBody: %v", err)
+		}
+		other := Request{Body: body, Roles: roles, Values: map[string]Resolved{}}
+		ignores.Resolve(body, other.Values)
+		if _, err := Project(ignores, other); err != nil {
+			t.Errorf("Project of a module that reads no role: %v, want no error", err)
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		roles []string
-		want  error
 	}{
-		{"10000 roles", many, nil},
-		{"10001 roles", append(slices.Clone(many), "x"), errTooManyElements},
-		{"a role of 65536 bytes", []string{"reader", long}, nil},
-		{"a role of 65537 bytes", []string{"reader", long + "y"}, errTextTooLong},
-		{"roles of 1 MiB in all", rolesOf(1 << 20), nil},
-		{"roles of 1 MiB and 1 byte in all", rolesOf(1<<20 + 1), errTooMuchText},
+		{"10000 roles", many},
+		{"a role of 65536 bytes", []string{"reader", long}},
+		{"roles of 1 MiB in all", rolesOf(1 << 20)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: tc.roles,
 				Values: map[string]Resolved{}}
 			in, err := Project(reads, req)
-			if tc.want == nil {
-				if err != nil {
-					t.Fatalf("Project: %v, want no error", err)
-				}
-				if got := evalInput(t, reads, in, "allow"); got != true {
-					t.Errorf("allow = %v, want true: the roles hold reader", got)
-				}
-			} else {
-				if !errors.Is(err, tc.want) {
-					t.Fatalf("Project: err = %v, want %v", err, tc.want)
-				}
-				var br *badrequest.Error
-				if !errors.As(err, &br) || !strings.HasPrefix(br.Message, "the value of subject.roles: ") {
-					t.Errorf("Project: err = %#v, want a *badrequest.Error about subject.roles", err)
-				}
-			}
-			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"c": "z"}}`))
 			if err != nil {
-				t.Fatalf("ReadBody: %v", err)
+				t.Fatalf("Project: %v, want no error", err)
 			}
-			other := Request{Body: body, Roles: tc.roles, Values: map[string]Resolved{}}
-			ignores.Resolve(body, other.Values)
-			if _, err := Project(ignores, other); err != nil {
-				t.Errorf("Project of a module that reads no role: %v, want no error", err)
+			if got := evalInput(t, reads, in, "allow"); got != true {
+				t.Errorf("allow = %v, want true: the roles hold reader", got)
 			}
+			checkUnused(t, tc.roles)
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		roles []string
+		want  error
+	}{
+		{"10001 roles", append(slices.Clone(many), "x"), errTooManyElements},
+		{"a role of 65537 bytes", []string{"reader", long + "y"}, errTextTooLong},
+		{"roles of 1 MiB and 1 byte in all", rolesOf(1<<20 + 1), errTooMuchText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: tc.roles,
+				Values: map[string]Resolved{}}
+			_, err := Project(reads, req)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Project: err = %v, want %v", err, tc.want)
+			}
+			var br *badrequest.Error
+			if !errors.As(err, &br) || !strings.HasPrefix(br.Message, "the value of subject.roles: ") {
+				t.Errorf("Project: err = %#v, want a *badrequest.Error about subject.roles", err)
+			}
+			checkUnused(t, tc.roles)
 		})
 	}
 }
@@ -546,7 +559,7 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 // different values one element. A spelling of 64 KiB is still the repeat of
 // a shorter one.
 func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
-	long := jsonvalue.Number("1." + strings.Repeat("0", 64<<10))
+	long := jsonvalue.Number("1." + strings.Repeat("0", 64<<10-1))
 	for _, l := range [][]jsonvalue.Value{{jsonvalue.Number("1"), long}, {long, jsonvalue.Number("1")}} {
 		if got := dedupe(l); len(got) != 2 {
 			t.Errorf("dedupe([%.6s…, %.6s…]) kept %d elements, want 2", l[0], l[1], len(got))
@@ -555,7 +568,7 @@ func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 	if pyKey(jsonvalue.Number("1")) == pyKey(long) {
 		t.Errorf("pyKey(1) = pyKey(1.000…), want them to differ for a number of more than 65536 bytes")
 	}
-	other := jsonvalue.Number("2." + strings.Repeat("0", 64<<10))
+	other := jsonvalue.Number("2." + strings.Repeat("0", 64<<10-1))
 	if got := dedupe([]jsonvalue.Value{long, other}); len(got) != 2 {
 		t.Errorf("dedupe of two long numbers of different values kept %d elements, want 2", len(got))
 	}
@@ -583,7 +596,7 @@ func TestALongNumberIsNotTheRepeatOfAShortSpelling(t *testing.T) {
 // the same number comes first. Compared, the answer would allow, since the
 // resource holds 1.
 func TestASourceWithALongSpellingOfANumberFailsInEitherOrder(t *testing.T) {
-	long := "1." + strings.Repeat("0", 64<<10)
+	long := "1." + strings.Repeat("0", 64<<10-1)
 	for _, order := range []string{"1, " + long, long + ", 1"} {
 		t.Run("GENERAL "+order[:6], func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
