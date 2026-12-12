@@ -496,3 +496,33 @@ func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T)
 		})
 	}
 }
+
+func TestThePublicPortMatchesTheExactPath(t *testing.T) {
+	app := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(app)
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api-version", http.StatusOK},
+		{"/API-version", http.StatusNotFound},
+		{"/api-version/", http.StatusNotFound},
+	} {
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("GET %s = %d, want %d", tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+func TestBothPortsKeepRequestDataImmutable(t *testing.T) {
+	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		if !cfg.Immutable {
+			t.Errorf("%s port has Immutable=false, want true so request data outlives the Fiber buffer", port)
+		}
+	}
+}
