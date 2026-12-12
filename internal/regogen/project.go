@@ -390,21 +390,21 @@ const maxValueText = 1 << 20
 
 // errTooManyElements fails a request that carries a value of more than
 // maxValueElements elements. [Record.err] wraps it.
-var errTooManyElements = fmt.Errorf("a value a condition reads holds more than %d elements, counting the "+
+var errTooManyElements = fmt.Errorf("holds more than %d elements, counting the "+
 	"elements of nested lists and the members of objects; the limit bounds the memory that comparing a value "+
 	"takes", maxValueElements)
 
 // errTextTooLong fails a request that carries a value with a string, a member
 // key, or a number of more than maxTextBytes bytes. [Record.err] wraps it.
-var errTextTooLong = fmt.Errorf("a value a condition reads holds a string, a member key, or a number of more "+
+var errTextTooLong = fmt.Errorf("holds a string, a member key, or a number of more "+
 	"than %d bytes; the limit bounds the memory that comparing a value takes", maxTextBytes)
 
 // errTooMuchText fails a request that carries a value whose strings, member
 // keys, and numbers take more than maxValueText bytes in all. [Record.err]
 // wraps it.
-var errTooMuchText = fmt.Errorf("a value a condition reads holds more than %d bytes of strings, member keys, "+
+var errTooMuchText = fmt.Errorf("holds more than %d MiB (%d bytes) of strings, member keys, "+
 	"and numbers in all, counting those of nested lists and objects; the limit bounds the memory that "+
-	"comparing a value takes", maxValueText)
+	"comparing a value takes", maxValueText>>20, maxValueText)
 
 // overLimit names the limit of a value that a record is not built of.
 type overLimit int
@@ -632,7 +632,7 @@ func (rec Record) err(name string) error {
 		case overTotal:
 			limit = errTooMuchText
 		}
-		err := fmt.Errorf("the value of %s: %w", name, limit)
+		err := fmt.Errorf("the value of %s %w", name, limit)
 		return &badrequest.Error{Message: err.Error(), Err: err}
 	}
 	if rec.TooBig {
@@ -742,8 +742,8 @@ var refusedValue = map[overLimit]string{
 		"nested lists and the members of objects", maxValueElements) + refusedValueEnd,
 	overText: fmt.Sprintf("a value of the source holds a string, a member key, or a number of more than %d "+
 		"bytes", maxTextBytes) + refusedValueEnd,
-	overTotal: fmt.Sprintf("a value of the source holds more than %d bytes of strings, member keys, and "+
-		"numbers in all", maxValueText) + refusedValueEnd,
+	overTotal: fmt.Sprintf("a value of the source holds more than %d MiB (%d bytes) of strings, member keys, and "+
+		"numbers in all", maxValueText>>20, maxValueText) + refusedValueEnd,
 }
 
 // refusedValueEnd ends each warning of refusedValue.

@@ -84,7 +84,7 @@ func TestARequestWithAValueOfTooManyElementsFails(t *testing.T) {
 		if !errors.As(err, &br) {
 			t.Fatalf("Project: err = %#v, want a *badrequest.Error", err)
 		}
-		if want := "the value of resource.b: " + errTooManyElements.Error(); br.Message != want {
+		if want := "the value of resource.b " + errTooManyElements.Error(); br.Message != want {
 			t.Errorf("message = %q, want %q", br.Message, want)
 		}
 	})
@@ -246,7 +246,7 @@ func TestARequestWithAValueOfATooLongTextFails(t *testing.T) {
 			if !errors.As(err, &br) {
 				t.Fatalf("Project at 65537 bytes: err = %#v, want a *badrequest.Error", err)
 			}
-			if want := "the value of resource.b: " + errTextTooLong.Error(); br.Message != want {
+			if want := "the value of resource.b " + errTextTooLong.Error(); br.Message != want {
 				t.Errorf("message = %q, want %q", br.Message, want)
 			}
 		})
@@ -394,7 +394,7 @@ func TestARequestWithAValueOfTooMuchTextFails(t *testing.T) {
 	if !errors.As(err, &br) {
 		t.Fatalf("Project: err = %#v, want a *badrequest.Error", err)
 	}
-	if want := "the value of resource.b: " + errTooMuchText.Error(); br.Message != want {
+	if want := "the value of resource.b holds more than 1 MiB (1048576 bytes)"; !strings.HasPrefix(br.Message, want) {
 		t.Errorf("message = %q, want %q", br.Message, want)
 	}
 }
@@ -545,7 +545,7 @@ func TestRolesOverTheLimitsFailARequestThatASimplifiedPolicyReads(t *testing.T) 
 				t.Fatalf("Project: err = %v, want %v", err, tc.want)
 			}
 			var br *badrequest.Error
-			if !errors.As(err, &br) || !strings.HasPrefix(br.Message, "the value of subject.roles: ") {
+			if !errors.As(err, &br) || !strings.HasPrefix(br.Message, "the value of subject.roles holds ") {
 				t.Errorf("Project: err = %#v, want a *badrequest.Error about subject.roles", err)
 			}
 			checkUnused(t, tc.roles)

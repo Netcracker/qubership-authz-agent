@@ -592,20 +592,23 @@ as a malformed body does, and one such item refuses a whole bulk request.
 The `message` of the response names the operand, as in:
 
 ```text
-the value of resource.b: a value a condition reads holds more than 10000 elements, counting the elements of nested lists and the members of objects; the limit bounds the memory that comparing a value takes
+the value of resource.b holds more than 10000 elements, counting the elements of nested lists and the members of objects; the limit bounds the memory that comparing a value takes
 ```
 
 or, for a string, a member key, or a number of more than 64 KiB:
 
 ```text
-the value of resource.b: a value a condition reads holds a string, a member key, or a number of more than 65536 bytes; the limit bounds the memory that comparing a value takes
+the value of resource.b holds a string, a member key, or a number of more than 65536 bytes; the limit bounds the memory that comparing a value takes
 ```
 
 or, for more than 1 MiB of strings, member keys, and numbers in all:
 
 ```text
-the value of resource.b: a value a condition reads holds more than 1048576 bytes of strings, member keys, and numbers in all, counting those of nested lists and objects; the limit bounds the memory that comparing a value takes
+the value of resource.b holds more than 1 MiB (1048576 bytes) of strings, member keys, and numbers in all, counting those of nested lists and objects; the limit bounds the memory that comparing a value takes
 ```
+
+For an oversized value in a bulk item, the message starts with its zero-based position, such as `bulk item 1: `.
+All operations of one item have the same position. A value shared by the whole request has no item number.
 
 A value a source gives over a limit does not fail the request: the condition reads its source as failed, as it does a
 value too big to look up
