@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -302,4 +303,27 @@ func TestPIPLog_CountsARefusedAnswerAndWarnsOncePerIntervalAndReason(t *testing.
 	if got := testutil.CollectAndCount(r.calls); got != 1 {
 		t.Errorf("series of authz_agent_pip_calls_total = %d, want 1 (outcome ok)", got)
 	}
+}
+
+func TestPIPLog_RecoveryFollowsTheWarningOfItsSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log records
+		r := NewPIPLog(&log)
+		a := source{tenant: "a", pip: "subject.g"}
+		release := make(chan struct{})
+		go r.failed(a, "status", "status 500", func() string {
+			<-release
+			return "tenant a failed"
+		})
+		synctest.Wait()
+		go r.ok(a)
+		synctest.Wait()
+		r.failed(source{tenant: "b", pip: a.pip}, "status", "status 500", func() string { return "tenant b failed" })
+		close(release)
+		synctest.Wait()
+		if len(log) != 3 || log[0] != "warn: tenant b failed" || log[1] != "warn: tenant a failed" ||
+			!strings.HasPrefix(log[2], `info: PIP "subject.g" of tenant "a"`) {
+			t.Errorf("records = %q, want b's warning, a's warning and a's recovery in that order", log)
+		}
+	})
 }

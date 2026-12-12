@@ -127,6 +127,8 @@ func WithTenant(ctx context.Context, tenant string) context.Context {
 
 // sourceState is what [PIPLog] remembers of one source.
 type sourceState struct {
+	// written closes after the most recently scheduled record is written.
+	written chan struct{}
 	// reported is the way of failing the last record of the source
 	// reported, "" where the last record was a recovery or there is none.
 	reported string
@@ -260,6 +262,21 @@ func (r *PIPLog) state(src source, create bool) *sourceState {
 	return st
 }
 
+// schedule orders the writes of this source by their state transitions.
+// The caller holds the log mutex here and releases it before running the
+// returned function, so another source can log while this one waits.
+func (st *sourceState) schedule(write func()) func() {
+	previous, done := st.written, make(chan struct{})
+	st.written = done
+	return func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		write()
+	}
+}
+
 // ok counts a call of src that succeeded, and writes an informational
 // record where the last record of src reported a failure, at most once per
 // recordInterval.
@@ -274,14 +291,16 @@ func (r *PIPLog) ok(src source) {
 	r.mu.Lock()
 	st := r.state(src, false)
 	now := r.now()
-	write := st != nil && st.reported != "" && now.Sub(st.recovered) >= recordInterval
-	if write {
-		st.reported, st.recovered = "", now
+	if st == nil || st.reported == "" || now.Sub(st.recovered) < recordInterval {
+		r.mu.Unlock()
+		return
 	}
-	r.mu.Unlock()
-	if write {
+	st.reported, st.recovered = "", now
+	write := st.schedule(func() {
 		r.log.Infof("%s: a call succeeded, so the PIP answers again after the failure logged earlier", src)
-	}
+	})
+	r.mu.Unlock()
+	write()
 }
 
 // failed counts a call of src that ended in outcome, and writes the warning
@@ -296,22 +315,17 @@ func (r *PIPLog) failed(src source, outcome, way string, warn func() string) {
 	if warn == nil || r.log == nil {
 		return
 	}
-	if r.due(src, way, true) {
-		r.log.Warnf("%s", warn())
-	}
+	r.warn(src, way, true, func() { r.log.Warnf("%s", warn()) })
 }
 
-// due reports whether a warning of src about way is due: at most one per
-// recordInterval for each way, and past maxWays ways of src one per
-// recordInterval for the rest together; past maxWarned sources a new one
-// gets none. Where report is set, a warning is due only where the last
-// record of src did not report way, and way becomes what it reported.
-func (r *PIPLog) due(src source, way string, report bool) bool {
+// warn writes a warning of src about way when due. A failed call
+// (report true) also changes the state that a recovery clears.
+func (r *PIPLog) warn(src source, way string, report bool, log func()) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	st := r.state(src, true)
 	if st == nil || report && st.reported == way {
-		return false
+		r.mu.Unlock()
+		return
 	}
 	timed := way
 	if _, ok := st.warned[way]; !ok && len(st.warned) >= maxWays {
@@ -319,18 +333,21 @@ func (r *PIPLog) due(src source, way string, report bool) bool {
 	}
 	now := r.now()
 	if last, ok := st.warned[timed]; ok && now.Sub(last) < recordInterval {
-		return false
+		r.mu.Unlock()
+		return
 	}
 	st.warned[timed] = now
 	if report {
 		st.reported = way
 	}
-	return true
+	write := st.schedule(log)
+	r.mu.Unlock()
+	write()
 }
 
 // refused counts what the agent refused of an answer of src for reason,
 // and warns of why at most once per recordInterval for each reason
-// ([PIPLog.due]). The call stays counted ok, and what the last record of src
+// ([PIPLog.warn]). The call stays counted ok, and what the last record of src
 // reported stays as it is: the next ok call is not a recovery, since the
 // call that brought the refused answer was ok too.
 func (r *PIPLog) refused(src source, reason, why string) {
@@ -338,10 +355,9 @@ func (r *PIPLog) refused(src source, reason, why string) {
 		return
 	}
 	r.refusals.WithLabelValues(src.tenant, src.pip, reason).Inc()
-	if r.log == nil || !r.due(src, "refused "+reason, false) {
-		return
+	if r.log != nil {
+		r.warn(src, "refused "+reason, false, func() { r.log.Warnf("%s: %s", src, why) })
 	}
-	r.log.Warnf("%s: %s", src, why)
 }
 
 // Unread says why the caller of a call cannot read the answer of status 200
