@@ -1,0 +1,91 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regogen
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"authz-agent/internal/jsonvalue"
+)
+
+func TestARefusedDefaultDoesNotRefuseTheRequest(t *testing.T) {
+	long := strings.Repeat("x", 65537)
+	for _, decl := range []string{`"pipType":"HEADER","header":"X-H"`, `"pipType":"TOKEN","claim":"h"`} {
+		t.Run(decl, func(t *testing.T) {
+			pip := fmt.Sprintf(`{"name":"subject.h",%s,"defaultValue":%q}`, decl, long)
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.h == 'yes'", pip), table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.Failures) != 1 || m.Failures[0].PIP.String() != "subject.h" || !strings.Contains(m.Failures[0].Reason.String(), "defaultValue") {
+				t.Errorf("load failures = %+v, want one for subject.h defaultValue", m.Failures)
+			}
+			project := func(value string) (*Input, error) {
+				req := Request{Body: Body{ResourceType: "doc", Operation: "read"}}
+				if value != "" {
+					req.Claims = mustDecode(t, fmt.Sprintf(`{"h":%q}`, value)).(*jsonvalue.Object)
+					req.Headers = map[string]string{"x-h": value}
+				}
+				m.ResolveSubject(&req)
+				return Project(m, req)
+			}
+			for _, tc := range []struct{ value, want string }{{"", "unknown"}, {"yes", "permit"}, {"no", "deny"}} {
+				in, err := project(tc.value)
+				if err != nil {
+					t.Errorf("Project(%q) = %v, want a decision", tc.value, err)
+					continue
+				}
+				if got := evalInput(t, m, in, "decision"); got != tc.want {
+					t.Errorf("decision(%q) = %v, want %s", tc.value, got, tc.want)
+				}
+			}
+			if _, err := project(long); !errors.Is(err, errTextTooLong) {
+				t.Errorf("explicit oversized value = %v, want errTextTooLong", err)
+			}
+		})
+	}
+}
+
+func TestTheLoadChecksTheListAndLookupLimitsOfADefault(t *testing.T) {
+	items := make([]string, 10001)
+	for i := range items {
+		items[i] = fmt.Sprint(i)
+	}
+	numbers := make([]string, 16)
+	for i := range numbers {
+		numbers[i] = fmt.Sprintf("0e%d", i)
+	}
+	for _, tc := range []struct {
+		name   string
+		values []string
+		failed bool
+	}{
+		{"10000 items", items[:10000], false}, {"10001 items", items, true}, {"15 spellings", numbers[:15], false}, {"16 spellings", numbers, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pip := fmt.Sprintf(`{"name":"subject.h","pipType":"HEADER","header":"X-H","defaultValue":%q}`, strings.Join(tc.values, ","))
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.h IS SUBSET resource.a", pip), table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(m.Failures) > 0; got != tc.failed {
+				t.Errorf("defaultValue failures = %+v, want failure %t", m.Failures, tc.failed)
+			}
+		})
+	}
+}

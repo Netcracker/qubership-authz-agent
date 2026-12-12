@@ -229,10 +229,8 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 	v := Resolved{State: fit.state}
 	switch {
 	case fit.state != "":
-	case fit.src == nvToken:
-		v = tokenPIP(fit.decl, req.Claims)
-	case fit.src == nvHeader:
-		v = headerPIP(fit.decl, req.Headers)
+	case fit.src == nvToken || fit.src == nvHeader:
+		v = m.locals.read(fit.decl, req)
 	case name == string(policyir.SubjectIsM2M):
 		v = Resolved{State: spectables.StateValue, Value: req.M2M}
 	default:

@@ -94,7 +94,8 @@ func DefaultOptions() Options {
 
 // Module is a generated module and what Go needs to evaluate it.
 type Module struct {
-	index readIndex
+	index  readIndex
+	locals localSources
 	// Text is the Rego source.
 	Text string
 	// Refs are the operands the module reads, in the order they were
@@ -236,6 +237,7 @@ type simpKid struct {
 }
 
 type gen struct {
+	locals   localSources
 	current  *policyir.Condition
 	operands map[*policyir.Condition][]*Ref
 	tab      *spectables.Table
@@ -458,6 +460,7 @@ func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, erro
 		sources: map[string]nodeSource{}, shared: map[string]bool{}, ruleHeads: map[string][]string{}, light: map[string]bool{},
 		hashedKeys: map[string]string{}}
 	g.stats.NoTemplate = map[string]int{}
+	g.locals = prepareLocalSources(tree.PIPs)
 	rej := &RejectedError{}
 	for _, f := range tree.Unsupported() {
 		rej.Rejections = append(rej.Rejections, Rejection{Where: f.Where, Form: f.Form, Text: f.Text})
@@ -589,7 +592,7 @@ func (g *gen) decisions() error {
 // without its text.
 func (g *gen) newModule() *Module {
 	tree := g.tree
-	m := &Module{Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
+	m := &Module{locals: g.locals, Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: tree.PIP, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	var decls []*policyir.PIP

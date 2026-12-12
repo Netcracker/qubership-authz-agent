@@ -1,0 +1,104 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regogen
+
+import (
+	"authz-agent/internal/jsonpath"
+	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
+)
+
+// localSources holds the compiled claim and the checked fallback of each
+// local PIP. A bad fallback leaves an explicit header or claim usable.
+type localSources map[*policyir.PIP]*localSource
+
+type localSource struct {
+	claim      *jsonpath.Path
+	fallback   Resolved
+	hasDefault bool
+	refusal    string
+}
+
+func prepareLocalSources(decls []*policyir.PIP) localSources {
+	out := localSources{}
+	for _, p := range decls {
+		src := &localSource{fallback: Resolved{State: spectables.StatePIPEmpty}}
+		switch p.Type {
+		case policyir.PIPHeader:
+			src.fallback = headerPIP(p, nil)
+		case policyir.PIPToken:
+			src.claim, _ = claimPath(p)
+			if text, ok := tokenDefault(p); ok {
+				src.hasDefault = true
+				src.fallback = pipList(splitItems(text))
+			}
+		default:
+			continue
+		}
+		if src.fallback.State == spectables.StateValue {
+			ref := &Ref{read: fieldsKnown | fieldBit(fieldSubsetIDs)}
+			if rec := record(ref, src.fallback); rec.TooBig {
+				src.refusal = rec.refusal().reason
+				src.fallback = Resolved{State: spectables.StateError}
+			}
+		}
+		out[p] = src
+	}
+	return out
+}
+
+func (g *gen) checkDefault(site readSite, p *policyir.PIP) {
+	if src := g.locals[p]; src != nil && src.refusal != "" {
+		g.failAt(site, p.Name, src.fault())
+	}
+}
+
+func (locals localSources) read(p *policyir.PIP, req *Request) Resolved {
+	src := locals[p]
+	if p.Type == policyir.PIPHeader {
+		return readHeader(p, req.Headers, src)
+	}
+	if src == nil {
+		return tokenPIP(p, req.Claims)
+	}
+	return src.token(p, req.Claims, false)
+}
+
+func (src *localSource) token(p *policyir.PIP, claims *jsonvalue.Object, body bool) Resolved {
+	if src.claim == nil {
+		return Resolved{State: spectables.StateError}
+	}
+	if claims == nil {
+		claims = jsonvalue.NewObject()
+	}
+	return selectedToken(p, src.claim.Select(claims), true, src, body)
+}
+
+// comparisonCell adds the failure of a refused HEADER default to the
+// specification, which only knows present and missing headers.
+func (g *gen) comparisonCell(k spectables.Key) (spectables.Cell, error) {
+	refused := func(p spectables.Point) bool {
+		return p.Kind == spectables.KindPIPHeader && p.State == spectables.StateError
+	}
+	if refused(k.Left) || refused(k.Right) {
+		return spectables.Cell{Outcome: spectables.OutcomeU}, nil
+	}
+	return g.tab.Lookup(k)
+}
+
+func (src *localSource) fault() policyir.Text {
+	return policyir.Textf("defaultValue exceeds a value limit (%s). Shorten the defaultValue or supply the value in the request.", src.refusal)
+}

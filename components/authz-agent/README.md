@@ -577,9 +577,12 @@ The limits bound each value, not the request: a condition that reads several val
 memory for each of them.
 
 A value the request carries over any of the limits, in the body, a token claim, or a header, fails the request with 400,
-as a malformed body does, and one such item refuses a whole bulk request. So does the `defaultValue` of a HEADER or
-TOKEN PIP over a limit, which the agent reads as the header or claim where the request omits it: shorten the
-`defaultValue` in the PIP declaration. The `message` of the response names the operand, as in:
+as a malformed body does, and one such item refuses a whole bulk request.
+The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
+internal `/health` lists the fault. A request that needs that default reads a failed source. An explicit header or
+claim within the limits still works. Shorten the default in the declaration to restore the fallback.
+
+The `message` of the response names the operand, as in:
 
 ```text
 the value of resource.b: a value a condition reads holds more than 10000 elements, counting the elements of nested lists and the members of objects; the limit bounds the memory that comparing a value takes

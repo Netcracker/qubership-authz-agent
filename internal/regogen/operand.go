@@ -37,7 +37,8 @@ import (
 // PIP and an entitlements operand the module's own call binds it (pip_<Var>,
 // ent_<Var>), and for a lazily read resource path nc.resource_path does.
 type Ref struct {
-	order int
+	refusedDefault bool
+	order          int
 	// ID is the name of the reference in the module and the key of its
 	// record in each field map of the input: the operand as a policy writes
 	// it, such as resource.owner.id, subject.roles, operation, or
@@ -447,6 +448,15 @@ func (g *gen) ref(o policyir.Operand, kind spectables.Kind, network bool) (*Ref,
 		}
 		if kind == spectables.KindResJSONPath && !res.TrailingDot {
 			r.Network, r.Path = true, path
+		}
+	}
+	if p, ok := o.(policyir.PIPRef); ok {
+		decl, _ := g.tree.PIP(p.Name)
+		if src := g.locals[decl]; src != nil && src.refusal != "" {
+			r.refusedDefault = true
+			if !slices.Contains(dom.States, spectables.StateError) {
+				r.domain.States = append(slices.Clone(dom.States), spectables.StateError)
+			}
 		}
 	}
 	g.refs[key] = r

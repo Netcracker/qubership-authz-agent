@@ -211,6 +211,7 @@ func (g *gen) failAt(s readSite, pip string, why policyir.Text) {
 // through [gen.pipSource]. fit is what [declSource] gives.
 func (g *gen) readOperand(name string) (fit sourceFit, declared bool, rej []Rejection) {
 	fit = declSource(name, g.tree.PIP)
+	g.checkDefault(g.conditionSite(), fit.decl)
 	if fit.state == spectables.StateError || fit.state != "" && fit.decl == nil {
 		g.failAt(g.conditionSite(), name, fit.why)
 		return fit, false, nil
@@ -333,6 +334,9 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 			}
 			seen[expr] = true
 			ph := bodySource(expr, g.tree.PIP)
+			if src := g.locals[ph.fit.decl]; src != nil && src.refusal != "" {
+				fail(ph.fit.decl.Name, src.fault())
+			}
 			switch {
 			case ph.kind == bodySubject:
 				out.permissions = out.permissions || expr == pipNamePermissions
@@ -424,6 +428,7 @@ func (g *gen) fitMappings() *pipFit {
 	ix := g.mappingIndex()
 	for i, attr := range ix.attrs {
 		fit, read := mappingKeySource(attr, g.tree.PIP)
+		g.checkDefault(g.conditionSite(), fit.decl)
 		if !read {
 			continue
 		}
@@ -576,6 +581,7 @@ func (g *gen) predicateSources() []Rejection {
 // [gen.pipSourceOf].
 func (g *gen) readPlaceholder(name string, s readSite, iterate bool) []Rejection {
 	fit, _ := placeholderSource(name, iterate, g.mapped(), g.tree.PIP)
+	g.checkDefault(s, fit.decl)
 	switch {
 	case fit.state != "":
 		if noValue(fit.src, fit.state, inFilter) == formFail {

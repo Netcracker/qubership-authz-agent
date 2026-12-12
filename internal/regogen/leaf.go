@@ -184,7 +184,7 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 							key.Left, key.Right = key.Right, key.Left
 						}
 					}
-					cell, err := g.tab.Lookup(key)
+					cell, err := g.comparisonCell(key)
 					if err != nil {
 						return false, err
 					}
@@ -269,7 +269,7 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 			if R != nil {
 				key.Right = rp.spec(R.kind)
 			}
-			cell, err := g.tab.Lookup(key)
+			cell, err := g.comparisonCell(key)
 			if err != nil {
 				return leafRails{}, err
 			}
@@ -495,6 +495,9 @@ func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps [
 func (s *side) failed(p point) bool {
 	if s.ref == nil || p.st != spectables.StateError {
 		return false
+	}
+	if s.ref.refusedDefault {
+		return true
 	}
 	switch s.ref.Kind {
 	case spectables.KindPIPGeneral, spectables.KindPIPFiltered, spectables.KindEntitled:

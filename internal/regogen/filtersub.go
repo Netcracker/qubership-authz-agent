@@ -359,10 +359,8 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 			kind, expr)
 		sv.items = dedupe(sv.items)
 		return sv, err
-	case nvHeader:
-		return filterValue(nvHeader, headerPIP(fit.decl, s.req.Headers), kind, expr)
-	case nvToken:
-		return filterValue(nvToken, tokenPIP(fit.decl, s.req.Claims), kind, expr)
+	case nvHeader, nvToken:
+		return filterValue(fit.src, s.m.locals.read(fit.decl, s.req), kind, expr)
 	case nvRemote:
 		return s.generalValue(fit.decl, expr)
 	}

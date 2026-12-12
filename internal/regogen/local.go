@@ -61,6 +61,7 @@ const pipNamePermissions = "subject.permissions"
 // token_absent_state=PIP_EMPTY, on_behalf_token_default=apply,
 // pip_set_dedupe=true, idiom_pip_set_key=value, pip_single_as_scalar=true.
 func (m *Module) ResolveSubject(req *Request) []string {
+	req.locals = m.locals
 	if req.Values == nil {
 		req.Values = map[string]Resolved{}
 	}
@@ -79,11 +80,7 @@ func (m *Module) ResolveSubject(req *Request) []string {
 			if !ok {
 				continue
 			}
-			if r.Kind == spectables.KindPIPToken {
-				v = tokenPIP(decl, req.Claims)
-			} else {
-				v = headerPIP(decl, req.Headers)
-			}
+			v = m.locals.read(decl, req)
 		case spectables.KindPIPGeneral, spectables.KindPIPFiltered:
 			// the module calls them itself
 			continue
@@ -132,12 +129,19 @@ func pipName(key string) string {
 // declaration names, by its name in any case, or else the declaration's
 // default value, split at commas into a list of trimmed items.
 func headerPIP(decl *policyir.PIP, headers map[string]string) Resolved {
+	return readHeader(decl, headers, nil)
+}
+
+func readHeader(decl *policyir.PIP, headers map[string]string, source *localSource) Resolved {
 	hv, ok := headers[strings.ToLower(decl.Header)]
 	if ok {
 		hv = latin1(hv)
 		hv = strings.Trim(hv, " \t")
 	}
 	if hv == "" {
+		if source != nil {
+			return source.fallback
+		}
 		hv, ok = defaultText(decl.DefaultValue)
 	}
 	if !ok || hv == "" {
@@ -167,6 +171,10 @@ func latin1(s string) string {
 // jsonPath subset is ERROR.
 func tokenPIP(decl *policyir.PIP, claims *jsonvalue.Object) Resolved {
 	sel, ok := tokenSelect(decl, claims)
+	return selectedToken(decl, sel, ok, nil, false)
+}
+
+func selectedToken(decl *policyir.PIP, sel jsonpath.Result, ok bool, source *localSource, body bool) Resolved {
 	if !ok {
 		return Resolved{State: spectables.StateError}
 	}
@@ -183,6 +191,12 @@ func tokenPIP(decl *policyir.PIP, claims *jsonvalue.Object) Resolved {
 		return Resolved{State: spectables.StateError}
 	}
 	if missing {
+		if source != nil {
+			if body && sel.Kind == jsonpath.KindMany && !source.hasDefault {
+				return Resolved{State: spectables.StateEmptySel}
+			}
+			return source.fallback
+		}
 		dv, ok := tokenDefault(decl)
 		if !ok {
 			return Resolved{State: spectables.StatePIPEmpty}

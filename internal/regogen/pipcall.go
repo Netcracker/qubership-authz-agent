@@ -702,6 +702,9 @@ func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PI
 			return h, true
 		}
 		noHeader := bodyValue(nvHeader, Resolved{State: spectables.StatePIPEmpty})
+		if src := req.locals[p]; src != nil && src.refusal != "" {
+			return noHeader, true
+		}
 		if p.DefaultValue == "" {
 			return noHeader, true
 		}
@@ -714,6 +717,9 @@ func placeholderValue(expr string, req *Request, pips func(string) (*policyir.PI
 	// the claim, whether or not a condition reads the PIP; a claim path
 	// that selects no element, without a default, is an empty selection
 	// (request_attr_token_empty_selection=empty)
+	if src := req.locals[p]; src != nil {
+		return bodyValue(nvToken, src.token(p, req.Claims, true)), true
+	}
 	v := tokenPIP(p, req.Claims)
 	if _, applies := tokenDefault(p); !applies {
 		if sel, ok := tokenSelect(p, req.Claims); ok && sel.Kind == jsonpath.KindMany {

@@ -51,9 +51,10 @@ type Resolved struct {
 // lazily read resource path reads, and the resolved values of the other
 // operands. [Module.Resolve] resolves the operands of the resource.
 type Request struct {
-	Body  Body
-	Roles []string
-	M2M   bool
+	locals localSources
+	Body   Body
+	Roles  []string
+	M2M    bool
 	// Values holds the resolved value of each operand but the operation, the
 	// resource type, the pass values, and the lazily read resource paths, by
 	// [Ref.Key].
@@ -752,7 +753,7 @@ const refusedValueEnd = ", so the source fails for this decision request; the li
 // is added to in's failed sources.
 func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
 	var rec Record
-	if fromSource(r) {
+	if fromSource(r) || r.refusedDefault && v.State == spectables.StateError {
 		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func(rf refusal) { in.refused.add(sourceName(r), rf) })
 	} else {
 		rec = record(r, v)
