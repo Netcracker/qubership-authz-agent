@@ -18,13 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	gotoken "go/token"
 	"io"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -56,93 +52,25 @@ var placeholderSourceKind = map[string]nvSource{
 	"pip:GENERAL": nvRemote, "pip:FILTERED": nvRemote, "pip:MAPPING": nvUndeclared,
 }
 
-// placeholderSourcesWithoutDomain lists the sources a placeholder may name
-// whose kind has no domain in the table, with the reason they need no row.
-var placeholderSourcesWithoutDomain = map[string]string{
-	"pip:PERMISSION_SCOPE": "a predicate reads a permission scope through ${subject.permissionScope.<key>}, " +
-		"the row of subj.permissionScope",
-}
-
-// placeholderSources returns the sources [substituter.resolve] reads a
-// placeholder ${subject.<name>} from, as the kinds of the table name them:
-// subj.<name> for each name its switch lists or prefix it cuts, and
-// pip:<type> for each [policyir.PIPType].
+// placeholderSources lists the subject attributes and PIPs in the
+// specification. Only conditions read serviceAccount and isM2M as built-in
+// attributes. The permission scope has its own kind, subj.permissionScope.
 func placeholderSources(t *testing.T) []string {
 	t.Helper()
-	fset := gotoken.NewFileSet()
-	f, err := parser.ParseFile(fset, "filtersub.go", nil, 0)
-	if err != nil {
-		t.Fatalf("ParseFile(filtersub.go): %v", err)
-	}
-	var out []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		fn, ok := n.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "resolve" || fn.Recv == nil {
-			return true
-		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.SwitchStmt:
-				if id, ok := x.Tag.(*ast.Ident); ok && id.Name == "name" {
-					for _, c := range x.Body.List {
-						for _, e := range c.(*ast.CaseClause).List {
-							out = append(out, "subj."+unquote(t, e))
-						}
-					}
-				}
-			case *ast.CallExpr:
-				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "CutPrefix" && len(x.Args) == 2 {
-					if id, ok := x.Args[0].(*ast.Ident); ok && id.Name == "name" {
-						out = append(out, "subj."+strings.TrimSuffix(unquote(t, x.Args[1]), "."))
-					}
-				}
-			}
-			return true
-		})
-		return false
-	})
-	files, err := filepath.Glob("../policyir/*.go")
-	if err != nil {
-		t.Fatalf("Glob(../policyir/*.go): %v", err)
-	}
-	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
+	var sources []string
+	for _, k := range spectables.Kinds {
+		if k == spectables.KindSubjServiceAccount || k == spectables.KindSubjIsM2M {
 			continue
 		}
-		f, err := parser.ParseFile(fset, name, nil, 0)
-		if err != nil {
-			t.Fatalf("ParseFile(%s): %v", name, err)
-		}
-		for _, d := range f.Decls {
-			g, ok := d.(*ast.GenDecl)
-			if !ok || g.Tok != gotoken.CONST {
-				continue
-			}
-			for _, s := range g.Specs {
-				vs := s.(*ast.ValueSpec)
-				if id, ok := vs.Type.(*ast.Ident); ok && id.Name == "PIPType" {
-					for _, v := range vs.Values {
-						out = append(out, "pip:"+unquote(t, v))
-					}
-				}
-			}
+		if src := string(k); strings.HasPrefix(src, "subj.") || strings.HasPrefix(src, "pip:") {
+			sources = append(sources, src)
 		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
-
-func unquote(t *testing.T, e ast.Expr) string {
-	t.Helper()
-	lit, ok := e.(*ast.BasicLit)
-	if !ok || lit.Kind != gotoken.STRING {
-		t.Fatalf("want a string literal, got %T", e)
+	slices.Sort(sources)
+	if want := slices.Sorted(maps.Keys(placeholderSourceKind)); !slices.Equal(sources, want) {
+		t.Errorf("placeholder sources in the specification = %q, test covers %q", sources, want)
 	}
-	s, err := strconv.Unquote(lit.Value)
-	if err != nil {
-		t.Fatalf("Unquote(%s): %v", lit.Value, err)
-	}
-	return s
+	return sources
 }
 
 // placeholderSetup is a request in which a source is in one state: the PIP
@@ -392,19 +320,15 @@ func placeholderAnswer(t *testing.T, m *Module, s placeholderSetup) FilterAnswer
 // the table lets the source's producer give, and both effects, an
 // unconditional rule whose predicate holds the placeholder answers DENY
 // where [noValue] fails the source in a filter, and a text otherwise. The
-// sources come from the code and the states from the domain of the source's
-// kind, so a new state, or a new source the switch of [substituter.resolve]
-// lists, is a new row; a row the test cannot produce fails it until
-// placeholderProducers can. TestNoValueAgreesWithLegacy checks noValue
-// itself.
+// specification gives both the sources and the states. A new row fails
+// until placeholderProducers can put that source in that state.
+// TestNoValueAgreesWithLegacy checks noValue itself.
 func TestAPlaceholderDeniesExactlyWhereNoValueFailsItsSource(t *testing.T) {
 	tab := table(t)
 	for _, src := range placeholderSources(t) {
 		dom, ok := tab.Domain(spectables.Kind(src))
 		if !ok {
-			if _, listed := placeholderSourcesWithoutDomain[src]; !listed {
-				t.Errorf("the placeholder source %s has no domain in the table", src)
-			}
+			t.Errorf("the placeholder source %s has no domain in the table", src)
 			continue
 		}
 		kind, ok := placeholderSourceKind[src]
@@ -447,6 +371,19 @@ func TestAPlaceholderDeniesExactlyWhereNoValueFailsItsSource(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestAScopesPlaceholderWritesTheScopesOfTheSubject(t *testing.T) {
+	setup, _ := subjectAttribute("scopes", `["read", "list"]`)(t, spectables.StateValue)
+	for _, tc := range []struct{ effect, want string }{
+		{"ALLOW", `c=in=("read", "list")`},
+		{"DENY", `c=out=("read", "list")`},
+	} {
+		fa := predicateAnswer(t, tc.effect, map[string]string{"rsqlPredicate": "c=in=(${subject.scopes})"}, setup)
+		if got := fa.Text[policyir.DialectRSQL]; fa.Result != FilterCondition || got != tc.want {
+			t.Errorf("filter for %s over subject.scopes = %s %q, want %s %q", tc.effect, fa.Result, got, FilterCondition, tc.want)
 		}
 	}
 }
