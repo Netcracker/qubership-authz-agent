@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -176,25 +177,22 @@ func identified(v ast.Value) bool {
 	return false
 }
 
-// compare returns the result of nc.list.compare that key names, which answer
-// computes at the first item that calls it and the items then share. Items
-// that call it at the same time before any result is kept each compute it,
-// and get the same result.
+// compare evaluates one comparison per pair of shared fields. Distinct
+// comparisons can run concurrently.
 func (b *Bulk) compare(key compareKey, answer func() (bool, error)) (*ast.Term, error) {
 	b.mu.Lock()
-	holds, ok := b.compared[key]
-	b.mu.Unlock()
-	if !ok {
-		var err error
-		if holds, err = answer(); err != nil {
-			return nil, err
-		}
-		b.mu.Lock()
+	get := b.compared[key]
+	if get == nil {
 		if b.compared == nil {
-			b.compared = map[compareKey]bool{}
+			b.compared = map[compareKey]func() (bool, error){}
 		}
-		b.compared[key] = holds
-		b.mu.Unlock()
+		get = sync.OnceValues(answer)
+		b.compared[key] = get
+	}
+	b.mu.Unlock()
+	holds, err := get()
+	if err != nil {
+		return nil, err
 	}
 	return ast.BooleanTerm(holds), nil
 }

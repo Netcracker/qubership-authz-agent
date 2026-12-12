@@ -59,7 +59,7 @@ type Bulk struct {
 	records records
 	// compared holds each result of nc.list.compare that the items have
 	// called for ([Bulk.compare]); mu guards it.
-	compared map[compareKey]bool
+	compared map[compareKey]func() (bool, error)
 	// passQuery decides a shared pass rule over passInput, the input every
 	// item starts from ([Bulk.SharePasses]); passes holds the answer of each
 	// rule an item has read, and mu guards it.
@@ -460,43 +460,64 @@ func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
 	return nil
 }
 
-// sharedPass is the answer of one rule of [sharedPasses] in a bulk request,
-// decided once, at the first item that reads the rule.
+// A successful rule can serve every item. A caller that abandons its
+// evaluation releases the rule so a live caller can try again.
 type sharedPass struct {
-	once  sync.Once
-	holds bool
-	err   error
+	done            chan struct{}
+	holds, complete bool
 }
 
-// passHolds reports whether the rule name of [sharedPasses] holds for every
-// item of b, deciding it with ctx at the first call.
 func (b *Bulk) passHolds(ctx context.Context, name string) (bool, error) {
-	b.mu.Lock()
-	p := b.passes[name]
-	if p == nil {
-		if b.passes == nil {
-			b.passes = map[string]*sharedPass{}
-		}
-		p = &sharedPass{}
-		b.passes[name] = p
-	}
-	b.mu.Unlock()
-	p.once.Do(func() {
+	return b.pass(ctx, name, func() (bool, error) {
 		v := ast.NewObjectWithCapacity(b.passInput.Len() + 1)
 		b.passInput.Foreach(v.Insert)
 		v.Insert(strTerm(memberSharedPass), strTerm(name))
-		// the query's input has no shared_passes, so the rule walks the
-		// passes; it reads the comparisons of lists the items share through b
 		shared := *b.in
 		shared.bulk = b
 		rs, err := b.passQuery.Eval(shared.Context(ctx), rego.EvalParsedInput(v))
 		if err != nil {
-			p.err = fmt.Errorf("decide the shared pass %s: %w", name, err)
-			return
+			return false, fmt.Errorf("decide the shared pass %s: %w", name, err)
 		}
-		p.holds = len(rs) == 1 && rs[0].Bindings["held"] == true
+		return len(rs) == 1 && rs[0].Bindings["held"] == true, nil
 	})
-	return p.holds, p.err
+}
+
+func (b *Bulk) pass(ctx context.Context, name string, eval func() (bool, error)) (bool, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		b.mu.Lock()
+		if p := b.passes[name]; p != nil {
+			b.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-p.done:
+				if p.complete {
+					return p.holds, nil
+				}
+				continue
+			}
+		}
+		if b.passes == nil {
+			b.passes = map[string]*sharedPass{}
+		}
+		p := &sharedPass{done: make(chan struct{})}
+		b.passes[name] = p
+		b.mu.Unlock()
+		defer func() {
+			if !p.complete {
+				b.mu.Lock()
+				delete(b.passes, name)
+				b.mu.Unlock()
+			}
+			close(p.done)
+		}()
+		holds, err := eval()
+		p.holds, p.complete = holds, err == nil
+		return holds, err
+	}
 }
 
 // BulkPassDecl declares nc.bulk.pass as generated modules call it: whether
