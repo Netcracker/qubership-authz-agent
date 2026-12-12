@@ -575,6 +575,20 @@ func inDomain(r *Ref, s spectables.State) bool {
 	return known
 }
 
+// checkValue applies the state and size checks that need no indexes.
+// Bulk preflight and record construction use the same refusal.
+func checkValue(r *Ref, v Resolved) (Record, bool) {
+	if !inDomain(r, v.State) {
+		return Record{State: string(v.State), outsideKind: r.Kind}, false
+	}
+	if over := overLimits(v.Value, recordLimits); over != withinLimits {
+		big := Record{State: string(v.State), TooBig: true}
+		big.tooBig.over = over
+		return big, false
+	}
+	return Record{}, true
+}
+
 // record returns the record of v as r reads it, or a [Record.TooBig] one. A
 // state that r may not hold ([inDomain]), or a class outside the domain of an
 // operand the request body holds ([resourceOperand]), gives a record that
@@ -582,13 +596,8 @@ func inDomain(r *Ref, s spectables.State) bool {
 // A value over a limit of recordLimits ([overLimits]) is TooBig before any
 // of its record is built, so the limits hold the memory of the build too.
 func record(r *Ref, v Resolved) Record {
-	if !inDomain(r, v.State) {
-		return Record{State: string(v.State), outsideKind: r.Kind}
-	}
-	if over := overLimits(v.Value, recordLimits); over != withinLimits {
-		big := Record{State: string(v.State), TooBig: true}
-		big.tooBig.over = over
-		return big
+	if refused, ok := checkValue(r, v); !ok {
+		return refused
 	}
 	rec := buildRecord(r, v)
 	if rec.State == string(spectables.StateValue) && resourceOperand(r) && len(r.domain.Classes) > 0 &&

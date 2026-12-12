@@ -1008,12 +1008,13 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 	build := func(failed func(), refused func(refusal)) (Record, error) {
 		v, err := resolve()
 		if err != nil {
-			return Record{}, err
+			var empty Record
+			return empty, err
 		}
 		if rs != nil && cannotFitRecord(bctx.Context, r, v) {
 			refused(refusal{reason: regobuiltins.RefusedTooBigRecord})
 			failed()
-			return Record{State: string(spectables.StateError)}, nil
+			return record(r, Resolved{State: spectables.StateError}), nil
 		}
 		return sourceRecord(r, v, failed, refused), nil
 	}

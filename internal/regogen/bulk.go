@@ -191,7 +191,7 @@ func (b *records) answer(ctx context.Context, key, call, body, pip string, faile
 			if !a.failed && !regobuiltins.Charge(ctx, termCost(a.term)) {
 				a.failed = true
 				a.refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
-				a.term = Record{State: string(spectables.StateError)}.term()
+				a.term = record(&Ref{}, Resolved{State: spectables.StateError}).term()
 			}
 			return a, nil
 		})
@@ -313,13 +313,8 @@ func prepareView(views map[any]*resourceView, body Body, refs []*Ref) (*resource
 // A per-item value has no shared lookup index. Its size and state are
 // enough to reject a bad request before constructing the indexes.
 func checkItemValue(r *Ref, v Resolved) error {
-	if !inDomain(r, v.State) {
-		return Record{State: string(v.State), outsideKind: r.Kind}.err(r.ID)
-	}
-	if over := overLimits(v.Value, recordLimits); over != withinLimits {
-		rec := Record{TooBig: true}
-		rec.tooBig.over = over
-		return rec.err(r.ID)
+	if refused, ok := checkValue(r, v); !ok {
+		return refused.err(r.ID)
 	}
 	return nil
 }
