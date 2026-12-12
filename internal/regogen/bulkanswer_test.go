@@ -568,3 +568,56 @@ func TestTheRecordOfAFailedCallIsNotChargedOrCountedAsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestTermCostCountsReferencesAndChargesTheNumberOnce(t *testing.T) {
+	n := ast.NumberTerm("12345")
+	// One array, two slots, one number, five text bytes.
+	if got, want := termCost(ast.ArrayTerm(n, n)), 64+2*64+64+5; got != want {
+		t.Errorf("shared number costs %d bytes, want %d", got, want)
+	}
+	if got, want := termCost(ast.ArrayTerm(n, ast.NumberTerm("12345"))), 64+2*64+2*(64+5); got != want {
+		t.Errorf("two distinct terms cost %d bytes, want %d", got, want)
+	}
+}
+
+func TestAnEntitlementRecordMustFitAfterTheResponse(t *testing.T) {
+	srv, calls := entServer(t)
+	m, pq := bulkAnswerModule(t, "subject.entitledResources.of('order').as('owner') CONTAINS resource.id", "")
+	req := Request{Entitlements: srv.URL, Tenant: "t1", Body: Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: mustDecode(t, `{"id":"o1"}`)}, Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+	m.Resolve(req.Body, req.Values)
+	m.ResolveSubject(&req)
+	for i, full := range []bool{false, true} {
+		h := &regobuiltins.HTTP{Token: own, Log: regobuiltins.NewPIPLog(nil)}
+		ctx := requestContext(h)
+		in, err := Project(m, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = regobuiltins.Send(ctx, entCall(&req)); err != nil {
+			t.Fatal(err)
+		}
+		if full {
+			for n := 128 << 20; n > 0; n >>= 1 {
+				regobuiltins.Charge(ctx, n)
+			}
+		}
+		for range 2 {
+			rs, err := pq.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allow := len(rs) == 1 && rs[0].Expressions[0].Value == true; allow == full {
+				t.Errorf("full=%t, allow=%t", full, allow)
+			}
+		}
+		if got := slices.Contains(regobuiltins.FailedPIPs(ctx), entitlementsPIP); got != full {
+			t.Errorf("full=%t, failed=%t", full, got)
+		}
+		if got := refusedCount(t, h.Log, "t1", entitlementsPIP, regobuiltins.RefusedTooBigRecord); got != float64(i) {
+			t.Errorf("full=%t, refusals=%v, want %d", full, got, i)
+		}
+		if got := len(calls()); got != i+1 {
+			t.Errorf("got %d calls, want %d", got, i+1)
+		}
+	}
+}
