@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/ast"
+
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -56,14 +58,20 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 			if len(req.Scope.Passes) != 3 {
 				t.Fatalf("the scope has %d passes, want 3", len(req.Scope.Passes))
 			}
-			cost := 0
-			for _, values := range req.Scope.Passes {
-				for _, r := range m.Refs {
-					if rec := record(r, values[r.Key]); r.Pass && !rec.TooBig {
-						cost += termCost(rec.term())
-					}
-				}
+			probe := *req.Scope
+			probe.charge, probe.release = nil, nil
+			projected := req
+			projected.Scope = &probe
+			if tc.wantFails == regobuiltins.RefusedTooBigValue {
+				probe.Passes = probe.Passes[:2]
 			}
+			input, err := Project(m, projected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cost := 0
+			passes := input.Value().(ast.Object).Get(strTerm(memberScopePasses)).Value.(*ast.Array)
+			passes.Foreach(func(p *ast.Term) { cost += 64 + termCost(p) })
 			budgetTest(t, m, req, ctx, pipLog, cost, tc.short, tc.bulk, tc.wantFails)
 		})
 	}
@@ -151,5 +159,20 @@ func budgetTest(t *testing.T, m *Module, req Request, ctx context.Context, pipLo
 	if !regobuiltins.Charge(ctx, left) || regobuiltins.Charge(ctx, 1) {
 		t.Errorf("the request has other than %d bytes left after the passes (limit %d, %d used before)",
 			left, limit, used)
+	}
+}
+
+func TestScopePassesKeepOnlyTheMapsAComparisonReads(t *testing.T) {
+	m, req, _ := scopeRequest(t, nil, &regobuiltins.HTTP{Token: own})
+	in, err := Project(m, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := in.Value().(ast.Object).Get(strTerm(memberScopePasses)).Value.(*ast.Array).Elem(0)
+	keys := []string{}
+	pass.Value.(ast.Object).Foreach(func(k, v *ast.Term) { keys = append(keys, string(k.Value.(ast.String))) })
+	slices.Sort(keys)
+	if !slices.Equal(keys, []string{"class", "element_index", "element_keys", "state"}) {
+		t.Errorf("fields of scope pass = %q, want only the maps read by CONTAINS ANY", keys)
 	}
 }

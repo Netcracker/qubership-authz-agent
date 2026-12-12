@@ -122,6 +122,20 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		return failed
 	}
 	grants := read.grants
+	// Besides the decoded body, each pass keeps a grant map, slices of
+	// references to the IDs and a resolved value for each key the module
+	// reads. Reserve those maps before expanding the passes.
+	cost := 0
+	for _, g := range grants {
+		cost += 2*recordObject + len(refs)*(recordScalar+recordElement)
+		for _, ids := range g {
+			cost += recordElement + recordScalar + 16*len(ids)
+		}
+	}
+	if !regobuiltins.Charge(ctx, cost) {
+		regobuiltins.NoteTooBigRecord(ctx, ScopePIP)
+		return failed
+	}
 	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants,
 		charge:  func(n int) bool { return regobuiltins.Charge(ctx, n) },
 		release: func(n int) { regobuiltins.Uncharge(ctx, n) }}

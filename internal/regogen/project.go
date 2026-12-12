@@ -211,9 +211,8 @@ type Input struct {
 	FoldedRoles   []string
 	M2M           bool
 	SubjectGroups []string
-	// Passes holds the records of the pass values of each pass, by
-	// reference ID; ScopeFailed is [Scope.Failed].
-	Passes      []map[string]Record
+	// Passes holds the maps of the fields read in each scope pass.
+	Passes      []*ast.Term
 	ScopeFailed bool
 	refs        []*Ref
 	// selections holds the value at each lazily read path of resource,
@@ -1066,42 +1065,33 @@ func Project(m *Module, req Request) (*Input, error) {
 		// the records of the passes count against the memory of the
 		// answers of the request once, here, and the items of a bulk
 		// request share them ([NewBulk])
+		var refs []*Ref
+		for _, r := range m.Refs {
+			if r.Pass {
+				refs = append(refs, r)
+			}
+		}
+		fields := emittedFields(refs)
 		charged := 0
-	passes:
 		for i, values := range req.Scope.Passes {
-			pass := map[string]Record{}
-			for _, r := range m.Refs {
-				if !r.Pass {
+			pass, refused, err := projectPass(refs, fields, values)
+			if err != nil {
+				return nil, fmt.Errorf("%w in pass %d", err, i)
+			}
+			if refused == nil {
+				cost := recordElement + termCost(pass)
+				if req.Scope.admit(cost) {
+					charged += cost
+					in.Passes = append(in.Passes, pass)
 					continue
 				}
-				v, ok := values[r.Key]
-				if !ok {
-					return nil, fmt.Errorf("no resolved value of %s (%s) in pass %d", r.Key, r.ID, i)
-				}
-				rec := record(r, v)
-				var refused *refusal
-				if rec.TooBig {
-					rf := rec.refusal()
-					refused = &rf
-				} else if err := rec.err(r.ID); err != nil {
-					return nil, err
-				} else if cost := termCost(rec.term()); !req.Scope.admit(cost) {
-					refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
-				} else {
-					charged += cost
-				}
-				if refused != nil {
-					// the permission scope is a source too, and an answer
-					// too big to compare or to keep reads as one that failed
-					req.Scope.giveBack(charged)
-					in.ScopeFailed, in.Passes = true, nil
-					in.failSource(ScopePIP)
-					in.refused.add(ScopePIP, *refused)
-					break passes
-				}
-				pass[r.ID] = rec
+				refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
 			}
-			in.Passes = append(in.Passes, pass)
+			req.Scope.giveBack(charged)
+			in.ScopeFailed, in.Passes = true, nil
+			in.failSource(ScopePIP)
+			in.refused.add(ScopePIP, *refused)
+			break
 		}
 	}
 	if err := in.setCalls(m, &req); err != nil {
@@ -1109,6 +1099,32 @@ func Project(m *Module, req Request) (*Input, error) {
 	}
 	in.SubjectGroups = EvalGroups(m, in)
 	return in, nil
+}
+
+// projectPass emits each field once. Only the term survives the pass, so
+// the charge includes the field maps even when all their entries are absent.
+func projectPass(refs []*Ref, fields []string, values map[string]Resolved) (*ast.Term, *refusal, error) {
+	var err error
+	var refused *refusal
+	o := fieldMaps(refs, fields, func(r *Ref) (Record, bool) {
+		if err != nil || refused != nil {
+			return Record{}, false
+		}
+		v, ok := values[r.Key]
+		if !ok {
+			err = fmt.Errorf("no resolved value of %s (%s)", r.Key, r.ID)
+			return Record{}, false
+		}
+		rec := record(r, v)
+		if rec.TooBig {
+			rf := rec.refusal()
+			refused = &rf
+			return Record{}, false
+		}
+		err = rec.err(r.ID)
+		return rec, err == nil
+	})
+	return ast.NewTerm(o), refused, err
 }
 
 // setCalls sets in the q of each GENERAL or FILTERED PIP of m on req
@@ -1186,29 +1202,11 @@ func (in *Input) Value() ast.Value {
 // subjectMembers returns the members folded_roles, m2m, subject_groups,
 // scope_passes, and scope_failed of the input's Value.
 func (in *Input) subjectMembers() [][2]*ast.Term {
-	passes := make([]*ast.Term, len(in.Passes))
-	if len(in.Passes) > 0 {
-		// a pass holds the records of pass values alone, so it gets the
-		// maps of the fields the module reads of them and no other
-		var refs []*Ref
-		for _, r := range in.refs {
-			if r.Pass {
-				refs = append(refs, r)
-			}
-		}
-		fields := emittedFields(refs)
-		for i, pass := range in.Passes {
-			passes[i] = ast.NewTerm(fieldMaps(refs, fields, func(r *Ref) (Record, bool) {
-				rec, ok := pass[r.ID]
-				return rec, ok
-			}))
-		}
-	}
 	return [][2]*ast.Term{
 		{strTerm(memberFoldedRoles), strsTerm(in.FoldedRoles)},
 		{strTerm(memberM2M), ast.BooleanTerm(in.M2M)},
 		{strTerm(memberSubjectGroups), strsTerm(in.SubjectGroups)},
-		{strTerm(memberScopePasses), ast.ArrayTerm(passes...)},
+		{strTerm(memberScopePasses), ast.ArrayTerm(in.Passes...)},
 		{strTerm(memberScopeFailed), ast.BooleanTerm(in.ScopeFailed)},
 	}
 }

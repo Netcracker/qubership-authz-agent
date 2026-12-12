@@ -73,8 +73,8 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 		return deny, fmt.Errorf("tenant %s: %w", req.Tenant, err)
 	}
 	if p.ScopeFailed {
-		// the projection read a pass too big to compare as a failed scope,
-		// and the filter has to read the scope the same way
+		// A pass exceeded a comparison limit or the scope records did
+		// not fit the request budget. Both fail the scope for the filter.
 		in.Scope = &regogen.Scope{Failed: true}
 	}
 	a, err := m.Filter(ctx, st, &in)
