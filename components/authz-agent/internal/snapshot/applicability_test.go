@@ -19,11 +19,12 @@ import (
 	"fmt"
 	"net/http"
 
-	"authz-agent/internal/badrequest"
 	"reflect"
 	"strings"
 	"testing"
 
+	"authz-agent/internal/badrequest"
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -95,6 +96,90 @@ func TestAnInvalidLastItemStopsTheWholeBulkBeforeTheFirstPIPCall(t *testing.T) {
 					t.Fatalf("valid request returned %v after %d calls", ok, calls.Load())
 				}
 			})
+		}
+	}
+}
+
+func TestAnIndexFailureInReadLeavesWriteAllowed(t *testing.T) {
+	r := New(Config{BulkWorkers: 4}, tab(t), quiet{})
+	pips := `{"tenantId":"a","name":"subject.t","pipType":"TOKEN","claim":"t","defaultValue":"0e0,0e1,0e2,0e3,0e4,0e5,0e6,0e7,0e8,0e9,0e10,0e11,0e12,0e13,0e14,0e15"}`
+	first := strings.Replace(set("a", "subject.t IS NOT NULL"), "operation == 'read'", "true", 1)
+	second := strings.NewReplacer("s-a", "other", `"p"`, `"p2"`, `"r"`, `"r2"`).Replace(set("a", "subject.t IS SUBSET resource.a"))
+	load(t, r, pips, first, second)
+	for _, ops := range [][]string{{"write"}, {"read"}, {"write", "write"}, {"read", "write"}, {"write", "read"}} {
+		req := readDoc(t, "a", "x", len(ops))
+		for i, op := range ops {
+			req.Items[i].Operation = op
+			req.Items[i].Resource = mustObject(t, `{"a":["x"]}`)
+		}
+		for i, got := range decide(t, r, req) {
+			want := Result{Allowed: true}
+			if ops[i] == "read" {
+				want = Result{Reason: "PIP resolution failed: subject.t"}
+			}
+			if got != want {
+				t.Errorf("%v item %d = %+v, want %+v", ops, i, got, want)
+			}
+		}
+		req.Claims = mustObject(t, `{"sub":"u1","t":["x"]}`).(*jsonvalue.Object)
+		for i, got := range decide(t, r, req) {
+			if !got.Allowed {
+				t.Errorf("explicit claim %v item %d = %+v, want permit", ops, i, got)
+			}
+		}
+	}
+}
+
+func TestAnInvalidLastItemStopsTheBulkBeforeReadingScope(t *testing.T) {
+	srv, calls := countingServer(t, "/api/v1/permission-scope/user/u1/policies", `{"permissionScope":[]}`)
+	r := New(Config{HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+	pips := `{"tenantId":"a","name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"` + srv.URL + `"}`
+	load(t, r, pips, scopeSet("a"), strings.Replace(set("a", "resource.b == 'x'"), "s-a", "plain", 1))
+	req := readDoc(t, "a", "x", 20)
+	req.Items[19].Resource = mustObject(t, `{"b":"`+strings.Repeat("x", 65537)+`"}`)
+	got, err := r.Decide(t.Context(), req)
+	var bad *badrequest.Error
+	if got != nil || !errors.As(err, &bad) {
+		t.Fatalf("Decide = %v, %v, want no decisions and a bad request", got, err)
+	}
+	if n := len(calls()); n != 0 {
+		t.Errorf("scope calls before rejection = %d, want 0", n)
+	}
+}
+
+func TestBulkSharesTheSourceButOnlyReadNeedsItsIndex(t *testing.T) {
+	const values = `["0e0","0e1","0e2","0e3","0e4","0e5","0e6","0e7","0e8","0e9","0e10","0e11","0e12","0e13","0e14","0e15"]`
+	srv, calls := pipServer(t, http.StatusOK, values)
+	for _, tc := range []struct {
+		name, pip string
+		calls     int32
+	}{
+		{"subject.permissions", `{"tenantId":"a","name":"subject.permissions","pipType":"MAPPING","customMapping":{"subject.roles":{"R":` + values + `}}}`, 0},
+		{"subject.g", generalPIP(srv.URL, ""), 1},
+	} {
+		r := New(Config{BulkWorkers: 4, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+		write := strings.Replace(set("a", tc.name+" CONTAINS '0e1'"), "operation == 'read'", "operation == 'write'", 1)
+		read := strings.NewReplacer("s-a", "other", `"p"`, `"p2"`, `"r"`, `"r2"`).Replace(set("a", tc.name+" IS SUBSET resource.a"))
+		load(t, r, tc.pip, write, read)
+		for _, ops := range [][]string{{"write", "read"}, {"read", "write"}} {
+			req := readDoc(t, "a", "x", len(ops))
+			for i, op := range ops {
+				req.Items[i].Operation = op
+				req.Items[i].Resource = mustObject(t, `{"a":["x"]}`)
+			}
+			before := calls.Load()
+			for i, got := range decide(t, r, req) {
+				want := Result{Allowed: true}
+				if ops[i] == "read" {
+					want = Result{Reason: ReasonUnknown + ": " + tc.name}
+				}
+				if got != want {
+					t.Errorf("%s %v item %d = %+v, want %+v", tc.name, ops, i, got, want)
+				}
+			}
+			if n := calls.Load() - before; n != tc.calls {
+				t.Errorf("%s %v calls = %d, want %d", tc.name, ops, n, tc.calls)
+			}
 		}
 	}
 }

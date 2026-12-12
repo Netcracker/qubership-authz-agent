@@ -118,8 +118,7 @@ func subjectOf(sub Subject) regogen.Subject {
 	return regogen.SubjectOf(claims, sub.Anonymous, regogen.DefaultSubjectRules)
 }
 
-// prepare is the request of module m for sub before any item: the values of
-// subj that m reads, and the permission scope where m iterates over it. subj
+// prepare is the request of module m for sub before any item or scope call. subj
 // is the subject that the claims of sub name ([subjectOf]).
 // unread names the sources of the values prepare could not read. The
 // context carries the calls of the PIPs that the request shares, and the
@@ -133,12 +132,6 @@ func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject, 
 	ctx = regobuiltins.WithTenant(ctx, sub.Tenant)
 	if r.cfg.HTTP != nil {
 		ctx = r.cfg.HTTP.Context(ctx)
-	}
-	if m.Iterates {
-		req.Scope = m.ReadScope(ctx, &req)
-		if req.Scope.Failed {
-			unread = append(unread, regogen.ScopePIP)
-		}
 	}
 	return req, unread, ctx
 }

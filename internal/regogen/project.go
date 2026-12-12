@@ -36,8 +36,10 @@ import (
 // Resolved is the value of one operand on a request, as the specification's
 // Ctx.resolve gives it: a state and, in state VALUE, the value.
 type Resolved struct {
-	State spectables.State
-	Value jsonvalue.Value
+	// The default fits the value limits but its subset index does not.
+	indexRefused bool
+	State        spectables.State
+	Value        jsonvalue.Value
 	// PIPList marks a list that a HEADER, GENERAL, or FILTERED PIP builds
 	// from an answer of several values; it has class pip_list whatever its
 	// elements are. A HEADER list holds two or more strings. A GENERAL or
@@ -64,6 +66,9 @@ type Request struct {
 	// Scope is the subject's permission scope that an iterate runs over,
 	// read when the module iterates ([Module.Iterates]).
 	Scope *Scope
+	// LoadScope supplies a missing scope after projection checks the
+	// client's values. Use [PrepareBulk] to check all items before the call.
+	LoadScope func() *Scope
 	// Tenant, Anonymous, Claims, and Headers are what the call of a
 	// GENERAL or FILTERED PIP reads besides Values and Body: the tenant of
 	// the request, which goes into the header Tenant; whether the request
@@ -204,6 +209,8 @@ type Record struct {
 
 // Input is the projection of a request into the input of a module.
 type Input struct {
+	// plain holds the usable records of sources whose subset index failed.
+	plain  map[string]Record
 	module *Module
 	// Records holds the record of each reference by its ID, network PIPs
 	// included, pass values and lazy paths not. The input of an item of a
@@ -765,8 +772,25 @@ const refusedValueEnd = ", so the source fails for this decision request; the li
 // is added to in's failed sources.
 func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
 	var rec Record
+	savePlain := func() {
+		plain := *r
+		plain.read &^= fieldBit(fieldSubsetIDs)
+		if in.plain == nil {
+			in.plain = map[string]Record{}
+		}
+		in.plain[r.ID] = record(&plain, v)
+	}
+	if v.indexRefused && r.reads(fieldSubsetIDs) {
+		savePlain()
+		v = Resolved{State: spectables.StateError}
+	}
 	if fromSource(r) || r.refusedDefault && v.State == spectables.StateError {
-		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func(rf refusal) { in.refused.add(sourceName(r), rf) })
+		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func(rf refusal) {
+			if rf.reason == regobuiltins.RefusedIndex {
+				savePlain()
+			}
+			in.refused.add(sourceName(r), rf)
+		})
 	} else {
 		rec = record(r, v)
 	}
@@ -1063,6 +1087,9 @@ func Project(m *Module, req Request) (*Input, error) {
 		return nil, err
 	}
 	if m.Iterates {
+		if req.Scope == nil && req.LoadScope != nil {
+			req.Scope = req.LoadScope()
+		}
 		if req.Scope == nil {
 			return nil, fmt.Errorf("no permission scope for the iterate of the module")
 		}

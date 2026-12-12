@@ -1001,7 +1001,7 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 	switch {
 	case in == nil:
 	case in.bulk != nil:
-		rs = &in.bulk.records
+		rs = in.bulk.records
 	default:
 		rs = in.records
 	}

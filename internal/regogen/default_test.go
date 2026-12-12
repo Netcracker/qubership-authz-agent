@@ -127,3 +127,57 @@ func TestALookupLimitOnADefaultDependsOnTheComparison(t *testing.T) {
 		}
 	}
 }
+
+func TestBulkRefusesTheDefaultOnlyForItemsThatNeedItsIndex(t *testing.T) {
+	items := make([]string, maxLookup)
+	for i := range items {
+		items[i] = fmt.Sprintf("0e%d", i)
+	}
+	for _, source := range []struct{ decl, write string }{
+		{`"pipType":"TOKEN","claim":"t"`, "permit"},
+		{`"pipType":"HEADER","header":"X-T"`, "deny"},
+	} {
+		pip := fmt.Sprintf(`{"name":"subject.t",%s,"defaultValue":%q}`, source.decl, strings.Join(items, ","))
+		tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.t IS NOT NULL", pip)
+		other := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.t IS SUBSET resource.a", pip).Sets[0]
+		other.ID = "s2"
+		other.Target = nil
+		other.Policies[0].ID = "p2"
+		other.Policies[0].Rules[0].ID = "r2"
+		tree.Sets[0].Policies[0].Rules[0].Target = nil
+		tree.Sets = append(tree.Sets, other)
+		m, err := Generate(tree, table(t), agentOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(m.Failures) != 1 || !strings.Contains(m.Failures[0].Reason.String(), "defaultValue") {
+			t.Errorf("%s: failures = %+v, want one defaultValue fault", source.decl, m.Failures)
+		}
+		for _, ops := range [][]string{{"read"}, {"write"}, {"write", "write"}, {"read", "write"}, {"write", "read"}} {
+			var bodies []Body
+			for _, op := range ops {
+				bodies = append(bodies, Body{ResourceType: "doc", Operation: op, HasResource: true, Resource: mustDecode(t, `{"a":["x"]}`)})
+			}
+			mm := m.ForBodies(bodies)
+			req := Request{}
+			mm.ResolveSubject(&req)
+			bulk, err := NewBulk(mm, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, b := range bodies {
+				in, err := bulk.Item(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := source.write
+				if b.Operation == "read" {
+					want = "unknown"
+				}
+				if got := evalInput(t, mm, in, "decision"); got != want {
+					t.Errorf("%s %v: %s = %v, want %s", source.decl, ops, b.Operation, got, want)
+				}
+			}
+		}
+	}
+}

@@ -57,7 +57,9 @@ type Bulk struct {
 	views map[any]*resourceView
 	// records holds the record of each answer of a source the items have
 	// read, which they share ([answerRecord]).
-	records records
+	records *records
+	// Items that need the same subset indexes share the same subject input.
+	variants map[string]*Bulk
 	// compared holds each result of nc.list.compare that the items have
 	// called for ([Bulk.compare]); mu guards it.
 	compared map[compareKey]func() (bool, error)
@@ -363,6 +365,29 @@ func perItem(r *Ref) bool {
 // operation, the resource type, or an operand of the resource; its Body is
 // not read. NewBulk fails as [Project] does on a missing value.
 func NewBulk(m *Module, req Request) (*Bulk, error) {
+	b := &Bulk{m: m}
+	if err := b.project(req); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// PrepareBulk checks every item before loading the shared permission scope.
+// The returned items share the subject projection and the calls of the bulk.
+func PrepareBulk(m *Module, req Request, bodies []Body) (*Bulk, []*PreparedItem, error) {
+	b := &Bulk{m: m}
+	items, err := b.Prepare(bodies)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := b.project(req); err != nil {
+		return nil, nil, err
+	}
+	return b, items, nil
+}
+
+func (b *Bulk) project(req Request) error {
+	m := b.m
 	shared := req
 	shared.Body = Body{}
 	base := *m
@@ -374,7 +399,7 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 	}
 	in, err := Project(&base, shared)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// A replay can supply a PIP value even when the call reads the item.
 	for _, r := range m.Refs {
@@ -387,7 +412,13 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 			}
 		}
 	}
-	b := &Bulk{in: in, m: m, req: shared}
+	b.in, b.req, b.records = in, shared, in.records
+	b.buildFields()
+	return nil
+}
+
+func (b *Bulk) buildFields() {
+	m, in := b.m, b.in
 	b.fields = make(map[string]*ast.Term, len(recordFields))
 	for f, o := range fieldObjects(m.Refs, recordFields, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
@@ -396,7 +427,49 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 		b.fields[f] = ast.NewTerm(o)
 	}
 	b.top = in.subjectMembers()
-	return b, nil
+}
+
+// forItem reuses every successful record. Only a failed subset index
+// can make the shared subject differ between items. Cache each combination
+// with its own groups and pass results, keeping the shared answer cache.
+func (b *Bulk) forItem(refs []*Ref) *Bulk {
+	if len(b.in.plain) == 0 {
+		return b
+	}
+	var ids []byte
+	for _, r := range refs {
+		if _, ok := b.in.plain[r.ID]; ok && !r.reads(fieldSubsetIDs) {
+			ids = binary.AppendUvarint(ids, uint64(r.order))
+		}
+	}
+	if len(ids) == 0 {
+		return b
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if v := b.variants[string(ids)]; v != nil {
+		return v
+	}
+	in := *b.in
+	in.Records = maps.Clone(in.Records)
+	in.failed = slices.Clone(in.failed)
+	for _, r := range refs {
+		if rec, ok := in.plain[r.ID]; ok && !r.reads(fieldSubsetIDs) {
+			in.Records[r.ID] = rec
+			in.failed = slices.DeleteFunc(in.failed, func(name string) bool { return name == sourceName(r) })
+		}
+	}
+	in.SubjectGroups = EvalGroups(b.m, &in)
+	v := &Bulk{in: &in, m: b.m, req: b.req, records: b.records}
+	v.buildFields()
+	if b.passQuery != nil {
+		v.enableSharedPasses(b.passQuery)
+	}
+	if b.variants == nil {
+		b.variants = map[string]*Bulk{}
+	}
+	b.variants[string(ids)] = v
+	return v
 }
 
 // sharedValue is the input of the part of the bulk request its items share:
@@ -452,9 +525,13 @@ func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
 	if b.passQuery != nil {
 		return errors.New("the items of the bulk request already share the passes of its iterates")
 	}
+	b.enableSharedPasses(q)
+	return nil
+}
+
+func (b *Bulk) enableSharedPasses(q *rego.PreparedEvalQuery) {
 	b.passQuery, b.passInput = q, b.sharedValue()
 	b.top = append(b.top, [2]*ast.Term{strTerm(memberSharedPasses), ast.BooleanTerm(true)})
-	return nil
 }
 
 // A successful rule can serve every item. A caller that abandons its
@@ -549,10 +626,11 @@ func bulkPassFunction() func(*rego.Rego) {
 // PreparedItem holds the checked operands of one item until a worker
 // builds its input. Items can share a view without the bulk retaining it.
 type PreparedItem struct {
-	bulk *Bulk
-	refs []*Ref
-	body Body
-	view *resourceView
+	module *Module
+	bulk   *Bulk
+	refs   []*Ref
+	body   Body
+	view   *resourceView
 }
 
 // Prepare checks all item values before a query can call a source. Drop
@@ -575,7 +653,8 @@ func (b *Bulk) Prepare(bodies []Body) ([]*PreparedItem, error) {
 }
 
 func (b *Bulk) prepare(body Body, views map[any]*resourceView) (*PreparedItem, error) {
-	refs := b.m.ForBodies([]Body{body}).Refs
+	m := b.m.ForBodies([]Body{body})
+	refs := m.Refs
 	view, err := prepareView(views, body, refs)
 	if err != nil {
 		return nil, err
@@ -587,7 +666,7 @@ func (b *Bulk) prepare(body Body, views map[any]*resourceView) (*PreparedItem, e
 			}
 		}
 	}
-	return &PreparedItem{bulk: b, refs: refs, body: body, view: view}, nil
+	return &PreparedItem{module: m, bulk: b, refs: refs, body: body, view: view}, nil
 }
 
 func (body Body) keyValue(r *Ref) Resolved {
@@ -616,7 +695,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 // Input builds the records and calls of a checked item. Operations on the
 // same resource share both its records and the terms emitted to Rego.
 func (item *PreparedItem) Input() (*Input, error) {
-	b, v := item.bulk, item.view
+	b, v := item.bulk.forItem(item.refs), item.view
 	v.once.Do(func() {
 		v.records = make(map[string]Record, len(v.values))
 		for _, r := range item.refs {
@@ -638,7 +717,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 		return nil, v.err
 	}
 	in := &Input{
-		module:      b.m,
+		module:      item.module,
 		Records:     maps.Clone(v.records),
 		FoldedRoles: b.in.FoldedRoles, M2M: b.in.M2M, SubjectGroups: b.in.SubjectGroups,
 		Passes: b.in.Passes, ScopeFailed: b.in.ScopeFailed,

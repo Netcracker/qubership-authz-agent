@@ -86,6 +86,15 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	}
 	m := s.Module.ForBodies(req.Items)
 	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
+	if m.Iterates {
+		base.LoadScope = func() *regogen.Scope {
+			scope := m.ReadScope(ctx, &base)
+			if scope.Failed {
+				unread = append(unread, regogen.ScopePIP)
+			}
+			return scope
+		}
+	}
 	var single *regogen.Input
 	var items []*regogen.PreparedItem
 	if len(req.Items) == 1 && req.Items[0].BulkItem == nil {
@@ -99,17 +108,14 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		}
 		single = in
 	} else if len(req.Items) > 0 {
-		bulk, err := regogen.NewBulk(m, base)
+		bulk, prepared, err := regogen.PrepareBulk(m, base, req.Items)
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: project the bulk request: %w", req.Tenant, err)
 		}
 		if err := bulk.SharePasses(s.q.shared); err != nil {
 			return nil, fmt.Errorf("tenant %s: %w", req.Tenant, err)
 		}
-		items, err = bulk.Prepare(req.Items)
-		if err != nil {
-			return nil, fmt.Errorf("tenant %s: %w", req.Tenant, err)
-		}
+		items = prepared
 	}
 	errs := make([]error, len(req.Items))
 	unknown := make([]bool, len(req.Items))
