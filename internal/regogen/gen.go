@@ -93,7 +93,11 @@ func DefaultOptions() Options {
 	return Options{Package: "gen", Flat: true, ProductLimit: 16, RefFanout: 8, AliasClauses: 8, AccessDepth: 5}
 }
 
-// Module is a generated module and what Go needs to evaluate it.
+// Module holds generated Rego and the data Go needs to evaluate it.
+// Callers may evaluate a module returned by [Generate] or [GenerateFilter]
+// concurrently. Evaluation leaves it unchanged. Once shared, callers must
+// not modify its fields or the data they refer to. Call [Module.ReleaseSource]
+// before sharing the module if the queries no longer need the source.
 type Module struct {
 	index  readIndex
 	locals localSources
@@ -1141,8 +1145,8 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 
 // splits reports whether the true, false, failed, and unknown rails of the
 // leaf l of the atom a together cover every request except those whose
-// records lie outside their domain. A comparison in check/filter over the resource has no true or
-// false rail.
+// records lie outside their domain. A comparison over the resource in
+// check/filter has neither a true nor a false rail.
 func splits(a policyir.Atom, l leafRails) bool {
 	switch a.(type) {
 	case policyir.Compare:
@@ -1897,8 +1901,8 @@ func (c *cond) decidedWithoutFailure() dnf {
 // where the record of an operand lies at no point of its domain
 // ([gen.outside]), which no rail holds. Where failed is set, it is also not
 // false on its failed rail: whether a failed leaf is not false depends on
-// the reading ([failedReading]). A disjunct is not false where each of its leaves is
-// not, and the condition where one of its disjuncts is not. With
+// the reading ([failedReading]). A disjunct is not false when none of
+// its leaves is false. One such disjunct suffices for the condition. With
 // Options.Groups, a subject-only leaf reads the group of its true rail; the
 // leaves that neither fail nor read a record that may lie outside its domain
 // share one group of their true rails, as [gen.groupedT] does.

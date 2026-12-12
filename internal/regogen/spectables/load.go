@@ -43,8 +43,9 @@ var (
 	ErrNotCovered = errors.New("no cell for the key")
 )
 
-// Table is a loaded and validated table of the agent profile. It is safe for
-// concurrent use.
+// Table holds a validated agent profile. It is safe for concurrent use.
+// Callers must not modify the maps or slices returned by [Table.Nodes],
+// [Table.Knob] or [Table.Domain].
 type Table struct {
 	specTag string
 	knobs   map[string]json.RawMessage
@@ -182,17 +183,18 @@ func Load(r io.Reader) (*Table, error) {
 }
 
 // Nodes returns how the agent profile combines the outcomes of nodes.
+// The returned maps belong to the table and are read-only.
 func (t *Table) Nodes() Nodes { return t.nodes }
 
 // Knob returns the raw JSON value of a specification setting, and false when
-// the table does not carry it.
+// the table does not carry it. The returned bytes are read-only.
 func (t *Table) Knob(name string) (json.RawMessage, bool) {
 	v, ok := t.knobs[name]
 	return v, ok
 }
 
 // Domain returns the states and classes an operand of the kind can have, and
-// false for an unknown kind.
+// false for an unknown kind. The returned slices are read-only.
 func (t *Table) Domain(k Kind) (Domain, bool) {
 	d, ok := t.domains[k]
 	return d, ok

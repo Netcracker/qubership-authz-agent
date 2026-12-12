@@ -165,8 +165,9 @@ type state struct {
 	sourceKey string
 }
 
-// Registry holds the published snapshot of each tenant. Decide is safe for
-// concurrent use with itself and with Load; loads are serialized.
+// Registry holds the published snapshot of each tenant. Decide, Filter,
+// Health, Snapshot, Loaded and the registry's [Collector] can run
+// concurrently with each other and with Load. Loads are serialized.
 type Registry struct {
 	cfg Config
 	tab *spectables.Table
@@ -208,7 +209,7 @@ func New(cfg Config, tab *spectables.Table, log Logger) *Registry {
 }
 
 // Snapshot returns the published snapshot of tenant, and false when the
-// tenant has none.
+// tenant has none. Readers share the snapshot and must not modify it.
 func (r *Registry) Snapshot(tenant string) (*Snapshot, bool) {
 	s, ok := r.cur.Load().snapshots[tenant]
 	return s, ok

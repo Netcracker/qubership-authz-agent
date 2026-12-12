@@ -375,6 +375,34 @@ func TestAPlaceholderDeniesExactlyWhereNoValueFailsItsSource(t *testing.T) {
 	}
 }
 
+// Concurrent requests share a plan and a prepared query. Each answer
+// must contain only the scopes of its own subject.
+func TestConcurrentFiltersKeepTheirOwnSubstitutions(t *testing.T) {
+	tree, err := predicateTree(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${subject.scopes})"}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := GenerateFilter(tree, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := prepareFilter(t, m)
+	m.ReleaseSource()
+	for i := range 16 {
+		scope := "read" + strconv.Itoa(i)
+		t.Run(scope, func(t *testing.T) {
+			t.Parallel()
+			setup, _ := subjectAttribute("scopes", `["`+scope+`", "list"]`)(t, spectables.StateValue)
+			setup.req.Body = Body{Operation: "read", ResourceType: "doc"}
+			got := evalFilter(t, m, query, setup.req)
+			want := `c=in=("` + scope + `", "list")`
+			if got.Result != FilterCondition || got.Text[policyir.DialectRSQL] != want {
+				t.Errorf("filter = %s %q, want %s %q", got.Result, got.Text[policyir.DialectRSQL], FilterCondition, want)
+			}
+		})
+	}
+}
+
 func TestAScopesPlaceholderWritesTheScopesOfTheSubject(t *testing.T) {
 	setup, _ := subjectAttribute("scopes", `["read", "list"]`)(t, spectables.StateValue)
 	for _, tc := range []struct{ effect, want string }{

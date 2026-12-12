@@ -108,7 +108,9 @@ type Form struct {
 	Text  string `json:"text"`
 }
 
-// Health returns the state of every tenant of the last load.
+// Health returns the state of every tenant of the last load. Callers must
+// not modify the slices inside each [TenantHealth]. The registry shares
+// them with other readers.
 func (r *Registry) Health() Health {
 	s := r.cur.Load()
 	h := Health{Tenants: []TenantHealth{}}

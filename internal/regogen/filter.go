@@ -53,7 +53,9 @@ type status struct {
 	leaves [][]leafStatus
 }
 
-// fnode is a node of the tree as the algebra of the filter walks it.
+// fnode is a node of the plan that [GenerateFilter] builds. The plan is
+// read-only once generation returns. Each call to [Module.Filter] keeps
+// the results of its walk in its own filterEval.
 type fnode struct {
 	kind nodeKind
 	alg  policyir.Algorithm
