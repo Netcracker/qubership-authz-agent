@@ -349,9 +349,9 @@ func (r *Registry) Load(ctx context.Context, policySets, pips []byte) (LoadSumma
 	sum.Tenants = len(names)
 	// a compiled module text is shared by every tenant whose candidate has
 	// the same text, in this load and from the previous one
-	shared := map[string]*queries{}
+	shared := map[string]*compilation{}
 	for _, s := range prev.snapshots {
-		shared[s.Hash] = s.q
+		shared[s.Hash] = &compilation{q: s.q}
 	}
 	var sharedMu sync.Mutex
 	results := make([]build, len(names))
@@ -479,14 +479,30 @@ func exportFailure(err error) string {
 	return err.Error()
 }
 
+// A compilation belongs to one module hash during a load. One worker
+// compiles it and closes done to publish the queries or the rejection.
+// Queries from the previous load have no work pending and done is nil.
+type compilation struct {
+	done     chan struct{}
+	q        *queries
+	rejected *Rejection
+}
+
 // build generates and compiles the candidate of tenant t, or keeps its
 // snapshot from prev where the tree is unchanged. A panic of the generator
 // or the compiler rejects the candidate at the stage it reached, with the
-// panic value as the reason, and is logged with its stack once; the other
-// tenants of the load are unaffected, and a later load of the same tree
-// repeats the rejection without generating it again.
+// panic value as the reason, and is logged with its stack once. A failed
+// compilation rejects every candidate for the same module. A later load
+// of the same tree repeats the rejection without generating it again.
 func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, prev *state,
-	shared map[string]*queries, mu *sync.Mutex) (b build) {
+	shared map[string]*compilation, mu *sync.Mutex) (b build) {
+	var pending *compilation
+	defer func() {
+		if pending != nil {
+			pending.rejected = b.health.Rejected
+			close(pending.done)
+		}
+	}()
 	stage := "generate"
 	defer func() {
 		v := recover()
@@ -547,22 +563,30 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 	hs := sha256.Sum256([]byte(m.Text + "\x00" + m.DecisionText + "\x00" + f.Text))
 	hash := hex.EncodeToString(hs[:])
 	mu.Lock()
-	q, ok := shared[hash]
+	c, found := shared[hash]
+	if !found {
+		c = &compilation{done: make(chan struct{})}
+		shared[hash] = c
+		pending = c
+	}
 	mu.Unlock()
-	if !ok {
+	if !found {
 		stage = "compile"
-		q, err = r.compile(ctx, m, f)
+		c.q, err = r.compile(ctx, m, f)
 		if err != nil {
 			b.health.Rejected = &Rejection{At: now(), Stage: "compile", Reason: err.Error()}
 			return b
 		}
 		b.compiled = true
-		mu.Lock()
-		shared[hash] = q
-		mu.Unlock()
+	} else if c.done != nil {
+		<-c.done
+		if c.rejected != nil {
+			b.health.Rejected = c.rejected
+			return b
+		}
 	}
 	b.rejected = nil
-	b.snap = &Snapshot{Tenant: t, Hash: hash, Module: m, Filter: f, PublishedAt: time.Now(), treeKey: treeKey, q: q}
+	b.snap = &Snapshot{Tenant: t, Hash: hash, Module: m, Filter: f, PublishedAt: time.Now(), treeKey: treeKey, q: c.q}
 	return b
 }
 
