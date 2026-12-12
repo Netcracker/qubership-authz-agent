@@ -400,6 +400,7 @@ func TestCheckResourceBulk_ClassifiesTheBodyItReceived(t *testing.T) {
 	}{
 		{"a vertical tab before a repeated key", "\v[{\"a\":1,\"a\":2}]", errUnreadable},
 		{"JSON whitespace before a repeated key", " \t\n\r[{\"a\":1,\"a\":2}]", errRepeatedKey},
+		{"an empty body", "", errBadRequest},
 		{"a body of JSON whitespace", " \t\n\r", errBadRequest},
 		{"a body of a vertical tab", "\v", errUnreadable},
 		{"a body of a no-break space", "\u00a0", errUnreadable},
@@ -409,10 +410,13 @@ func TestCheckResourceBulk_ClassifiesTheBodyItReceived(t *testing.T) {
 			if _, _, err := CheckResourceBulk([]byte(tc.body)); err != tc.want {
 				t.Errorf("CheckResourceBulk(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
-			if _, err := CheckResource([]byte(tc.body)); tc.want != errBadRequest && err != tc.want {
+			if _, err := CheckResource([]byte(tc.body)); err != tc.want {
 				t.Errorf("CheckResource(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
-			if _, _, err := CheckResourceBulkOperationsV2([]byte(tc.body)); tc.want != errBadRequest && err != tc.want {
+			if _, _, err := CheckResourceBulkOperations([]byte(tc.body)); err != tc.want {
+				t.Errorf("CheckResourceBulkOperations(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
+			}
+			if _, _, err := CheckResourceBulkOperationsV2([]byte(tc.body)); err != tc.want {
 				t.Errorf("CheckResourceBulkOperationsV2(%q) error = %v, want %v", tc.body, describe(err), describe(tc.want))
 			}
 		})

@@ -162,10 +162,11 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - `/access/v1/check/resource` maps to one resource of the decision input and returns JSON boolean.
 - `/access/v1/check/resource/bulk` returns only allowed IDs and preserves input-to-output ID association.
 - `/access/v1/check/filter` uses `calculationResult` and correct `filterCondition` behavior.
-- `/access/v1/check/resource` returns `400` for null body and for a `type` or `operation` that is absent, null, or
-  empty, with the message `The request '<field>' cannot be empty`.
-- `/access/v1/check/resource/bulk` returns `400` for null body and for entries whose `type` or `operation` is absent,
-  null, or empty, with the same message.
+- With no body or only JSON whitespace, `/access/v1/check/resource` and `/access/v1/check/resource/bulk` return
+  `400` with `bad request`. For the JSON value `null`, the bulk route gives the same response and the single-resource
+  route reports a missing `type`.
+- If `type` or `operation` is absent, null, or empty in a single resource or a bulk item, both routes return `400`
+  with `The request '<field>' cannot be empty`.
 - In the bodies of `check/resource`, `check/resource/bulk`, and the v1 and v2 `bulk/operations` routes, a key counts
   only when it is spelled exactly: `Type` is not `type`, and a key no field names is ignored, as in legacy. A key
   repeated within one object, at any depth of the body, gets `400` with a message that says the body repeats a key,

@@ -339,6 +339,8 @@ func TestPublic_CheckResource_AnUnreadableBodyIsRefusedForTheRuleItBreaks(t *tes
 			"The request body is not valid UTF-8, or it holds a ", "half of a surrogate pair"},
 		{"invalid UTF-8", "{\"type\":\"PARITY_TYPE\",\"operation\":\"READ\",\"resource\":\"PARITY_SECRET\xff\"}",
 			"The request body is not valid UTF-8", "not valid UTF-8"},
+		{"a repeated key and invalid UTF-8", "{\"type\":\"PARITY_TYPE\",\"type\":\"PARITY_SECRET\xff\"}",
+			"The request body cannot be read", "cannot be read"},
 		{"a truncated body", `{"type":"PARITY_TYPE","operation":"READ","resource":"PARITY_SECRET"`,
 			"The request body cannot be read", "cannot be read"},
 	}
