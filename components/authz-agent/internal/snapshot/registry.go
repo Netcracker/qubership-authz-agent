@@ -39,6 +39,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/components/authz-agent/internal/panics"
@@ -75,7 +76,8 @@ type Config struct {
 	FilterFirstApproximation bool
 }
 
-// Snapshot is the compiled module of one tenant.
+// Snapshot is the compiled module of one tenant. Module and Filter retain
+// their runtime data after [regogen.Module.ReleaseSource] drops the Rego text.
 type Snapshot struct {
 	Tenant string
 	// Hash identifies the module text, the decision text, and the filter
@@ -585,6 +587,8 @@ func (r *Registry) build(ctx context.Context, t string, exp *policyir.Export, pr
 			return b
 		}
 	}
+	m.ReleaseSource()
+	f.ReleaseSource()
 	b.rejected = nil
 	b.snap = &Snapshot{Tenant: t, Hash: hash, Module: m, Filter: f, PublishedAt: time.Now(), treeKey: treeKey, q: c.q}
 	return b
@@ -624,7 +628,11 @@ func (r *Registry) compile(ctx context.Context, m, f *regogen.Module) (*queries,
 // prepareQuery prepares query over one module, named file, whose source is
 // text, with the built-in functions of a generated module.
 func prepareQuery(ctx context.Context, query, file, text string) (rego.PreparedEvalQuery, error) {
-	return rego.New(append([]func(*rego.Rego){rego.Query(query), rego.Module(file, text)},
+	module, err := ast.ParseModule(file, text)
+	if err != nil {
+		return rego.PreparedEvalQuery{}, err
+	}
+	return rego.New(append([]func(*rego.Rego){rego.Query(query), rego.ParsedModule(module)},
 		regogen.Builtins()...)...).PrepareForEval(ctx)
 }
 

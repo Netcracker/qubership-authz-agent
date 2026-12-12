@@ -19,12 +19,19 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"unsafe"
+	"weak"
 
 	"github.com/open-policy-agent/opa/v1/rego"
+
+	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen"
+	"authz-agent/internal/regogen/spectables"
 )
 
 func sameSet(tenant string) string {
@@ -115,5 +122,61 @@ func TestALoadSharesOnlyTheMatchingQueriesOfThePreviousLoad(t *testing.T) {
 	if sum.Compiled != 1 || a.q != b.q || a.q == c.q {
 		t.Errorf("compiled %d modules, a=%p b=%p c=%p, want one new module for c and the same queries for a and b",
 			sum.Compiled, a.q, b.q, c.q)
+	}
+}
+
+func TestPublishedSnapshotsReleaseTheGeneratedSource(t *testing.T) {
+	for _, tenants := range [][]string{{"a"}, {"a", "b"}} {
+		t.Run(strings.Join(tenants, " and "), func(t *testing.T) {
+			r := New(Config{Workers: 1}, tab(t), quiet{})
+			var texts []weak.Pointer[byte]
+			type generate func(*policyir.Tree, *spectables.Table, regogen.Options) (*regogen.Module, error)
+			capture := func(gen generate) generate {
+				return func(tree *policyir.Tree, tab *spectables.Table, opt regogen.Options) (*regogen.Module, error) {
+					m, err := gen(tree, tab, opt)
+					if err == nil {
+						for _, source := range []string{m.Text, m.DecisionText} {
+							if source != "" {
+								texts = append(texts, weak.Make(unsafe.StringData(source)))
+							}
+						}
+					}
+					return m, err
+				}
+			}
+			r.generate = capture(r.generate)
+			r.generateFilter = capture(r.generateFilter)
+			var sets []string
+			for _, name := range tenants {
+				scope := strings.NewReplacer(`"s-`+name+`"`, `"scope"`, "resource.a", "'x'",
+					"resourceType == 'doc'", "resourceType == 'other'", "operation == 'read'", "true").Replace(scopeSet(name))
+				sets = append(sets, sameSet(name), scope)
+			}
+			sum := load(t, r, "", sets...)
+			if len(texts) != 3*len(tenants) || sum.Compiled != 1 {
+				t.Fatalf("captured %d texts, compiled %d modules, want 3 texts per tenant and 1 module", len(texts), sum.Compiled)
+			}
+			// An object in a sync.Pool can survive the first collection.
+			runtime.GC()
+			runtime.GC()
+			for i, w := range texts {
+				if w.Value() != nil {
+					t.Errorf("generated %s source for tenant %s is still live after compilation",
+						[]string{"allow", "decision", "filter"}[i%3], tenants[i/3])
+				}
+			}
+			for _, name := range tenants {
+				s, _ := r.Snapshot(name)
+				if s.q.shared == nil {
+					t.Fatal("the iterate did not produce a shared query")
+				}
+				if got := decide(t, r, readDoc(t, name, "x", 2)); len(got) != 2 || !got[0].Allowed || !got[1].Allowed {
+					t.Errorf("Decide(%s) = %+v, want both allowed", name, got)
+				}
+				if got := filterOf(t, r, name, "read"); got != allow {
+					t.Errorf("Filter(%s) = %s, want %s", name, got, allow)
+				}
+			}
+		})
 	}
 }
