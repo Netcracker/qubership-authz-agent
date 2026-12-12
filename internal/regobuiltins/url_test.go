@@ -23,6 +23,10 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 	for _, tc := range []struct{ name, url, want string }{
 		{"an http url", "http://g/x", ""},
 		{"an https url with a port, a query, and a fragment", "https://g:8443/x?a=1#f", ""},
+		{"the highest port", "https://g:65535/x", ""},
+		{"a zero-padded port", "http://g:0000080/x", ""},
+		{"one past the highest port", "http://g:65536/x", "the url names a port above 65535"},
+		{"an IPv6 host and a port above the limit", "https://[::1]:80800/x", "the url names a port above 65535"},
 		{"the scheme in capitals", "HTTP://g/x", ""},
 		{"the scheme ftp", "ftp://g/x", "the url has the scheme ftp; a call is made over http or https"},
 		{"no scheme", "/x", "the url has no scheme; a call is made over http or https"},

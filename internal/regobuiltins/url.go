@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -42,8 +43,8 @@ func javaURIRefuses(r rune) bool {
 // CheckURL returns why nc.http.send does not call the url s, nil for a url it
 // calls: s holds a space, ", <, >, \, ^, `, {, |, or }, a Unicode space or
 // a control from U+0080 to U+009F, or a second #; package net/url does not
-// parse it; its scheme is other than http and https; or it names no host. A
-// load check of a url calls it too, so a url that no call can reach fails at
+// parse it; its scheme is other than http and https; it names no host; or
+// its port exceeds 65535. The load checks the same rules, so such a url fails at
 // load. The error names no more of s than its scheme, the character it
 // refuses, or the part package net/url quotes where it does not parse s,
 // such as an escape. Where s holds an @ and does not parse, the error
@@ -85,6 +86,11 @@ func CheckURL(s string) error {
 		return fmt.Errorf("the url has the scheme %s; a call is made over http or https", httpclient.Clip(u.Scheme))
 	case u.Hostname() == "":
 		return errors.New("the url names no host")
+	}
+	if port := u.Port(); port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return errors.New("the url names a port above 65535")
+		}
 	}
 	return nil
 }
