@@ -473,7 +473,12 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 		}
 	case policyir.Subject:
 		if o.Attr == policyir.SubjectPermissionScope {
-			return &side{kind: spectables.KindSubjPermissionScope, fixed: spectables.StateScopeOutside}, nil
+			name := "subject.permissionScope." + o.Key
+			fit, _ := placeholderSource(name, false, false, nil)
+			if !targetPlaces[g.where.place] {
+				g.failAt(g.conditionSite(), name, fit.why)
+			}
+			return &side{kind: spectables.KindSubjPermissionScope, fixed: fit.state}, nil
 		}
 	case policyir.Resource:
 		if o.TrailingDot {

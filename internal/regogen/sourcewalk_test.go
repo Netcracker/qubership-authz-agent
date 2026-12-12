@@ -112,9 +112,9 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 // names fails on it ([requestFails]): a source the request reads is in state
 // ERROR or named as failed, and of a source the module decides without
 // reading it, such as an undeclared PIP folded to a failed leaf, the request
-// is denied.
+// has an unknown decision.
 //
-// Beside the PIPs of the faults below, a place may read a HEADER PIP, a
+// Besides a faulty PIP, a place may read a HEADER PIP, a
 // MAPPING PIP by its name, a permission scope key outside an iterate, and
 // the type of the resource, whose declarations decide nothing about a value
 // or decide one the place reads as failed.
@@ -292,7 +292,8 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{mapByName, keyPred, clean},
 		{mapByName, keyBody, clean},
 
-		{scopeKey, condition, clean},
+		{scopeKey, condition, failed("subject.permissionScope.k")},
+		{scopeKey, site{name: "the right operand", rule: `"condition": "'x' == subject.x"`}, failed("subject.permissionScope.k")},
 		{scopeKey, predicate, failed("subject.permissionScope.k")},
 		{scopeKey, param, failed("subject.permissionScope.k")},
 		{scopeKey, attrs, clean},
@@ -321,7 +322,7 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 			if got := loadGives(t, tc.site.set, rule, pips, tc.want); got != "" {
 				t.Error(got)
 			}
-			request, load, read, denied, refused := requestFails(t, tc.site.set, rule, pips, tc.site.body)
+			request, load, read, failedDecision, refused := requestFails(t, tc.site.set, rule, pips, tc.site.body)
 			if refused {
 				return
 			}
@@ -336,9 +337,9 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 				case slices.Contains(read, n):
 					t.Errorf("a request reads %s and does not fail it, though the load names it (the request "+
 						"fails %q)", n, request)
-				case !denied:
+				case !failedDecision:
 					t.Errorf("the load names %s, which the module decides without reading it, and a request "+
-						"is not denied", n)
+						"does not report an unknown decision or deny the filter", n)
 				}
 			}
 		})
@@ -776,7 +777,7 @@ func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 // check. The subject u1 has the claim a, the header X-H, and the role admin,
 // and every PIP the module calls answers "x". It returns refused for a
 // tenant the load refuses, where no request is answered.
-func requestFails(t *testing.T, set, rule, pips string, body bool) (request, load, read []string, denied, refused bool) {
+func requestFails(t *testing.T, set, rule, pips string, body bool) (request, load, read []string, failedDecision, refused bool) {
 	t.Helper()
 	tree, err := sourceTreeOf(t, set, rule, pips)
 	if err != nil {
@@ -787,7 +788,9 @@ func requestFails(t *testing.T, set, rule, pips string, body bool) (request, loa
 	if filter {
 		gen = GenerateFilter
 	}
-	m, err := gen(tree, table(t), DefaultOptions())
+	opt := DefaultOptions()
+	opt.Decision = !filter
+	m, err := gen(tree, table(t), opt)
 	var rej *RejectedError
 	if errors.As(err, &rej) {
 		return nil, nil, nil, false, true
@@ -828,15 +831,19 @@ func requestFails(t *testing.T, set, rule, pips string, body bool) (request, loa
 		if err != nil {
 			t.Fatalf("Filter: %v", err)
 		}
-		denied = fa.Result == FilterDeny
+		failedDecision = fa.Result == FilterDeny
 	} else {
-		query := fmt.Sprintf("data.%s.allow", DefaultOptions().Package)
-		rs, err := rego.New(append(Builtins(), rego.Query(query), rego.Module("gen.rego", m.Text),
+		query := fmt.Sprintf("data.%s_decision.decision", opt.Package)
+		rs, err := rego.New(append(Builtins(), rego.Query(query), rego.Module("gen.rego", m.DecisionText),
 			rego.ParsedInput(in.Value()))...).Eval(in.Context(ctx))
 		if err != nil || len(rs) != 1 {
 			t.Fatalf("Eval(%s) = %v, %v", query, rs, err)
 		}
-		denied = rs[0].Expressions[0].Value != true
+		decision := rs[0].Expressions[0].Value
+		failedDecision = decision == "unknown"
+		if failedDecision && len(load) == 0 {
+			t.Errorf("decision for %s = unknown with no load failure, want permit or deny with these known source answers", rule)
+		}
 	}
 	for _, n := range append(regobuiltins.FailedPIPs(ctx), in.FailedSources()...) {
 		if !slices.Contains(request, n) {
@@ -860,5 +867,5 @@ func requestFails(t *testing.T, set, rule, pips string, body bool) (request, loa
 	}
 	slices.Sort(request)
 	slices.Sort(load)
-	return request, load, read, denied, false
+	return request, load, read, failedDecision, false
 }
