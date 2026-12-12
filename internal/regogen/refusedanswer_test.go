@@ -195,8 +195,21 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 				continue
 			}
 			t.Run(fmt.Sprintf("%s, refused for %q", tc.name, kind.reason), func(t *testing.T) {
-				pipLog := regobuiltins.NewPIPLog(nil)
+				var log warnings
+				pipLog := regobuiltins.NewPIPLog(&log)
 				tc.decide(t, kind.refused, &regobuiltins.HTTP{Token: own, Log: pipLog})
+				if kind.reason == regobuiltins.RefusedTooBigValue {
+					remedy := "make the source return only the values the policies read"
+					switch tc.pip {
+					case "subject.permissions":
+						remedy = "change the tables of the MAPPING PIP"
+					case ScopePIP:
+						remedy = "make the permission scope service return fewer or shorter IDs"
+					}
+					if strings.Count(strings.Join(log, "\n"), remedy) != 1 {
+						t.Errorf("warnings = %q, want one advising %q", log, remedy)
+					}
+				}
 				for _, reason := range []string{regobuiltins.RefusedIndex, regobuiltins.RefusedTooBigValue} {
 					want := 0.0
 					if reason == kind.reason {

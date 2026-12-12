@@ -307,7 +307,18 @@ func (r refusal) note(ctx context.Context, pip string) {
 		regobuiltins.NoteTooBigRecord(ctx, pip)
 		return
 	}
-	regobuiltins.NoteRefusedAnswer(ctx, pip, r.reason, r.why)
+	why := r.why
+	if r.reason == regobuiltins.RefusedTooBigValue {
+		switch pip {
+		case "subject.permissions":
+			why += "change the tables of the MAPPING PIP so the roles of one subject map to fewer or shorter permissions"
+		case ScopePIP:
+			why += "make the permission scope service return fewer or shorter IDs per scope item"
+		default:
+			why += "make the source return only the values the policies read"
+		}
+	}
+	regobuiltins.NoteRefusedAnswer(ctx, pip, r.reason, why)
 }
 
 // refusal is what makes a [Record.TooBig] rec of a value of a source
@@ -743,7 +754,7 @@ var refusedValue = map[overLimit]string{
 
 // refusedValueEnd ends each warning of refusedValue.
 const refusedValueEnd = ", so the source fails for this decision request; the limit bounds the memory that " +
-	"comparing a value takes, so make the source answer only the values the policies read"
+	"comparing a value takes, so "
 
 // projectRecord is the record of r the projection builds before evaluation,
 // or the error of a request with a value too big to compare or a state
