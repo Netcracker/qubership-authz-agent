@@ -608,7 +608,8 @@ or, for more than 1 MiB of strings, member keys, and numbers in all:
 the value of resource.b holds more than 1 MiB (1048576 bytes) of strings, member keys, and numbers in all, counting those of nested lists and objects; the limit bounds the memory that comparing a value takes
 ```
 
-For an oversized value in a bulk item, the message starts with its zero-based position, such as `bulk item 1: `.
+For an oversized value in a bulk item, the message starts with its zero-based position, such as `bulk item 1:`
+followed by a space.
 All operations of one item have the same position. A value shared by the whole request has no item number.
 
 A value a source gives over a limit does not fail the request: the condition reads its source as failed, as it does a
@@ -618,8 +619,11 @@ counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_va
 the limit.
 
 The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
-internal `/health` lists the fault. A request that needs that default reads a failed source. An explicit header or
-claim within the limits still works. Shorten the default in the declaration to restore the fallback.
+internal `/health` lists the fault. A default over a size limit fails the source whenever the request uses that
+default. If the default exceeds just the lookup limit, only items that need the lookup see a failure. For example,
+a bulk operation that checks only `IS NOT NULL` can still use the default when another operation needs its
+`IS SUBSET` index. An explicit header or claim within the limits still works. Shorten the default in the
+declaration to restore the fallback.
 
 ### The size of a filter
 

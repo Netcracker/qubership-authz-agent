@@ -34,11 +34,12 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// Bulk is the projection of what the items of a bulk request share: the
-// subject, the PIPs, the permission scope, and the subject groups. Each item
-// adds its operation, its resource type, and the operands of its resource
-// ([Bulk.Item]). [Bulk.SharePasses] must return before the items of a Bulk
-// are built; after that the Bulk is safe for concurrent use.
+// Bulk shares source calls, subject values, and the permission scope across
+// a bulk request. If a subset index fails, items that can use the value
+// without that index share a separate projection with its own subject groups
+// and pass results. [Bulk.Item] adds the operation, resource type, and resource
+// operands of one item. Call [Bulk.SharePasses] before building any items.
+// After that the Bulk is safe for concurrent use.
 type Bulk struct {
 	in *Input
 	// fields holds the maps of [fieldMaps] over the shared records, and top
@@ -63,9 +64,9 @@ type Bulk struct {
 	// compared holds each result of nc.list.compare that the items have
 	// called for ([Bulk.compare]); mu guards it.
 	compared map[compareKey]func() (bool, error)
-	// passQuery decides a shared pass rule over passInput, the input every
-	// item starts from ([Bulk.SharePasses]); passes holds the answer of each
-	// rule an item has read, and mu guards it.
+	// passQuery decides a shared pass rule over the passInput of this
+	// projection ([Bulk.SharePasses]). Under mu, passes holds the answer
+	// of each rule an item of this projection has read.
 	passQuery *rego.PreparedEvalQuery
 	passInput ast.Object
 	passes    map[string]*sharedPass
@@ -373,7 +374,8 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 }
 
 // PrepareBulk checks every item before loading the shared permission scope.
-// The returned items share the subject projection and the calls of the bulk.
+// Items share source calls and successful records. If a subset index fails,
+// items that read the value without that index share a separate projection.
 func PrepareBulk(m *Module, req Request, bodies []Body) (*Bulk, []*PreparedItem, error) {
 	b := &Bulk{m: m}
 	items, err := b.Prepare(bodies)
