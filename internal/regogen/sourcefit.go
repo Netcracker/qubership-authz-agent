@@ -184,10 +184,11 @@ func typeOf(decl *policyir.PIP) policyir.PIPType {
 // into the body of a call. A source without a value goes into a body as
 // null and the call is made, so a body site records no failure.
 type readSite struct {
-	set    string
-	where  policyir.Text
-	filter bool
-	body   bool
+	predicate predicateID
+	set       string
+	where     policyir.Text
+	filter    bool
+	body      bool
 }
 
 // conditionSite is the site of the condition the generator translates.
@@ -255,8 +256,14 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, s readSite, resource bool) []Rejec
 	for _, f := range fit.fails {
 		g.failAt(s, f.PIP.String(), f.Reason)
 	}
-	if s.filter && decl.Type != policyir.PIPToken && !slices.Contains(g.filterPIPs, decl) {
-		g.filterPIPs = append(g.filterPIPs, decl)
+	if s.filter && decl.Type != policyir.PIPToken {
+		if g.predicateCalls == nil {
+			g.predicateCalls = map[predicateID][]*policyir.PIP{}
+		}
+		g.predicateCalls[s.predicate] = append(g.predicateCalls[s.predicate], decl)
+		if !slices.Contains(g.filterPIPs, decl) {
+			g.filterPIPs = append(g.filterPIPs, decl)
+		}
 	}
 	var out []Rejection
 	if fit.permissions {
@@ -541,7 +548,7 @@ func (g *gen) readScope(set string) {
 func (g *gen) predicateSources() []Rejection {
 	var out []Rejection
 	g.tree.EachPredicates(func(at policyir.PredicateSite, p policyir.Predicates) {
-		s := readSite{set: at.Set, where: at.Where(), filter: true}
+		s := readSite{set: at.Set, where: at.Where(), filter: true, predicate: predicateID{at.Set, at.Policy, at.Rule}}
 		seen := map[string]bool{}
 		read := func(name string) {
 			if !seen[name] {

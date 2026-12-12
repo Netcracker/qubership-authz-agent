@@ -15,7 +15,9 @@
 package regogen
 
 import (
+	"authz-agent/internal/policyir"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -97,3 +99,49 @@ func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 		})
 	}
 }
+
+// A filter predicate can call a PIP whose body needs values no condition
+// mentions. Only a predicate of the selected type needs those values.
+func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
+	const pips = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","httpMethod":"POST","requestAttributes":{"role":"${subject.permissions}"}}`
+	tree, err := placeholderTree(t, "ALLOW", "subject.g", pips, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := GenerateFilter(tree, table(t), agentOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{"user", "doc"} {
+		b := Body{ResourceType: typ, Operation: "read"}
+		req := Request{Body: b}
+		m.ForBodies([]Body{b}).ResolveSubject(&req)
+		if _, got := req.Values[keySubjPermissions]; got != (typ == "doc") {
+			t.Errorf("%s resolved permissions = %t", typ, got)
+		}
+	}
+}
+
+func TestAnAlternativeTargetKeepsTheReadIfItCouldApply(t *testing.T) {
+	for _, target := range []string{"resourceType == 'doc' OR subject.id == 'u'", "resourceType == 'doc' AND resource.a == 'x'"} {
+		raw := strings.Replace(setForReadTest, "TARGET", target, 1)
+		tree, err := policyir.FromRegular([]byte(raw), []byte(`{"pips":[]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Generate(tree.Trees["t1"], table(t), agentOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := Body{Operation: "read", ResourceType: "user", Resource: mustDecode(t, `{"a":"x","b":"y"}`), HasResource: true}
+		values := map[string]Resolved{}
+		m.Resolve(b, values)
+		if got, want := len(values), strings.Contains(target, " OR "); (got != 0) != want {
+			t.Errorf("%s resolved %d paths, want a read: %t", target, got, want)
+		}
+	}
+}
+
+const setForReadTest = `{"policySets":[{"policySetId":"s","tenantId":"t1","status":"ACTIVE","target":"TARGET","combiningAlgorithm":"DENY_UNLESS_PERMIT",
+ "policies":[{"policyId":"p","tenantId":"t1","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT",
+ "rules":[{"ruleId":"r","tenantId":"t1","target":"true","condition":"resource.b == 'y'","effect":"ALLOW"}]}]}]}`

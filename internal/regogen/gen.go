@@ -325,7 +325,8 @@ type gen struct {
 	// filterPIPs holds the GENERAL and FILTERED PIPs a filter predicate or a
 	// parameter of a customPredicate reads, whose placeholders the module
 	// resolves as it does those of the PIPs a condition reads.
-	filterPIPs []*policyir.PIP
+	filterPIPs     []*policyir.PIP
+	predicateCalls map[predicateID][]*policyir.PIP
 	// mapDetail holds the indices in failures of the faults of mapFit's keys
 	// once a place lists them, under the set mapSet ([gen.readMappings]).
 	mapDetail []int

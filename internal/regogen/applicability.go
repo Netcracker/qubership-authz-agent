@@ -26,8 +26,9 @@ import (
 // An empty field puts no restriction on that dimension.
 type readKey struct{ typ, op string }
 
-// under keeps only necessary equalities. The operands of the target itself
-// are read under its parent. A disjunction may match through another arm.
+// under keeps only necessary equalities. The request always supplies the
+// operation and type. If either rules out the target, its other operands
+// cannot make it true. A disjunction may match through another arm.
 func (k readKey) under(c *policyir.Condition) readKey {
 	if c == nil || len(c.Disjuncts) != 1 {
 		return k
@@ -50,6 +51,8 @@ func (k readKey) under(c *policyir.Condition) readKey {
 	}
 	return k
 }
+
+type predicateID struct{ set, policy, rule string }
 
 type reads struct {
 	refs           []*Ref
@@ -91,19 +94,30 @@ func (g *gen) readIndex(m *Module) readIndex {
 			}
 		}
 	}
+	predicate := func(k readKey, id predicateID) {
+		if !g.filter {
+			return
+		}
+		for _, p := range g.predicateCalls[id] {
+			dst := idx.at(k)
+			dst.placeholders = append(dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips)...)
+		}
+	}
 	var visit func(readKey, *policyir.PolicySet)
 	visit = func(k readKey, s *policyir.PolicySet) {
-		add(k, s.Target)
 		k = k.under(s.Target)
+		add(k, s.Target)
 		if s.Iterate != nil && s.AlwaysFails == "" && s.Isolated == "" {
 			idx.at(k).iterate = true
 		}
 		for _, p := range s.Policies {
-			add(k, p.Target)
 			pk := k.under(p.Target)
+			add(pk, p.Target)
 			for _, r := range p.Rules {
-				add(pk, r.Target)
-				add(pk.under(r.Target), r.Condition)
+				rk := pk.under(r.Target)
+				add(rk, r.Target)
+				add(rk, r.Condition)
+				predicate(rk, predicateID{s.ID, p.ID, r.ID})
 			}
 		}
 		for _, child := range s.Sets {
@@ -123,11 +137,7 @@ func (g *gen) readIndex(m *Module) readIndex {
 				idx.at(k).roles = true
 			}
 			add(k, p.Condition)
-		}
-	}
-	if g.filter {
-		for _, p := range g.filterPIPs {
-			all.placeholders = append(all.placeholders, pipPlaceholders(p, g.plan(p), m.pips)...)
+			predicate(k, predicateID{sg.ID, p.ID, ""})
 		}
 	}
 	for _, d := range idx {
