@@ -1000,6 +1000,19 @@ func (c *calls) answer(query context.Context, raw []byte) (kept, error) {
 	}
 }
 
+// RemainingAnswerBudget reports the space left for answers and records.
+// Without a cache, or during a decode whose reservation might be returned,
+// there is no stable bound for ruling out a record before building it.
+func RemainingAnswerBudget(ctx context.Context) (int, bool) {
+	c, _ := ctx.Value(callsKey{}).(*calls)
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maxRequestDecoded - c.decoded, len(c.inflight) == 0
+}
+
 // Charge adds n bytes, the memory of what a caller derives from an answer
 // and keeps until the decision request ends, to what the cache of calls of
 // ctx counts against [maxRequestDecoded], and reports whether the sum stays

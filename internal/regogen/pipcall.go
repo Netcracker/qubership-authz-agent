@@ -968,24 +968,20 @@ func pipRecordFunction() func(*rego.Rego) {
 			} else if ok {
 				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(), nil
 			}
-			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, func(failed func(), tooBig func(refusal)) (rec Record, err error) {
-				v, err := pipResolve(bctx, resp, jp)
-				if err != nil {
-					return rec, err
-				}
-				return sourceRecord(r, v, failed, tooBig), nil
+			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, r, func() (Resolved, error) {
+				return pipResolve(bctx, resp, jp)
 			})
 		})
 }
 
-// answerRecord returns the term of the record build makes of resp, the
+// answerRecord returns the record for the value resolve reads from resp, the
 // answer to the call q, read with opts by the built-in fn. The record is
 // kept for the input, and for an item of a bulk request shared with the
 // items whose calls get one answer ([records.answer]); it counts against the
 // memory of the decision request. Each item notes the failure of a shared
 // record for itself. A refusal counts once for each distinct call.
 func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
-	build func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
+	r *Ref, resolve func() (Resolved, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
 	var pip ast.String
 	if t := q.Get(ast.StringTerm("pip")); t != nil {
@@ -999,6 +995,18 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		rs = &in.bulk.records
 	default:
 		rs = in.records
+	}
+	build := func(failed func(), refused func(refusal)) (Record, error) {
+		v, err := resolve()
+		if err != nil {
+			return Record{}, err
+		}
+		if rs != nil && cannotFitRecord(bctx.Context, r, v) {
+			refused(refusal{reason: regobuiltins.RefusedTooBigRecord})
+			failed()
+			return Record{State: string(spectables.StateError)}, nil
+		}
+		return sourceRecord(r, v, failed, refused), nil
 	}
 	if rs == nil {
 		rec, err := build(failed, func(r refusal) { r.note(bctx.Context, string(pip)) })
