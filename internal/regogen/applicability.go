@@ -213,9 +213,15 @@ func (g *gen) readIndex(m *Module) readIndex {
 	idx := readIndex{}
 	all := idx.at(readSiteKey{})
 	for _, r := range m.Refs {
-		if r.Kind == spectables.KindResourceType || r.Kind == spectables.KindOperation {
-			all.refs = append(all.refs, r)
+		switch r.Kind {
+		case spectables.KindResourceType:
+			m.keyRefs[0] = r
+		case spectables.KindOperation:
+			m.keyRefs[1] = r
+		default:
+			continue
 		}
+		all.refs = append(all.refs, r)
 	}
 	m.groupReads = map[string][]*reads{}
 	addGroups := func(dst *reads, owner groupOwner) {
@@ -316,12 +322,14 @@ type requestKeys struct{ typ, op string }
 
 // evaluator binds the two slots of keyClauses once for all guards.
 // Keep the original spelling for comparisons that read the text.
-func (k requestKeys) evaluator() groupEval {
-	scalar := func(value string) Record {
-		r := &Ref{read: fieldsKnown | fieldBit(fieldElementKeys) | fieldBit(fieldElementOwnKeys)}
-		return buildRecord(r, Resolved{State: spectables.StateValue, Value: value})
+func (k requestKeys) evaluator(refs [2]*Ref) groupEval {
+	e := groupEval{recs: make([]Record, len(refs)), loaded: []int8{1, 1}}
+	for i, value := range [...]string{k.typ, k.op} {
+		if r := refs[i]; r != nil {
+			e.recs[i] = record(r, Resolved{State: spectables.StateValue, Value: value})
+		}
 	}
-	return groupEval{recs: []Record{scalar(k.typ), scalar(k.op)}, loaded: []int8{1, 1}}
+	return e
 }
 
 // ForBodies selects the reads a request may need before it resolves the
@@ -361,7 +369,7 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 		for _, key := range []readKey{{}, {typ: k.typ}, {op: k.op}, k} {
 			for filter, d := range m.index[key] {
 				if filter != nil && e.recs == nil {
-					e = raw.evaluator()
+					e = raw.evaluator(m.keyRefs)
 				}
 				if !filter.allows(k, &e) {
 					continue

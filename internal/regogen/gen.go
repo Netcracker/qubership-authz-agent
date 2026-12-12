@@ -104,6 +104,7 @@ type Module struct {
 	narrowed   map[string]fieldSet
 	index      readIndex
 	groupReads map[string][]*reads
+	keyRefs    [2]*Ref // resource type and operation, in the order used by keyClauses
 	selected   map[*reads]bool
 	locals     localSources
 	// Text is the Rego source.

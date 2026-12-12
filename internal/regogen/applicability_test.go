@@ -272,7 +272,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 }
 
 func TestOnlyGroupsOfApplicableRulesEnterTheInput(t *testing.T) {
-	for _, expr := range []string{"operation == 'read'", "operation == resourceType OR operation == 'read'"} {
+	for _, expr := range []string{"operation == 'read'", "operation == resourceType OR operation == 'read'", "operation IS SUBSET 'read','remove'"} {
 		t.Run(expr, func(t *testing.T) {
 			target, err := policyir.ParseCondition(expr, policyir.PlaceRuleTarget, "")
 			if err != nil {
