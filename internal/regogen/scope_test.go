@@ -497,3 +497,28 @@ func scopeAnswer(bctx rego.BuiltinContext, resp *ast.Term) (_ []map[string][]jso
 	}
 	return scopeGrants(ans)
 }
+
+func TestReadScope_ReusesTheDecodedIDOfACachedCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"permissionScope":[{"policies":[{"scopeItems":[{"key":"domain","values":[{"id":{"k":"v"}}]}]}]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	h := &regobuiltins.HTTP{Token: own}
+	ctx := regobuiltins.WithCalls(h.Context(t.Context()))
+	m := scopeModule(t, srv.URL)
+	req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+	read := func() *jsonvalue.Object {
+		s := m.ReadScope(ctx, &req)
+		if len(s.grants) != 1 || len(s.grants[0]["domain"]) != 1 {
+			t.Fatalf("grants = %v, want one domain ID", s.grants)
+		}
+		id, ok := s.grants[0]["domain"][0].(*jsonvalue.Object)
+		if !ok {
+			t.Fatalf("domain ID = %T, want a JSON object", s.grants[0]["domain"][0])
+		}
+		return id
+	}
+	if read() != read() {
+		t.Error("the cached call decoded its domain ID again")
+	}
+}

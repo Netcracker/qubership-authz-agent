@@ -30,6 +30,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -272,5 +273,33 @@ func TestAnEntitlementsAnswerTooBigToLookUpReadsAsAFailedCall(t *testing.T) {
 		if got := len(rs) == 1 && rs[0].Expressions[0].Value == true; got != tc.want {
 			t.Errorf("allow(%s) with an answer too big to look up = %v, want %v", tc.condition, got, tc.want)
 		}
+	}
+}
+
+func TestEntResolve_ReusesTheDecodedResourceID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"entitlements":[{"resourceType":"doc","references":[{"name":"owner","resources":[{"resourceId":{"k":"v"}}]}]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	h := &regobuiltins.HTTP{Token: own}
+	ctx := regobuiltins.WithCalls(h.Context(t.Context()))
+	resp, err := regobuiltins.Send(ctx, ast.ObjectTerm(ast.Item(ast.StringTerm("url"), ast.StringTerm(srv.URL))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() *jsonvalue.Object {
+		got := entResolve(rego.BuiltinContext{Context: ctx}, resp, "doc", []string{"owner"})
+		ids, _ := got.Value.([]jsonvalue.Value)
+		if len(ids) != 1 {
+			t.Fatalf("entResolve = %+v, want one resource ID", got)
+		}
+		id, ok := ids[0].(*jsonvalue.Object)
+		if !ok {
+			t.Fatalf("id = %T, want a JSON object", ids[0])
+		}
+		return id
+	}
+	if read() != read() {
+		t.Error("the same call decoded its resource ID twice")
 	}
 }
