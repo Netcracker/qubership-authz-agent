@@ -124,8 +124,16 @@ func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
 }
 
 func TestAnAlternativeTargetKeepsTheReadIfItCouldApply(t *testing.T) {
-	for _, target := range []string{"resourceType == 'doc' OR subject.id == 'u'", "resourceType == 'doc' AND resource.a == 'x'"} {
-		raw := strings.Replace(setForReadTest, "TARGET", target, 1)
+	for _, tc := range []struct {
+		target string
+		read   bool
+	}{
+		{"resourceType == 'doc' OR subject.id == 'u'", true},
+		{"resourceType == 'doc' AND resource.a == 'x'", false},
+		{"resourceType == 'doc' OR resourceType == 'invoice'", false},
+		{"resourceType == 'doc' OR resourceType == 'user'", true},
+	} {
+		raw := strings.Replace(setForReadTest, "TARGET", tc.target, 1)
 		tree, err := policyir.FromRegular([]byte(raw), []byte(`{"pips":[]}`))
 		if err != nil {
 			t.Fatal(err)
@@ -137,8 +145,8 @@ func TestAnAlternativeTargetKeepsTheReadIfItCouldApply(t *testing.T) {
 		b := Body{Operation: "read", ResourceType: "user", Resource: mustDecode(t, `{"a":"x","b":"y"}`), HasResource: true}
 		values := map[string]Resolved{}
 		m.Resolve(b, values)
-		if got, want := len(values), strings.Contains(target, " OR "); (got != 0) != want {
-			t.Errorf("%s resolved %d paths, want a read: %t", target, got, want)
+		if got, want := len(values), tc.read; (got != 0) != want {
+			t.Errorf("%s resolved %d paths, want a read: %t", tc.target, got, want)
 		}
 	}
 }

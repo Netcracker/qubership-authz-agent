@@ -29,14 +29,29 @@ type readKey struct {
 	impossible bool
 }
 
-// under keeps only necessary equalities. The request always supplies the
-// operation and type. If either rules out the target, its other operands
-// cannot make it true. A disjunction may match through another arm.
-func (k readKey) under(c *policyir.Condition) readKey {
-	if c == nil || len(c.Disjuncts) != 1 {
-		return k
+// under keeps the union of the ways a target could still be true. A
+// branch without a known restriction leaves its parents' keys intact.
+// Deduplicate at each level so nested alternatives cannot multiply keys.
+func under(parents []readKey, c *policyir.Condition) []readKey {
+	if c == nil {
+		return parents
 	}
-	for _, a := range c.Disjuncts[0] {
+	var keys []readKey
+	seen := map[readKey]bool{}
+	for _, d := range c.Disjuncts {
+		for _, parent := range parents {
+			k := parent.constrain(d)
+			if !k.impossible && !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
+		}
+	}
+	return keys
+}
+
+func (k readKey) constrain(d []policyir.Atom) readKey {
+	for _, a := range d {
 		eq, ok := a.(policyir.Compare)
 		if !ok || eq.Op != policyir.OpEQ {
 			continue
@@ -131,29 +146,34 @@ func (g *gen) readIndex(m *Module) readIndex {
 			dst.placeholders = append(dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips)...)
 		}
 	}
-	var visit func(readKey, *policyir.PolicySet)
-	visit = func(k readKey, s *policyir.PolicySet) {
-		k = k.under(s.Target)
-		add(k, s.Target)
-		if s.Iterate != nil && s.AlwaysFails == "" && s.Isolated == "" {
-			idx.at(k).iterate = true
+	var visit func([]readKey, *policyir.PolicySet)
+	visit = func(parents []readKey, s *policyir.PolicySet) {
+		keys := under(parents, s.Target)
+		for _, k := range keys {
+			add(k, s.Target)
+			if s.Iterate != nil && s.AlwaysFails == "" && s.Isolated == "" {
+				idx.at(k).iterate = true
+			}
 		}
 		for _, p := range s.Policies {
-			pk := k.under(p.Target)
-			add(pk, p.Target)
+			pk := under(keys, p.Target)
+			for _, k := range pk {
+				add(k, p.Target)
+			}
 			for _, r := range p.Rules {
-				rk := pk.under(r.Target)
-				add(rk, r.Target)
-				add(rk, r.Condition)
-				predicate(rk, predicateID{s.ID, p.ID, r.ID})
+				for _, k := range under(pk, r.Target) {
+					add(k, r.Target)
+					add(k, r.Condition)
+					predicate(k, predicateID{s.ID, p.ID, r.ID})
+				}
 			}
 		}
 		for _, child := range s.Sets {
-			visit(k, child)
+			visit(keys, child)
 		}
 	}
 	for _, s := range g.tree.Sets {
-		visit(readKey{}, s)
+		visit([]readKey{{}}, s)
 	}
 	for _, sg := range g.tree.Simplified {
 		for _, p := range sg.Policies {
@@ -168,11 +188,7 @@ func (g *gen) readIndex(m *Module) readIndex {
 			predicate(k, predicateID{sg.ID, p.ID, ""})
 		}
 	}
-	for k, d := range idx {
-		if k.impossible {
-			delete(idx, k)
-			continue
-		}
+	for _, d := range idx {
 		for _, r := range d.refs {
 			if r.pip != nil {
 				d.placeholders = append(d.placeholders, pipPlaceholders(r.pip, r.plan, m.pips)...)
