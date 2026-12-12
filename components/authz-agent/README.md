@@ -63,10 +63,10 @@ the service at start, and the error names every variable at fault:
 invalid configuration: AUTHZ_PIP_TIMEOUT is "0"; expected a whole number of seconds from 1 to 9223372036
 ```
 
-A URL may carry a user and a password, which the log and the errors show masked as `xxxxx`. A URL that does not parse,
-holds an `@` outside its user information, or names a user under a scheme other than `http` and `https` stops the
-service at start and is shown as `<hidden: may hold a password>` in place of its value, since its password cannot be
-told apart from the rest. The error names which of the three it is and what to change: the port and every `%` escape
+Logs and errors mask the user name and password of a URL as `xxxxx`, even when it has only a user name. A URL that
+does not parse, holds an `@` outside its user information, or names a user under a scheme other than `http` and `https`
+stops the service at start. The agent shows it as `<hidden: may hold a password>` because it cannot tell a password
+from the rest of the URL. The error names which of the three it is and what to change: the port and every `%` escape
 of a URL that does not parse, a `#`, `/`, `?`, or `@` in a user name or a password written as `%23`, `%2F`, `%3F`, or
 `%40` and an `@` anywhere else as `%40`, or the scheme `http://` or `https://`, as in:
 
@@ -206,8 +206,8 @@ The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MAN
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
 status, the origin of the `Location`, the condition it breaks, and the setting to change. The url the agent sent is
-shown as the other errors of the pull and the lookup show it, with a password masked as `xxxxx`. A url a redirect made
-is shown by its origin alone, since the server that redirected wrote its path. A url that holds an `@` outside its user
+shown with its user name and password masked as `xxxxx`. A redirect target appears only by its origin because the
+server that redirected wrote its path. A url that holds an `@` outside its user
 information, in the path, the query, or the fragment, may hold part of a password in what is read as its host. Such a
 url, and every url a redirect made after it, is shown as `<hidden: may hold a password>`, the `Location` of the
 refused redirect included, even on another host. A `Location` counts as such a url also where its `@` is in a dot

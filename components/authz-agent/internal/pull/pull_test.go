@@ -732,11 +732,11 @@ func TestPull_LogsTheSourceURLWithoutItsPassword(t *testing.T) {
 		t.Errorf("Authorization sent = %q, want %q (reader:s3cret)", got, want)
 	}
 	lines := rec.snapshot()
-	shown := strings.Replace(srv.URL, "http://", "http://reader:xxxxx@", 1)
+	shown := strings.Replace(srv.URL, "http://", "http://xxxxx:xxxxx@", 1)
 	var named int
 	for _, line := range lines {
-		if strings.Contains(line, "s3cret") {
-			t.Errorf("a logged line holds the password: %q", line)
+		if strings.Contains(line, "s3cret") || strings.Contains(line, "reader") {
+			t.Errorf("a logged line holds user information: %q", line)
 		}
 		if strings.Contains(line, shown) {
 			named++
@@ -763,10 +763,10 @@ func TestPull_FetchErrorsNameTheURLWithoutItsPassword(t *testing.T) {
 	}))
 	t.Cleanup(redirecting.Close)
 	for _, tc := range []struct{ name, source, want string }{
-		{"a source that does not answer", "http://reader:s3cret@" + dead, "Get http://reader:xxxxx@" + dead + "/x: "},
+		{"a source that does not answer", "http://reader:s3cret@" + dead, "Get http://xxxxx:xxxxx@" + dead + "/x: "},
 		{"a refused redirect to a Location with a password",
 			strings.Replace(redirecting.URL, "http://", "http://reader:s3cret@", 1),
-			strings.Replace(redirecting.URL, "http://", "http://reader:xxxxx@", 1) + "/x answered 302 with a redirect to http://" +
+			strings.Replace(redirecting.URL, "http://", "http://xxxxx:xxxxx@", 1) + "/x answered 302 with a redirect to http://" +
 				dead + ", which is not followed: "},
 		{"a source URL that does not parse", "http://reader:s3cret@h:port/",
 			"get /x from the source: the source URL does not parse"},

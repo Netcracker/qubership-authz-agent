@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Package urltext shows a URL of the agent's configuration in a log line or
-// an error without the password it may hold. The settings the agent refuses
+// an error without the user name or password it may hold. The settings the agent refuses
 // at start, the pull from the policy source, and the lookups at
 // tenant-manager take their text from [Shown]. The URLs of PIP calls, the
 // entitlements service's included, are shown by internal/regobuiltins under
@@ -50,8 +50,8 @@ const (
 )
 
 // Shown returns raw as a log line or an error may show it, with the reason
-// [NotHidden]: as it is, or, where [url.Parse] finds user information with a
-// password, with the password masked as xxxxx. It returns [Hidden] and the
+// [NotHidden]. It masks the user name and password as xxxxx, even where
+// there is only a user name. It returns [Hidden] and the
 // reason it hid raw where raw does not parse, holds an @ outside that user
 // information, or has user information and a scheme, one other than http
 // and https. Such a value may hold a password url.Parse does not read as
@@ -61,18 +61,29 @@ const (
 // user.
 func Shown(raw string) (shown string, hidden Reason) {
 	u, err := url.Parse(raw)
-	switch {
-	case err != nil:
+	if err != nil {
 		return Hidden, DoesNotParse
+	}
+	return shownURL(u, raw)
+}
+
+func shownURL(u *url.URL, raw string) (string, Reason) {
+	switch {
 	case httpclient.AtOutsideUserinfo(u):
 		return Hidden, AtOutsideUserinfo
 	case httpclient.Hidden(u):
 		return Hidden, UserUnderOtherScheme
 	}
-	if _, ok := u.User.Password(); !ok {
+	if u.User == nil {
 		return raw, NotHidden
 	}
-	return u.Redacted(), NotHidden
+	masked := *u
+	if _, ok := u.User.Password(); ok {
+		masked.User = url.UserPassword("xxxxx", "xxxxx")
+	} else {
+		masked.User = url.User("xxxxx")
+	}
+	return masked.String(), NotHidden
 }
 
 // Text returns raw as [Shown] shows it.
@@ -88,7 +99,10 @@ func AtText(at httpclient.At) string {
 	return at.Text(sentText)
 }
 
-func sentText(u *url.URL) string { return Text(u.String()) }
+func sentText(u *url.URL) string {
+	shown, _ := shownURL(u, u.String())
+	return shown
+}
 
 // CauseAt returns err, the cause of a failure at at, as a message shows it
 // beside [AtText] of at: see [httpclient.Cause].

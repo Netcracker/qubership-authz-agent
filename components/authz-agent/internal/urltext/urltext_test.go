@@ -32,14 +32,14 @@ func TestShown(t *testing.T) {
 		name, raw, want string
 		hidden          Reason
 	}{
-		{"a password is masked", "http://reader:s3cret@h:8080/p?q=1", "http://reader:xxxxx@h:8080/p?q=1", NotHidden},
-		{"a password under https is masked", "https://reader:s3cret@h/p", "https://reader:xxxxx@h/p", NotHidden},
-		{"a user without a password is kept", "http://reader@h/p", "http://reader@h/p", NotHidden},
+		{"a password is masked", "http://reader:s3cret@h:8080/p?q=1", "http://xxxxx:xxxxx@h:8080/p?q=1", NotHidden},
+		{"a password under https is masked", "https://reader:s3cret@h/p", "https://xxxxx:xxxxx@h/p", NotHidden},
+		{"a user without a password is masked", "http://reader@h/p", "http://xxxxx@h/p", NotHidden},
 		{"a url without a user is kept as written", "http://h:8080/p#f", "http://h:8080/p#f", NotHidden},
 		{"a url with no host is kept as written", "http://", "http://", NotHidden},
-		{"a password in a url with no scheme is masked", "//reader:s3cret@h/p", "//reader:xxxxx@h/p", NotHidden},
+		{"a password in a url with no scheme is masked", "//reader:s3cret@h/p", "//xxxxx:xxxxx@h/p", NotHidden},
 		{"an @ in the user information is masked with the password", "http://reader:s3@cret@h/p",
-			"http://reader:xxxxx@h/p", NotHidden},
+			"http://xxxxx:xxxxx@h/p", NotHidden},
 		{"a password that starts with # is hidden", "http://reader:#s3cret@h:8080", Hidden, AtOutsideUserinfo},
 		{"a password that starts with / is hidden", "http://reader:/s3cret@h:8080", Hidden, AtOutsideUserinfo},
 		{"a password that starts with ? is hidden", "http://reader:?s3cret@h:8080", Hidden, AtOutsideUserinfo},
@@ -64,6 +64,8 @@ func TestShown(t *testing.T) {
 // holds a second #.
 func TestShown_HidesAURLWhereShownURLHidesIt(t *testing.T) {
 	for _, raw := range []string{
+		"%2F/reader @host",
+		"/%2F; %23\\",
 		"http##%40/",
 		"a#%40%25%25#",
 		"http://reader:123/x@host",
@@ -78,6 +80,10 @@ func TestShown_HidesAURLWhereShownURLHidesIt(t *testing.T) {
 			t.Fatalf("url.Parse(%q): %v", raw, err)
 		}
 		_, hidden := Shown(raw)
+		at := httpclient.At{URL: u}
+		if shown := AtText(at); (hidden != NotHidden) != (shown == Hidden) {
+			t.Errorf("Shown(%q) hides it: %v, AtText gives %q", raw, hidden != NotHidden, shown)
+		}
 		if shown := httpclient.ShownURL(u); (hidden != NotHidden) != (shown == httpclient.HiddenURL) {
 			t.Errorf("Shown(%q) hides it: %v; httpclient.ShownURL gives %q", raw, hidden != NotHidden, shown)
 		}
@@ -127,7 +133,7 @@ func TestError(t *testing.T) {
 	}{
 		{"the url of a failed request is shown with its password masked and its cause whole",
 			&url.Error{Op: "Get", URL: "http://reader:***@h/x", Err: refused}, refused,
-			"Get http://reader:xxxxx@h/x: dial tcp 127.0.0.1:123: connection refused"},
+			"Get http://xxxxx:xxxxx@h/x: dial tcp 127.0.0.1:123: connection refused"},
 		{"a url that may hold a password is hidden, and its cause names the kind of failure alone",
 			&url.Error{Op: "Get", URL: "http://reader:123/x@h", Err: refused}, refused,
 			"Get " + Hidden + ": connection refused"},
@@ -175,7 +181,7 @@ func TestErrorAt_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 		{"a read of the answer at a url a redirect made after a url with an @", at("http://reader:123/next", true, false),
 			reset, "Get " + Hidden + ": connection reset by peer\nconnection reset by peer"},
 		{"a url the agent sent with its password masked", at("http://reader:s3cret@h/x", false, false), refused,
-			"Get http://reader:xxxxx@h/x: dial tcp 127.0.0.1:123: connection refused\n" +
+			"Get http://xxxxx:xxxxx@h/x: dial tcp 127.0.0.1:123: connection refused\n" +
 				"dial tcp 127.0.0.1:123: connection refused"},
 		{"a url a redirect made that is shown by its origin", at("http://pip.test/next", true, true), dns,
 			"Get http://pip.test: lookup reader: no such host\nlookup reader: no such host"},
