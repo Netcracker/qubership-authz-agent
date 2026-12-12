@@ -225,19 +225,17 @@ Negative:
   string `"[5.0]"`, but `[5]` does not, because a list compares with a string by its text (R8). Likewise `[1, 1]`
   equals `[1]` and `[1]` equals `"[1]"`, but `[1, 1]` does not equal `"[1]"`. Code that groups scalars by equality,
   such as a rule index, cannot treat it as an equivalence. Two lists or two objects that R6 compares have one key each.
-- `IS SUBSET` with a list on its left that is one value for every item of a request, such as a subject attribute or a
-  PIP that does not read the resource, and a list on its right that differs per item, such as a value of the resource,
-  the operation, or a pass of the permission scope, looks each element of the item's list up among the elements of that
-  list, and a lookup of a number returns every string of its value there. The agent refuses a request with 400, as it
-  refuses a body nested too deep, when such a list from the subject's token would need a lookup of more than 16 steps,
-  which 16 elements equal to one number reach, all strings that spell it differently, such as `"0"`, `"0e1"`, and
-  `"0.0"`, or the number itself among them. Lists whose strings differ only in case, which one string equals by their
-  text, and lists of one object whose members come in other orders, reach it the same way. The tenant's MAPPING tables,
-  a GENERAL or FILTERED PIP, and the entitlements service are sources, and a value over the limit from one of them reads
-  as a source that failed. A filter request has no resource, so it has the limit only where the right is another operand
-  that differs per item: the operation, the resource type, a pass of the permission scope, or a PIP whose call sends the
-  resource. Strings that differ only in case count as one spelling. A list on the right that is one value for every
-  item, such as a literal or another subject attribute, and every other comparison have no limit.
+- For `IS SUBSET` and `IS NOT SUBSET`, the agent looks up each element of the right list in the left list when
+  the left list is shared by the request and the right can vary by item. A lookup that takes more than 16 steps
+  fails the whole request with 400 if the left list comes from a token claim or a header. If it comes from a
+  MAPPING table, a GENERAL or FILTERED PIP, or the entitlements service, the source fails instead.
+  Sixteen distinct elements equal to one number exceed the limit. They can be strings such as `"0"`, `"0e1"`,
+  and `"0.0"`, or include the number itself. Scalar strings that differ only in case count once. The lists `["x"]`
+  and `["X"]` count separately even though the string `"[x]"` equals both. Lists of one object with its members in
+  different orders can also reach the limit.
+  The right list can vary with the resource, operation, resource type, a pass of the permission scope, or the answer
+  of a PIP whose call sends the resource. A filter has no resource value to compare. This lookup limit does not
+  apply to a per-item left list, a shared right value such as a literal, or any other comparison.
 - These pairs are equal: `5.50` and `5.5`; `5`, `5.0`, and `5e0`; `05` and `5` in a list literal; `"5.0"` and `5`;
   `"+5"`, `"٥"`, and `5`; `0.0` and `-0.0`; `"X"` and `"x"`; `true` and `"TRUE"`; `{"a": 1}` and `{"a": 1.0}`;
   `[1, 2]` and `[2, 1]`; `[1, 1]` and `[1]`; `[1e-5]` and `"[0.000010]"`; `[1e-7]` and `"[1.0E-7]"`.
