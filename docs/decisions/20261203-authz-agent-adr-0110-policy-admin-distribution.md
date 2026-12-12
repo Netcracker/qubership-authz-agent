@@ -17,8 +17,8 @@ kichasov
 #### Related ADRs
 
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
-  the distribution routes (R3), `GET /api-version` (R4), and the write routes that change a tenant configuration (R2,
-  R8).
+  the distribution routes (R3), `GET /api-version` (R4), the OpenAPI document and contract tests (R10), and the write
+  routes that change a tenant configuration (R2, R8).
 - [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
   the database that all replicas share, and the transaction of a write (R7).
 
@@ -39,7 +39,7 @@ polls.
 ## Decision
 
 We will serve one snapshot of all tenants per collection with one hash, answer every request from the state the database
-has committed, and hold a poll that has nothing new until a change or a time limit, as R1 to R13 state.
+has committed, and hold a poll that has nothing new until a change or a time limit, as R1 to R5 and R7 to R13 state.
 
 ### Terms
 
@@ -117,9 +117,6 @@ has committed, and hold a poll that has nothing new until a change or a time lim
   the ends of the condition, the rest of the text stays as it is, and a term that the replacement makes equal to another
   term stays.
 - **R5** (`policy-admin`). `GET /api-version` lists the major versions 1, 2, 3, and 4 for `/access`, and no other.
-- **R6** (`policy-admin`). The OpenAPI document of authz-policy-admin in this repository states the request and
-  response formats of the routes of ADR-0108 R3, and contract tests check the responses of authz-policy-admin against
-  it.
 
 #### Change signal
 
@@ -135,18 +132,20 @@ has committed, and hold a poll that has nothing new until a change or a time lim
 
 #### Polling
 
-- **R9** (`policy-admin`). Except as R12 states, a poll in which the hash of any collection is missing or differs from
-  the current hash of that collection gets `200` at once, with a body that marks each collection whose hash is missing
-  or differs.
-- **R10** (`policy-admin`). Except as R11 and R12 state, a replica holds a poll in which every hash equals the current
-  hash, and answers it no later than when its `timeout` parameter or `<poll hold limit>` ends, whichever is first; for a
-  poll with a missing or non-positive `timeout`, that time ends when `<poll hold limit>` ends. The replica answers `200`
-  as R9 states where a hash differs at the time it answers, and `204` only when that time ends.
+- **R9** (`policy-admin`). Except as R10 (invalid `timeout`) and R12 state, a poll in which the hash of any collection
+  is missing or differs from the current hash of that collection gets `200` at once, with a body that marks each
+  collection whose hash is missing or differs.
+- **R10** (`policy-admin`). A poll whose `timeout` parameter is present, non-empty, and not a base-10 integer gets
+  `400` at once, before reading the database or comparing hashes. Otherwise, except as R11 and R12 state, a replica
+  holds a poll in which every hash equals the current hash, and answers it no later than when its `timeout` parameter
+  (in seconds) or `<poll hold limit>` ends, whichever is first; for a poll with a missing, empty, or non-positive
+  `timeout`, that time ends when `<poll hold limit>` ends. The replica answers `200` as R9 states where a hash differs
+  at the time it answers, and `204` only when that time ends.
 - **R11** (`policy-admin`). A replica that already holds `<held poll limit>` polls answers a further poll that R10
   would hold with `503` at once.
 - **R12** (`policy-admin`). A replica that stops answers every poll it holds with `204` before it exits, whether or not
   it can read the database. A replica that cannot read the committed state of R8 answers with `503` every request to a
-  collection route, and every poll except a held poll of a replica that stops.
+  collection route, and every poll except a poll that gets `400` under R10 and a held poll of a replica that stops.
 
 ### Implementation notes
 
@@ -174,8 +173,8 @@ keep replicas in agreement (R7, R8). Clients poll again at once on `204` and wai
 - **A3. Answer `204` at once when every hash matches.** Rejected by R10: clients poll again at once on `204`.
 - **A4. Hold every poll with no limit.** Rejected by R11: the number of held connections would grow with the number of
   clients.
-- **A5. State the response formats as JSON Schema in this record.** Rejected by R6: a format change would then take a
-  new record, where the OpenAPI document changes with the code.
+- **A5. State the response formats as JSON Schema in this record.** Rejected by ADR-0108 R10: a format change would
+  then take a new record, where the OpenAPI document changes with the code.
 - **A6. Return every condition on an M2M subject in its role form wherever it stands, such as `subject.isM2M` joined to
   another condition by ` AND ` and a comparison written with `==`.** Rejected by R4: v3 clients would get another text
   for expressions they already receive, and a pattern match or a null test on `subject.serviceAccount` would still have
@@ -191,6 +190,9 @@ Negative:
 
 - Every distribution request and poll reads the database, so distribution and polling stop while the database does not
   answer; clients keep the configuration they have (R8, R12).
+- Each collection route serves a single committed snapshot of its own collection (R8; ADR-0109 R7), while separate
+  requests to `policySets`, `pips`, and `obligations` may observe different committed states when a write commits
+  between them.
 - Until held polls are woken on a change, a client learns of a change up to `<poll hold limit>` late (R10).
 - A client over the limit of a replica waits 10 seconds before it polls again (R11).
 - A change to the stored form that does not change the role form makes v3 clients fetch an unchanged payload (R7).
@@ -209,7 +211,7 @@ Negative:
 
 Follow-ups:
 
-- The OpenAPI document of authz-policy-admin, with its contract tests (R6).
+- The OpenAPI document of authz-policy-admin, with its contract tests (ADR-0108 R10).
 - Scaling the replicas by the number of held polls, in the chart record.
 - Waking held polls on a change.
 
