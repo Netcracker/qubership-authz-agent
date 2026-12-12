@@ -1005,6 +1005,7 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // too big to look up, fails it with a [badrequest.Error], the caller's error
 // ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
+	m = m.ForBodies([]Body{req.Body})
 	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs, docs: regobuiltins.NewDocuments(),
 		refused: &refusals{},
 		records: &records{}}

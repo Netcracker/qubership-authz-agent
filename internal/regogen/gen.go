@@ -94,6 +94,7 @@ func DefaultOptions() Options {
 
 // Module is a generated module and what Go needs to evaluate it.
 type Module struct {
+	index readIndex
 	// Text is the Rego source.
 	Text string
 	// Refs are the operands the module reads, in the order they were
@@ -235,10 +236,12 @@ type simpKid struct {
 }
 
 type gen struct {
-	tab   *spectables.Table
-	tree  *policyir.Tree
-	opt   Options
-	nodes spectables.Nodes
+	current  *policyir.Condition
+	operands map[*policyir.Condition][]*Ref
+	tab      *spectables.Table
+	tree     *policyir.Tree
+	opt      Options
+	nodes    spectables.Nodes
 	// readsRoles is set once a simplified policy names a role
 	// ([Module.readsRoles]).
 	readsRoles bool
@@ -446,7 +449,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // when the tree holds a form the agent cannot execute; the generator then
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
-	g := &gen{tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
+	g := &gen{operands: map[*policyir.Condition][]*Ref{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
@@ -610,6 +613,7 @@ func (g *gen) newModule() *Module {
 		m.mapIx = g.mappingIndex()
 	}
 	m.plans = g.plans
+	m.index = g.readIndex(m)
 	return m
 }
 
@@ -1054,6 +1058,9 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	if effect == policyir.EffectDeny {
 		ctx.Effect = spectables.EffectDeny
 	}
+	saved := g.current
+	g.current = c
+	defer func() { g.current = saved }()
 	cc := &cond{g: g, text: condText(c), split: true}
 	g.where.place = place
 	for _, d := range c.Disjuncts {

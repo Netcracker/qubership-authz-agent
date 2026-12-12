@@ -84,7 +84,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		}
 		return out, nil
 	}
-	m := s.Module
+	m := s.Module.ForBodies(req.Items)
 	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
 	var inputs []*regogen.Input
 	if len(req.Items) == 1 {

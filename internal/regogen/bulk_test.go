@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +67,14 @@ func checkBulk(t *testing.T, m *Module, shared Request, bodies ...string) {
 			t.Fatalf("Project(%s): %v", body, err)
 		}
 		item := bulkItem(t, bulk, b)
-		if got, want := withoutSharedPasses(item.Value()), want.Value(); got.Compare(want) != 0 {
+		// A mixed bulk shares the subject and the scope even with an item
+		// that would not read them on its own.
+		expected := *want
+		expected.Records = maps.Clone(want.Records)
+		maps.Copy(expected.Records, bulk.in.Records)
+		expected.refs = append(slices.Clone(want.refs), slices.DeleteFunc(slices.Clone(bulk.in.refs), func(r *Ref) bool { return slices.Contains(want.refs, r) })...)
+		expected.Passes, expected.ScopeFailed, expected.SubjectGroups = bulk.in.Passes, bulk.in.ScopeFailed, bulk.in.SubjectGroups
+		if got, want := withoutSharedPasses(item.Value()), expected.Value(); got.Compare(want) != 0 {
 			t.Errorf("Item(%s).Value() =\n%v\nwant\n%v", body, got, want)
 		}
 		rules := []string{"allow"}
@@ -688,8 +696,8 @@ func BenchmarkBulk50(b *testing.B) {
 
 // TestBulkItemSendsItsOwnPIPRequest: the request of a PIP whose
 // requestAttributes read the resource carries each item's resource, as the
-// item's request alone does, and keeps ${operation} as written, whatever
-// the item's operation.
+// item's request alone does, and keeps ${operation} as written. An operation
+// outside the target prepares no call.
 func TestBulkItemSendsItsOwnPIPRequest(t *testing.T) {
 	tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.g == 'acc-7'",
 		`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
@@ -720,11 +728,14 @@ func TestBulkItemSendsItsOwnPIPRequest(t *testing.T) {
 		// the operations of one bulk/operations item share the decoded resource
 		write := read
 		write.Operation = "write"
-		for _, b := range []Body{read, write} {
-			got := bulkItem(t, bulk, b).calls.Get(strTerm(id)).Get(strTerm("body"))
+		if got := bulkItem(t, bulk, write).calls; got != nil {
+			t.Errorf("PIP requests for write = %v, want none", got)
+		}
+		for range 2 {
+			got := bulkItem(t, bulk, read).calls.Get(strTerm(id)).Get(strTerm("body"))
 			if want := ast.MustParseTerm(`{"requestAttributes": {"r": "` + a + `", "op": "${operation}"}}`); got == nil || !got.Equal(want) {
 				t.Errorf("body of the PIP request of the item with resource.a %s and operation %s = %v, want %v",
-					a, b.Operation, got, want)
+					a, read.Operation, got, want)
 			}
 		}
 	}

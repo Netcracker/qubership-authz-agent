@@ -1,0 +1,99 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package regogen
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestOnlyValuesOfApplicableRulesCanFailARequest(t *testing.T) {
+	for _, path := range []string{"resource.b", "resource.b[0]"} {
+		for _, cond := range []string{"true OR " + path + " == 'z'", path + " == 'z' OR true"} {
+			t.Run(cond, func(t *testing.T) {
+				m, err := Generate(tenantWithSet(t, "PERMIT_UNLESS_DENY", "DENY", cond), table(t), DefaultOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := ReadBody([]byte(`{"resource":{"b":[` + nestedElements(2500, "x") + `]}}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				bulk, err := NewBulk(m, Request{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tc := range []struct {
+					typ, op string
+					want    error
+				}{
+					{"user", "read", nil}, {"doc", "write", nil}, {"DOC", "READ", errTooManyElements},
+				} {
+					b.ResourceType, b.Operation = tc.typ, tc.op
+					req := Request{Body: b, Values: map[string]Resolved{}}
+					m.Resolve(b, req.Values)
+					if _, err := Project(m, req); !errors.Is(err, tc.want) {
+						t.Errorf("Project(%s, %s) = %v, want %v", tc.typ, tc.op, err, tc.want)
+					}
+					if _, err := bulk.Item(b); !errors.Is(err, tc.want) {
+						t.Errorf("Item(%s, %s) = %v, want %v", tc.typ, tc.op, err, tc.want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
+	const pip = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","requestAttributes":{"key":"${resource.a}"}}`
+	body, err := ReadBody([]byte(`{"type":"user","operation":"read","resource":{"a":["x"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, typ, op string
+		reads         int
+	}{
+		{"another type", "user", "read", 0}, {"another operation", "doc", "write", 0}, {"matching", "doc", "read", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a[0] == 'x' AND subject.g == 'ok' AND resource.a IS NOT NULL", pip)
+			m, err := Generate(tree, table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			body.ResourceType, body.Operation = tc.typ, tc.op
+			req := Request{Body: body, Values: map[string]Resolved{}}
+			m.Resolve(body, req.Values)
+			if got := len(req.Values); got != tc.reads {
+				t.Errorf("resolved resource operands = %d, want %d", got, tc.reads)
+			}
+			in, err := Project(m, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(in.selections); got != tc.reads {
+				t.Errorf("path selections = %d, want %d", got, tc.reads)
+			}
+			calls := 0
+			if in.calls != nil {
+				calls = in.calls.Len()
+			}
+			if calls != tc.reads {
+				t.Errorf("prepared calls = %d, want %d", calls, tc.reads)
+			}
+		})
+	}
+}

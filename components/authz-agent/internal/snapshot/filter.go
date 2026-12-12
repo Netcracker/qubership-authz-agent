@@ -53,9 +53,10 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	if subj.RolesRefused {
 		return deny, nil
 	}
-	m := s.Filter
+	body := regogen.Body{Operation: op, ResourceType: req.ResourceType}
+	m := s.Filter.ForBodies([]regogen.Body{body})
 	in, _, ctx := r.prepare(ctx, m, req.Subject, subj)
-	in.Body = regogen.Body{Operation: op, ResourceType: req.ResourceType}
+	in.Body = body
 	p, err := regogen.Project(m, in)
 	if err != nil {
 		return deny, fmt.Errorf("tenant %s: project the filter request: %w", req.Tenant, err)

@@ -37,6 +37,7 @@ import (
 // PIP and an entitlements operand the module's own call binds it (pip_<Var>,
 // ent_<Var>), and for a lazily read resource path nc.resource_path does.
 type Ref struct {
+	order int
 	// ID is the name of the reference in the module and the key of its
 	// record in each field map of the input: the operand as a policy writes
 	// it, such as resource.owner.id, subject.roles, operation, or
@@ -433,7 +434,7 @@ func (g *gen) ref(o policyir.Operand, kind spectables.Kind, network bool) (*Ref,
 	}
 	g.vars[v] = id
 	_, pass := o.(policyir.PassValue)
-	r := &Ref{ID: id, Var: v, Key: key, Kind: kind, Network: network, Pass: pass, read: fieldsKnown, domain: dom}
+	r := &Ref{order: len(g.refList), ID: id, Var: v, Key: key, Kind: kind, Network: network, Pass: pass, read: fieldsKnown, domain: dom}
 	if res, ok := o.(policyir.Resource); ok {
 		path := policyir.ResourcePath(res.Path)
 		if err := g.compileResourcePath(r, path, res.TrailingDot); err != nil {
@@ -496,6 +497,9 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 	r, err := g.ref(o, kind, network)
 	if err != nil {
 		return nil, err
+	}
+	if g.current != nil && r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType {
+		g.operands[g.current] = append(g.operands[g.current], r)
 	}
 	if p, ok := o.(policyir.PIPRef); ok && r.pip == nil &&
 		(kind == spectables.KindPIPGeneral || kind == spectables.KindPIPFiltered) {

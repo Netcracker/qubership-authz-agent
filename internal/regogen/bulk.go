@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -38,20 +39,16 @@ import (
 // are built; after that the Bulk is safe for concurrent use.
 type Bulk struct {
 	in *Input
-	// items holds the references each item resolves from its body.
-	items []*Ref
 	// fields holds the maps of [fieldMaps] over the shared records, and top
 	// the members folded_roles, m2m, subject_groups, scope_passes, and
 	// scope_failed of the input.
 	fields map[string]*ast.Term
 	top    [][2]*ast.Term
 	// m and req are the module and the shared request, which the calls of
-	// its GENERAL and FILTERED PIPs read with each item's body. readers lists
-	// the PIPs whose call reads the item ([pipReadsItem]); in.calls holds
-	// the requests of the others, which every item shares.
-	m       *Module
-	req     Request
-	readers []*Ref
+	// its GENERAL and FILTERED PIPs read with each item's body. in.calls holds
+	// the requests shared by all items.
+	m   *Module
+	req Request
 	// views holds the [resourceView] of each resource an item has carried,
 	// by [identity]; mu guards it.
 	mu    sync.Mutex
@@ -259,7 +256,7 @@ func (b *records) first(k string) bool {
 // derived once per request, not once per item.
 type resourceView struct {
 	resource jsonvalue.Value
-	// records holds the record of each resource operand of [Bulk.items] by
+	// records holds the record of each resource operand read by the item, by
 	// reference ID; err is the first error a record or a lazily read path
 	// gave, which fails every item that carries the resource.
 	records map[string]Record
@@ -306,17 +303,29 @@ func identity(v jsonvalue.Value) (key any, ok bool) {
 
 // view returns the view of res, built at its first item, or nil where res
 // has no [identity].
-func (b *Bulk) view(res jsonvalue.Value) *resourceView {
+func (b *Bulk) view(res jsonvalue.Value, refs []*Ref) *resourceView {
 	key, ok := identity(res)
 	if !ok {
 		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// Operations of one resource share a view only when they read the
+	// same operands. The key lives for the duration of this bulk request.
+	var ids []byte
+	for _, r := range refs {
+		if resourceOperand(r) || r.Path != "" || r.pip != nil && pipReadsItem(r.plan) {
+			ids = binary.AppendUvarint(ids, uint64(r.order))
+		}
+	}
+	key = struct {
+		resource any
+		fields   string
+	}{key, string(ids)}
 	if v, ok := b.views[key]; ok {
 		return v
 	}
-	v := b.newView(res)
+	v := b.newView(res, refs)
 	if b.views == nil {
 		b.views = map[any]*resourceView{}
 	}
@@ -324,16 +333,16 @@ func (b *Bulk) view(res jsonvalue.Value) *resourceView {
 	return v
 }
 
-func (b *Bulk) newView(res jsonvalue.Value) *resourceView {
+func (b *Bulk) newView(res jsonvalue.Value, refs []*Ref) *resourceView {
 	v := &resourceView{resource: res, docs: regobuiltins.NewDocuments(), records: map[string]Record{}}
-	probe := &Input{resource: res, refs: b.in.refs, refused: b.in.refused}
+	probe := &Input{resource: res, refs: refs, refused: b.in.refused}
 	if v.err = probe.checkPaths(); v.err != nil {
 		return v
 	}
 	v.paths, v.selections = map[pathKey]*ast.Term{}, probe.selections
 	body := Body{Resource: res, HasResource: true}
-	for _, r := range b.items {
-		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {
+	for _, r := range refs {
+		if !resourceOperand(r) {
 			continue
 		}
 		rec, err := probe.projectRecord(r, body.resolve(r))
@@ -385,7 +394,7 @@ func (v *resourceView) path(p string, read fieldSet) (*ast.Term, error) {
 // alone.
 func (v *resourceView) setCalls(b *Bulk, in *Input) {
 	v.callsOnce.Do(func() {
-		v.calls = b.itemCalls(Body{Resource: v.resource, HasResource: true})
+		v.calls = b.itemCalls(Body{Resource: v.resource, HasResource: true}, in.refs)
 	})
 	in.calls, in.pipValues = v.calls, b.in.pipValues
 }
@@ -393,23 +402,22 @@ func (v *resourceView) setCalls(b *Bulk, in *Input) {
 // itemCalls returns the requests of the PIPs for an item whose body is body:
 // the shared requests of the PIPs whose call reads no part of the item, which
 // NewBulk built once, and a request of each other PIP built from body.
-func (b *Bulk) itemCalls(body Body) ast.Object {
-	if len(b.readers) == 0 {
-		return b.in.calls
-	}
+func (b *Bulk) itemCalls(body Body, refs []*Ref) ast.Object {
 	req := b.req
 	req.Body = body
-	own := make(map[string]*ast.Term, len(b.readers))
-	for _, r := range b.readers {
-		own[r.ID] = pipCall(r, &req, b.m.pips)
-	}
-	o := ast.NewObjectWithCapacity(b.in.calls.Len())
-	b.in.calls.Foreach(func(k, v *ast.Term) {
-		if t, ok := own[string(k.Value.(ast.String))]; ok {
-			v = t
+	o := b.in.calls
+	for _, r := range refs {
+		if r.pip == nil || !pipReadsItem(r.plan) {
+			continue
 		}
-		o.Insert(k, v)
-	})
+		if o == b.in.calls {
+			o = ast.NewObject()
+			if b.in.calls != nil {
+				b.in.calls.Foreach(o.Insert)
+			}
+		}
+		o.Insert(strTerm(r.ID), pipCall(r, &req, b.m.pips))
+	}
 	return o
 }
 
@@ -437,32 +445,29 @@ func perItem(r *Ref) bool {
 func NewBulk(m *Module, req Request) (*Bulk, error) {
 	shared := req
 	shared.Body = Body{}
-	values := make(map[string]Resolved, len(req.Values))
-	for k, v := range req.Values {
-		values[k] = v
-	}
-	b := &Bulk{}
+	base := *m
+	base.Refs = nil
 	for _, r := range m.Refs {
-		if !r.Pass && r.Path == "" && itemOperand(r) {
-			b.items = append(b.items, r)
-			// a placeholder Project reads in place of the item's value, dropped below
-			values[r.Key] = Resolved{State: spectables.StateAbsent}
+		if !itemOperand(r) && r.Path == "" && (r.pip == nil || !pipReadsItem(r.plan)) {
+			base.Refs = append(base.Refs, r)
 		}
 	}
-	shared.Values = values
-	in, err := Project(m, shared)
+	in, err := Project(&base, shared)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range b.items {
-		delete(in.Records, r.ID)
-	}
-	b.in, b.m, b.req = in, m, shared
+	// A replay can supply a PIP value even when the call reads the item.
 	for _, r := range m.Refs {
 		if r.pip != nil && pipReadsItem(r.plan) {
-			b.readers = append(b.readers, r)
+			if v, ok := shared.Values[r.Key]; ok {
+				if in.pipValues == nil {
+					in.pipValues = map[string]Resolved{}
+				}
+				in.pipValues[r.ID] = v
+			}
 		}
 	}
+	b := &Bulk{in: in, m: m, req: shared}
 	b.fields = make(map[string]*ast.Term, len(recordFields))
 	for f, o := range fieldObjects(m.Refs, recordFields, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
@@ -608,8 +613,9 @@ func bulkPassFunction() func(*rego.Rego) {
 // the item other than the answer of a source is too big to compare
 // ([Record.TooBig]).
 func (b *Bulk) Item(body Body) (*Input, error) {
+	refs := b.m.ForBodies([]Body{body}).Refs
 	in := &Input{
-		Records:       make(map[string]Record, len(b.items)),
+		Records:       map[string]Record{},
 		FoldedRoles:   b.in.FoldedRoles,
 		M2M:           b.in.M2M,
 		SubjectGroups: b.in.SubjectGroups,
@@ -617,13 +623,13 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		ScopeFailed:   b.in.ScopeFailed,
 		failed:        slices.Clip(b.in.failed),
 		refused:       b.in.refused,
-		refs:          b.in.refs,
+		refs:          refs,
 		docs:          regobuiltins.NewDocuments(),
 		bulk:          b,
 	}
 	if body.HasResource {
 		in.resource = body.Resource
-		if in.view = b.view(body.Resource); in.view != nil {
+		if in.view = b.view(body.Resource, refs); in.view != nil {
 			if in.view.err != nil {
 				return nil, in.view.err
 			}
@@ -632,7 +638,10 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 			return nil, err
 		}
 	}
-	for _, r := range b.items {
+	for _, r := range in.refs {
+		if !itemOperand(r) {
+			continue
+		}
 		var v Resolved
 		switch r.Kind {
 		case spectables.KindOperation:
@@ -656,7 +665,7 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 		in.view.setCalls(b, in)
 		return in, nil
 	}
-	in.calls, in.pipValues = b.itemCalls(body), b.in.pipValues
+	in.calls, in.pipValues = b.itemCalls(body, refs), b.in.pipValues
 	return in, nil
 }
 
@@ -666,7 +675,10 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 func (b *Bulk) value(in *Input) ast.Value {
 	type entry struct{ id, v *ast.Term }
 	own := map[string][]entry{}
-	for _, r := range b.items {
+	for _, r := range in.refs {
+		if !itemOperand(r) {
+			continue
+		}
 		id := strTerm(r.ID)
 		in.Records[r.ID].fields(r.emit, func(f string, v *ast.Term) { own[f] = append(own[f], entry{id, v}) })
 	}
@@ -690,7 +702,7 @@ func (b *Bulk) value(in *Input) ast.Value {
 	if in.calls != nil {
 		o.Insert(strTerm(memberPIPRequests), ast.NewTerm(in.calls))
 	}
-	if b.in.resourceMember() {
+	if in.resourceMember() {
 		res := ast.NullTerm()
 		switch {
 		case in.view != nil:

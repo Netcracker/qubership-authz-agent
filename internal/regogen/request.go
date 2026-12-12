@@ -41,7 +41,7 @@ type Body struct {
 // that ends in a dot. A path of kind res:jsonpath without that dot is read
 // lazily, and Resolve leaves it out.
 func (m *Module) Resolve(b Body, values map[string]Resolved) {
-	for _, r := range m.Refs {
+	for _, r := range m.ForBodies([]Body{b}).Refs {
 		if resourceOperand(r) {
 			values[r.Key] = b.resolve(r)
 		}

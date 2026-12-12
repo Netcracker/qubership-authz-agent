@@ -9,6 +9,11 @@ caller and PIPs. Reading a byte once per nesting level or per item of another ar
 keeps it linear. Cost should stay polynomial in policy size. Input too big or too deep fails its request or load, not
 the process.
 
+With the tenant's shared declarations unchanged, adding a policy that provably cannot apply to a request must leave
+the result, the calls to sources, and the amount of data prepared for that request unchanged. This applies to check,
+bulk, and filter requests. When applicability is uncertain, keep the dependencies and check the values before
+evaluation, whichever order the alternatives of an OR appear in.
+
 The indexes of a record (`internal/regogen`) take every string, integer, and deep they hold from the record's
 `termPool`, so a text that several indexes hold is one term, not a copy per index. Read through every field, the
 record of a list of short strings keeps over 100 times the list's bytes in heap, and a copy per index multiplies that.

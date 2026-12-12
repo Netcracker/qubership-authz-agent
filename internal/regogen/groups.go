@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -489,10 +488,8 @@ func (e *groupEval) release(ix *groupIndex) {
 	ix.pool.Put(e)
 }
 
-// rec returns the record of the reference i, and false where i is -1, which
-// numbers no reference. Project builds the record of every reference of the
-// module, among them every reference a subject group reads, or fails the
-// request, so rec panics where the input holds no record of i.
+// rec returns the record of reference i when the request reads it.
+// A group of an excluded policy can refer to an unprojected operand.
 func (e *groupEval) rec(i int) (*Record, bool) {
 	if i < 0 {
 		return nil, false
@@ -500,8 +497,7 @@ func (e *groupEval) rec(i int) (*Record, bool) {
 	if e.loaded[i] == 0 {
 		r, ok := e.in.Records[e.ix.refs[i]]
 		if !ok {
-			panic(fmt.Sprintf("regogen: a subject group test reads %s, of which the input holds no record, "+
-				"though Project builds the record of every reference of the module or fails", e.ix.refs[i]))
+			return nil, false
 		}
 		e.recs[i], e.loaded[i] = r, 1
 	}
