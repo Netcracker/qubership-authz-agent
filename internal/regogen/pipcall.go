@@ -315,19 +315,20 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 	}
 	method := plan.method
 	// a call that sends no body, a GET among them, substitutes nothing
-	body := ast.NullTerm()
-	if plan.sends && !plan.nullBody {
-		ra := ast.NewObject()
-		for _, a := range plan.body {
-			ra.Insert(ast.StringTerm(a.key), jsonTerm(substituteAttr(a.value, req, plan.sources)))
-		}
-		body = ast.NewTerm(ra)
+	var body *ast.Term
+	var key string
+	if plan.sends {
+		key, body = plan.requestBody(req)
 	}
 	url, err := callURL(decl.URL, func(string) jsonvalue.Value { return urlID(req) })
 	if err != nil {
 		sentBody := ""
 		if plan.sends {
-			sentBody = body.String()
+			if text, ok := body.Value.(ast.String); ok {
+				sentBody = string(text)
+			} else {
+				sentBody = body.String()
+			}
 		}
 		return refusedCall(decl.Name, err.Error(), regobuiltins.CallDigest(jsonvalue.Encode(urlID(req)), sentBody))
 	}
@@ -352,10 +353,38 @@ func pipCall(r *Ref, req *Request) *ast.Term {
 		ast.Item(ast.StringTerm("pip"), ast.StringTerm(decl.Name)),
 	}
 	if plan.sends {
-		items = append(items, ast.Item(ast.StringTerm("body"),
-			ast.ObjectTerm(ast.Item(ast.StringTerm("requestAttributes"), body))))
+		items = append(items, ast.Item(ast.StringTerm(key), body))
 	}
 	return ast.ObjectTerm(items...)
+}
+
+// requestBody keeps a large request as one JSON string, shared by PIPs
+// that send the same body for this resource. Small requests keep their
+// structured form so a Rego mock can inspect individual attributes.
+func (p *callPlan) requestBody(req *Request) (string, *ast.Term) {
+	var attrs jsonvalue.Value
+	if !p.nullBody {
+		o := jsonvalue.NewObject()
+		for _, a := range p.body {
+			o.Set(a.key, substituteAttr(a.value, req, p.sources))
+		}
+		attrs = o
+	}
+	body := jsonvalue.NewObject()
+	body.Set("requestAttributes", attrs)
+	if _, small := jsonvalue.EncodeLimit(body, 1024); small {
+		return "body", jsonTerm(body)
+	}
+	text := jsonvalue.EncodeRequest(body)
+	term := req.preparedBodies[text]
+	if term == nil {
+		term = ast.StringTerm(text)
+		if req.preparedBodies == nil {
+			req.preparedBodies = make(map[string]*ast.Term)
+		}
+		req.preparedBodies[text] = term
+	}
+	return regobuiltins.EncodedBody, term
 }
 
 // urlID returns the value ${subject.id} puts into the url of a call for

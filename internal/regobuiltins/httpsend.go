@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -220,42 +222,58 @@ type calls struct {
 	// in flight, answers kept (text alone after a decode failure) and
 	// derived records added by [Charge].
 	decoded int
-	// keys holds the key in m of each request object the queries have
-	// passed ([calls.key]); mu guards it.
-	keys map[ast.Object]string
+	// A digest can outlive the input of one bulk item. A weak reference
+	// avoids retaining the entire request just to remember its digest.
+	keys map[weak.Pointer[ast.Term]]string
 }
 
-// key returns the key in m of the request a: its JSON text. The queries of
-// a bulk request pass one object for a request that reads no part of the
-// item, so the text of an object is computed once.
-func (c *calls) key(a *ast.Term) (string, error) {
-	o, isObject := a.Value.(ast.Object)
-	if isObject {
-		c.mu.Lock()
-		k, ok := c.keys[o]
-		c.mu.Unlock()
-		if ok {
-			return k, nil
-		}
-	}
+// EncodedBody carries the complete JSON body of a generated PIP call
+// as one string instead of a term for every value.
+const EncodedBody = "_pip_body"
+
+// requestJSON writes the same request for both forms of a body. The
+// generated string already has sorted keys and JSON escaping.
+func requestJSON(a *ast.Term) ([]byte, error) {
 	doc, err := ast.JSON(a.Value)
 	if err != nil {
-		return "", fmt.Errorf("nc.http.send: %w", err)
+		return nil, err
 	}
-	// json.Marshal sorts the members of a map, so equal requests share a key
-	text, err := json.Marshal(doc)
-	if err != nil {
-		return "", fmt.Errorf("nc.http.send: %w", err)
-	}
-	if isObject {
-		c.mu.Lock()
-		if c.keys == nil {
-			c.keys = make(map[ast.Object]string)
+	if o, ok := doc.(map[string]any); ok {
+		if encoded, found := o[EncodedBody]; found {
+			text, isText := encoded.(string)
+			if _, hasBody := o["body"]; hasBody || !isText {
+				return nil, errors.New("the encoded request body must be a string and the only body")
+			}
+			delete(o, EncodedBody)
+			o["body"] = json.RawMessage(text)
 		}
-		c.keys[o] = string(text)
-		c.mu.Unlock()
 	}
-	return string(text), nil
+	return json.Marshal(doc)
+}
+
+// key returns the digest of a and, on the first lookup, the JSON the
+// sender can read without serializing a again.
+func (c *calls) key(a *ast.Term) (string, []byte, error) {
+	id := weak.Make(a)
+	c.mu.Lock()
+	k, ok := c.keys[id]
+	c.mu.Unlock()
+	if ok {
+		return k, nil, nil
+	}
+	text, err := requestJSON(a)
+	if err != nil {
+		return "", nil, fmt.Errorf("nc.http.send: %w", err)
+	}
+	sum := sha256.Sum256(text)
+	k = string(sum[:])
+	c.mu.Lock()
+	if c.keys == nil {
+		c.keys = make(map[weak.Pointer[ast.Term]]string)
+	}
+	c.keys[id] = k
+	c.mu.Unlock()
+	return k, text, nil
 }
 
 type call struct {
@@ -423,7 +441,7 @@ type sendRequest struct {
 	Method     string            `json:"method"`
 	URL        string            `json:"url"`
 	Headers    map[string]string `json:"headers"`
-	Body       any               `json:"body"`
+	Body       *json.RawMessage  `json:"body"`
 	Timeout    string            `json:"timeout"`
 	RaiseError *bool             `json:"raise_error"`
 	PIP        string            `json:"pip"`
@@ -457,10 +475,10 @@ const (
 func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 	c, _ := bctx.Context.Value(callsKey{}).(*calls)
 	if c == nil {
-		r := send(bctx.Context, a)
+		r := send(bctx.Context, a, nil)
 		return r.resp, r.err
 	}
-	key, err := c.key(a)
+	key, raw, err := c.key(a)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +502,7 @@ func httpSend(bctx rego.BuiltinContext, a *ast.Term) (*ast.Term, error) {
 				}
 				close(e.done)
 			}()
-			r := send(bctx.Context, a)
+			r := send(bctx.Context, a, raw)
 			if !r.abandoned {
 				c.note(a, r.failed, r.cause)
 				e.resp, e.err, e.abandoned = r.resp, r.err, false
@@ -529,7 +547,7 @@ func NoteFailed(ctx context.Context, pip string) {
 // request the cache cannot key, it is the text of q.
 func CallKey(ctx context.Context, q *ast.Term) string {
 	if c, ok := ctx.Value(callsKey{}).(*calls); ok {
-		if k, err := c.key(q); err == nil {
+		if k, _, err := c.key(q); err == nil {
 			return k
 		}
 	}
@@ -539,7 +557,7 @@ func CallKey(ctx context.Context, q *ast.Term) string {
 // firstRefusal reports whether call is the first refused call of its key
 // under c; a call with no key is.
 func (c *calls) firstRefusal(call *ast.Term) bool {
-	key, err := c.key(call)
+	key, _, err := c.key(call)
 	if err != nil {
 		return true
 	}
@@ -613,12 +631,11 @@ type sent struct {
 }
 
 // send makes the call of the request a.
-func send(ctx context.Context, a *ast.Term) sent {
+func send(ctx context.Context, a *ast.Term, raw []byte) sent {
 	var req sendRequest
-	v, err := ast.JSON(a.Value)
-	var raw []byte
-	if err == nil {
-		raw, err = json.Marshal(v)
+	var err error
+	if raw == nil {
+		raw, err = requestJSON(a)
 	}
 	if err == nil {
 		err = util.UnmarshalJSON(raw, &req)
@@ -751,11 +768,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	}
 	var body io.Reader
 	if req.Body != nil {
-		b, err := json.Marshal(req.Body)
-		if err != nil {
-			return nil, true, codeTransport, err
-		}
-		body = bytes.NewReader(b)
+		body = bytes.NewReader(*req.Body)
 	}
 	hr, err := http.NewRequestWithContext(ctx, req.method(), req.URL, body)
 	if err != nil {

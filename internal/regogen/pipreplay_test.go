@@ -55,12 +55,19 @@ func ReplayTransport(in *Input) (http.RoundTripper, []error) {
 			continue
 		}
 		var req struct {
-			Method string `json:"method"`
-			URL    string `json:"url"`
-			Body   any    `json:"body"`
+			Method  string `json:"method"`
+			URL     string `json:"url"`
+			Body    any    `json:"body"`
+			Encoded string `json:"_pip_body"`
 		}
 		if err := util.UnmarshalJSON([]byte(q.String()), &req); err != nil {
 			continue
+		}
+		if req.Encoded != "" {
+			if err := util.UnmarshalJSON([]byte(req.Encoded), &req.Body); err != nil {
+				errs = append(errs, fmt.Errorf("%s: decode the request body: %w", r.ID, err))
+				continue
+			}
 		}
 		u, err := url.Parse(req.URL)
 		if err != nil {
@@ -313,5 +320,30 @@ func TestAURLThatDoesNotParseIsNotCalled(t *testing.T) {
 			}
 			t.Fatalf("Project read no PIP subject.g")
 		})
+	}
+}
+
+func TestReplayTransport_UsesTheWholeEncodedBody(t *testing.T) {
+	list := "[" + strings.Repeat("1,", 1024) + "2]"
+	pips := `{"name":"subject.g","pipType":"GENERAL","url":"http://g/x","requestAttributes":{"key":` + list + `}}`
+	tr, errs := replayOf(t, "subject.g == 'a'", pips, map[string]Resolved{`["subj","g"]`: {State: "VALUE", Value: "a"}})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	for _, tc := range []struct {
+		list    string
+		matched bool
+	}{{list, true}, {strings.TrimSuffix(list, "2]") + "3]", false}} {
+		req, err := http.NewRequest(http.MethodPost, "http://g/x", strings.NewReader(`{"requestAttributes":{"key":`+tc.list+`}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if (err == nil) != tc.matched {
+			t.Errorf("replay with last element %s returned %v, want matched %v", tc.list[len(tc.list)-2:], err, tc.matched)
+		}
 	}
 }

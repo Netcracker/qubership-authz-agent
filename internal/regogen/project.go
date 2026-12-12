@@ -51,10 +51,12 @@ type Resolved struct {
 // lazily read resource path reads, and the resolved values of the other
 // operands. [Module.Resolve] resolves the operands of the resource.
 type Request struct {
-	locals localSources
-	Body   Body
-	Roles  []string
-	M2M    bool
+	// preparedBodies shares equal request bodies across PIPs of one resource.
+	preparedBodies map[string]*ast.Term
+	locals         localSources
+	Body           Body
+	Roles          []string
+	M2M            bool
 	// Values holds the resolved value of each operand but the operation, the
 	// resource type, the pass values, and the lazily read resource paths, by
 	// [Ref.Key].

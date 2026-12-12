@@ -16,6 +16,7 @@ package jsonvalue
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -32,13 +33,22 @@ func Encode(v Value) string {
 // and false if the encoding would take more than limit bytes.
 func EncodeLimit(v Value, limit int) (string, bool) {
 	var b strings.Builder
-	if !writeJSONText(&b, v, limit) {
+	if !writeJSONText(&b, v, limit, false) {
 		return "", false
 	}
 	return b.String(), true
 }
 
-func writeJSONText(b *strings.Builder, v Value, limit int) bool {
+// EncodeRequest writes a decoded value as [encoding/json.Marshal] writes
+// its equivalent maps and slices, with sorted keys and HTML escaping.
+// It keeps the spelling of every number.
+func EncodeRequest(v Value) string {
+	var b strings.Builder
+	writeJSONText(&b, v, math.MaxInt, true)
+	return b.String()
+}
+
+func writeJSONText(b *strings.Builder, v Value, limit int, request bool) bool {
 	if b.Len() >= limit {
 		return false
 	}
@@ -49,23 +59,28 @@ func writeJSONText(b *strings.Builder, v Value, limit int) bool {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			if !writeJSONText(b, x, limit) {
+			if !writeJSONText(b, x, limit, request) {
 				return false
 			}
 		}
 		b.WriteByte(']')
 	case *Object:
 		b.WriteByte('{')
-		for i, k := range v.Keys() {
+		keys := v.Keys()
+		if request && !slices.IsSorted(keys) {
+			keys = slices.Clone(keys)
+			slices.Sort(keys)
+		}
+		for i, k := range keys {
 			if i > 0 {
 				b.WriteByte(',')
 			}
 			x, _ := v.Get(k)
-			if !writeJSONString(b, k, limit) {
+			if !writeJSONString(b, k, limit, request) {
 				return false
 			}
 			b.WriteByte(':')
-			if !writeJSONText(b, x, limit) {
+			if !writeJSONText(b, x, limit, request) {
 				return false
 			}
 		}
@@ -76,7 +91,7 @@ func writeJSONText(b *strings.Builder, v Value, limit int) bool {
 		}
 		b.WriteString(string(v))
 	case string:
-		return writeJSONString(b, v, limit)
+		return writeJSONString(b, v, limit, request)
 	case bool:
 		b.WriteString(strconv.FormatBool(v))
 	default:
@@ -86,11 +101,11 @@ func writeJSONText(b *strings.Builder, v Value, limit int) bool {
 }
 
 // writeJSONString writes s as a JSON string the way encoding/json does with
-// HTML escaping off: a quote, a backslash, and a control character escaped,
+// HTML escaping enabled only for a request. It escapes quotes, backslashes, controls,
 // and U+2028 and U+2029 as \u2028 and \u2029. A byte of invalid UTF-8
 // becomes the character U+FFFD, whichever escape the encoding/json of the
 // toolchain would write.
-func writeJSONString(b *strings.Builder, s string, limit int) bool {
+func writeJSONString(b *strings.Builder, s string, limit int, request bool) bool {
 	if len(s) > limit-b.Len()-2 {
 		return false
 	}
@@ -106,7 +121,7 @@ func writeJSONString(b *strings.Builder, s string, limit int) bool {
 			case c == '"' || c == '\\':
 				b.WriteByte('\\')
 				b.WriteByte(c)
-			case c >= 0x20:
+			case c >= 0x20 && !(request && (c == '<' || c == '>' || c == '&')):
 				b.WriteByte(c)
 			case c == '\b':
 				b.WriteString(`\b`)

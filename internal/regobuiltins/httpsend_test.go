@@ -35,6 +35,7 @@ import (
 	"testing/synctest"
 	"time"
 	"unsafe"
+	"weak"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -2452,7 +2453,7 @@ func TestCallKeyNamesEqualRequestsByOneKeyAndKeepsItForTheObject(t *testing.T) {
 		t.Errorf("CallKey of requests with other roles = %q for both, want two keys", k)
 	}
 	c := ctx.Value(callsKey{}).(*calls)
-	if k, ok := c.keys[q.Value.(ast.Object)]; !ok || k != CallKey(ctx, q) {
+	if k, ok := c.keys[weak.Make(q)]; !ok || k != CallKey(ctx, q) {
 		t.Errorf("the cache keeps %q (%t) for the request object, want its key %q", k, ok, CallKey(ctx, q))
 	}
 	if k, want := CallKey(context.Background(), q), q.String(); k != want {
@@ -2585,5 +2586,21 @@ func TestHTTPSend_CountsTransportTimeoutsAtBothStages(t *testing.T) {
 				t.Errorf("records = %q, want a transport timeout without the agent timer", log)
 			}
 		})
+	}
+}
+
+func TestCallKey_UsesTheSameBodyForBothRepresentations(t *testing.T) {
+	ctx := WithCalls(t.Context())
+	q := ast.MustParseTerm(`{"url":"http://g","body":{"roles":["a","b"]}}`)
+	compact := ast.MustParseTerm(`{"url":"http://g","_pip_body":"{\"roles\":[\"a\",\"b\"]}"}`)
+	if CallKey(ctx, q) != CallKey(ctx, compact) {
+		t.Error("equivalent body representations have different keys")
+	}
+	for _, bad := range []string{
+		`{"_pip_body":"[]","body":null}`, `{"_pip_body":42}`, `{"_pip_body":"["}`,
+	} {
+		if _, err := requestJSON(ast.MustParseTerm(bad)); err == nil {
+			t.Errorf("accepted malformed body %s", bad)
+		}
 	}
 }

@@ -430,7 +430,9 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 		kind = valList
 	}
 	plan := s.m.plans[decl]
-	q := pipCall(&Ref{pip: decl, plan: plan}, s.req)
+	// Keep any prepared body local to this filter call.
+	req := *s.req
+	q := pipCall(&Ref{pip: decl, plan: plan}, &req)
 	if st, ok, err := callState(q); err != nil {
 		return sourceValue{}, errDenyAll
 	} else if ok {

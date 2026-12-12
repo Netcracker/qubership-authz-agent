@@ -81,3 +81,27 @@ func TestEncodeLimitCountsTheBytesOfCompactJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeRequest_SortsKeysWithoutReorderingTheDocument(t *testing.T) {
+	const raw = `{"z":[{"b":"<>&\n\u2028","a":null},1.00e+2,false],"a":"text"}`
+	v, err := Decode([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.UseNumber()
+	var doc any
+	if err := d.Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := EncodeRequest(v); got != string(want) {
+		t.Errorf("request = %s, want %s", got, want)
+	}
+	if got := Encode(v); got != raw {
+		t.Errorf("document after encoding = %s, want %s", got, raw)
+	}
+}

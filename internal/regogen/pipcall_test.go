@@ -18,6 +18,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1032,5 +1033,50 @@ func TestPIPPlan_KeepsThePathsOfTheRequestAndReply(t *testing.T) {
 	path, err := replyPath(rego.BuiltinContext{Context: in.Context(t.Context())}, ".value")
 	if err != nil || path != plan.reply {
 		t.Errorf("replyPath = %p, %v, want the loaded path %p", path, err, plan.reply)
+	}
+}
+
+func TestPIPCall_SharesTheEncodedBodyAndSendsItsExactBytes(t *testing.T) {
+	bodies := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies <- string(raw)
+		_, _ = io.WriteString(w, `["ok"]`)
+	}))
+	t.Cleanup(srv.Close)
+	const element = `{"z":null,"b":1.00e+2,"a":"<>&\n\u2028"}`
+	const encoded = `{"a":"\u003c\u003e\u0026\n\u2028","b":1.00e+2,"z":null}`
+	req := Request{Body: Body{HasResource: true, Resource: mustDecode(t, `{"items":[`+strings.Repeat(element+",", 1024)+`false]}`)}}
+	makeCall := func(name string) *ast.Term {
+		decl := &policyir.PIP{Name: name, Type: policyir.PIPGeneral, URL: srv.URL, RequestAttributes: map[string]string{"x": `"${resource.items}"`}}
+		return pipCall(&Ref{pip: decl, plan: planCall(decl, nil)}, &req)
+	}
+	first := makeCall("subject.a")
+	second := makeCall("subject.b")
+	a, b := first.Get(strTerm("_pip_body")), second.Get(strTerm("_pip_body"))
+	if a == nil || a != b {
+		t.Error("equal large bodies were not kept as one encoded term")
+	}
+	h := &regobuiltins.HTTP{Token: own}
+	ctx := regobuiltins.WithCalls(h.Context(t.Context()))
+	for _, q := range []*ast.Term{first, makeCall("subject.a"), second} {
+		if _, err := regobuiltins.Send(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(regobuiltins.CallKey(ctx, q)); n > 64 {
+			t.Errorf("key of a large request holds %d bytes", n)
+		}
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("sent %d requests, want one per PIP", len(bodies))
+	}
+	want := `{"requestAttributes":{"x":[` + strings.Repeat(encoded+",", 1024) + `false]}}`
+	for range 2 {
+		if got := <-bodies; got != want {
+			t.Errorf("body (%d bytes) starts with %.120q, want (%d bytes) %.120q", len(got), got, len(want), want)
+		}
 	}
 }
