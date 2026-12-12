@@ -642,10 +642,8 @@ func allowedWithSource(t *testing.T, condition, pips, ent string) bool {
 	return len(rs) == 1 && rs[0].Expressions[0].Value == true
 }
 
-// A token claim, a header, and the defaultValue of a TOKEN or HEADER PIP that
-// stands in for an absent claim or header fail the request with a 400 where
-// they hold a text of more than 64 KiB: the agent reads all of them as values
-// the request carries.
+// Only a value supplied by the caller can fail the request with a 400.
+// TestARefusedDefaultDoesNotRefuseTheRequest covers the fallback.
 func TestATokenOrHeaderValueOfATooLongTextFails(t *testing.T) {
 	long := strings.Repeat("y", 64<<10+1)
 	for _, tc := range []struct {
@@ -655,10 +653,6 @@ func TestATokenOrHeaderValueOfATooLongTextFails(t *testing.T) {
 		{"a token claim", `{"name": "subject.v", "pipType": "TOKEN", "claim": "c"}`, `{"c": "` + long + `"}`, nil},
 		{"a header", `{"name": "subject.v", "pipType": "HEADER", "header": "X-H"}`, `{}`,
 			map[string]string{"x-h": long}},
-		{"the defaultValue of a TOKEN PIP",
-			`{"name": "subject.v", "pipType": "TOKEN", "claim": "c", "defaultValue": "` + long + `"}`, `{}`, nil},
-		{"the defaultValue of a HEADER PIP",
-			`{"name": "subject.v", "pipType": "HEADER", "header": "X-H", "defaultValue": "` + long + `"}`, `{}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.v == 'x'", tc.pip),
