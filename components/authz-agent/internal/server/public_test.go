@@ -336,7 +336,7 @@ func TestPublic_CheckResource_AnUnreadableBodyIsRefusedForTheRuleItBreaks(t *tes
 		{"a repeated key", `{"type":"PARITY_TYPE","type":"PARITY_SECRET","operation":"READ"}`,
 			"The request body repeats a key within one JSON object", "repeats a key"},
 		{"a lone surrogate escape", `{"type":"PARITY_TYPE","operation":"READ","resource":{"PARITY_SECRET":"\ud800"}}`,
-			"The request body is not valid UTF-8, or it holds a ", "half of a surrogate pair"},
+			"The request body is not valid UTF-8, or it holds a ", "unpaired surrogate"},
 		{"invalid UTF-8", "{\"type\":\"PARITY_TYPE\",\"operation\":\"READ\",\"resource\":\"PARITY_SECRET\xff\"}",
 			"The request body is not valid UTF-8", "not valid UTF-8"},
 		{"a repeated key and invalid UTF-8", "{\"type\":\"PARITY_TYPE\",\"type\":\"PARITY_SECRET\xff\"}",

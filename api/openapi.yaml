@@ -89,13 +89,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
@@ -173,13 +173,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
@@ -256,13 +256,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
@@ -333,13 +333,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
@@ -494,13 +494,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
@@ -572,13 +572,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 19 in bulk item 0." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
@@ -645,13 +645,13 @@ paths:
               examples:
                 unreadable:
                   summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape that is half of a surrogate pair. The JSON reader stopped at byte offset 5." }
+                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
                 repeated_key:
                   summary: A body whose only fault is a key that appears twice in one object.
                   value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 19 in bulk item 0." }
                 invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape that is half of a surrogate pair.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape that is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
+                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
                 bad_request:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }

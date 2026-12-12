@@ -170,7 +170,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - In the bodies of `check/resource`, `check/resource/bulk`, and the v1 and v2 `bulk/operations` routes, a key counts
   only when it is spelled exactly: `Type` is not `type`, and a key no field names is ignored, as in legacy. A key
   repeated within one object, at any depth of the body, gets `400` with a message that says the body repeats a key,
-  where legacy takes the last value. Invalid UTF-8, and an escape that is half of a surrogate pair, get `400` with a
+  where legacy takes the last value. Invalid UTF-8, and an unpaired surrogate escape, get `400` with a
   message that says the body is not valid UTF-8. Each of the two messages answers a body that breaks only its own rule.
   Any other body that cannot be read, such as one that is not JSON or breaks two rules, gets `400` with one message
   that lists every rule: one JSON value nested at most 10000 levels deep, each key once within an object, and UTF-8

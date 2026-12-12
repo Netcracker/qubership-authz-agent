@@ -58,12 +58,12 @@ var (
 	errRepeatedKey = &RequestError{Message: "The request body repeats a key within one JSON object. Send each key " +
 		"once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and " +
 		"the agent could decide about different resources."}
-	errInvalidText = &RequestError{Message: "The request body is not valid UTF-8, or it holds a \\u escape that " +
-		"is half of a surrogate pair. Send the body as UTF-8, and escape a character outside the Basic " +
+	errInvalidText = &RequestError{Message: "The request body is not valid UTF-8, or it holds a \\u escape of " +
+		"an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic " +
 		"Multilingual Plane as a pair of \\u escapes."}
 	errUnreadable = &RequestError{Message: "The request body cannot be read. Send one JSON value, nested at most " +
 		"10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape " +
-		"that is half of a surrogate pair."}
+		"of an unpaired surrogate."}
 )
 
 // malformed is the refusal of raw, a request body or a part of one that the
@@ -181,8 +181,8 @@ var errTooManyItems = &RequestError{Message: "The request asks for more than " +
 // that appears twice in one object, at any depth, is an error, where legacy
 // takes the last value: a proxy in front of the agent may read the first, and
 // the two would then decide about different resources. The same key in two
-// different objects is not a repeat. Invalid UTF-8, and an escape that is half
-// of a surrogate pair, are errors too.
+// different objects is not a repeat. Invalid UTF-8, and an unpaired
+// surrogate escape, are errors too.
 func decode(raw []byte, v any) error {
 	return jsonv2.Unmarshal(raw, v)
 }
