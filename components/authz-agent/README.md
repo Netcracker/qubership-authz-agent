@@ -306,8 +306,9 @@ The internal `/health` lists under `failures` each part of a tenant that the age
 tenant does not declare, a PIP whose url gets no value, an isolated set or policy, or a set the legacy service never
 evaluates. The rest of the tenant is served, and the part decides a check request as its kind does:
 
-- A PIP under `failures` is a failed value, as a PIP whose call failed is: a rule whose condition depends on it denies
-  the resource, whatever the other parts give.
+- A missing or unusable PIP gives a failed value, as a PIP whose call failed does. A rule whose condition depends
+  on that failure denies the resource. If only the `defaultValue` of a HEADER or TOKEN PIP exceeds a
+  [value limit](#the-limits-on-the-size-of-a-value), the failure applies only when the request needs the default.
 - A set or a policy under `failures` has an unknown decision wherever its target lets it apply: a resource whose answer
   depends on it is denied, and one that the other parts decide whatever it gives is decided by them.
 

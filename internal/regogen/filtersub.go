@@ -63,8 +63,10 @@ import (
 // the order a java.util.HashSet of them iterates, which depends on how Java
 // hashes each value; the agent does not reproduce it.
 
-// maxFilterBytes limits each substituted predicate, each dialect of the
-// answer, and the compact JSON of customFilterCondition (ADR-0099 R12).
+// maxFilterBytes allows 1 MiB (1048576 bytes) for each substituted
+// predicate, each dialect of the answer and the compact JSON of
+// customFilterCondition, measured separately in UTF-8 (ADR-0099 R12).
+//
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxFilterBytes = 1 << 20
 
