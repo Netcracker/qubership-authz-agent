@@ -16,12 +16,15 @@ package regogen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"weak"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -921,4 +924,86 @@ func TestAPathNeedsNoCopyOfTheResourceInRego(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestABulkItemChecksEachSelectedValueBeforeBuildingRecords(t *testing.T) {
+	for _, path := range []string{"resource.a", "resource.a[0]"} {
+		t.Run(path, func(t *testing.T) {
+			m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", path+" == 'x'"), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := NewBulk(m, Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := func(n int) Body {
+				var value jsonvalue.Value = make([]jsonvalue.Value, n)
+				if path == "resource.a[0]" {
+					value = []jsonvalue.Value{value}
+				}
+				obj := jsonvalue.NewObject()
+				obj.Set("a", value)
+				return Body{Resource: obj, HasResource: true, ResourceType: "doc", Operation: "read"}
+			}
+			good, bad := body(10000), body(10001)
+			if _, err := b.Item(good); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := b.Item(bad); !errors.Is(err, errTooManyElements) {
+					t.Fatalf("Item error = %v, want the element limit", err)
+				}
+			}
+			if items, err := b.Prepare([]Body{good, bad}); items != nil || !errors.Is(err, errTooManyElements) {
+				t.Fatalf("Prepare returned %d items and %v, want no items and the element limit", len(items), err)
+			}
+		})
+	}
+}
+
+// Repeated operations share one set of fields. Keeping an unrelated item
+// and the batch alive must not retain the resource of completed operations.
+func TestOnlyReadersKeepABulkResourceAlive(t *testing.T) {
+	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a == 'x'"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBulk(m, Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := Body{Resource: mustDecode(t, `{"a":["x","y"]}`), HasResource: true, ResourceType: "doc", Operation: "read"}
+	second := first
+	second.Resource = mustDecode(t, `{"a":["z"]}`)
+	items, err := b.Prepare([]Body{first, first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].view.records != nil || items[2].view.records != nil {
+		t.Fatal("preparation built a record")
+	}
+	a, err := items[0].Input()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := items[1].Input()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.view.fields) == 0 || &a.view.fields[0] != &other.view.fields[0] {
+		t.Fatal("operations built separate fields")
+	}
+	if items[2].view.records != nil {
+		t.Fatal("an unrelated record is already live")
+	}
+	w := weak.Make(a.view)
+	items[0], items[1] = nil, nil
+	runtime.GC()
+	runtime.GC()
+	if w.Value() != nil {
+		t.Error("finished operations still have a live view")
+	}
+	runtime.KeepAlive(items)
+	runtime.KeepAlive(b)
 }

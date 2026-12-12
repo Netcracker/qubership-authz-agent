@@ -86,7 +86,8 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	}
 	m := s.Module.ForBodies(req.Items)
 	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
-	var inputs []*regogen.Input
+	var single *regogen.Input
+	var items []*regogen.PreparedItem
 	if len(req.Items) == 1 {
 		one := base
 		one.Body = req.Items[0]
@@ -96,7 +97,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: project the request: %w", req.Tenant, err)
 		}
-		inputs = []*regogen.Input{in}
+		single = in
 	} else if len(req.Items) > 1 {
 		bulk, err := regogen.NewBulk(m, base)
 		if err != nil {
@@ -105,18 +106,31 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		if err := bulk.SharePasses(s.q.shared); err != nil {
 			return nil, fmt.Errorf("tenant %s: %w", req.Tenant, err)
 		}
-		inputs = make([]*regogen.Input, len(req.Items))
-		for i, b := range req.Items {
-			if inputs[i], err = bulk.Item(b); err != nil {
-				return nil, fmt.Errorf("tenant %s: project item %d of the bulk request: %w", req.Tenant, i, err)
-			}
+		items, err = bulk.Prepare(req.Items)
+		if err != nil {
+			return nil, fmt.Errorf("tenant %s: %w", req.Tenant, err)
 		}
 	}
-	errs := make([]error, len(inputs))
-	unknown := make([]bool, len(inputs))
-	if len(inputs) <= 1 || r.cfg.BulkWorkers <= 1 {
-		for i := range inputs {
-			out[i], unknown[i], errs[i] = r.evalItem(ctx, s, inputs[i])
+	errs := make([]error, len(req.Items))
+	unknown := make([]bool, len(req.Items))
+	failures := make([][]string, len(req.Items))
+	evaluate := func(ctx context.Context, i int) {
+		in := single
+		if items != nil {
+			in, errs[i] = items[i].Input()
+			items[i] = nil
+			if errs[i] != nil {
+				return
+			}
+		}
+		out[i], unknown[i], errs[i] = r.evalItem(ctx, s, in)
+		if unknown[i] {
+			failures[i] = in.FailedSources()
+		}
+	}
+	if len(req.Items) <= 1 || r.cfg.BulkWorkers <= 1 {
+		for i := range req.Items {
+			evaluate(ctx, i)
 		}
 	} else {
 		// A panic on a worker would end the process, so the worker keeps it,
@@ -130,7 +144,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		next := make(chan int)
 		var wg sync.WaitGroup
 		var panicked atomic.Pointer[panics.Recovered]
-		for range min(r.cfg.BulkWorkers, len(inputs)) {
+		for range min(r.cfg.BulkWorkers, len(req.Items)) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -144,11 +158,11 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 					}
 				}()
 				for i := range next {
-					out[i], unknown[i], errs[i] = r.evalItem(wctx, s, inputs[i])
+					evaluate(wctx, i)
 				}
 			}()
 		}
-		for i := range inputs {
+		for i := range req.Items {
 			next <- i
 		}
 		close(next)
@@ -171,7 +185,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		if !u {
 			continue
 		}
-		sources := slices.Concat(unread, inputs[i].FailedSources())
+		sources := slices.Concat(unread, failures[i])
 		key := strings.Join(sources, "\x00")
 		reason, ok := reasons[key]
 		if !ok {

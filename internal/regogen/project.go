@@ -203,6 +203,7 @@ type Record struct {
 
 // Input is the projection of a request into the input of a module.
 type Input struct {
+	module *Module
 	// Records holds the record of each reference by its ID, network PIPs
 	// included, pass values and lazy paths not. The input of an item of a
 	// bulk request holds the item's own records only ([Bulk.Item]).
@@ -1017,7 +1018,7 @@ func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
 // ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
 	m = m.ForBodies([]Body{req.Body})
-	in := &Input{Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs,
+	in := &Input{module: m, Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs,
 		refused: &refusals{},
 		records: &records{}}
 	if m.readsRoles {

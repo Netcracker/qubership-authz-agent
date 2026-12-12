@@ -15,6 +15,11 @@
 package snapshot
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"authz-agent/internal/badrequest"
 	"reflect"
 	"strings"
 	"testing"
@@ -56,5 +61,36 @@ func TestAnInapplicableSetDoesNotReadThePermissionScope(t *testing.T) {
 	}
 	if got := calls(); len(got) != 1 {
 		t.Errorf("calls including mixed bulk = %v, want one", got)
+	}
+}
+
+func TestAnInvalidLastItemStopsTheWholeBulkBeforeTheFirstPIPCall(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		for _, path := range []string{"resource.a", "resource.a[0]"} {
+			t.Run(fmt.Sprintf("%d workers/%s", workers, path), func(t *testing.T) {
+				srv, calls := pipServer(t, http.StatusOK, `["x"]`)
+				r := New(Config{BulkWorkers: workers, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
+				load(t, r, generalPIP(srv.URL, ""), set("a", "subject.g == 'x' OR "+path+" == 'x'"))
+				req := readDoc(t, "a", "y", 20)
+				good := req.Items[19]
+				v := "\"" + strings.Repeat("x", 65537) + "\""
+				if path == "resource.a[0]" {
+					v = "[" + v + "]"
+				}
+				req.Items[19].Resource = mustObject(t, `{"a":`+v+`}`)
+				got, err := r.Decide(t.Context(), req)
+				var bad *badrequest.Error
+				if got != nil || !errors.As(err, &bad) {
+					t.Fatalf("Decide returned %d results and %v, want no results and a bad request", len(got), err)
+				}
+				if n := calls.Load(); n != 0 {
+					t.Fatalf("made %d calls before checking the last item", n)
+				}
+				req.Items[19] = good
+				if ok := decide(t, r, req); len(ok) != 20 || !ok[19].Allowed || calls.Load() != 1 {
+					t.Fatalf("valid request returned %v after %d calls", ok, calls.Load())
+				}
+			})
+		}
 	}
 }

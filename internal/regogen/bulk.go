@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"unsafe"
@@ -227,25 +228,22 @@ func (b *records) first(k string) bool {
 	return true
 }
 
-// resourceView is what the items of a bulk request derive from one decoded
-// resource: the records of the resource operands, the records of the lazily read paths, and the requests of the
-// GENERAL and FILTERED PIPs and of the entitlements service. The items whose
-// bodies carry the same decoded value share one view, so what it holds is
-// derived once per request, not once per item.
+// A resourceView shares selections and, once a worker needs them, records
+// and terms across the operations that read the same resource operands.
 type resourceView struct {
-	resource jsonvalue.Value
-	// records holds the record of each resource operand read by the item, by
-	// reference ID; err is the first error a record or a lazily read path
-	// gave, which fails every item that carries the resource.
-	records    map[string]Record
-	err        error
 	paths      *pathRecords
 	selections map[string]Resolved
-	// calls is the [Input] member of the same name, which
-	// [resourceView.setCalls] builds at the first item that carries the
-	// resource.
-	callsOnce sync.Once
-	calls     ast.Object
+	values     map[*Ref]Resolved
+	once       sync.Once
+	records    map[string]Record
+	fields     []fieldEntry
+	calls      ast.Object
+	err        error
+}
+
+type fieldEntry struct {
+	field     string
+	id, value *ast.Term
 }
 
 // listKey identifies a non-empty list by its first element and length.
@@ -269,15 +267,11 @@ func identity(v jsonvalue.Value) (key any, ok bool) {
 	return nil, false
 }
 
-// view returns the view of res, built at its first item, or nil where res
-// has no [identity].
-func (b *Bulk) view(res jsonvalue.Value, refs []*Ref) *resourceView {
-	key, ok := identity(res)
-	if !ok {
-		return nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// prepareView checks the resource before any worker starts. The map of
+// views lives only until Prepare returns. Each pending item then holds
+// just its own view.
+func prepareView(views map[any]*resourceView, body Body, refs []*Ref) (*resourceView, error) {
+	key, shared := identity(body.Resource)
 	// Operations of one resource share a view only when they read the
 	// same operands. The key lives for the duration of this bulk request.
 	var ids []byte
@@ -290,49 +284,42 @@ func (b *Bulk) view(res jsonvalue.Value, refs []*Ref) *resourceView {
 		resource any
 		fields   string
 	}{key, string(ids)}
-	if v, ok := b.views[key]; ok {
-		return v
+	if shared && views[key] != nil {
+		return views[key], nil
 	}
-	v := b.newView(res, refs)
-	if b.views == nil {
-		b.views = map[any]*resourceView{}
+	probe := Input{refs: refs}
+	if err := probe.checkPaths(body.Resource); err != nil {
+		return nil, err
 	}
-	b.views[key] = v
-	return v
-}
-
-func (b *Bulk) newView(res jsonvalue.Value, refs []*Ref) *resourceView {
-	v := &resourceView{resource: res, records: map[string]Record{}}
-	probe := &Input{refs: refs, refused: b.in.refused}
-	if v.err = probe.checkPaths(res); v.err != nil {
-		return v
-	}
-	v.paths, v.selections = probe.paths, probe.selections
-	body := Body{Resource: res, HasResource: true}
+	v := &resourceView{paths: probe.paths, selections: probe.selections, values: map[*Ref]Resolved{}}
 	for _, r := range refs {
 		if !resourceOperand(r) {
 			continue
 		}
-		rec, err := probe.projectRecord(r, body.resolve(r))
-		if err != nil {
-			v.err = err
-			return v
+		val := body.resolve(r)
+		if err := checkItemValue(r, val); err != nil {
+			return nil, err
 		}
-		v.records[r.ID] = rec
+		v.values[r] = val
 	}
-	return v
+	if shared {
+		views[key] = v
+	}
+	return v, nil
 }
 
-// setCalls sets the requests of the PIPs of in, the input of an item that
-// carries the view's resource, to those of the view. A request reads the
-// subject, which b.req holds, and the resource, and no other part of the
-// item's body, so the view builds them from a body that holds the resource
-// alone.
-func (v *resourceView) setCalls(b *Bulk, in *Input) {
-	v.callsOnce.Do(func() {
-		v.calls = b.itemCalls(Body{Resource: v.resource, HasResource: true}, in.refs)
-	})
-	in.calls, in.pipValues = v.calls, b.in.pipValues
+// A per-item value has no shared lookup index. Its size and state are
+// enough to reject a bad request before constructing the indexes.
+func checkItemValue(r *Ref, v Resolved) error {
+	if !inDomain(r, v.State) {
+		return Record{State: string(v.State), outsideKind: r.Kind}.err(r.ID)
+	}
+	if over := overLimits(v.Value, recordLimits); over != withinLimits {
+		rec := Record{TooBig: true}
+		rec.tooBig.over = over
+		return rec.err(r.ID)
+	}
+	return nil
 }
 
 // itemCalls returns the requests of the PIPs for an item whose body is body:
@@ -541,66 +528,111 @@ func bulkPassFunction() func(*rego.Rego) {
 		})
 }
 
-// Item returns the input of one item of the bulk request, whose body is
-// body. The input shares the subject's part with every other item: its
-// Records hold the item's records only, and its Value reuses the shared
-// terms. The items whose bodies carry the same decoded resource share what
-// is derived from it ([resourceView]), the requests of the PIPs included. It fails where a value of
-// the item other than the answer of a source is too big to compare
-// ([Record.TooBig]).
-func (b *Bulk) Item(body Body) (*Input, error) {
-	refs := b.m.ForBodies([]Body{body}).Refs
-	in := &Input{
-		Records:       map[string]Record{},
-		FoldedRoles:   b.in.FoldedRoles,
-		M2M:           b.in.M2M,
-		SubjectGroups: b.in.SubjectGroups,
-		Passes:        b.in.Passes,
-		ScopeFailed:   b.in.ScopeFailed,
-		failed:        slices.Clip(b.in.failed),
-		refused:       b.in.refused,
-		refs:          refs,
-		bulk:          b,
-	}
-	if body.HasResource {
-		in.view = b.view(body.Resource, refs)
-	}
-	if in.view != nil {
-		if in.view.err != nil {
-			return nil, in.view.err
+// PreparedItem holds the checked operands of one item until a worker
+// builds its input. Items can share a view without the bulk retaining it.
+type PreparedItem struct {
+	bulk *Bulk
+	refs []*Ref
+	body Body
+	view *resourceView
+}
+
+// Prepare checks all item values before a query can call a source. Drop
+// each item after evaluation to release its records and their terms.
+func (b *Bulk) Prepare(bodies []Body) ([]*PreparedItem, error) {
+	views := map[any]*resourceView{}
+	items := make([]*PreparedItem, len(bodies))
+	for i, body := range bodies {
+		item, err := b.prepare(body, views)
+		if err != nil {
+			return nil, fmt.Errorf("project item %d of the bulk request: %w", i, err)
 		}
-		in.paths, in.selections = in.view.paths, in.view.selections
-	} else if err := in.checkPaths(body.Resource); err != nil {
+		items[i] = item
+	}
+	return items, nil
+}
+
+func (b *Bulk) prepare(body Body, views map[any]*resourceView) (*PreparedItem, error) {
+	refs := b.m.ForBodies([]Body{body}).Refs
+	view, err := prepareView(views, body, refs)
+	if err != nil {
 		return nil, err
 	}
-	for _, r := range in.refs {
-		if !itemOperand(r) {
-			continue
+	for _, r := range refs {
+		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {
+			if err := checkItemValue(r, body.keyValue(r)); err != nil {
+				return nil, err
+			}
 		}
-		var v Resolved
-		switch r.Kind {
-		case spectables.KindOperation:
-			v = Resolved{State: spectables.StateValue, Value: body.Operation}
-		case spectables.KindResourceType:
-			v = Resolved{State: spectables.StateValue, Value: body.ResourceType}
-		default:
-			if in.view != nil {
-				in.Records[r.ID] = in.view.records[r.ID]
+	}
+	return &PreparedItem{bulk: b, refs: refs, body: body, view: view}, nil
+}
+
+func (body Body) keyValue(r *Ref) Resolved {
+	val := body.ResourceType
+	if r.Kind == spectables.KindOperation {
+		val = body.Operation
+	}
+	return Resolved{State: spectables.StateValue, Value: val}
+}
+
+// Item checks and builds one input. Repeated calls share resource views
+// for the lifetime of b. Use [Bulk.Prepare] to check a whole batch first.
+func (b *Bulk) Item(body Body) (*Input, error) {
+	b.mu.Lock()
+	if b.views == nil {
+		b.views = map[any]*resourceView{}
+	}
+	item, err := b.prepare(body, b.views)
+	b.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return item.Input()
+}
+
+// Input builds the records and calls of a checked item. Operations on the
+// same resource share both its records and the terms emitted to Rego.
+func (item *PreparedItem) Input() (*Input, error) {
+	b, v := item.bulk, item.view
+	v.once.Do(func() {
+		v.records = make(map[string]Record, len(v.values))
+		for _, r := range item.refs {
+			value, ok := v.values[r]
+			if !ok {
 				continue
 			}
-			v = body.resolve(r)
+			rec := record(r, value)
+			if v.err = rec.err(r.ID); v.err != nil {
+				return
+			}
+			v.records[r.ID] = rec
+			id := strTerm(r.ID)
+			rec.fields(r.emit, func(f string, t *ast.Term) { v.fields = append(v.fields, fieldEntry{f, id, t}) })
 		}
-		rec, err := in.projectRecord(r, v)
-		if err != nil {
-			return nil, err
+		v.calls = b.itemCalls(item.body, item.refs)
+	})
+	if v.err != nil {
+		return nil, v.err
+	}
+	in := &Input{
+		module:      b.m,
+		Records:     maps.Clone(v.records),
+		FoldedRoles: b.in.FoldedRoles, M2M: b.in.M2M, SubjectGroups: b.in.SubjectGroups,
+		Passes: b.in.Passes, ScopeFailed: b.in.ScopeFailed,
+		failed: slices.Clip(b.in.failed), refused: b.in.refused,
+		refs: item.refs, bulk: b, view: v, paths: v.paths, selections: v.selections,
+		calls: v.calls, pipValues: b.in.pipValues,
+	}
+	for _, r := range item.refs {
+		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {
+			rec, err := in.projectRecord(r, item.body.keyValue(r))
+			if err != nil {
+				return nil, err
+			}
+			in.Records[r.ID] = rec
 		}
-		in.Records[r.ID] = rec
 	}
-	if in.view != nil {
-		in.view.setCalls(b, in)
-		return in, nil
-	}
-	in.calls, in.pipValues = b.itemCalls(body, refs), b.in.pipValues
 	return in, nil
 }
 
@@ -610,8 +642,11 @@ func (b *Bulk) Item(body Body) (*Input, error) {
 func (b *Bulk) value(in *Input) ast.Value {
 	type entry struct{ id, v *ast.Term }
 	own := map[string][]entry{}
+	for _, e := range in.view.fields {
+		own[e.field] = append(own[e.field], entry{e.id, e.value})
+	}
 	for _, r := range in.refs {
-		if !itemOperand(r) {
+		if r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType {
 			continue
 		}
 		id := strTerm(r.ID)
