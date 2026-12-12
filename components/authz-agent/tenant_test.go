@@ -311,8 +311,11 @@ func TestDefaultTenant_StopsWarningAfterTheLimitOfWays(t *testing.T) {
 		defer cancel()
 		ways := maxWarnedStates + 4
 		scriptedLookups(d, func(i int) (int, error) {
-			if i == ways {
+			if i == ways+1 {
 				cancel()
+			}
+			if i > maxWarnedStates {
+				i-- // repeat the first failure past the limit
 			}
 			return 400 + i, nil
 		})
@@ -320,11 +323,22 @@ func TestDefaultTenant_StopsWarningAfterTheLimitOfWays(t *testing.T) {
 		d.Run(ctx, time.Millisecond)
 
 		if len(log.warns) != maxWarnedStates {
-			t.Errorf("%d warnings after %d lookups answered with as many statuses; want %d", len(log.warns), ways, maxWarnedStates)
+			t.Fatalf("%d warnings after %d distinct statuses, want %d", len(log.warns), ways, maxWarnedStates)
+		}
+		for _, line := range log.warns[:maxWarnedStates-1] {
+			if !strings.Contains(line, "warn again") {
+				t.Errorf("warning before the limit = %q, want the retry rule", line)
+			}
+		}
+		last := log.warns[maxWarnedStates-1]
+		stop := fmt.Sprintf("warnings stop after %d", maxWarnedStates)
+		if !strings.Contains(last, stop) || strings.Contains(last, "warn again") {
+			t.Errorf("last warning = %q, want %q and no promise of another warning", last, stop)
 		}
 		want := fmt.Sprintf("HTTP %d", 400+maxWarnedStates)
-		if len(log.debugs) != 4 || !strings.Contains(log.debugs[0], "not warned of") || !strings.Contains(log.debugs[0], want) {
-			t.Errorf("debug lines %q; want 4, one for each way past the limit, the first naming %s", log.debugs, want)
+		limit := fmt.Sprintf("at most %d", maxWarnedStates)
+		if len(log.debugs) != 4 || !strings.Contains(log.debugs[0], limit) || !strings.Contains(log.debugs[0], want) {
+			t.Errorf("debug lines %q, want 4, one per change past the limit, the first naming %s and %q", log.debugs, want, limit)
 		}
 	})
 }
@@ -349,11 +363,26 @@ func TestLookupState_NamesOneFailureOnceHoweverItsTextVaries(t *testing.T) {
 			From: httpclient.At{URL: from.URL}, Status: http.StatusFound,
 			Location: httpclient.At{URL: to, Redirected: true, OriginShown: true}}
 	}
+	redirectedTo := func(location string) error {
+		c := tenantmanager.New("http://tenant-manager:8080", 0, roundTripper(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusFound, Request: req, Body: http.NoBody,
+				Header: http.Header{"Location": {location}}}, nil
+		}))
+		_, err := c.Lookup(t.Context(), "acme")
+		if err == nil {
+			t.Fatalf("lookup redirected to %s succeeded, want a refusal", location)
+		}
+		return err
+	}
 	for _, tc := range []struct {
 		name string
 		a, b error
 		same bool
 	}{
+		{"redirects to different hosts", refusedAt("http://a.example/x"), refusedAt("http://b.example/x"), true},
+		{"lookups redirected to different hosts", redirectedTo("http://a.example/x"), redirectedTo("http://b.example/x"), true},
+		{"a DNS timeout and a client timeout", get(&net.DNSError{Err: "i/o timeout", IsTimeout: true}),
+			get(timeoutText("awaiting headers")), false},
 		{"a redirect to another port at two Locations", refusedAt("http://tenant-manager:9090/a"),
 			refusedAt("http://tenant-manager:9091/b?n=2"), true},
 		{"a redirect to another port and one to another host", refusedAt("http://tenant-manager:9090/a"),

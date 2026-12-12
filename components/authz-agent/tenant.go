@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -118,16 +119,19 @@ func (d *defaultTenant) Run(ctx context.Context, maxPause time.Duration) {
 		switch {
 		case !warned[state] && len(warned) == maxWarnedStates:
 			if state != previous {
-				d.log.Debugf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager, which "+
-					"fails in a way not warned of, after %d warnings that stop here: %v", d.name, maxWarnedStates, err)
+				d.log.Debugf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager: %v. "+
+					"The agent warns about at most %d distinct lookup failures", d.name, err, maxWarnedStates)
 			}
 		case !warned[state]:
 			warned[state] = true
+			next := "The agent will warn again only for a new cause"
+			if len(warned) == maxWarnedStates {
+				next = fmt.Sprintf("Lookup warnings stop after %d distinct failures. Further changes log at debug", maxWarnedStates)
+			}
 			d.log.Warnf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager at "+
-				"AUTHZ_TENANT_MANAGER_URL %s: %v; retrying with a pause that doubles from a second up to %s, "+
-				"and warning again only when it fails in a way not reported yet; until it resolves, the service is "+
-				"not ready, and a check request that needs the default tenant is refused with 503",
-				d.name, urltext.Text(d.baseURL), err, maxPause)
+				"AUTHZ_TENANT_MANAGER_URL %s: %v; retrying with a pause that doubles from a second up to %s. %s. "+
+				"Until the name resolves, the service is not ready and refuses checks that need the default tenant "+
+				"with 503", d.name, urltext.Text(d.baseURL), err, maxPause, next)
 		case state != previous:
 			d.log.Debugf("default tenant: AUTHZ_DEFAULT_TENANT %q is not resolved via tenant-manager, "+
 				"which fails again as warned before: %v", d.name, err)
