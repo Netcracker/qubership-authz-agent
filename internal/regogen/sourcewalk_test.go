@@ -579,6 +579,65 @@ func TestAModuleIndexesTheMappingTablesOnlyWhereItsRequestsReadThem(t *testing.T
 	}
 }
 
+func TestAMappingKeyWithARefusedDefaultNamesTheSetThatReadsIt(t *testing.T) {
+	const predicate = `"rsqlPredicate": "c=in=(${subject.permissions})"`
+	const condition = `"condition": "subject.permissions CONTAINS 'p'"`
+	const owner = `{"name":"subject.grants","pipType":"MAPPING","customMapping":{"subject.x":{"a":["p"]}}}`
+	for _, tc := range []struct {
+		name, decl, rule string
+		filter           bool
+	}{
+		{"a predicate", `"pipType":"HEADER","header":"X-H"`, predicate, true},
+		{"a predicate and a condition", `"pipType":"TOKEN","claim":"x"`, predicate + "," + condition, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pip := fmt.Sprintf(`{"name":"subject.x",%s,"defaultValue":%q}`, tc.decl, strings.Repeat("x", maxTextBytes+1))
+			tree, err := sourceTree(t, tc.rule, pip+","+owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := GenerateFilter(tree, table(t), DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.Failures) != 1 {
+				t.Fatalf("failures = %+v, want one mapping key fault", m.Failures)
+			}
+			f := m.Failures[0]
+			if f.Set.String() != "s1" || f.PIP.String() != "subject.grants" || f.Filter != tc.filter ||
+				!strings.Contains(f.Reason.String(), "subject.x") || !strings.Contains(f.Reason.String(), "defaultValue") {
+				t.Errorf("failure = %+v, want subject.grants key subject.x defaultValue in s1 with Filter %t", f, tc.filter)
+			}
+			if got := m.permissions(&Request{}); got.State != spectables.StateError {
+				t.Errorf("missing value gives %+v, want ERROR", got)
+			}
+			req := &Request{Headers: map[string]string{"x-h": "a"}, Claims: mustDecode(t, `{"x":"a"}`).(*jsonvalue.Object)}
+			got := m.permissions(req)
+			if grants, ok := got.Value.([]jsonvalue.Value); !ok || got.State != spectables.StateValue || len(grants) != 1 || grants[0] != "p" {
+				t.Errorf("explicit value gives %+v, want permission p", got)
+			}
+		})
+	}
+}
+
+func TestOnlyARequiredLookupCanRefuseTheIndexOfADefault(t *testing.T) {
+	const mapping = `{"name":"subject.grants","pipType":"MAPPING","customMapping":{"subject.x":{"0e0":["p"]}}}`
+	const call = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","requestAttributes":{"x":"${subject.x}"}}`
+	spellings := make([]string, maxLookup+1)
+	for i := range spellings {
+		spellings[i] = fmt.Sprintf("0e%d", i)
+	}
+	pip := fmt.Sprintf(`{"name":"subject.x","pipType":"HEADER","header":"X-H","defaultValue":%q}`, strings.Join(spellings, ","))
+	for _, tc := range []struct{ rule, reader string }{
+		{`"rsqlPredicate": "c=in=(${subject.permissions})"`, mapping},
+		{`"condition": "subject.g == 'x'"`, call},
+	} {
+		if got := loadClean(t, "", tc.rule, pip+","+tc.reader); got != "" {
+			t.Errorf("%s: %s", tc.rule, got)
+		}
+	}
+}
+
 // A fault of a mapping key that a filter predicate reads first is a failure
 // of check/resource once a condition of the same set reads
 // subject.permissions too, and is listed once.

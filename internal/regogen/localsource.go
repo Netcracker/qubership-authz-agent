@@ -18,6 +18,7 @@ import (
 	"authz-agent/internal/jsonpath"
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
 
@@ -101,4 +102,8 @@ func (g *gen) comparisonCell(k spectables.Key) (spectables.Cell, error) {
 
 func (src *localSource) fault() policyir.Text {
 	return policyir.Textf("defaultValue exceeds a value limit (%s). Shorten the defaultValue or supply the value in the request.", src.refusal)
+}
+
+func (src *localSource) failsWithoutLookup() bool {
+	return src != nil && src.refusal != "" && src.refusal != regobuiltins.RefusedIndex
 }

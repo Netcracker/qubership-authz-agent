@@ -341,7 +341,7 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 			}
 			seen[expr] = true
 			ph := plan.sources[expr]
-			if src := g.locals[ph.fit.decl]; src != nil && src.refusal != "" {
+			if src := g.locals[ph.fit.decl]; src.failsWithoutLookup() {
 				fail(ph.fit.decl.Name, src.fault())
 			}
 			switch {
@@ -387,8 +387,9 @@ func (g *gen) mapped() bool {
 // that reads subject.permissions, as [mappingKeySource] and [claimPath] decide:
 // a key whose state makes subject.permissions fail on every request
 // ([mappingErrorStates]) is a failure of the MAPPING PIP whose table holds
-// it, and a key over a TOKEN PIP whose claim is outside the subset is a
-// rejection that names that PIP. The tables are checked once, whatever the
+// it. A refused default is a fault of the same key, though a request can
+// still supply its value. A TOKEN claim outside the subset is a rejection
+// that names that PIP. The tables are checked once, whatever the
 // number of places.
 //
 // A fault of a key is one failure per MAPPING PIP whose table holds the key.
@@ -439,7 +440,6 @@ func (g *gen) fitMappings() *pipFit {
 	ix := g.mappingIndex()
 	for i, attr := range ix.attrs {
 		fit, read := mappingKeySource(attr, g.tree.PIP)
-		g.checkDefault(g.conditionSite(), fit.decl)
 		if !read {
 			continue
 		}
@@ -448,18 +448,24 @@ func (g *gen) fitMappings() *pipFit {
 				faults = append(faults, mappingFault{owner, attr, why})
 			}
 		}
-		switch {
-		case fit.state != "":
+		if fit.state != "" {
 			if mappingErrorStates[fit.state] {
 				fail(fit.why)
 			}
-		case fit.src == nvToken:
+			continue
+		}
+		if fit.src == nvToken {
 			switch path, err := claimPath(fit.decl); {
 			case err != nil:
 				refused = append(refused, policyir.Excerpt(err.Error()))
+				continue
 			case path == nil:
 				fail(policyir.Textf("the claim is blank"))
+				continue
 			}
+		}
+		if src := g.locals[fit.decl]; src.failsWithoutLookup() {
+			fail(src.fault())
 		}
 	}
 	out.fails = mappingFailures(faults)
