@@ -50,12 +50,12 @@ func TestPIPLog_BoundsTheRecordsOfAPIPThatSwitchesState(t *testing.T) {
 	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 
 	for range 1000 {
-		r.status(a, http.StatusNotFound, at, at.URL)
+		r.status(a, http.StatusNotFound, at)
 		r.ok(a)
 		r.failed(a, codeTimeout, "timeout http://pip.example", func() string { return "timeout" })
 	}
 	advance(recordInterval)
-	r.status(a, http.StatusNotFound, at, at.URL)
+	r.status(a, http.StatusNotFound, at)
 
 	notFound := `warn: PIP "subject.a": http://pip.example/a answered 404, and the agent reads only 200, so the PIP ` +
 		`fails; make the service answer 200, or set the url of the PIP to an address that does`
@@ -199,19 +199,19 @@ func TestPIPLog_WritesARecordDueInsideTheIntervalAtTheFirstCallAfterIt(t *testin
 	a := source{pip: "subject.a"}
 	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 
-	r.status(a, http.StatusNotFound, at, at.URL)
+	r.status(a, http.StatusNotFound, at)
 	r.ok(a)
 	r.failed(a, codeTimeout, "timeout http://pip.example", func() string { return "timeout" })
 	advance(recordInterval - time.Nanosecond)
 	r.ok(a)
-	r.status(a, http.StatusNotFound, at, at.URL)
+	r.status(a, http.StatusNotFound, at)
 	r.ok(a)
 	if len(log) != 3 {
 		t.Errorf("records a nanosecond before the interval ends =\n%s\nwant the 3 written at its start",
 			strings.Join(log, "\n"))
 	}
 	advance(time.Nanosecond)
-	r.status(a, http.StatusNotFound, at, at.URL)
+	r.status(a, http.StatusNotFound, at)
 	r.ok(a)
 
 	answers := `info: PIP "subject.a": a call succeeded, so the PIP answers again after the failure logged earlier`
@@ -256,7 +256,7 @@ func TestPIPLog_WarnsForNoNewSourcePastMaxWarned(t *testing.T) {
 	stoppedClock(r)
 	at := httpclient.At{URL: mustURL(t, "http://pip.example/a")}
 	for i := range maxWarned + 1 {
-		r.status(source{pip: "subject.p" + strconv.Itoa(i)}, http.StatusNotFound, at, at.URL)
+		r.status(source{pip: "subject.p" + strconv.Itoa(i)}, http.StatusNotFound, at)
 	}
 
 	if got := len(log); got != maxWarned {
@@ -326,4 +326,46 @@ func TestPIPLog_RecoveryFollowsTheWarningOfItsSource(t *testing.T) {
 			t.Errorf("records = %q, want b's warning, a's warning and a's recovery in that order", log)
 		}
 	})
+}
+
+func TestPIPLog_AnUnreadAnswerNamesItsOriginAndRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		reason, outcome string
+		large           bool
+	}{
+		{"shape", "body", false},
+		{"policies", "too_big", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			var log records
+			events := NewPIPLog(&log)
+			h := &HTTP{Token: ownToken, Log: events, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/start" {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/private"}}, Body: http.NoBody, Request: r}, nil
+				}
+				return answer(r, "{}"), nil
+			})}
+			ctx := WithAnswerCheck(h.Context(t.Context()), func(Answer) *Unread {
+				return &Unread{Way: tc.reason, Why: "unreadable scope", TooBig: tc.large}
+			})
+			const pip = "subject.permissionScope"
+			for _, url := range []string{"http://scope.test/a", "http://scope.test/b", "http://scope.test:8080/start"} {
+				sendAt(t, ctx, url, pip)
+			}
+			if n := testutil.ToFloat64(events.calls.WithLabelValues("", pip, tc.outcome)); n != 3 {
+				t.Errorf("outcome %s = %v, want 3", tc.outcome, n)
+			}
+			var unread []string
+			for _, line := range log {
+				if strings.Contains(line, "unreadable scope") {
+					unread = append(unread, line)
+				}
+			}
+			if len(unread) != 2 || !strings.Contains(unread[0], "http://scope.test/a") ||
+				!strings.Contains(unread[1], "http://scope.test:8080/start") || !strings.Contains(unread[1], "redirect") ||
+				strings.Contains(unread[1], "/private") {
+				t.Errorf("warnings = %q, want the direct URL and the redirect from the other origin", unread)
+			}
+		})
+	}
 }

@@ -82,7 +82,11 @@ func TestLookup_NamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.T) 
 
 			id, err := client.Lookup(context.Background(), "acme")
 
-			const want = httpclient.HiddenURL + ": read the answer: connection reset by peer"
+			at := httpclient.HiddenURL
+			if tc.redirect != "" {
+				at = "the redirect target on " + httpclient.HiddenURL + " (from " + tc.base + LookupPath + "?dns=acme)"
+			}
+			want := at + ": read the answer: connection reset by peer"
 			if err == nil || err.Error() != want {
 				t.Errorf("Lookup of an answer that breaks off at %s%s = %q, %v; want %q", tc.base, tc.redirect, id, err, want)
 			}
@@ -117,9 +121,9 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		want     string // the start of the error
 	}{
 		{"a route of its origin that answers 404", func(tm *httptest.Server) string { return tm.URL + "/moved" },
-			"<tm>: HTTP 404"},
+			"the redirect target on <tm> (from <tm>" + LookupPath + "?dns=acme): HTTP 404"},
 		{"a route of its origin whose answer breaks off", func(tm *httptest.Server) string { return tm.URL + "/short" },
-			"<tm>: read the answer: unexpected EOF"},
+			"the redirect target on <tm> (from <tm>" + LookupPath + "?dns=acme): read the answer: unexpected EOF"},
 		{"another port", func(*httptest.Server) string { return elsewhere.URL + "/moved" },
 			"<tm>" + LookupPath + "?dns=acme answered 302 with a redirect to " + elsewhere.URL + ", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another host", func(*httptest.Server) string {
@@ -127,12 +131,12 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		}, "<tm>" + LookupPath + "?dns=acme answered 302 with a redirect to " + strings.Replace(elsewhere.URL, "127.0.0.1", "localhost", 1) +
 			", which is not followed: another host; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"a route of its origin that answers no HTTP", func(tm *httptest.Server) string { return tm.URL + "/garbled" },
-			"Get <tm>: net/http: HTTP/1.x transport connection broken: malformed HTTP response"},
+			"Get the redirect target on <tm> (from <tm>" + LookupPath + "?dns=acme): net/http: HTTP/1.x transport connection broken: malformed HTTP response"},
 		{"a Location that does not parse", func(*httptest.Server) string { return "http://u:secret@x/%zz?credential=private" },
 			"Get <tm>" + LookupPath + "?dns=acme: answered 302 with a Location that does not parse"},
 		{"a route of its origin with an @ in the path that redirects to another port", func(tm *httptest.Server) string {
 			return tm.URL + "/m@x"
-		}, httpclient.HiddenURL + " answered 302 with a redirect to " + httpclient.HiddenURL +
+		}, "the redirect target on " + httpclient.HiddenURL + " (from <tm>" + LookupPath + "?dns=acme) answered 302 with a redirect to " + httpclient.HiddenURL +
 			", which is not followed: another port; set AUTHZ_TENANT_MANAGER_URL to a base url whose routes answer without a redirect"},
 		{"another port with an @ in the path", func(*httptest.Server) string { return elsewhere.URL + "/m@x" },
 			"<tm>" + LookupPath + "?dns=acme answered 302 with a redirect to " + httpclient.HiddenURL +
@@ -164,7 +168,7 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 				http.NotFound(w, r)
 			}))
 			t.Cleanup(tm.Close)
-			want := strings.Replace(tc.want, "<tm>", tm.URL, 1)
+			want := strings.ReplaceAll(tc.want, "<tm>", tm.URL)
 
 			id, err := New(tm.URL, 2*time.Second, nil).Lookup(context.Background(), "acme")
 

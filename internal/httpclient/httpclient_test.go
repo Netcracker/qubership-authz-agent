@@ -380,7 +380,7 @@ func TestDo_NamesTheRedirectingURLAndTheLocationOfARefusedRedirect(t *testing.T)
 	moved, _ := server(t, http.StatusFound, func(*httptest.Server) string { return withPassword })
 	for _, tc := range []struct{ name, url, wantErr, wantAt string }{
 		{"a relative Location", loop.URL + "/from",
-			loop.URL + " answered 302 with a redirect to " + loop.URL + ", which is not followed: more than 5 redirects",
+			"the redirect target on " + loop.URL + " (from " + loop.URL + "/from) answered 302 with a redirect to " + loop.URL + ", which is not followed: more than 5 redirects",
 			loop.URL + "/hop"},
 		{"a Location with a password", moved.URL + "/from",
 			moved.URL + "/from answered 302 with a redirect to " + other.URL + ", which is not followed: another port",
@@ -461,7 +461,7 @@ func TestDo_HidesEachURLOfARefusedRedirectThatHoldsAnAtOutsideItsUserInfo(t *tes
 		{"the url the agent sent", srv.URL + "/p@x/next",
 			HiddenURL + " answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
 		{"the url a followed redirect reached", srv.URL + "/start",
-			HiddenURL + " answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
+			"the redirect target on " + HiddenURL + " (from " + srv.URL + "/start) answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
 		{"a Location with an @ in the path", srv.URL + "/to-at",
 			srv.URL + "/to-at answered 302 with a redirect to " + HiddenURL + ", which is not followed: another port"},
 		{"a Location with an @ in the fragment", srv.URL + "/to-fragment",
@@ -524,15 +524,15 @@ func TestDo_HidesEveryURLOfAChainAfterOneThatNeedsHiding(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, url, wantErr, wantAt string }{
 		{"an @ in the path of the url sent, then two followed redirects and a refused one", "http://pip.test/a@b",
-			refused(HiddenURL, HiddenURL), HiddenURL},
-		{"an @ in the query of the url sent", "http://pip.test/q?mail=a@b", refused(HiddenURL, HiddenURL), HiddenURL},
-		{"an @ in the fragment of the url sent", "http://pip.test/f#a@b", refused(HiddenURL, HiddenURL), HiddenURL},
+			refused("the redirect target on "+HiddenURL+" (from "+HiddenURL+")", HiddenURL), HiddenURL},
+		{"an @ in the query of the url sent", "http://pip.test/q?mail=a@b", refused("the redirect target on "+HiddenURL+" (from "+HiddenURL+")", HiddenURL), HiddenURL},
+		{"an @ in the fragment of the url sent", "http://pip.test/f#a@b", refused("the redirect target on "+HiddenURL+" (from "+HiddenURL+")", HiddenURL), HiddenURL},
 		{"an @ in the url sent, then a refused redirect to another host", "http://pip.test/d@e",
 			refused(HiddenURL, HiddenURL), HiddenURL},
 		{"an @ in the url sent, then a followed redirect that answers 404", "http://pip.test/s@t", "", HiddenURL},
 		{"an @ in the Location of the first redirect, then another redirect", "http://pip.test/clean", "", HiddenURL},
 		{"no @ in a chain that ends in a refused redirect", "http://pip.test/plain",
-			refused("http://pip.test", "http://other.test"), "http://other.test"},
+			refused("the redirect target on http://pip.test (from http://pip.test/plain)", "http://other.test"), "http://other.test"},
 		{"no @ in a chain that ends in an answer", "http://pip.test/ok", "", "http://pip.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,9 +579,9 @@ func TestDo_ShowsTheURLThatGotARefusedRedirectByItsOriginAfterAFollowedOne(t *te
 		{"no followed redirect", "/zero",
 			srv.URL + "/zero answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
 		{"one followed redirect", "/one",
-			srv.URL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+			"the redirect target on " + srv.URL + " (from " + srv.URL + "/one) answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
 		{"two followed redirects", "/two",
-			srv.URL + " answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
+			"the redirect target on " + srv.URL + " (from " + srv.URL + "/two) answered 302 with a redirect to " + other.URL + ", which is not followed: another port"},
 		{"a Location whose @ resolving drops", "/password",
 			srv.URL + "/password answered 302 with a redirect to " + HiddenURL + ", which is not followed: another host"},
 	} {
@@ -872,18 +872,18 @@ func TestDo_KeepsAURLHiddenWhereTheTransportAnswersEveryStepWithOneResponse(t *t
 		{"the first redirect hides",
 			map[string]string{"/s": "/a@b/../c1", "/c1": "/c2", "/c2": off},
 			[]string{hidden, hidden, hidden},
-			hidden + " answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
+			"the redirect target on " + hidden + " (from http://pip.test/s) answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
 		{"a redirect in the middle hides",
 			map[string]string{"/s": "/c1", "/c1": "/a@b/../c2", "/c2": "/c3", "/c3": off},
 			[]string{"http://pip.test", hidden, hidden, hidden},
-			hidden + " answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
+			"the redirect target on " + hidden + " (from http://pip.test/s) answered 302 with a redirect to " + hidden + ", which is not followed: another host"},
 		{"the first redirect hides, and the chain ends in an answer",
 			map[string]string{"/s": "/a@b/../c1", "/c1": "/c2"},
 			[]string{hidden, hidden}, ""},
 		{"no redirect hides",
 			map[string]string{"/s": "/c1", "/c1": "/c2", "/c2": off},
 			[]string{"http://pip.test", "http://pip.test", "http://other.test"},
-			"http://pip.test answered 302 with a redirect to http://other.test, which is not followed: another host"},
+			"the redirect target on http://pip.test (from http://pip.test/s) answered 302 with a redirect to http://other.test, which is not followed: another host"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shared := &http.Response{StatusCode: http.StatusFound, Header: http.Header{}, Body: http.NoBody}

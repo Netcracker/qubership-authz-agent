@@ -800,7 +800,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	fail := func(outcome string, err error) {
 		h.Log.failed(src, outcome, outcome+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers",
-				src, atText(at, hr.URL), err)
+				src, at.RequestText(httpclient.ShownURL), err)
 		})
 	}
 	// timedOut records a call that ended on a deadline and returns its
@@ -823,7 +823,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		h.Log.failed(src, codeTimeout, codeTimeout+" "+setting+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s, set by %s), so the PIP fails until a call "+
 				"of it answers; make the service answer within %s, or raise %s if its calls take longer",
-				src, atText(at, hr.URL), err, setting, timeout, setting)
+				src, at.RequestText(httpclient.ShownURL), err, setting, timeout, setting)
 		})
 		return err
 	}
@@ -851,7 +851,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	if !StatusRead(resp.StatusCode) {
 		// the status alone fails the source, so a body that stalls or does
 		// not decode cannot hide it behind a timeout or a transport error
-		h.Log.status(src, resp.StatusCode, at, hr.URL)
+		h.Log.status(src, resp.StatusCode, at)
 		return response(resp, ""), true, "", nil
 	}
 	raw, err := readBody(resp)
@@ -872,7 +872,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails until a call of it answers; the "+
 				"agent holds every answer, decoded, until the decision request ends, so make the service return a "+
-				"smaller body, such as only the attributes the policies read", src, atText(at, hr.URL), err)
+				"smaller body, such as only the attributes the policies read", src, at.RequestText(httpclient.ShownURL), err)
 		})
 		return nil, true, codeTransport, err
 	}
@@ -890,25 +890,25 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 		h.Log.failed(src, outcomeTooBig, outcomeTooBig+" request "+httpclient.Origin(at.URL), func() string {
 			return fmt.Sprintf("%s: the call of %s failed (%s), so the PIP fails for this decision request; make "+
 				"the PIPs return smaller bodies, such as only the attributes the policies read, or send fewer "+
-				"items in one bulk request", src, atText(at, hr.URL), err)
+				"items in one bulk request", src, at.RequestText(httpclient.ShownURL), err)
 		})
 		return nil, true, codeTransport, err
 	}
-	failed := logAnswer(ctx, h.Log, src, at, hr.URL, k.ans)
+	failed := logAnswer(ctx, h.Log, src, at, k.ans)
 	return response(resp, k.text), failed, "", nil
 }
 
 // logAnswer records the answer ans of status 200 that a call of src got,
 // read by the check of ctx ([WithAnswerCheck]), and reports whether the
 // source fails on it.
-func logAnswer(ctx context.Context, l *PIPLog, src source, at httpclient.At, pip *url.URL, ans Answer) bool {
+func logAnswer(ctx context.Context, l *PIPLog, src source, at httpclient.At, ans Answer) bool {
 	if ans.Failed {
-		l.body(src, at, pip)
+		l.body(src, at)
 		return true
 	}
 	if check, ok := ctx.Value(answerCheckKey{}).(func(Answer) *Unread); ok {
 		if u := check(ans); u != nil {
-			l.unread(src, *u)
+			l.unread(src, at, *u)
 			return true
 		}
 	}

@@ -94,9 +94,9 @@ func Text(raw string) string {
 
 // AtText returns at as a log line or an error may show it: a url the agent
 // sent as [Text] shows it, and a url a redirect made as
-// [httpclient.At.Text] shows it.
+// [httpclient.At.RequestText] shows it.
 func AtText(at httpclient.At) string {
-	return at.Text(sentText)
+	return at.RequestText(sentText)
 }
 
 func sentText(u *url.URL) string {
@@ -115,7 +115,7 @@ func CauseAt(err error, at httpclient.At) error {
 // at as [AtText] shows it, in place of the url it holds, which may be one
 // a server wrote, and its cause as [CauseAt] shows it. A
 // [*httpclient.RedirectError] names the url that redirected and the
-// Location as AtText shows them, so a refused redirect names the url the
+// Location as [httpclient.At.Text] shows it. A refused redirect names the url the
 // agent sent as the other errors of the call do; the error wraps it. Any
 // other error is returned as it is.
 func ErrorAt(err error, at httpclient.At) error {

@@ -208,11 +208,12 @@ same conditions. A pull or a lookup that meets another redirect fails. Its log l
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
 status, the origin of the `Location`, the condition it breaks, and the setting to change. The url the agent sent is
 shown with its user name and password masked as `xxxxx`. A redirect target appears only by its origin because the
-server that redirected wrote its path. A url that holds an `@` outside its user
-information, in the path, the query, or the fragment, may hold part of a password in what is read as its host. Such a
-url, and every url a redirect made after it, is shown as `<hidden: may hold a password>`, the `Location` of the
-refused redirect included, even on another host. A `Location` counts as such a url also where its `@` is in a dot
-segment that resolving it drops. The error reads as in:
+server that redirected wrote its path. After a redirect the error also names the original URL, as in
+`the redirect target on http://pap:8080 (from http://pap:8080/access/v3/config/pips)`.
+A URL with an `@` outside its user information, in the path, query, or fragment, may hold part of a password in
+what is read as its host. That URL and every URL a redirect made after it, is shown as `<hidden: may hold a password>`,
+the `Location` of the refused redirect included, even on another host. The rule also covers an `@` in a dot segment
+that resolving the `Location` drops. The error reads as in:
 
 ```text
 fetch pips: http://policy-admin:8080/access/v3/config/pips answered 302 with a redirect to https://policy-admin:8443, which is not followed: another scheme; set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect
@@ -267,9 +268,9 @@ PIP "subject.g" of tenant "default": the call of http://pip:8080/groups failed (
 
 The warning of a redirect the agent does not follow names the url that answered with it, the status, and the origin of
 the `Location`. The url of the PIP is shown without its user information, query, and fragment, and a url a redirect
-made by its origin alone, followed by the url of the PIP it was reached from, as in `http://pip:8080 (after a redirect
-of http://pip:8080/groups)`. A url the pull hides is hidden by the same rule, and the cause of a failure beside it names
-only the kind of failure:
+made by its origin alone, followed by the original URL, as in
+`the redirect target on http://pip:8080 (from http://pip:8080/groups)`. A URL the pull hides is hidden by the same
+rule, and the cause of a failure beside it names only the kind of failure:
 
 ```text
 PIP "subject.g" of tenant "default": http://pip:8080/groups answered 302 with a redirect to http://other:8080, and the agent does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers
@@ -279,16 +280,16 @@ A redirect the agent follows writes a warning too, once for each PIP and origin 
 that origin, it says where to read the address:
 
 ```text
-PIP "subject.g" of tenant "default": http://pip:8080/groups redirects to a url on http://pip:8080, and the agent follows it; set the url of the PIP to the address that answers: the last Location a call of http://pip:8080/groups gets, sent as the PIP sends it, with the agent's token and the query and body of the call
+PIP "subject.g" of tenant "default": http://pip:8080/groups redirects to a url on http://pip:8080, and the agent follows it; set the url of the PIP to the final Location the agent receives with the PIP's configured HTTP method, the agent's token and the same query and body
 ```
 
-A call of that PIP that answers 200 after a warning writes an informational record. A way of failing is the outcome and
-the origin (scheme, host, and port) of the url that failed or, for a redirect, of its target. Within one outcome, the
-ways also differ by the status code of a `status` failure, the reason of a `redirect` one, and whether the timer of
-`AUTHZ_PIP_TIMEOUT` ended a `timeout` one: a 500 and a 503 from one origin are two ways. A PIP writes at most one
-warning per interval for each way it fails, where the ways past the limit share one, and one informational record per
-interval, so a PIP that keeps switching between failing and answering writes a bounded number of lines; a change inside
-that interval is written by the first call of the PIP after it. The counter is not limited this way.
+A call of that PIP that counts as `ok` after a failure warning writes an informational record. A way of failing is
+the outcome and the origin (scheme, host, and port) of the url that failed or, for a redirect, of its target.
+Ways also differ by the status of a `status` failure, the reason for a `redirect` failure, the fault in a permission
+scope, and whether `AUTHZ_PIP_TIMEOUT` caused a timeout. A 500 and a 503 from one origin are two ways.
+A PIP writes at most one warning per interval for each way it fails, where the ways past the limit share one,
+and one informational record per interval. This bounds the log even when a PIP alternates between success and failure.
+A change inside that interval is written by the first call of the PIP after it. The counter is not limited this way.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host, and

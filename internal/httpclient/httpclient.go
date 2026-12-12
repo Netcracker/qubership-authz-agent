@@ -134,7 +134,7 @@ func (e *RedirectError) Error() string {
 // passes that rule, so that a refused redirect names its url as the
 // caller's other errors do.
 func (e *RedirectError) Text(sent func(*url.URL) string) string {
-	return e.From.Text(sent) + " answered " + strconv.Itoa(e.Status) + " with a redirect to " +
+	return e.From.RequestText(sent) + " answered " + strconv.Itoa(e.Status) + " with a redirect to " +
 		e.Location.Text(sent) + ", which is not followed: " + e.Why
 }
 
@@ -153,6 +153,8 @@ type At struct {
 	// that led to it needs hiding, as [chainAt] decides; [At.Text] then shows
 	// its origin.
 	OriginShown bool
+	// start is the URL the caller sent before following a redirect.
+	start *url.URL
 }
 
 // Text returns a as a message shows it. A url the caller sent is shown as
@@ -169,6 +171,16 @@ func (a At) Text(sent func(*url.URL) string) string {
 		return Origin(a.URL)
 	}
 	return HiddenURL
+}
+
+// RequestText identifies the request that got an answer or an error.
+// After a redirect it shows both the target as [At.Text] shows it and
+// the original URL as sent shows it.
+func (a At) RequestText(sent func(*url.URL) string) string {
+	if a.start == nil {
+		return a.Text(sent)
+	}
+	return "the redirect target on " + a.Text(sent) + " (from " + sent(a.start) + ")"
 }
 
 // chainAt returns the At of the last request of chain, whose first request
@@ -196,7 +208,7 @@ func chainAt(chain []*http.Request) At {
 		raw, err := url.Parse(r.Response.Header.Get("Location"))
 		shown = shown && err == nil && !Hidden(raw) && !Hidden(r.URL)
 	}
-	return At{URL: last.URL, Redirected: true, OriginShown: shown}
+	return At{URL: last.URL, Redirected: true, OriginShown: shown, start: chain[0].URL}
 }
 
 // locationError is the error of a redirect whose Location does not parse. Its
@@ -307,7 +319,7 @@ func (e *hiddenCause) Error() string { return e.kind }
 func (e *hiddenCause) Unwrap() error { return e.err }
 
 // ShownURL returns u without its user information, query, and fragment,
-// [Clip]ped, for a message: the query and the user information may carry
+// shortened by [Clip]. The query and the user information may carry
 // a value of the caller or a credential. It returns [HiddenURL] where
 // [Hidden] reports u: where u holds an @ outside its user information, in
 // the path, the query, or the fragment, since such a url may hold a
@@ -328,10 +340,10 @@ func ShownURL(u *url.URL) string {
 // Hidden reports whether [ShownURL] shows u as [HiddenURL]: u holds an @
 // outside its user information ([AtOutsideUserinfo]), or has user
 // information and a scheme other than http and https. Such a url may hold a
-// password that url.Parse read as another part: as the host in
-// http://reader:123/x@host, as the scheme and the opaque part in
-// reader:s3cret@host/x, or as the user in reader://s3cret@host/x, where
-// reader is the user. A message that names any part of u, such as its
+// password outside the password field. In http://reader:123/x@host,
+// [url.Parse] reads reader:123 as the host. In reader:s3cret@host/x it
+// reads s3cret@host/x as the opaque part. In reader://s3cret@host/x it
+// reads s3cret as the user name. A message that names any part of u, such as its
 // scheme, names none where Hidden reports true. The agent shows the urls
 // of its settings by the same rule, so that a setting and a request sent to
 // it are hidden alike.
@@ -348,13 +360,11 @@ func AtOutsideUserinfo(u *url.URL) bool {
 	return strings.Contains(c.String(), "@")
 }
 
-// Origin returns the scheme, the host, and the port of u, [Clip]ped, for a
-// key that groups the urls of one server, such as the key of a way a PIP
-// fails in internal/regobuiltins. A message does not print it: where u is
-// [Hidden], the host may hold part of a password, and Origin does not hide
-// it. A message shows a url through [ShownURL] or [At.Text], which shows
-// the origin of a url a redirect made where no url of the chain before it
-// is Hidden.
+// Origin returns the scheme, host and port of u, shortened by [Clip],
+// as a key for grouping URLs of one server. It does not hide a host that
+// may hold part of a password. Use [ShownURL] or [At.Text] in messages.
+// At.Text shows the origin of a redirect target only when the entire
+// chain, including the target, passes the checks in [chainAt].
 func Origin(u *url.URL) string {
 	return Clip(u.Scheme + "://" + u.Host)
 }

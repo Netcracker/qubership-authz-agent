@@ -956,11 +956,11 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 		wantAuth []string // the Authorization the routes of the source other than /x received
 	}{
 		{"a route of the source that answers 500", func(src *httptest.Server) string { return src.URL + "/moved" },
-			`<src>: HTTP 500: "boom"`, []string{"Bearer agent-token"}},
+			`the redirect target on <src> (from <src>/x): HTTP 500: "boom"`, []string{"Bearer agent-token"}},
 		{"a route of the source whose answer breaks off", func(src *httptest.Server) string { return src.URL + "/short" },
-			"read response from <src>: unexpected EOF", []string{"Bearer agent-token"}},
+			"read response from the redirect target on <src> (from <src>/x): unexpected EOF", []string{"Bearer agent-token"}},
 		{"a route of the source that answers no HTTP", func(src *httptest.Server) string { return src.URL + "/garbled" },
-			"Get <src>: net/http: HTTP/1.x transport connection broken: malformed HTTP response", []string{"Bearer agent-token"}},
+			"Get the redirect target on <src> (from <src>/x): net/http: HTTP/1.x transport connection broken: malformed HTTP response", []string{"Bearer agent-token"}},
 		{"another port of the host", func(*httptest.Server) string { return other.URL + "/moved" },
 			"<src>/x answered 302 with a redirect to " + other.URL + ", which is not followed: another port; " +
 				"set AUTHZ_PAP_CLIENT_SOURCE_URL to a base url whose routes answer without a redirect", nil},
@@ -989,7 +989,7 @@ func TestPull_FetchFollowsARedirectOnlyOnTheOriginOfTheSource(t *testing.T) {
 				http.Error(w, "boom", http.StatusInternalServerError)
 			}))
 			t.Cleanup(src.Close)
-			want := strings.Replace(tc.want, "<src>", src.URL, 1)
+			want := strings.ReplaceAll(tc.want, "<src>", src.URL)
 			p := New(Config{SourceURL: src.URL, Interval: time.Hour, HTTPTimeout: 2 * time.Second}, nil, &recorder{})
 
 			_, err := p.fetch(context.Background(), "/x", "agent-token")
@@ -1037,7 +1037,11 @@ func TestPull_FetchNamesABrokenAnswerAtAHiddenURLByTheKindOfItsCause(t *testing.
 
 			_, err := p.fetch(context.Background(), "/x", "agent-token")
 
-			const want = "read response from " + httpclient.HiddenURL + ": connection reset by peer"
+			at := httpclient.HiddenURL
+			if tc.redirect != "" {
+				at = "the redirect target on " + httpclient.HiddenURL + " (from " + tc.source + "/x)"
+			}
+			want := "read response from " + at + ": connection reset by peer"
 			if err == nil || err.Error() != want {
 				t.Errorf("fetch of an answer that breaks off at %s%s: %v, want %q", tc.source, tc.redirect, err, want)
 			}

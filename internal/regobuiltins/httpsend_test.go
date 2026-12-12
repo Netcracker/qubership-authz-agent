@@ -1472,8 +1472,8 @@ func TestPIPLog_NamesTheOriginOfAURLAFollowedRedirectMade(t *testing.T) {
 	hidden := followed(httpclient.HiddenURL, httpclient.HiddenURL)
 	// the url a redirect made is shown by its origin, with the url of the
 	// PIP whose call the reader repeats to find its path
-	at := "http://pip.test (after a redirect of http://pip.test/from)"
-	hiddenAt := httpclient.HiddenURL + " (after a redirect of " + httpclient.HiddenURL + ")"
+	at := "the redirect target on http://pip.test (from http://pip.test/from)"
+	hiddenAt := "the redirect target on " + httpclient.HiddenURL + " (from " + httpclient.HiddenURL + ")"
 	for _, tc := range []struct{ name, url, followed, want string }{
 		{"a status other than 200", "/from?to=status", shown, status(at)},
 		{"a body that is not JSON", "/from?to=body", shown, body(at)},
@@ -1626,8 +1626,8 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 // subject.a from the url from to a url on the origin to.
 func followed(from, to string) string {
 	return `warn: PIP "subject.a": ` + from + ` redirects to a url on ` + to + `, and the agent follows it; set the ` +
-		`url of the PIP to the address that answers: the last Location a call of ` + from + ` gets, sent as the PIP ` +
-		`sends it, with the agent's token and the query and body of the call`
+		`url of the PIP to the final Location the agent receives with the PIP's configured HTTP method, ` +
+		`the agent's token and the same query and body`
 }
 
 // records holds each record written to it, prefixed by its level.
@@ -1676,7 +1676,7 @@ func TestPIPLog_CountsEachRedirectAndWarnsOncePerOrigin(t *testing.T) {
 	away := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
 	want := records{
 		followed(srv.URL+"/from", srv.URL),
-		`warn: PIP "subject.a": ` + srv.URL + ` (after a redirect of ` + srv.URL + `/start) answered 302 with a redirect to ` + away + `, and the agent ` +
+		`warn: PIP "subject.a": the redirect target on ` + srv.URL + ` (from ` + srv.URL + `/start) answered 302 with a redirect to ` + away + `, and the agent ` +
 			`does not follow it (another host), so the PIP fails; set the url of the PIP to the address that answers`,
 	}
 	if !slices.Equal(log, want) {
@@ -1826,7 +1826,7 @@ func TestPIPLog_WarnsAboutATransportFailureAtTheRedirectTarget(t *testing.T) {
 
 	_, _ = sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`/from", "pip": "subject.a", "raise_error": false})`)
 
-	if want := "the call of " + srv.URL + " (after a redirect of " + srv.URL + "/from) failed"; len(log) != 2 || !strings.Contains(log[1], want) {
+	if want := "the call of the redirect target on " + srv.URL + " (from " + srv.URL + "/from) failed"; len(log) != 2 || !strings.Contains(log[1], want) {
 		t.Errorf("records = %q, want the warning of the followed redirect and one that holds %q", log, want)
 	}
 }
@@ -2107,7 +2107,7 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 		{"a refused connection at a url with an @ in its path", "http://127.0.0.1:" + port + "/x@host", hidden,
 			"connection refused", "", hidden},
 		{"a DNS error at a url a redirect made after a url with an @", "http://reader:123/r@host", hidden,
-			"the host name did not resolve", followed(hidden, hidden), hidden + " (after a redirect of " + hidden + ")"},
+			"the host name did not resolve", followed(hidden, hidden), "the redirect target on " + hidden + " (from " + hidden + ")"},
 		{"a read of the answer at a url with an @ that breaks off", "http://reader:123/body@host", hidden,
 			"read the response: connection reset by peer", "", hidden},
 		{"an error of a type the agent does not know at a url with an @", "http://reader:123/odd@host", hidden,
@@ -2120,7 +2120,7 @@ func TestPIPLog_NamesTheKindOfATransportFailureAloneBesideAHiddenURL(t *testing.
 			"http://pip.test/odd", "odd failure at pip.test", "", "http://pip.test/odd"},
 		{"a DNS error at a url a redirect made that is shown", "http://pip.test/r", "http://pip.test/r",
 			"lookup pip.test: no such host", followed("http://pip.test/r", "http://pip.test"),
-			"http://pip.test (after a redirect of http://pip.test/r)"},
+			"the redirect target on http://pip.test (from http://pip.test/r)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log records
