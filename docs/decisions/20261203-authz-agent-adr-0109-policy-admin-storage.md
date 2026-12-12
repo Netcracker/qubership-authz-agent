@@ -37,7 +37,7 @@ schema with `github.com/uptrace/bun/migrate`.
 
 We will keep the state of authz-policy-admin in one PostgreSQL database that the service reaches only through the
 DBaaS Go client, store each top-level policy set as one JSON document, and change the schema with bun migrations
-that the service applies at start, as R1 to R19 state.
+that the service applies at start, as R1 to R17 and R19 state.
 
 ### Terms
 
@@ -73,15 +73,14 @@ that the service applies at start, as R1 to R19 state.
 
 - **R4** (`policy-admin`). The database stores each top-level policy set, with the policy sets, the policies, and the
   rules it contains, as one value of the PostgreSQL type `jsonb`, in one row whose key is the tenant and the id of the
-  top-level policy set. A change to any element of a top-level policy set writes the whole value of its row.
+  top-level policy set.
 - **R5** (`policy-admin`). Each PIP declaration is one row whose key is the tenant and the PIP name, and the
   obligations of one domain of a tenant are one row whose key is the tenant and the domain. Each of these rows holds
   its PIP declaration or its obligations as one value of the PostgreSQL type `jsonb`.
-- **R18** (`policy-admin`). authz-policy-admin writes each number of a value of R4 or R5 in the form in which PostgreSQL
-  prints that number as a value of the type `numeric`, with no exponent.
 - **R6** (`policy-admin`). Every table that holds an element of a tenant configuration has the tenant in its primary
-  key, and every statement that reads or writes such a table selects its rows by tenant. A read for a route of
-  ADR-0108 R3 that returns every tenant, and a schema migration, need not select their rows by tenant.
+  key, and every statement that reads or writes such a table selects its rows by tenant. Reads for a route of ADR-0108
+  R3 that returns every tenant, installation-wide limit checks, schema migrations, and configuration migrations that a
+  later record decides need not select their rows by tenant.
 - **R7** (`policy-admin`). All the changes of one request commit together or not at all, and a request that only
   reads sees either all the changes of another request or none.
 - **R8** (`policy-admin`). Two requests that change one tenant configuration take effect one after the other, the
@@ -104,16 +103,17 @@ that the service applies at start, as R1 to R19 state.
 - **R14** (`policy-admin`). A replica answers its readiness probe as not ready until the database holds every schema
   migration up to its schema version, and answers its liveness probe as alive while it waits for the lock of R10 or
   applies schema migrations.
-- **R15** (`chart`). The startup probe and the liveness probe of the chart check the answer that R14 keeps alive, and
-  only the readiness probe checks readiness.
+- **R15** (`chart`). Neither the liveness probe nor any startup probe of the chart checks readiness; only the readiness
+  probe checks readiness, and liveness checks the answer that R14 keeps alive.
 - **R16** (`policy-admin`). A replica of the previous release keeps working on the schema and on the stored values
   that the next release writes. A schema migration that would break a read or a write of the previous release, such as
   removing or renaming a column, ships at least one release after the first release that no longer makes that read or
   write.
-- **R17** (`policy-admin`). A replica that writes a stored JSON value keeps every key of that value that its release
-  does not know, with its value unchanged. A release relies on a key being in every stored value only after a schema
-  migration has added the key to every stored value that lacks it, at a time when every running release writes that key
-  on every write of that value; that migration stays within the bound of ADR-0108 R8.
+- **R17** (`policy-admin`). When a replica updates a stored JSON value read from the database, it keeps every key
+  already present in that stored value that its release does not know, with its value unchanged. Unknown members in an
+  incoming write body are governed by the validation record, not this rule. A release relies on a key being in every
+  stored value only after a schema migration has added the key to every stored value that lacks it, at a time when every
+  running release writes that key on every write of that value; that migration stays within the bound of ADR-0108 R8.
 
 ### Implementation notes
 
@@ -127,10 +127,9 @@ bun/migrate under the lock of R10, not the client's own migration support, which
 Replicas share one database instead of files that serve one Pod (R1). DBaaS creates the database and rotates its
 password, and a connection secret written by hand serves an installation without DBaaS through the same code path (R2,
 R3). Every route reads and writes whole top-level policy sets, so each set is one row (R4, R5). The type `jsonb` keeps
-one form of each value whatever whitespace and order of members a write sent (R4, R5). A number written in the form in
-which PostgreSQL prints a `numeric` measures as many bytes when authz-policy-admin sends it as when the database returns
-it, so the size limits of ADR-0112 bound what the database holds (R18). In a database of another encoding, `jsonb` also
-refuses a `\u` escape of a character that the encoding lacks, which no check of a body can foresee (R19). Migrations
+one form of each value whatever whitespace and order of members a write sent (R4, R5). In a database of another
+encoding, `jsonb` also refuses a `\u` escape of a character that the encoding lacks, which no check of a body can
+foresee (R19). Migrations
 applied by the service work the same on both targets (R9); the bounded wait turns a stuck lock into an error (R10). A
 down migration run automatically can drop data that the next release wrote (R13). A rolling update and a rollback run
 the previous release on the new schema (R16, R17).
@@ -172,11 +171,11 @@ Negative:
 - A string or a number that ADR-0112 R18 refuses cannot be stored (R4, R5).
 - A stored value comes back with its members in the order PostgreSQL keeps them, not in the order the write sent (R4,
   R5).
-- A number comes back written out in full, such as `100` for `1e2`, and a number with a large exponent takes as many
-  bytes as its digits, up to the limit of ADR-0112 R18 (R18).
+- PostgreSQL `jsonb` returns each number in `numeric` form without an exponent, such as `100` for `1e2`, so a number
+  with a large exponent would expand to its digits up to the limit of ADR-0112 R18 (R4, R5).
 - A replica on a database whose encoding is not `UTF8` stops the start (R19).
 - Writes to one tenant configuration run one at a time (R8).
-- A write to one tenant configuration can wait for a write to another (ADR-0112 R13, ADR-0112 R16).
+- A write to one tenant configuration can wait for or conflict with a write to another (ADR-0112 R13, ADR-0112 R16).
 - A schema migration cannot use a statement that PostgreSQL refuses inside a transaction, such as
   `CREATE INDEX CONCURRENTLY` (R11).
 - A schema change that removes or renames anything takes two releases, and so does a key that every stored value must
