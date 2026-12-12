@@ -258,8 +258,8 @@ KUBERNETES_M2M_ENABLED: false
 # PAP is the Policy Administration Point, the service the policies come from;
 # the AUTHZ_PAP_CLIENT_* settings configure the agent as its client.
 #
-# AUTHZ_PAP_CLIENT_SOURCE_URL: base URL of the policy source: the platform's
-#   access-control, or the authz-policy-admin stub installed from
+# AUTHZ_PAP_CLIENT_SOURCE_URL: base URL of the policy source the pull loop
+#   reads, authz-policy-admin installed from
 #   helm-templates/authz-policy-admin (http://authz-policy-admin:18090 with that
 #   chart's defaults; authz-agent-ADR-0073). Empty (default) leaves the pull
 #   loop off.
