@@ -604,11 +604,11 @@ the limit.
 
 ### The memory of the answers of a request
 
-The agent keeps the answer of each source call until the decision request ends, decoded, which takes from about 8 times
-the size of the body for a list of objects of a few strings up to about 60 times for a body of many small objects. It
-estimates that memory from each body before decoding it: twice the size of the body, plus a fixed amount for each value
-in it. A body equal to one kept, or to one that another call is decoding, counts once, whichever call got it. A body the
-limit refuses is not counted, and a body that does not decode counts as its size.
+The agent estimates the memory an answer will occupy before decoding it. The estimate includes the body text,
+decoded strings and numbers, the objects and their members, and the lists and their elements. It reserves space for
+unused list capacity too. A single response within the 2 MiB body limit can exceed the 128 MiB memory budget,
+particularly a list of many small objects. The agent counts equal bodies once, even during decoding. A body that
+the budget refuses costs nothing. A body that fails to decode counts only its text.
 
 The call whose body takes the sum past 128 MiB fails its source for this decision request, with the outcome `too_big`,
 and the answers kept before it stand. Of several calls made at once, the one that fails is the one that reserves its

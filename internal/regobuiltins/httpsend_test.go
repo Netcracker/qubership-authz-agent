@@ -597,9 +597,11 @@ func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
 // decodedCost counts twice the length of a body and a fixed cost for each
 // value: a string, a number, true, false, or null [costScalar], an array
 // [costArray], an object [costObject], and [costMap] and [costMember] more
-// for an object with members. Punctuation inside a string counts as text
+// for an object with members. A list reserves two 16-byte slots for each
+// element. Punctuation inside a string counts as text
 // alone, and a body that is not valid JSON still gets a cost.
 func TestDecodedCost_CountsTheTextTwiceAndEachValue(t *testing.T) {
+	const slots = 2 * 16
 	for _, tc := range []struct {
 		raw  string
 		want int
@@ -608,21 +610,29 @@ func TestDecodedCost_CountsTheTextTwiceAndEachValue(t *testing.T) {
 		{`0`, 2 + costScalar},
 		{`-1.5e3`, 12 + costScalar},
 		{`true`, 8 + costScalar},
+		{`false`, 10 + costScalar},
+		{`null`, 8 + costScalar},
 		{`"a"`, 6 + costScalar},
 		{`"a,{[:\"b"`, 20 + costScalar},
 		{`"a\\"`, 10 + costScalar},
 		{`[]`, 4 + costArray},
-		{`[0,0]`, 10 + costArray + 2*costScalar},
+		{`[0,0]`, 10 + costArray + 2*(costScalar+slots)},
+		{`[[0]]`, 10 + 2*costArray + costScalar + 2*slots},
+		{`{"x":[0]}`, 18 + costObject + costMap + costMember + costArray + 2*costScalar + slots},
+		{`{`, 2 + costObject},
+		{"{ \t\n", 8 + costObject},
 		{`{}`, 4 + costObject},
 		{`{ }`, 6 + costObject},
 		{"{\n}", 6 + costObject},
 		{`{"a":0}`, 14 + costObject + costMap + 2*costScalar + costMember},
 		{`{ "a" : null }`, 28 + costObject + costMap + 2*costScalar + costMember},
-		{`[{},{"":[]}]`, 24 + costArray + 2*costObject + costMap + costScalar + costMember + costArray},
+		{`[{},{"":[]}]`, 24 + costArray + 2*costObject + costMap + costScalar + costMember + costArray + 2*slots},
 		{`"abc`, 8 + costScalar},
 		{"\"\xff\xff\"", 8 + 2*2 + costScalar},
 		{"\"\xc3\"", 6 + 2 + costScalar},
 		{`"é"`, 8 + costScalar},
+		{"\"\x80\"", 6 + 2 + costScalar},
+		{`"�"`, 10 + costScalar},
 		{`"\udc00"`, 16 + costScalar},
 		{"{\"\xff\":1}", 14 + 2 + costObject + costMap + 2*costScalar + costMember},
 	} {

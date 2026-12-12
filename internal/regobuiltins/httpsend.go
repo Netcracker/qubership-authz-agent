@@ -47,15 +47,9 @@ import (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const DefaultTimeout = 2 * time.Second
 
-// maxResponseBody is the largest body of a response nc.http.send reads, 2 MiB
-// (2097152 bytes). A PIP answers with attributes, and an answer of status 200 is held
-// twice until the decision request ends: as text, the raw_body of the
-// response and the key of the decoded [Answer] that [ReadAnswer] gives each
-// reader, and as that Answer. The Answer is larger than the body: about 8
-// times for a list of objects of a few strings, and up to about 60 times
-// for a body of many small objects, such as [{"a":0},{"a":0},...].
-// [maxRequestDecoded] bounds what the answers of one decision request hold
-// together.
+// maxResponseBody bounds the bytes nc.http.send reads after decompression.
+// A decision request keeps the text and the decoded answer. A single body of
+// many small objects can exceed [maxRequestDecoded] even within this limit.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxResponseBody = 2 << 20
@@ -86,17 +80,16 @@ const maxResponseBody = 2 << 20
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxRequestDecoded = 128 << 20
 
-// The heap, in bytes, that [decodedCost] counts for each part of a body
-// beside its text. Each is at or above what jsonvalue.Decode was measured to
-// keep for that part, in bodies of 2 MiB of one shape repeated: a scalar or
-// a string 32, an array 48, an empty object 112, a member 64, and an object
-// with members 320 more for its map.
+// Estimated bytes beside the text of an answer. Each array element
+// occupies a 16-byte interface slot on a 64-bit host. Allow another slot
+// for the spare capacity left by append, in addition to the value itself.
 const (
-	costScalar = 32
-	costArray  = 48
-	costObject = 112
-	costMap    = 320
-	costMember = 64
+	costScalar       = 32
+	costArray        = 48
+	costArrayElement = 32
+	costObject       = 112
+	costMap          = 320
+	costMember       = 64
 )
 
 // decodedCost estimates the heap an answer whose body is raw keeps: twice
@@ -108,9 +101,11 @@ const (
 // raw need not be valid JSON.
 func decodedCost(raw []byte) int {
 	cost := 2 * len(raw)
+	values, members := 0, 0
 	for i := 0; i < len(raw); i++ {
 		switch c := raw[i]; {
 		case c == '"':
+			values++
 			cost += costScalar
 			for i++; i < len(raw) && raw[i] != '"'; i++ {
 				switch {
@@ -126,8 +121,10 @@ func decodedCost(raw []byte) int {
 				}
 			}
 		case c == '[':
+			values++
 			cost += costArray
 		case c == '{':
+			values++
 			cost += costObject
 			j := i + 1
 			for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\n' || raw[j] == '\r') {
@@ -137,15 +134,20 @@ func decodedCost(raw []byte) int {
 				cost += costMap
 			}
 		case c == ':':
+			members++
 			cost += costMember
 		case c == '-' || '0' <= c && c <= '9' || c == 't' || c == 'f' || c == 'n':
+			values++
 			cost += costScalar
 			for i+1 < len(raw) && strings.IndexByte(",]}: \t\n\r", raw[i+1]) < 0 {
 				i++
 			}
 		}
 	}
-	return cost
+	// The scan counts object keys as values. Apart from the root and
+	// each member's key and value, every value occupies an array slot.
+	// A partial document can have more colons than complete members.
+	return cost + max(0, values-1-2*members)*costArrayElement
 }
 
 // HTTP is how nc.http.send reaches the network: the transport, the agent's
@@ -214,8 +216,9 @@ type calls struct {
 	// inflight holds, by its text, each body a call is decoding
 	// ([calls.answer]).
 	inflight map[string]*flight
-	// decoded is the sum of [decodedCost] over the answers kept, against
-	// [maxRequestDecoded].
+	// decoded counts reservations against [maxRequestDecoded] for bodies
+	// in flight, answers kept (text alone after a decode failure) and
+	// derived records added by [Charge].
 	decoded int
 	// keys holds the key in m of each request object the queries have
 	// passed ([calls.key]); mu guards it.
@@ -1028,10 +1031,9 @@ func (c *calls) decode(text string, raw []byte, f *flight) (k kept, ok bool) {
 	return k, true
 }
 
-// admit adds n, the [decodedCost] of a body read, to what the answers kept
-// under c take, and reports whether the sum stays within
-// [maxRequestDecoded]; a body that would take it past is not added. A nil c
-// admits every body.
+// admit reserves n bytes for a body before decoding or a record derived
+// from an answer. A nil cache has no budget. A failed reservation takes
+// nothing from the remaining budget.
 func (c *calls) admit(n int) bool {
 	if c == nil {
 		return true
@@ -1045,8 +1047,8 @@ func (c *calls) admit(n int) bool {
 	return true
 }
 
-// release takes n back from what the answers kept under c take, a nil c
-// included.
+// release returns n bytes of a reservation for a failed decode or a
+// discarded record. A nil cache has no reservation to return.
 func (c *calls) release(n int) {
 	if c == nil {
 		return
