@@ -18,15 +18,16 @@ kichasov
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the routes (R2, R3), the customization layer, and the import that R8 leaves to this record.
 - [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
-  the database and its encoding (R19), the `jsonb` values of its R4 and R5 and the form of their numbers (R18), the
-  schema migrations (R9 to R13), and its R6, from which R5 and R11 of this record depart.
+  the database and its encoding (R19), the `jsonb` values of its R4 and R5, the schema migrations (R9 to R13), and its
+  R6, which exempts configuration migrations.
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
   the collection routes and the committed state they serve (R8), and the rewrite of negated conditions on a service
   account that `verify` applies to the source service (R13).
 - [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
   tenant-manager and its token (R5).
 - [authz-agent-ADR-0112: Check every write with the agent's reader, and refuse a write whole with a list of errors](20261203-authz-agent-adr-0112-policy-admin-validation.md):
-  the checks of a write, what a body may not hold (R18), their codes (R15), and the upgrade order of its follow-ups.
+  the checks of a write, what a write or stored value may not hold (R18), their codes (R15), and the upgrade order of
+  its follow-ups.
 
 ## Context
 
@@ -40,7 +41,7 @@ configuration.
 
 We will copy every tenant configuration from the source service into the database of authz-policy-admin with a
 subcommand of its own binary, store it as it is with a report of what the checks of ADR-0112 would refuse, compare the
-distribution routes of both services, and copy it back the same way for a rollback, as R1 to R13 state.
+distribution routes of both services, and copy it back the same way for a rollback, as R1 to R11 and R13 state.
 
 ### Terms
 
@@ -93,8 +94,7 @@ distribution routes of both services, and copy it back the same way for a rollba
 - **R8** (`policy-admin`). A `copy` stores an element that the checks of ADR-0112 would refuse, and a tenant
   configuration over a limit of ADR-0112, as it is, except as R13 states.
 - **R13** (`policy-admin`). A `copy` does not write a migrated tenant whose configuration in the source service holds
-  what ADR-0112 R18 refuses in the body of a write, and a `copy` and a `dry-run` report that tenant under R9 as one the
-  migration cannot write.
+  what ADR-0112 R18 refuses, and a `copy` and a `dry-run` report that tenant under R9 as one the migration cannot write.
 
 #### Report
 
@@ -121,8 +121,6 @@ distribution routes of both services, and copy it back the same way for a rollba
   declarations in the source service. It then replaces the tenant's policy sets and PIP declarations there with the
   stored ones. Last, it writes the obligations of every domain that authz-policy-admin holds for the tenant or that
   `--obligation-domains` names, empty for a domain that authz-policy-admin does not hold.
-- **R12** (`policy-admin`). The reads of R5 and R11 that cover every tenant need not select their rows by tenant, as
-  ADR-0109 R6 otherwise requires.
 
 ### Implementation notes
 
@@ -137,8 +135,8 @@ of every route as they are while the copy stays whole (R1, R8). A whole-tenant r
 result and carries deletions within a tenant (R7). The database cannot hold a string or a number that ADR-0112 R18
 refuses, and of two members with one name it keeps only the last. A tenant copied without part of its configuration
 would get other decisions than in the source service (R13). A database of another encoding than `UTF8` would refuse some
-tenants after others were written (R3, ADR-0109 R19). authz-policy-admin stores a number in the form of `numeric`, such
-as `100` for `1e2` (ADR-0109 R18), and the source service may write it in another (R10). A copy after the switch would
+tenants after others were written (R3, ADR-0109 R19). PostgreSQL `jsonb` returns a number in `numeric` form, such as
+`100` for `1e2` (ADR-0109 R4, R5), and the source service may write it in another (R10). A copy after the switch would
 erase the writes made since (R5). A tenant-manager or a source route that does not answer would silently skip tenants
 (R6). The distribution routes are what policy decision points read (R10). The layers that the source service keeps would
 apply a second time on top of a copied-back configuration (R11).
