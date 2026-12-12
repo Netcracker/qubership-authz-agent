@@ -814,7 +814,9 @@ components:
         text/plain:
           schema:
             type: string
-          example: Request Entity Too Large
+          examples:
+            overLimit:
+              value: Request Entity Too Large
     CallerTenantMismatch:
       description: |
         The token in `Authorization` is not an M2M token, and it may not ask
