@@ -194,6 +194,10 @@ func TestTextfAndJoinCutTheirArguments(t *testing.T) {
 	for i := range parts {
 		parts[i] = Clip(long)
 	}
+	joined := Join(" > ", parts[:10]...)
+	if got := Textf("reason: %s", joined).String(); got != "reason: "+joined.String() {
+		t.Errorf("Textf shortened a Text of %d bytes to %q", len(joined.String()), got)
+	}
 	if j := Join(" > ", parts...); len(j.String()) > MaxText {
 		t.Errorf("Join of 10000 clipped parts holds %d bytes, want at most %d", len(j.String()), MaxText)
 	}
