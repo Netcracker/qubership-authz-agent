@@ -26,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -299,28 +300,27 @@ func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
 	}
 }
 
-// Two items that build the record of the answer to one call at the same time
-// and both find a value of it too big to look up count one refusal: a
+// Two items that read one answer too big to look up count one refusal: a
 // refusal counts once per call.
 func TestItemsThatRefuseOneAnswerAtOnceCountOneRefusal(t *testing.T) {
 	pipLog := regobuiltins.NewPIPLog(nil)
 	h := &regobuiltins.HTTP{Token: own, Log: pipLog}
 	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 	b := &records{}
-	refused := func(func(), func(refusal)) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
 	build := func(failed func(), refuse func(refusal)) (Record, error) {
 		refuse(refusal{regobuiltins.RefusedIndex, refusedIndex})
 		failed()
 		return Record{State: string(spectables.StateError)}, nil
 	}
-	if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, func(f func(), tooBig func(refusal)) (Record, error) {
-		if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, build, refused); err != nil {
-			return Record{}, err
-		}
-		return build(f, tooBig)
-	}, refused); err != nil {
-		t.Fatal(err)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, build); err != nil {
+				t.Error(err)
+			}
+		})
 	}
+	wg.Wait()
 	if got := refusedCount(t, pipLog, "", "subject.g", regobuiltins.RefusedIndex); got != 1 {
 		t.Errorf(`authz_agent_pip_answers_refused_total{pip="subject.g", reason="index"} = %v, want 1`, got)
 	}
@@ -417,37 +417,40 @@ func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) 
 	}
 }
 
-// TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce checks two
-// items that miss one key at the same time: the second item to finish
-// returns the record the first kept and charges nothing of its own, so the
-// request is charged one record. The second build runs inside the first, so
-// that the inner call keeps its record first.
-func TestItemsThatBuildOneRecordAtOnceKeepTheFirstAndChargeItOnce(t *testing.T) {
-	// the limit of internal/regobuiltins.maxRequestDecoded
-	const limit = 128 << 20
-	ctx := regobuiltins.WithCalls(context.Background())
-	b := &records{}
-	refused := func(func(), func(refusal)) (Record, error) { return Record{State: string(spectables.StateError)}, nil }
-	build := func(func(), func(refusal)) (Record, error) { return Record{State: string(spectables.StateValue)}, nil }
-	var inner *ast.Term
-	outer, err := b.answer(ctx, "k", "c", "", "subject.g", func() {}, func(f func(), tooBig func(refusal)) (Record, error) {
-		var err error
-		inner, err = b.answer(ctx, "k", "c", "", "subject.g", func() {}, build, refused)
-		if err != nil {
-			return Record{}, err
+// The second reader arrives while the first is still building the record.
+func TestTwoReadersBuildAndChargeOneRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := regobuiltins.WithCalls(t.Context())
+		b := &records{}
+		var built atomic.Int32
+		ready := make(chan struct{})
+		build := func(func(), func(refusal)) (Record, error) {
+			built.Add(1)
+			<-ready
+			return Record{State: string(spectables.StateValue)}, nil
 		}
-		return build(f, tooBig)
-	}, refused)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if inner == nil || outer != inner {
-		t.Errorf("records of the two items = %v at %p and %v at %p, want the one kept first", outer, outer, inner, inner)
-	}
-	cost := termCost(inner)
-	if !regobuiltins.Charge(ctx, limit-cost) {
-		t.Errorf("the rest of the limit after the two items, %d bytes, was refused: the record was charged more than once", limit-cost)
-	}
+		var results [2]*ast.Term
+		for i := range results {
+			go func() {
+				term, err := b.answer(ctx, "k", "c", "", "subject.g", func() { t.Error("source failed") }, build)
+				if err != nil {
+					t.Error(err)
+				}
+				results[i] = term
+			}()
+			if i == 0 {
+				synctest.Wait()
+			}
+		}
+		close(ready)
+		synctest.Wait()
+		if built.Load() != 1 || results[0] == nil || results[0] != results[1] {
+			t.Fatalf("built %d records at %p and %p, want one", built.Load(), results[0], results[1])
+		}
+		if !regobuiltins.Charge(ctx, 128<<20-termCost(results[0])) || regobuiltins.Charge(ctx, 1) {
+			t.Error("the record did not cost exactly one charge")
+		}
+	})
 }
 
 // TestItemsThatMissOneKeyAtOnceGetTheRecordWhereOneCopyFits checks that the
@@ -473,11 +476,7 @@ func TestItemsThatMissOneKeyAtOnceGetTheRecordWhereOneCopyFits(t *testing.T) {
 			wg.Go(func() {
 				<-start
 				_, err := b.answer(ctx, "k", fmt.Sprint("c", i), "", "subject.g", func() { failed.Add(1) },
-					func(func(), func(refusal)) (Record, error) { return value, nil },
-					func(f func(), _ func(refusal)) (Record, error) {
-						f()
-						return Record{State: string(spectables.StateError)}, nil
-					})
+					func(func(), func(refusal)) (Record, error) { return value, nil })
 				if err != nil {
 					t.Error(err)
 				}
@@ -526,7 +525,7 @@ func TestARefusalCountsOnceForEachCallThatGotTheRecord(t *testing.T) {
 			}
 			b := &records{}
 			for _, call := range []string{"c1", "c2", "c1"} {
-				if _, err := b.answer(ctx, "k", call, "", "subject.g", func() {}, tc.build, failedRec); err != nil {
+				if _, err := b.answer(ctx, "k", call, "", "subject.g", func() {}, tc.build); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -556,7 +555,7 @@ func TestTheRecordOfAFailedCallIsNotChargedOrCountedAsRefused(t *testing.T) {
 		return Record{State: string(spectables.StateError)}, nil
 	}
 	var failed int
-	if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() { failed++ }, failedRec, failedRec); err != nil {
+	if _, err := b.answer(ctx, "k", "c", "", "subject.g", func() { failed++ }, failedRec); err != nil {
 		t.Fatal(err)
 	}
 	if failed != 1 {

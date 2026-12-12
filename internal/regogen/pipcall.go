@@ -915,8 +915,6 @@ func pipRecordFunction() func(*rego.Rego) {
 					return rec, err
 				}
 				return sourceRecord(r, v, failed, tooBig), nil
-			}, func(failed func(), tooBig func(refusal)) (Record, error) {
-				return sourceRecord(r, Resolved{State: spectables.StateError}, failed, tooBig), nil
 			})
 		})
 }
@@ -925,15 +923,10 @@ func pipRecordFunction() func(*rego.Rego) {
 // answer to the call q, read with opts by the built-in fn. The record is
 // kept for the input, and for an item of a bulk request shared with the
 // items whose calls get one answer ([records.answer]); it counts against the
-// memory of the decision request, and refused makes the record of a source
-// that fails where it does not fit. build may run more than once when items
-// miss it at the same time. An input that [Project] or [Bulk.Item] did not
-// build keeps no record and charges nothing. build and refused are given
-// what notes the source as failed, and what notes a value of the answer
-// refused ([refusal]). Where the input keeps records, a refusal counts once
-// for q ([records.answer]); otherwise it counts each time build refuses.
+// memory of the decision request. Each item notes the failure of a shared
+// record for itself. A refusal counts once for each distinct call.
 func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
-	build, refused func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
+	build func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
 	failed := failedCall(bctx, q)
 	var pip ast.String
 	if t := q.Get(ast.StringTerm("pip")); t != nil {
@@ -956,7 +949,7 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		return rec.term(), nil
 	}
 	key, body := recordKey(fn, resp, opts)
-	return rs.answer(bctx.Context, key, regobuiltins.CallKey(bctx.Context, q), body, string(pip), failed, build, refused)
+	return rs.answer(bctx.Context, key, regobuiltins.CallKey(bctx.Context, q), body, string(pip), failed, build)
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of

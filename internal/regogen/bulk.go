@@ -76,7 +76,7 @@ type records struct {
 	mu sync.Mutex
 	// answers holds the record of each answer of a source by the answer and
 	// the options of the record ([recordKey]).
-	answers map[string]sharedAnswer
+	answers map[string]func() (sharedAnswer, error)
 	// noted holds each call and reason whose refusal [records.answer]
 	// counted.
 	noted map[string]bool
@@ -171,58 +171,37 @@ type sharedAnswer struct {
 	body    string
 }
 
-// answer returns the term of the record of the answer key names, which build
-// makes and the readers of b then share: the items of a bulk request whose
-// calls receive the same answer get the same record, so it does not depend on
-// the item. Items that miss key at the same time each build one, and the
-// first to finish decides for all. Under b.mu it charges its record against
-// the memory of the answers of the decision request of ctx
-// ([regobuiltins.Charge]) and keeps it. Where the limit refuses the charge,
-// it keeps instead the record that refused makes, which fails the source. A
-// later run returns the kept record and keeps nothing of its own. A record of a source that already
-// failed, whose call failed or whose value build refused, is kept without a
-// charge: it holds no value, and the failure is the call's or build's.
-// failed runs for each item that reads the answer of a failed source. build
-// calls refuse with what it refused of a value of the answer. What was
-// refused of the record kept, a value or the record itself, counts once for
-// each call and reason, call naming the call whose answer the reader got
-// ([regobuiltins.NoteRefusedAnswer]). An error of build or refused is
-// returned and nothing is kept. body is kept with the record
-// ([sharedAnswer]).
+// answer shares one build and charge across all readers of key. A failed
+// call already has an empty record. Only a successful source whose record
+// does not fit counts as a refusal for the size of the record.
 func (b *records) answer(ctx context.Context, key, call, body, pip string, failed func(),
-	build, refused func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
+	build func(failed func(), refuse func(refusal)) (Record, error)) (*ast.Term, error) {
 	b.mu.Lock()
-	a, ok := b.answers[key]
+	get := b.answers[key]
+	if get == nil {
+		get = sync.OnceValues(func() (sharedAnswer, error) {
+			a := sharedAnswer{body: body}
+			rec, err := build(func() { a.failed = true }, func(r refusal) { a.refused = &r })
+			if err != nil {
+				return a, err
+			}
+			a.term = rec.term()
+			if !a.failed && !regobuiltins.Charge(ctx, termCost(a.term)) {
+				a.failed = true
+				a.refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
+				a.term = Record{State: string(spectables.StateError)}.term()
+			}
+			return a, nil
+		})
+		if b.answers == nil {
+			b.answers = make(map[string]func() (sharedAnswer, error))
+		}
+		b.answers[key] = get
+	}
 	b.mu.Unlock()
-	if !ok {
-		built := sharedAnswer{body: body}
-		rec, err := build(func() { built.failed = true }, func(r refusal) { built.refused = &r })
-		if err != nil {
-			return nil, err
-		}
-		built.term = rec.term()
-		cost := 0
-		if !built.failed {
-			cost = termCost(built.term)
-		}
-		b.mu.Lock()
-		if a, ok = b.answers[key]; !ok {
-			a = built
-			if !regobuiltins.Charge(ctx, cost) {
-				a = sharedAnswer{body: body, refused: &refusal{reason: regobuiltins.RefusedTooBigRecord}}
-				rec, err = refused(func() { a.failed = true }, func(refusal) {})
-				if err != nil {
-					b.mu.Unlock()
-					return nil, err
-				}
-				a.term = rec.term()
-			}
-			if b.answers == nil {
-				b.answers = make(map[string]sharedAnswer)
-			}
-			b.answers[key] = a
-		}
-		b.mu.Unlock()
+	a, err := get()
+	if err != nil {
+		return nil, err
 	}
 	if a.refused != nil && b.first(call+"\x00"+a.refused.reason) {
 		a.refused.note(ctx, pip)
