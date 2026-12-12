@@ -28,8 +28,9 @@ import (
 // SQL text may end inside a line comment, dialectText writes a line feed
 // before whatever follows it. A text it embeds last stays as written.
 type dialectText struct {
-	d policyir.Dialect
-	b strings.Builder
+	d                 policyir.Dialect
+	b                 strings.Builder
+	bounded, overflow bool
 	// mayEndInLineComment is set where the text written last may end inside
 	// a line comment.
 	mayEndInLineComment bool
@@ -37,17 +38,38 @@ type dialectText struct {
 
 func newDialectText(d policyir.Dialect) *dialectText { return &dialectText{d: d} }
 
+// filterTextWriter bounds the text of the answer. The negations of
+// templates can shrink on substitution, so they use newDialectText.
+func filterTextWriter(d policyir.Dialect) *dialectText {
+	return &dialectText{d: d, bounded: true}
+}
+
+func (w *dialectText) write(s string) {
+	if w.overflow || w.bounded && len(s) > maxFilterBytes-w.b.Len() {
+		w.overflow = true
+		return
+	}
+	w.b.WriteString(s)
+}
+
+func (w *dialectText) result() (string, bool, error) {
+	if w.overflow {
+		return "", false, errFilterTooLong
+	}
+	return w.String(), true, nil
+}
+
 // syntax writes s, the filter's own syntax.
 func (w *dialectText) syntax(s string) *dialectText {
 	w.endLineComment()
-	w.b.WriteString(s)
+	w.write(s)
 	return w
 }
 
 // text writes s, a text of the dialect the filter embeds whole.
 func (w *dialectText) text(s string) *dialectText {
 	w.endLineComment()
-	w.b.WriteString(s)
+	w.write(s)
 	w.mayEndInLineComment = w.d == policyir.DialectSQL && sqlMayEndInLineComment(s)
 	return w
 }
@@ -61,7 +83,7 @@ func (w *dialectText) group(open, s, closing string) *dialectText {
 // inside a line comment.
 func (w *dialectText) endLineComment() {
 	if w.mayEndInLineComment {
-		w.b.WriteByte('\n')
+		w.write("\n")
 		w.mayEndInLineComment = false
 	}
 }

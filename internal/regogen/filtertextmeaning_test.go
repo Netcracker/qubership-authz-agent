@@ -217,7 +217,10 @@ func (m *textMismatch) String() string {
 // mismatch returns the first row on which the text of x selects otherwise
 // than want, nil where there is none. A row is selected where it is true.
 func (c *meaningCheck) mismatch(x *fexpr, want func(textRow) truth) *textMismatch {
-	text, ok := render(x, c.d)
+	text, ok, err := render(x, c.d)
+	if err != nil {
+		return &textMismatch{err: err}
+	}
 	if !ok {
 		return &textMismatch{err: fmt.Errorf("render wrote no %s text", c.d)}
 	}
@@ -323,7 +326,10 @@ func newMeaningCheck(t *testing.T, d policyir.Dialect, leaves []*fexpr) *meaning
 	c := &meaningCheck{d: d, rows: textRows(), leaves: leaves, names: map[*fterm]string{},
 		own: map[*fterm]rowPredicate{}}
 	for i, x := range leaves {
-		text, ok := render(x, d)
+		text, ok, err := render(x, d)
+		if err != nil {
+			t.Fatalf("render(%s, %s): %v", textTemplates[i].name, d, err)
+		}
 		if !ok {
 			t.Fatalf("render(%s, %s) wrote no text", textTemplates[i].name, d)
 		}

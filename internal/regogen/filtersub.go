@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"math"
 	"regexp"
@@ -62,6 +63,15 @@ import (
 // the order a java.util.HashSet of them iterates, which depends on how Java
 // hashes each value; the agent does not reproduce it.
 
+// maxFilterBytes limits each substituted predicate, each dialect of the
+// answer, and the compact JSON of customFilterCondition (ADR-0099 R12).
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxFilterBytes = 1 << 20
+
+// An oversized predicate denies the whole filter even under an unknown
+// target, where a missing source would deny only some rows.
+var errFilterTooLong = errors.New("filter text exceeds 1 MiB")
+
 // valueKind is how a source's value renders.
 type valueKind int
 
@@ -94,6 +104,11 @@ type substituter struct {
 	// scope key, which every pass gives alike: [substituter.source] reads
 	// the pass only for such a key.
 	values map[string]sourceValue
+	// Substitutions that read no pass are shared even in a predicate that
+	// also reads a permission scope key.
+	texts  map[placeholderKey]string
+	params map[string]jsonvalue.Value
+	terms  map[string]*termVariants
 	// rendered holds the term or the error of each rule whose predicate
 	// reads no pass ([fnode.predReadsPass]), from the first pass that
 	// rendered it. The other passes reuse it.
@@ -101,6 +116,11 @@ type substituter struct {
 	// checked holds the result of [substituter.check] for each such rule,
 	// from the first pass that checked it. The other passes reuse it.
 	checked map[*fnode]error
+}
+
+type placeholderKey struct {
+	d    policyir.Dialect
+	name string
 }
 
 type renderedTerm struct {
@@ -123,12 +143,12 @@ func (s *substituter) ruleTerm(r *fnode, key string, pass int) (*fexpr, error) {
 		}
 		s.rendered[r] = rt
 	}
-	if rt.err != nil {
-		return nil, rt.err
+	if !ok || rt.err != nil {
+		return rt.x, rt.err
 	}
 	t := *rt.x.term
 	t.key = key
-	return &fexpr{kind: "leaf", term: &t}, nil
+	return s.leaf(&t), nil
 }
 
 // ruleCheck is [substituter.check] of the predicate of rule r, done once in
@@ -151,11 +171,10 @@ func (s *substituter) ruleCheck(r *fnode, pass int) error {
 // term returns the predicates preds of the rule key with their
 // placeholders substituted, in pass (-1 outside an iterate).
 func (s *substituter) term(preds policyir.Predicates, key string, pass int) (*fexpr, error) {
-	t := &fterm{key: key, text: map[policyir.Dialect]string{}, template: map[policyir.Dialect]string{},
+	t := &fterm{key: key, text: map[policyir.Dialect][]string{}, template: preds.Text,
 		subst: map[policyir.Dialect]map[string]string{}}
 	for _, d := range slices.Sorted(maps.Keys(preds.Text)) {
 		text := preds.Text[d]
-		t.template[d] = text
 		t.subst[d] = map[string]string{}
 		out, err := s.substitute(text, d, pass, t.subst[d])
 		if err != nil {
@@ -174,7 +193,7 @@ func (s *substituter) term(preds policyir.Predicates, key string, pass int) (*fe
 		}
 		t.custom = ct
 	}
-	return &fexpr{kind: "leaf", term: t}, nil
+	return s.leaf(t), nil
 }
 
 // check resolves the sources that the predicates preds read in pass, as
@@ -207,18 +226,47 @@ func (s *substituter) check(preds policyir.Predicates, pass int) error {
 	return nil
 }
 
-// substitute renders each placeholder of text for dialect d and records in
-// seen the text each became.
-func (s *substituter) substitute(text string, d policyir.Dialect, pass int, seen map[string]string) (string, error) {
-	return fillTemplate(text, func(name string) (string, error) {
-		v, err := s.source(name, pass)
-		if err != nil {
-			return "", err
+// substitute keeps the pieces of a predicate separate until the row
+// algebra decides which ones the answer needs. A large value shared by
+// every pass then costs one string for the whole filter.
+func (s *substituter) substitute(text string, d policyir.Dialect, pass int, seen map[string]string) ([]string, error) {
+	var parts []string
+	left := maxFilterBytes
+	err := walkTemplate(text, func(name string) (string, error) {
+		if v, ok := seen[name]; ok {
+			return v, nil
 		}
-		out := renderValue(v, d)
+		k := placeholderKey{d, name}
+		out, ok := s.texts[k]
+		if !ok {
+			v, err := s.source(name, pass)
+			if err != nil {
+				return "", err
+			}
+			out, err = renderValue(v, d, left)
+			if err != nil {
+				return "", err
+			}
+			if !readsScopeKey(name) {
+				if s.texts == nil {
+					s.texts = map[placeholderKey]string{}
+				}
+				s.texts[k] = out
+			}
+		}
 		seen[name] = out
 		return out, nil
+	}, func(part string) error {
+		if len(part) > left {
+			return errFilterTooLong
+		}
+		left -= len(part)
+		if part != "" {
+			parts = append(parts, part)
+		}
+		return nil
 	})
+	return parts, err
 }
 
 // templateRE matches, in a predicate template, the escape $${ or a
@@ -232,27 +280,44 @@ var templateRE = regexp.MustCompile(`\$\$\{|\$\{([^}]+)\}`)
 // most the length of tmpl plus the lengths of the values. If value fails,
 // fillTemplate stops and returns its error.
 //
-// Every text written from a predicate template goes through it: the
-// predicate, the negation of its template, and the placeholders
-// [gen.predicateSources] checks.
+// The declaration checks and the substitution of a predicate both
+// follow [walkTemplate], including its treatment of escapes.
 func fillTemplate(tmpl string, value func(name string) (string, error)) (string, error) {
 	var b strings.Builder
-	at := 0
-	for _, m := range templateRE.FindAllStringSubmatchIndex(tmpl, -1) {
-		b.WriteString(tmpl[at:m[0]])
-		at = m[1]
-		if m[2] < 0 {
-			b.WriteString("${")
-			continue
-		}
-		v, err := value(tmpl[m[2]:m[3]])
-		if err != nil {
-			return "", err
-		}
-		b.WriteString(v)
+	err := walkTemplate(tmpl, value, func(s string) error {
+		b.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
-	b.WriteString(tmpl[at:])
 	return b.String(), nil
+}
+
+// walkTemplate emits the literal pieces of tmpl and the substituted values
+// in order. An error stops the walk before it reads the next placeholder.
+func walkTemplate(tmpl string, value func(string) (string, error), emit func(string) error) error {
+	for {
+		m := templateRE.FindStringSubmatchIndex(tmpl)
+		if m == nil {
+			return emit(tmpl)
+		}
+		if err := emit(tmpl[:m[0]]); err != nil {
+			return err
+		}
+		part := "${"
+		if m[2] >= 0 {
+			var err error
+			part, err = value(tmpl[m[2]:m[3]])
+			if err != nil {
+				return err
+			}
+		}
+		if err := emit(part); err != nil {
+			return err
+		}
+		tmpl = tmpl[m[1]:]
+	}
 }
 
 // source returns the value of the placeholder expr.
@@ -424,15 +489,29 @@ func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 	if err != nil || word == "" {
 		return v, err
 	}
+	if got, ok := s.params[word]; ok {
+		return got, nil
+	}
 	sv, err := s.source(word, pass)
 	if err != nil {
 		return nil, err
 	}
+	v = paramValue(sv)
+	if !readsScopeKey(word) {
+		if s.params == nil {
+			s.params = map[string]jsonvalue.Value{}
+		}
+		s.params[word] = v
+	}
+	return v, nil
+}
+
+func paramValue(sv sourceValue) jsonvalue.Value {
 	switch sv.kind {
 	case valScalar, valKeep:
-		return sv.text, nil
+		return sv.text
 	case valEmpty:
-		return []jsonvalue.Value{}, nil
+		return []jsonvalue.Value{}
 	}
 	items := slices.Clone(sv.items)
 	for i, x := range items {
@@ -445,7 +524,7 @@ func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 			}
 		}
 	}
-	return items, nil
+	return items
 }
 
 // paramWord returns the placeholder that the customPredicate parameter
@@ -493,40 +572,63 @@ func (f paramFault) Error() string { return string(f) }
 func (f paramFault) Is(target error) bool { return target == errDenyAll }
 
 // renderValue is the text of v in dialect d.
-func renderValue(v sourceValue, d policyir.Dialect) string {
+func renderValue(v sourceValue, d policyir.Dialect, left int) (string, error) {
 	if (v.kind == valList || v.kind == valUUID) && len(v.items) == 0 {
 		v.kind = valEmpty
 	}
 	switch v.kind {
 	case valScalar:
-		return v.text
+		return v.text, nil
 	case valKeep:
-		return "${" + v.text + "}"
+		if len(v.text)+3 > left {
+			return "", errFilterTooLong
+		}
+		return "${" + v.text + "}", nil
 	case valEmpty:
 		switch d {
 		case policyir.DialectSQL:
-			return "NULL"
+			return "NULL", nil
 		case policyir.DialectQueryDSL:
-			return `""`
+			return `""`, nil
 		case policyir.DialectMongoDB:
-			return "[  ]"
+			return "[  ]", nil
 		}
-		return ""
+		return "", nil
 	}
-	items := make([]string, len(v.items))
-	for i, x := range v.items {
-		items[i] = legacyvalue.FilterText(x)
-	}
+	start, sep, end := `"`, `", "`, `"`
 	switch d {
 	case policyir.DialectSQL:
-		return "'" + strings.Join(items, "', '") + "'"
+		start, sep, end = "'", "', '", "'"
 	case policyir.DialectMongoDB:
 		if v.kind == valUUID {
-			return `[ { "$uuid": "` + strings.Join(items, `" }, { "$uuid": "`) + `" } ]`
+			start, sep, end = `[ { "$uuid": "`, `" }, { "$uuid": "`, `" } ]`
+		} else {
+			start, end = `[ "`, `" ]`
 		}
-		return `[ "` + strings.Join(items, `", "`) + `" ]`
 	}
-	return `"` + strings.Join(items, `", "`) + `"`
+	left -= len(start) + len(end)
+	if left < 0 {
+		return "", errFilterTooLong
+	}
+	var b strings.Builder
+	b.WriteString(start)
+	for i, x := range v.items {
+		if i > 0 {
+			if len(sep) > left {
+				return "", errFilterTooLong
+			}
+			left -= len(sep)
+			b.WriteString(sep)
+		}
+		text := legacyvalue.FilterText(x)
+		if len(text) > left {
+			return "", errFilterTooLong
+		}
+		left -= len(text)
+		b.WriteString(text)
+	}
+	b.WriteString(end)
+	return b.String(), nil
 }
 
 // sortedItems returns vals without repeats, ordered by their text.

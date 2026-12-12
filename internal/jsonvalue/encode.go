@@ -15,6 +15,7 @@
 package jsonvalue
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,12 +24,24 @@ import (
 // Encode returns v as compact JSON: each number as the document wrote it, and
 // the members of an object in document order.
 func Encode(v Value) string {
-	var b strings.Builder
-	writeJSONText(&b, v)
-	return b.String()
+	s, _ := EncodeLimit(v, math.MaxInt)
+	return s
 }
 
-func writeJSONText(b *strings.Builder, v Value) {
+// EncodeLimit writes the compact JSON of v, stopping with an empty string
+// and false if the encoding would take more than limit bytes.
+func EncodeLimit(v Value, limit int) (string, bool) {
+	var b strings.Builder
+	if !writeJSONText(&b, v, limit) {
+		return "", false
+	}
+	return b.String(), true
+}
+
+func writeJSONText(b *strings.Builder, v Value, limit int) bool {
+	if b.Len() >= limit {
+		return false
+	}
 	switch v := v.(type) {
 	case []Value:
 		b.WriteByte('[')
@@ -36,7 +49,9 @@ func writeJSONText(b *strings.Builder, v Value) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			writeJSONText(b, x)
+			if !writeJSONText(b, x, limit) {
+				return false
+			}
 		}
 		b.WriteByte(']')
 	case *Object:
@@ -46,20 +61,28 @@ func writeJSONText(b *strings.Builder, v Value) {
 				b.WriteByte(',')
 			}
 			x, _ := v.Get(k)
-			writeJSONString(b, k)
+			if !writeJSONString(b, k, limit) {
+				return false
+			}
 			b.WriteByte(':')
-			writeJSONText(b, x)
+			if !writeJSONText(b, x, limit) {
+				return false
+			}
 		}
 		b.WriteByte('}')
 	case Number:
+		if len(v) > limit-b.Len() {
+			return false
+		}
 		b.WriteString(string(v))
 	case string:
-		writeJSONString(b, v)
+		return writeJSONString(b, v, limit)
 	case bool:
 		b.WriteString(strconv.FormatBool(v))
 	default:
 		b.WriteString("null")
 	}
+	return b.Len() <= limit
 }
 
 // writeJSONString writes s as a JSON string the way encoding/json does with
@@ -67,10 +90,16 @@ func writeJSONText(b *strings.Builder, v Value) {
 // and U+2028 and U+2029 as \u2028 and \u2029. A byte of invalid UTF-8
 // becomes the character U+FFFD, whichever escape the encoding/json of the
 // toolchain would write.
-func writeJSONString(b *strings.Builder, s string) {
+func writeJSONString(b *strings.Builder, s string, limit int) bool {
+	if len(s) > limit-b.Len()-2 {
+		return false
+	}
 	const hex = "0123456789abcdef"
 	b.WriteByte('"')
 	for i := 0; i < len(s); {
+		if b.Len() >= limit {
+			return false
+		}
 		c := s[i]
 		if c < utf8.RuneSelf {
 			switch {
@@ -111,4 +140,5 @@ func writeJSONString(b *strings.Builder, s string) {
 		i += size
 	}
 	b.WriteByte('"')
+	return b.Len() <= limit
 }

@@ -142,7 +142,7 @@ func TestAMongoDBTextNestedTooDeeplyIsWrappedInNorWhole(t *testing.T) {
 }
 
 func sqlLeaf(text string) *fexpr {
-	return &fexpr{kind: "leaf", term: &fterm{key: text, text: map[policyir.Dialect]string{policyir.DialectSQL: text}}}
+	return &fexpr{kind: "leaf", term: &fterm{key: text, text: map[policyir.Dialect][]string{policyir.DialectSQL: {text}}}}
 }
 
 // An SQL line comment, -- or the # of MySQL, runs to the end of its line, so
@@ -177,8 +177,8 @@ func TestTheSQLSyntaxAfterALineCommentStaysOutOfIt(t *testing.T) {
 			"NOT (a = 1 -- note\nAND b = 2)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := render(tc.x, policyir.DialectSQL); got != tc.want {
-				t.Errorf("render(%s) = %q, want %q", tc.x.key(), got, tc.want)
+			if got, ok, err := render(tc.x, policyir.DialectSQL); err != nil || !ok || got != tc.want {
+				t.Errorf("render(%s) = %q, %t, %v, want %q, true, nil", tc.x.key(), got, ok, err, tc.want)
 			}
 		})
 	}

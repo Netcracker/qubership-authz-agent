@@ -437,6 +437,7 @@ at a time.
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Body of a request to either port | 4 MiB | 413 | `components/authz-agent.maxRequestBody` |
+| UTF-8 bytes of each substituted predicate, each dialect of a filter, and the compact JSON of `customFilterCondition` without HTML escaping | 1 MiB | `check/filter` answers `DENY` for the whole filter | `internal/regogen.maxFilterBytes` |
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
 | Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
 

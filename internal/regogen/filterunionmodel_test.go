@@ -31,7 +31,7 @@ const unionAtoms = 3
 func atomLeaf(i int) *fexpr {
 	name := fmt.Sprintf("a%d", i)
 	return &fexpr{kind: "leaf", term: &fterm{key: name,
-		text: map[policyir.Dialect]string{policyir.DialectRSQL: name + "==1"}}}
+		text: map[policyir.Dialect][]string{policyir.DialectRSQL: {name + "==1"}}}}
 }
 
 // holds evaluates x on row r.

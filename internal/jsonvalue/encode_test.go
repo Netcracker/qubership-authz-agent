@@ -65,3 +65,19 @@ func TestEncodeWritesAByteOfInvalidUTF8AsTheReplacementCharacter(t *testing.T) {
 		}
 	}
 }
+
+// The size of compact JSON includes punctuation and escapes, with no extra
+// bytes for the HTML characters that encoding/json escapes by default.
+func TestEncodeLimitCountsTheBytesOfCompactJSON(t *testing.T) {
+	o := NewObject()
+	o.Set("key\n", []Value{"\u044e<&>\u2028\t", false, nil, Number("1.2")})
+	for _, v := range []Value{o, []Value{true}, "\xff", "\b\f\"\\", Number("120"), nil} {
+		want := Encode(v)
+		if got, ok := EncodeLimit(v, len(want)); !ok || got != want {
+			t.Errorf("EncodeLimit(%v, %d) = %q, %t, want %q, true", v, len(want), got, ok, want)
+		}
+		if got, ok := EncodeLimit(v, len(want)-1); ok || got != "" {
+			t.Errorf("EncodeLimit(%v, %d) = %q, %t, want no JSON and false", v, len(want)-1, got, ok)
+		}
+	}
+}
