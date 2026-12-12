@@ -647,6 +647,10 @@ func TestDo_FailsAnAnswerOfTheTransportThatNetHTTPRefuses(t *testing.T) {
 		want         string
 	}{
 		{"no answer and no error", http.MethodGet, nil, "returned a nil *Response with a nil error"},
+		{"a 301 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusMovedPermanently),
+			`Get "http://pdp.example/a": answered 301 with a Location that does not parse`},
+		{"a 303 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusSeeOther),
+			`Get "http://pdp.example/a": answered 303 with a Location that does not parse`},
 		{"a 302 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusFound),
 			`Get "http://pdp.example/a": answered 302 with a Location that does not parse`},
 		{"a 307 of a GET whose Location does not parse", http.MethodGet, broken(http.StatusTemporaryRedirect),
@@ -673,6 +677,28 @@ func TestDo_FailsAnAnswerOfTheTransportThatNetHTTPRefuses(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
 				t.Errorf("%s http://pdp.example/a: error %v, want one that holds %q and no part of the Location",
 					tc.method, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDo_IgnoresLocationUnlessTheStatusRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			c := New(0, roundTrip(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Header: http.Header{"Location": {"%zz"}}, Body: http.NoBody}, nil
+			}), nil)
+			req, err := http.NewRequest(http.MethodGet, "http://pdp.example/a", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, _, err := Do(c, req)
+			if err != nil {
+				t.Fatalf("Do with status %d and an unreadable Location: %v", status, err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != status {
+				t.Errorf("Do returned status %d, want %d", resp.StatusCode, status)
 			}
 		})
 	}

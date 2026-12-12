@@ -131,13 +131,12 @@ func tooBigToLookUp(item string) string {
 // A denial that rests on a source whose value the agent could not read names
 // that source in its reason, whatever made the source fail: an error of the
 // transport, a status, an answer too big to look up on the left of IS SUBSET,
-// or the failure of
-// another PIP whose value the url of the PIP needs. The source is a GENERAL or
+// or a declaration the load refuses. The source is a GENERAL or
 // FILTERED PIP, the permission scope, the mapping tables, or the
 // entitlements service.
 func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 	failing, _ := pipServer(t, http.StatusInternalServerError, `oops`)
-	answers, _ := pipServer(t, http.StatusOK, `["x"]`)
+	answers, calls := pipServer(t, http.StatusOK, `["x"]`)
 	tooBig, _ := pipServer(t, http.StatusOK, tooBigToLookUp("%s"))
 	closed, _ := pipServer(t, http.StatusOK, `["x"]`)
 	closed.Close()
@@ -172,17 +171,8 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 			"subject.g"},
 		{"a FILTERED PIP whose answer is too big to look up", pip("subject.g", "FILTERED", tooBig.URL),
 			set("a", subsetG), "", "subject.g"},
-		{"a GENERAL PIP whose url path reads a GENERAL PIP that answers 500",
-			pip("subject.g", "GENERAL", answers.URL+"/u/${subject.b}") + "," + pip("subject.b", "GENERAL", failing.URL),
-			set("a", overG), "", "subject.g"},
-		{"a GENERAL PIP whose url query reads a GENERAL PIP that answers 500",
-			pip("subject.g", "GENERAL", answers.URL+"/u?b=${subject.b}") + "," + pip("subject.b", "GENERAL", failing.URL),
-			set("a", overG), "", "subject.g"},
-		{"a GENERAL PIP whose url path reads a GENERAL PIP that cannot be reached",
-			pip("subject.g", "GENERAL", answers.URL+"/u/${subject.b}") + "," + pip("subject.b", "GENERAL", closed.URL),
-			set("a", overG), "", "subject.g"},
-		{"a GENERAL PIP whose url path reads a GENERAL PIP whose answer is too big to look up",
-			pip("subject.g", "GENERAL", answers.URL+"/u/${subject.b}") + "," + pip("subject.b", "GENERAL", tooBig.URL),
+		{"a GENERAL PIP rejected at load because its URL names another PIP",
+			pip("subject.g", "GENERAL", answers.URL+"/u/${subject.b}") + "," + pip("subject.b", "GENERAL", answers.URL),
 			set("a", overG), "", "subject.g"},
 		{"a permission scope service that answers 500",
 			pip("subject.permissionScope", "PERMISSION_SCOPE", failing.URL), scopeSet("a"), "",
@@ -213,4 +203,7 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 		})
 	}
 	known.checkListed(t, t.Name()+"/")
+	if n := calls.Load(); n != 0 {
+		t.Errorf("calls for the rejected declaration = %d, want none", n)
+	}
 }

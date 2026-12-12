@@ -543,18 +543,21 @@ func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := pipServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				body := bytes.Repeat([]byte("a"), tc.size)
+				body[0], body[len(body)-1] = '"', '"'
 				if tc.gzip {
 					w.Header().Set("Content-Encoding", "gzip")
 					body = gzipped(body)
 				}
 				_, _ = w.Write(body)
 			})
-			ctx := (&HTTP{Token: ownToken}).Context(context.Background())
+			var log records
+			pipLog := NewPIPLog(&log)
+			ctx := (&HTTP{Token: ownToken, Log: pipLog}).Context(context.Background())
 			headers := `{}`
 			if tc.gzip {
 				headers = `{"Accept-Encoding": "gzip"}`
 			}
-			resp, err := sendEval(t, ctx, `nc.http.send({"url": "`+srv.URL+`", "headers": `+headers+`,
+			resp, err := sendEval(t, ctx, `nc.http.send({"pip":"subject.a","url": "`+srv.URL+`", "headers": `+headers+`,
 				"raise_error": false})`)
 			if err != nil {
 				t.Fatal(err)
@@ -565,6 +568,27 @@ func TestHTTPSend_AResponseOverTheLimitFails(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("a body of %d bytes: status_code or error code = %s, want %s", tc.size, got, tc.want)
+			}
+			want := 0
+			if tc.size > maxResponseBody {
+				want = 1
+				message := resp.Get(ast.StringTerm("error"))
+				if message == nil || !strings.Contains(message.String(), "response body is over 2 MiB") {
+					t.Errorf("error = %v, want the 2 MiB response limit", message)
+				}
+			}
+			if n := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.a", "too_big")); n != float64(want) {
+				t.Errorf("too_big for %d bytes = %v, want %d", tc.size, n, want)
+			}
+			if len(log) != want {
+				t.Fatalf("records for %d bytes = %q, want %d warnings", tc.size, log, want)
+			}
+			for _, line := range log {
+				for _, part := range []string{"warn:", srv.URL, "response body is over 2 MiB", "smaller body"} {
+					if !strings.Contains(line, part) {
+						t.Errorf("warning %q omits %q", line, part)
+					}
+				}
 			}
 		})
 	}
@@ -2362,7 +2386,7 @@ func TestHTTPSend_AWaitForTheDecodingOfAnEqualBodyEndsWithItsQuery(t *testing.T)
 		if n := decodes.Load(); n != 1 {
 			t.Errorf("decodings = %d, want 1", n)
 		}
-		for _, outcome := range []string{outcomeOK, outcomeStatus, outcomeBody, outcomeTooBig, outcomeURL} {
+		for _, outcome := range []string{"ok", "status", "body", "too_big", "url", "timeout", "transport", "redirect", "no_token"} {
 			if got := testutil.ToFloat64(pipLog.calls.WithLabelValues("", "subject.b", outcome)); got != 0 {
 				t.Errorf(`authz_agent_pip_calls_total{pip="subject.b", outcome=%q} = %v, want 0`, outcome, got)
 			}
