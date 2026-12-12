@@ -519,8 +519,11 @@ func TestThePublicPortMatchesTheExactPath(t *testing.T) {
 	}
 }
 
-func TestBothPortsKeepRequestDataImmutable(t *testing.T) {
+func TestBothPortsSetTheRequestLimitsAndBufferOwnership(t *testing.T) {
 	for port, cfg := range map[string]fiber.Config{"internal": internalConfig(), "public": publicConfig()} {
+		if cfg.BodyLimit != maxRequestBody {
+			t.Errorf("%s port has BodyLimit=%d, want %d", port, cfg.BodyLimit, maxRequestBody)
+		}
 		if !cfg.Immutable {
 			t.Errorf("%s port has Immutable=false, want true so request data outlives the Fiber buffer", port)
 		}
