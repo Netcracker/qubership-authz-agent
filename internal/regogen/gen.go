@@ -592,8 +592,17 @@ func (g *gen) decisions() error {
 // without its text.
 func (g *gen) newModule() *Module {
 	tree := g.tree
+	// Keep the first declaration of each name, as Tree.PIP does. A method
+	// value of tree.PIP would keep every policy alive after compilation.
+	declarations := make(map[string]*policyir.PIP, len(tree.PIPs))
+	for _, p := range tree.PIPs {
+		if _, seen := declarations[p.Name]; !seen {
+			declarations[p.Name] = p
+		}
+	}
+	lookup := func(name string) (*policyir.PIP, bool) { p, ok := declarations[name]; return p, ok }
 	m := &Module{locals: g.locals, Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
-		Failures: g.failures, pips: tree.PIP, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
+		Failures: g.failures, pips: lookup, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	var decls []*policyir.PIP
 	for _, r := range g.refList {
@@ -606,7 +615,7 @@ func (g *gen) newModule() *Module {
 		decls = append(decls, g.filterPIPs...)
 	}
 	for _, decl := range decls {
-		for _, k := range pipPlaceholders(decl, g.plan(decl), tree.PIP) {
+		for _, k := range pipPlaceholders(decl, g.plan(decl), lookup) {
 			if !slices.Contains(m.placeholders, k) {
 				m.placeholders = append(m.placeholders, k)
 			}

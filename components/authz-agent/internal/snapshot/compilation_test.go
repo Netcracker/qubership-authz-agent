@@ -125,14 +125,16 @@ func TestALoadSharesOnlyTheMatchingQueriesOfThePreviousLoad(t *testing.T) {
 	}
 }
 
-func TestPublishedSnapshotsReleaseTheGeneratedSource(t *testing.T) {
+func TestPublishedSnapshotsReleaseTheTreeAndGeneratedSource(t *testing.T) {
 	for _, tenants := range [][]string{{"a"}, {"a", "b"}} {
 		t.Run(strings.Join(tenants, " and "), func(t *testing.T) {
 			r := New(Config{Workers: 1}, tab(t), quiet{})
 			var texts []weak.Pointer[byte]
+			var trees []weak.Pointer[policyir.Tree]
 			type generate func(*policyir.Tree, *spectables.Table, regogen.Options) (*regogen.Module, error)
 			capture := func(gen generate) generate {
 				return func(tree *policyir.Tree, tab *spectables.Table, opt regogen.Options) (*regogen.Module, error) {
+					trees = append(trees, weak.Make(tree))
 					m, err := gen(tree, tab, opt)
 					if err == nil {
 						for _, source := range []string{m.Text, m.DecisionText} {
@@ -159,6 +161,11 @@ func TestPublishedSnapshotsReleaseTheGeneratedSource(t *testing.T) {
 			// An object in a sync.Pool can survive the first collection.
 			runtime.GC()
 			runtime.GC()
+			for _, tree := range trees {
+				if tree.Value() != nil {
+					t.Error("published snapshot still holds the input tree")
+				}
+			}
 			for i, w := range texts {
 				if w.Value() != nil {
 					t.Errorf("generated %s source for tenant %s is still live after compilation",
