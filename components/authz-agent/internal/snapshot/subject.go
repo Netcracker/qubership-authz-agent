@@ -105,7 +105,7 @@ func claimsOf(payload any) (*jsonvalue.Object, error) {
 // body is the item of one resource. The resource is the one r carries,
 // which the operations of a bulk/operations item share.
 func body(r legacy.Resource) regogen.Body {
-	return regogen.Body{Resource: r.Resource, HasResource: len(r.RawResource) > 0,
+	return regogen.Body{BulkItem: r.BulkItem, Resource: r.Resource, HasResource: len(r.RawResource) > 0,
 		ResourceType: r.ResourceType, Operation: r.Operation}
 }
 

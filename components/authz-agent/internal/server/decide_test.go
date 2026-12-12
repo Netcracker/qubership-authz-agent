@@ -15,6 +15,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -664,5 +665,27 @@ func TestFailed_AnErrorOfTheAgentIsAnInternalErrorLoggedAsAnError(t *testing.T) 
 				t.Errorf("GET %s logged %d errors, want %d: %q", tc.path, got, tc.errors, reported.lines)
 			}
 		})
+	}
+}
+
+func TestDecide_TheValueLimitNamesTheOriginalBulkItem(t *testing.T) {
+	long := strings.Repeat("x", 65537)
+	for _, op := range []string{"resource.b", "resource.b[0]"} {
+		value := `"` + long + `"`
+		if op == "resource.b[0]" {
+			value = "[" + value + "]"
+		}
+		app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Snapshots: registry(t, `{"policySets":[`+tenantSet("a", op+" == 'x'")+`]}`), DefaultTenant: func() string { return "a" }})
+		for _, tc := range []struct{ path, body, index string }{
+			{"v1/check/resource/bulk", `[{"type":"doc","operation":"read","resource":{"b":` + value + `}}]`, "0"},
+			{"v1/check/resource/bulk/operations", `[{"type":"doc","operations":["read","write"]},{"type":"doc","operations":["read"],"resource":{"b":` + value + `}}]`, "1"},
+			{"v2/check/resource/bulk/operations", `{"type":"doc","entries":[{"operations":["read","write"]},{"operations":["read"],"resource":{"b":` + value + `}}]}`, "1"},
+		} {
+			code, got, _ := call(t, app, http.MethodPost, "/access/"+tc.path+"?tenant_id=a", tc.body, admin)
+			var msg map[string]string
+			if code != 400 || json.Unmarshal([]byte(got), &msg) != nil || len(msg) != 1 || !strings.HasPrefix(msg["message"], "bulk item "+tc.index+": the value of resource.b") {
+				t.Errorf("%s over %s = %d %.240s, want a message naming item %s", tc.path, op, code, got, tc.index)
+			}
+		}
 	}
 }

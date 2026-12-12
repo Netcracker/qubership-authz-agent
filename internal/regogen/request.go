@@ -27,6 +27,8 @@ import (
 // value the request sent, so an operation that is a number or absent reaches
 // the module as that number or as null.
 type Body struct {
+	// BulkItem identifies the source entry before an operation list is expanded.
+	BulkItem     *int
 	Operation    jsonvalue.Value
 	ResourceType jsonvalue.Value
 	// Resource is the member resource; HasResource tells a body without

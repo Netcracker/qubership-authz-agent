@@ -28,6 +28,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/types"
 
+	"authz-agent/internal/badrequest"
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
@@ -566,6 +567,10 @@ func (b *Bulk) Prepare(bodies []Body) ([]*PreparedItem, error) {
 	for i, body := range bodies {
 		item, err := b.prepare(body, views)
 		if err != nil {
+			var bad *badrequest.Error
+			if body.BulkItem != nil && errors.As(err, &bad) {
+				return nil, &badrequest.Error{Message: fmt.Sprintf("bulk item %d: %s", *body.BulkItem, bad.Message), Err: err}
+			}
 			return nil, fmt.Errorf("project item %d of the bulk request: %w", i, err)
 		}
 		items[i] = item

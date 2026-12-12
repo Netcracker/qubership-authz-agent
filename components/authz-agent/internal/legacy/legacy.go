@@ -210,6 +210,9 @@ func required(field string, raw json.RawMessage) *RequestError {
 // boolean as the JSON text the request wrote, so 7501 is "7501" and true
 // is "true".
 type Resource struct {
+	// BulkItem is the zero-based index in the original array, shared by
+	// its operations. A single-resource request has no index.
+	BulkItem     *int
 	ResourceType string
 	Operation    string
 	// Resource is the resource decoded once per item of the request: the
@@ -297,7 +300,7 @@ func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
 	resources := make([]Resource, 0, len(items))
 	ids := make([]string, 0, len(items))
 	rawIDs := make([]json.RawMessage, 0, len(items))
-	for _, raw := range items {
+	for i, raw := range items {
 		var it checkItem
 		if err := decode(raw, &it); err != nil {
 			return nil, nil, malformed(raw)
@@ -306,6 +309,7 @@ func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
 		if err != nil {
 			return nil, nil, err
 		}
+		r.BulkItem = &i
 		resources = append(resources, r)
 		ids = append(ids, text(it.ID))
 		rawIDs = append(rawIDs, it.ID)
@@ -336,7 +340,7 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 	// maxItems
 	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
-	for _, raw := range items {
+	for i, raw := range items {
 		var it operationsItem
 		if err := decode(raw, &it); err != nil {
 			return nil, nil, malformed(raw)
@@ -350,7 +354,7 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 		}
 		seen += len(ops)
 		var null bool
-		resources, entries, null, err = expand(resources, entries, it.Type, ops, it.Resource, text(it.ID))
+		resources, entries, null, err = expand(resources, entries, &i, it.Type, ops, it.Resource, text(it.ID))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -399,7 +403,7 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	// maxItems
 	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
-	for _, raw := range items {
+	for i, raw := range items {
 		var e v2Entry
 		if err := decode(raw, &e); err != nil {
 			return nil, nil, malformed(raw)
@@ -410,7 +414,7 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 		}
 		seen += len(ops)
 		var null bool
-		resources, entries, null, err = expand(resources, entries, b.Type, ops, e.Resource, text(e.ID))
+		resources, entries, null, err = expand(resources, entries, &i, b.Type, ops, e.Resource, text(e.ID))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -499,7 +503,7 @@ func structure(v any) bool {
 // request, as in [newResource]. The type and the resource are decoded once,
 // at the first operation that is not null, and the Resources of the item
 // share them.
-func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []json.RawMessage, res json.RawMessage, id string) ([]Resource, []Entry, bool, *RequestError) {
+func expand(resources []Resource, entries []Entry, index *int, typ json.RawMessage, ops []json.RawMessage, res json.RawMessage, id string) ([]Resource, []Entry, bool, *RequestError) {
 	var item *Resource
 	var null bool
 	for _, op := range ops {
@@ -518,6 +522,7 @@ func expand(resources []Resource, entries []Entry, typ json.RawMessage, ops []js
 			item = &r
 		}
 		r := *item
+		r.BulkItem = index
 		name := text(op)
 		r.Operation = name
 		resources = append(resources, r)

@@ -196,10 +196,10 @@ func TestCheckResourceBulkOperations_ExpandsOperations(t *testing.T) {
 	}
 	kv := doc(`{"k":"v"}`)
 	wantResources := []Resource{
-		{ResourceType: "ORDER", Operation: "READ", Resource: kv},
-		{ResourceType: "ORDER", Operation: "5", Resource: kv},
-		{ResourceType: "ORDER", Operation: "", Resource: kv},
-		{ResourceType: "DOC", Operation: "WRITE"},
+		{BulkItem: new(0), ResourceType: "ORDER", Operation: "READ", Resource: kv},
+		{BulkItem: new(0), ResourceType: "ORDER", Operation: "5", Resource: kv},
+		{BulkItem: new(0), ResourceType: "ORDER", Operation: "", Resource: kv},
+		{BulkItem: new(1), ResourceType: "DOC", Operation: "WRITE"},
 	}
 	if got := decoded(resources); !reflect.DeepEqual(got, wantResources) {
 		t.Errorf("resources = %#v, want %#v", got, wantResources)
@@ -272,9 +272,9 @@ func TestCheckResourceBulkOperationsV2_SharesTheType(t *testing.T) {
 		t.Fatalf("CheckResourceBulkOperationsV2(%s) error = %q", body, err.Message)
 	}
 	wantResources := []Resource{
-		{ResourceType: "ORDER", Operation: "READ"},
-		{ResourceType: "ORDER", Operation: "WRITE"},
-		{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"o":1}`)},
+		{BulkItem: new(0), ResourceType: "ORDER", Operation: "READ"},
+		{BulkItem: new(0), ResourceType: "ORDER", Operation: "WRITE"},
+		{BulkItem: new(1), ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"o":1}`)},
 	}
 	if got := decoded(resources); !reflect.DeepEqual(got, wantResources) {
 		t.Errorf("resources = %#v, want %#v", got, wantResources)

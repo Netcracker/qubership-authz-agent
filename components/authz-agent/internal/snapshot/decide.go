@@ -88,7 +88,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
 	var single *regogen.Input
 	var items []*regogen.PreparedItem
-	if len(req.Items) == 1 {
+	if len(req.Items) == 1 && req.Items[0].BulkItem == nil {
 		one := base
 		one.Body = req.Items[0]
 		one.Values = maps.Clone(base.Values)
@@ -98,7 +98,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 			return nil, fmt.Errorf("tenant %s: project the request: %w", req.Tenant, err)
 		}
 		single = in
-	} else if len(req.Items) > 1 {
+	} else if len(req.Items) > 0 {
 		bulk, err := regogen.NewBulk(m, base)
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: project the bulk request: %w", req.Tenant, err)
