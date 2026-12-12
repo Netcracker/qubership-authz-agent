@@ -15,6 +15,7 @@
 package server
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"maps"
@@ -73,6 +74,8 @@ type specDocument struct {
 	Security   []map[string][]string           `yaml:"security"`
 	Components struct {
 		Parameters map[string]specParameter `yaml:"parameters"`
+		Responses  map[string]yaml.Node     `yaml:"responses"`
+		Examples   map[string]yaml.Node     `yaml:"examples"`
 	} `yaml:"components"`
 }
 
@@ -286,4 +289,86 @@ func refOf(t *testing.T, n yaml.Node) string {
 		t.Fatalf("a response in %s: %v", specPath, err)
 	}
 	return r.Ref
+}
+
+// TestSpecConformance_BadRequestExamples sends the input behind every
+// documented 400. The position of a JSON error depends on the envelope.
+func TestSpecConformance_BadRequestExamples(t *testing.T) {
+	d := loadSpec(t)
+	checks, unreadableClaims := newPublicApp(t), newUnreadableClaimsApp(t)
+	for _, path := range slices.Sorted(maps.Keys(d.Paths)) {
+		op, _, ok := d.operation(t, http.MethodPost, path)
+		if !ok || !strings.Contains(path, "/check/") {
+			continue
+		}
+		response := op.Responses["400"]
+		if ref := refOf(t, response); ref != "" {
+			response = d.Components.Responses[strings.TrimPrefix(ref, "#/components/responses/")]
+		}
+		var r struct {
+			Content map[string]struct {
+				Examples map[string]yaml.Node `yaml:"examples"`
+			} `yaml:"content"`
+		}
+		if err := response.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		app, requestPath := checks, path
+		inputs := badRequestInputs(path)
+		if strings.HasSuffix(path, "/filter") {
+			app, requestPath = unreadableClaims, path+"?tenant_id=a&resourceType=doc&operation=read"
+			inputs = map[string]string{"bad_request": "{}"}
+		}
+		examples := r.Content["application/json"].Examples
+		if len(examples) != len(inputs) {
+			t.Errorf("%s has %d examples of 400, want %d", path, len(examples), len(inputs))
+		}
+		for name, node := range examples {
+			input, ok := inputs[name]
+			if !ok {
+				t.Errorf("%s has no test input for example %s", path, name)
+				continue
+			}
+			if ref := refOf(t, node); ref != "" {
+				node = d.Components.Examples[strings.TrimPrefix(ref, "#/components/examples/")]
+			}
+			var example struct {
+				Value map[string]string `yaml:"value"`
+			}
+			if err := node.Decode(&example); err != nil {
+				t.Fatal(err)
+			}
+			code, body, _ := call(t, app, http.MethodPost, requestPath, input, admin)
+			var got map[string]string
+			if code != http.StatusBadRequest || json.Unmarshal([]byte(body), &got) != nil || !maps.Equal(got, example.Value) {
+				t.Errorf("%s example %s with %q returned %d %s, want 400 %v", path, name, input, code, body, example.Value)
+			}
+		}
+	}
+}
+
+func badRequestInputs(path string) map[string]string {
+	wrap := func(item string) string {
+		switch {
+		case strings.Contains(path, "/v2/check/resource/bulk"):
+			return `{"entries":[` + item + `]}`
+		case strings.Contains(path, "/bulk"):
+			return `[` + item + `]`
+		default:
+			return item
+		}
+	}
+	inputs := map[string]string{
+		"bad_request":  "",
+		"unreadable":   `{"a":`,
+		"repeated_key": wrap(`{"a":1,"a":2}`),
+		"invalid_text": wrap(`{"a":"\ud800"}`),
+	}
+	if strings.HasSuffix(path, "/bulk") {
+		const item = `{"type":"doc","operation":"read","id":"a"}`
+		inputs["duplicate_id"] = wrap(item + "," + item)
+	} else {
+		inputs["empty_field"] = wrap("{}")
+	}
+	return inputs
 }

@@ -603,14 +603,18 @@ admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": ["r"]}}}
 	}
 }
 
-func TestDecide_ClaimsThatCannotBeReadAreABadRequest(t *testing.T) {
+func newUnreadableClaimsApp(t *testing.T) *fiber.App {
+	t.Helper()
 	deep := strings.Repeat("[", jsonvalue.MaxDepth+1) + strings.Repeat("]", jsonvalue.MaxDepth+1)
 	stub := "package authorize_internals\n\nimport rego.v1\n\nadmission := {\"tokenPayload\": {\"sub\": \"u1\", \"a\": " +
 		deep + "}}\n"
-	reported := &levels{}
-	app := newPublicAppOver(t, map[string]string{"internals.rego": stub},
-		Options{Log: reported, Snapshots: registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`),
+	return newPublicAppOver(t, map[string]string{"internals.rego": stub},
+		Options{Log: &levels{}, Snapshots: registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`),
 			DefaultTenant: func() string { return "a" }})
+}
+
+func TestDecide_ClaimsThatCannotBeReadAreABadRequest(t *testing.T) {
+	app := newUnreadableClaimsApp(t)
 	for _, tc := range []struct{ name, path, body string }{
 		{"check/resource", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read"}`},
 		{"check/filter", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", ""},

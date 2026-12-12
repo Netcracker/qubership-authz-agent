@@ -33,12 +33,11 @@ import (
 // makes its entry stale, and the lint then asks for the entry to go.
 const checkFamilyRepresentatives = "check-family 400/401/403 is identical across variants; covered by the v1 check/resource, bulk, and filter representatives."
 
-// filterTooBigToLookUp justifies the 400 of v1 check/filter. A filter request
-// carries no body, so the agent answers it 400 only when a condition compares
-// a value too big to look up, which none of the suite's policies does. The
-// unit tests of components/authz-agent/internal/server cover it
-// (TestDecide_AValueTooBigToLookUpIsRefusedAsABadRequest).
-const filterTooBigToLookUp = "v1 check/filter answers 400 only for a value too big to look up, which no suite policy compares; covered by the server unit tests."
+// The filter fixtures send readable claims and unencoded requests.
+// TestDecide_ClaimsThatCannotBeReadAreABadRequest and
+// TestDecide_AFilterHasTheLimitOnlyWhereItKnowsTheRight exercise the
+// corresponding server paths.
+const filterBadRequest = "Filter fixtures use readable claims and values within the size and lookup limits."
 
 // defaultTenantUnresolved justifies the 503 of every check route. The agent
 // answers it only while tenant-manager has not resolved AUTHZ_DEFAULT_TENANT,
@@ -76,13 +75,10 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 400}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 401}: checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/resource/bulk/operations", Status: 403}: checkFamilyRepresentatives,
-	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   checkFamilyRepresentatives,
+	{Method: "POST", Path: "/access/v1/check/filter", Status: 400}:                   filterBadRequest,
+	{Method: "POST", Path: "/access/v2/check/filter", Status: 400}:                   filterBadRequest,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 401}:                   checkFamilyRepresentatives,
 	{Method: "POST", Path: "/access/v2/check/filter", Status: 403}:                   checkFamilyRepresentatives,
-
-	// v1 check/filter 400: needs a policy that compares a value too big to
-	// look up.
-	{Method: "POST", Path: "/access/v1/check/filter", Status: 400}: filterTooBigToLookUp,
 
 	// 503 of every check route: needs a default tenant tenant-manager has
 	// not resolved.

@@ -14,6 +14,14 @@ info:
     the chart configures (`/health`, `/ready`), `/api-version`, and the
     metrics (`/prometheus`). It is not part of this contract.
 
+    The size and lookup limits of a check apply separately to each value.
+    If a request value exceeds a limit, the whole request fails with 400,
+    including every item of a bulk request. If a source returns such a
+    value, that source fails. The agent checks the `defaultValue` of a
+    HEADER or TOKEN PIP at load. An invalid default fails that source
+    only when the request needs the default. A valid explicit header or
+    claim still works.
+
     Notation:
       - `bearerAuth` covers the `Authorization: Bearer <jwt>` admission
         token applied across the public surface. The legacy
@@ -82,27 +90,7 @@ paths:
                   summary: Reject.
                   value: false
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                empty_field:
-                  summary: A required field is absent, null, or empty.
-                  value: { "message": "The request 'type' cannot be empty" }
+          $ref: '#/components/responses/InvalidResource'
         '401':
           description: Authentication failure.
           content:
@@ -166,26 +154,7 @@ paths:
                   summary: No entry permitted.
                   value: []
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field, duplicate id, more than 1000 items, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                duplicate_id:
-                  value: { "message": "Duplicate resource id in bulk request: resource ids must be unique" }
+          $ref: '#/components/responses/InvalidBulk'
         '401':
           description: Authentication failure.
           content:
@@ -249,27 +218,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                empty_field:
-                  summary: A required field is absent, null, or empty.
-                  value: { "message": "The request 'type' cannot be empty" }
+          $ref: '#/components/responses/InvalidOperations'
         '401':
           description: Authentication failure.
           content:
@@ -326,27 +275,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "READ": [] }
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                empty_field:
-                  summary: A required field is absent, null, or empty.
-                  value: { "message": "The request 'type' cannot be empty" }
+          $ref: '#/components/responses/InvalidOperations'
         '401':
           description: Authentication failure.
           content:
@@ -420,14 +349,7 @@ paths:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
                   value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
         '400':
-          description: 'The token payload the admission policies verified cannot be read as claims, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as the operation, the resource type, or a PIP whose call sends the resource (a value of the resource itself is not compared, as a filter request has no resource), where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidFilter'
         '401':
           description: Authentication failure.
           content:
@@ -487,27 +409,7 @@ paths:
                   summary: Reject.
                   value: { "decision": false }
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                empty_field:
-                  summary: A required field is absent, null, or empty.
-                  value: { "message": "The request 'type' cannot be empty" }
+          $ref: '#/components/responses/InvalidResource'
         '401':
           description: Authentication failure.
           content:
@@ -565,27 +467,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 19 in bulk item 0." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                empty_field:
-                  summary: A required field is absent, null, or empty.
-                  value: { "message": "The request 'type' cannot be empty" }
+          $ref: '#/components/responses/InvalidOperationsV2'
         '401':
           description: Authentication failure.
           content:
@@ -638,27 +520,7 @@ paths:
                   summary: Entry denied for READ.
                   value: { "decision": { "READ": [] } }
         '400':
-          description: 'A body that cannot be read, an empty or whitespace-only body or one of a kind the route does not read, missing required field on any entry, an operation that is null, duplicate id, more than 1000 operations in all entries together, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as a value of the resource or the operation, where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                unreadable:
-                  summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-                  value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
-                repeated_key:
-                  summary: A body whose only fault is a key that appears twice in one object.
-                  value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 19 in bulk item 0." }
-                invalid_text:
-                  summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-                  value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
-                bad_request:
-                  summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
-                  value: { "message": "bad request" }
-                empty_field:
-                  summary: A required field is absent, null, or empty.
-                  value: { "message": "The request 'type' cannot be empty" }
+          $ref: '#/components/responses/InvalidOperationsV2'
         '401':
           description: Authentication failure.
           content:
@@ -728,14 +590,7 @@ paths:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
                   value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
         '400':
-          description: 'The token payload the admission policies verified cannot be read as claims, or a value too big to look up: a list on the left of IS SUBSET or IS NOT SUBSET that is one value for every resource of the request, such as a token claim, against a list on the right that differs per resource, such as the operation, the resource type, or a PIP whose call sends the resource (a value of the resource itself is not compared, as a filter request has no resource), where the list on the left holds 16 or more elements, written differently even ignoring case, that one value can equal, such as the numbers "1", "1.0", and "01" written as strings, or a list and the string that spells it, such as ["a"] and "[a]". A value a condition compares that the request carries, in its body, a token claim, or a header (including the defaultValue of a HEADER or TOKEN PIP that stands in for an omitted header or claim), also fails the request where it holds more than 10000 elements, counting the elements of nested lists and the members of objects, or a string, a member key, or a number of more than 65536 bytes, or more than 1048576 bytes of strings, member keys, and numbers in all; such a value from a PIP or another source fails that source instead.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LegacyErrorResponse'
-              examples:
-                bad_request:
-                  value: { "message": "bad request" }
+          $ref: '#/components/responses/InvalidFilter'
         '401':
           description: Authentication failure.
           content:
@@ -805,7 +660,213 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  examples:
+    UnreadableBody:
+      summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
+      value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
+    RepeatedKey:
+      summary: A body whose only fault is a key that appears twice in one object.
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7." }
+    InvalidText:
+      summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
+    BadRequest:
+      value: { "message": "bad request" }
+    MissingType:
+      summary: A required field is absent, null, or empty.
+      value: { "message": "The request 'type' cannot be empty" }
+    RepeatedKeyInBulk:
+      summary: A body whose only fault is a key that appears twice in one object.
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
+    InvalidTextInBulk:
+      summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
+    DuplicateID:
+      value: { "message": "Duplicate resource id in bulk request: resource ids must be unique" }
+    RepeatedKeyInEntries:
+      summary: A body whose only fault is a key that appears twice in one object.
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 19 in bulk item 0." }
+    InvalidTextInEntries:
+      summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
   responses:
+    InvalidResource:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field.
+        The agent cannot read the verified token payload as claims or decode
+        the request with the specified `Content-Encoding`.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
+        list on the left (such as a claim) when the right operand can vary
+        by resource, such as a resource attribute or the operation.
+        This happens if at least 16 distinct elements of the shared list,
+        ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKey'
+            invalid_text:
+              $ref: '#/components/examples/InvalidText'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            empty_field:
+              $ref: '#/components/examples/MissingType'
+    InvalidBulk:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field. A
+        duplicate ID or more than 1000 items also fails the whole request.
+        The agent cannot read the verified token payload as claims or decode
+        the request with the specified `Content-Encoding`.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
+        list on the left (such as a claim) when the right operand can vary
+        by resource, such as a resource attribute or the operation.
+        This happens if at least 16 distinct elements of the shared list,
+        ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKeyInBulk'
+            invalid_text:
+              $ref: '#/components/examples/InvalidTextInBulk'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            duplicate_id:
+              $ref: '#/components/examples/DuplicateID'
+    InvalidOperations:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field. A
+        duplicate ID, a null operation, or more than 1000 operations across
+        all entries also fails the whole request.
+        The agent cannot read the verified token payload as claims or decode
+        the request with the specified `Content-Encoding`.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
+        list on the left (such as a claim) when the right operand can vary
+        by resource, such as a resource attribute or the operation.
+        This happens if at least 16 distinct elements of the shared list,
+        ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKeyInBulk'
+            invalid_text:
+              $ref: '#/components/examples/InvalidTextInBulk'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            empty_field:
+              $ref: '#/components/examples/MissingType'
+    InvalidFilter:
+      description: |
+        The agent cannot read the verified token payload as claims or decode
+        the request with the specified `Content-Encoding`.
+
+        Filter requests supply `resourceType` and `operation` in the query.
+        Values can also come from token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
+        list on the left (such as a claim) when the right operand can vary
+        by resource, such as the operation, resource type or a PIP that
+        sends the resource. A filter has no resource to compare directly.
+        This happens if at least 16 distinct elements of the shared list,
+        ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+    InvalidOperationsV2:
+      description: |
+        The body is empty, contains only whitespace, or has invalid JSON,
+        a value of the wrong kind, or a missing or empty required field. A
+        duplicate ID, a null operation, or more than 1000 operations across
+        all entries also fails the whole request.
+        The agent cannot read the verified token payload as claims or decode
+        the request with the specified `Content-Encoding`.
+
+        Values can come from the JSON body, token claims and headers.
+        The agent checks values that a policy target or condition compares.
+        It also checks token roles when a simplified policy names a role.
+        It skips policies it can rule out for the type and operation.
+        Each value may contain at most 10000 list elements and object members
+        at all depths combined. Each string, member key and number may take
+        at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
+        list on the left (such as a claim) when the right operand can vary
+        by resource, such as a resource attribute or the operation.
+        This happens if at least 16 distinct elements of the shared list,
+        ignoring case, can equal the same value. For example, the strings
+        `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LegacyErrorResponse'
+          examples:
+            unreadable:
+              $ref: '#/components/examples/UnreadableBody'
+            repeated_key:
+              $ref: '#/components/examples/RepeatedKeyInEntries'
+            invalid_text:
+              $ref: '#/components/examples/InvalidTextInEntries'
+            bad_request:
+              $ref: '#/components/examples/BadRequest'
+            empty_field:
+              $ref: '#/components/examples/MissingType'
     RequestBodyTooLarge:
       description: |
         The request body exceeds 4194304 bytes (4 MiB) on the wire or after
