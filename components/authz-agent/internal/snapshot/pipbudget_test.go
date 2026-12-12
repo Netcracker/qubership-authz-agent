@@ -25,8 +25,8 @@ import (
 )
 
 // denseBody is a JSON list of about n bytes of empty objects ending in "x"
-// and name: a body whose decoded answer is many times its size, about 59
-// MiB by the estimate of the agent for n of 1.5 MiB.
+// and name: a body whose decoded answer is many times its size, about 58
+// MiB by the estimate of the agent for n of 1200 KiB.
 func denseBody(n int, name string) string {
 	return "[" + strings.Repeat("{},", (n-6)/3) + `"x","` + name + `"]`
 }
@@ -54,7 +54,7 @@ func budgetPIPs(t *testing.T, n int) string {
 // item is denied with the reason that names that one PIP, instead of the
 // agent holding them all. With two of the PIPs the same bulk stays within
 // the budget and every item is allowed, and so is an item that reads all
-// three PIPs with bodies a hundred times smaller.
+// three PIPs with bodies forty times smaller.
 func TestTheAnswersOfABulkRequestShareOneMemoryBudget(t *testing.T) {
 	const all = "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x' AND subject.p3 CONTAINS 'x'"
 	for _, tc := range []struct {
@@ -62,8 +62,8 @@ func TestTheAnswersOfABulkRequestShareOneMemoryBudget(t *testing.T) {
 		size            int
 		wantFailed      bool
 	}{
-		{"three answers past the budget", all, 3 << 19, true},
-		{"two answers within the budget", "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x'", 3 << 19, false},
+		{"three answers past the budget", all, 1200 << 10, true},
+		{"two answers within the budget", "subject.p1 CONTAINS 'x' AND subject.p2 CONTAINS 'x'", 1200 << 10, false},
 		{"three small answers", all, 30 << 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
