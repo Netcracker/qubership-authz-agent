@@ -128,10 +128,6 @@ func (s *RuntimeSuite) TestCheckResourceBulk() {
 		s.Assert().Equal("The request 'type' cannot be empty", jsonObj(b)["message"])
 	})
 
-	// Parity catalogue row 11: CheckRequestValidator raises
-	// NotUniqueResourcesIdsException when two bulk entries share the
-	// same `id`. Envoy Lua now detects duplicates and returns
-	// HTTP 400 with a body that names the unique-id invariant.
 	s.Step("check_resource_bulk.duplicate_ids.400", func() {
 		h := incomingTokenHeader(s.validAdminToken)
 		body := []map[string]interface{}{
@@ -140,9 +136,13 @@ func (s *RuntimeSuite) TestCheckResourceBulk() {
 		}
 		code, b := s.post("/access/v1/check/resource/bulk", h, body)
 		s.Require().Equal(400, code)
-		msg, _ := jsonObj(b)["message"].(string)
-		s.Assert().Contains(msg, "Duplicate resource id",
-			"expected duplicate-id validation message, got: %s", msg)
+		s.Assert().Contains(jsonObj(b)["message"], "Duplicate resource id")
+		doc, _, err := LoadSpec()
+		s.Require().NoError(err)
+		resp := doc.Paths.Find("/access/v1/check/resource/bulk").Post.Responses.Value("400").Value
+		example := resp.Content["application/json"].Examples["duplicate_id"]
+		s.Require().NotNil(example, "duplicate_id example for a bulk request")
+		s.Assert().Equal(example.Value.Value, jsonObj(b), "duplicate_id example for a bulk request")
 	})
 
 	s.Step("check_resource_bulk.unknown_tenant_id.403", func() {

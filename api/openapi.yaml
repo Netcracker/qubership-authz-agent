@@ -184,7 +184,7 @@ paths:
                   summary: An empty or whitespace-only body, or a body or field whose JSON kind the route does not read, such as an array where it reads an object.
                   value: { "message": "bad request" }
                 duplicate_id:
-                  value: { "message": "Duplicate resource id item-1" }
+                  value: { "message": "Duplicate resource id in bulk request: resource ids must be unique" }
         '401':
           description: Authentication failure.
           content:
