@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"authz-agent/internal/jsonvalue"
 )
 
 // A value can hold several shapes over the lookup limit, and the 400 names
@@ -59,5 +61,42 @@ func TestTheErrorOfAValueWithTwoShapesOverTheLimitNamesTheLeastOne(t *testing.T)
 		if _, err := Project(m, req); !errors.Is(err, errIndexTooBig) || !strings.HasPrefix(err.Error(), want) {
 			t.Fatalf("Project with subject.t = %s:\nerr  = %v\nwant = %s…", value, err, want)
 		}
+	}
+}
+
+// The lookup keys of a list are sets even when the list itself contains
+// repeated elements. Null contributes one empty choice to a subset test.
+func TestAListOffersEachLookupAlternativeOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, list         string
+		eq, element, empty int
+	}{
+		{"one repeated number", "[" + strings.Repeat("1,", 9999) + "1]", 1, 1, 0},
+		{"numeric spellings", `[1,1.0,"1","1.0","1"]`, 3, 3, 0},
+		{"case differs", `["A","a","a"]`, 2, 1, 0},
+		{"null and a nested list", `[null,null,[1],[1]]`, 2, 2, 1},
+		{"same object with two structure texts", `[{"a":1,"b":2},{"b":2,"a":1}]`, 1, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := resolved(t, "VALUE", tc.list)
+			rec := record(&Ref{}, v)
+			empty := 0
+			for _, ds := range rec.ElementAlts {
+				if len(ds) == 0 {
+					empty++
+				}
+			}
+			if len(rec.EqAlts) != tc.eq || len(rec.ElementAlts) != tc.element || empty != tc.empty {
+				t.Errorf("record has %d equality keys, %d element choices, %d empty choices, want %d, %d, %d",
+					len(rec.EqAlts), len(rec.ElementAlts), empty, tc.eq, tc.element, tc.empty)
+			}
+			want := len(v.Value.([]jsonvalue.Value))
+			if rec.Length == nil {
+				t.Fatal("record has no list length")
+			}
+			if got := *rec.Length; got != want {
+				t.Errorf("record length = %d, want %d including duplicates", got, want)
+			}
+		})
 	}
 }

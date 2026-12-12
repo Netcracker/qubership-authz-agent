@@ -198,20 +198,27 @@ func deepAll(alts [][]deep, ix deepIndex) bool {
 	return !slices.ContainsFunc(alts, func(ds []deep) bool { return !slices.ContainsFunc(ds, ix.has) })
 }
 
-// elementAlts returns the deeps each element of v, read as a list, can equal
-// another element by under IN, CONTAINS, CONTAINS ANY, and IS SUBSET: a scalar
-// its deep, a list or an object also its structure text (structureAlias),
-// and null none, since null equals nothing there.
+// elementAlts returns each distinct choice of lookup keys for IN, CONTAINS,
+// CONTAINS ANY and IS SUBSET. A scalar offers its deep, a list or object
+// also its structure text, and null no keys because it matches nothing.
+// Objects with the same deep can have different structure texts.
 func elementAlts(v jsonvalue.Value, num numberValue) [][]deep {
 	out := [][]deep{}
+	seen := map[[2]deep]bool{}
 	for _, e := range asList(v) {
+		var ds []deep
 		switch e.(type) {
 		case nil:
-			out = append(out, []deep{})
+			ds = []deep{}
 		case []jsonvalue.Value, *jsonvalue.Object:
-			out = append(out, []deep{deepOf(e, num), structureAlias(e)})
+			ds = []deep{deepOf(e, num), structureAlias(e)}
 		default:
-			out = append(out, []deep{deepOf(e, num)})
+			ds = []deep{deepOf(e, num)}
+		}
+		key := elementPair(ds)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, ds)
 		}
 	}
 	return out
@@ -256,7 +263,7 @@ func indexDeeps(e jsonvalue.Value, num numberValue) []deep {
 	return []deep{deepOf(e, num)}
 }
 
-// eqElements returns the exact deeps of the elements of a list, null
+// eqElements returns the distinct exact deeps of a list's elements, null
 // included, or of an object as the one element, and their index: == compares
 // two lists as sets of elements and two objects as one element each, exactly
 // (ADR-0083 R6).
@@ -265,8 +272,10 @@ func eqElements(v jsonvalue.Value, num numberValue) ([]deep, deepIndex) {
 	ix := deepIndex{}
 	for _, e := range asList(v) {
 		d := exactOf(e, num)
-		ds = append(ds, d)
-		ix.add(d)
+		if _, ok := ix[d.shape]; !ok {
+			ds = append(ds, d)
+			ix.add(d)
+		}
 	}
 	return ds, ix
 }
