@@ -91,9 +91,10 @@ that the service applies at start, as R1 to R17 and R19 state.
 - **R9** (`policy-admin`). Only schema migrations change the schema of the database, apart from the tables in which
   bun/migrate keeps its own records. authz-policy-admin applies the schema migrations itself at start, before it serves
   a route of ADR-0108 R2 or R3.
-- **R10** (`policy-admin`). Replicas apply schema migrations one at a time, under a session-level PostgreSQL advisory
-  lock. A replica that does not get the lock within `<lock wait limit>` stops the start with an error that names the
-  lock.
+- **R10** (`policy-admin`). Replicas of the same release and of adjacent releases apply schema migrations one at a time
+  under a shared session-scoped PostgreSQL lock that PostgreSQL releases automatically when the holding session ends,
+  such as a session-level advisory lock on a fixed key kept across releases. A replica that does not obtain the lock
+  within `<lock wait limit>` stops the start with an error that names the lock.
 - **R11** (`policy-admin`). Each schema migration makes all its changes in one transaction, and is recorded as applied
   only after that transaction commits.
 - **R12** (`policy-admin`). Every schema migration is idempotent: run again after its transaction committed, it changes

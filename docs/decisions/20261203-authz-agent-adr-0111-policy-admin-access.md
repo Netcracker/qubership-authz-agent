@@ -69,15 +69,15 @@ token from the token, and allow each route only to the callers that R8 lists, as
 
 #### Tenant
 
-- **R3** (`policy-admin`). The tenant of the request of a user token is its non-empty `tenant-id` claim, or the default
-  tenant when the token has no `tenant-id` claim. A user token whose `tenant-id` claim is present but is not a
-  non-empty string (such as a non-string JSON value, an empty string, or only whitespace) gets 401 with
-  `TOKEN_FORMAT_INVALID`, before R5 runs. The tenant of the request of an M2M token on a route of ADR-0108 R2 is the
-  first of the non-empty `tenant_id` parameter, the non-empty `Tenant` header, and the default tenant; repeated
-  `tenant_id` parameters or repeated `Tenant` headers with different non-empty values get 400 as a malformed request,
-  before R5 runs. After R5 passes where applicable, a user token with any non-empty `tenant_id` parameter or `Tenant`
-  header that differs from its tenant of the request gets 403 with `CALLER_TENANT_MISMATCH`. Tenants are compared byte
-  for byte.
+- **R3** (`policy-admin`). Before R5 runs, a user token whose `tenant-id` claim is present but is not a non-empty
+  string (a non-string JSON value, an empty string, or only whitespace) gets 401 with `TOKEN_FORMAT_INVALID`; then any
+  request to a route of ADR-0108 R2 with repeated `tenant_id` parameters that have different non-empty values, or
+  repeated `Tenant` headers that have different non-empty values, gets 400 as a malformed request. The tenant of the
+  request of a user token is its non-empty `tenant-id` claim, or the default tenant when the token has no `tenant-id`
+  claim. The tenant of the request of an M2M token on a route of ADR-0108 R2 is the first of the non-empty `tenant_id`
+  parameter, the non-empty `Tenant` header, and the default tenant. After R5 passes where applicable, a user token with
+  any non-empty `tenant_id` parameter or `Tenant` header that differs from its tenant of the request gets 403 with
+  `CALLER_TENANT_MISMATCH`. Tenants are compared byte for byte.
 - **R4** (`policy-admin`). A request to a route of ADR-0108 R2 reads and changes only the tenant configuration of its
   tenant of the request, and stores every element it writes, nested elements included, with that tenant as its tenant,
   whatever tenant its body names.
