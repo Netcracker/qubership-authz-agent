@@ -63,7 +63,14 @@ has committed, and hold a poll that has nothing new until a change or a time lim
 
 - **R1** (`policy-admin`). A collection route returns the elements of every tenant. A route that returns policy sets
   returns the top-level policy sets with the status `ACTIVE`, each with every policy set, policy, and rule it contains,
-  whatever the status of a contained policy set.
+  whatever the status of a contained policy set. A route that returns PIP declarations merges each tenant's `MAPPING`
+  declarations into one `subject.permissions` declaration with `pipType` `MAPPING`, `type` `UUID`, `cacheable` `true`,
+  and no `domain`. It merges `productMapping` and `customMapping` separately, combining nested `(attribute, value)`
+  entries across all `MAPPING` declarations of the tenant by taking the deduplicated union of their permission lists in
+  a deterministic order independent of declaration order, so no declaration replaces another's mappings. It includes
+  `productMapping` when at least one `MAPPING` declaration of the tenant has a non-empty `productMapping`, includes
+  `customMapping` when at least one has a non-null `customMapping` (preserving an empty `{}` map rather than omitting
+  it), and omits the merged declaration when neither field is included.
 - **R2** (`policy-admin`). A route that returns policy sets or obligations, given a `resource_types` parameter that is
   neither empty nor `*`, returns only the elements that apply to one of the listed resource types or to any resource
   type, and leaves out the elements that apply only to other resource types.
@@ -155,8 +162,9 @@ example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to th
 
 ### Justification
 
-Clients hold every tenant and pick one per request (R1), and read obligations by tenant, role, and resource type (R3);
-clients that predate the M2M expressions read only the role form (R4). R4 gives every expression the text that v3
+Clients hold every tenant and pick one per request, read each tenant's `MAPPING` PIP declarations merged into one
+`subject.permissions` entry (R1), and read obligations by tenant, role, and resource type (R3); clients that predate
+the M2M expressions read only the role form (R4). R4 gives every expression the text that v3
 clients already receive for it, so that a client and its tests see no change. A client that reads only the role form
 cannot evaluate a negated condition on a service account, so R13 rewrites it into the role form. A hash of the
 distributed content makes a client fetch only when what it receives has changed, and answers from the committed state
