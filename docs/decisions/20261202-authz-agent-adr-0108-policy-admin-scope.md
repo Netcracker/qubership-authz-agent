@@ -117,11 +117,11 @@ changes tenant configurations as R6 to R9 state.
 - **R7** (`policy-admin`). authz-policy-admin stores no template, and reads no policy set, PIP declaration, or
   obligation from a Kubernetes object such as a ConfigMap.
 - **R8** (`policy-admin`). authz-policy-admin adds, replaces, or removes elements of a tenant configuration only
-  while it handles a request for that tenant to a route of R2 other than a `GET` route, and it copies no element of one
-  tenant configuration into another. Creating and deleting a tenant configuration are such changes. No timer, start
-  step, or external event such as a notification from tenant-manager changes a tenant configuration. The rule does not
-  cover the import of existing tenant configurations that a later record decides, or a rewrite of stored elements into
-  another storage format that changes no response of a route of R2 or R3.
+  while it handles a request for that tenant to a route of R2 other than a `GET` or `HEAD` route, and it copies no
+  element of one tenant configuration into another. Creating and deleting a tenant configuration are such changes. No
+  timer, start step, or external event such as a notification from tenant-manager changes a tenant configuration. The
+  rule does not cover the import of existing tenant configurations that a later record decides, or a rewrite of stored
+  elements into another storage format that changes no response of a route of R2 or R3.
 - **R9** (`policy-admin`). A request to authz-policy-admin adds, replaces, or removes elements of one tenant
   configuration at most.
 
