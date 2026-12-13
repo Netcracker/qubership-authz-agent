@@ -49,7 +49,7 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
 
 ### Terms
 
-- **write**: a request that ADR-0111 allows, to a route of ADR-0108 R2 other than a `GET` route.
+- **write**: a request that ADR-0111 allows, to a route of ADR-0108 R2 other than a `GET` or `HEAD` route.
 - **stored form**: an element as authz-policy-admin stores it, after it builds the element from the fields of the
   request where the route does so.
 - **stored size**: of one or more tenant configurations, the sum of the lengths in bytes, in UTF-8, of compact JSON
@@ -77,9 +77,9 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
   finds in it an unsupported form, or marks a policy set in it as failing every evaluation, except as R17 states. A
   written top-level policy set is read whatever its status. Top-level policy sets and PIP declarations that the write
   leaves unchanged are not checked.
-- **R19** (`policy-admin`). An explicit `pipType` that is a blank string is refused with `FORMAT_INVALID` under R20.
-  Except as R17 states, a written element that the reader cannot parse gets one `ELEMENT_UNREADABLE` error under R1
-  with the reader's message, and R1, R2, R10, and R20 need not report secondary errors for that element.
+- **R19** (`policy-admin`). Except as R17 and R20 (blank `pipType`) state, a written element that the reader cannot
+  parse gets one `ELEMENT_UNREADABLE` error under R1 with the reader's message, and R1, R2, R10, and R20 need not
+  report secondary errors for that element.
 - **R2** (`policy-admin`). A write is refused when a written element reads a PIP that the tenant configuration the write
   would leave does not declare, except as R17 states.
 - **R3** (`policy-admin`). A write that removes or replaces a PIP declaration is not refused because a stored policy set
@@ -105,8 +105,7 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
   `PERMISSION_SCOPE`, or a PIP name without the `subject.` prefix, fails tree build with `ELEMENT_UNREADABLE` under R1
   and R19. Except as R17 states, authz-policy-admin refuses a write when a written PIP declaration breaks any of these
   semantic rules on its stored form:
-  - An explicit `pipType` that is a blank string is refused with `FORMAT_INVALID` rather than `ELEMENT_UNREADABLE`
-    (R19).
+  - An explicit `pipType` that is a blank string is refused with `FORMAT_INVALID` rather than `ELEMENT_UNREADABLE`.
   - `name` matches `^subject(\.[a-zA-Z_][a-zA-Z0-9_]*)+$`; `subject.permissions` and `subject.permissions.*` are
     reserved for and required on `MAPPING` declarations, and `subject.permissionScope` and `subject.permissionScope.*`
     are reserved for and required on `PERMISSION_SCOPE` declarations (`FORMAT_INVALID`).
@@ -122,10 +121,11 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
   - `GENERAL` and `FILTERED` require `url` or `beanName` to be a non-blank string (`FORMAT_INVALID`). When `url` is a
     non-blank string, authz-policy-admin enforces four URL-mode checks (`FORMAT_INVALID`), and declarations whose `url`
     is absent or a blank string skip them: `url` obeys the 2048-character and `${subject.id}`-only rules; each item of
-    `headers` (a comma-separated segment of a non-empty string, or an element of a string array), trimmed of surrounding
-    Unicode white space, is neither empty nor `authorization` or `tenant` (case-insensitive); `FILTERED` requires
-    `resourceType` to be a non-blank string; and `GENERAL` allows an absent or `null` `httpMethod` and requires any
-    non-null `httpMethod` to be exact-case `GET` or `POST`, refusing explicit `""` or any other value.
+    `headers` (a comma-separated segment of a non-empty string, an element of a string array, or a key of a JSON
+    object), trimmed of surrounding Unicode white space, is neither empty nor `authorization` or `tenant`
+    (case-insensitive); `FILTERED` requires `resourceType` to be a non-blank string; and `GENERAL` allows an absent or
+    `null` `httpMethod` and requires any non-null `httpMethod` to be exact-case `GET` or `POST`, refusing explicit `""`
+    or any other value.
   - `GENERAL` and `FILTERED` validate `requestAttributes` regardless of `url` or `beanName`. Object keys at any depth
     may not contain `${...}` placeholders (`FORMAT_INVALID`). In string values at any depth, bare `${subject}`, bare
     `${resource}`, and any `${resource.*}` not matching `^resource(\.[a-zA-Z_][a-zA-Z0-9_]*(\[(?:[0-9]+|\*)\])*)+$` are
@@ -154,8 +154,9 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
 - **R12** (`policy-admin`). A write is refused when the stored size of the tenant configuration it would leave is larger
   than 16 MiB (16777216 bytes), and larger than before the write, except as R17 states.
 - **R13** (`policy-admin`). A write is refused when, after it, any collection response affected by the write would be
-  larger than 24 MiB (25165824 bytes), and larger than before the write, except as R17 states. Concurrent writes
-  cannot commit a state that exceeds this limit by growing past it.
+  larger than 24 MiB (25165824 bytes) and larger than before the write, except as R17 states. The size of a collection
+  response is the length in bytes of the compact UTF-8 JSON body that its route serves. Concurrent writes cannot commit
+  a state that exceeds this limit by growing past it.
 - **R16** (`policy-admin`). A write is refused when, after it, the stored size of the tenant configurations of all
   tenants is larger than 64 MiB (67108864 bytes) and larger than before the write, or those configurations hold more
   than 150000 policy sets, policies, rules, and PIP declarations counted together and more than before the write. Each
