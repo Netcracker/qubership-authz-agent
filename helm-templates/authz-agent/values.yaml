@@ -87,10 +87,9 @@ MESH_ROUTES_ENABLED: true
 # deliberately used and the newest build must win on restart.
 IMAGE_PULL_POLICY: IfNotPresent
 
-# Root log level of the platform logger, rendered as LOGGING_LEVEL_ROOT, the
-# variable the logger reads logging.level.root from. debug adds a line per
-# decision on the request path and a line per tick of the policy pull; info
-# leaves both out.
+# Root log level of the platform logger, rendered as LOG_LEVEL. debug adds a
+# line per decision on the request path and a line per tick of the policy
+# pull; info leaves both out.
 LOG_LEVEL: info
 
 # authz-agent-specific runtime configuration.
@@ -282,8 +281,9 @@ AUTHZ_PAP_CLIENT_PULL_INTERVAL: 30
 # IS EMPTY is true. Nothing is logged for that, so set the URL wherever
 # entitlements-based policies are in use.
 AUTHZ_ENTITLEMENTS_URL: ''
-# Per-request timeout and retry count for the aggregator call. Same shape as
-# the AUTHZ_JWKS_HTTP_* knobs above.
+# Per-request timeout of the aggregator call, in seconds.
+# AUTHZ_ENTITLEMENTS_HTTP_RETRIES has no effect: each call to the aggregator
+# is one attempt.
 AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT: 5
 AUTHZ_ENTITLEMENTS_HTTP_RETRIES: 3
 

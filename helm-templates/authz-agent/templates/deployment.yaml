@@ -133,14 +133,19 @@ spec:
               containerPort: 8181
               protocol: TCP
           env:
-            - name: LOGGING_LEVEL_ROOT
+            - name: LOG_LEVEL
               value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_PUBLIC_ADDR
               value: "0.0.0.0:8080"
             - name: AUTHZ_HTTP_ADDR
               value: "0.0.0.0:8181"
+            # Null leaves this entry out, as it does the integer entries below,
+            # so the agent reads its default file. An empty string renders and
+            # runs the agent without providers.
+            {{- if not (kindIs "invalid" .Values.AUTHZ_TRUSTED_PROVIDERS_FILE) }}
             - name: AUTHZ_TRUSTED_PROVIDERS_FILE
               value: {{ .Values.AUTHZ_TRUSTED_PROVIDERS_FILE | quote }}
+            {{- end }}
             - name: AUTHZ_JWKS_BOOTSTRAP_REQUIRED
               value: {{ include "authz-agent.jwksBootstrapRequired" . | quote }}
             # An integer entry renders only when its value is not null. Null
