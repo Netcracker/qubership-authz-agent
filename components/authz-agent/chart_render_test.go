@@ -41,24 +41,16 @@ import (
 // read (ADR-0107 R7).
 var oneProvider = []any{map[string]any{"id": "probe", "issuer": "https://idp.example/realms/probe"}}
 
-// chartSetVariables are the variables the agent reads that the chart sets from
-// no values key of the same name: the listen addresses, which it fixes, and the
-// client-credentials settings, which it fixes or builds from
-// IDENTITY_PROVIDER_URL. No probe reaches them.
-var chartSetVariables = map[string]bool{
-	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true,
-	"AUTHZ_M2M_TOKEN_URL": true, "AUTHZ_M2M_CLIENT_ID_FILE": true, "AUTHZ_M2M_CLIENT_SECRET_FILE": true, "AUTHZ_M2M_RENEW_BEFORE_SECONDS": true,
-}
-
 // TestChart_RendersWhatTheAgentReads renders the chart with helm template and
-// checks ADR-0107 R1 against the agent. The chart sets exactly the variables
-// the agent reads, each from the values key of the same name except those in
-// chartSetVariables. For each probe of a values key that the chart schema
-// accepts, the agent builds from the rendered variable the configuration it
-// builds from the probe set by hand, or refuses both. Rendered from
-// values.yaml alone, each variable leaves the agent at its default, except the
-// address of a service, which ADR-0107 R3 lets differ and which the agent only
-// has to accept.
+// checks ADR-0107 R1 against the agent. The chart is rendered once with each
+// value of M2M_AUTH_MODE. Together these renders set exactly the variables the
+// agent reads, each from the values key of the same name except those in
+// chartSetVariables. A values key outside chartSetVariables is probed with
+// each value that the chart schema accepts, and the agent builds from the
+// rendered variable the configuration it builds from the probe set by hand, or
+// refuses both. Rendered from values.yaml alone, each variable leaves the
+// agent at its default, except the address of a service, which ADR-0107 R3
+// lets differ and which the agent only has to accept.
 // Only helm reads the chart's templates, so Go's test cache does not see a
 // change to them: run it with -count=1, as the CI job chart does.
 func TestChart_RendersWhatTheAgentReads(t *testing.T) {
@@ -66,12 +58,12 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 		t.Fatalf("this test runs helm template: %v", err)
 	}
 	c := readChart(t)
-	urls := newFeatureURLs()
+	urls := newFeatureURLs(t)
 
 	t.Run("sets the variables the agent reads from the values keys of their names", func(t *testing.T) {
 		set := map[string]bool{}
-		for _, m2m := range []bool{false, true} {
-			env, err := renderEnv(t, map[string]any{"KUBERNETES_M2M_ENABLED": m2m})
+		for _, mode := range authModes {
+			env, err := renderEnv(t, map[string]any{"M2M_AUTH_MODE": mode})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,6 +90,9 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 		accepted := make([][]probe, len(c.keys))
 		batches := 0
 		for k, key := range c.keys {
+			if chartSetVariables[key] {
+				continue
+			}
 			for _, p := range c.probes(t, key) {
 				if withProvider.schema.Validate(withProvider.with(key, p)) == nil {
 					accepted[k] = append(accepted[k], p)
@@ -157,12 +152,12 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defaults, err := loadConfig(urls.without(""))
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, name := range slices.Sorted(maps.Keys(env)) {
-			got, err := loadConfig(append(urls.without(name), name+"="+env[name]))
+			unset, err := urls.load(name)
+			if err != nil {
+				t.Fatalf("loadConfig() without %s: %v", name, err)
+			}
+			got, err := urls.load(name, name+"="+env[name])
 			if urlVariable(name) {
 				// ADR-0107 R3 lets the chart's default address of a service
 				// differ from the agent's empty one, so only a refusal fails.
@@ -171,8 +166,8 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 				}
 				continue
 			}
-			if err != nil || !reflect.DeepEqual(got, defaults) {
-				t.Errorf("the chart renders %s=%q by default, which the agent reads otherwise than an unset %s: %s (error %v), want %s", name, env[name], name, shown(got), err, shown(defaults))
+			if err != nil || !reflect.DeepEqual(got, unset) {
+				t.Errorf("the chart renders %s=%q by default, which the agent reads otherwise than an unset %s: %s (error %v), want %s", name, env[name], name, shown(got), err, shown(unset))
 			}
 		}
 		if !strings.EqualFold(env["LOG_LEVEL"], "info") {
@@ -181,47 +176,35 @@ func TestChart_RendersWhatTheAgentReads(t *testing.T) {
 	})
 }
 
-// featureURLs set each URL setting of the agent to a URL. The agent stores some
-// settings only while a URL turns their feature on, such as the timeout and
-// the retries of the entitlements PIP, so a comparison of two configurations
-// sets them.
-type featureURLs map[string]string
-
-func newFeatureURLs() featureURLs {
-	c := featureURLs{}
+// newFeatureURLs is the environment of newAgentEnv with each URL setting of
+// the agent set to a URL. The agent stores some settings only while a URL
+// turns their feature on, such as the timeout and the retries of the
+// entitlements PIP, so a comparison of two configurations sets them.
+func newFeatureURLs(t *testing.T) agentEnv {
+	t.Helper()
+	e := newAgentEnv(t)
 	for name := range agentVariables() {
 		if urlVariable(name) {
-			c[name] = "http://context:8080"
+			e.values[name] = "http://context:8080"
 		}
 	}
-	return c
+	return e
 }
 
-// without is the environment of c without the variable name.
-func (c featureURLs) without(name string) []string {
-	var env []string
-	for _, n := range slices.Sorted(maps.Keys(c)) {
-		if n != name {
-			env = append(env, n+"="+c[n])
-		}
-	}
-	return env
-}
-
-// compareRendered loads the configuration twice, with the URL settings of c
-// other than key: with key as the chart rendered it into env, and with p set
-// by hand as key. It fails unless both loads build the same configuration or
-// both refuse, and, for LOG_LEVEL, which the platform logger reads, unless the
-// chart rendered the level of p.
-func compareRendered(t *testing.T, c featureURLs, key string, p probe, env map[string]string) {
+// compareRendered loads the configuration twice, over e without key: with key
+// as the chart rendered it into env, and with p set by hand as key. It fails
+// unless both loads build the same configuration or both refuse, and, for
+// LOG_LEVEL, which the platform logger reads, unless the chart rendered the
+// level of p.
+func compareRendered(t *testing.T, e agentEnv, key string, p probe, env map[string]string) {
 	t.Helper()
 	rendered, set := env[key]
-	renderedEnv := c.without(key)
+	var renderedEnv []string
 	if set {
-		renderedEnv = append(renderedEnv, key+"="+rendered)
+		renderedEnv = []string{key + "=" + rendered}
 	}
-	got, gotErr := loadConfig(renderedEnv)
-	want, wantErr := loadConfig(append(c.without(key), p.environ(key)...))
+	got, gotErr := e.load(key, renderedEnv...)
+	want, wantErr := e.load(key, p.environ(key)...)
 	if (gotErr == nil) != (wantErr == nil) || !reflect.DeepEqual(got, want) {
 		rendering := "leaves it unset"
 		if set {

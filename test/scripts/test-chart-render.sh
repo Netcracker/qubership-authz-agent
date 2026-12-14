@@ -470,16 +470,16 @@ done
 
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
-k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set KUBERNETES_M2M_ENABLED=true)"
+k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
 if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
-  pass "the agent Pod takes the projected token under KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod does not take the projected token under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
 fi
-if [[ "${k8s_m2m}" != *"AUTHZ_M2M_TOKEN_URL"* ]]; then
-  pass "the agent Pod asks no identity provider for a token under KUBERNETES_M2M_ENABLED"
+if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
+  pass "the agent Pod asks no identity provider for a token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod still sets AUTHZ_M2M_TOKEN_URL under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
 # The token lands at /var/run/secrets/tokens/netcracker/token, where the
 # platform's charts put the netcracker-audience token and the agent reads its
@@ -491,9 +491,9 @@ else
   fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
 fi
 if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
-  pass "the agent Pod takes the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
-  fail "the agent Pod does not take the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
 # Every setting the service reads has to reach it, and the objects it reads

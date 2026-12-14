@@ -58,10 +58,13 @@ func init() {
 }
 
 func main() {
-	cfg, err := loadConfig(os.Environ())
+	cfg, err := loadConfig(os.Environ(), m2m.DefaultTokenFile)
 	if err != nil {
 		logStop("configuration: %v", err)
 		os.Exit(1)
+	}
+	if choice := cfg.tokenChoice(); choice != "" {
+		logger.Infof("authz-agent: %s", choice)
 	}
 	modules, err := policies.Modules()
 	if err != nil {

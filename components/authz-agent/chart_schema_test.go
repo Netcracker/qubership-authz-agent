@@ -22,6 +22,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,8 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
+
+	"authz-agent/components/authz-agent/internal/m2m"
 )
 
 // chartDir is the directory of the agent's chart.
@@ -323,18 +326,25 @@ var urlChecksLeftToTheAgent = []string{"has no host", "has a port outside 1 to 6
 // urlVariable reports whether loadConfig reads name as a URL setting: one whose
 // refusal ends with urlForm.
 func urlVariable(name string) bool {
-	_, err := loadConfig([]string{name + "=x"})
+	_, err := loadConfig([]string{name + "=x"}, m2m.DefaultTokenFile)
 	return err != nil && strings.HasSuffix(err.Error(), urlForm)
 }
 
 // TestLoadConfig_AgreesWithTheChartSchema checks each probe of a values key
 // that is an agent variable twice: in a whole values document against the
 // chart schema, with the library and the number type Helm uses, and as the
-// variable against loadConfig. The schema refuses what the agent refuses, and
-// accepts what the agent accepts, except a URL that the agent refuses for a
-// reason in urlChecksLeftToTheAgent.
+// variable against loadConfig, over the environment of newAgentEnv. The schema
+// refuses what the agent refuses, and accepts what the agent accepts, with two
+// exceptions. The agent may refuse a URL that the schema accepts for a reason
+// in urlChecksLeftToTheAgent. The schema may refuse a value of an enumerated
+// key that the agent accepts, and the agent then reads it as enumReading
+// states. A key in chartSetVariables is not compared with the agent. The chart
+// passes such a key in legacy only, so with M2M_AUTH_MODE set to hybrid or
+// k8s the schema accepts each of its probes: a set value is no reason to
+// refuse the render (ADR-0096 R20).
 func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 	c := readChart(t)
+	agent := newAgentEnv(t)
 	if len(c.keys) == 0 {
 		t.Fatal("no values key of the chart is a variable that loadConfig reads")
 	}
@@ -354,11 +364,30 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 				t.Errorf("%s: the chart schema checks it with %q, which no probe of this test is chosen for", key, keyword)
 			}
 		}
+		if chartSetVariables[key] {
+			for _, mode := range []string{hybridMode, k8sMode} {
+				for _, p := range c.probes(t, key) {
+					values := c.with(key, p)
+					values["M2M_AUTH_MODE"] = mode
+					if err := c.schema.Validate(values); err != nil {
+						t.Errorf("%s %v: the chart schema refuses it with M2M_AUTH_MODE=%s, where the chart does not pass the key, and a set value is no reason to refuse the render (ADR-0096 R20)\n%v", key, p, mode, err)
+					}
+				}
+			}
+			continue
+		}
 		for _, p := range c.probes(t, key) {
 			schemaErr := c.schema.Validate(c.with(key, p))
-			_, agentErr := loadConfig(p.environ(key))
+			got, agentErr := agent.load(key, p.environ(key)...)
 			switch {
 			case schemaErr != nil && agentErr == nil:
+				if as, read := enumReading(c.properties[key], p); read {
+					want, err := agent.load(key, as.environ(key)...)
+					if err != nil || !reflect.DeepEqual(got, want) {
+						t.Errorf("%s %v: loadConfig reads it as %+v, want it read as %s %v: %+v (error %v)", key, p, got, key, as, want, err)
+					}
+					continue
+				}
 				t.Errorf("%s %v: the chart schema refuses it, but loadConfig accepts it\n%v", key, p, schemaErr)
 			case schemaErr == nil && agentErr != nil:
 				if reason := leftToTheAgent(key, agentErr); reason != "" {
@@ -370,7 +399,7 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 		}
 	}
 	for _, key := range c.keys {
-		if !urlVariable(key) {
+		if !urlVariable(key) || chartSetVariables[key] {
 			continue
 		}
 		for _, reason := range urlChecksLeftToTheAgent {
@@ -379,6 +408,68 @@ func TestLoadConfig_AgreesWithTheChartSchema(t *testing.T) {
 			}
 		}
 	}
+}
+
+// agentEnv is an environment over which a test sets or unsets one variable
+// and loads the configuration. In it the agent can send either token: it holds
+// the settings of a client credentials token that the agent can use, and
+// M2M_AUTH_MODE=k8s, under which the agent sends the token in tokenFile and
+// reads no client credentials file. loadConfig thus accepts each mode that a
+// probe of M2M_AUTH_MODE sets.
+type agentEnv struct {
+	values    map[string]string
+	tokenFile string
+}
+
+func newAgentEnv(t *testing.T) agentEnv {
+	t.Helper()
+	return agentEnv{values: withK8sMode(clientCredentials(t)), tokenFile: tokenFile(t)}
+}
+
+// load is loadConfig over e without the variable name, and with the entries
+// of extra.
+func (e agentEnv) load(name string, extra ...string) (config, error) {
+	values := maps.Clone(e.values)
+	delete(values, name)
+	return loadConfig(append(environ(values), extra...), e.tokenFile)
+}
+
+// enumReading is the probe as which the agent reads p, a probe of a key whose
+// schema property is property. It applies where the property has an enum and
+// the enum leaves p out. ADR-0107 R2 reads an empty enumerated value as unset,
+// and a member written in another case as that member. The chart schema
+// accepts the members alone, as ADR-0096 R4 states for M2M_AUTH_MODE, and
+// ADR-0107 R1 lets the agent read more than the chart accepts. read is false
+// for any other probe.
+func enumReading(property map[string]any, p probe) (as probe, read bool) {
+	enum, _ := property["enum"].([]any)
+	if len(enum) == 0 || p.unset {
+		return probe{}, false
+	}
+	if p.raw == "" {
+		return probe{unset: true}, true
+	}
+	for _, member := range enum {
+		if s, ok := member.(string); ok && strings.EqualFold(p.raw, s) {
+			return stringProbe(s), true
+		}
+	}
+	return probe{}, false
+}
+
+// chartSetVariables are the variables the agent reads that the chart does not
+// take from the values key of the same name in every render, so that no probe
+// of such a key can be compared with the agent. They are the listen addresses,
+// which the chart fixes, and the client credentials settings, which it passes
+// in legacy only. Of those it fixes all but the token endpoint, which it
+// builds from IDENTITY_PROVIDER_URL where the key
+// AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty (ADR-0096 R19). In hybrid and
+// k8s the chart does not pass that key, and a set value is no reason to refuse
+// the render (R20), so the chart schema leaves its form to the agent.
+var chartSetVariables = map[string]bool{
+	"AUTHZ_PUBLIC_ADDR": true, "AUTHZ_HTTP_ADDR": true,
+	"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL": true, "AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE": true,
+	"AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE": true, "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": true,
 }
 
 // leftToTheAgent is the reason in urlChecksLeftToTheAgent for which loadConfig
