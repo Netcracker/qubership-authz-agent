@@ -72,6 +72,9 @@ services:
       # drift apart.
       AUTHZ_PAP_CLIENT_SOURCE_URL: http://authz-policy-admin:18090
       AUTHZ_PAP_CLIENT_PULL_INTERVAL: "${SVT_PAP_PULL_INTERVAL:-2}"
+      # The agent sends the token in the file mounted below, with no token
+      # endpoint on the stand (authz-agent-ADR-0096 R2).
+      M2M_AUTH_MODE: k8s
     volumes:
       - ./keycloak/trusted-providers.json:/etc/authz/trusted-providers.json:ro
       # The agent reads its own token at this path, and a static dummy there
