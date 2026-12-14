@@ -525,7 +525,7 @@ if [[ "${mesh_endpoints}" == "endpoint: 'http://authz-agent:8080'" && "${mesh}" 
 else
   fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: 'http://authz-agent:8080' alone and no prefixRewrite"
 fi
-# The agent serves the access-control check API and no decision route of its
+# The agent serves the check API and no decision route of its
 # own, so no gateway registers /access/v1/authorize.
 if [[ "${mesh}" != *"/access/v1/authorize"* ]]; then
   pass "no gateway registers /access/v1/authorize"

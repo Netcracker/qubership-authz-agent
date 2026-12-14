@@ -18,7 +18,7 @@ in ADR 0080 under `docs/decisions`.
 - `internal/m2m`: the agent's own token, obtained from the identity provider with client credentials and refreshed
   before it expires, or read from a file another party keeps current. It is sent to the policy source and published
   as `data.m2m.bearerToken` for the PIP calls.
-- `internal/legacy`: the check routes of the legacy access-control API. Each route's body and headers become the
+- `internal/legacy`: the routes of the legacy check API. Each route's body and headers become the
   input of the `authorize` decision, and the decision becomes the response shape of that route.
 - `internal/server`: the routes, on two listeners. The public surface carries the nine check routes,
   `GET /api-version`, `/health`, and `404 {"message":"not found"}` for every other path. The internal surface

@@ -233,7 +233,7 @@
       "$id": "#/properties/MESH_ROUTES_ENABLED",
       "type": "boolean",
       "title": "The MESH_ROUTES_ENABLED schema",
-      "description": "Registers the check API on the platform gateways through Mesh custom resources handled by core-operator. Set to false on a cluster without core-operator, or when access-control keeps serving these routes in the same namespace",
+      "description": "Registers the check API on the platform gateways through Mesh custom resources handled by core-operator. Set to false on a cluster without core-operator, or when another service in the same namespace keeps serving these routes",
       "default": true,
       "examples": [
         true,
@@ -454,7 +454,7 @@
       "description": "Base URL of the policy source the pull loop reads from: authz-policy-admin, installed from helm-templates/authz-policy-admin. Empty disables the pull. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "",
       "examples": [
-        "http://access-control:8080"
+        "http://authz-policy-admin:18090"
       ],
       "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
