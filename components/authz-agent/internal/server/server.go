@@ -22,7 +22,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
@@ -135,22 +135,22 @@ type HealthErrorDetails struct {
 // policies' first load is not part of it, so a liveness probe does not
 // restart a service that is still waiting for its source; /ready carries
 // that.
-func (s *Server) health(c *fiber.Ctx) error {
+func (s *Server) health(c fiber.Ctx) error {
 	if s.opts.Health == nil {
-		return c.JSON(HealthResponse{Status: "healthy"})
+		return c.JSON(HealthResponse{Status: "healthy"}, fiber.MIMEApplicationJSON)
 	}
 	report := s.opts.Health()
 	if report.Healthy {
-		return c.JSON(HealthResponse{Status: "healthy", PolicyConversion: report.Conversion})
+		return c.JSON(HealthResponse{Status: "healthy", PolicyConversion: report.Conversion}, fiber.MIMEApplicationJSON)
 	}
 	return unavailable(c, report)
 }
 
 // ready is the readiness answer: 200 {"status":"ready"} once the service
 // is healthy and the policies have loaded, 503 with the reason otherwise.
-func (s *Server) ready(c *fiber.Ctx) error {
+func (s *Server) ready(c fiber.Ctx) error {
 	if s.opts.Health == nil {
-		return c.JSON(fiber.Map{"status": "ready"})
+		return c.JSON(fiber.Map{"status": "ready"}, fiber.MIMEApplicationJSON)
 	}
 	report := s.opts.Health()
 	if !report.Healthy {
@@ -160,11 +160,11 @@ func (s *Server) ready(c *fiber.Ctx) error {
 		report.Message = "policies not loaded yet"
 		return unavailable(c, report)
 	}
-	return c.JSON(fiber.Map{"status": "ready"})
+	return c.JSON(fiber.Map{"status": "ready"}, fiber.MIMEApplicationJSON)
 }
 
 // unavailable writes the 503 body of /health and /ready.
-func unavailable(c *fiber.Ctx, report Report) error {
+func unavailable(c fiber.Ctx, report Report) error {
 	ready := true
 	return c.Status(http.StatusServiceUnavailable).JSON(HealthErrorResponse{
 		Message: report.Message,
@@ -174,28 +174,28 @@ func unavailable(c *fiber.Ctx, report Report) error {
 			Bootstrap:        report.Bootstrap,
 			PolicyConversion: report.Conversion,
 		},
-	})
+	}, fiber.MIMEApplicationJSON)
 }
 
-func apiVersion(c *fiber.Ctx) error {
+func apiVersion(c fiber.Ctx) error {
 	c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 	return c.SendString(LegacyAPIVersion)
 }
 
 // opaError writes an error body in the shape of OPA's REST API.
-func opaError(c *fiber.Ctx, status int, code, message string) error {
-	return c.Status(status).JSON(fiber.Map{"code": code, "message": message})
+func opaError(c fiber.Ctx, status int, code, message string) error {
+	return c.Status(status).JSON(fiber.Map{"code": code, "message": message}, fiber.MIMEApplicationJSON)
 }
 
 // evaluate runs the decision at segments with input. defined is false when
 // the document is undefined.
-func (s *Server) evaluate(c *fiber.Ctx, segments []string, input any) (result any, defined bool, err error) {
-	result, defined, err = s.engine.Eval(c.UserContext(), segments, input)
+func (s *Server) evaluate(c fiber.Ctx, segments []string, input any) (result any, defined bool, err error) {
+	result, defined, err = s.engine.Eval(c.Context(), segments, input)
 	if err != nil {
 		// Reported here because the caller answers 500 and reports nothing.
-		s.opts.Log.ErrorC(c.UserContext(), "decision failed path=%s: %v", strings.Join(segments, "/"), err)
+		s.opts.Log.ErrorC(c.Context(), "decision failed path=%s: %v", strings.Join(segments, "/"), err)
 		return nil, false, err
 	}
-	s.opts.Log.DebugC(c.UserContext(), "decision path=%s defined=%t", strings.Join(segments, "/"), defined)
+	s.opts.Log.DebugC(c.Context(), "decision path=%s defined=%t", strings.Join(segments, "/"), defined)
 	return result, defined, nil
 }

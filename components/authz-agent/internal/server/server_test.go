@@ -23,8 +23,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
@@ -53,7 +54,7 @@ func newApp(t *testing.T, health func() Report) (*fiber.App, *engine.Engine) {
 	if err := eng.Put(context.Background(), []string{"users"}, map[string]any{"admin": "root"}); err != nil {
 		t.Fatal(err)
 	}
-	app := fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
+	app := fiber.New(fiber.Config{Immutable: true})
 	Register(app, eng, Options{Health: health})
 	return app, eng
 }
@@ -62,8 +63,8 @@ func newApp(t *testing.T, health func() Report) (*fiber.App, *engine.Engine) {
 // returns the internal one and the public one.
 func pullServer(t *testing.T, pullNow func(context.Context) error) (internal, public *fiber.App) {
 	t.Helper()
-	internal = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
-	public = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
+	internal = fiber.New(fiber.Config{Immutable: true})
+	public = fiber.New(fiber.Config{Immutable: true})
 	Register(internal, nil, Options{PullNow: pullNow}).RegisterPublic(public)
 	return internal, public
 }
@@ -90,7 +91,7 @@ func do(t *testing.T, app *fiber.App, method, path, body string, headers map[str
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := app.Test(req, 5000)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}

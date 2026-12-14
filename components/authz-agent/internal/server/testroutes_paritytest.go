@@ -16,7 +16,7 @@
 
 package server
 
-import "github.com/gofiber/fiber/v2"
+import "github.com/gofiber/fiber/v3"
 
 // registerTestRoutes adds POST /internal/v1/pull to the internal surface. It
 // loads the policies from their source and answers 204 once they are
@@ -30,9 +30,9 @@ func registerTestRoutes(app *fiber.App, s *Server) {
 	app.Post("/internal/v1/pull", s.pullNow)
 }
 
-func (s *Server) pullNow(c *fiber.Ctx) error {
-	if err := s.opts.PullNow(c.UserContext()); err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+func (s *Server) pullNow(c fiber.Ctx) error {
+	if err := s.opts.PullNow(c.Context()); err != nil {
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": err.Error()}, fiber.MIMEApplicationJSON)
 	}
 	return c.SendStatus(fiber.StatusNoContent)
 }

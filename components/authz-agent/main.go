@@ -29,9 +29,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
-	fiberserver "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2"
-	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2/security"
+	"github.com/gofiber/fiber/v3"
+	fiberserver "github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3"
+	"github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 	// memlimit sets the Go memory limit from the container's cgroup limit in
@@ -93,9 +93,8 @@ func main() {
 	// Immutable: strings handed out by the request context must not alias the
 	// buffer the server reuses for the next request.
 	internal, err := fiberserver.New(fiber.Config{
-		Immutable:             true,
-		BodyLimit:             32 << 20,
-		DisableStartupMessage: true,
+		Immutable: true,
+		BodyLimit: 32 << 20,
 	}).WithPrometheus("/prometheus").Process()
 	if err != nil {
 		logger.Errorf("fiber: %v", err)
@@ -104,11 +103,10 @@ func main() {
 	// The public routes match the way Envoy's path matches did: exact,
 	// case-sensitive, and without a trailing slash.
 	public, err := fiberserver.New(fiber.Config{
-		Immutable:             true,
-		BodyLimit:             32 << 20,
-		StrictRouting:         true,
-		CaseSensitive:         true,
-		DisableStartupMessage: true,
+		Immutable:     true,
+		BodyLimit:     32 << 20,
+		StrictRouting: true,
+		CaseSensitive: true,
 	}).Process()
 	if err != nil {
 		logger.Errorf("fiber: %v", err)
@@ -185,7 +183,7 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 		servers.Add(1)
 		go func() {
 			defer servers.Done()
-			if err := s.app.Listener(s.socket); err != nil && ctx.Err() == nil {
+			if err := s.app.Listener(s.socket, fiber.ListenConfig{DisableStartupMessage: true}); err != nil && ctx.Err() == nil {
 				logger.Errorf("%s server on %s: %v", s.name, s.socket.Addr(), err)
 				failed.Store(true)
 				stop()

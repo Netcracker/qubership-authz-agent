@@ -22,8 +22,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/baseproviders"
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/baseproviders/xrequestid"
 	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxhelper"
@@ -73,8 +74,8 @@ func newPublicAppOver(t *testing.T, modules map[string]string, opts Options) *fi
 	if err := eng.Put(context.Background(), []string{"users"}, map[string]any{"admin": "root"}); err != nil {
 		t.Fatal(err)
 	}
-	srv := Register(fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true}), eng, opts)
-	app := fiber.New(fiber.Config{Immutable: true, StrictRouting: true, CaseSensitive: true, DisableStartupMessage: true})
+	srv := Register(fiber.New(fiber.Config{Immutable: true}), eng, opts)
+	app := fiber.New(fiber.Config{Immutable: true, StrictRouting: true, CaseSensitive: true})
 	app.Use(platformContext)
 	srv.RegisterPublic(app)
 	return app
@@ -92,7 +93,7 @@ func call(t *testing.T, app *fiber.App, method, path, body string, headers map[s
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := app.Test(req, 5000)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -119,13 +120,13 @@ func (r *contextIDs) ErrorC(ctx context.Context, _ string, _ ...any) { r.record(
 // platformContext is the middleware the platform's Fiber builder installs
 // ahead of the routes: it builds the propagated context from the headers as
 // they arrived, and copies what is propagated back into the response.
-func platformContext(c *fiber.Ctx) error {
+func platformContext(c fiber.Ctx) error {
 	headers := map[string]any{}
 	for key, value := range c.Request().Header.All() {
 		headers[string(key)] = string(value)
 	}
-	c.SetUserContext(ctxmanager.InitContext(context.Background(), headers))
-	if err := ctxhelper.AddResponsePropagatableContextData(c.UserContext(), c.Response().Header.Add); err != nil {
+	c.SetContext(ctxmanager.InitContext(context.Background(), headers))
+	if err := ctxhelper.AddResponsePropagatableContextData(c.Context(), c.Response().Header.Add); err != nil {
 		return err
 	}
 	return c.Next()
@@ -179,7 +180,7 @@ func checkResourceWithID(t *testing.T, app *fiber.App, given string) *http.Respo
 	if given != "" {
 		req.Header.Set(fiber.HeaderXRequestID, given)
 	}
-	resp, err := app.Test(req, 5000)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second, FailOnTimeout: true})
 	if err != nil {
 		t.Fatalf("POST /access/v1/check/resource: %v", err)
 	}
