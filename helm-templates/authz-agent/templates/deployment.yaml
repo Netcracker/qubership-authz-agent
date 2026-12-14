@@ -102,35 +102,59 @@ spec:
         - name: trusted-providers
           configMap:
             name: '{{ .Values.SERVICE_NAME }}-trusted-providers'
-        {{- if .Values.KUBERNETES_M2M_ENABLED }}
-        # The platform's layout for projected tokens, which its charts mount
-        # at /var/run/secrets/tokens with one directory per audience and its
-        # Go library reads from there; netcracker is the audience for M2M
-        # calls between the services of a namespace.
+        {{- $mode := include "authz-agent.m2mAuthMode" . }}
+        {{- if eq $mode "legacy" }}
+        # The client credentials of the agent's own token in legacy
+        # (authz-agent-ADR-0096 R20).
+        - name: client-credentials
+          secret:
+            secretName: '{{ .Values.SERVICE_NAME }}-client-credentials'
+            defaultMode: 292
+        {{- else }}
+        # The token the agent sends in hybrid and k8s (authz-agent-ADR-0096
+        # R20), in the platform's layout for projected tokens: one directory
+        # per audience under /var/run/secrets/tokens, and netcracker is the
+        # audience for M2M calls between the services of a namespace.
+        #
+        # The kubelet asks for a new token once the current one is older than
+        # 80% of expirationSeconds, so a 1200-second token is replaced during
+        # its last 240 seconds, and the agent, which reads the file again
+        # every 15 seconds (R22), picks the new one up while the old one is
+        # still valid (R24). The kubelet replaces the file by swapping a
+        # symbolic link, so every read finds the old token or the new one
+        # whole.
         - name: projected-tokens
           projected:
             sources:
               - serviceAccountToken:
                   path: netcracker/token
                   audience: netcracker
-                  expirationSeconds: 600
-            defaultMode: 292
-        {{- else }}
-        - name: client-credentials
-          secret:
-            secretName: '{{ .Values.SERVICE_NAME }}-client-credentials'
+                  expirationSeconds: 1200
             defaultMode: 292
         {{- end }}
         {{- if .Values.SSL_SECRET }}
-        # The CA certificates of the environment (ADR-0106 R4). The agent trusts
-        # every key of the Secret that holds PEM certificates, as the files are
-        # when its container starts. Every key is readable, and a whole-volume
-        # mount, unlike a subPath one, follows a change of the Secret.
+        # The CA certificates of the environment (ADR-0106 R4). The base
+        # image's entrypoint adds PEM certificates from .crt, .cer, and .pem
+        # files in /tmp/cert to the system trust store before the agent starts.
         - name: ssl-secret
           secret:
             secretName: '{{ .Values.SSL_SECRET }}'
             defaultMode: 292
         {{- end }}
+        # The base image's entrypoint writes to these at every start
+        # (ADR-0106 R8): the CA certificates of /tmp/cert to
+        # /usr/local/share/ca-certificates, the rebuilt trust store to
+        # /etc/ssl/certs, and, for a uid with no passwd entry, a passwd file to
+        # /app/nss. They are mounted whatever the root file system: in the image
+        # those directories are writable only by uid 10001 and the root group,
+        # and not every container runtime makes the image's VOLUMEs writable
+        # under a read-only root file system.
+        - name: ca-certificates
+          emptyDir: {}
+        - name: certs
+          emptyDir: {}
+        - name: nss
+          emptyDir: {}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
           image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'
@@ -143,14 +167,19 @@ spec:
               containerPort: 8181
               protocol: TCP
           env:
-            - name: LOGGING_LEVEL_ROOT
+            - name: LOG_LEVEL
               value: {{ .Values.LOG_LEVEL | quote }}
             - name: AUTHZ_PUBLIC_ADDR
               value: "0.0.0.0:8080"
             - name: AUTHZ_HTTP_ADDR
               value: "0.0.0.0:8181"
+            # Null leaves this entry out, as it does the integer entries below,
+            # so the agent reads its default file. An empty string renders and
+            # runs the agent without providers.
+            {{- if not (kindIs "invalid" .Values.AUTHZ_TRUSTED_PROVIDERS_FILE) }}
             - name: AUTHZ_TRUSTED_PROVIDERS_FILE
               value: {{ .Values.AUTHZ_TRUSTED_PROVIDERS_FILE | quote }}
+            {{- end }}
             - name: AUTHZ_JWKS_BOOTSTRAP_REQUIRED
               value: {{ include "authz-agent.jwksBootstrapRequired" . | quote }}
             # An integer entry renders only when its value is not null. Null
@@ -178,18 +207,18 @@ spec:
             - name: AUTHZ_PAP_CLIENT_PULL_INTERVAL
               value: {{ .Values.AUTHZ_PAP_CLIENT_PULL_INTERVAL | int64 | quote }}
             {{- end }}
-            {{- if not .Values.KUBERNETES_M2M_ENABLED }}
-            # Client credentials: the service obtains its M2M token itself
-            # and refreshes it before it expires. printf would render an unset
-            # IDENTITY_PROVIDER_URL as %!s(<nil>); with default "" it renders
-            # as an empty prefix.
-            - name: AUTHZ_M2M_TOKEN_URL
-              value: {{ printf "%s/auth/realms/cloud-common/protocol/openid-connect/token" (.Values.IDENTITY_PROVIDER_URL | default "") | quote }}
-            - name: AUTHZ_M2M_CLIENT_ID_FILE
+            - name: M2M_AUTH_MODE
+              value: {{ $mode | quote }}
+            {{- if eq $mode "legacy" }}
+            # The agent's client credentials token (authz-agent-ADR-0096 R19,
+            # R20), with the files of the Secret mounted at /etc/secret.
+            - name: AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL
+              value: {{ include "authz-agent.clientCredentialsTokenURL" . | quote }}
+            - name: AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE
               value: /etc/secret/username
-            - name: AUTHZ_M2M_CLIENT_SECRET_FILE
+            - name: AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE
               value: /etc/secret/password
-            - name: AUTHZ_M2M_RENEW_BEFORE_SECONDS
+            - name: AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS
               value: "60"
             {{- end }}
             - name: AUTHZ_ENTITLEMENTS_URL
@@ -212,13 +241,15 @@ spec:
             - name: trusted-providers
               mountPath: /etc/authz
               readOnly: true
-            {{- if .Values.KUBERNETES_M2M_ENABLED }}
-            - name: projected-tokens
-              mountPath: /var/run/secrets/tokens
-              readOnly: true
-            {{- else }}
+            {{- if eq $mode "legacy" }}
             - name: client-credentials
               mountPath: /etc/secret
+              readOnly: true
+            {{- else }}
+            # A directory, not a subPath: the kubelet replaces the token only
+            # in a directory mount.
+            - name: projected-tokens
+              mountPath: /var/run/secrets/tokens
               readOnly: true
             {{- end }}
             {{- if .Values.SSL_SECRET }}
@@ -226,14 +257,12 @@ spec:
               mountPath: /tmp/cert
               readOnly: true
             {{- end }}
-          # The pause gives the Service time to drop the Pod from its endpoints
-          # before the agent gets SIGTERM and stops accepting connections. The
-          # pause takes 10 seconds and the agent's shutdown up to 10 more, so
-          # both fit in the default grace period of 30 seconds.
-          lifecycle:
-            preStop:
-              exec:
-                command: ["sleep", "10"]
+            - name: ca-certificates
+              mountPath: /usr/local/share/ca-certificates
+            - name: certs
+              mountPath: /etc/ssl/certs
+            - name: nss
+              mountPath: /app/nss
           # /health answers once the trusted providers meet the bootstrap
           # rules, and /ready once the policies have loaded as well, so a Pod
           # waiting for its policy source is held out of the Service instead
@@ -264,8 +293,9 @@ spec:
               ephemeral-storage: '{{ .Values.AUTHZ_AGENT_EPHEMERAL_STORAGE_LIMIT }}'
           securityContext:
             allowPrivilegeEscalation: false
-            # Read-only on Kubernetes only, as on the platform's charts: the
-            # container writes nothing to its file system.
+            # Read-only on Kubernetes only, as on the platform's charts. The
+            # base image's entrypoint writes only to the ca-certificates, certs,
+            # and nss volumes, and the agent writes nothing.
             readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
             seccompProfile:
               type: RuntimeDefault

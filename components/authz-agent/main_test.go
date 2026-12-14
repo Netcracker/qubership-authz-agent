@@ -15,24 +15,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
+	"errors"
 	"fmt"
-	"go/version"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,7 +33,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/engine"
@@ -103,7 +96,7 @@ func TestNewPuller_ReturnsWhileTheTokenSourceRunsUntilCtxEnds(t *testing.T) {
 		eng := newEngine(t)
 		file := filepath.Join(t.TempDir(), "token")
 		writeToken(t, file, "first")
-		cfg := config{M2M: m2m.Config{TokenFile: file, WatchInterval: time.Second}}
+		cfg := config{M2M: m2m.Config{Origin: m2m.FromFile, TokenFile: file, WatchInterval: time.Second}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
@@ -161,7 +154,7 @@ func TestNewPuller_FetchesWithTheTokenFromTheFile(t *testing.T) {
 	writeToken(t, file, "agent-token")
 	cfg := config{
 		Pull: pull.Config{SourceURL: policySource.URL, Interval: time.Hour},
-		M2M:  m2m.Config{TokenFile: file},
+		M2M:  m2m.Config{Origin: m2m.FromFile, TokenFile: file},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -198,176 +191,185 @@ func m2mToken(t *testing.T, eng *engine.Engine) string {
 	return token
 }
 
-// TestGet: a variable set to the empty string is returned as the empty
-// string, where configloader alone would fall back to the default; an
-// unset variable takes the default, and a set one is returned as set.
-func TestGet(t *testing.T) {
-	t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "")
-	if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "" {
-		t.Errorf("get() with the variable empty = %q, want empty", got)
-	}
-	if got := get("authz.trusted.providers.unset", "fallback"); got != "fallback" {
-		t.Errorf("get() with the variable unset = %q, want the fallback", got)
-	}
-	t.Setenv("AUTHZ_TRUSTED_PROVIDERS_FILE", "/p.json")
-	// init read the environment before t.Setenv; a fresh Init sees the value.
-	configloader.Init(configloader.EnvPropertySource())
-	if got := get("authz.trusted.providers.file", authn.DefaultFile); got != "/p.json" {
-		t.Errorf("get() with the variable set = %q, want /p.json", got)
-	}
-}
-
-// rootsProbeDir names the variable that makes
-// [TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart] run as the child it starts,
-// with the test's directory as its value.
-const rootsProbeDir = "AUTHZ_AGENT_TEST_ROOTS_DIR"
-
-// TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart: the child is this test binary,
-// so the package's init runs with the child's SSL_CERT_DIR, and the child writes
-// a second CA there only after init has returned. A third CA sits in the
-// directory from the start in DER, which the agent does not read.
-func TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart(t *testing.T) {
-	if dir := os.Getenv(rootsProbeDir); dir != "" {
-		verifyAfterALateCA(dir)
+// The agent runs as a child process of this test binary, which calls main
+// when TEST_RUN_AGENT_MAIN is 1. Its AUTHZ_TRUSTED_PROVIDERS_FILE is empty,
+// so it fetches no keys before it opens its listeners, and its client
+// credentials settings let it start in legacy.
+func TestStart_StopsAndNamesTheVariable(t *testing.T) {
+	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
+		main()
 		return
 	}
-	// Go reads SSL_CERT_FILE and SSL_CERT_DIR on macOS and Windows only from
-	// Go 1.27 on, under the GODEBUG setting below.
-	goVersion, _, _ := strings.Cut(runtime.Version(), " ")
-	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && version.Compare(goVersion, "go1.27") < 0 {
-		t.Skipf("%s on %s reads no roots from SSL_CERT_FILE or SSL_CERT_DIR", runtime.Version(), runtime.GOOS)
+	busy := busyAddress(t)
+	for _, tt := range []struct {
+		name  string
+		env   []string
+		level string
+		want  string
+	}{
+		{"an invalid value at the default log level", []string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s"}, "",
+			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
+		{"an invalid value at the log level fatal", []string{"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s"}, "fatal",
+			`configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036`},
+		{"a setting in lower case", []string{"authz_pap_client_pull_interval=2s"}, "",
+			`configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL`},
+		{"a setting in lower case at the log level fatal", []string{"authz_pap_client_pull_interval=2s"}, "fatal",
+			`configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL`},
+		{"a public address in use at the default log level", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "",
+			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
+		{"a public address in use at the log level fatal", []string{"AUTHZ_PUBLIC_ADDR=" + busy}, "fatal",
+			`public listener on AUTHZ_PUBLIC_ADDR="` + busy + `": `},
+		{"an internal address in use at the log level fatal", []string{"AUTHZ_HTTP_ADDR=" + busy}, "fatal",
+			`internal listener on AUTHZ_HTTP_ADDR="` + busy + `": `},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_StopsAndNamesTheVariable$")
+			agent.Env = append(childEnvironment(), "TEST_RUN_AGENT_MAIN=1", "LOG_LEVEL="+tt.level,
+				"AUTHZ_HTTP_ADDR=127.0.0.1:0", "AUTHZ_PUBLIC_ADDR=127.0.0.1:0", "AUTHZ_TRUSTED_PROVIDERS_FILE=")
+			agent.Env = append(agent.Env, tt.env...)
+			agent.Env = append(agent.Env, environ(clientCredentials(t))...)
+			out, err := agent.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Errorf("the agent with %v ended with %v, want exit status 1", tt.env, err)
+			}
+			if !strings.Contains(string(out), tt.want) {
+				t.Errorf("the agent's output lacks %q:\n%s", tt.want, out)
+			}
+		})
 	}
-	dir := t.TempDir()
-	certDir := filepath.Join(dir, "cert")
-	if err := os.Mkdir(certDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeCAAndLeaf(t, filepath.Join(certDir, "at-start.crt"), filepath.Join(dir, "at-start-leaf.pem"))
-	writeCAAndLeaf(t, filepath.Join(dir, "late.crt"), filepath.Join(dir, "late-leaf.pem"))
-	derCA := filepath.Join(certDir, "der.crt")
-	writeCAAndLeaf(t, derCA, filepath.Join(dir, "der-leaf.pem"))
-	toDER(t, derCA)
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// The agent runs as a child process, as in TestStart_StopsAndNamesTheVariable,
+// with a token endpoint that issues the token client-credentials-token. A test
+// on the host cannot write the agent's token file without root, so the modes
+// that send its content run end to end elsewhere or nowhere: k8s only in the
+// SVT stand, whose workflow runs when someone starts it by hand, and hybrid
+// with the file present nowhere. The tests of loadConfig cover the choice of
+// the file, and those of package m2m its reads.
+func TestStart_SendsTheClientCredentialsTokenOnThePolicyPull(t *testing.T) {
+	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
+		main()
+		return
+	}
+	for _, mode := range []string{"legacy", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			authorization, output := runAgent(t, "^TestStart_SendsTheClientCredentialsTokenOnThePolicyPull$", "M2M_AUTH_MODE="+mode)
+			if want := "Bearer client-credentials-token"; authorization != want {
+				t.Errorf("Authorization of the policy pull with M2M_AUTH_MODE=%s = %q, want %q; the agent's output:\n%s",
+					mode, authorization, want, output)
+			}
+		})
+	}
+}
+
+// In hybrid nothing in the deployment shows which token the agent sends, so
+// the agent logs its choice once at the start.
+func TestStart_LogsTheTokenThatHybridChooses(t *testing.T) {
+	if os.Getenv("TEST_RUN_AGENT_MAIN") == "1" {
+		main()
+		return
+	}
+	_, output := runAgent(t, "^TestStart_LogsTheTokenThatHybridChooses$", "M2M_AUTH_MODE=hybrid")
+	want := "M2M_AUTH_MODE is hybrid and no file is present at /var/run/secrets/tokens/netcracker/token, " +
+		"so the agent sends its client credentials token from "
+	if !strings.Contains(output, want) {
+		t.Errorf("the agent's output with M2M_AUTH_MODE=hybrid lacks %q:\n%s", want, output)
+	}
+}
+
+// runAgent runs main in a child process of the test that run names, with env
+// added to its environment, free listen addresses, a policy source that
+// records Authorization, and the client credentials of a token endpoint that
+// issues client-credentials-token. It stops the child at the first request for
+// the policy sets, or after 20 seconds, and returns the Authorization of that
+// request, "" where none arrived, and the child's output. A file at the agent's
+// token file would make hybrid send its content, so runAgent skips the test
+// where one is present.
+func runAgent(t *testing.T, run string, env ...string) (authorization, output string) {
+	t.Helper()
+	if present, _ := m2m.Present(m2m.DefaultTokenFile); present {
+		t.Skipf("%s is present on this host, so the agent would read it", m2m.DefaultTokenFile)
+	}
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"client-credentials-token","expires_in":300}`))
+	}))
+	defer idp.Close()
+	pulled := make(chan string, 1)
+	policySource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/access/v3/config/policySets" {
+			select {
+			case pulled <- r.Header.Get("Authorization"):
+			default:
+			}
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer policySource.Close()
+	credentials := clientCredentials(t)
+	credentials["AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"] = idp.URL
+
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInit_TrustsOnlyTheCAsInSSLCertDirAtStart$")
-	// The GODEBUG setting makes macOS and Windows read the two variables as
-	// Linux does, where the module's go version alone would not.
-	child.Env = append(os.Environ(), rootsProbeDir+"="+dir, "GODEBUG=x509sslcertoverrideplatform=1",
-		"SSL_CERT_FILE="+filepath.Join(dir, "no-bundle.crt"), "SSL_CERT_DIR="+certDir)
-	out, err := child.CombinedOutput()
-	if err != nil {
-		t.Fatalf("child: %v\n%s", err, out)
+	agent := exec.CommandContext(ctx, os.Args[0], "-test.run="+run)
+	agent.Env = append(childEnvironment(), "TEST_RUN_AGENT_MAIN=1", "AUTHZ_HTTP_ADDR=127.0.0.1:0",
+		"AUTHZ_PUBLIC_ADDR=127.0.0.1:0", "AUTHZ_TRUSTED_PROVIDERS_FILE=", "AUTHZ_PAP_CLIENT_SOURCE_URL="+policySource.URL)
+	agent.Env = append(agent.Env, env...)
+	agent.Env = append(agent.Env, environ(credentials)...)
+	var out bytes.Buffer
+	agent.Stdout, agent.Stderr = &out, &out
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
 	}
-	if want := "at-start-leaf.pem: verified\n"; !strings.Contains(string(out), want) {
-		t.Errorf("a leaf of the CA in SSL_CERT_DIR at start: output\n%s\nlacks %q", out, want)
+	select {
+	case authorization = <-pulled:
+	case <-time.After(20 * time.Second):
 	}
-	if want := "late-leaf.pem: x509: certificate signed by unknown authority"; !strings.Contains(string(out), want) {
-		t.Errorf("a leaf of the CA written into SSL_CERT_DIR after init: output\n%s\nlacks %q", out, want)
-	}
-	if want := "der-leaf.pem: x509: certificate signed by unknown authority"; !strings.Contains(string(out), want) {
-		t.Errorf("a leaf of the CA in SSL_CERT_DIR in DER: output\n%s\nlacks %q", out, want)
-	}
+	cancel()
+	_ = agent.Wait()
+	return authorization, out.String()
 }
 
-// verifyAfterALateCA copies late.crt from dir into SSL_CERT_DIR and prints, for
-// each leaf in dir, the result of verifying it against the system roots.
-func verifyAfterALateCA(dir string) {
-	ca, err := os.ReadFile(filepath.Join(dir, "late.crt"))
-	if err == nil {
-		err = os.WriteFile(filepath.Join(os.Getenv("SSL_CERT_DIR"), "late.crt"), ca, 0o644)
-	}
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
-	for _, name := range []string{"at-start-leaf.pem", "late-leaf.pem", "der-leaf.pem"} {
-		result := "verified"
-		if err := verifyLeaf(filepath.Join(dir, name)); err != nil {
-			result = err.Error()
+// childEnvironment is the environment of this test process without the
+// variables that the agent or the platform logger can read: every variable
+// whose name starts with authz., log.level, or logging.level once folded as
+// configloader folds it, to lower case with dots for underscores, and
+// M2M_AUTH_MODE in any case.
+func childEnvironment() []string {
+	var kept []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		key := strings.ReplaceAll(strings.ToLower(name), "_", ".")
+		if strings.HasPrefix(key, "authz.") || strings.HasPrefix(key, "log.level") || strings.HasPrefix(key, "logging.level") ||
+			key == "m2m.auth.mode" {
+			continue
 		}
-		fmt.Printf("%s: %s\n", name, result)
+		kept = append(kept, entry)
 	}
+	return kept
 }
 
-// verifyLeaf verifies the PEM certificate in file against the system roots.
-func verifyLeaf(file string) error {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return fmt.Errorf("%s holds no PEM block", file)
-	}
-	leaf, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return err
-	}
-	_, err = leaf.Verify(x509.VerifyOptions{})
-	return err
-}
-
-// writeCAAndLeaf writes a new CA certificate to caFile and a server certificate
-// that the CA signed to leafFile, both in PEM and valid for an hour either side
-// of now.
-func writeCAAndLeaf(t *testing.T, caFile, leafFile string) {
-	t.Helper()
-	now := time.Now()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caTemplate := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: filepath.Base(caFile)},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "server.test"},
-		DNSNames:     []string{"server.test"},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for file, der := range map[string][]byte{caFile: caDER, leafFile: leafDER} {
-		if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// toDER rewrites the PEM certificate in file as DER.
-func toDER(t *testing.T, file string) {
-	t.Helper()
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		t.Fatalf("%s holds no PEM block", file)
-	}
-	if err := os.WriteFile(file, block.Bytes, 0o644); err != nil {
-		t.Fatal(err)
+func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
+	saved := logger.GetLevel()
+	t.Cleanup(func() { logger.SetLevel(saved) })
+	for _, tt := range []struct {
+		name      string
+		level     logging.Lvl
+		wantLevel logging.Lvl
+	}{
+		{"fatal is raised to error", logging.LvlCrit, logging.LvlError},
+		{"error stays error", logging.LvlError, logging.LvlError},
+		{"debug stays debug", logging.LvlDebug, logging.LvlDebug},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logger.SetLevel(tt.level)
+			logStop("logStop test line")
+			if got := logger.GetLevel(); got != tt.wantLevel {
+				t.Errorf("logger level after logStop() at %v = %v, want %v", tt.level, got, tt.wantLevel)
+			}
+		})
 	}
 }
 

@@ -470,16 +470,16 @@ done
 
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
-k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set KUBERNETES_M2M_ENABLED=true)"
+k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
 if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
-  pass "the agent Pod takes the projected token under KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod does not take the projected token under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
 fi
-if [[ "${k8s_m2m}" != *"AUTHZ_M2M_TOKEN_URL"* ]]; then
-  pass "the agent Pod asks no identity provider for a token under KUBERNETES_M2M_ENABLED"
+if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
+  pass "the agent Pod asks no identity provider for a token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod still sets AUTHZ_M2M_TOKEN_URL under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
 # The token lands at /var/run/secrets/tokens/netcracker/token, where the
 # platform's charts put the netcracker-audience token and the agent reads its
@@ -491,9 +491,9 @@ else
   fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
 fi
 if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
-  pass "the agent Pod takes the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
-  fail "the agent Pod does not take the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
 # Every setting the service reads has to reach it, and the objects it reads
@@ -516,34 +516,6 @@ for volume in "authz-agent-trusted-providers" "authz-agent-client-credentials"; 
   fi
 done
 
-# SSL_SECRET names the Secret that the agent Pod mounts read-only at /tmp/cert
-# (ADR-0106 R4). The volume is not optional, so a missing Secret keeps the Pod
-# from starting, and every key is readable. The Pod template carries
-# CERTIFICATE_BUNDLE_MD5SUM in the variable CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM
-# (R7), so an upgrade that passes a new MD5 recreates the Pods. The default
-# renders none of it: no ssl-secret volume, nothing at /tmp/cert, and no such
-# variable. Neither render sets SSL_CERT_FILE or SSL_CERT_DIR (R5), which the
-# image sets.
-ca_deployment="$(deployment_of --set SSL_SECRET=corporate-ca --set CERTIFICATE_BUNDLE_MD5SUM=0123456789abcdef0123456789abcdef)"
-ca_default="$(deployment_of)"
-ca_volume="$(grep -B1 -E '^ +mountPath: /tmp/cert$' <<<"${ca_deployment}" | awk '$1 == "-" && $2 == "name:" {print $3}' || true)"
-ca_entries="$(grep -A4 -E "^ +- name: ${ca_volume:-none}\$" <<<"${ca_deployment}" || true)"
-ca_md5="$(grep -A1 -E "^ +- name: 'CERTIFICATE_BUNDLE_corporate-ca_MD5SUM'\$" <<<"${ca_deployment}" | awk '$1 == "value:" {print $2}' || true)"
-ca_summary="secret=$(awk '$1 == "secretName:" {print $2}' <<<"${ca_entries}") readOnly=$(awk '$1 == "readOnly:" {print $2}' <<<"${ca_entries}") optional=$(awk '$1 == "optional:" {print $2}' <<<"${ca_entries}" | grep . || echo none) mode=$(awk '$1 == "defaultMode:" {print $2}' <<<"${ca_entries}") md5=${ca_md5:-none} default=$(grep -c -E 'ssl-secret|/tmp/cert|CERTIFICATE_BUNDLE_' <<<"${ca_default}" || true) ssl_cert_env=$(grep -c SSL_CERT_ <<<"${ca_deployment}${ca_default}" || true)"
-if [[ "${ca_summary}" == "secret='corporate-ca' readOnly=true optional=none mode=292 md5='0123456789abcdef0123456789abcdef' default=0 ssl_cert_env=0" ]]; then
-  pass "SSL_SECRET mounts the named Secret read-only, required, and readable at /tmp/cert and sets CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM, the default does neither, and no render sets SSL_CERT_FILE or SSL_CERT_DIR"
-else
-  fail "SSL_SECRET renders ${ca_summary}, expected secret='corporate-ca' readOnly=true optional=none mode=292 md5='0123456789abcdef0123456789abcdef' default=0 ssl_cert_env=0"
-fi
-
-# The agent's container pauses 10 seconds before it gets SIGTERM, so the
-# Service drops the Pod from its endpoints while the agent still serves.
-prestop_of() { deployment_of "$@" | sed -n '/^          lifecycle:/,/^          [a-zA-Z#]/p' | sed '$d'; }
-expect_block prestop_of "the agent's container pauses 10 seconds in preStop" '          lifecycle:
-            preStop:
-              exec:
-                command: ["sleep", "10"]'
-
 # Every gateway route ends on the public port and reaches it under the path the
 # caller sent: a gateway publishes nothing on the internal port.
 mesh="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --show-only templates/mesh-routes.yaml 2>&1 || true)"
@@ -553,7 +525,7 @@ if [[ "${mesh_endpoints}" == "endpoint: 'http://authz-agent:8080'" && "${mesh}" 
 else
   fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: 'http://authz-agent:8080' alone and no prefixRewrite"
 fi
-# The agent serves the access-control check API and no decision route of its
+# The agent serves the check API and no decision route of its
 # own, so no gateway registers /access/v1/authorize.
 if [[ "${mesh}" != *"/access/v1/authorize"* ]]; then
   pass "no gateway registers /access/v1/authorize"
@@ -988,38 +960,75 @@ fi
 
 # ── Log level ────────────────────────────────────────────────────────────
 #
-# Both services log through the platform logger, which resolves its root level
-# from logging.level.root, and LOGGING_LEVEL_ROOT is the variable that sets
-# that property. Without this env entry the level could only be changed by
-# editing the Deployment, so what the charts have to render is the variable,
-# under the name the logger reads, on both services.
+# Both services log through the platform logger, which reads the root level
+# from LOGGING_LEVEL_ROOT or, where that is unset or empty, from LOG_LEVEL.
+# Without this env entry the level could only be changed by editing the
+# Deployment. The agent's chart renders the level as LOG_LEVEL, the name the
+# agent checks (ADR-0107 R5); the stub's chart renders LOGGING_LEVEL_ROOT.
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
-  rendered="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT)"
+  variable=LOGGING_LEVEL_ROOT
+  if [[ "${chart}" == "${CHART_DIR}" ]]; then
+    variable=LOG_LEVEL
+  fi
+  rendered="$(env_value_of "${chart}" "${variable}")"
   if [[ "${rendered}" == "info" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT info by default"
+    pass "${name} renders ${variable} info by default"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${rendered}', expected info"
+    fail "${name} renders ${variable} '${rendered}', expected info"
   fi
 
-  raised="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT --set LOG_LEVEL=debug)"
+  raised="$(env_value_of "${chart}" "${variable}" --set LOG_LEVEL=debug)"
   if [[ "${raised}" == "debug" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT from LOG_LEVEL"
+    pass "${name} renders ${variable} from LOG_LEVEL"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${raised}' for LOG_LEVEL=debug, expected debug"
+    fail "${name} renders ${variable} '${raised}' for LOG_LEVEL=debug, expected debug"
   fi
 
   # A level the logger does not parse leaves it at info, which reads in
   # production as a level that was set and did nothing; the schema refuses it
-  # at install time instead.
-  for bad_level in verbose ""; do
+  # at install time instead. The agent reads a level without regard to case,
+  # and an empty one as info, so its chart accepts both (ADR-0107 R1); the
+  # stub's chart refuses the empty level.
+  bad_levels=(verbose)
+  good_levels=(INFO "")
+  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
+    bad_levels=(verbose "")
+    good_levels=()
+  fi
+  for bad_level in "${bad_levels[@]}"; do
     if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${bad_level}" >/dev/null 2>&1; then
       fail "${name} accepted LOG_LEVEL '${bad_level}', which the logger does not parse"
     else
       pass "${name} refuses LOG_LEVEL '${bad_level}'"
     fi
   done
+  for good_level in ${good_levels[@]+"${good_levels[@]}"}; do
+    if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${good_level}" >/dev/null 2>&1; then
+      pass "${name} accepts LOG_LEVEL '${good_level}'"
+    else
+      fail "${name} refused LOG_LEVEL '${good_level}', which the agent reads"
+    fi
+  done
 done
+
+# The agent's chart sets no variable the platform logger reads other than
+# LOG_LEVEL (ADR-0107 R5). The logger reads a variable whose name, lower-cased
+# with each underscore read as a dot, is log.level or begins with log.level.
+# or logging.level., such as LOGGING_LEVEL_ROOT.
+logger_variables="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  | awk '$1 == "-" && $2 == "name:" {
+      name = $3
+      gsub(/["\047]/, "", name)
+      folded = tolower(name)
+      gsub(/_/, ".", folded)
+      if (folded == "log.level" || folded ~ /^log\.level\./ || folded ~ /^logging\.level\./) print name
+    }' | sort -u | paste -sd ' ' -)"
+if [[ "${logger_variables}" == "LOG_LEVEL" ]]; then
+  pass "authz-agent sets LOG_LEVEL and no other variable the logger reads"
+else
+  fail "authz-agent sets the logger variables '${logger_variables}', expected LOG_LEVEL alone"
+fi
 
 # ── Test-stand pip-stub resources ────────────────────────────────────────
 #

@@ -5,7 +5,7 @@
 # helm-templates/authz-policy-admin (authz-agent-ADR-0073). The build context is
 # the repository root, like the other images.
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -26,8 +26,4 @@ USER 10001:10001
 
 EXPOSE 18090
 
-# The binary is the entrypoint. The stub calls no HTTPS server, so it needs no
-# trust store from the base image's entrypoint, and it gets SIGTERM with no
-# delay: its single Pod is recreated by every rollout, so no other Pod takes
-# its requests meanwhile.
-ENTRYPOINT ["/usr/local/bin/authz-policy-admin"]
+CMD ["authz-policy-admin"]
