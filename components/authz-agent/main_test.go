@@ -28,7 +28,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
 
 	"authz-agent/components/authz-agent/internal/authn"
@@ -213,7 +213,7 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 	var finished atomic.Bool
 	handling := make(chan struct{})
 	app := fiber.New()
-	app.Get("/slow", func(c *fiber.Ctx) error {
+	app.Get("/slow", func(c fiber.Ctx) error {
 		close(handling)
 		// Still in the handler when the shutdown starts, as a bulk check of
 		// 3000 resources or one waiting on a PIP would be.
@@ -320,7 +320,7 @@ func TestServe_FailsOnAnAddressInUse(t *testing.T) {
 func TestServe_ServesBothSurfacesUntilShutdown(t *testing.T) {
 	apps := map[string]*fiber.App{"public": fiber.New(), "internal": fiber.New()}
 	for name, app := range apps {
-		app.Get("/surface", func(c *fiber.Ctx) error { return c.SendString(name) })
+		app.Get("/surface", func(c fiber.Ctx) error { return c.SendString(name) })
 	}
 	cfg := config{PublicAddr: freeAddress(t), Addr: freeAddress(t)}
 	ctx, cancel := context.WithCancel(context.Background())

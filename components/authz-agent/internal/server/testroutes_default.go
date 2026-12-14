@@ -16,7 +16,7 @@
 
 package server
 
-import "github.com/gofiber/fiber/v2"
+import "github.com/gofiber/fiber/v3"
 
 // registerTestRoutes adds no route. POST /internal/v1/pull exists only in a
 // build with the paritytest tag.
