@@ -85,7 +85,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "${work}/ca.key" -out "${work}
   -subj "/CN=authz-agent image-ca test CA" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -keyout "${work}/tls/tls.key" -out "${work}/tls/tls.csr" -subj "/CN=jwks" 2>/dev/null
 printf 'subjectAltName=DNS:jwks\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' >"${work}/tls.ext"
-openssl x509 -req -in "${work}/tls.csr" -CA "${work}/ca.crt" -CAkey "${work}/ca.key" -CAcreateserial \
+openssl x509 -req -in "${work}/tls/tls.csr" -CA "${work}/ca.crt" -CAkey "${work}/ca.key" -CAcreateserial \
   -out "${work}/tls/tls.crt" -days 1 -extfile "${work}/tls.ext" 2>/dev/null
 
 # A JWKS with the public key of a separate RSA signing key.
