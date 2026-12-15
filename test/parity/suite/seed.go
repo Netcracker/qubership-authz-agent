@@ -81,8 +81,10 @@ func WipeDomain(ctx context.Context, cfg Config, domain string) error {
 }
 
 // SeedDomain bulk-loads the given fixture tree into the target domain. The FS
-// may contain simplified smoke fixtures, simplified suite fixtures, and/or the
-// regular full-policy pack under policies/regular/*.json.
+// may contain simplified smoke fixtures, simplified suite fixtures, the
+// imported policy-set pack under policies/import/*.json (used by the
+// authz-agent profile), and/or the regular full-policy pack under
+// policies/regular/*.json (used by the legacy profile).
 func SeedDomain(ctx context.Context, cfg Config, domain string, fixtureRoot fs.FS) error {
 	return NewDomainSeeder(cfg, nil).SeedDomain(ctx, domain, fixtureRoot)
 }
@@ -272,7 +274,7 @@ func (ds *authzAgentInternalSeeder) WipeDomain(ctx context.Context, domain strin
 }
 
 func (ds *authzAgentInternalSeeder) SeedDomain(ctx context.Context, domain string, fixtureRoot fs.FS) error {
-	policyFixtures, pipList, regular, err := loadAuthzInternalFixturePayloads(fixtureRoot)
+	policyFixtures, pipList, regular, importedSets, err := loadAuthzInternalFixturePayloads(fixtureRoot)
 	if err != nil {
 		return err
 	}
@@ -294,24 +296,46 @@ func (ds *authzAgentInternalSeeder) SeedDomain(ctx context.Context, domain strin
 			return fmt.Errorf("seed policies: %w", err)
 		}
 	}
+	if len(importedSets) > 0 {
+		sets := make([]map[string]any, len(importedSets))
+		for i, src := range importedSets {
+			copied := make(map[string]any, len(src)+1)
+			for k, v := range src {
+				copied[k] = v
+			}
+			copied["domain"] = domain
+			sets[i] = copied
+		}
+		if err := ds.postACStub(ctx, "/access/v1/config/import", sets); err != nil {
+			return fmt.Errorf("seed imported policy sets: %w", err)
+		}
+	}
 	if len(regular) > 0 {
 		fmt.Printf("[paritysuite] authz-agent seeder: skipped %d regular full-policy fixture(s) under policies/regular\n", len(regular))
 	}
 	return awaitPull(ctx)
 }
 
-// simplifiedPath builds access-control's simplified-policy path for a domain.
+// simplifiedPath builds the simplified-policy path for a domain.
 // The stub serves these paths verbatim, so this seeder and
 // legacyPapSeeder address the same URLs.
 func simplifiedPath(kind, domain string) string {
 	return "/access/v1/simplifiedPolicies/" + kind + "/" + url.PathEscape(domain)
 }
 
-func (ds *authzAgentInternalSeeder) putACStub(ctx context.Context, path string, payload any) error {
+func (ds *authzAgentInternalSeeder) putACStub(ctx context.Context, endpointPath string, payload any) error {
+	return ds.sendACStub(ctx, http.MethodPut, endpointPath, payload)
+}
+
+func (ds *authzAgentInternalSeeder) postACStub(ctx context.Context, endpointPath string, payload any) error {
+	return ds.sendACStub(ctx, http.MethodPost, endpointPath, payload)
+}
+
+func (ds *authzAgentInternalSeeder) sendACStub(ctx context.Context, method, endpointPath string, payload any) error {
 	req, err := buildRequest(
 		ctx,
-		http.MethodPut,
-		buildURL(ds.cfg.ACStubBaseURL, path, ""),
+		method,
+		buildURL(ds.cfg.ACStubBaseURL, endpointPath, ""),
 		payload,
 		TokenBundle{},
 		PerCallOptions{},
@@ -331,7 +355,7 @@ func (ds *authzAgentInternalSeeder) putACStub(ctx context.Context, path string, 
 }
 
 func loadFixturePayloads(root fs.FS) ([]any, []any, []regularPolicyFixture, error) {
-	policyFixtures, pips, regular, err := loadAuthzInternalFixturePayloads(root)
+	policyFixtures, pips, regular, _, err := loadAuthzInternalFixturePayloads(root)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -343,7 +367,7 @@ func loadFixturePayloads(root fs.FS) ([]any, []any, []regularPolicyFixture, erro
 	return policies, pips, regular, nil
 }
 
-func loadAuthzInternalFixturePayloads(root fs.FS) ([]simplifiedPolicyFixture, []any, []regularPolicyFixture, error) {
+func loadAuthzInternalFixturePayloads(root fs.FS) ([]simplifiedPolicyFixture, []any, []regularPolicyFixture, []map[string]any, error) {
 	var paths []string
 	if err := fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -357,7 +381,7 @@ func loadAuthzInternalFixturePayloads(root fs.FS) ([]simplifiedPolicyFixture, []
 		}
 		return nil
 	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("walk fixture tree: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("walk fixture tree: %w", err)
 	}
 	sort.Strings(paths)
 
@@ -366,26 +390,39 @@ func loadAuthzInternalFixturePayloads(root fs.FS) ([]simplifiedPolicyFixture, []
 		smokePips      []any
 		suitePips      []any
 		regular        []regularPolicyFixture
+		importedSets   []map[string]any
 	)
 
 	for _, rel := range paths {
 		raw, err := fs.ReadFile(root, rel)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read fixture %s: %w", rel, err)
+			return nil, nil, nil, nil, fmt.Errorf("read fixture %s: %w", rel, err)
 		}
 		cleaned, err := sanitizeFixtureJSON(raw)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("sanitize fixture %s: %w", rel, err)
+			return nil, nil, nil, nil, fmt.Errorf("sanitize fixture %s: %w", rel, err)
 		}
 
 		switch {
 		case strings.HasPrefix(rel, "regular/"), strings.HasPrefix(rel, "policies/regular/"):
 			externalID := strings.TrimSuffix(path.Base(rel), path.Ext(rel))
 			regular = append(regular, regularPolicyFixture{externalID: externalID, body: cleaned})
+		case strings.HasPrefix(rel, "import/"), strings.HasPrefix(rel, "policies/import/"):
+			items, ok := cleaned.([]any)
+			if !ok {
+				return nil, nil, nil, nil, fmt.Errorf("fixture %s must decode to a JSON array", rel)
+			}
+			for i, item := range items {
+				obj, ok := item.(map[string]any)
+				if !ok {
+					return nil, nil, nil, nil, fmt.Errorf("fixture %s item %d must be a JSON object", rel, i)
+				}
+				importedSets = append(importedSets, obj)
+			}
 		case strings.HasSuffix(rel, "-pips.json"):
 			items, ok := cleaned.([]any)
 			if !ok {
-				return nil, nil, nil, fmt.Errorf("fixture %s must decode to a JSON array", rel)
+				return nil, nil, nil, nil, fmt.Errorf("fixture %s must decode to a JSON array", rel)
 			}
 			if strings.HasPrefix(rel, "smoke/") {
 				smokePips = append(smokePips, items...)
@@ -395,13 +432,13 @@ func loadAuthzInternalFixturePayloads(root fs.FS) ([]simplifiedPolicyFixture, []
 		default:
 			items, ok := cleaned.([]any)
 			if !ok {
-				return nil, nil, nil, fmt.Errorf("fixture %s must decode to a JSON array", rel)
+				return nil, nil, nil, nil, fmt.Errorf("fixture %s must decode to a JSON array", rel)
 			}
 			policyFixtures = append(policyFixtures, simplifiedPolicyFixture{path: rel, items: items})
 		}
 	}
 
-	return policyFixtures, append(smokePips, suitePips...), regular, nil
+	return policyFixtures, append(smokePips, suitePips...), regular, importedSets, nil
 }
 
 func sanitizeFixtureJSON(raw []byte) (any, error) {

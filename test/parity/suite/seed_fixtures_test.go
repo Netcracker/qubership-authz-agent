@@ -24,7 +24,7 @@ import (
 //go:embed testdata/fixtures/smoke/*.json
 var embeddedSmokeFixtures embed.FS
 
-//go:embed testdata/fixtures/smoke/*.json testdata/fixtures/policies/suite/*.json testdata/fixtures/policies/regular/*.json
+//go:embed testdata/fixtures/smoke/*.json testdata/fixtures/policies/suite/*.json testdata/fixtures/policies/import/*.json testdata/fixtures/policies/regular/*.json
 var embeddedMainFixtures embed.FS
 
 var (

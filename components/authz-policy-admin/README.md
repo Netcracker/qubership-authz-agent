@@ -94,6 +94,43 @@ The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
 untrusted callers.
 
+### Policy-set API (northbound, for full policy sets)
+
+These routes manage full policy sets (both `DEFAULT` and `SIMPLIFIED`) for one tenant, selected by `tenant_id`,
+`Tenant`, or the default tenant under the same rules as the simplified-policy API:
+
+```text
+POST   /access/v1/config/import
+GET    /access/v1/config/export
+POST   /access/v1/config/clear
+DELETE /access/v1/policySets/{id}
+```
+
+- `POST /access/v1/config/import` takes a JSON array of policy sets (up to 10 MiB, `Content-Type: application/json`,
+  no `Content-Encoding` other than `identity`). Absent or `null` IDs receive random lowercase UUID v4 values; explicit
+  IDs are lowercased UUIDs. Absent or `null` `status` inherits the stored status of the policy set with the same ID or
+  defaults to `ACTIVE`; `type` defaults to `DEFAULT`, `combiningAlgorithm` to `DENY_UNLESS_PERMIT`, `target` and
+  `condition` to `"true"`, `ruleType` to `DEFAULT`, and `effect` is required (`ALLOW`, `DENY`, `NOT_APPLICABLE`, or
+  `USE_FILTER_CONDITION`). `description` and `deprecated` are stored with strict type checking. Each top-level set
+  replaces any stored top-level set of the same `policySetId` or promotes a matching nested set out of its parent,
+  keeping stored unknown keys and refusing to overwrite or indirectly mutate (through a replaced or promoted ancestor
+  or a promoted descendant) an already-stored `SIMPLIFIED` policy set (`400 DUPLICATE_ELEMENT`). Targets and conditions
+  are stored as sent without role conversion. The response is 200 with the stored policy sets in request order, without
+  `tenantId`.
+- `GET /access/v1/config/export` returns every top-level policy set of the tenant regardless of status (`ACTIVE`,
+  `INACTIVE`, `DRAFT`, `ARCHIVED`) and type (`DEFAULT` and `SIMPLIFIED`), with nested policy sets, sorted by
+  `policySetId`, without `tenantId` and without role conversion (`[]` when none).
+- `POST /access/v1/config/clear` deletes every policy set of the tenant regardless of status or type while leaving PIP
+  declarations untouched, and answers 200 with no body. It requires no request body and no `Content-Type` header.
+- `DELETE /access/v1/policySets/{id}` deletes a top-level policy set or excises a nested policy set from its parent
+  document (matching `id` case-insensitively as a UUID) and answers 200 with no body, or 404 with
+  `{"message":"Policy set with id=<id> doesn't exist","errors":[]}` when absent.
+
+All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
+`POST /access/v1/config/import`.
+A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
+by content, duplicate, tenant-size, or installation limits.
+
 ### v3 config export (southbound, read by the agent's pull loop)
 
 These paths are the pull endpoint that the agent's pull loop polls at the interval set
@@ -277,7 +314,8 @@ When a platform access-control service is available (for example, in a
 production Netcracker environment), set `AUTHZ_PAP_CLIENT_SOURCE_URL` to point
 the agent at it directly.  `authz-policy-admin` is then not needed.
 
-`authz-policy-admin` implements only the subset of the API that the agent uses:
-the simplified-policy upload paths and the v3 export paths.  It does not
+`authz-policy-admin` implements only the subset of the API that the agent and
+its test suites use: the simplified-policy upload paths, the policy-set
+import/export/clear/delete paths, and the v3 export paths.  It does not
 implement POST / PATCH / DELETE on the PIP path (those return 405), nor any
-management or tenant-management surface.
+other management or tenant-management surface.

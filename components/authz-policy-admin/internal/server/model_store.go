@@ -349,6 +349,313 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 	})
 }
 
+// importPolicySets upserts incoming as top-level policy sets of tenant (POST
+// /access/v1/config/import), excising any promoted nested policy set from its
+// stored parent document, and returns the stored documents decoded from their
+// canonical jsonb representation in request order.
+func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []model.PolicySet) ([]model.PolicySet, []model.Error, error) {
+	if len(incoming) == 0 {
+		return []model.PolicySet{}, nil, nil
+	}
+	var out []model.PolicySet
+	errs, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		storedPIPs, err := readAllPIPs(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+
+		storedSets := sets(stored)
+		refused := model.FindStoredSimplifiedSetIDs(incoming, storedSets)
+		model.ResolveImportStatuses(incoming, model.CollectSetStatuses(storedSets))
+
+		incomingRootIDs := make(map[string]bool, len(incoming))
+		rootCount := make(map[string]int, len(incoming))
+		for i := range incoming {
+			id := incoming[i].PolicySetID
+			incomingRootIDs[id] = true
+			rootCount[id]++
+		}
+
+		type modifiedParent struct {
+			old     storedSet
+			next    model.PolicySet
+			nextDoc []byte
+			excised []model.PolicySet
+		}
+		var replaced, keptUnchanged []storedSet
+		var modifiedParents []modifiedParent
+		for _, r := range stored {
+			if incomingRootIDs[r.id] {
+				replaced = append(replaced, r)
+				continue
+			}
+			updated, excised := model.ExcisePolicySets(&r.set, incomingRootIDs)
+			if len(excised) > 0 {
+				nextDoc, err := document(updated)
+				if err != nil {
+					return fmt.Errorf("writing the policy set %s: %w", r.id, err)
+				}
+				modifiedParents = append(modifiedParents, modifiedParent{
+					old:     r,
+					next:    updated,
+					nextDoc: nextDoc,
+					excised: excised,
+				})
+				continue
+			}
+			keptUnchanged = append(keptUnchanged, r)
+		}
+
+		replacedSets := sets(replaced)
+		carrySources := make([]model.PolicySet, 0, len(replacedSets))
+		carrySources = append(carrySources, replacedSets...)
+		for i := range modifiedParents {
+			carrySources = append(carrySources, modifiedParents[i].excised...)
+		}
+		model.CarryUnknown(carrySources, incoming)
+
+		replacedByID := make(map[string]storedSet, len(replaced))
+		for _, r := range replaced {
+			replacedByID[r.id] = r
+		}
+
+		docs := make([][]byte, len(incoming))
+		changed := make([]bool, len(incoming))
+		var writtenIncoming, unchangedIncoming []model.PolicySet
+		var incomingUsage validate.Usage
+		for i := range incoming {
+			if docs[i], err = document(incoming[i]); err != nil {
+				return fmt.Errorf("writing the policy set %s: %w", incoming[i].PolicySetID, err)
+			}
+			incomingUsage.Bytes += int64(len(docs[i]))
+			incomingUsage.Elements += int64(model.CountPolicySetElements(&incoming[i]))
+			id := incoming[i].PolicySetID
+			oldRow, existed := replacedByID[id]
+			if rootCount[id] == 1 && existed && bytes.Equal(oldRow.canonical, docs[i]) {
+				unchangedIncoming = append(unchangedIncoming, incoming[i])
+			} else {
+				changed[i] = true
+				writtenIncoming = append(writtenIncoming, incoming[i])
+			}
+		}
+
+		writtenSets := make([]model.PolicySet, 0, len(writtenIncoming)+len(modifiedParents))
+		writtenSets = append(writtenSets, writtenIncoming...)
+		for i := range modifiedParents {
+			writtenSets = append(writtenSets, modifiedParents[i].next)
+		}
+		unchangedSets := make([]model.PolicySet, 0, len(keptUnchanged)+len(unchangedIncoming))
+		unchangedSets = append(unchangedSets, sets(keptUnchanged)...)
+		unchangedSets = append(unchangedSets, unchangedIncoming...)
+
+		removalOnly := len(modifiedParents) == 0 && model.RemovalOnly(replacedSets, incoming)
+		if !removalOnly {
+			refused = append(refused, model.CheckImportDuplicates(incoming, writtenSets, unchangedSets)...)
+			declaredPIPs := make(map[string]struct{}, len(storedPIPs))
+			for _, p := range storedPIPs {
+				declaredPIPs[p.name] = struct{}{}
+			}
+			refused = append(refused, validate.PolicySets(tenant, writtenSets, declaredPIPs, s.limits)...)
+		}
+
+		pipsUsage := storedPIPsUsage(storedPIPs)
+		oldSetsUsage := storedSetsUsage(stored)
+		newSetsUsage := storedSetsUsage(keptUnchanged)
+		for i := range modifiedParents {
+			newSetsUsage.Bytes += int64(len(modifiedParents[i].nextDoc))
+			newSetsUsage.Elements += int64(model.CountPolicySetElements(&modifiedParents[i].next))
+		}
+		newSetsUsage.Bytes += incomingUsage.Bytes
+		newSetsUsage.Elements += incomingUsage.Elements
+
+		beforeTenant := validate.Usage{
+			Bytes:    oldSetsUsage.Bytes + pipsUsage.Bytes,
+			Elements: oldSetsUsage.Elements + pipsUsage.Elements,
+		}
+		afterTenant := validate.Usage{
+			Bytes:    newSetsUsage.Bytes + pipsUsage.Bytes,
+			Elements: newSetsUsage.Elements + pipsUsage.Elements,
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes + (newSetsUsage.Bytes - oldSetsUsage.Bytes),
+			Elements: beforeTotal.Elements + (newSetsUsage.Elements - oldSetsUsage.Elements),
+		}
+		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		out = make([]model.PolicySet, len(docs))
+		for i := range docs {
+			if err := json.Unmarshal(docs[i], &out[i]); err != nil {
+				return fmt.Errorf("decoding the policy set %s: %w", incoming[i].PolicySetID, err)
+			}
+		}
+
+		dbChanged := len(modifiedParents) > 0 || len(writtenIncoming) > 0
+		if !dbChanged {
+			return nil
+		}
+
+		v3Changed := false
+		for i := range modifiedParents {
+			mp := &modifiedParents[i]
+			if _, err := tx.ExecContext(ctx, `UPDATE policy_sets SET document = $3::jsonb WHERE tenant = $1 AND id = $2`,
+				tenant, mp.old.id, string(mp.nextDoc)); err != nil {
+				return fmt.Errorf("updating the policy set %s: %w", mp.old.id, err)
+			}
+			if mp.old.status == statusActive {
+				v3Changed = true
+			}
+		}
+		for i := range incoming {
+			if !changed[i] {
+				continue
+			}
+			ps := &incoming[i]
+			domainCol := sql.NullString{String: ps.Domain, Valid: ps.Domain != ""}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO policy_sets (tenant, id, status, type, domain, document)
+				VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+				ON CONFLICT (tenant, id) DO UPDATE
+				SET status = EXCLUDED.status, type = EXCLUDED.type, domain = EXCLUDED.domain, document = EXCLUDED.document`,
+				tenant, ps.PolicySetID, ps.Status, ps.Type, domainCol, string(docs[i])); err != nil {
+				return fmt.Errorf("writing the policy set %s: %w", ps.PolicySetID, err)
+			}
+			if ps.Status == statusActive {
+				v3Changed = true
+			}
+			if oldRow, existed := replacedByID[ps.PolicySetID]; existed && oldRow.status == statusActive {
+				v3Changed = true
+			}
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		if v3Changed {
+			return bumpRevision(ctx, tx, collectionPolicySets)
+		}
+		return nil
+	})
+	return out, errs, err
+}
+
+// clearPolicySets deletes every policy set of tenant regardless of status or
+// type while leaving PIP declarations unchanged.
+func (s *store) clearPolicySets(ctx context.Context, tenant string) error {
+	_, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		if len(stored) == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM policy_sets WHERE tenant = $1`, tenant); err != nil {
+			return fmt.Errorf("clearing the policy sets of tenant %q: %w", tenant, err)
+		}
+		removedUsage := storedSetsUsage(stored)
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes - removedUsage.Bytes,
+			Elements: beforeTotal.Elements - removedUsage.Elements,
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		for _, r := range stored {
+			if r.status == statusActive {
+				return bumpRevision(ctx, tx, collectionPolicySets)
+			}
+		}
+		return nil
+	})
+	return err
+}
+
+// deletePolicySet removes the policy set id from tenant, deleting its row if
+// top-level or excising its subtree if nested, and reports whether any policy
+// set with id existed in tenant.
+func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, error) {
+	found := false
+	_, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		for _, r := range stored {
+			if r.id != id {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM policy_sets WHERE tenant = $1 AND id = $2`,
+				tenant, id); err != nil {
+				return fmt.Errorf("deleting the policy set %s: %w", id, err)
+			}
+			afterTotal := validate.Usage{
+				Bytes:    beforeTotal.Bytes - int64(len(r.canonical)),
+				Elements: beforeTotal.Elements - int64(model.CountPolicySetElements(&r.set)),
+			}
+			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+				return err
+			}
+			found = true
+			if r.status == statusActive {
+				return bumpRevision(ctx, tx, collectionPolicySets)
+			}
+			return nil
+		}
+		target := map[string]bool{id: true}
+		var deltaBytes, deltaElems int64
+		v3Changed := false
+		for _, r := range stored {
+			updated, excised := model.ExcisePolicySets(&r.set, target)
+			if len(excised) == 0 {
+				continue
+			}
+			newDoc, err := document(updated)
+			if err != nil {
+				return fmt.Errorf("updating the policy set %s: %w", r.id, err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE policy_sets SET document = $3::jsonb WHERE tenant = $1 AND id = $2`,
+				tenant, r.id, string(newDoc)); err != nil {
+				return fmt.Errorf("updating the policy set %s: %w", r.id, err)
+			}
+			deltaBytes += int64(len(newDoc)) - int64(len(r.canonical))
+			deltaElems += int64(model.CountPolicySetElements(&updated)) - int64(model.CountPolicySetElements(&r.set))
+			found = true
+			if r.status == statusActive {
+				v3Changed = true
+			}
+		}
+		if !found {
+			return nil
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes + deltaBytes,
+			Elements: beforeTotal.Elements + deltaElems,
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		if v3Changed {
+			return bumpRevision(ctx, tx, collectionPolicySets)
+		}
+		return nil
+	})
+	return found, err
+}
+
 // sameValues reports whether the stored values of removed are, as a
 // multiset, the values next will be written as.
 func sameValues(removed []storedSet, next [][]byte) bool {

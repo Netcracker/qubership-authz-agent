@@ -89,11 +89,6 @@ type Record struct {
 	Reason                *string     `json:"reason"`
 	ApplicableForFrontend *bool       `json:"applicableForFrontend"`
 	ID                    *string     `json:"id"`
-	// Predicate, SQLPredicate, and MongoDBPredicate are transitional members at
-	// the top level of a record; Build copies them into the rule.
-	Predicate        *string `json:"predicate"`
-	SQLPredicate     *string `json:"sqlPredicate"`
-	MongoDBPredicate *string `json:"mongodbPredicate"`
 }
 
 // Predicates is the predicates member of a [Record].
@@ -102,6 +97,11 @@ type Predicates struct {
 }
 
 var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsUUID reports whether s is a canonical lowercase 36-character UUID.
+func IsUUID(s string) bool {
+	return uuidForm.MatchString(s)
+}
 
 // ReadPolicies reads the body of PUT domainPolicies: a JSON array of
 // simplified policies. It returns the records in body order, or every error it
@@ -207,9 +207,6 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", e, asString))
 	r.Reason = normalizeStringPtr(pointer(members, "reason", e, asString))
 	r.ApplicableForFrontend = pointer(members, "applicableForFrontend", e, asBool)
-	r.Predicate = normalizeStringPtr(pointer(members, "predicate", e, asString))
-	r.SQLPredicate = normalizeStringPtr(pointer(members, "sqlPredicate", e, asString))
-	r.MongoDBPredicate = normalizeStringPtr(pointer(members, "mongodbPredicate", e, asString))
 	if raw, ok := members["predicates"]; ok && !isNull(raw) {
 		predicates, ok := object(raw)
 		var mongo string
@@ -242,8 +239,22 @@ const maxIDElement = 64
 // element: the id in lower case when it is a UUID, the id as sent when it has
 // at most maxIDElement characters, and "" otherwise.
 func recordElement(members map[string]json.RawMessage) string {
+	return idElement(members, "id")
+}
+
+// policySetElement returns what an error of a policy set object with members
+// names as its element, using its policySetId member.
+func policySetElement(members map[string]json.RawMessage) string {
+	return idElement(members, "policySetId")
+}
+
+// idElement returns what an error of an object with members names as its
+// element for key: the value in lower case when it is a UUID, the value as
+// sent when it is a string of at most maxIDElement characters, and ""
+// otherwise.
+func idElement(members map[string]json.RawMessage, key string) string {
 	var id string
-	if json.Unmarshal(members["id"], &id) != nil {
+	if json.Unmarshal(members[key], &id) != nil {
 		return ""
 	}
 	if lower := strings.ToLower(id); uuidForm.MatchString(lower) {

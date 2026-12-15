@@ -468,12 +468,12 @@ func TestPutPolicies_KeepsTheUnknownKeysOfWhatItRewrites(t *testing.T) {
 	}
 	orders := read("orders")
 	rec := request(t, mux, http.MethodPut, policiesPath+"billing",
-		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"],"sqlPredicate":"a"}]`)
+		`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"],"reason":"a"}]`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
 	}
 	doc := read("billing")
-	for _, want := range []string{`"x": 9007199254740993`, `"x": ` + big, `"x": "kept"`, `"sqlPredicate": "a"`} {
+	for _, want := range []string{`"x": 9007199254740993`, `"x": ` + big, `"x": "kept"`, `"name": "a"`} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("stored document = %s, want it to hold %s", doc, want)
 		}

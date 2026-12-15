@@ -64,7 +64,7 @@ func TestBuildWritesTheSimplifiedSet(t *testing.T) {
 		`"name":"d_c_R_READ_Policy","target":"operation == 'READ'","combiningAlgorithm":"DENY_UNLESS_PERMIT",` +
 		`"rules":[{"ruleId":"64f5af91-cc68-e93f-7b14-b33117b46050","name":"why","ruleType":"APPLICABLE_FOR_FRONTEND",` +
 		`"target":"subject.roles CONTAINS ANY 'ROLE_Viewer'","condition":"x == 1","effect":"ALLOW",` +
-		`"rsqlPredicate":"a==1","sqlPredicate":"a = 1","mongodbPredicate":"{}","predicate":"p"}]}]}]`
+		`"rsqlPredicate":"a==1","mongodbPredicate":"{}"}]}]}]`
 	if got := mustMarshal(t, build(t, "d", body)); got != want {
 		t.Errorf("Build(d, %s) =\n%s\nwant\n%s", body, got, want)
 	}

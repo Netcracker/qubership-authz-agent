@@ -250,7 +250,7 @@ func rule(r *Record) Rule {
 	if r.ApplicableForFrontend != nil && *r.ApplicableForFrontend {
 		ruleType = ruleTypeFrontend
 	}
-	mongo := r.MongoDBPredicate
+	var mongo *string
 	if r.Predicates != nil {
 		mongo = &r.Predicates.MongoDBPredicate
 	}
@@ -261,9 +261,7 @@ func rule(r *Record) Rule {
 		Condition:        &condition,
 		Effect:           effectAllow,
 		RSQLPredicate:    r.RSQLPredicate,
-		SQLPredicate:     r.SQLPredicate,
 		MongoDBPredicate: mongo,
-		Predicate:        r.Predicate,
 	}
 }
 
