@@ -98,17 +98,20 @@ func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 }
 
 // Every route a port lists is one of the routes the port may serve: on the
-// public port the simplified-policy routes, the policy-set routes, the v3
-// routes, and the default tenant; on the internal port the probes, with the
-// metrics served beside them.
+// public port the simplified-policy routes, the policy-set routes, the PIP
+// routes, the v3 routes, and the default tenant; on the internal port the
+// probes, with the metrics served beside them.
 // [TestBuild_EveryPortRefusesUnlistedRequests] sends each of [probedMethods]
 // that a path does not list to that path and requires 404 or 405.
 func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 	ports := build(nil, testSettings, func() bool { return true })
 	want := map[string][]string{
 		"public": {
+			"DELETE /access/v1/pip/delete/:name",
 			"DELETE /access/v1/policySets/:id",
+			"DELETE /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"GET /access/v1/config/export",
+			"GET /access/v1/pip/export",
 			"GET /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"GET /access/v1/simplifiedPolicies/domainPolicies/:domainName",
 			"GET /access/v1/technical/defaultTenant",
@@ -116,6 +119,9 @@ func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 			"GET /access/v3/config/policySets",
 			"POST /access/v1/config/clear",
 			"POST /access/v1/config/import",
+			"POST /access/v1/pip/import",
+			"POST /access/v1/simplifiedPolicies/domainPIPs/:domainName",
+			"PUT /access/v1/pip/replaceAll",
 			"PUT /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"PUT /access/v1/simplifiedPolicies/domainPolicies/:domainName",
 		},
@@ -172,7 +178,7 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	unlisted := map[string][]call{
 		"public": {
 			{http.MethodPost, policies}, {http.MethodDelete, policies}, {http.MethodPatch, policies},
-			{http.MethodPost, pips}, {http.MethodDelete, pips}, {http.MethodPatch, pips},
+			{http.MethodPatch, pips},
 			{http.MethodPost, "/access/v3/config/policySets"}, {http.MethodPut, "/access/v3/config/pips"},
 			{http.MethodGet, unknown}, {http.MethodPut, unknown}, {http.MethodPost, unknown},
 			{http.MethodGet, template}, {http.MethodPut, template}, {http.MethodPost, template},

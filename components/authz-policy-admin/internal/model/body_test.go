@@ -392,3 +392,129 @@ func TestReadPIPsValidatesPermissionMappings(t *testing.T) {
 		}
 	}
 }
+
+func TestValidDomain(t *testing.T) {
+	valid := []string{
+		"a",
+		"a.b",
+		".a",
+		"...",
+		"my domain",
+		"a\u00a0b",
+		"\u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430",
+		strings.Repeat("d", MaxDomainBytes),
+		strings.Repeat("\u0430", MaxDomainBytes/2),
+	}
+	for _, d := range valid {
+		if !ValidDomain(d) {
+			t.Errorf("ValidDomain(%q) = false, want true", d)
+		}
+	}
+	invalid := []string{
+		"",
+		".",
+		"..",
+		"a/b",
+		"bad\nname",
+		"bad\tname",
+		"bad\x00name",
+		"bad\x7fname",
+		"bad\u0085name",
+		"a\xffb",
+		strings.Repeat("d", MaxDomainBytes+1),
+		strings.Repeat("\u0430", MaxDomainBytes/2+1),
+	}
+	for _, d := range invalid {
+		if ValidDomain(d) {
+			t.Errorf("ValidDomain(%q) = true, want false", d)
+		}
+	}
+}
+
+func TestReadImportedPIPs_AcceptsDomainlessAndVerbatimDomains(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "absent, null, and empty domain become domainless",
+			body: `[{"name":"subject.a","pipType":"TOKEN","claim":"a"},` +
+				`{"name":"subject.b","pipType":"TOKEN","claim":"b","domain":null},` +
+				`{"name":"subject.c","pipType":"TOKEN","claim":"c","domain":""}]`,
+			want: `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","claim":"a","cacheable":false},` +
+				`{"name":"subject.b","pipType":"TOKEN","type":"UUID","claim":"b","cacheable":false},` +
+				`{"name":"subject.c","pipType":"TOKEN","type":"UUID","claim":"c","cacheable":false}]`,
+		},
+		{
+			name: "non-empty domain kept verbatim including NBSP while other strings normalize whitespace",
+			body: `[{"name":"subject.a","pipType":"TOKEN","claim":"c\u00a01","domain":"a\u00a0b"}]`,
+			want: `[{"name":"subject.a","pipType":"TOKEN","type":"UUID","domain":"` + "a\u00a0b" + `","claim":"c 1","cacheable":false}]`,
+		},
+		{
+			name: "defaults match ReadPIPs",
+			body: `[{"name":"subject.g","url":"http://u","domain":"billing"}]`,
+			want: `[{"name":"subject.g","pipType":"GENERAL","type":"UUID","domain":"billing","url":"http://u","cacheable":true}]`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pips, errs := ReadImportedPIPs([]byte(c.body))
+			if got := mustMarshal(t, pips); errs != nil || got != c.want {
+				t.Errorf("ReadImportedPIPs(%q) =\n%s, %+v\nwant\n%s, no error", c.body, got, errs, c.want)
+			}
+		})
+	}
+}
+
+func TestReadImportedPIPs_RefusesInvalidDomainAndDuplicates(t *testing.T) {
+	invalidDomains := []struct {
+		name string
+		body string
+		want Code
+		elem string
+	}{
+		{"wrong type", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":123}]`, FormatInvalid, "subject.a"},
+		{"newline control char", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":"bad\nname"}]`, FormatInvalid, "subject.a"},
+		{"tab control char", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":"bad\tname"}]`, FormatInvalid, "subject.a"},
+		{"slash", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":"a/b"}]`, FormatInvalid, "subject.a"},
+		{"dot", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":"."}]`, FormatInvalid, "subject.a"},
+		{"dot dot", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":".."}]`, FormatInvalid, "subject.a"},
+		{"over 128 bytes", `[{"name":"subject.a","pipType":"TOKEN","claim":"a","domain":"` + strings.Repeat("d", MaxDomainBytes+1) + `"}]`, FormatInvalid, "subject.a"},
+		{"duplicate across domains", `[{"name":"subject.dup","pipType":"TOKEN","claim":"a","domain":"dom1"},{"name":"subject.dup","pipType":"TOKEN","claim":"b","domain":"dom2"}]`, DuplicateElement, "subject.dup"},
+		{"duplicate within one domain", `[{"name":"subject.dup","pipType":"TOKEN","claim":"a","domain":"dom1"},{"name":"subject.dup","pipType":"TOKEN","claim":"b","domain":"dom1"}]`, DuplicateElement, "subject.dup"},
+	}
+	for _, c := range invalidDomains {
+		t.Run(c.name, func(t *testing.T) {
+			pips, errs := ReadImportedPIPs([]byte(c.body))
+			if pips != nil || len(errs) == 0 {
+				t.Fatalf("ReadImportedPIPs(%s) = (%v, %+v), want error %s", c.body, pips, errs, c.want)
+			}
+			found := false
+			for _, err := range errs {
+				if err.Code == c.want && err.Element == c.elem {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("ReadImportedPIPs(%s) errors = %+v, want code %s element %q", c.body, errs, c.want, c.elem)
+			}
+		})
+	}
+	t.Run("missing name uses record prefix for domain error", func(t *testing.T) {
+		body := `[{"pipType":"TOKEN","claim":"a","domain":"a/b"}]`
+		pips, errs := ReadImportedPIPs([]byte(body))
+		if pips != nil || len(errs) == 0 {
+			t.Fatalf("ReadImportedPIPs(%s) = (%v, %+v), want FORMAT_INVALID", body, pips, errs)
+		}
+		found := false
+		for _, err := range errs {
+			if err.Code == FormatInvalid && err.Element == "" && strings.HasPrefix(err.Text, "record 0: domain ") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("ReadImportedPIPs(%s) errors = %+v, want FORMAT_INVALID with empty element and 'record 0: domain ' prefix", body, errs)
+		}
+	})
+}

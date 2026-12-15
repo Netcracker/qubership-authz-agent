@@ -59,8 +59,9 @@ spec:
               endpoint: 'http://{{ .Values.SERVICE_NAME }}:{{ .Values.AUTHZ_POLICY_ADMIN_PORT }}'
             rules:
               # GET/PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}
-              # and .../domainPIPs/{domain}. The stub answers 405 on POST,
-              # PATCH, and DELETE.
+              # and GET/PUT/POST/DELETE .../domainPIPs/{domain}. The service
+              # answers 405 on POST, PATCH, and DELETE for domainPolicies, and
+              # on PATCH for domainPIPs.
               - match:
                   prefix: /access/v1/simplifiedPolicies
 {{- end }}

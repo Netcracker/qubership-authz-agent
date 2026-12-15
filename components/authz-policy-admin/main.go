@@ -13,8 +13,9 @@
 // limitations under the License.
 
 // Command authz-policy-admin keeps the policy sets and PIP declarations of
-// each tenant in PostgreSQL, takes them over the simplified-policy and
-// policy-set APIs, and serves them to authz-agent over the v3 config API.
+// each tenant in PostgreSQL, takes them over the simplified-policy,
+// policy-set, and PIP APIs, and serves them to authz-agent over the v3 config
+// API.
 //
 // The paths are those of the existing service, prefix included, so a caller
 // that loads policies there keeps working unchanged. On the public port,
@@ -24,18 +25,24 @@
 //	PUT    /access/v1/simplifiedPolicies/domainPolicies/{domainName}  - replace the policies of a domain
 //	GET    /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 //	PUT    /access/v1/simplifiedPolicies/domainPIPs/{domainName}      - replace the PIPs of a domain
+//	POST   /access/v1/simplifiedPolicies/domainPIPs/{domainName}      - create the PIPs of an empty domain
+//	DELETE /access/v1/simplifiedPolicies/domainPIPs/{domainName}      - delete the PIPs of a domain
 //	POST   /access/v1/config/import         - import policy sets
 //	GET    /access/v1/config/export         - export every policy set of a tenant
 //	POST   /access/v1/config/clear          - delete every policy set of a tenant
 //	DELETE /access/v1/policySets/{id}       - delete one policy set of a tenant
+//	POST   /access/v1/pip/import            - import PIP declarations
+//	GET    /access/v1/pip/export            - export every PIP declaration of a tenant
+//	PUT    /access/v1/pip/replaceAll        - replace every PIP declaration of a tenant
+//	DELETE /access/v1/pip/delete/{name}     - delete one PIP declaration of a tenant
 //	GET    /access/v3/config/policySets     - the policy sets of every tenant
 //	GET    /access/v3/config/pips           - the PIP declarations of every tenant
 //	GET    /access/v1/technical/defaultTenant - the default tenant, as plain text
 //
-// The simplified and policy-set routes read and write the tenant that the query
-// parameter tenant_id or the header Tenant selects, or the default tenant,
-// AUTHZ_DEFAULT_TENANT, where neither does. Nothing is authenticated: the v3
-// routes check only that Authorization is not empty.
+// The simplified, policy-set, and PIP routes read and write the tenant that
+// the query parameter tenant_id or the header Tenant selects, or the default
+// tenant, AUTHZ_DEFAULT_TENANT, where neither does. Nothing is authenticated:
+// the v3 routes check only that Authorization is not empty.
 //
 // The internal port, 8181, serves the probes and the metrics:
 //

@@ -203,10 +203,10 @@ func CheckImportDuplicates(incoming, writtenSets, unchangedSets []PolicySet) []E
 	return errs
 }
 
-// RemovalOnlyPIPs reports whether replacing a domain's stored PIP declarations
-// with next only removes declarations (ADR-0112 R17): every element of next
-// has a stored counterpart in removedCanonical with the same name and equal
-// canonical JSON bytes. An empty next returns true.
+// RemovalOnlyPIPs reports whether replacing stored PIP declarations with next
+// only removes declarations (ADR-0112 R17): every element of next has a stored
+// counterpart in removedCanonical with the same name and equal canonical JSON
+// bytes. An empty next returns true.
 func RemovalOnlyPIPs(removedCanonical map[string]string, next []PIP, nextCanonical [][]byte) bool {
 	for i := range next {
 		stored, ok := removedCanonical[next[i].Name]

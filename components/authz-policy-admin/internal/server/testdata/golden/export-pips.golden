@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 208
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"name":"subject.domainless","pipType":"HEADER","type":"UUID","header":"X-Org","cacheable":false},{"name":"subject.imported","pipType":"TOKEN","type":"UUID","domain":"sales","claim":"imp","cacheable":false}]
