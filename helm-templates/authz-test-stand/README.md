@@ -69,7 +69,10 @@ emulator is not published.
    ```
 
 `helm test` exits non-zero when the suite fails, and deletes the Job of the previous run before it starts a new one. It
-waits no longer than `--timeout`. Three limits bound a run, each no lower than the one before: `-test.timeout` in
+waits no longer than `--timeout`. The suite also fails a run in which no step or case ran without skipping, with a log
+line that starts with `TestParitySuite checked nothing:`; see the
+[troubleshooting table](../../docs/local-integration-tests.md#8-troubleshooting). Three limits bound a run, each no
+lower than the one before: `-test.timeout` in
 `suite.args`, `suite.activeDeadlineSeconds`, and `--timeout`. The chart supports Helm 3.19 or later, or Helm 4.x,
 except that Helm 4.0.0 to 4.1.0 do not end `helm test` when the Job fails and wait out `--timeout`; the Makefile
 targets stop it themselves, and by hand use Helm 3, or Helm 4.1.1 or later.

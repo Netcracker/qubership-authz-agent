@@ -65,12 +65,14 @@ import (
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 )
 
-// logSink is the part of the platform logger this command writes through.
+// logSink is the part of the platform logger this command uses.
 // The narrow type is what lets a test record what a run reported.
 type logSink interface {
 	Infof(format string, args ...any)
 	Warnf(format string, args ...any)
 	Errorf(format string, args ...any)
+	GetLevel() logging.Lvl
+	SetLevel(level logging.Lvl)
 }
 
 // logger is shared by every file of the command.
@@ -80,8 +82,38 @@ func init() {
 	// The environment is the only property source, as in authz-agent: the
 	// image ships no application.yaml, and the chart configures the stub
 	// through AUTHZ_POLICY_ADMIN_* variables and LOGGING_LEVEL_ROOT.
-	configloader.Init(configloader.EnvPropertySource())
+	loadConfig(configloader.EnvPropertySource())
 	logger = logging.GetLogger("authz-policy-admin")
+}
+
+// loadConfig initializes configloader from sources and returns once
+// configloader has delivered its init event to the handler that loadConfig
+// subscribes for it. configloader delivers an event only to the handlers
+// subscribed when it delivers it, and calls them in no fixed order. When no
+// logger exists before loadConfig, a logger created after loadConfig returns
+// therefore never receives this event. Call it before any logger exists,
+// including one that an imported package creates during its initialization:
+// the platform logger subscribes to configloader when it creates its first
+// logger, and on every init event delivered to it sets every logger to the
+// configured level, which at LOGGING_LEVEL_ROOT=fatal undoes the level that
+// logStop raises.
+func loadConfig(sources ...*configloader.PropertySource) {
+	inited := make(chan struct{}, 1)
+	id, err := configloader.Subscribe(func(e configloader.Event) error {
+		if e.Type == configloader.InitedEventT {
+			select {
+			case inited <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	configloader.Init(sources...)
+	<-inited
+	_ = configloader.Unsubscribe(id)
 }
 
 func main() {
@@ -91,12 +123,12 @@ func main() {
 	// mount path.
 	mux, addr, err := build(os.Getenv("AUTHZ_POLICY_ADMIN_DATA_DIR"), envOr("AUTHZ_POLICY_ADMIN_PORT", "18090"))
 	if err != nil {
-		logger.Errorf("%v", err)
+		logStop("%v", err)
 		os.Exit(1)
 	}
 	logger.Infof("authz-policy-admin listening on %s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
-		logger.Errorf("listening on %s: %v", addr, err)
+		logStop("listening on %s: %v", addr, err)
 		os.Exit(1)
 	}
 }
@@ -132,4 +164,15 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// logStop logs, at the level error, the line after which main exits with
+// status 1. A logger at the level fatal drops error lines, so logStop first
+// raises it to error; a logger at any other level logs the line and keeps
+// its level.
+func logStop(format string, args ...any) {
+	if logger.GetLevel() < logging.LvlError {
+		logger.SetLevel(logging.LvlError)
+	}
+	logger.Errorf(format, args...)
 }
