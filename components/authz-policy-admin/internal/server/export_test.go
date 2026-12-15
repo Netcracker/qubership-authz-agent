@@ -133,9 +133,12 @@ func TestV3_AnswersOneCommittedState(t *testing.T) {
 	config := migratedDatabase(t)
 	writer := serverOn(t, config, discardLog{})
 	seed(t, writer)
+	// Capture before from writer so reader's snapshot cache stays cold and
+	// runs the REPEATABLE READ rebuild with afterRevision attached.
+	before := request(t, writer, http.MethodGet, v3PolicySetsPath, "").Body.String()
+
 	srv := New(poolOn(t, config), discardLog{}, "acme")
 	reader := handlerFor(t, srv.PublicPort())
-	before := request(t, reader, http.MethodGet, v3PolicySetsPath, "").Body.String()
 
 	var once sync.Once
 	srv.st.afterRevision = func() {
@@ -156,8 +159,8 @@ func TestV3_AnswersOneCommittedState(t *testing.T) {
 
 // v3 serves the ACTIVE roots of every tenant, a nested policy set in any
 // status, each set, policy, and rule with the tenant of its row as tenantId,
-// targets and conditions in the role form, and the hash of the bytes of the
-// list it answers.
+// targets and conditions in the role form, and the 64-character canonical
+// SHA-256 hex hash of the distributed content.
 func TestV3_ServesThePolicySetsOfEveryTenant(t *testing.T) {
 	config := migratedDatabase(t)
 	mux := serverOn(t, config, discardLog{})
@@ -191,15 +194,50 @@ func TestV3_ServesThePolicySetsOfEveryTenant(t *testing.T) {
 		t.Errorf("policySets = %s, want the target of each rule in the role form and an empty list of nested sets",
 			served.PolicySets)
 	}
-	sum := sha256.Sum256(served.PolicySets)
-	if want := hex.EncodeToString(sum[:])[:16]; served.Hash != want {
-		t.Errorf("hash = %s, want %s, the first 16 hex digits of SHA-256 of the policySets bytes", served.Hash, want)
+	if len(served.Hash) != 64 {
+		t.Errorf("len(hash) = %d (%q), want 64 hex characters", len(served.Hash), served.Hash)
+	}
+	// Verify hash equals SHA-256 of canonical stored [tenant, doc] pairs (not the roleform output bytes).
+	rows, err := pgtest.Connect(t, config).Query(context.Background(),
+		`SELECT tenant, document::text FROM policy_sets WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
+	if err != nil {
+		t.Fatalf("read stored active sets: %v", err)
+	}
+	var preimage []byte
+	preimage = append(preimage, '[')
+	for i := 0; rows.Next(); i++ {
+		var tenant string
+		var raw []byte
+		if err := rows.Scan(&tenant, &raw); err != nil {
+			t.Fatalf("scan active set: %v", err)
+		}
+		canon, err := model.Canonical(raw)
+		if err != nil {
+			t.Fatalf("canonicalize active set: %v", err)
+		}
+		tJSON, _ := json.Marshal(tenant)
+		if i > 0 {
+			preimage = append(preimage, ',')
+		}
+		preimage = append(preimage, '[')
+		preimage = append(preimage, tJSON...)
+		preimage = append(preimage, ',')
+		preimage = append(preimage, canon...)
+		preimage = append(preimage, ']')
+	}
+	rows.Close()
+	preimage = append(preimage, ']')
+	sum := sha256.Sum256(preimage)
+	if want := hex.EncodeToString(sum[:]); served.Hash != want {
+		t.Errorf("hash = %s, want %s (SHA-256 of canonical stored policy sets)", served.Hash, want)
 	}
 
+	// Verify an INACTIVE root leaves the hash unchanged even on a fresh server cache rebuild.
 	exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
 		('t1', '33333333-3333-3333-3333-333333333333', 'INACTIVE', 'SIMPLIFIED', 'billing', '`+
 		nested("33333333-3333-3333-3333-333333333333", "INACTIVE")+`')`)
-	if got := v3(t, mux, v3PolicySetsPath); got.Hash != served.Hash {
+	fresh := serverOn(t, config, discardLog{})
+	if got := v3(t, fresh, v3PolicySetsPath); got.Hash != served.Hash {
 		t.Errorf("an INACTIVE root changed the hash from %s to %s", served.Hash, got.Hash)
 	}
 }

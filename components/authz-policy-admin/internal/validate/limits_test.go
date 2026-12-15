@@ -23,12 +23,13 @@ import (
 
 func TestDefaultLimits_MatchAgreedO1Values(t *testing.T) {
 	want := Limits{
-		MaxSetDepth:       8,
-		MaxExprChars:      65536,
-		MaxTenantElements: 50_000,
-		MaxTenantBytes:    16 << 20,
-		MaxTotalElements:  150_000,
-		MaxTotalBytes:     64 << 20,
+		MaxSetDepth:        8,
+		MaxExprChars:       65536,
+		MaxTenantElements:  50_000,
+		MaxTenantBytes:     16 << 20,
+		MaxTotalElements:   150_000,
+		MaxTotalBytes:      64 << 20,
+		MaxCollectionBytes: 24 << 20,
 	}
 	if DefaultLimits != want {
 		t.Errorf("DefaultLimits = %+v, want %+v", DefaultLimits, want)
@@ -123,4 +124,40 @@ func TestCheckLimits_RefusesEachLimitIndependentlyAndReportsAll(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckCollectionLimit(t *testing.T) {
+	lim := Limits{MaxCollectionBytes: 500}
+	accept := []struct {
+		name        string
+		before      int64
+		after       int64
+		removalOnly bool
+	}{
+		{"below limit", 200, 499, false},
+		{"at exact limit", 200, 500, false},
+		{"over limit without growth", 600, 600, false},
+		{"over limit while shrinking", 600, 550, false},
+		{"removalOnly skips collection limit even if bytes grew", 600, 650, true},
+	}
+	for _, c := range accept {
+		t.Run(c.name, func(t *testing.T) {
+			if got := CheckCollectionLimit("policySets", c.before, c.after, lim, c.removalOnly); len(got) != 0 {
+				t.Errorf("CheckCollectionLimit(%d -> %d, removalOnly=%t) = %+v, want none",
+					c.before, c.after, c.removalOnly, got)
+			}
+		})
+	}
+
+	t.Run("one byte over limit while growing is refused", func(t *testing.T) {
+		got := CheckCollectionLimit("pips", 500, 501, lim, false)
+		if len(got) != 1 {
+			t.Fatalf("CheckCollectionLimit(500 -> 501) returned %d errors (%+v), want 1", len(got), got)
+		}
+		wantText := "v3 pips response would be 501 bytes, exceeding the limit of 500 bytes"
+		if got[0].Code != model.LimitExceeded || got[0].Element != "" || got[0].Record != -1 || got[0].Text != wantText {
+			t.Errorf("CheckCollectionLimit(500 -> 501) = %+v, want Code=%s Element=\"\" Record=-1 Text=%q",
+				got[0], model.LimitExceeded, wantText)
+		}
+	})
 }

@@ -211,6 +211,10 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		answerFromAFailingStore(t, c, answered)
 	})
 
+	t.Run("corrupt-store-v3", func(t *testing.T) {
+		answerV3FromCorruptStore(t, c, answered)
+	})
+
 	for _, pair := range listedResponses(c.doc) {
 		if !answered[pair] {
 			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)
@@ -219,33 +223,64 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 }
 
 // answerFromAFailingStore sends a request to each operation of a server whose
-// store cannot be opened, checks that each answers a 500 the document states,
-// and records each operation and status in answered.
+// store cannot be opened, checks that northbound routes answer 500 and v3
+// distribution routes answer 503 as the document states, and records each
+// operation and status in answered.
 func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[string]bool) {
 	failing := handlerFor(t, New(func(context.Context) (*bun.DB, error) {
 		return nil, errors.New("the database is unreachable")
 	}, discardLog{}, "acme").PublicPort())
+	for _, r := range []struct {
+		req        goldenRequest
+		wantStatus int
+	}{
+		{goldenRequest{method: http.MethodGet, path: policiesPath + "sales"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPut, path: policiesPath + "sales", body: `[]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: pipsPath + "sales"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPut, path: pipsPath + "sales", body: `[]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: pipsPath + "sales", body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodDelete, path: pipsPath + "sales"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: importPath, body: `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"Fail"}]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: exportPath}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: clearPath, contentType: "-"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodDelete, path: policySetBase + "11111111-1111-4111-8111-111111111111"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: pipImportPath, body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: pipExportPath}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPut, path: pipReplaceAllPath, body: `[]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodDelete, path: pipDeleteBase + "subject.fail"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/policySets"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/pips"}, http.StatusServiceUnavailable},
+	} {
+		rec := send(failing, r.req)
+		if rec.Code != r.wantStatus {
+			t.Errorf("%s %s on a failing store answered %d, want %d", r.req.method, r.req.path, rec.Code, r.wantStatus)
+		}
+		if got, operation := c.check(t, r.req, rec); got != matches {
+			t.Errorf("%s %s %s, want it to be one that %s", r.req.method, r.req.path, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+		}
+	}
+}
+
+// answerV3FromCorruptStore verifies that v3 routes answer 500 when a stored
+// document cannot be decoded into the model, covering the 500 responses listed
+// in api/openapi.yaml for v3 operations.
+func answerV3FromCorruptStore(t *testing.T, c *contractChecker, answered map[string]bool) {
+	config := migratedDatabase(t)
+	exec(t, config,
+		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+		 ('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+		  '{"policySetId":"11111111-1111-1111-1111-111111111111","policies":1}')`,
+		`INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'a', 'billing', '{"name":1}')`)
+	corrupt := serverOn(t, config, discardLog{})
 	for _, r := range []goldenRequest{
-		{method: http.MethodGet, path: policiesPath + "sales"},
-		{method: http.MethodPut, path: policiesPath + "sales", body: `[]`},
-		{method: http.MethodGet, path: pipsPath + "sales"},
-		{method: http.MethodPut, path: pipsPath + "sales", body: `[]`},
-		{method: http.MethodPost, path: pipsPath + "sales", body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`},
-		{method: http.MethodDelete, path: pipsPath + "sales"},
-		{method: http.MethodPost, path: importPath, body: `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"Fail"}]`},
-		{method: http.MethodGet, path: exportPath},
-		{method: http.MethodPost, path: clearPath, contentType: "-"},
-		{method: http.MethodDelete, path: policySetBase + "11111111-1111-4111-8111-111111111111"},
-		{method: http.MethodPost, path: pipImportPath, body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`},
-		{method: http.MethodGet, path: pipExportPath},
-		{method: http.MethodPut, path: pipReplaceAllPath, body: `[]`},
-		{method: http.MethodDelete, path: pipDeleteBase + "subject.fail"},
 		{method: http.MethodGet, path: "/access/v3/config/policySets"},
 		{method: http.MethodGet, path: "/access/v3/config/pips"},
 	} {
-		rec := send(failing, r)
+		rec := send(corrupt, r)
 		if rec.Code != http.StatusInternalServerError {
-			t.Errorf("%s %s on a failing store answered %d, want 500", r.method, r.path, rec.Code)
+			t.Errorf("%s %s on a corrupt store answered %d, want 500", r.method, r.path, rec.Code)
 		}
 		if got, operation := c.check(t, r, rec); got != matches {
 			t.Errorf("%s %s %s, want it to be one that %s", r.method, r.path, got, matches)

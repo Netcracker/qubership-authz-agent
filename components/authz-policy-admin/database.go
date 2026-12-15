@@ -117,7 +117,8 @@ func dbaasDatabase(pool *dbaasbase.DbaaSPool) (database, error) {
 // acquire returns the function that gets the pool of client. Its error
 // carries the cause of a DBaaS client error, and a panic of the client, such
 // as on connection properties that lack a value it needs, returns as an
-// error: the start then repeats its attempt, and a request answers 500.
+// error: the start then repeats its attempt, a northbound request answers 500,
+// and a v3 distribution request answers 503.
 func acquire(client pgdbaas.PgClient) server.Open {
 	return func(ctx context.Context) (db *bun.DB, err error) {
 		defer func() {

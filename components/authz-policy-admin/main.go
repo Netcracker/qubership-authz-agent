@@ -53,9 +53,9 @@
 // The command reaches its database through the DBaaS client. A start serves
 // the internal port first, with /ready answering 503, then applies the schema
 // migrations, and only then serves the public port and answers /ready with
-// 200. Every replica over one database serves the same answers: the hash of
-// each v3 answer is computed from its bytes, and its time is that of the last
-// write that changed the collection.
+// 200. Every replica over one database serves the same answers: each v3
+// collection carries the SHA-256 hex digest of its canonical distributed
+// content and the timestamp of the last write that changed the collection.
 package main
 
 import (
