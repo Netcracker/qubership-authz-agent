@@ -12,139 +12,107 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package roleform rewrites the conditions on the subject in a target or a
-// condition of a policy set: [ToStored] gives the form authz-policy-admin
-// stores, and [ToRoleForm] gives the role form that v3 clients read.
+// Package roleform rewrites M2M and service-account predicates in a target or
+// condition of a policy set: [ToStored] produces the stored form and
+// [ToRoleForm] produces the v3 role form (ADR-0110 R4, R13).
 //
-// Both functions work on the text of an expression and do not parse its
-// grammar. They split it into terms at each " OR " where the text before it
-// holds as many "(" as ")", also where the " OR " stands inside a quoted
-// value, and compare each term with fixed forms character for character. A
-// term of no known form is kept as it is. ToRoleForm then splits its result
-// at " OR " and " AND " once more, outside quoted values and square brackets
-// this time, for the rewrite of ADR-0110 R13.
+// Both functions parse expressions with the ADR-0090 grammar via
+// [policyir.ParseConditionSpans] so text inside quoted string literals,
+// JSONPath brackets, and compound operators such as GREATER THAN OR EQUAL TO
+// is never split at connectives. Expressions that do not parse under ADR-0090
+// are returned unchanged.
 package roleform
 
 import (
+	"reflect"
 	"regexp"
 	"strings"
+
+	"authz-agent/internal/policyir"
 )
 
 const (
 	orSep  = " OR "
 	andSep = " AND "
 
-	isM2M          = "subject.isM2M"
-	serviceAccount = "subject.serviceAccount"
-	rolesContains  = "subject.roles CONTAINS "
-	rolesAny       = "subject.roles CONTAINS ANY "
-	roleM2M        = "ROLE_M2M"
-	rolePrefix     = "ROLE_"
-
-	// whitespace matches one whitespace character of ADR-0110: space, tab,
-	// line feed, vertical tab, form feed, or carriage return.
-	whitespace = `[ \t\n\v\f\r]`
-	// quoted matches one quoted value: "'", any characters other than "'",
-	// and "'".
-	quoted = `'[^']*'`
+	isM2M            = "subject.isM2M"
+	serviceAccount   = "subject.serviceAccount"
+	rolesContains    = "subject.roles CONTAINS "
+	rolesNotContains = "subject.roles NOT CONTAINS "
+	rolesAny         = "subject.roles CONTAINS ANY "
+	rolesNotAny      = "subject.roles NOT CONTAINS ANY "
+	roleM2M          = "ROLE_M2M"
+	rolePrefix       = "ROLE_"
 )
 
-var (
-	rolesAnyForm = regexp.MustCompile(`^subject\.roles CONTAINS ANY (` + list(whitespace) + `)$`)
-	rolesOneForm = regexp.MustCompile(`^subject\.roles CONTAINS '([^']*)'$`)
-	accountForm  = regexp.MustCompile(`^subject\.serviceAccount` + whitespace + `+(?:EQUALS` + whitespace +
-		`+'([^']+)'|IN` + whitespace + `+(` + list(whitespace) + `))$`)
-	negatedOneForm = regexp.MustCompile(`^(?:subject\.serviceAccount (?:NOT EQUALS|!=) '([^']*)'|` +
-		`'([^']*)' (?:NOT EQUALS|!=) subject\.serviceAccount)$`)
-	negatedListForm = regexp.MustCompile(`^subject\.serviceAccount NOT IN (` + list(" ") + `)$`)
-	accountRole     = regexp.MustCompile(`^ROLE_[a-z0-9_-]+$`)
-	quotedContent   = regexp.MustCompile(`'([^']*)'`)
-)
+var accountRole = regexp.MustCompile(`^ROLE_[a-z0-9_-]+$`)
 
-// list returns a pattern for one or more quoted values separated by commas,
-// with any number of the characters that sep matches around each comma.
-func list(sep string) string {
-	return quoted + `(?:` + sep + `*,` + sep + `*` + quoted + `)*`
+// emittedDisjunct pairs a rendered disjunct with the exact parsed atoms it
+// must re-parse to under ADR-0090.
+type emittedDisjunct struct {
+	text  string
+	atoms []policyir.Atom
 }
 
-// values returns the contents of the quoted values of a list that a pattern
-// from [list] matched.
-func values(list string) []string {
-	var out []string
-	for _, m := range quotedContent.FindAllStringSubmatch(list, -1) {
-		out = append(out, m[1])
-	}
-	return out
-}
-
-// ToStored returns expr in the form authz-policy-admin stores, where the role
-// ROLE_M2M becomes the condition subject.isM2M and the role of a service
-// account becomes the condition on that service account, followed by the role.
+// ToStored returns expr in the form authz-policy-admin stores, where top-level
+// subject.roles CONTAINS and CONTAINS ANY disjuncts rewrite ROLE_M2M into
+// subject.isM2M and expand each service-account role (ROLE_ followed by a-z,
+// 0-9, "_", or "-") into a subject.serviceAccount predicate alongside the
+// matching subject.roles term.
 //
-// expr is split into terms (see the package comment), and blanks, the
-// characters up to U+0020, are removed from both ends of each term; an empty
-// term is left out. Each term then gives one or more terms:
-//
-//   - subject.roles CONTAINS 'ROLE_M2M' gives subject.isM2M;
-//   - subject.roles CONTAINS 'ROLE_<x>', where ROLE_<x> is a service account
-//     role, gives subject.serviceAccount EQUALS '<x>' and the term itself;
-//   - subject.roles CONTAINS ANY with a list of quoted values gives, in this
-//     order: subject.isM2M if a value is ROLE_M2M; for one service account
-//     role, the EQUALS and CONTAINS pair of the previous item; for two or
-//     more, counted with their repeats, subject.serviceAccount IN with their
-//     names and subject.roles CONTAINS ANY with those roles, both in list
-//     order; and, if other values remain, subject.roles CONTAINS ANY with
-//     them. A list with neither ROLE_M2M nor a service account role is kept
-//     as it is.
-//
-// A service account role is ROLE_ followed by one or more characters from
-// a-z, 0-9, "_", and "-". The words of a form stand one space apart; around
-// each comma of a list stand space, tab, line feed, vertical tab, form feed,
-// and carriage return characters, or none. A list that ToStored writes joins
-// the quoted values with "," and no spaces.
-//
-// The terms are joined with " OR ", and a term equal to an earlier one is
-// left out. Because the split does not skip a quoted value or the operators
-// GREATER THAN OR EQUAL TO and LESS THAN OR EQUAL TO, the result has the
-// meaning of expr only where no " OR " stands inside one of them:
-// "x == 'a OR b' OR y == 'c OR b'" gives "x == 'a OR b' OR y == 'c".
-//
-// ToStored(ToStored(expr)) equals ToStored(expr) unless a term ends in " OR"
-// after its blanks are removed: joined to the next term, that " OR" makes a
-// split the first call did not make, and a piece of that split can match a
-// form: "subject.roles CONTAINS 'ROLE_M2M' OR\t OR b" gives
-// "subject.roles CONTAINS 'ROLE_M2M' OR OR b", and that gives
-// "subject.isM2M OR OR b".
+// Non-rewritten atoms keep their original source text (conjunctions are joined
+// with " AND "), and duplicate disjuncts with equal text and parsed atoms are
+// omitted when deduplicating them in a single pass re-parses to the expected
+// atoms under ADR-0090 (otherwise some or all duplicates are kept to preserve
+// the parsed atoms). An expression that fails to parse under ADR-0090, or
+// whose rewritten form cannot re-parse to its expected atoms, is returned
+// unchanged.
 func ToStored(expr string) string {
-	var out []string
-	for _, term := range splitTerms(expr) {
-		out = append(out, storedTerms(term)...)
+	spans, err := policyir.ParseConditionSpans(expr, policyir.PlaceRuleCondition, "")
+	if err != nil {
+		return expr
 	}
-	return joinTerms(out)
+	var out []emittedDisjunct
+	for _, conj := range spans {
+		if len(conj) == 1 {
+			out = append(out, storedAtom(conj[0])...)
+			continue
+		}
+		out = append(out, emittedConjSpans(conj))
+	}
+	if candidate, ok := joinUniqueMatchingAST(out); ok {
+		return candidate
+	}
+	return expr
 }
 
-// storedTerms returns the terms that ToStored writes for one trimmed term.
-func storedTerms(term string) []string {
-	if m := rolesAnyForm.FindStringSubmatch(term); m != nil {
-		return storedRoles(term, values(m[1]))
+func storedAtom(sp policyir.AtomSpan) []emittedDisjunct {
+	cmp, ok := sp.Atom.(policyir.Compare)
+	if !ok || !isSubjectAttr(cmp.Left, policyir.SubjectRoles) {
+		return []emittedDisjunct{{text: sp.Text, atoms: []policyir.Atom{sp.Atom}}}
 	}
-	if m := rolesOneForm.FindStringSubmatch(term); m != nil {
-		switch role := m[1]; {
-		case role == roleM2M:
-			return []string{isM2M}
-		case accountRole.MatchString(role):
-			return serviceAccountPair(role[len(rolePrefix):])
+	switch cmp.Op {
+	case policyir.OpContains:
+		if s, ok := cmp.Right.(policyir.String); ok {
+			switch {
+			case s.Value == roleM2M:
+				return []emittedDisjunct{{text: isM2M, atoms: []policyir.Atom{policyir.IsM2M{}}}}
+			case accountRole.MatchString(s.Value):
+				return serviceAccountPair(s.Value[len(rolePrefix):])
+			}
+		}
+	case policyir.OpContainsAny:
+		if vals, ok := stringList(cmp.Right); ok {
+			return storedRoles(sp, vals)
 		}
 	}
-	return []string{term}
+	return []emittedDisjunct{{text: sp.Text, atoms: []policyir.Atom{sp.Atom}}}
 }
 
-// storedRoles returns the terms that ToStored writes for term, a
-// subject.roles CONTAINS ANY term with values.
-func storedRoles(term string, values []string) []string {
+func storedRoles(sp policyir.AtomSpan, vals []string) []emittedDisjunct {
 	var m2m bool
 	var accounts, others []string
-	for _, v := range values {
+	for _, v := range vals {
 		switch {
 		case v == roleM2M:
 			m2m = true
@@ -155,11 +123,11 @@ func storedRoles(term string, values []string) []string {
 		}
 	}
 	if !m2m && len(accounts) == 0 {
-		return []string{term}
+		return []emittedDisjunct{{text: sp.Text, atoms: []policyir.Atom{sp.Atom}}}
 	}
-	var out []string
+	var out []emittedDisjunct
 	if m2m {
-		out = append(out, isM2M)
+		out = append(out, emittedDisjunct{text: isM2M, atoms: []policyir.Atom{policyir.IsM2M{}}})
 	}
 	switch len(accounts) {
 	case 0:
@@ -167,218 +135,658 @@ func storedRoles(term string, values []string) []string {
 		out = append(out, serviceAccountPair(accounts[0])...)
 	default:
 		out = append(out,
-			serviceAccount+" IN "+quoteList(accounts, ""),
-			rolesAny+quoteList(accounts, rolePrefix))
+			emittedCompare(serviceAccount+" IN "+quoteList(accounts, ""),
+				policyir.OpIn, policyir.SubjectServiceAccount, stringListOperand(accounts, "")),
+			emittedCompare(rolesAny+quoteList(accounts, rolePrefix),
+				policyir.OpContainsAny, policyir.SubjectRoles, stringListOperand(accounts, rolePrefix)),
+		)
 	}
 	if len(others) > 0 {
-		out = append(out, rolesAny+quoteList(others, ""))
+		out = append(out, emittedCompare(rolesAny+quoteList(others, ""),
+			policyir.OpContainsAny, policyir.SubjectRoles, stringListOperand(others, "")))
 	}
 	return out
 }
 
-func serviceAccountPair(name string) []string {
-	return []string{
-		serviceAccount + " EQUALS '" + name + "'",
-		rolesContains + "'" + rolePrefix + name + "'",
+func serviceAccountPair(name string) []emittedDisjunct {
+	role := rolePrefix + name
+	return []emittedDisjunct{
+		emittedCompare(serviceAccount+" EQUALS '"+name+"'",
+			policyir.OpEQ, policyir.SubjectServiceAccount, policyir.String{Value: name}),
+		emittedCompare(rolesContains+"'"+role+"'",
+			policyir.OpContains, policyir.SubjectRoles, policyir.String{Value: role}),
 	}
 }
 
-// ToRoleForm returns the text that GET /access/v3/config/policySets and
-// GET /access/v1/config/export/all/active serve for the stored expression
-// expr: the steps of ADR-0110 R4, then the rewrite of ADR-0110 R13.
+// ToRoleForm returns the expression that GET /access/v3/config/policySets and
+// GET /access/v1/config/export/all/active serve for the stored expression expr
+// under ADR-0110 R4 and R13.
 //
-// The result is empty when every term of expr is blank.
+// Positive and negated M2M and service-account predicates covered by ADR-0110
+// R4 and R13 are rewritten wherever they appear in the parsed expression.
+// Within a disjunction, any standalone subject.roles CONTAINS term, or any
+// role inside a standalone subject.roles CONTAINS ANY list, is omitted when a
+// standalone positive rewrite in the same disjunction already covers that
+// role. Rewrites, pruning, and deduplication are applied only when the
+// resulting expression parses under ADR-0090 to the expected atoms without
+// altering untouched predicates, falling back to the unpruned form or
+// returning expr unchanged otherwise.
 func ToRoleForm(expr string) string {
-	terms := splitTerms(expr)
-	var hasM2M bool
-	named := make(map[string]bool)
-	for _, term := range terms {
-		if term == isM2M {
-			hasM2M = true
-		}
-		if _, names, ok := accountTerm(term); ok {
-			for _, n := range names {
-				named[n] = true
+	spans, err := policyir.ParseConditionSpans(expr, policyir.PlaceRuleCondition, "")
+	if err != nil {
+		return expr
+	}
+
+	type disjunctItem struct {
+		emitted   emittedDisjunct
+		pruneSpan *policyir.AtomSpan
+	}
+
+	covered := make(map[string]bool)
+	items := make([]disjunctItem, 0, len(spans))
+	for _, conj := range spans {
+		if len(conj) == 1 {
+			if text, atom, ok, roles := rewriteRoleAtom(conj[0]); ok {
+				for _, r := range roles {
+					covered[r] = true
+				}
+				items = append(items, disjunctItem{
+					emitted: emittedDisjunct{text: text, atoms: []policyir.Atom{atom}},
+				})
+				continue
 			}
-		}
-	}
-	removed := func(role string) bool {
-		if hasM2M && role == roleM2M {
-			return true
-		}
-		name, ok := strings.CutPrefix(role, rolePrefix)
-		return ok && named[name]
-	}
-
-	out := make([]string, 0, len(terms))
-	for _, term := range terms {
-		if t, ok := roleTerm(term, removed); ok {
-			out = append(out, t)
-		}
-	}
-	return rewriteNegations(joinTerms(out))
-}
-
-// roleTerm applies steps 3 and 4 of ADR-0110 R4 to one trimmed term, and
-// reports false where the term is left out.
-func roleTerm(term string, removed func(role string) bool) (string, bool) {
-	if term == isM2M {
-		return rolesContains + "'" + roleM2M + "'", true
-	}
-	if equals, names, ok := accountTerm(term); ok {
-		if equals {
-			return rolesContains + "'" + rolePrefix + names[0] + "'", true
-		}
-		return rolesAny + quoteList(names, rolePrefix), true
-	}
-	if m := rolesAnyForm.FindStringSubmatch(term); m != nil {
-		return remainingRoles(term, values(m[1]), removed)
-	}
-	if m := rolesOneForm.FindStringSubmatch(term); m != nil && removed(m[1]) {
-		return "", false
-	}
-	return term, true
-}
-
-// remainingRoles applies step 3 of ADR-0110 R4 to term, a subject.roles
-// CONTAINS ANY term with roles, and reports false where no role remains.
-func remainingRoles(term string, roles []string, removed func(role string) bool) (string, bool) {
-	kept := make([]string, 0, len(roles))
-	for _, r := range roles {
-		if !removed(r) {
-			kept = append(kept, r)
-		}
-	}
-	switch len(kept) {
-	case len(roles):
-		return term, true
-	case 0:
-		return "", false
-	case 1:
-		return rolesContains + "'" + kept[0] + "'", true
-	default:
-		return rolesAny + quoteList(kept, ""), true
-	}
-}
-
-// accountTerm reports whether term names service accounts under step 2 of
-// ADR-0110 R4, and returns the names and whether the operator is EQUALS
-// rather than IN.
-func accountTerm(term string) (equals bool, names []string, ok bool) {
-	m := accountForm.FindStringSubmatch(term)
-	switch {
-	case m == nil:
-		return false, nil, false
-	case m[1] != "":
-		return true, []string{m[1]}, true
-	default:
-		return false, values(m[2]), true
-	}
-}
-
-// rewriteNegations applies ADR-0110 R13 to text.
-func rewriteNegations(text string) string {
-	var b strings.Builder
-	start, depth, inQuote := 0, 0, false
-	for i := 0; i < len(text); {
-		c := text[i]
-		switch {
-		case inQuote:
-			inQuote = c != '\''
-		case c == '\'' && depth == 0 && (i == 0 || strings.IndexByte(" ,(", text[i-1]) >= 0):
-			inQuote = true
-		case c == '[':
-			depth++
-		case c == ']':
-			depth = max(depth-1, 0)
-		case depth == 0 && (strings.HasPrefix(text[i:], orSep) || strings.HasPrefix(text[i:], andSep)):
-			sep := orSep
-			if text[i+1] == 'A' {
-				sep = andSep
-			}
-			b.WriteString(rewriteCondition(text[start:i]))
-			b.WriteString(sep)
-			i += len(sep)
-			start = i
+			sp := conj[0]
+			items = append(items, disjunctItem{pruneSpan: &sp})
 			continue
 		}
-		i++
+		parts := make([]string, len(conj))
+		atoms := make([]policyir.Atom, len(conj))
+		for i, sp := range conj {
+			if text, atom, ok, _ := rewriteRoleAtom(sp); ok {
+				parts[i] = text
+				atoms[i] = atom
+			} else {
+				parts[i] = sp.Text
+				atoms[i] = sp.Atom
+			}
+		}
+		items = append(items, disjunctItem{
+			emitted: emittedDisjunct{text: strings.Join(parts, andSep), atoms: atoms},
+		})
 	}
-	b.WriteString(rewriteCondition(text[start:]))
-	return b.String()
+
+	out := make([]emittedDisjunct, 0, len(items))
+	unpruned := make([]emittedDisjunct, 0, len(items))
+	for _, item := range items {
+		if item.pruneSpan != nil {
+			orig := emittedDisjunct{text: item.pruneSpan.Text, atoms: []policyir.Atom{item.pruneSpan.Atom}}
+			unpruned = append(unpruned, orig)
+			if pruned, keep := pruneCoveredRoles(*item.pruneSpan, covered); !keep {
+				continue
+			} else {
+				out = append(out, pruned)
+				continue
+			}
+		}
+		unpruned = append(unpruned, item.emitted)
+		out = append(out, item.emitted)
+	}
+	if candidate, ok := joinUniqueMatchingAST(out); ok {
+		return candidate
+	}
+	if candidate, ok := joinUniqueMatchingAST(unpruned); ok {
+		return candidate
+	}
+	return expr
 }
 
-// rewriteCondition rewrites one condition of ADR-0110 R13 and keeps the blanks
-// at its ends.
-func rewriteCondition(cond string) string {
-	core := trimBlanks(cond)
-	repl, ok := negatedRoles(core)
-	if !ok {
-		return cond
+// rewriteRoleAtom rewrites sp under ADR-0110 R4 and R13 when it is a
+// recognized subject.isM2M or subject.serviceAccount predicate whose rewritten
+// text re-parses under ADR-0090 to the exact expected atom. When the rewrite
+// is a positive role match, coveredRoles lists the roles it covers.
+func rewriteRoleAtom(sp policyir.AtomSpan) (text string, atom policyir.Atom, ok bool, coveredRoles []string) {
+	if _, isBareM2M := sp.Atom.(policyir.IsM2M); isBareM2M {
+		return rolesContains + "'" + roleM2M + "'",
+			roleAtom(policyir.OpContains, policyir.String{Value: roleM2M}),
+			true, []string{roleM2M}
 	}
-	lead := len(cond) - len(strings.TrimLeftFunc(cond, func(r rune) bool { return r <= ' ' }))
-	return cond[:lead] + repl + cond[lead+len(core):]
+	cmp, isCmp := sp.Atom.(policyir.Compare)
+	if !isCmp {
+		return "", nil, false, nil
+	}
+	if text, atom, ok, covered := rewriteIsM2MCompare(cmp); ok {
+		return text, atom, true, covered
+	}
+	if text, atom, ok, covered := rewriteServiceAccountCompare(cmp); ok && matchesSingleAtom(text, atom) {
+		return text, atom, true, covered
+	}
+	return "", nil, false, nil
 }
 
-// negatedRoles returns the role form of core, a condition without blanks at
-// its ends, where core negates service accounts in one of the forms of
-// ADR-0110 R13.
-func negatedRoles(core string) (string, bool) {
-	if m := negatedOneForm.FindStringSubmatch(core); m != nil {
-		return "subject.roles NOT CONTAINS '" + rolePrefix + m[1] + m[2] + "'", true
+// rewriteIsM2MCompare rewrites equality, inequality, and membership predicates
+// comparing subject.isM2M exclusively against boolean literals by their truth
+// value over subject.isM2M (ADR-0110 R4, R13).
+func rewriteIsM2MCompare(cmp policyir.Compare) (text string, atom policyir.Atom, ok bool, coveredRoles []string) {
+	var holdsTrue, holdsFalse bool
+	switch cmp.Op {
+	case policyir.OpEQ, policyir.OpNE:
+		b, matched := subjectBoolComparison(cmp.Left, cmp.Right, policyir.SubjectIsM2M)
+		if !matched {
+			return "", nil, false, nil
+		}
+		if cmp.Op == policyir.OpEQ {
+			holdsTrue = b
+			holdsFalse = !b
+		} else {
+			holdsTrue = !b
+			holdsFalse = b
+		}
+	case policyir.OpIn, policyir.OpNotIn:
+		if !isSubjectAttr(cmp.Left, policyir.SubjectIsM2M) {
+			return "", nil, false, nil
+		}
+		hasTrue, hasFalse, matched := boolList(cmp.Right)
+		if !matched {
+			return "", nil, false, nil
+		}
+		if cmp.Op == policyir.OpIn {
+			holdsTrue, holdsFalse = hasTrue, hasFalse
+		} else {
+			holdsTrue, holdsFalse = !hasTrue, !hasFalse
+		}
+	default:
+		return "", nil, false, nil
 	}
-	if m := negatedListForm.FindStringSubmatch(core); m != nil {
-		return "subject.roles NOT CONTAINS ANY " + quoteList(values(m[1]), rolePrefix), true
+
+	switch {
+	case holdsTrue && holdsFalse:
+		return "true", policyir.Const{Value: true}, true, nil
+	case !holdsTrue && !holdsFalse:
+		return "false", policyir.Const{Value: false}, true, nil
+	case holdsTrue:
+		return rolesContains + "'" + roleM2M + "'",
+			roleAtom(policyir.OpContains, policyir.String{Value: roleM2M}),
+			true, []string{roleM2M}
+	default:
+		return rolesNotContains + "'" + roleM2M + "'",
+			roleAtom(policyir.OpNotContains, policyir.String{Value: roleM2M}),
+			true, nil
+	}
+}
+
+// rewriteServiceAccountCompare rewrites equality, inequality, and membership
+// predicates comparing subject.serviceAccount against non-empty quoted string
+// literals (ADR-0110 R4, R13).
+func rewriteServiceAccountCompare(cmp policyir.Compare) (text string, atom policyir.Atom, ok bool, coveredRoles []string) {
+	switch cmp.Op {
+	case policyir.OpEQ:
+		s, matched := subjectStringComparison(cmp.Left, cmp.Right, policyir.SubjectServiceAccount)
+		if !matched || s == "" {
+			return "", nil, false, nil
+		}
+		role := rolePrefix + s
+		return rolesContains + "'" + role + "'",
+			roleAtom(policyir.OpContains, policyir.String{Value: role}),
+			true, []string{role}
+	case policyir.OpNE:
+		s, matched := subjectStringComparison(cmp.Left, cmp.Right, policyir.SubjectServiceAccount)
+		if !matched || s == "" {
+			return "", nil, false, nil
+		}
+		role := rolePrefix + s
+		return rolesNotContains + "'" + role + "'",
+			roleAtom(policyir.OpNotContains, policyir.String{Value: role}),
+			true, nil
+	case policyir.OpIn, policyir.OpNotIn:
+		if !isSubjectAttr(cmp.Left, policyir.SubjectServiceAccount) {
+			return "", nil, false, nil
+		}
+		vals, matched := stringList(cmp.Right)
+		if !matched {
+			return "", nil, false, nil
+		}
+		nonEmpty := make([]string, 0, len(vals))
+		for _, v := range vals {
+			if v != "" {
+				nonEmpty = append(nonEmpty, v)
+			}
+		}
+		if len(nonEmpty) == 0 {
+			return "", nil, false, nil
+		}
+		if cmp.Op == policyir.OpIn {
+			roles := make([]string, len(nonEmpty))
+			for i, v := range nonEmpty {
+				roles[i] = rolePrefix + v
+			}
+			if len(nonEmpty) == 1 {
+				return rolesContains + "'" + roles[0] + "'",
+					roleAtom(policyir.OpContains, policyir.String{Value: roles[0]}),
+					true, roles
+			}
+			return rolesAny + quoteList(nonEmpty, rolePrefix),
+				roleAtom(policyir.OpContainsAny, stringListOperand(nonEmpty, rolePrefix)),
+				true, roles
+		}
+		if len(nonEmpty) == 1 {
+			role := rolePrefix + nonEmpty[0]
+			return rolesNotContains + "'" + role + "'",
+				roleAtom(policyir.OpNotContains, policyir.String{Value: role}),
+				true, nil
+		}
+		return rolesNotAny + quoteList(nonEmpty, rolePrefix),
+			roleAtom(policyir.OpNotContainsAny, stringListOperand(nonEmpty, rolePrefix)),
+			true, nil
+	default:
+		return "", nil, false, nil
+	}
+}
+
+// pruneCoveredRoles removes roles already covered by a standalone rewritten
+// M2M or service-account predicate in the same disjunction from a standalone
+// subject.roles CONTAINS or CONTAINS ANY atom.
+func pruneCoveredRoles(sp policyir.AtomSpan, covered map[string]bool) (emittedDisjunct, bool) {
+	orig := emittedDisjunct{text: sp.Text, atoms: []policyir.Atom{sp.Atom}}
+	cmp, ok := sp.Atom.(policyir.Compare)
+	if !ok || !isSubjectAttr(cmp.Left, policyir.SubjectRoles) {
+		return orig, true
+	}
+	switch cmp.Op {
+	case policyir.OpContains:
+		s, ok := cmp.Right.(policyir.String)
+		if ok && covered[s.Value] {
+			return emittedDisjunct{}, false
+		}
+	case policyir.OpContainsAny:
+		vals, ok := stringList(cmp.Right)
+		if !ok {
+			return orig, true
+		}
+		kept := make([]string, 0, len(vals))
+		for _, r := range vals {
+			if !covered[r] {
+				kept = append(kept, r)
+			}
+		}
+		switch len(kept) {
+		case len(vals):
+			return orig, true
+		case 0:
+			return emittedDisjunct{}, false
+		case 1:
+			return emittedCompare(rolesContains+"'"+kept[0]+"'",
+				policyir.OpContains, policyir.SubjectRoles, policyir.String{Value: kept[0]}), true
+		default:
+			return emittedCompare(rolesAny+quoteList(kept, ""),
+				policyir.OpContainsAny, policyir.SubjectRoles, stringListOperand(kept, "")), true
+		}
+	}
+	return orig, true
+}
+
+func roleAtom(op policyir.Operator, right policyir.Operand) policyir.Compare {
+	return policyir.Compare{
+		Op:    op,
+		Left:  policyir.Subject{Attr: policyir.SubjectRoles},
+		Right: right,
+	}
+}
+
+func emittedCompare(text string, op policyir.Operator, attr policyir.SubjectAttr, right policyir.Operand) emittedDisjunct {
+	return emittedDisjunct{
+		text: text,
+		atoms: []policyir.Atom{policyir.Compare{
+			Op:    op,
+			Left:  policyir.Subject{Attr: attr},
+			Right: right,
+		}},
+	}
+}
+
+func stringListOperand(values []string, prefix string) policyir.List {
+	items := make([]policyir.Literal, len(values))
+	for i, v := range values {
+		items[i] = policyir.String{Value: prefix + v}
+	}
+	raw := ""
+	if len(values) > 1 {
+		// policyir sets List.Raw only for lists of two or more items.
+		raw = quoteList(values, prefix)
+	}
+	return policyir.List{Items: items, Raw: raw}
+}
+
+func isSubjectAttr(op policyir.Operand, attr policyir.SubjectAttr) bool {
+	s, ok := op.(policyir.Subject)
+	return ok && s.Attr == attr
+}
+
+func subjectBoolComparison(left, right policyir.Operand, attr policyir.SubjectAttr) (bool, bool) {
+	if isSubjectAttr(left, attr) {
+		if b, ok := right.(policyir.Bool); ok {
+			return b.Value, true
+		}
+	}
+	if isSubjectAttr(right, attr) {
+		if b, ok := left.(policyir.Bool); ok {
+			return b.Value, true
+		}
+	}
+	return false, false
+}
+
+func subjectStringComparison(left, right policyir.Operand, attr policyir.SubjectAttr) (string, bool) {
+	if isSubjectAttr(left, attr) {
+		if s, ok := right.(policyir.String); ok {
+			return s.Value, true
+		}
+	}
+	if isSubjectAttr(right, attr) {
+		if s, ok := left.(policyir.String); ok {
+			return s.Value, true
+		}
 	}
 	return "", false
 }
 
-// splitTerms splits expr at each " OR " where the text before it holds as many
-// "(" as ")", and returns the terms without the blanks at their ends, leaving
-// out empty ones. A match begins after the end of the previous one.
-func splitTerms(expr string) []string {
-	var terms []string
-	add := func(t string) {
-		if t = trimBlanks(t); t != "" {
-			terms = append(terms, t)
+func boolList(op policyir.Operand) (hasTrue, hasFalse, ok bool) {
+	l, isList := op.(policyir.List)
+	if !isList {
+		return false, false, false
+	}
+	for _, it := range l.Items {
+		b, isBool := it.(policyir.Bool)
+		if !isBool {
+			return false, false, false
+		}
+		if b.Value {
+			hasTrue = true
+		} else {
+			hasFalse = true
 		}
 	}
-	start, depth := 0, 0
-	for i := 0; i < len(expr); {
-		switch {
-		case expr[i] == '(':
-			depth++
-		case expr[i] == ')':
-			depth--
-		case strings.HasPrefix(expr[i:], orSep):
-			if depth == 0 {
-				add(expr[start:i])
-				start = i + len(orSep)
-			}
-			i += len(orSep)
+	return hasTrue, hasFalse, true
+}
+
+func stringList(op policyir.Operand) ([]string, bool) {
+	l, isList := op.(policyir.List)
+	if !isList {
+		return nil, false
+	}
+	out := make([]string, len(l.Items))
+	for i, it := range l.Items {
+		s, isStr := it.(policyir.String)
+		if !isStr {
+			return nil, false
+		}
+		out[i] = s.Value
+	}
+	return out, true
+}
+
+func emittedConjSpans(conj []policyir.AtomSpan) emittedDisjunct {
+	parts := make([]string, len(conj))
+	atoms := make([]policyir.Atom, len(conj))
+	for i, sp := range conj {
+		parts[i] = sp.Text
+		atoms[i] = sp.Atom
+	}
+	return emittedDisjunct{text: strings.Join(parts, andSep), atoms: atoms}
+}
+
+func matchesSingleAtom(text string, want policyir.Atom) bool {
+	c, err := policyir.ParseCondition(text, policyir.PlaceRuleCondition, "")
+	return err == nil && len(c.Disjuncts) == 1 && len(c.Disjuncts[0]) == 1 && reflect.DeepEqual(c.Disjuncts[0][0], want)
+}
+
+func matchesDisjuncts(text string, items []emittedDisjunct) bool {
+	c, err := policyir.ParseCondition(text, policyir.PlaceRuleCondition, "")
+	if err != nil || len(c.Disjuncts) != len(items) {
+		return false
+	}
+	for i, item := range items {
+		if !reflect.DeepEqual(c.Disjuncts[i], item.atoms) {
+			return false
+		}
+	}
+	return true
+}
+
+func joinEmittedText(items []emittedDisjunct) string {
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = item.text
+	}
+	return strings.Join(parts, orSep)
+}
+
+// isBarrierText reports whether s can affect ADR-0090 tokenization across
+// disjunct boundaries: an odd count of single quotes, brackets or parentheses,
+// or any byte that terminates policyir's attribute scanner.
+func isBarrierText(s string) bool {
+	quotes := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\'' {
+			quotes++
 			continue
 		}
-		i++
-	}
-	add(expr[start:])
-	return terms
-}
-
-// joinTerms joins terms with " OR ", leaving out a term equal to an earlier
-// one.
-func joinTerms(terms []string) string {
-	seen := make(map[string]bool, len(terms))
-	kept := make([]string, 0, len(terms))
-	for _, t := range terms {
-		if !seen[t] {
-			seen[t] = true
-			kept = append(kept, t)
+		if !isAttrOrSpace(c) {
+			return true
 		}
 	}
-	return strings.Join(kept, orSep)
+	return quotes%2 != 0
 }
 
-// quoteList returns values, each with prefix and in quotes, joined by ",".
+func isAttrOrSpace(c byte) bool {
+	if c == ' ' || c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+		return true
+	}
+	switch c {
+	case '$', '@', ',', ':', '?', '*', '=', '-', '.', '~', '>', '<', '/', '&', '|', '!':
+		return true
+	}
+	return false
+}
+
+// joinUniqueMatchingAST joins items with " OR ", omitting duplicate disjuncts
+// (matching both text and parsed atoms) in O(L) time while requiring the joined
+// result to re-parse under ADR-0090 to the exact expected atoms. Disjuncts for
+// which [isBarrierText] returns true are barrier disjuncts because moving or
+// removing them can change how neighboring disjuncts tokenize.
+//
+// It tries, in order:
+//  1. first-occurrence deduplication;
+//  2. last-occurrence deduplication after deduplicating non-barriers first
+//     (preserves canonical first-occurrence order of non-barriers such as
+//     serviceAccount/roles pairs while keeping trailing barrier terms);
+//  3. lexical-context selection with first-occurrence barriers (picks each
+//     non-barrier's first occurrence shielded from any following ']');
+//  4. lexical-context selection with last-occurrence barriers;
+//  5. deduplicating only non-barrier terms while keeping barrier terms in
+//     place (deterministic and idempotent when barrier duplicates protect
+//     multiple closing brackets);
+//  6. the full un-deduplicated slice.
+func joinUniqueMatchingAST(items []emittedDisjunct) (string, bool) {
+	nb := dedupNonBarriersFirst(items)
+	for _, candidate := range [][]emittedDisjunct{
+		dedupFirst(items),
+		dedupLast(nb),
+		dedupLexicalSafe(items, false),
+		dedupLexicalSafe(items, true),
+		nb,
+		items,
+	} {
+		text := joinEmittedText(candidate)
+		if matchesDisjuncts(text, candidate) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+func dedupFirst(items []emittedDisjunct) []emittedDisjunct {
+	seen := make(map[string][][]policyir.Atom, len(items))
+	kept := make([]emittedDisjunct, 0, len(items))
+	for _, item := range items {
+		if containsAtoms(seen[item.text], item.atoms) {
+			continue
+		}
+		seen[item.text] = append(seen[item.text], item.atoms)
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+func dedupLast(items []emittedDisjunct) []emittedDisjunct {
+	seen := make(map[string][][]policyir.Atom, len(items))
+	keep := make([]bool, len(items))
+	count := 0
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if containsAtoms(seen[item.text], item.atoms) {
+			continue
+		}
+		seen[item.text] = append(seen[item.text], item.atoms)
+		keep[i] = true
+		count++
+	}
+	kept := make([]emittedDisjunct, 0, count)
+	for i, item := range items {
+		if keep[i] {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// dedupLexicalSafe keeps one occurrence of each barrier disjunct (first when
+// keepLastBarriers is false, last when true) and picks, for each non-barrier
+// disjunct, its first occurrence shielded from any following ']' by an
+// intervening byte that terminates policyir's attribute scanner in the
+// retained barrier layout.
+func dedupLexicalSafe(items []emittedDisjunct, keepLastBarriers bool) []emittedDisjunct {
+	keep := make([]bool, len(items))
+	seenBarriers := make(map[string][][]policyir.Atom)
+	if !keepLastBarriers {
+		for i, item := range items {
+			if !isBarrierText(item.text) {
+				continue
+			}
+			if containsAtoms(seenBarriers[item.text], item.atoms) {
+				continue
+			}
+			seenBarriers[item.text] = append(seenBarriers[item.text], item.atoms)
+			keep[i] = true
+		}
+	} else {
+		for i := len(items) - 1; i >= 0; i-- {
+			item := items[i]
+			if !isBarrierText(item.text) {
+				continue
+			}
+			if containsAtoms(seenBarriers[item.text], item.atoms) {
+				continue
+			}
+			seenBarriers[item.text] = append(seenBarriers[item.text], item.atoms)
+			keep[i] = true
+		}
+	}
+
+	safeAt := make([]bool, len(items))
+	exposedBracket := false
+	for i := len(items) - 1; i >= 0; i-- {
+		if !isBarrierText(items[i].text) {
+			safeAt[i] = !exposedBracket
+			continue
+		}
+		if !keep[i] {
+			continue
+		}
+		s := items[i].text
+		for j := len(s) - 1; j >= 0; j-- {
+			c := s[j]
+			if c == ']' {
+				exposedBracket = true
+			} else if !isAttrOrSpace(c) && c != '\'' && c != '(' && c != ')' && c != '[' {
+				// Single quotes, parens, and '[' trigger quote/paren/bracket masking so
+				// isBarrierText treats them as barriers, but none of them stops
+				// policyir's attribute scanner from reaching a later ']'.
+				exposedBracket = false
+			}
+		}
+	}
+
+	type group struct {
+		atoms     []policyir.Atom
+		firstIdx  int
+		firstSafe int
+	}
+	groups := make(map[string][]*group)
+	var allGroups []*group
+	for i, item := range items {
+		if isBarrierText(item.text) {
+			continue
+		}
+		var g *group
+		for _, cand := range groups[item.text] {
+			if reflect.DeepEqual(cand.atoms, item.atoms) {
+				g = cand
+				break
+			}
+		}
+		if g == nil {
+			g = &group{atoms: item.atoms, firstIdx: i, firstSafe: -1}
+			groups[item.text] = append(groups[item.text], g)
+			allGroups = append(allGroups, g)
+		}
+		if safeAt[i] && g.firstSafe < 0 {
+			g.firstSafe = i
+		}
+	}
+	for _, g := range allGroups {
+		if g.firstSafe >= 0 {
+			keep[g.firstSafe] = true
+		} else {
+			keep[g.firstIdx] = true
+		}
+	}
+
+	kept := make([]emittedDisjunct, 0, len(items))
+	for i, item := range items {
+		if keep[i] {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+func dedupNonBarriersFirst(items []emittedDisjunct) []emittedDisjunct {
+	seen := make(map[string][][]policyir.Atom, len(items))
+	kept := make([]emittedDisjunct, 0, len(items))
+	for _, item := range items {
+		if isBarrierText(item.text) {
+			kept = append(kept, item)
+			continue
+		}
+		if containsAtoms(seen[item.text], item.atoms) {
+			continue
+		}
+		seen[item.text] = append(seen[item.text], item.atoms)
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+func containsAtoms(groups [][]policyir.Atom, target []policyir.Atom) bool {
+	for _, g := range groups {
+		if reflect.DeepEqual(g, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func quoteList(values []string, prefix string) string {
 	var b strings.Builder
 	for i, v := range values {
@@ -388,16 +796,4 @@ func quoteList(values []string, prefix string) string {
 		b.WriteString("'" + prefix + v + "'")
 	}
 	return b.String()
-}
-
-// trimBlanks removes the characters up to U+0020 from both ends of s.
-func trimBlanks(s string) string {
-	start, end := 0, len(s)
-	for start < end && s[start] <= ' ' {
-		start++
-	}
-	for end > start && s[end-1] <= ' ' {
-		end--
-	}
-	return s[start:end]
 }

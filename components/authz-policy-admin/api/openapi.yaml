@@ -17,27 +17,33 @@ info:
         `LIMIT_EXCEEDED`, whatever the method and path, before the service
         reads the body.
       - A request whose request line and headers, the blank line that ends
-        them included, exceed 10240 bytes answers 431, and so does one that
-        names more than 16 fields in `Trailer`.
+        them included, exceed 10240 bytes answers 431.
       - Over HTTP/1.1, a request with a `Transfer-Encoding` other than
         `chunked`, `identity` included, answers 501, and one with two
         `Transfer-Encoding` lines answers 400. Over any other HTTP version,
         any `Transfer-Encoding` answers 400. The server closes the connection
         after each.
+      - After those HTTP-server checks, an HTTP method outside the server's
+        supported method set (`GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`,
+        `OPTIONS`, `TRACE`, `PATCH`, `QUERY`) answers 501 in `text/plain`
+        before routing (and before the `Trailer` field-count check).
+      - For supported HTTP methods, a request that names more than 16 fields in
+        `Trailer` answers 431 in `text/plain` before routing.
       - The server removes each `.` and `..` segment from the path, a
         percent-encoded one such as `%2e%2e` included, before it selects an
         operation, and selects it by the path that is left.
       - HEAD on a path that has a GET operation answers with the status,
         `Content-Type`, and `Content-Length` of that GET, and no body. Where
         that GET answers no body, HEAD answers no `Content-Length`.
-      - Any other method on a path that has an operation answers 405, with
-        `Allow` listing the methods of the operations of the path, and HEAD
+      - Any other supported method on a path that has an operation answers 405,
+        with `Allow` listing the methods of the operations of the path, and HEAD
         where GET is one of them.
       - Any other path answers 404.
 
     Every error answers `application/json` with an `Error` body (see
-    `components/responses`), except the 431 for more than 16 fields in
-    `Trailer`, which answers `text/plain`.
+    `components/responses`), except the 501 for an unsupported HTTP method and
+    the 431 for more than 16 fields in `Trailer`, which the server answers in
+    `text/plain`.
 
     `info.version` mirrors the `version` of
     `helm-templates/authz-policy-admin/Chart.yaml`.
@@ -391,8 +397,9 @@ components:
       additionalProperties: false
       required: [message, errors]
       description: |
-        The body of every error of the public port, such as
-        `{"message":"missing Authorization header","errors":[]}`.
+        The body of every JSON error of the public port (all errors other than
+        the plain-text pre-routing exceptions listed in `info.description`),
+        such as `{"message":"missing Authorization header","errors":[]}`.
       properties:
         message:
           type: string
@@ -429,7 +436,14 @@ components:
         its case; a member of another name is dropped. Member types are
         checked strictly with no type conversion. `resourceType` and
         `operation` are required and cannot be blank; `component` is optional
-        and, when sent, cannot be `null` or blank. At least one of `roles`,
+        and, when sent, cannot be `null` or blank. `resourceType` equal to
+        `"ALL"` is allowed only when `component` is explicitly `"ALL"`. When
+        `component` is `"ALL"`, `resourceType` and `operation` must both be
+        `"ALL"` and `condition`, `rsqlPredicate`, `predicates`, and
+        `mongodbPredicate` must be absent or `null` (empty strings are
+        refused). Each check matches `"ALL"` in exact case with no surrounding
+        white space; `operation` equal to `"ALL"` is allowed for any
+        concrete `resourceType`. At least one of `roles`,
         `serviceAccounts`, and `allowM2MAccess: true` is required. `id`, where
         set, is a UUID. Non-space whitespace in string values is replaced with
         an ASCII space before storage. A string holds no `\u0000`, no `\u`
