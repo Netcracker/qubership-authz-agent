@@ -103,9 +103,17 @@ var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // empty one; when roles, serviceAccounts, and allowM2MAccess name no subject;
 // or when a value of roles or serviceAccounts is empty, holds only white space
 // and the control characters up to U+001F, or holds "'", " OR ", or a
-// different number of "(" and ")". An id two records share gives
-// [DuplicateElement]. The errors of a record whose id is a string carry that
-// id as their element: in lower case when it is a UUID, as sent otherwise.
+// different number of "(" and ")".
+//
+// A record is also refused with [FormatInvalid] when resourceType is "ALL"
+// and component is not "ALL" (ADR-0112 R7). When component is "ALL", it is
+// refused unless resourceType and operation are both "ALL" and condition,
+// rsqlPredicate, predicates, and mongodbPredicate are all absent or null. Each
+// comparison matches "ALL" in exact case with no surrounding white space.
+//
+// An id two records share gives [DuplicateElement]. The errors of a record
+// whose id is a string carry that id as their element: in lower case when it
+// is a UUID, as sent otherwise.
 func ReadPolicies(body []byte) ([]Record, []Error) {
 	elements, errs := readArray(body)
 	records := make([]Record, len(elements))
@@ -167,9 +175,10 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 			e.add("id is not a UUID")
 		}
 	}
-	r.Component = required(members, "component", e)
-	r.ResourceType = required(members, "resourceType", e)
-	r.Operation = required(members, "operation", e)
+	var componentOK, resourceTypeOK, operationOK bool
+	r.Component, componentOK = required(members, "component", e)
+	r.ResourceType, resourceTypeOK = required(members, "resourceType", e)
+	r.Operation, operationOK = required(members, "operation", e)
 	before := len(e.texts)
 	r.Roles = optional(members, "roles", e, asStrings)
 	r.ServiceAccounts = optional(members, "serviceAccounts", e, asStrings)
@@ -182,6 +191,7 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 	r.Predicate = pointer(members, "predicate", e, asString)
 	r.SQLPredicate = pointer(members, "sqlPredicate", e, asString)
 	r.MongoDBPredicate = pointer(members, "mongodbPredicate", e, asString)
+	predicatesPresent := false
 	if raw, ok := members["predicates"]; ok && !isNull(raw) {
 		predicates, ok := object(raw)
 		var mongo string
@@ -193,17 +203,50 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 		switch {
 		case !ok:
 			e.add("predicates must be a JSON object")
+		case r.Component == all:
+			predicatesPresent = true
 		case mongo == "":
 			e.add("predicates.mongodbPredicate must be a non-empty string")
 		default:
 			r.Predicates = &Predicates{MongoDBPredicate: mongo}
 		}
 	}
+	for _, text := range checkGlobalPolicy(r, componentOK, resourceTypeOK, operationOK, predicatesPresent) {
+		e.add("%s", text)
+	}
 	if subjectRead {
 		for _, text := range checkSubject(r) {
 			e.add("%s", text)
 		}
 	}
+}
+
+// checkGlobalPolicy enforces the exact-case ALL rules of ADR-0112 R7.
+func checkGlobalPolicy(r *Record, componentOK, resourceTypeOK, operationOK, predicatesPresent bool) []string {
+	var texts []string
+	if r.Component == all {
+		if resourceTypeOK && r.ResourceType != all {
+			texts = append(texts, "resourceType must be ALL when component is ALL")
+		}
+		if operationOK && r.Operation != all {
+			texts = append(texts, "operation must be ALL when component is ALL")
+		}
+		if r.Condition != nil {
+			texts = append(texts, "condition is not allowed when component is ALL")
+		}
+		if r.RSQLPredicate != nil {
+			texts = append(texts, "rsqlPredicate is not allowed when component is ALL")
+		}
+		if predicatesPresent {
+			texts = append(texts, "predicates is not allowed when component is ALL")
+		}
+		if r.MongoDBPredicate != nil {
+			texts = append(texts, "mongodbPredicate is not allowed when component is ALL")
+		}
+	} else if componentOK && r.ResourceType == all {
+		texts = append(texts, "resourceType ALL is allowed only when component is ALL")
+	}
+	return texts
 }
 
 // checkSubject returns what is wrong with the subject of r: a value of roles
@@ -474,16 +517,19 @@ func optional[T any](members map[string]json.RawMessage, name string, e *recordE
 	return v
 }
 
-// required reads a string member that must be present and not blank.
-func required(members map[string]json.RawMessage, name string, e *recordErrors) string {
+// required reads a string member that must be present and not blank, and
+// reports whether the member is a non-blank string.
+func required(members map[string]json.RawMessage, name string, e *recordErrors) (string, bool) {
 	v, ok := member(members, name, e, asString)
 	switch {
 	case ok && trimBlanks(v) == "":
 		e.add("%s is blank", name)
+		return "", false
 	case !ok:
 		if raw, present := members[name]; !present || isNull(raw) {
 			e.add("%s is required", name)
 		}
+		return "", false
 	}
-	return v
+	return v, true
 }

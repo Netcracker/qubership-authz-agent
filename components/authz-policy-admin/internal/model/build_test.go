@@ -38,10 +38,10 @@ func TestBuildDerivesTheIDsFromTheRecordText(t *testing.T) {
 			`"allowM2MAccess":false,"condition":"  x == 1 ","rsqlPredicate":"a==1"}`,
 			"4d54a8d4-8fbc-55d2-5d90-fd5bc151af1c", "54a8d48f-bc55-d25d-90fd-5bc151af1c13",
 			"a8d48fbc-55d2-5d90-fd5b-c151af1c136a"},
-		{"no roles and an empty condition", "tenant-domain", `{"component":"c","resourceType":"ALL",` +
+		{"no roles and an empty condition", "tenant-domain", `{"component":"c","resourceType":"R",` +
 			`"operation":"ALL","serviceAccounts":["admin"],"allowM2MAccess":true,"condition":""}`,
-			"d17e43b6-e02b-806d-14cf-e2082f73d1de", "7e43b6e0-2b80-6d14-cfe2-082f73d1de6f",
-			"43b6e02b-806d-14cf-e208-2f73d1de6fd9"},
+			"6f5a62bb-aa1d-73e3-3c1e-1f4678d34746", "5a62bbaa-1d73-e33c-1e1f-4678d347461e",
+			"62bbaa1d-73e3-3c1e-1f46-78d347461eab"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -101,13 +101,22 @@ func TestBuildGroupsRecordsBySetAndPolicyTarget(t *testing.T) {
 				"    rule subject.roles CONTAINS ANY 'b' | true",
 				"    rule subject.roles CONTAINS ANY 'c' | true"}},
 		{"ALL is true and never joins a policy with the target true",
-			`[` + rec(`"resourceType":"ALL","operation":"ALL","roles":["a"],"condition":"x"`) + `,` +
-				rec(`"resourceType":"ALL","operation":"ALL","roles":["a"],"condition":"y"`) + `]`,
-			[]string{"set d_c_ALL_PolicySet true",
-				"  policy d_c_ALL_ALL_Policy true",
-				"    rule subject.roles CONTAINS ANY 'a' | x",
-				"  policy d_c_ALL_ALL_Policy true",
-				"    rule subject.roles CONTAINS ANY 'a' | y"}},
+			`[` + rec(`"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"]`) + `,` +
+				rec(`"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["b"]`) + `]`,
+			[]string{"set d_ALL_ALL_PolicySet true",
+				"  policy d_ALL_ALL_ALL_Policy true",
+				"    rule subject.roles CONTAINS ANY 'a' | true",
+				"  policy d_ALL_ALL_ALL_Policy true",
+				"    rule subject.roles CONTAINS ANY 'b' | true"}},
+		{"lowercase and wildcard spellings compile to concrete targets rather than true",
+			`[` + rec(`"resourceType":"all","operation":"all","roles":["a"]`) + `,` +
+				rec(`"resourceType":"*","operation":"*","roles":["b"]`) + `]`,
+			[]string{"set d_c_all_PolicySet resourceType == 'all'",
+				"  policy d_c_all_all_Policy operation == 'all'",
+				"    rule subject.roles CONTAINS ANY 'a' | true",
+				"set d_c_*_PolicySet resourceType == '*'",
+				"  policy d_c_*_*_Policy operation == '*'",
+				"    rule subject.roles CONTAINS ANY 'b' | true"}},
 		{"ALL with a blank is a value, and ALL joins its policy",
 			`[` + rec(`"resourceType":" ALL","operation":" ALL","roles":["a"]`) + `,` +
 				rec(`"resourceType":" ALL","operation":"ALL","roles":["b"]`) + `]`,

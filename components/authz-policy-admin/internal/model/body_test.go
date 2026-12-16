@@ -83,6 +83,65 @@ func TestReadPoliciesRefusesABody(t *testing.T) {
 		{"an id two records share", `[{` + viewer + `,"id":"aaaaaaaa-0000-0000-0000-000000000001"},` +
 			`{` + viewer + `,"id":"AAAAAAAA-0000-0000-0000-000000000001"}]`,
 			[]Error{{DuplicateElement, "aaaaaaaa-0000-0000-0000-000000000001", 1, "records 0 and 1 have this id"}}},
+		{"resourceType ALL with concrete component", `[{"component":"c","resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType ALL is allowed only when component is ALL"}}},
+		{"resourceType ALL with lowercase all component", `[{"component":"all","resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType ALL is allowed only when component is ALL"}}},
+		{"resourceType ALL with padded ALL component", `[{"component":" ALL ","resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType ALL is allowed only when component is ALL"}}},
+		{"component ALL with concrete resourceType", `[{"component":"ALL","resourceType":"R","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType must be ALL when component is ALL"}}},
+		{"component ALL with lowercase resourceType all", `[{"component":"ALL","resourceType":"all","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType must be ALL when component is ALL"}}},
+		{"component ALL with padded resourceType ALL", `[{"component":"ALL","resourceType":" ALL ","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType must be ALL when component is ALL"}}},
+		{"component ALL with wildcard resourceType", `[{"component":"ALL","resourceType":"*","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: resourceType must be ALL when component is ALL"}}},
+		{"component ALL with concrete operation", `[{"component":"ALL","resourceType":"ALL","operation":"READ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: operation must be ALL when component is ALL"}}},
+		{"component ALL with lowercase operation all", `[{"component":"ALL","resourceType":"ALL","operation":"all","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: operation must be ALL when component is ALL"}}},
+		{"component ALL with padded operation ALL", `[{"component":"ALL","resourceType":"ALL","operation":" ALL ","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: operation must be ALL when component is ALL"}}},
+		{"component ALL with empty condition", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"condition":""}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: condition is not allowed when component is ALL"}}},
+		{"component ALL with condition", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"condition":"x == 1"}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: condition is not allowed when component is ALL"}}},
+		{"component ALL with empty rsqlPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"rsqlPredicate":""}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: rsqlPredicate is not allowed when component is ALL"}}},
+		{"component ALL with rsqlPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"rsqlPredicate":"a==1"}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: rsqlPredicate is not allowed when component is ALL"}}},
+		{"component ALL with predicates", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"predicates":{"mongodbPredicate":"{}"}}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: predicates is not allowed when component is ALL"}}},
+		{"component ALL with empty predicates object", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"predicates":{}}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: predicates is not allowed when component is ALL"}}},
+		{"component ALL with empty predicates.mongodbPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"predicates":{"mongodbPredicate":""}}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: predicates is not allowed when component is ALL"}}},
+		{"component ALL with non-object predicates", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"predicates":[]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: predicates must be a JSON object"}}},
+		{"component ALL with top-level mongodbPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"mongodbPredicate":"{}"}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: mongodbPredicate is not allowed when component is ALL"}}},
+		{"component ALL with empty top-level mongodbPredicate", `[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["a"],"mongodbPredicate":""}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: mongodbPredicate is not allowed when component is ALL"}}},
+		{"component ALL reports all global policy violations together",
+			`[{"component":"ALL","resourceType":"R","operation":"READ","roles":["a"],"condition":"","rsqlPredicate":"","predicates":{"mongodbPredicate":"{}"},"mongodbPredicate":"{}"}]`,
+			[]Error{
+				{FormatInvalid, "", 0, "record 0: resourceType must be ALL when component is ALL"},
+				{FormatInvalid, "", 0, "record 0: operation must be ALL when component is ALL"},
+				{FormatInvalid, "", 0, "record 0: condition is not allowed when component is ALL"},
+				{FormatInvalid, "", 0, "record 0: rsqlPredicate is not allowed when component is ALL"},
+				{FormatInvalid, "", 0, "record 0: predicates is not allowed when component is ALL"},
+				{FormatInvalid, "", 0, "record 0: mongodbPredicate is not allowed when component is ALL"},
+			}},
+		{"missing component with resourceType ALL reports only missing component",
+			`[{"resourceType":"ALL","operation":"ALL","roles":["a"]}]`,
+			[]Error{{FormatInvalid, "", 0, "record 0: component is required"}}},
+		{"component ALL with missing resourceType and blank operation reports only field errors",
+			`[{"component":"ALL","operation":" ","roles":["a"]}]`,
+			[]Error{
+				{FormatInvalid, "", 0, "record 0: resourceType is required"},
+				{FormatInvalid, "", 0, "record 0: operation is blank"},
+			}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -168,6 +227,21 @@ func TestReadPoliciesAcceptsABody(t *testing.T) {
 		{"ROLE_M2M as the only subject", `[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"]}]`,
 			`[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_M2M"],"serviceAccounts":null,` +
 				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
+				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+		{"global ALL policy with null predicates", `[{"component":"ALL","resourceType":"ALL","operation":"ALL",` +
+			`"roles":["ROLE_Admin"],"condition":null,"rsqlPredicate":null,"predicates":null,"mongodbPredicate":null}]`,
+			`[{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["ROLE_Admin"],"serviceAccounts":null,` +
+				`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
+				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+		{"operation ALL on concrete resourceType with predicates", `[{"component":"c","resourceType":"R","operation":"ALL",` +
+			`"roles":["ROLE_Viewer"],"condition":"x == 1","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"}}]`,
+			`[{"component":"c","resourceType":"R","operation":"ALL","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
+				`"allowM2MAccess":null,"condition":"x == 1","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},` +
+				`"reason":null,"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
+		{"non-exact ALL spellings on component and resourceType are concrete values",
+			`[{"component":"all","resourceType":" ALL ","operation":"*","roles":["ROLE_Viewer"],"condition":"x == 1"}]`,
+			`[{"component":"all","resourceType":" ALL ","operation":"*","roles":["ROLE_Viewer"],"serviceAccounts":null,` +
+				`"allowM2MAccess":null,"condition":"x == 1","rsqlPredicate":null,"predicates":null,"reason":null,` +
 				`"applicableForFrontend":null,"id":null,"predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]`},
 		{"an empty body", ` [ ] `, `[]`},
 	}

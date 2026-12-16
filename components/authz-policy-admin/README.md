@@ -226,11 +226,13 @@ millicores, such as `500m`. The install fails on:
 
 ## Limits
 
-HTTP server and startup database limits are defined as named constants in code:
+HTTP server, `internal/model` body-reading, and startup database limits are defined as named constants in code:
 
 | Limit | Value | Constant | Scope and behavior |
 | --- | --- | --- | --- |
 | Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
+| Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects accepted by `internal/model` (`ReadPolicies`, `ReadPIPs`; the outer array is level 1); deeper bodies fail with `FORMAT_INVALID` (not yet wired to HTTP write routes) |
+| PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name` accepted by `internal/model` (`ReadPIPs`); longer names fail with `FORMAT_INVALID` (not yet wired to HTTP write routes) |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |

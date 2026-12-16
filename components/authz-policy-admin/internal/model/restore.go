@@ -145,15 +145,23 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 // than those of its id, which restore checks on its own.
 func (rec *Record) check() []string {
 	var e recordErrors
-	for _, v := range []struct{ name, value string }{
-		{"component", rec.Component}, {"resourceType", rec.ResourceType}, {"operation", rec.Operation},
-	} {
-		if trimBlanks(v.value) == "" {
-			e.add("%s is blank", v.name)
-		}
+	componentOK := trimBlanks(rec.Component) != ""
+	resourceTypeOK := trimBlanks(rec.ResourceType) != ""
+	operationOK := trimBlanks(rec.Operation) != ""
+	if !componentOK {
+		e.add("component is blank")
+	}
+	if !resourceTypeOK {
+		e.add("resourceType is blank")
+	}
+	if !operationOK {
+		e.add("operation is blank")
 	}
 	if rec.Predicates != nil && rec.Predicates.MongoDBPredicate == "" {
 		e.add("predicates.mongodbPredicate must be a non-empty string")
+	}
+	for _, text := range checkGlobalPolicy(rec, componentOK, resourceTypeOK, operationOK, rec.Predicates != nil) {
+		e.add("%s", text)
 	}
 	for _, text := range checkSubject(rec) {
 		e.add("%s", text)
