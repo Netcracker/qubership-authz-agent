@@ -22,9 +22,9 @@ kichasov
 
 ## Context
 
-The agent pulls the policy sets, the PIP declarations, and the obligations of each tenant over HTTP (ADR-0090); other
-services read the same configurations and evaluate policies in their own process. Services, configuration tools, and the
-deployment of test environments write them through administration routes. `components/authz-policy-admin` holds a
+The agent pulls the policy sets and PIP declarations of each tenant over HTTP (ADR-0090); other services read policy
+sets, PIP declarations, and obligations and evaluate policies in their own process. Services, configuration tools, and
+the deployment of test environments write them through administration routes. `components/authz-policy-admin` holds a
 development stub that serves six of these routes without checking a token and keeps the configuration in JSON files.
 
 ## Decision
@@ -103,10 +103,11 @@ changes tenant configurations as R6 to R9 state.
 - **R4** (`policy-admin`). authz-policy-admin serves `GET /api-version`.
 - **R5** (`policy-admin`). authz-policy-admin registers no route under `/access/` or `/template/` other than the routes
   of R2 and R3, and `HEAD` on a path that R2 or R3 lists with `GET`. Any other request under `/access/` or `/template/`,
-  on any port that authz-policy-admin opens, changes no tenant configuration and gets an HTTP error status: 404 when no
-  route matches the path, 405 when the path matches a listed route for an unlisted method that the HTTP server supports,
-  or the HTTP server's standard refusal status (such as 400, 413, 415, 431, or 501) when the server rejects the request
-  before routing.
+  on any port that authz-policy-admin opens, changes no tenant configuration and gets an HTTP error status: `404` when
+  no route registered on that port matches the path, `405` when the request uses an unlisted method that the HTTP server
+  supports on a path that matches a route registered on that port, or an HTTP error status returned before routing by
+  the HTTP server or middleware (such as `401` or `503` from token verification as the record on access to the routes
+  decides, or `400`, `413`, `415`, `431`, or `501` from the HTTP server).
 - **R10** (`policy-admin`). The OpenAPI document of authz-policy-admin in this repository states the request and
   response formats of the routes of R2, R3, and R4, and contract tests check the responses of authz-policy-admin against
   it.
@@ -140,10 +141,11 @@ Callers create, read, and change one policy set, the policy sets it contains, an
 (R3). The routes of R2 can set every element of a tenant configuration, so layers and templates would be a second way
 to change it, with storage and tests of their own (R6, R7). Writing in the background needs one writer among the
 replicas, and an installation without Kubernetes has no Kubernetes objects to read (R7, R8). A request that changes
-every tenant lets one write token erase them all (R9). Allowing the HTTP server's standard refusal statuses before
-routing avoids workarounds for ordinary server behavior while keeping unlisted requests side-effect free (R5). Keeping
-the route formats in one OpenAPI document lets formats evolve with contract tests instead of duplicating schemas across
-records (R10). One repository builds both services from one version of the reader and of the token packages (R1).
+every tenant lets one write token erase them all (R9). Allowing prefix authentication and the HTTP server's standard
+refusal statuses before routing avoids workarounds for ordinary server and middleware behavior while keeping unlisted
+requests side-effect free and preventing unauthenticated probing of registered paths (R5). Keeping the route formats in
+one OpenAPI document lets formats evolve with contract tests instead of duplicating schemas across records (R10). One
+repository builds both services from one version of the reader and of the token packages (R1).
 
 ### Alternatives considered
 
@@ -172,8 +174,9 @@ Positive:
 
 Negative:
 
-- A caller of a method and path under `/access/` or `/template/` that R2 and R3 do not list gets 404, 405, or the HTTP
-  server's standard refusal status before routing, such as 501 for an unsupported HTTP method (R5).
+- A caller of a method and path under `/access/` or `/template/` that R5 does not permit gets `404` or `405` once
+  routing runs. When the HTTP server or middleware rejects the request before routing, the caller gets that HTTP error
+  status instead, such as `401` or `503` from token verification or `501` for an unsupported HTTP method (R5).
 - A new tenant has no configuration until a service or a configuration tool loads one, and the agent denies its requests
   until then (R7, R8).
 - A change that should reach every tenant goes to each tenant configuration through a route of R2 (R7, R8).
