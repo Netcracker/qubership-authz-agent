@@ -239,14 +239,18 @@ func serve(app *fiber.App, p port, failed chan<- error) (served, error) {
 	return served{app: app, listener: l}, nil
 }
 
+// shutdownTimeout is the drain deadline [served.stop] allows for in-flight
+// handlers after stopping acceptance before logging a warning.
+const shutdownTimeout = time.Second
+
 // stop shuts the application down: it stops accepting, closes the idle
-// connections, and waits up to a second for the requests still in its
-// handlers, warning when the second passes; then it closes the listener. A
+// connections, and waits up to [shutdownTimeout] for the requests still in its
+// handlers, warning when the timeout passes; then it closes the listener. A
 // request still in a handler after that keeps its connection until the
 // handler returns. The shutdown does nothing for an application still on its
 // way to serving the listener, so closing the listener is what ends that one.
 func (s served) stop() {
-	if err := s.app.ShutdownWithTimeout(time.Second); err != nil {
+	if err := s.app.ShutdownWithTimeout(shutdownTimeout); err != nil {
 		logger.Warnf("shutting a port down: %v", err)
 	}
 	_ = s.listener.Close()
