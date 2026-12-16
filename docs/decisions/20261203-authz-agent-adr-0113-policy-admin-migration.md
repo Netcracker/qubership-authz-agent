@@ -18,11 +18,11 @@ kichasov
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the routes (R2, R3), the customization layer, and the import that R8 leaves to this record.
 - [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
-  the database and its encoding (R19), the `jsonb` values of its R4 and R5, the schema migrations (R9 to R13), and its
-  R6, which exempts configuration migrations.
+  the database and its encoding (R19), storage keys for top-level policy sets and PIP declarations and `jsonb` values
+  (R4, R5), the schema migrations (R9 to R13), and R6, which exempts configuration migrations.
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
-  the collection routes and the committed state they serve (R8), and the rewrite of negated conditions on a service
-  account that `verify` applies to the source service (R13).
+  the collection routes and the committed state they serve (R8), and the rewrite of negated M2M predicates that
+  `verify` applies to the source service (R13).
 - [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
   tenant-manager and its token (R5).
 - [authz-agent-ADR-0112: Check every write with the agent's reader, and refuse a write whole with a list of errors](20261203-authz-agent-adr-0112-policy-admin-validation.md):
@@ -58,7 +58,8 @@ distribution routes of both services, and copy it back the same way for a rollba
 - **obligation domain**: a domain that a policy set or PIP declaration of the tenant names, or that the migration is
   given in `--obligation-domains`.
 - **allowed differences**: the file `components/authz-policy-admin/migrate/allowed-differences.yaml`, whose entries each
-  name a collection route, a JSON path, and the reason the two services differ there.
+  name a collection route, a JSON path, the numbered ADR rule that authorizes the difference, a checkable condition
+  under which the difference is allowed, and the reason the two services differ there.
 
 ### Rules
 
@@ -93,14 +94,17 @@ distribution routes of both services, and copy it back the same way for a rollba
   nothing, or for which a read fails, is not written.
 - **R8** (`policy-admin`). A `copy` stores an element that the checks of ADR-0112 would refuse, and a tenant
   configuration over a limit of ADR-0112, as it is, except as R13 states.
-- **R13** (`policy-admin`). A `copy` does not write a migrated tenant whose configuration in the source service holds
-  what ADR-0112 R18 refuses, and a `copy` and a `dry-run` report that tenant under R9 as one the migration cannot write.
+- **R13** (`policy-admin`). A `copy` does not write a migrated tenant whose configuration in the source service cannot
+  be represented whole in the storage of ADR-0109 R4 and R5: a tenant holding what ADR-0112 R18 refuses, a top-level
+  policy set whose id is missing or is not a 128-bit UUID, two top-level policy sets whose ids are the same 128-bit
+  UUID (ADR-0109 R4), a PIP declaration with no name, or two PIP declarations with the same name (ADR-0109 R5). A
+  `copy` and a `dry-run` report that tenant under R9 as one the migration cannot write.
 
 #### Report
 
 - **R9** (`policy-admin`). A `copy`, a `dry-run`, and a `reverse` print a report with the number of policy sets, PIP
   declarations, obligation domains, and obligations they read for each tenant. A `copy` and a `dry-run` also report
-  every element that ADR-0112 R1, R2, R4, or R10 would refuse, with the code of ADR-0112 R15, every limit of
+  every element that ADR-0112 R1, R2, R4, R10, or R20 would refuse, with the code of ADR-0112 R15, every limit of
   ADR-0112 R11 to R13 and R16 that the tenant configurations of all tenants exceed after a `copy`, or would exceed after
   a `copy` run in place of a `dry-run`, every element whose tenant in the source service was another, and every PIP
   declaration copied without its layers. A tenant that the migration cannot read or write is named in the report, the
@@ -114,8 +118,9 @@ distribution routes of both services, and copy it back the same way for a rollba
   `target` and `condition` in the responses of the source service to `GET /access/v3/config/policySets` and
   `GET /access/v1/config/export/all/active`. It ignores the order of keys, the way a number of equal value is written,
   the order of the top-level elements of each collection, the hash, the times and authors of a change, and the PIP
-  declarations that the source service returns only merged. It exits with a non-zero status on any other difference that
-  the allowed differences do not name.
+  declarations that the source service returns only merged. It exits with a non-zero status on any other difference
+  unless an entry in the allowed differences names that collection route and JSON path, cites a numbered ADR rule, and
+  its checkable condition holds for that difference.
 - **R11** (`policy-admin`). A `reverse` writes back every tenant that authz-policy-admin stores, through routes of the
   source service. For each tenant, it first removes every customization layer of the tenant's policy sets and PIP
   declarations in the source service. It then replaces the tenant's policy sets and PIP declarations there with the
@@ -133,13 +138,17 @@ Only the source service holds what redeploying loses, so a copy reads it, with t
 source service applies them, since authz-policy-admin stores no layer (R4). Writing into the database keeps the checks
 of every route as they are while the copy stays whole (R1, R8). A whole-tenant replace makes a rerun give the same
 result and carries deletions within a tenant (R7). The database cannot hold a string or a number that ADR-0112 R18
-refuses, and of two members with one name it keeps only the last. A tenant copied without part of its configuration
-would get other decisions than in the source service (R13). A database of another encoding than `UTF8` would refuse some
-tenants after others were written (R3, ADR-0109 R19). PostgreSQL `jsonb` returns a number in `numeric` form, such as
-`100` for `1e2` (ADR-0109 R4, R5), and the source service may write it in another (R10). A copy after the switch would
-erase the writes made since (R5). A tenant-manager or a source route that does not answer would silently skip tenants
-(R6). The distribution routes are what policy decision points read (R10). The layers that the source service keeps would
-apply a second time on top of a copied-back configuration (R11).
+refuses, and of two members with one name it keeps only the last; likewise, its primary keys cannot store a top-level
+policy set whose id is missing or not a 128-bit UUID, two top-level policy sets whose ids are the same 128-bit UUID, a
+PIP declaration with no name, or two PIP declarations with the same name (ADR-0109 R4, R5). A tenant copied without
+part of its configuration would get other decisions than in the source service (R13). A database of another encoding
+than `UTF8` would refuse some tenants after others were written (R3, ADR-0109 R19). PostgreSQL `jsonb` returns a number
+in `numeric` form, such as `100` for `1e2` (ADR-0109 R4, R5), and the source service may write it in another (R10).
+Requiring each allowed-differences entry to cite a numbered ADR rule and a checkable condition prevents `verify` from
+silently masking unintended regressions under a broad JSON-path ignore (R10). A copy after the switch would erase the
+writes made since (R5). A tenant-manager or a source route that does not answer would silently skip tenants (R6). The
+distribution routes are what policy decision points read (R10). The layers that the source service keeps would apply a
+second time on top of a copied-back configuration (R11).
 
 ### Alternatives considered
 
@@ -168,8 +177,8 @@ Negative:
   its layers (R11).
 - A tenant that authz-policy-admin no longer stores keeps in the source service what it held before the switch (R11).
 - A tenant that the source service no longer returns keeps what an earlier copy stored (R7).
-- A tenant whose configuration in the source service holds what ADR-0112 R18 refuses is not copied until it is changed
-  there, and keeps what an earlier `copy` stored, which a `reverse` writes back (R7, R11, R13).
+- A tenant whose configuration in the source service holds what R13 excludes is not copied until it is changed there,
+  and keeps what an earlier `copy` stored, which a `reverse` writes back (R7, R11, R13).
 - An element that belonged to another tenant in the source service is stored, and evaluated, as an element of the
   migrated tenant (R7).
 - A database with tenant configurations written through routes takes a copy only after a `reverse` or after those
@@ -182,4 +191,6 @@ Follow-ups:
 - The runbook: upgrade the agent no later than authz-policy-admin, set `AUTHZ_POLICY_MANAGER_ROLES`, and run `dry-run`
   before the switch; then stop writes, run `copy` and `verify`, and move the routes; for a rollback, stop writes, run
   `reverse` and `verify`, and move the routes back.
-- The allowed differences.
+- The allowed differences, citing the governing ADR rules and checkable conditions (R10).
+- The compatibility-principles record governing observable-contract parity, parity golden discipline, and intentional
+  departures from the source service.
