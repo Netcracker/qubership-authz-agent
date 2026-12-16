@@ -17,16 +17,17 @@ kichasov
 #### Related ADRs
 
 - [authz-agent-ADR-0082: Evaluate jsonPath with our own Go package instead of a third-party library](20261023-authz-agent-adr-0082-own-jsonpath-evaluator.md):
-  the JSONPath subset that R20 checks.
+  the JSONPath subset checked on `GENERAL` `type: JSON` PIP declarations (R15, R20).
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
-  the reader that checks a write.
+  the shared reader that checks policy sets and PIP declarations (R1, R8, R20).
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
   the administration routes (R2) and the OpenAPI document (R10).
 - [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
-  a write commits whole (R7) and after the previous write to its tenant (R8); the `jsonb` values whose stored size R12
-  and R16 limit (R4, R5).
+  a write commits whole (R7) and after the previous write to its tenant (R8); 128-bit UUID top-level policy set ids
+  (R4); the `jsonb` values whose stored size R12 and R16 limit (R4, R5).
 - [authz-agent-ADR-0110: Distribute the configuration of all tenants, and hold a poll that has nothing new](20261203-authz-agent-adr-0110-policy-admin-distribution.md):
-  the collection routes, whose responses R13 limits.
+  the collection routes whose responses this record's R13 limits, and the grammar-aware v3 expression rewrite
+  (ADR-0110 R4, R13).
 - [authz-agent-ADR-0111: Verify every token on the routes of authz-policy-admin, and let tenant administrators and policy managers write](20261203-authz-agent-adr-0111-policy-admin-access.md):
   the callers that may write and tenant binding of stored elements (R4).
 
@@ -43,9 +44,10 @@ the stored policy set from the fields of the request.
 
 ## Decision
 
-We will check the policy sets and PIP declarations a write adds or changes with the reader of authz-policy-admin's own
-release, which the agent of that release uses, check every body against its request format and semantic PIP rules, and
-answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 state.
+We will check the policy sets and PIP declarations a write adds or changes with the ADR-0090 reader of
+authz-policy-admin's own release, which the agent of that release uses, check every request body and path parameter
+against its request format and write-time PIP rules, and answer a refused write with a list of its errors, as R1 to R4
+and R6 to R20 state.
 
 ### Terms
 
@@ -66,7 +68,8 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
   adds, changes, or removes an element the set contains. A policy set or a PIP declaration that the write removes is not
   a written element.
 - **reader**: the reader of ADR-0090.
-- **request format**: the format of the body of a route in the OpenAPI document of authz-policy-admin (ADR-0108 R10).
+- **request format**: the format of the body and path parameters of a route in the OpenAPI document of
+  authz-policy-admin (ADR-0108 R10).
 - **collection response**: the body of a collection route of ADR-0110 with no `resource_types` filter.
 
 ### Rules
@@ -75,11 +78,16 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
 
 - **R1** (`policy-admin`). A write is refused when the reader fails or isolates a written element in its stored form,
   finds in it an unsupported form, or marks a policy set in it as failing every evaluation, except as R17 states. A
-  written top-level policy set is read whatever its status. Top-level policy sets and PIP declarations that the write
-  leaves unchanged are not checked.
-- **R19** (`policy-admin`). Except as R17 and R20 (blank `pipType`) state, a written element that the reader cannot
-  parse gets one `ELEMENT_UNREADABLE` error under R1 with the reader's message, and R1, R2, R10, and R20 need not
-  report secondary errors for that element.
+  written top-level policy set is read whatever its status. Where a write route normalizes role-form M2M predicates
+  into stored form, it parses expressions with the ADR-0090 grammar rather than splitting raw text, and every
+  expression accepted under this rule remains syntactically valid under ADR-0090 both as stored and after the v3
+  rewrite of ADR-0110 R4 and R13. Top-level policy sets and PIP declarations that the write leaves unchanged are not
+  checked.
+- **R19** (`policy-admin`). Request-format checks (R7) run before the reader parses written elements. Except as R17
+  states, a written element that passes R7 and that the reader cannot parse gets one `ELEMENT_UNREADABLE` error under
+  R1 with the reader's message, and R1, R2, R8, R10, and R20 skip secondary errors for that element; R8's shared
+  single-declaration PIP structural checks and R20's checks run only on written elements that the reader parses without
+  isolation.
 - **R2** (`policy-admin`). A write is refused when a written element reads a PIP that the tenant configuration the write
   would leave does not declare, except as R17 states.
 - **R3** (`policy-admin`). A write that removes or replaces a PIP declaration is not refused because a stored policy set
@@ -88,59 +96,56 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
   id, or two PIP declarations with one name; when, in the tenant configuration it would leave, a PIP name that the write
   declares is declared in two domains; or when, in that configuration, two policy sets, two policies, or two rules have
   one id and at least one of the two is a written element or is contained in one. Ids are compared at every depth of the
-  configuration, and a policy set, a policy, and a rule may share an id with one another. R17 limits this rule.
+  configuration, and a policy set, a policy, and a rule may share an id with one another. Top-level policy set ids are
+  stored as 128-bit UUIDs of any version (ADR-0109 R4); input UUID validation, trimming, and server-side generation
+  belong to the OpenAPI document (ADR-0108 R10). R17 limits this rule.
 - **R6** (`policy-admin`). A member of the body of a write that its request format does not know is dropped, is not
   stored, and does not refuse the write, except as R18 states.
-- **R7** (`policy-admin`). A write whose body does not match its request format is refused.
+- **R7** (`policy-admin`). A write whose body or path parameters do not match its request format (ADR-0108 R10),
+  including `{domain}` syntax, UUID input rules, and PIP request-body format (including refusing an explicit blank
+  `pipType`), is refused. On simplified-policy write routes, `component`, `resourceType`, and `operation` are matched
+  against exact-case `ALL` (with no surrounding white space). The simplified-to-stored builder applies the same
+  exact-case match so no other spelling (such as `all`, ` ALL `, or `*`) compiles to an unconditional global `target`.
+  On those routes, `resourceType` equal to `ALL` is allowed only when `component` is explicitly `ALL`. When `component`
+  is `ALL`, `resourceType` and `operation` must both be `ALL` and `condition`, `rsqlPredicate`, and `predicates` must
+  be absent or `null` (refusing empty strings), while `operation` equal to `ALL` remains allowed for any concrete
+  `resourceType`.
 - **R18** (`policy-admin`). A write is refused when its body holds an object with two members of one name or a string
   with the escape `\u0000` or with a `\u` escape of a surrogate that is not part of a pair, or when any stored value
   of the write holds a number outside the range of the PostgreSQL type `numeric` or whose decimal representation
   without an exponent is longer than 64 characters.
-- **R8** (`policy-admin`). authz-policy-admin checks a write with the reader of its own release, the one the agent of
-  that release uses, and keeps no copy of its rules.
-- **R20** (`policy-admin`). When building the stored form of a PIP declaration, authz-policy-admin defaults an absent or
-  `null` `pipType` to `GENERAL`, defaults an absent or `null` `type` to `UUID`, trims surrounding Unicode white space
-  and characters up to `U+0020` from a non-null `type`, and drops `httpMethod` on every `pipType` other than `GENERAL`.
-  A `pipType` that is a non-blank string other than `GENERAL`, `FILTERED`, `HEADER`, `TOKEN`, `MAPPING`, or
-  `PERMISSION_SCOPE`, or a PIP name without the `subject.` prefix, fails tree build with `ELEMENT_UNREADABLE` under R1
-  and R19. Except as R17 states, authz-policy-admin refuses a write when a written PIP declaration breaks any of these
-  semantic rules on its stored form:
-  - An explicit `pipType` that is a blank string is refused with `FORMAT_INVALID` rather than `ELEMENT_UNREADABLE`.
-  - `name` matches `^subject(\.[a-zA-Z_][a-zA-Z0-9_]*)+$`; `subject.permissions` and `subject.permissions.*` are
-    reserved for and required on `MAPPING` declarations, and `subject.permissionScope` and `subject.permissionScope.*`
-    are reserved for and required on `PERMISSION_SCOPE` declarations (`FORMAT_INVALID`).
-  - `type` is exact-case `UUID`, `REGULAR`, or `JSON`; a `type` that is a blank string or another unrecognized value is
-    refused (`FORMAT_INVALID`). `type: JSON` is allowed only on `GENERAL` and requires `jsonPath` to be a non-blank
-    string of at most 256 characters starting with `$` (`FORMAT_INVALID`). Only when `pipType` is `GENERAL`, `type` is
-    `JSON`, and `jsonPath` passes those checks does authz-policy-admin compile the `jsonPath` expression in the JSONPath
-    subset of ADR-0082 (`FORM_NOT_EXECUTABLE`).
-  - `HEADER` requires `header` to be a non-blank string that, after trimming surrounding Unicode white space, is
-    neither `authorization` nor `tenant` (case-insensitive); `TOKEN` requires `claim` to be a non-blank string;
-    `PERMISSION_SCOPE` requires `url` to be a non-blank string of at most 2048 characters allowing only `${subject.id}`
-    among `${subject}` and `${subject.*}` placeholders (`FORMAT_INVALID`).
-  - `GENERAL` and `FILTERED` require `url` or `beanName` to be a non-blank string (`FORMAT_INVALID`). When `url` is a
-    non-blank string, authz-policy-admin enforces four URL-mode checks (`FORMAT_INVALID`), and declarations whose `url`
-    is absent or a blank string skip them: `url` obeys the 2048-character and `${subject.id}`-only rules; each item of
-    `headers` (a comma-separated segment of a non-empty string, an element of a string array, or a key of a JSON
-    object), trimmed of surrounding Unicode white space, is neither empty nor `authorization` or `tenant`
-    (case-insensitive); `FILTERED` requires `resourceType` to be a non-blank string; and `GENERAL` allows an absent or
-    `null` `httpMethod` and requires any non-null `httpMethod` to be exact-case `GET` or `POST`, refusing explicit `""`
-    or any other value.
-  - `GENERAL` and `FILTERED` validate `requestAttributes` regardless of `url` or `beanName`. Object keys at any depth
-    may not contain `${...}` placeholders (`FORMAT_INVALID`). In string values at any depth, bare `${subject}`, bare
-    `${resource}`, and any `${resource.*}` not matching `^resource(\.[a-zA-Z_][a-zA-Z0-9_]*(\[(?:[0-9]+|\*)\])*)+$` are
-    refused (`FORMAT_INVALID`), while placeholders outside `${subject}`, `${subject.*}`, `${resource}`, and
-    `${resource.*}` are allowed. Each `${subject.*}` reference other than a built-in subject attribute is checked in
-    order: invalid identifier syntax against `^subject(\.[a-zA-Z_][a-zA-Z0-9_]*)+$` gives `FORMAT_INVALID` (taking
-    precedence over declaration lookup); an undeclared name in the tenant configuration the write would leave gives
-    `PIP_NOT_DECLARED` on verbatim name lookup; and a declared PIP whose `pipType` is neither `HEADER` nor `TOKEN` gives
-    `FORMAT_INVALID`.
-  - `MAPPING` validates each outer key of `productMapping` and `customMapping` as a bare attribute name (without
-    `${...}`). A key not starting with `subject.` followed by at least one character gives `FORMAT_INVALID`. Every
-    other key follows the same ordered check as `${subject.*}` references in `requestAttributes` (built-in subject
-    attribute, identifier syntax, verbatim declaration lookup, and `HEADER` or `TOKEN` `pipType`).
+- **R8** (`policy-admin`, `client`). authz-policy-admin checks a write with the reader of its own release, the one the
+  agent of that release uses, and keeps no copy of its rules. Single-declaration PIP schema and structural validation
+  belongs to `internal/policyir` (exposing strict write-time validation separately from tolerant legacy-export loading
+  so existing exports keep loading in the agent), rather than a separate copy in authz-policy-admin or `internal/pips`.
+  Except as R17 states, a write is refused when `internal/policyir`'s strict write-time PIP validator reports a
+  single-declaration schema or structural violation on a written PIP declaration.
+- **R20** (`policy-admin`, `client`, `policy`). Request-body defaults and normalization for PIP writes belong to the
+  OpenAPI document (ADR-0108 R10), and shared single-declaration PIP schema and structural checks belong to
+  `internal/policyir` without duplication (R8). Except as R17 states, authz-policy-admin enforces these write-time
+  rules on each written PIP declaration in its stored form, while `authz-agent` keeps tolerant legacy-export loading
+  (R8, ADR-0090) and follows the `beanName` boundary contract of this rule:
+  - Prohibited headers: `header` on `HEADER` declarations and every entry of `headers` on `GENERAL` and `FILTERED`
+    declarations with a non-blank `url` may not be `authorization` or `tenant` (case-insensitive, after trimming
+    surrounding Unicode white space); otherwise `FORMAT_INVALID`.
+  - JSONPath compilation: on `GENERAL` declarations with `type` `JSON`, `jsonPath` must compile in the JSONPath subset
+    of ADR-0082; otherwise `FORM_NOT_EXECUTABLE`.
+  - URL syntax: any non-blank `url` on a written PIP declaration (`GENERAL`, `FILTERED`, or `PERMISSION_SCOPE`) must be
+    a valid `http` or `https` URL with a non-empty hostname (not a port-only authority) and no userinfo (no username or
+    password), with allowed `${...}` placeholders (such as `${subject.id}`) permitted only outside the scheme and
+    authority (in path or query); otherwise `FORMAT_INVALID`.
+  - `beanName` boundary contract: `GENERAL` and `FILTERED` declarations carrying a non-blank `beanName` without a
+    non-blank `url` are accepted for in-process evaluators when they pass R1, R7, R8, and the other checks of this
+    record. Across the component boundary, `authz-agent` loads the tenant snapshot without rejecting or isolating the
+    tenant and treats a `beanName`-only PIP as an unavailable source at evaluation time rather than skipping rules that
+    read it. When a `GENERAL` or `FILTERED` declaration carries both a non-blank `url` and a non-blank `beanName`, the
+    prohibited-header and URL syntax checks of this rule apply and `authz-agent` evaluates it using `url`.
+  - Cross-element PIP references: every non-built-in `subject.*` PIP referenced in a written PIP declaration's
+    `requestAttributes` or `MAPPING` keys must be declared in the tenant configuration the write would leave (otherwise
+    `PIP_NOT_DECLARED`) and must have `pipType` `HEADER` or `TOKEN` (otherwise `FORMAT_INVALID`); syntax and format
+    errors take precedence over `PIP_NOT_DECLARED`.
 - **R17** (`policy-admin`). A write whose every change removes an element of the tenant configuration or sets the status
-  of a policy set to a value other than `ACTIVE` is not refused by R1, R2, R4, R10, R12, R13, R16, or R20.
+  of a policy set to a value other than `ACTIVE` is not refused by R1, R2, R4, R8, R10, R12, R13, R16, or R20.
 
 #### Limits
 
@@ -168,13 +173,17 @@ answer a refused write with a list of its errors, as R1 to R4 and R6 to R20 stat
 - **R14** (`policy-admin`). A write that a rule of this record refuses changes nothing and gets 400, except as R9
   states. The checks of this record read the tenant configuration that the previous write to the tenant committed
   (ADR-0109 R8).
-- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, R9 to R13, R16, R18, or R20 is JSON with a
+- **R15** (`policy-admin`). The body of a refusal under R1, R2, R4, R7, R8, R9 to R13, R16, R18, or R20 is JSON with a
   `message` and a list of every error that the checks of this record report, with at least one for each written element
   and each limit that a check refuses. Each error names its code, a text, and, where it concerns an element, that
-  element by its id or name. The codes are `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set marked as
-  failing every evaluation; R20, an unsupported `jsonPath` expression), `ELEMENT_UNREADABLE` (R1, the other cases),
+  element by its id or name. In the precedence order of R19 (R7 before reader parse/isolation, then R1, R8, and R20),
+  the codes partition refusal causes without overlap: `FORM_NOT_EXECUTABLE` (R1, an unsupported form or a policy set
+  marked as failing every evaluation; R20, a `GENERAL` `type: JSON` `jsonPath` that fails ADR-0082 compilation),
+  `ELEMENT_UNREADABLE` (R1 and R19, an element that passed R7 and that the reader cannot parse or isolates),
   `PIP_NOT_DECLARED` (R2; R20, an undeclared PIP referenced in `requestAttributes` or `MAPPING`), `DUPLICATE_ELEMENT`
-  (R4), `FORMAT_INVALID` (R7, R18, and the other cases of R20), and `LIMIT_EXCEEDED` (R9 to R13, R16).
+  (R4), `FORMAT_INVALID` (R7, R18, single-declaration PIP structural failures under R8 on parsed elements other than
+  `jsonPath` compilation, and the prohibited-header, URL, and PIP-type failures of R20), and `LIMIT_EXCEEDED` (R9 to
+  R13, R16).
 
 ### Implementation notes
 
@@ -188,23 +197,25 @@ size`, so `jsonb` key reordering and `\u` escapes produce no size drift between 
 ### Justification
 
 A write the agent cannot load would hold back every later change of its tenant, so the author hears of it in the answer
-instead (R1, R8). An element that the reader cannot parse has no parsed structure to inspect, so one error with the
-reader's message is sufficient (R19). Removing a PIP still referenced by a stored policy set is safe across the
-component boundary because the agent (ADR-0090) loads the snapshot without rejecting the tenant and treats an
-undeclared PIP as unavailable at evaluation time (R3). Checking semantic PIP metadata on write catches missing fields,
-invalid `jsonPath` expressions, cyclic or invalid PIP
-references, and prohibited `authorization` or `tenant` header forwarding before a runtime call fails, while accepting
-`beanName` without `url` keeps in-process evaluators working during migration (R20). The limits of R9 to R13, R16, and
-R18 are sized for 3 tenants and 10000 policies in all with headroom below gateway and agent response budgets.
-`jsonb` cannot hold a string with `\u0000` or with a `\u` escape of a surrogate that is not part of a pair, or a number
-outside `numeric` (R18). Of two members with one name, it keeps only the last, which drops a member without an error
-(R18). The database returns a number written out in full, so a number of a few bytes with a large exponent would take up
-to 131072 digits in every read, in authz-policy-admin and in the agent (R18). A write that only removes elements or
-takes top-level policy sets out of `ACTIVE` lets an author take a broken policy set out of use without repairing it
-first, including one stored before these checks and one in a tenant over a size limit (R17). A count or size limit
-refuses only a write that grows past it, so a tenant over a limit can still shrink (R11 to R13, R16). A request with an
-M2M token names its tenant (ADR-0111 R3), so limits per tenant do not bound the database: inactive policy sets under
-ever new tenants would pass R11 to R13 (R16). A refusal names a policy set, a policy, or a rule by its id (R15), and the
+instead, and keeping shared single-declaration PIP validation in `internal/policyir` prevents authz-policy-admin and
+the agent from drifting on PIP schemas (R1, R8). An element that the reader cannot parse has no parsed structure to
+inspect, so one error with the reader's message is sufficient (R19). Removing a PIP still referenced by a stored policy
+set is safe across the component boundary because the agent (ADR-0090) loads the snapshot without rejecting the tenant
+and treats an undeclared PIP as unavailable at evaluation time (R3). Requiring `http` or `https` URLs without embedded
+credentials closes obvious URL injection vectors on write, while accepting `beanName`-only declarations keeps existing
+in-process evaluators working without breaking `authz-agent` snapshots or widening access by skipping rules (R20).
+Requiring explicit `component: "ALL"`, `resourceType: "ALL"`, and `operation: "ALL"` with no predicates prevents
+accidental unconditional global grants on simplified-policy writes (R7). The limits of R9 to R13, R16, and R18 are
+sized for 3 tenants and 10000 policies in all with headroom below gateway and agent response budgets. `jsonb` cannot
+hold a string with `\u0000` or with a `\u` escape of a surrogate that is not part of a pair, or a number outside
+`numeric` (R18). Of two members with one name, it keeps only the last, which drops a member without an error (R18). The
+database returns a number written out in full, so a number of a few bytes with a large exponent would take up to 131072
+digits in every read, in authz-policy-admin and in the agent (R18). A write that only removes elements or takes
+top-level policy sets out of `ACTIVE` lets an author take a broken policy set out of use without repairing it first,
+including one stored before these checks and one in a tenant over a size limit (R17). A count or size limit refuses
+only a write that grows past it, so a tenant over a limit can still shrink (R11 to R13, R16). A request with an M2M
+token names its tenant (ADR-0111 R3), so limits per tenant do not bound the database: inactive policy sets under ever
+new tenants would pass R11 to R13 (R16). A refusal names a policy set, a policy, or a rule by its id (R15), and the
 routes under `/access/v1/policySets/{id}` name a policy set by its id, so an id names one element of its kind in a
 tenant (R4). Deployments often replace PIP declarations before the policies that read them (R3). Tools that send fields
 of another version keep working (R6).
@@ -216,7 +227,10 @@ of another version keep working (R6).
   block every write to its tenant.
 - **A3. Refuse the removal of a PIP that a stored policy set reads.** Rejected by R3.
 - **A4. Refuse a write with an unknown member.** Rejected by R6.
-- **A5. Keep a copy of the agent's reading rules in authz-policy-admin.** Rejected by R8: the copies would drift.
+- **A5. Keep a copy of the agent's policy or PIP reading rules in authz-policy-admin.** Rejected by R8: separate copies
+  drift on fields, types, headers, and placeholder syntax.
+- **A6. Refuse `beanName`-only PIP declarations on write.** Rejected by R20: in-process evaluators that remain in use
+  (ADR-0108) rely on them.
 
 ## Consequences
 
@@ -232,7 +246,8 @@ Negative:
 - A number whose decimal expansion exceeds 64 characters, such as `1e100000`, is refused even though its body text is
   short (R18).
 - A `GENERAL` or `FILTERED` PIP declaration that names only `beanName` is accepted for in-process evaluators even
-  though the agent cannot invoke Java beans (R20).
+  though `authz-agent` cannot invoke Java beans and treats references to it as an unavailable source at evaluation time
+  (R20).
 - Concurrent writes that grow collection responses or installation totals may serialize or conflict to enforce the
   installation-wide limits (R13, R16).
 - Once the installation is full, a write that grows a tenant is refused even when that tenant is far below its own
@@ -243,4 +258,9 @@ Follow-ups:
 
 - The record on the import of existing tenant configurations (ADR-0108 R8).
 - The upgrade page orders the agent no later than authz-policy-admin (R8).
-- The OpenAPI document states the request formats and the body of a refusal (ADR-0108 R10; R6, R7, R15, R20).
+- The OpenAPI document states the request formats, `{domain}` and UUID input rules, and the body of a refusal
+  (ADR-0108 R10; R4, R6, R7, R15, R20).
+- Amend ADR-0090 (including its Rule 4 boundary) to reflect `internal/policyir` owning single-declaration PIP
+  validation with separate strict write-time and tolerant legacy-export entry points, map `internal/policyir` in
+  `docs/decisions/README.md`, unify `internal/pips` into `internal/policyir`, and verify `FILTERED` declarations with
+  `beanName` without `url` (R8, R20).
