@@ -52,13 +52,6 @@ type Route struct {
 	Handler fiber.Handler
 }
 
-// unlistedMethod is the method that every request with a method outside
-// [fiber.DefaultMethods] carries by the time it reaches the routes. Fiber
-// answers such a method with 501 before any route runs; carrying this one
-// instead, the request reaches the routes of [App], which answer it 405 on a
-// path they serve and 404 on any other.
-const unlistedMethod = "UNLISTED-METHOD"
-
 // Port is how one port of the service is built: the address-independent part
 // of the configuration of its application.
 type Port struct {
@@ -84,16 +77,16 @@ const headerLimit = 10240
 // routes derive from ctx.
 //
 // A path that p.Routes list, and [metricsPath] when p.Metrics is set, answers a
-// method they do not list with 405 and an Allow header that names the methods
-// they do, plus HEAD where they list GET. Every other path answers 404. Over
-// HTTP/1.1, a request with a Transfer-Encoding other than chunked answers 501,
-// and one with two Transfer-Encoding lines 400; over any other version, any
-// Transfer-Encoding answers 400; each closes the connection. A route
-// that panics answers 500 and the panic is logged. Every answer that the HTTP
+// supported method they do not list with 405 and an Allow header that names the
+// methods they do, plus HEAD where they list GET. Every other path answers 404.
+// Over HTTP/1.1, a request with a Transfer-Encoding other than chunked answers
+// 501, and one with two Transfer-Encoding lines 400; over any other version,
+// any Transfer-Encoding answers 400; each closes the connection. A route that
+// panics answers 500 and the panic is logged. Every answer that the HTTP
 // server, the router, or the error handler gives to an error, these included,
-// has the body of [errorBody]. The one exception is the 431 that the HTTP
-// server answers in plain text to a request naming more than 16 fields in
-// Trailer.
+// has the body of [errorBody]. The exceptions are the 501 for a method outside
+// [fiber.DefaultMethods] and the 431 for more than 16 fields in Trailer, which
+// Fiber answers in plain text before routing.
 //
 // The application registers its metrics in the default Prometheus registry
 // when p.Metrics is set, and a second such application in one process fails to
@@ -109,7 +102,6 @@ func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
 		CaseSensitive:  true,
 		BodyLimit:      p.BodyLimit,
 		ReadBufferSize: headerLimit,
-		RequestMethods: append(slices.Clone(fiber.DefaultMethods), unlistedMethod),
 		ErrorHandler:   errorHandler(log, bodyLimit(p)),
 	})
 	if p.Metrics {
@@ -141,7 +133,7 @@ func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
 	app.Use(func(c fiber.Ctx) error {
 		return refuse(c, http.StatusNotFound, "no route for this method and path")
 	})
-	app.Server().Handler = chunkedOnly(listedMethodsOnly(app.Server().Handler))
+	app.Server().Handler = chunkedOnly(app.Server().Handler)
 	return app, nil
 }
 
@@ -216,18 +208,6 @@ func transferCodings(raw []byte) ([]string, error) {
 		}
 	}
 	return codings, nil
-}
-
-// listedMethodsOnly returns a handler that gives every request with a method
-// outside [fiber.DefaultMethods] the method [unlistedMethod] and then calls
-// next.
-func listedMethodsOnly(next fasthttp.RequestHandler) fasthttp.RequestHandler {
-	return func(ctx *fasthttp.RequestCtx) {
-		if !slices.Contains(fiber.DefaultMethods, string(ctx.Method())) {
-			ctx.Request.Header.SetMethod(unlistedMethod)
-		}
-		next(ctx)
-	}
 }
 
 // InternalRoutes returns the routes of the internal port: GET /health, which
