@@ -560,11 +560,23 @@ components:
           `tenant`.
         - `TOKEN` requires a non-blank `claim`.
         - `PERMISSION_SCOPE` requires a non-blank `url` of at most 2048
-          characters; among `${subject}` and `${subject.*}` placeholders, only
+          characters using the `http` or `https` scheme (case-insensitive)
+          with no userinfo, whitespace, or non-printable characters. The
+          authority must contain no percent-encoding and must carry a
+          non-empty hostname (an unbracketed hostname within RFC 1035 label
+          and length bounds, or a bracketed IPv6 literal) with an optional
+          port in `1..65535` and no trailing empty `:`. Path, query, and
+          fragment accept RFC 3986 characters, valid `%XX` escapes, and
+          unescaped non-ASCII UTF-8 printable characters; literal `<`, `>`,
+          `"`, `\`, `^`, `` ` ``, `|`, `[`, `]`, `{`, `}`, and extra `#`
+          outside `${...}` placeholders are refused. Well-formed non-empty
+          `${...}` placeholders (no unterminated or nested placeholders) are
+          allowed only in path or query, never in scheme, authority, or
+          fragment. Among `${subject}` and `${subject.*}` placeholders, only
           `${subject.id}` is allowed.
         - `GENERAL` and `FILTERED` require a non-blank `url` or `beanName`.
-          When `url` is non-blank, the service validates `url` length and
-          placeholders (same rules as `PERMISSION_SCOPE`), `headers` names
+          When `url` is non-blank, the service validates `url` syntax, length,
+          and placeholders (same rules as `PERMISSION_SCOPE`), `headers` names
           (forbidding blank items, `authorization`, and `tenant`),
           `resourceType` (required non-blank for `FILTERED`), and `httpMethod`
           (`GET` or `POST` for `GENERAL`). `requestAttributes` is always
