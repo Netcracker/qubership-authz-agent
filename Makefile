@@ -12,7 +12,7 @@
 lint: test-stand-files
 	@echo "[lint] Go — root module"
 	golangci-lint run ./...
-	golangci-lint run --build-tags paritytest ./components/authz-agent/...
+	golangci-lint run --build-tags paritytest,charttest ./components/authz-agent/...
 	@echo "[lint] Go — test/parity/suite"
 	cd test/parity/suite && golangci-lint run ./...
 	@echo "[lint] Go — test/integration/testify"
@@ -249,6 +249,19 @@ endef
 # environment rather than taken from its default in this file.
 given = $(filter command line environment override,$(origin $(1)))
 
+# Creates the namespace $(1) unless it exists and labels it to enforce the
+# restricted Pod Security Standard, before the harness installs a release in
+# it. The API server then refuses a Pod of the test stand or of a chart that
+# breaks the standard, and the target that installs the release fails. A Pod
+# already running when the label is added keeps running until it is replaced.
+# Enforce checks Pods only; warn also checks the Deployment or Job, so Helm
+# prints the violation as soon as it applies the release instead of only
+# waiting out --wait.
+define restricted-namespace
+kubectl --context kind-$(KIND_CLUSTER) get namespace $(1) >/dev/null 2>&1 || kubectl --context kind-$(KIND_CLUSTER) create namespace $(1)
+kubectl --context kind-$(KIND_CLUSTER) label namespace $(1) --overwrite pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/warn=restricted
+endef
+
 # The test stand of test/k8s/test-stand-values.yaml: Keycloak with the realms
 # of test/k8s/authn/, the two stubs, the tenant-manager emulator, the M2M
 # client-credentials Secret the chart expects the platform to provision,
@@ -256,7 +269,8 @@ given = $(filter command line environment override,$(origin $(1)))
 # Operator provides on a real stand, and the runtime suite Job, which
 # e2e-suite runs.
 e2e-harness: test-stand-files
-	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install --create-namespace -f test/k8s/test-stand-values.yaml --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
+	$(call restricted-namespace,$(E2E_NAMESPACE))
+	$(call upgrade-test-stand,$(E2E_KUBECTL),$(E2E_HELM),keycloak,--install -f test/k8s/test-stand-values.yaml --set suite.env.BASE_URL=$(E2E_BASE_URL) $(E2E_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
 # The stub first: the agent reports Ready only once it has pulled its policies,
 # so its --wait would run out with no policy source to pull from. Each chart
@@ -358,7 +372,8 @@ parity: e2e-cluster e2e-images parity-harness parity-install parity-suite
 # client of the cloud-common realm, PostgreSQL with the database Secret of
 # authz-policy-admin, and the parity suite Job, which parity-suite runs.
 parity-harness: test-stand-files
-	$(call upgrade-test-stand,$(PARITY_KUBECTL),$(PARITY_HELM),idp,--install --create-namespace -f test/k8s/parity/test-stand-values.yaml --set suite.env.PARITY_AC_BASE_URL=$(PARITY_AC_BASE_URL) $(PARITY_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
+	$(call restricted-namespace,$(PARITY_NAMESPACE))
+	$(call upgrade-test-stand,$(PARITY_KUBECTL),$(PARITY_HELM),idp,--install -f test/k8s/parity/test-stand-values.yaml --set suite.env.PARITY_AC_BASE_URL=$(PARITY_AC_BASE_URL) $(PARITY_PULL_URL_ARGS) $(TEST_STAND_HELM_ARGS))
 
 # The stub first, as in e2e-install.
 parity-install:
