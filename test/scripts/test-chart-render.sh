@@ -470,16 +470,16 @@ done
 
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
-k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set KUBERNETES_M2M_ENABLED=true)"
+k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
 if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
-  pass "the agent Pod takes the projected token under KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod does not take the projected token under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
 fi
-if [[ "${k8s_m2m}" != *"AUTHZ_M2M_TOKEN_URL"* ]]; then
-  pass "the agent Pod asks no identity provider for a token under KUBERNETES_M2M_ENABLED"
+if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
+  pass "the agent Pod asks no identity provider for a token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod still sets AUTHZ_M2M_TOKEN_URL under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
 # The token lands at /var/run/secrets/tokens/netcracker/token, where the
 # platform's charts put the netcracker-audience token and the agent reads its
@@ -491,9 +491,9 @@ else
   fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
 fi
 if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
-  pass "the agent Pod takes the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
-  fail "the agent Pod does not take the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
 # Every setting the service reads has to reach it, and the objects it reads
@@ -525,7 +525,7 @@ if [[ "${mesh_endpoints}" == "endpoint: 'http://authz-agent:8080'" && "${mesh}" 
 else
   fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: 'http://authz-agent:8080' alone and no prefixRewrite"
 fi
-# The agent serves the access-control check API and no decision route of its
+# The agent serves the check API and no decision route of its
 # own, so no gateway registers /access/v1/authorize.
 if [[ "${mesh}" != *"/access/v1/authorize"* ]]; then
   pass "no gateway registers /access/v1/authorize"
@@ -1001,17 +1001,15 @@ fi
 
 # ── Log level ────────────────────────────────────────────────────────────
 #
-# Both services log through the platform logger. Without an env entry for the
-# level it could only be changed by editing the Deployment, so each chart
-# renders the variable its service reads: LOGGING_LEVEL_ROOT for the agent, and
-# LOG_LEVEL, the name of its values key, for authz-policy-admin, which checks
-# that variable at start.
+# Both services log through the platform logger, which reads the root level
+# from LOGGING_LEVEL_ROOT or, where that is unset or empty, from LOG_LEVEL.
+# Without this env entry the level could only be changed by editing the
+# Deployment. Both charts render the level as LOG_LEVEL, the name each service
+# checks at start (ADR-0107 R5 for the agent, and start-time validation in
+# authz-policy-admin).
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
-  variable=LOGGING_LEVEL_ROOT
-  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
-    variable=LOG_LEVEL
-  fi
+  variable=LOG_LEVEL
   rendered="$(env_value_of "${chart}" "${variable}")"
   if [[ "${rendered}" == "info" ]]; then
     pass "${name} renders ${variable} info by default"
@@ -1028,15 +1026,48 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
 
   # A level the logger does not parse leaves it at info, which reads in
   # production as a level that was set and did nothing; the schema refuses it
-  # at install time instead.
-  for bad_level in verbose ""; do
+  # at install time instead. The agent reads a level without regard to case,
+  # and an empty one as info, so its chart accepts both (ADR-0107 R1); the
+  # stub's chart refuses the empty level.
+  bad_levels=(verbose)
+  good_levels=(INFO "")
+  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
+    bad_levels=(verbose "")
+    good_levels=()
+  fi
+  for bad_level in "${bad_levels[@]}"; do
     if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${bad_level}" >/dev/null 2>&1; then
       fail "${name} accepted LOG_LEVEL '${bad_level}', which the logger does not parse"
     else
       pass "${name} refuses LOG_LEVEL '${bad_level}'"
     fi
   done
+  for good_level in ${good_levels[@]+"${good_levels[@]}"}; do
+    if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${good_level}" >/dev/null 2>&1; then
+      pass "${name} accepts LOG_LEVEL '${good_level}'"
+    else
+      fail "${name} refused LOG_LEVEL '${good_level}', which the agent reads"
+    fi
+  done
 done
+
+# The agent's chart sets no variable the platform logger reads other than
+# LOG_LEVEL (ADR-0107 R5). The logger reads a variable whose name, lower-cased
+# with each underscore read as a dot, is log.level or begins with log.level.
+# or logging.level., such as LOGGING_LEVEL_ROOT.
+logger_variables="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  | awk '$1 == "-" && $2 == "name:" {
+      name = $3
+      gsub(/["\047]/, "", name)
+      folded = tolower(name)
+      gsub(/_/, ".", folded)
+      if (folded == "log.level" || folded ~ /^log\.level\./ || folded ~ /^logging\.level\./) print name
+    }' | sort -u | paste -sd ' ' -)"
+if [[ "${logger_variables}" == "LOG_LEVEL" ]]; then
+  pass "authz-agent sets LOG_LEVEL and no other variable the logger reads"
+else
+  fail "authz-agent sets the logger variables '${logger_variables}', expected LOG_LEVEL alone"
+fi
 
 # ── Test-stand pip-stub resources ────────────────────────────────────────
 #
