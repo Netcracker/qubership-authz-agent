@@ -16,6 +16,8 @@ package paritysuite
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -117,5 +119,76 @@ func TestAwaitPull_WaitsTheSettleDelayWithoutAPullRoute(t *testing.T) {
 				t.Errorf("WipeDomain() = %v after %s, want nil after the 1s settle delay", err, took)
 			}
 		})
+	}
+}
+
+func TestSeedDomain_ImportsPolicySetsAfterSimplifiedAndAttachesDomain(t *testing.T) {
+	type call struct {
+		method string
+		path   string
+		body   []byte
+	}
+	var calls []call
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, call{method: r.Method, path: r.URL.Path, body: body})
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(stub.Close)
+	pull := httptest.NewServer(answering(http.StatusNoContent, ""))
+	t.Cleanup(pull.Close)
+	t.Setenv("PARITY_AGENT_PULL_URL", pull.URL+"/internal/v1/pull")
+
+	fixtures := fstest.MapFS{
+		"smoke/sample-pips.json": {
+			Data: []byte(`[{"name":"subject.x","pipType":"TOKEN","claim":"x"}]`),
+		},
+		"policies/suite/simple.json": {
+			Data: []byte(`[{"component":"PARITY","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]`),
+		},
+		"policies/import/rls.json": {
+			Data: []byte(`[{"_comment":"ignored","policySetId":"00000000-0000-0000-0000-000000000f10","type":"SIMPLIFIED","status":"ACTIVE"}]`),
+		},
+	}
+
+	seeder := &authzAgentInternalSeeder{cfg: Config{ACStubBaseURL: stub.URL}}
+	if err := seeder.SeedDomain(context.Background(), "CUSTOM_DOMAIN", fixtures); err != nil {
+		t.Fatalf("SeedDomain() = %v, want nil", err)
+	}
+
+	wantOrder := []string{
+		"PUT /access/v1/simplifiedPolicies/domainPIPs/CUSTOM_DOMAIN",
+		"PUT /access/v1/simplifiedPolicies/domainPolicies/CUSTOM_DOMAIN",
+		"POST /access/v1/config/import",
+	}
+	if len(calls) != len(wantOrder) {
+		t.Fatalf("stub received %d calls (%+v), want %d", len(calls), calls, len(wantOrder))
+	}
+	for i, want := range wantOrder {
+		got := calls[i].method + " " + calls[i].path
+		if got != want {
+			t.Errorf("call[%d] = %q, want %q", i, got, want)
+		}
+	}
+
+	var imported []map[string]any
+	if err := json.Unmarshal(calls[2].body, &imported); err != nil {
+		t.Fatalf("decode import body %s: %v", calls[2].body, err)
+	}
+	if len(imported) != 1 || imported[0]["domain"] != "CUSTOM_DOMAIN" {
+		t.Errorf("imported sets = %+v, want 1 set with domain=CUSTOM_DOMAIN", imported)
+	}
+	if _, hasComment := imported[0]["_comment"]; hasComment {
+		t.Errorf("imported set kept _comment: %+v", imported[0])
+	}
+
+	// Legacy loader ignores policies/import because it uses policies/regular instead.
+	legacyPolicies, legacyPIPs, legacyRegular, err := loadFixturePayloads(fixtures)
+	if err != nil {
+		t.Fatalf("loadFixturePayloads() = %v, want nil", err)
+	}
+	if len(legacyPolicies) != 1 || len(legacyPIPs) != 1 || len(legacyRegular) != 0 {
+		t.Errorf("loadFixturePayloads() = (%d policies, %d pips, %d regular), want (1, 1, 0)",
+			len(legacyPolicies), len(legacyPIPs), len(legacyRegular))
 	}
 }

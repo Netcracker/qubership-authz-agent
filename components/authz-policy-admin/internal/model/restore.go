@@ -51,7 +51,7 @@ var (
 //   - reason from the rule name, applicableForFrontend from the rule type, and
 //     id from the rule ID;
 //   - the predicates from the rule: a non-empty mongodbPredicate inside
-//     predicates, and an empty one at the top level;
+//     predicates;
 //   - the subject from the terms of the rule target, in their order.
 //
 // Of the subject terms, subject.isM2M gives allowM2MAccess true;
@@ -112,8 +112,6 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 		Condition:       r.Condition,
 		RSQLPredicate:   r.RSQLPredicate,
 		Reason:          r.Name,
-		Predicate:       r.Predicate,
-		SQLPredicate:    r.SQLPredicate,
 	}
 	if m2m {
 		yes := true
@@ -126,12 +124,8 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	rec.ApplicableForFrontend = &frontend
 	id := r.RuleID
 	rec.ID = &id
-	if r.MongoDBPredicate != nil {
-		if *r.MongoDBPredicate == "" {
-			rec.MongoDBPredicate = r.MongoDBPredicate
-		} else {
-			rec.Predicates = &Predicates{MongoDBPredicate: *r.MongoDBPredicate}
-		}
+	if r.MongoDBPredicate != nil && *r.MongoDBPredicate != "" {
+		rec.Predicates = &Predicates{MongoDBPredicate: *r.MongoDBPredicate}
 	}
 	if !uuidForm.MatchString(id) || rec.check() != nil {
 		return Record{}, false
@@ -156,8 +150,6 @@ func normalizeRecord(r Record) Record {
 	r.Condition = normalizeStringPtr(r.Condition)
 	r.RSQLPredicate = normalizeStringPtr(r.RSQLPredicate)
 	r.Reason = normalizeStringPtr(r.Reason)
-	r.Predicate = normalizeStringPtr(r.Predicate)
-	r.SQLPredicate = normalizeStringPtr(r.SQLPredicate)
 	if r.Predicates != nil {
 		p := Predicates{MongoDBPredicate: normalizeWhitespace(r.Predicates.MongoDBPredicate)}
 		r.Predicates = &p

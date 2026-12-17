@@ -98,8 +98,8 @@ func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 }
 
 // Every route a port lists is one of the routes the port may serve: on the
-// public port the simplified-policy routes, the v3 routes, and the default
-// tenant; on the internal port the probes, with the
+// public port the simplified-policy routes, the policy-set routes, the v3
+// routes, and the default tenant; on the internal port the probes, with the
 // metrics served beside them.
 // [TestBuild_EveryPortRefusesUnlistedRequests] sends each of [probedMethods]
 // that a path does not list to that path and requires 404 or 405 for supported
@@ -108,11 +108,15 @@ func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 	ports := build(nil, testSettings, func() bool { return true })
 	want := map[string][]string{
 		"public": {
+			"DELETE /access/v1/policySets/:id",
+			"GET /access/v1/config/export",
 			"GET /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"GET /access/v1/simplifiedPolicies/domainPolicies/:domainName",
 			"GET /access/v1/technical/defaultTenant",
 			"GET /access/v3/config/pips",
 			"GET /access/v3/config/policySets",
+			"POST /access/v1/config/clear",
+			"POST /access/v1/config/import",
 			"PUT /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"PUT /access/v1/simplifiedPolicies/domainPolicies/:domainName",
 		},

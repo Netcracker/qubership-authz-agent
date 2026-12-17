@@ -89,11 +89,6 @@ type Record struct {
 	Reason                *string     `json:"reason"`
 	ApplicableForFrontend *bool       `json:"applicableForFrontend"`
 	ID                    *string     `json:"id"`
-	// Predicate, SQLPredicate, and MongoDBPredicate are transitional members at
-	// the top level of a record; Build copies them into the rule.
-	Predicate        *string `json:"predicate"`
-	SQLPredicate     *string `json:"sqlPredicate"`
-	MongoDBPredicate *string `json:"mongodbPredicate"`
 }
 
 // Predicates is the predicates member of a [Record].
@@ -102,6 +97,11 @@ type Predicates struct {
 }
 
 var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsUUID reports whether s is a canonical lowercase 36-character UUID.
+func IsUUID(s string) bool {
+	return uuidForm.MatchString(s)
+}
 
 // ReadPolicies reads the body of PUT domainPolicies: a JSON array of
 // simplified policies. It returns the records in body order, or every error it
@@ -123,14 +123,15 @@ var uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // A record is also refused with [FormatInvalid] when resourceType is "ALL"
 // and component is not "ALL" (ADR-0112 R7). When component is "ALL", it is
 // refused unless resourceType and operation are both "ALL" and condition,
-// rsqlPredicate, predicates, and mongodbPredicate are all absent or null. Each
-// comparison matches "ALL" in exact case with no surrounding white space.
+// rsqlPredicate, and predicates are all absent or null. Each comparison
+// matches "ALL" in exact case with no surrounding white space.
 //
 // An id two records share gives [DuplicateElement]. The errors of a record
-// whose id is a string carry that id as their element: in lower case when it
-// is a UUID, as sent when it is not a UUID and has at most 64 characters. A
-// record with a longer id that is not a UUID, or with no id, has errors
-// without an element, whose text starts with "record <i>: ".
+// whose id is a non-empty string carry that id as their element: in lower case
+// when it is a UUID, as sent when it is not a UUID and has at most 64
+// characters. A record with a longer id that is not a UUID, with an empty id,
+// or with no id, has errors without an element, whose text starts with
+// "record <i>: ".
 func ReadPolicies(body []byte) ([]Record, []Error) {
 	elements, errs := readArray(body)
 	records := make([]Record, len(elements))
@@ -218,9 +219,6 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", e, asString))
 	r.Reason = normalizeStringPtr(pointer(members, "reason", e, asString))
 	r.ApplicableForFrontend = pointer(members, "applicableForFrontend", e, asBool)
-	r.Predicate = normalizeStringPtr(pointer(members, "predicate", e, asString))
-	r.SQLPredicate = normalizeStringPtr(pointer(members, "sqlPredicate", e, asString))
-	r.MongoDBPredicate = normalizeStringPtr(pointer(members, "mongodbPredicate", e, asString))
 	predicatesPresent := false
 	componentIsAll := r.Component != nil && *r.Component == all
 	if raw, ok := members["predicates"]; ok && !isNull(raw) {
@@ -260,10 +258,44 @@ const maxIDElement = 64
 // element: the id in lower case when it is a UUID, the id as sent when it has
 // at most maxIDElement characters, and "" otherwise.
 func recordElement(members map[string]json.RawMessage) string {
+	return idElement(members, "id")
+}
+
+// policySetElement returns what an error of a policy set object with members
+// names as its element, using its policySetId member as [ReadPolicySets] reads
+// it.
+func policySetElement(members map[string]json.RawMessage) string {
+	return importIDElement(members, "policySetId")
+}
+
+// idElement returns what an error of an object with members names as its
+// element for key: the value in lower case when it is a UUID, the value as
+// sent when it is a string of at most maxIDElement characters, and ""
+// otherwise.
+func idElement(members map[string]json.RawMessage, key string) string {
 	var id string
-	if json.Unmarshal(members["id"], &id) != nil {
+	if json.Unmarshal(members[key], &id) != nil {
 		return ""
 	}
+	return idText(id)
+}
+
+// importIDElement returns what an error of an object of a policy-set body
+// names as its element for key: after trimming the characters up to U+0020
+// from both ends of a string value, the value in lower case when it is a UUID,
+// the trimmed value when it has at most maxIDElement characters, and ""
+// otherwise.
+func importIDElement(members map[string]json.RawMessage, key string) string {
+	var id string
+	if json.Unmarshal(members[key], &id) != nil {
+		return ""
+	}
+	return idText(trimBlanks(id))
+}
+
+// idText returns id in lower case when it is a UUID, id as it is when it has
+// at most maxIDElement characters, and "" otherwise.
+func idText(id string) string {
 	if lower := strings.ToLower(id); uuidForm.MatchString(lower) {
 		return lower
 	}
@@ -302,9 +334,6 @@ func checkGlobalPolicy(r *Record, componentOK, resourceTypeOK, operationOK, pred
 		}
 		if predicatesPresent {
 			texts = append(texts, "predicates is not allowed when component is ALL")
-		}
-		if r.MongoDBPredicate != nil {
-			texts = append(texts, "mongodbPredicate is not allowed when component is ALL")
 		}
 	} else if componentOK && r.ResourceType == all {
 		texts = append(texts, "resourceType ALL is allowed only when component is ALL")

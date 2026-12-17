@@ -148,6 +148,146 @@ func TestRemovalOnly(t *testing.T) {
 			t.Errorf("RemovalOnly with unknown ID s3 = true, want false")
 		}
 	})
+	t.Run("status deactivation and re-activation under ADR-0112 R17", func(t *testing.T) {
+		active := sets(t, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`)
+		inactive := sets(t, `[{"policySetId":"s","status":"INACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`)
+		cases := []struct {
+			name    string
+			removed []PolicySet
+			next    string
+			want    bool
+		}{
+			{"ACTIVE to INACTIVE", active, `[{"policySetId":"s","status":"INACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, true},
+			{"ACTIVE to DRAFT", active, `[{"policySetId":"s","status":"DRAFT","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, true},
+			{"ACTIVE to ARCHIVED", active, `[{"policySetId":"s","status":"ARCHIVED","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, true},
+			{"INACTIVE to ARCHIVED", inactive, `[{"policySetId":"s","status":"ARCHIVED","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, true},
+			{"nested set ACTIVE to INACTIVE", active, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, true},
+			{"ACTIVE to INACTIVE with child removed", active, `[{"policySetId":"s","status":"INACTIVE","target":"ts"}]`, true},
+			{"INACTIVE to ACTIVE is refused by R17", inactive, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, false},
+			{"nested INACTIVE to ACTIVE is refused by R17", inactive, `[{"policySetId":"s","status":"INACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, false},
+			{"ACTIVE to INACTIVE with target changed is refused", active, `[{"policySetId":"s","status":"INACTIVE","target":"other"}]`, false},
+			{"same root repeated twice in next is refused", active, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]},{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, false},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				if got := RemovalOnly(c.removed, sets(t, c.next)); got != c.want {
+					t.Errorf("RemovalOnly(%s) = %t, want %t", c.name, got, c.want)
+				}
+			})
+		}
+	})
+}
+
+func TestCheckImportDuplicates(t *testing.T) {
+	t.Run("accepts unique IDs and shared UUID across distinct kinds", func(t *testing.T) {
+		incoming := sets(t, `[{"policySetId":"u1","policies":[{"policyId":"u1","rules":[{"ruleId":"u1"}]}]}]`)
+		unchanged := sets(t, `[{"policySetId":"k1","policies":[{"policyId":"kp1","rules":[{"ruleId":"kr1"}]}]}]`)
+		if got := CheckImportDuplicates(incoming, incoming, unchanged); len(got) != 0 {
+			t.Errorf("CheckImportDuplicates = %+v, want none", got)
+		}
+	})
+	t.Run("catches duplicate inside unchangedIncoming root (Clause 1)", func(t *testing.T) {
+		a := sets(t, `[{"policySetId":"a","policies":[{"policyId":"pa","rules":[{"ruleId":"ra"}]}]}]`)
+		b := sets(t, `[{"policySetId":"b","policies":[{"policyId":"pb","rules":[{"ruleId":"rdup"},{"ruleId":"rdup"}]}]}]`)
+		incoming := append(append([]PolicySet{}, a...), b...)
+		got := CheckImportDuplicates(incoming, a, b)
+		want := []Error{{DuplicateElement, "rdup", -1, "a rule with this id appears more than once in the request body (first in policy set b)"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckImportDuplicates = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("catches shared ID across two unchangedIncoming roots (Clause 1)", func(t *testing.T) {
+		a := sets(t, `[{"policySetId":"a"}]`)
+		b1 := sets(t, `[{"policySetId":"b1","policies":[{"policyId":"p1","rules":[{"ruleId":"rdup"}]}]}]`)
+		b2 := sets(t, `[{"policySetId":"b2","policies":[{"policyId":"p2","rules":[{"ruleId":"rdup"}]}]}]`)
+		incoming := append(append(append([]PolicySet{}, a...), b1...), b2...)
+		unchanged := append(append([]PolicySet{}, b1...), b2...)
+		got := CheckImportDuplicates(incoming, a, unchanged)
+		want := []Error{{DuplicateElement, "rdup", -1, "a rule with this id appears more than once in the request body (first in policy set b1)"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckImportDuplicates = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("does not refuse unchangedIncoming colliding with untouched keptUnchanged outside body", func(t *testing.T) {
+		a := sets(t, `[{"policySetId":"a"}]`)
+		b := sets(t, `[{"policySetId":"b","policies":[{"policyId":"pb","rules":[{"ruleId":"rdup"}]}]}]`)
+		k := sets(t, `[{"policySetId":"k","policies":[{"policyId":"pk","rules":[{"ruleId":"rdup"}]}]}]`)
+		incoming := append(append([]PolicySet{}, a...), b...)
+		unchanged := append(append([]PolicySet{}, k...), b...)
+		if got := CheckImportDuplicates(incoming, a, unchanged); len(got) != 0 {
+			t.Errorf("CheckImportDuplicates = %+v, want none", got)
+		}
+	})
+	t.Run("catches written modifiedParent colliding with unchangedIncoming and pairs without double reporting", func(t *testing.T) {
+		c := sets(t, `[{"policySetId":"c"}]`)
+		u := sets(t, `[{"policySetId":"u","policies":[{"policyId":"pu","rules":[{"ruleId":"r-u"}]}]}]`)
+		p1 := sets(t, `[{"policySetId":"p1","policies":[{"policyId":"pp1","rules":[{"ruleId":"r-u"},{"ruleId":"r-pair"}]}]}]`)
+		p2 := sets(t, `[{"policySetId":"p2","policies":[{"policyId":"pp2","rules":[{"ruleId":"r-pair"}]}]}]`)
+		incoming := append(append([]PolicySet{}, c...), u...)
+		written := append(append(append([]PolicySet{}, c...), p1...), p2...)
+		got := CheckImportDuplicates(incoming, written, u)
+		want := []Error{
+			{DuplicateElement, "r-u", -1, "a rule with this id is stored in the policy set u"},
+			{DuplicateElement, "r-pair", -1, "a rule with this id appears more than once in the written policy sets (first in policy set p1)"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckImportDuplicates =\n%+v\nwant\n%+v", got, want)
+		}
+	})
+	t.Run("duplicate top-level policySetId in incoming reported once", func(t *testing.T) {
+		dup := sets(t, `[{"policySetId":"s"},{"policySetId":"s"},{"policySetId":"s"}]`)
+		got := CheckImportDuplicates(dup, dup, nil)
+		want := []Error{{DuplicateElement, "s", -1, "a policy set with this id appears more than once in the request body (first in policy set s)"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckImportDuplicates = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("duplicate written-vs-written and written-vs-unchanged reported once even when repeated three times", func(t *testing.T) {
+		w1 := sets(t, `[{"policySetId":"w1","policies":[{"policyId":"p1","rules":[{"ruleId":"r-w"},{"ruleId":"r-u"}]}]}]`)
+		w2 := sets(t, `[{"policySetId":"w2","policies":[{"policyId":"p2","rules":[{"ruleId":"r-w"},{"ruleId":"r-u"}]}]}]`)
+		w3 := sets(t, `[{"policySetId":"w3","policies":[{"policyId":"p3","rules":[{"ruleId":"r-w"}]}]}]`)
+		u := sets(t, `[{"policySetId":"u","policies":[{"policyId":"pu","rules":[{"ruleId":"r-u"}]}]}]`)
+		written := append(append(append([]PolicySet{}, w1...), w2...), w3...)
+		got := CheckImportDuplicates(nil, written, u)
+		want := []Error{
+			{DuplicateElement, "r-u", -1, "a rule with this id is stored in the policy set u"},
+			{DuplicateElement, "r-w", -1, "a rule with this id appears more than once in the written policy sets (first in policy set w1)"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckImportDuplicates(3x) =\n%+v\nwant\n%+v", got, want)
+		}
+	})
+}
+
+func TestRemovalOnly_DuplicateStoredIDsAndCarryUnknownStatusMatch(t *testing.T) {
+	// Two stored roots share PolicySetID; only the second matches incoming.
+	stored := sets(t, `[
+		{"policySetId":"s1","name":"Other","status":"ACTIVE"},
+		{"policySetId":"s1","name":"Keep","status":"ACTIVE"}
+	]`)
+	next := sets(t, `[{"policySetId":"s1","name":"Keep","status":"INACTIVE"}]`)
+	if !RemovalOnly(stored, next) {
+		t.Errorf("RemovalOnly(second matching stored root) = false, want true")
+	}
+	// Two identical stored roots with two matching next roots consume distinct indices.
+	if RemovalOnly(stored, sets(t, `[{"policySetId":"s1","name":"Keep","status":"INACTIVE"},{"policySetId":"s1","name":"Keep","status":"INACTIVE"}]`)) {
+		t.Errorf("RemovalOnly(two next matching only one stored) = true, want false")
+	}
+	// Status reactivation INACTIVE -> ACTIVE is not removal-only.
+	if RemovalOnly(sets(t, `[{"policySetId":"s1","status":"INACTIVE"}]`), sets(t, `[{"policySetId":"s1","status":"ACTIVE"}]`)) {
+		t.Errorf("RemovalOnly(INACTIVE -> ACTIVE) = true, want false")
+	}
+	// CarryUnknown distinguishes stored nested sets with the same policySetId
+	// under different ancestors by their own known fields including status.
+	src := sets(t, `[
+		{"policySetId":"p1","policySets":[{"policySetId":"s1","status":"ACTIVE","extra":"from-active"}]},
+		{"policySetId":"p2","policySets":[{"policySetId":"s1","status":"INACTIVE","extra":"from-inactive"}]}
+	]`)
+	dst := sets(t, `[{"policySetId":"s1","status":"INACTIVE"}]`)
+	CarryUnknown(src, dst)
+	if string(dst[0].Unknown["extra"]) != `"from-inactive"` {
+		t.Errorf("CarryUnknown(status match) = %s, want \"from-inactive\"", dst[0].Unknown["extra"])
+	}
 }
 
 func TestStoredDuplicatesNamesEachIDAKeptElementOfItsKindHolds(t *testing.T) {

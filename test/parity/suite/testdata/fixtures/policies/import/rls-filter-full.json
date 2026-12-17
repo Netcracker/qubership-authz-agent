@@ -1,0 +1,35 @@
+[
+  {
+    "_comment": "PSUITE rows 06/10: filter endpoint renders all four predicate types (RSQL, querydsl, MongoDB, SQL) from subject.id for the Reader role. Covers TestRow06CheckFilterV1FullUseFilter and TestRow10CheckFilterV2FullUseFilter. Imported through POST /access/v1/config/import because simplified policies do not carry sqlPredicate or querydsl predicate fields. The MongoDB template carries the double-brace outer wrapper recorded in the parity golden.",
+    "policySetId": "00000000-0000-0000-0000-000000000f10",
+    "name": "PARITY_SUITE_FULL_FILTER",
+    "type": "SIMPLIFIED",
+    "status": "ACTIVE",
+    "component": "PARITY",
+    "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+    "target": "resourceType == 'PARITY_SUITE_FULL_FILTER'",
+    "policies": [
+      {
+        "policyId": "00000000-0000-0000-0000-000000000f11",
+        "name": "LIST",
+        "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+        "target": "operation == 'LIST'",
+        "rules": [
+          {
+            "ruleId": "00000000-0000-0000-0000-000000000f12",
+            "name": "Full predicate bundle: all four typed predicates from subject.id",
+            "ruleType": "DEFAULT",
+            "target": "subject.roles CONTAINS ANY 'ROLE_PARITY_READER'",
+            "condition": "true",
+            "effect": "ALLOW",
+            "rsqlPredicate": "ownerId==${subject.id}",
+            "mongodbPredicate": "{ { \"ownerId\": \"${subject.id}\" } }",
+            "sqlPredicate": "owner_id=${subject.id}",
+            "predicate": "PARITY_SUITE_FULL_FILTER.ownerId.eq(\"${subject.id}\")"
+          }
+        ]
+      }
+    ],
+    "policySets": []
+  }
+]

@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,6 +60,7 @@ func New(open Open, log Logger, defaultTenant string) *Server {
 const (
 	domainPoliciesPath = "/access/v1/simplifiedPolicies/domainPolicies/:domainName"
 	domainPIPsPath     = "/access/v1/simplifiedPolicies/domainPIPs/:domainName"
+	policySetPath      = "/access/v1/policySets/:id"
 )
 
 // PublicPort returns the public port: its routes, and a body of at most
@@ -74,6 +76,10 @@ func (s *Server) PublicRoutes() []Route {
 		{http.MethodPut, domainPoliciesPath, s.handlePutDomainPolicies},
 		{http.MethodGet, domainPIPsPath, s.handleGetDomainPIPs},
 		{http.MethodPut, domainPIPsPath, s.handlePutDomainPIPs},
+		{http.MethodPost, "/access/v1/config/import", s.handleImportPolicySets},
+		{http.MethodGet, "/access/v1/config/export", s.handleExportPolicySets},
+		{http.MethodPost, "/access/v1/config/clear", s.handleClearPolicySets},
+		{http.MethodDelete, policySetPath, s.handleDeletePolicySet},
 		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
 		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
 		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
@@ -208,6 +214,106 @@ func (s *Server) handlePutDomainPIPs(c fiber.Ctx) error {
 		return refused(c, bodyRefused, errs)
 	}
 	return answerJSON(c, http.StatusCreated, stored)
+}
+
+// Policy-set API.
+
+// tenantOnly returns the tenant of the request of c, or answers 400 and
+// returns ok false.
+func (s *Server) tenantOnly(c fiber.Ctx) (string, bool, error) {
+	tenant, tenantErr := requestTenant(c, s.defaultTenant)
+	if tenantErr != nil {
+		return "", false, refused(c, "the tenant of the request is refused", []model.Error{*tenantErr})
+	}
+	return tenant, true, nil
+}
+
+// handleImportPolicySets upserts the top-level policy sets of the body into
+// the tenant's configuration and answers 200 with the stored policy sets in
+// request order once the transaction has committed.
+func (s *Server) handleImportPolicySets(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.PolicySetBody, maxStoredNumber)
+	sets, formatErrs := model.ReadPolicySets(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	imported, errs, err := s.st.importPolicySets(c.Context(), tenant, sets)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, imported)
+}
+
+// handleExportPolicySets answers every top-level policy set of the tenant, in
+// any status and of any type, sorted by policySetId, without tenantId or role
+// conversion.
+func (s *Server) handleExportPolicySets(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	sets, err := s.st.policySets(c.Context(), tenant)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if sets == nil {
+		sets = []model.PolicySet{}
+	}
+	return answerJSON(c, http.StatusOK, sets)
+}
+
+// handleClearPolicySets deletes every policy set of the tenant while leaving
+// its PIP declarations untouched, and answers 200 with no body.
+func (s *Server) handleClearPolicySets(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if !identityEncoded(c) {
+		return refuse(c, http.StatusUnsupportedMediaType,
+			"a Content-Encoding other than identity is not supported")
+	}
+	if err := s.st.clearPolicySets(c.Context(), tenant); err != nil {
+		return s.internalError(c, err)
+	}
+	return answerEmpty(c, http.StatusOK)
+}
+
+// handleDeletePolicySet removes the policy set with the path ID from the
+// tenant's configuration, deleting its row when top-level or excising its
+// subtree when nested, and answers 200 with no body, or 404 when absent.
+func (s *Server) handleDeletePolicySet(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	rawID, err := url.PathUnescape(c.Params("id"))
+	if err != nil {
+		rawID = c.Params("id")
+	}
+	lookupID := strings.ToLower(rawID)
+	if !model.IsUUID(lookupID) {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	found, err := s.st.deletePolicySet(c.Context(), tenant, lookupID)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if !found {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	return answerEmpty(c, http.StatusOK)
 }
 
 // identityEncoded reports whether every coding that the request of c names in

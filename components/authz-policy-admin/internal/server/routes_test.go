@@ -35,7 +35,7 @@ func request(t *testing.T, mux http.Handler, method, path, body string, header .
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test")
-	if method == http.MethodPut {
+	if method == http.MethodPut || (method == http.MethodPost && body != "") {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for i := 0; i+1 < len(header); i += 2 {
@@ -346,8 +346,8 @@ func TestPutPolicies_RefusesAnIDAKeptPolicySetHolds(t *testing.T) {
 			`[` + billingRecord(ruleA, "ROLE_A", "") + `,` + billingRecord(ruleB, "ROLE_B", "") + `]`,
 			ruleB, `[` + billingRecord(ruleB, "ROLE_B", "") + `]`, []string{"DUPLICATE_ELEMENT " + ruleB}, false, false},
 		{"the record that creates the set removed, the rest under the same IDs",
-			`[` + billingRecord(ruleA, "ROLE_A", "") + `,` + billingRecord(ruleB, "ROLE_A", `,"sqlPredicate":"b"`) + `]`,
-			ruleB, `[` + billingRecord(ruleB, "ROLE_A", `,"sqlPredicate":"b"`) + `]`, nil, true, false},
+			`[` + billingRecord(ruleA, "ROLE_A", "") + `,` + billingRecord(ruleB, "ROLE_A", `,"reason":"b"`) + `]`,
+			ruleB, `[` + billingRecord(ruleB, "ROLE_A", `,"reason":"b"`) + `]`, nil, true, false},
 		{"two rules swapped", `[` + billingRecord(ruleA, "ROLE_A", "") + `,` + billingRecord(ruleB, "ROLE_B", "") + `,` +
 			billingRecord(ruleC, "ROLE_C", "") + `]`, ruleB, `[` + billingRecord(ruleA, "ROLE_A", "") + `,` +
 			billingRecord(ruleC, "ROLE_C", "") + `,` + billingRecord(ruleB, "ROLE_B", "") + `]`,

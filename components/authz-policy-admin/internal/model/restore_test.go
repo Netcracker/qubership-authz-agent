@@ -31,29 +31,26 @@ func TestRestoreGivesTheRecordOfEachRule(t *testing.T) {
 		rec(`"roles":["ROLE_Viewer","ROLE_admin"],"serviceAccounts":["admin"],"condition":" x ","reason":"why",`+
 			`"applicableForFrontend":true,"id":"`+id1+`"`) + `,` +
 		rec(`"resourceType":"P","operation":" ALL","roles":["ROLE_M2M"],"rsqlPredicate":"a==1",`+
-			`"predicates":{"mongodbPredicate":"{}"},"predicate":"p","sqlPredicate":"s","id":"`+id2+`"`) + `,` +
+			`"predicates":{"mongodbPredicate":"{}"},"id":"`+id2+`"`) + `,` +
 		rec(`"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["ROLE_M2M"],"id":"`+id4+`"`) + `,` +
-		rec(`"resourceType":" ALL ","operation":"ALL","serviceAccounts":["s"],"mongodbPredicate":"","condition":"true"`) + `,` +
+		rec(`"resourceType":" ALL ","operation":"ALL","serviceAccounts":["s"],"condition":"true"`) + `,` +
 		rec(`"roles":["ROLE_a","ROLE_b"],"id":"`+id3+`"`) +
 		`]`
 	want := `[{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_admin","ROLE_Viewer"],` +
 		`"serviceAccounts":["admin"],"allowM2MAccess":null,"condition":"x","rsqlPredicate":null,"predicates":null,` +
-		`"reason":"why","applicableForFrontend":true,"id":"` + id1 + `","predicate":null,"sqlPredicate":null,` +
-		`"mongodbPredicate":null},` +
+		`"reason":"why","applicableForFrontend":true,"id":"` + id1 + `"},` +
 		`{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_a","ROLE_b"],"serviceAccounts":null,` +
 		`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-		`"applicableForFrontend":false,"id":"` + id3 + `","predicate":null,"sqlPredicate":null,"mongodbPredicate":null},` +
+		`"applicableForFrontend":false,"id":"` + id3 + `"},` +
 		`{"component":"c","resourceType":"P","operation":" ALL","roles":null,"serviceAccounts":null,` +
 		`"allowM2MAccess":true,"condition":null,"rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},` +
-		`"reason":null,"applicableForFrontend":false,"id":"` + id2 + `","predicate":"p","sqlPredicate":"s",` +
-		`"mongodbPredicate":null},` +
+		`"reason":null,"applicableForFrontend":false,"id":"` + id2 + `"},` +
 		`{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":null,"serviceAccounts":null,` +
 		`"allowM2MAccess":true,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-		`"applicableForFrontend":false,"id":"` + id4 + `","predicate":null,"sqlPredicate":null,"mongodbPredicate":null},` +
+		`"applicableForFrontend":false,"id":"` + id4 + `"},` +
 		`{"component":"c","resourceType":" ALL","operation":"ALL","roles":null,"serviceAccounts":["s"],` +
 		`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
-		`"applicableForFrontend":false,"id":"2c334dcd-6e19-681d-053a-4d2da66b1bf3","predicate":null,` +
-		`"sqlPredicate":null,"mongodbPredicate":""}]`
+		`"applicableForFrontend":false,"id":"2c334dcd-6e19-681d-053a-4d2da66b1bf3"}]`
 	records, skipped := Restore("d", build(t, "d", body), false)
 	if got := mustMarshal(t, records); got != want || skipped != nil {
 		t.Errorf("Restore of the sets built from\n%s\n=\n%s, skipped %q\nwant\n%s, none skipped", body, got, skipped, want)
@@ -97,11 +94,11 @@ func TestRestoreGivesTheSubjectAsTheRecordHadIt(t *testing.T) {
 func TestRestoreThenBuildKeepsTheStoredRules(t *testing.T) {
 	body := `[` +
 		rec(`"roles":["ROLE_Viewer","ROLE_admin"],"serviceAccounts":["admin"],"condition":" x "`) + `,` +
-		rec(`"roles":["ROLE_a","ROLE_b"],"serviceAccounts":["a","b"],"sqlPredicate":"q"`) + `,` +
+		rec(`"roles":["ROLE_a","ROLE_b"],"serviceAccounts":["a","b"],"reason":"q"`) + `,` +
 		rec(`"roles":["ROLE_M2M"," ROLE_x "],"operation":" READ "`) + `,` +
-		rec(`"roles":["ROLE_x","ROLE_y"],"sqlPredicate":"p"`) + `,` +
-		rec(`"roles":["ROLE_y","ROLE_x"],"sqlPredicate":"q"`) + `,` +
-		rec(`"resourceType":" ALL","operation":" ALL","serviceAccounts":["s"],"mongodbPredicate":""`) + `,` +
+		rec(`"roles":["ROLE_x","ROLE_y"],"reason":"p"`) + `,` +
+		rec(`"roles":["ROLE_y","ROLE_x"],"reason":"q"`) + `,` +
+		rec(`"resourceType":" ALL","operation":" ALL","serviceAccounts":["s"]`) + `,` +
 		rec(`"operation":"ALL","allowM2MAccess":true,"predicates":{"mongodbPredicate":"{}"}`) + `,` +
 		rec(`"component":"ALL","resourceType":"ALL","operation":"ALL","allowM2MAccess":true`) +
 		`]`
@@ -151,9 +148,13 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 		{"a condition with a newline", func(s *PolicySet) { s.Policies[0].Rules[0].Condition = ptr("a == 1\nAND b == 2") }},
 		{"an rsqlPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].RSQLPredicate = ptr("a==\t1") }},
 		{"a reason with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].Name = ptr("why\tnot") }},
-		{"a predicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].Predicate = ptr("p\t1") }},
-		{"a sqlPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].SQLPredicate = ptr("s\t1") }},
+		{"a predicate", func(s *PolicySet) { s.Policies[0].Rules[0].Predicate = ptr("p") }},
+		{"a sqlPredicate", func(s *PolicySet) { s.Policies[0].Rules[0].SQLPredicate = ptr("s") }},
+		{"an empty mongodbPredicate", func(s *PolicySet) { s.Policies[0].Rules[0].MongoDBPredicate = ptr("") }},
 		{"a mongodbPredicate with a tab", func(s *PolicySet) { s.Policies[0].Rules[0].MongoDBPredicate = ptr("{\t}") }},
+		{"a set with description", func(s *PolicySet) { s.Description = ptr("desc") }},
+		{"a policy with deprecated", func(s *PolicySet) { b := true; s.Policies[0].Deprecated = &b }},
+		{"a rule with description", func(s *PolicySet) { s.Policies[0].Rules[0].Description = ptr("desc") }},
 		{"a set without target", func(s *PolicySet) { s.Target = nil }},
 		{"an empty resourceType", func(s *PolicySet) { s.Target = ptr("resourceType == ''") }},
 		{"a policy without target", func(s *PolicySet) { s.Policies[0].Target = nil }},

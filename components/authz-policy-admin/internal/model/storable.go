@@ -32,6 +32,9 @@ const (
 	// PIPBody is the body of PUT domainPIPs: an error names the name of its
 	// declaration, as [ReadPIPs] does.
 	PIPBody
+	// PolicySetBody is the body of POST config/import: an error names the
+	// policySetId of its top-level policy set, as [ReadPolicySets] does.
+	PolicySetBody
 )
 
 // maxPathText is the longest JSON path, in characters, that the text of an
@@ -74,9 +77,12 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 		}
 		element := ""
 		if members, ok := object(raw); ok {
-			if kind == PIPBody {
+			switch kind {
+			case PIPBody:
 				element = pipElement(members)
-			} else {
+			case PolicySetBody:
+				element = policySetElement(members)
+			default:
 				element = recordElement(members)
 			}
 		}
