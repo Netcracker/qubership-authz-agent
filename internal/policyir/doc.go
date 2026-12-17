@@ -27,7 +27,9 @@
 // algorithm or effect means, and how a profile of the specification differs from
 // the legacy service are the specification's tables; the tree keeps such values
 // as written, with an explicit zero value for "absent". Children keep their
-// source order, so a trace and a filter can be built in that order.
+// source order, so a trace and a filter can be built in that order. Separately
+// from [FromRegular], [ValidatePIP] enforces write-time structural rules on a
+// single [PIP] without changing how exports load.
 //
 // The legacy service applies customizations before it exports, and a frontend
 // drops the top-level sets whose status keeps them out of evaluation, so the
