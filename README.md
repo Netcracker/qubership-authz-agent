@@ -19,8 +19,8 @@ Pod.
 
 **Not in a platform release.**  The agent has shipped in no release of the
 Netcracker platform, so the agent's releases, v0.1.0 included, carry no stable API or
-configuration commitment.  The access-control-compatible API surface — the legacy
-check endpoints the agent translates — is deliberately partly unimplemented:
+configuration commitment.  The check API, the legacy check endpoints the agent
+translates, is deliberately partly unimplemented:
 only the paths that the test suites exercise are wired.  The Helm chart deploys
 the agent into a Kubernetes cluster running the Netcracker platform (Keycloak
 realm structure, M2M credential provisioning, optional service-mesh route
@@ -220,6 +220,8 @@ opa test policies/
 
 ```sh
 bash test/scripts/test-chart-render.sh
+# The agent against its chart, with the helm on PATH
+go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 ```
 
 ### Integration test suite
