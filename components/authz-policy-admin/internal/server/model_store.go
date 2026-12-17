@@ -421,50 +421,17 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 			Bytes:    keptSetsUsage.Bytes + nextSetsUsage.Bytes,
 			Elements: keptSetsUsage.Elements + nextSetsUsage.Elements,
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: oldSetsUsage.Elements + pipsUsage.Elements,
-		}
-		afterTenant := validate.Usage{
-			Bytes:    newSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: newSetsUsage.Elements + pipsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newSetsUsage.Bytes - oldSetsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newSetsUsage.Elements - oldSetsUsage.Elements),
-		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
 		removedDocs := make([][]byte, len(removed))
 		for i, r := range removed {
 			removedDocs[i] = r.canonical
 		}
-		beforeV3, err := policySetsV3Size(removedDocs, tid)
+		beforeCol, afterCol, err := planPolicySetsV3Size(ctx, tx, tenant, removedDocs, docs)
 		if err != nil {
-			return fmt.Errorf("sizing removed policy sets: %w", err)
+			return err
 		}
-		afterV3, err := policySetsV3Size(docs, tid)
-		if err != nil {
-			return fmt.Errorf("sizing policy sets: %w", err)
-		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterV3.itemBytes - beforeV3.itemBytes),
-			itemCount: beforeCol.itemCount + (afterV3.itemCount - beforeV3.itemCount),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
-		refused = append(refused, validate.CheckCollectionLimit(
-			collectionPolicySets,
-			v3ResponseBytes(collectionPolicySets, beforeCol.itemBytes, beforeCol.itemCount),
-			v3ResponseBytes(collectionPolicySets, afterCol.itemBytes, afterCol.itemCount),
-			s.limits,
-			removalOnly,
-		)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -622,26 +589,7 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		newSetsUsage.Bytes += incomingUsage.Bytes
 		newSetsUsage.Elements += incomingUsage.Elements
 
-		beforeTenant := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: oldSetsUsage.Elements + pipsUsage.Elements,
-		}
-		afterTenant := validate.Usage{
-			Bytes:    newSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: newSetsUsage.Elements + pipsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newSetsUsage.Bytes - oldSetsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newSetsUsage.Elements - oldSetsUsage.Elements),
-		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
 		var beforeActiveDocs, afterActiveDocs [][]byte
 		for _, r := range replaced {
 			if r.status == statusActive {
@@ -666,26 +614,12 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			seenActiveID[incoming[i].PolicySetID] = true
 			afterActiveDocs = append(afterActiveDocs, docs[i])
 		}
-		beforeV3, err := policySetsV3Size(beforeActiveDocs, tid)
+		beforeCol, afterCol, err := planPolicySetsV3Size(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs)
 		if err != nil {
-			return fmt.Errorf("sizing replaced policy sets: %w", err)
+			return err
 		}
-		afterV3, err := policySetsV3Size(afterActiveDocs, tid)
-		if err != nil {
-			return fmt.Errorf("sizing imported policy sets: %w", err)
-		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterV3.itemBytes - beforeV3.itemBytes),
-			itemCount: beforeCol.itemCount + (afterV3.itemCount - beforeV3.itemCount),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
-		refused = append(refused, validate.CheckCollectionLimit(
-			collectionPolicySets,
-			v3ResponseBytes(collectionPolicySets, beforeCol.itemBytes, beforeCol.itemCount),
-			v3ResponseBytes(collectionPolicySets, afterCol.itemBytes, afterCol.itemCount),
-			s.limits,
-			removalOnly,
-		)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1101,56 +1035,14 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 			Bytes:    keptPIPsUsage.Bytes + nextPIPsBytes,
 			Elements: keptPIPsUsage.Elements + int64(len(next)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
-		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
-		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PIPs)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		afterPIPRows := buildDomainAfterPIPRows(kept, domain, next, docs, otherDomain)
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
 		if err != nil {
 			return err
 		}
-		beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
-		afterPIPRows := make([]tenantPIPInput, 0, len(kept)+len(next))
-		for _, r := range kept {
-			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
-		}
-		domVal := sql.NullString{String: domain, Valid: true}
-		for i := range next {
-			if _, taken := otherDomain[next[i].Name]; !taken {
-				afterPIPRows = append(afterPIPRows, tenantPIPInput{name: next[i].Name, domain: domVal, raw: docs[i]})
-			}
-		}
-		afterTenantCol, err := tenantV3PIPsSize(tenant, afterPIPRows, tid, false)
-		if err != nil {
-			return fmt.Errorf("sizing PIP declarations: %w", err)
-		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
-			itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
-		refused = append(refused, validate.CheckCollectionLimit(
-			collectionPIPs,
-			v3ResponseBytes(collectionPIPs, beforeCol.itemBytes, beforeCol.itemCount),
-			v3ResponseBytes(collectionPIPs, afterCol.itemBytes, afterCol.itemCount),
-			s.limits,
-			removalOnly,
-		)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1159,22 +1051,10 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 				domain); err != nil {
 				return fmt.Errorf("removing the PIP declarations of domain %q: %w", domain, err)
 			}
-			for i := range next {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
-					VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
-					return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
-				}
-			}
-			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			if err := insertDomainPIPs(ctx, tx, tenant, domain, next, docs); err != nil {
 				return err
 			}
-			if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
-				return err
-			}
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
-				return err
-			}
-			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+			if err := updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol); err != nil {
 				return err
 			}
 		}
@@ -1249,76 +1129,22 @@ func (s *store) createDomainPIPs(ctx context.Context, tenant, domain string, nex
 			Bytes:    oldPIPsUsage.Bytes + nextPIPsBytes,
 			Elements: oldPIPsUsage.Elements + int64(len(next)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
-		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + nextPIPsBytes,
-			Elements: beforeTotal.Elements + int64(len(next)),
-		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PIPs)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		afterPIPRows := buildDomainAfterPIPRows(storedPIPs, domain, next, docs, otherDomain)
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
 		if err != nil {
 			return err
 		}
-		beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
-		afterPIPRows := make([]tenantPIPInput, 0, len(storedPIPs)+len(next))
-		for _, r := range storedPIPs {
-			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
-		}
-		domVal := sql.NullString{String: domain, Valid: true}
-		for i := range next {
-			if _, taken := otherDomain[next[i].Name]; !taken {
-				afterPIPRows = append(afterPIPRows, tenantPIPInput{name: next[i].Name, domain: domVal, raw: docs[i]})
-			}
-		}
-		afterTenantCol, err := tenantV3PIPsSize(tenant, afterPIPRows, tid, false)
-		if err != nil {
-			return fmt.Errorf("sizing PIP declarations: %w", err)
-		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
-			itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, len(next) == 0)...)
-		refused = append(refused, validate.CheckCollectionLimit(
-			collectionPIPs,
-			v3ResponseBytes(collectionPIPs, beforeCol.itemBytes, beforeCol.itemCount),
-			v3ResponseBytes(collectionPIPs, afterCol.itemBytes, afterCol.itemCount),
-			s.limits,
-			len(next) == 0,
-		)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, len(next) == 0)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
 		if len(next) > 0 {
-			for i := range next {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
-					VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
-					return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
-				}
-			}
-			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			if err := insertDomainPIPs(ctx, tx, tenant, domain, next, docs); err != nil {
 				return err
 			}
-			if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
-				return err
-			}
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
-				return err
-			}
-			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+			if err := updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol); err != nil {
 				return err
 			}
 		}
@@ -1354,25 +1180,9 @@ func (s *store) deleteDomainPIPs(ctx context.Context, tenant, domain string) (bo
 		if removedElements == 0 {
 			return nil
 		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PIPs)
+		_, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, remaining, true)
 		if err != nil {
 			return err
-		}
-		beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
-		afterTenantCol, err := tenantV3PIPsSize(tenant, remaining, tid, true)
-		if err != nil {
-			return fmt.Errorf("sizing remaining PIP declarations: %w", err)
-		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
-			itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND domain = $2`, tenant, domain); err != nil {
 			return fmt.Errorf("removing the PIP declarations of domain %q: %w", domain, err)
@@ -1381,17 +1191,11 @@ func (s *store) deleteDomainPIPs(ctx context.Context, tenant, domain string) (bo
 			Bytes:    beforeTotal.Bytes - removedBytes,
 			Elements: beforeTotal.Elements - removedElements,
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
-			return err
-		}
-		if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
+		if err := updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol); err != nil {
 			return err
 		}
 		found = true
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return nil
 	})
 	return found, err
 }
@@ -1510,30 +1314,7 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 			Bytes:    keptPIPsUsage.Bytes + incomingBytes,
 			Elements: keptPIPsUsage.Elements + int64(len(incoming)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
-		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
-		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
 		afterPIPRows := make([]tenantPIPInput, 0, len(kept)+len(incoming))
 		for _, r := range kept {
 			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
@@ -1541,22 +1322,12 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 		for i := range incoming {
 			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: incoming[i].Name, domain: domains[i], raw: docs[i]})
 		}
-		afterTenantCol, err := tenantV3PIPsSize(tenant, afterPIPRows, tid, false)
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
 		if err != nil {
-			return fmt.Errorf("sizing imported PIP declarations: %w", err)
+			return err
 		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
-			itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, false)...)
-		refused = append(refused, validate.CheckCollectionLimit(
-			collectionPIPs,
-			v3ResponseBytes(collectionPIPs, beforeCol.itemBytes, beforeCol.itemCount),
-			v3ResponseBytes(collectionPIPs, afterCol.itemBytes, afterCol.itemCount),
-			s.limits,
-			false,
-		)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1582,16 +1353,7 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
 			}
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
-			return err
-		}
-		if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
-			return err
-		}
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol)
 	})
 	return out, errs, err
 }
@@ -1661,50 +1423,17 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 			Bytes:    incomingBytes,
 			Elements: int64(len(incoming)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
-		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
-		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
 		afterPIPRows := make([]tenantPIPInput, len(incoming))
 		for i := range incoming {
 			afterPIPRows[i] = tenantPIPInput{name: incoming[i].Name, domain: domains[i], raw: docs[i]}
 		}
-		afterTenantCol, err := tenantV3PIPsSize(tenant, afterPIPRows, tid, false)
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
 		if err != nil {
-			return fmt.Errorf("sizing replaced PIP declarations: %w", err)
+			return err
 		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
-			itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
-		refused = append(refused, validate.CheckCollectionLimit(
-			collectionPIPs,
-			v3ResponseBytes(collectionPIPs, beforeCol.itemBytes, beforeCol.itemCount),
-			v3ResponseBytes(collectionPIPs, afterCol.itemBytes, afterCol.itemCount),
-			s.limits,
-			removalOnly,
-		)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1727,16 +1456,7 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
 			}
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
-			return err
-		}
-		if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
-			return err
-		}
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol)
 	})
 	return out, errs, err
 }
@@ -1767,25 +1487,9 @@ func (s *store) deletePIP(ctx context.Context, tenant, name string) error {
 		if !found {
 			return nil
 		}
-		beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PIPs)
+		_, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, remaining, true)
 		if err != nil {
 			return err
-		}
-		beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
-		if err != nil {
-			return err
-		}
-		tid, err := tenantID(tenant)
-		if err != nil {
-			return err
-		}
-		afterTenantCol, err := tenantV3PIPsSize(tenant, remaining, tid, true)
-		if err != nil {
-			return fmt.Errorf("sizing remaining PIP declarations: %w", err)
-		}
-		afterCol := collectionSize{
-			itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
-			itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND name = $2`, tenant, name); err != nil {
 			return fmt.Errorf("deleting the PIP declaration %q: %w", name, err)
@@ -1794,16 +1498,7 @@ func (s *store) deletePIP(ctx context.Context, tenant, name string) error {
 			Bytes:    beforeTotal.Bytes - removedBytes,
 			Elements: beforeTotal.Elements - 1,
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
-			return err
-		}
-		if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
-			return err
-		}
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol)
 	})
 	return err
 }
@@ -1884,4 +1579,121 @@ func (s *store) exportedPolicySets(ctx context.Context) (int64, time.Time, []ten
 func (s *store) exportedPIPs(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
 	return s.exported(ctx, collectionPIPs, `SELECT tenant, name, domain, document::text FROM pips
 		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
+}
+
+func computeUsageDelta(other, oldKind, newKind, beforeTotal validate.Usage) (beforeTenant, afterTenant, afterTotal validate.Usage) {
+	beforeTenant = validate.Usage{
+		Bytes:    other.Bytes + oldKind.Bytes,
+		Elements: other.Elements + oldKind.Elements,
+	}
+	afterTenant = validate.Usage{
+		Bytes:    other.Bytes + newKind.Bytes,
+		Elements: other.Elements + newKind.Elements,
+	}
+	afterTotal = validate.Usage{
+		Bytes:    beforeTotal.Bytes + (newKind.Bytes - oldKind.Bytes),
+		Elements: beforeTotal.Elements + (newKind.Elements - oldKind.Elements),
+	}
+	return beforeTenant, afterTenant, afterTotal
+}
+
+func planPolicySetsV3Size(ctx context.Context, tx *sql.Tx, tenant string,
+	beforeDocs, afterDocs [][]byte) (beforeCol, afterCol collectionSize, err error) {
+	beforeCol, err = readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, err
+	}
+	tid, err := tenantID(tenant)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, err
+	}
+	beforeV3, err := policySetsV3Size(beforeDocs, tid)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing replaced policy sets: %w", err)
+	}
+	afterV3, err := policySetsV3Size(afterDocs, tid)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing policy sets: %w", err)
+	}
+	afterCol = collectionSize{
+		itemBytes: beforeCol.itemBytes + (afterV3.itemBytes - beforeV3.itemBytes),
+		itemCount: beforeCol.itemCount + (afterV3.itemCount - beforeV3.itemCount),
+	}
+	return beforeCol, afterCol, nil
+}
+
+func buildDomainAfterPIPRows(base []storedPIP, domain string, next []model.PIP, docs [][]byte,
+	otherDomain map[string]sql.NullString) []tenantPIPInput {
+	rows := make([]tenantPIPInput, 0, len(base)+len(next))
+	for _, r := range base {
+		rows = append(rows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
+	}
+	domVal := sql.NullString{String: domain, Valid: true}
+	for i := range next {
+		if _, taken := otherDomain[next[i].Name]; !taken {
+			rows = append(rows, tenantPIPInput{name: next[i].Name, domain: domVal, raw: docs[i]})
+		}
+	}
+	return rows
+}
+
+func planTenantPIPsV3Size(ctx context.Context, tx *sql.Tx, tenant string, afterRows []tenantPIPInput,
+	tolerant bool) (beforeCol, afterCol, afterTenantCol collectionSize, err error) {
+	beforeCol, err = readCollectionSize(ctx, tx, collectionFormV3PIPs)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, err
+	}
+	beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, err
+	}
+	tid, err := tenantID(tenant)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, err
+	}
+	afterTenantCol, err = tenantV3PIPsSize(tenant, afterRows, tid, tolerant)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, fmt.Errorf("sizing PIP declarations: %w", err)
+	}
+	afterCol = collectionSize{
+		itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
+		itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
+	}
+	return beforeCol, afterCol, afterTenantCol, nil
+}
+
+func appendWriteLimitErrors(refused []model.Error, beforeTenant, afterTenant, beforeTotal, afterTotal validate.Usage,
+	collection string, beforeCol, afterCol collectionSize, limits validate.Limits, removalOnly bool) []model.Error {
+	refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, limits, removalOnly)...)
+	return append(refused, validate.CheckCollectionLimit(
+		collection,
+		v3ResponseBytes(collection, beforeCol.itemBytes, beforeCol.itemCount),
+		v3ResponseBytes(collection, afterCol.itemBytes, afterCol.itemCount),
+		limits,
+		removalOnly,
+	)...)
+}
+
+func insertDomainPIPs(ctx context.Context, tx *sql.Tx, tenant, domain string, next []model.PIP, docs [][]byte) error {
+	for i := range next {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+			VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
+			return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+		}
+	}
+	return nil
+}
+
+func updatePIPState(ctx context.Context, tx *sql.Tx, tenant string, afterTotal validate.Usage,
+	afterTenantCol, afterCol collectionSize) error {
+	if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+		return err
+	}
+	if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
+		return err
+	}
+	if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
+		return err
+	}
+	return bumpRevision(ctx, tx, collectionPIPs)
 }
