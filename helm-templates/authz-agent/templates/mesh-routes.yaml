@@ -20,8 +20,7 @@
 # Two labels on each CR are required by the platform: core-operator picks up
 # only a CR labeled app.kubernetes.io/processed-by-operator: core-operator, and
 # the deployer removes the routes with the release only where
-# deployer.cleanup/allow is true. The labels are copied from the access-control
-# chart, the reference implementation for these CRs.
+# deployer.cleanup/allow is true.
 apiVersion: core.netcracker.com/v1
 kind: Mesh
 subKind: RouteConfiguration

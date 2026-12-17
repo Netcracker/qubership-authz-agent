@@ -791,7 +791,7 @@ def acquire_user_tokens() -> dict[str, str]:
 def seed_via_authz_policy_admin(kind: str, payload_file: Path) -> None:
     """Seed simplified policies or PIPs into the authz-policy-admin.
 
-    The stub serves access-control's own per-domain paths
+    The stub keeps them per domain
     (authz-agent-ADR-0073); the OPA pull loop reads them back through the v3
     export. ``kind`` is ``domainPolicies`` or ``domainPIPs``.
     """
