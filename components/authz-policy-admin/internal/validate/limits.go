@@ -22,25 +22,27 @@ import (
 	"authz-agent/components/authz-policy-admin/internal/model"
 )
 
-// Limits holds the size, element-count, nesting-depth, and expression-length
-// bounds enforced on writes (ADR-0112 R10 to R12, R16, O1).
+// Limits holds the size, element-count, nesting-depth, expression-length, and
+// collection-response bounds enforced on writes (ADR-0112 R10 to R13, R16, O1).
 type Limits struct {
-	MaxSetDepth       int
-	MaxExprChars      int
-	MaxTenantElements int64
-	MaxTenantBytes    int64
-	MaxTotalElements  int64
-	MaxTotalBytes     int64
+	MaxSetDepth        int
+	MaxExprChars       int
+	MaxTenantElements  int64
+	MaxTenantBytes     int64
+	MaxTotalElements   int64
+	MaxTotalBytes      int64
+	MaxCollectionBytes int64
 }
 
 // DefaultLimits holds the production write limits agreed for ADR-0112 O1.
 var DefaultLimits = Limits{
-	MaxSetDepth:       8,
-	MaxExprChars:      64 << 10,
-	MaxTenantElements: 50_000,
-	MaxTenantBytes:    16 << 20,
-	MaxTotalElements:  150_000,
-	MaxTotalBytes:     64 << 20,
+	MaxSetDepth:        8,
+	MaxExprChars:       64 << 10,
+	MaxTenantElements:  50_000,
+	MaxTenantBytes:     16 << 20,
+	MaxTotalElements:   150_000,
+	MaxTotalBytes:      64 << 20,
+	MaxCollectionBytes: 24 << 20,
 }
 
 // Usage is the stored byte size and element count of a tenant or of the whole
@@ -92,4 +94,23 @@ func CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal Usage, lim L
 		})
 	}
 	return errs
+}
+
+// CheckCollectionLimit checks the v3 collection response size limit
+// (ADR-0112 R13, R17). It refuses only when removalOnly is false and
+// afterBytes both exceeds lim.MaxCollectionBytes and increases over
+// beforeBytes.
+func CheckCollectionLimit(collection string, beforeBytes, afterBytes int64, lim Limits, removalOnly bool) []model.Error {
+	if removalOnly {
+		return nil
+	}
+	if afterBytes > lim.MaxCollectionBytes && afterBytes > beforeBytes {
+		return []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text: fmt.Sprintf("v3 %s response would be %d bytes, exceeding the limit of %d bytes",
+				collection, afterBytes, lim.MaxCollectionBytes),
+		}}
+	}
+	return nil
 }

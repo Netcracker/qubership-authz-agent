@@ -63,6 +63,7 @@ func migratedDatabase(t *testing.T) *pgx.ConnConfig {
 func poolOn(t *testing.T, config *pgx.ConnConfig) Open {
 	t.Helper()
 	db := bun.NewDB(stdlib.OpenDB(*config), pgdialect.New())
+	db.SetMaxOpenConns(20)
 	t.Cleanup(func() { _ = db.Close() })
 	return func(context.Context) (*bun.DB, error) { return db, nil }
 }

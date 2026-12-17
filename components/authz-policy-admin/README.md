@@ -90,11 +90,13 @@ declarations before policy sets that reference them. A write is refused when:
   `PIP_NOT_DECLARED`, or `FORM_NOT_EXECUTABLE`);
 - a written policy set nests deeper than 8 levels or holds a target or condition longer than 65,536 characters
   (`LIMIT_EXCEEDED`);
-- the write grows the tenant past 50,000 elements or 16 MiB stored JSON, or grows the installation past 150,000
-  elements or 64 MiB stored JSON (`LIMIT_EXCEEDED`).
+- the write grows the tenant past 50,000 elements or 16 MiB stored JSON, grows the installation past 150,000 elements
+  or 64 MiB stored JSON, or grows the v3 `policySets` or `pips` response past 24 MiB (25165824 bytes)
+  (`LIMIT_EXCEEDED`).
 
-A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, or installation limits. Removing
-or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
+A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, installation, or v3
+collection-response limits. Removing or replacing a PIP declaration is never refused because an unchanged stored policy
+set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
@@ -143,7 +145,7 @@ DELETE /access/v1/policySets/{id}
 All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/config/import`.
 A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
-by content, duplicate, tenant-size, or installation limits.
+by content, duplicate, tenant-size, installation, or v3 collection-response limits.
 
 ### PIP API (northbound, for tenant-wide PIP declarations)
 
@@ -168,7 +170,7 @@ DELETE /access/v1/pip/delete/{name}
 - `PUT /access/v1/pip/replaceAll` atomically replaces every PIP declaration of the tenant with the body (keeping stored
   unknown keys for matching names, without inheriting `productMapping`), and answers 200 with the stored declarations in
   request order, without `tenantId`. A write that only removes declarations (including `[]`) is not refused by reader,
-  semantic, tenant-size, or installation limits.
+  semantic, tenant-size, installation, or v3 collection-response limits.
 - `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
   policy sets untouched) and answers 200 with no body whether or not it existed.
 
@@ -190,9 +192,20 @@ Both require an `Authorization` header (the bearer token that the agent holds;
 the value is not validated, only presence-checked). They return the ACTIVE policy sets and the PIP declarations of
 every tenant, each with its tenant in `tenantId`. For each tenant, `GET /access/v3/config/pips` merges all `MAPPING`
 declarations that carry a non-empty `productMapping` or a `customMapping` into one `subject.permissions` entry with no
-`domain` (and omits `MAPPING` declarations with neither). `hash` is computed from the bytes of the list the answer
-holds, and `lastModificationTimestamp` is the time of the last write that changed the list, so every replica answers
-the same.
+`domain` (and omits `MAPPING` declarations with neither).
+
+Each response carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's distributed content in
+stored canonical form (independent of route version and `resource_types`) and `lastModificationTimestamp`, the time of
+the last write that changed the collection. Each replica caches one immutable snapshot per collection and checks the
+committed collection revision in PostgreSQL on every request, so every replica serves the same committed state and
+returns `503 Service Unavailable` when the database cannot be read.
+
+`GET /access/v3/config/policySets` accepts an optional `resource_types` query parameter containing comma-separated
+resource type names. When present and not empty, blank, or containing `*`, the response includes only top-level policy
+sets whose `target` can match at least one requested resource type, compared case-insensitively without false negatives
+(individual atoms using operators outside case-insensitive string membership, such as `MATCH`, are treated as
+unconstrained while exact constraints in the same conjunction still apply, and targets that do not parse are included).
+`hash` and `lastModificationTimestamp` remain those of the full collection.
 
 The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
 send no `tenant_id` and no `Tenant`.

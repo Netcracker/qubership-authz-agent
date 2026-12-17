@@ -37,7 +37,9 @@ func validDomain(domain string) bool {
 }
 
 // Open returns the pool the store runs a query or a transaction on. The store
-// calls it once for each request and does not close the pool.
+// calls it once for each query or transaction (twice on a v3 cache miss: once
+// to read the collection revision and once to rebuild the snapshot) and does
+// not close the pool.
 type Open func(ctx context.Context) (*bun.DB, error)
 
 // Collections of collection_state.
@@ -114,6 +116,124 @@ func updateAdminState(ctx context.Context, tx *sql.Tx, total validate.Usage) err
 		return fmt.Errorf("updating admin_state counters: %w", err)
 	}
 	return nil
+}
+
+// collectionSize holds the distributed item byte total and item count for a
+// collection form (collection_sizes or tenant_collection_sizes).
+type collectionSize struct {
+	itemBytes int64
+	itemCount int64
+}
+
+func readCollectionSize(ctx context.Context, tx *sql.Tx, form string) (collectionSize, error) {
+	var sz collectionSize
+	if err := tx.QueryRowContext(ctx,
+		`SELECT item_bytes, item_count FROM collection_sizes WHERE form = $1`, form,
+	).Scan(&sz.itemBytes, &sz.itemCount); err != nil {
+		return collectionSize{}, fmt.Errorf("reading collection_sizes for %s: %w", form, err)
+	}
+	return sz, nil
+}
+
+func updateCollectionSize(ctx context.Context, tx *sql.Tx, form string, sz collectionSize) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE collection_sizes SET item_bytes = $1, item_count = $2 WHERE form = $3`,
+		sz.itemBytes, sz.itemCount, form,
+	); err != nil {
+		return fmt.Errorf("updating collection_sizes for %s: %w", form, err)
+	}
+	return nil
+}
+
+func readTenantCollectionSize(ctx context.Context, tx *sql.Tx, tenant, form string) (collectionSize, error) {
+	var sz collectionSize
+	err := tx.QueryRowContext(ctx,
+		`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = $1 AND form = $2`,
+		tenant, form,
+	).Scan(&sz.itemBytes, &sz.itemCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return collectionSize{}, nil
+	}
+	if err != nil {
+		return collectionSize{}, fmt.Errorf("reading tenant_collection_sizes for %s: %w", form, err)
+	}
+	return sz, nil
+}
+
+func updateTenantCollectionSize(ctx context.Context, tx *sql.Tx, tenant, form string, sz collectionSize) error {
+	if sz.itemBytes == 0 && sz.itemCount == 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM tenant_collection_sizes WHERE tenant = $1 AND form = $2`, tenant, form,
+		); err != nil {
+			return fmt.Errorf("clearing tenant_collection_sizes for %s: %w", form, err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (tenant, form) DO UPDATE
+		SET item_bytes = EXCLUDED.item_bytes, item_count = EXCLUDED.item_count`,
+		tenant, form, sz.itemBytes, sz.itemCount,
+	); err != nil {
+		return fmt.Errorf("updating tenant_collection_sizes for %s: %w", form, err)
+	}
+	return nil
+}
+
+func policySetsV3Size(canonDocs [][]byte, tenantJSON json.RawMessage) (collectionSize, error) {
+	var sz collectionSize
+	for _, doc := range canonDocs {
+		encoded, err := exportPolicySetBytes(doc, tenantJSON)
+		if err != nil {
+			return collectionSize{}, err
+		}
+		sz.itemBytes += int64(len(encoded))
+		sz.itemCount++
+	}
+	return sz, nil
+}
+
+func tenantV3PIPsSize(tenant string, rows []tenantPIPInput, tenantJSON json.RawMessage, tolerant bool) (collectionSize, error) {
+	items, _, err := buildTenantPIPs(tenant, rows, tenantJSON, tolerant)
+	if err != nil {
+		return collectionSize{}, err
+	}
+	var sz collectionSize
+	for _, it := range items {
+		sz.itemBytes += int64(len(it))
+	}
+	sz.itemCount = int64(len(items))
+	return sz, nil
+}
+
+// rawPIPRow is one row of pips canonicalized without decoding into model.PIP.
+type rawPIPRow struct {
+	name      string
+	domain    sql.NullString
+	canonical []byte
+}
+
+// readAllPIPsRaw reads every PIP row of tenant without decoding document JSON
+// into model.PIP, so delete routes remain able to remove corrupt rows.
+func readAllPIPsRaw(ctx context.Context, tx *sql.Tx, tenant string) ([]rawPIPRow, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name, domain, document::text FROM pips WHERE tenant = $1`, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("reading the PIP declarations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []rawPIPRow
+	for rows.Next() {
+		var r rawPIPRow
+		var doc []byte
+		if err := rows.Scan(&r.name, &r.domain, &doc); err != nil {
+			return nil, fmt.Errorf("reading the PIP declarations: %w", err)
+		}
+		if r.canonical, err = model.Canonical(doc); err != nil {
+			return nil, fmt.Errorf("reading the PIP declaration %q: %w", r.name, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // bumpRevision raises the revision of collection and sets its time to the
@@ -301,19 +421,17 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 			Bytes:    keptSetsUsage.Bytes + nextSetsUsage.Bytes,
 			Elements: keptSetsUsage.Elements + nextSetsUsage.Elements,
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: oldSetsUsage.Elements + pipsUsage.Elements,
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		removedDocs := make([][]byte, len(removed))
+		for i, r := range removed {
+			removedDocs[i] = r.canonical
 		}
-		afterTenant := validate.Usage{
-			Bytes:    newSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: newSetsUsage.Elements + pipsUsage.Elements,
+		beforeCol, afterCol, err := planPolicySetsV3Size(ctx, tx, tenant, removedDocs, docs)
+		if err != nil {
+			return err
 		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newSetsUsage.Bytes - oldSetsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newSetsUsage.Elements - oldSetsUsage.Elements),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -336,6 +454,9 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 			}
 		}
 		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
 			return err
 		}
 		return bumpRevision(ctx, tx, collectionPolicySets)
@@ -468,19 +589,37 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		newSetsUsage.Bytes += incomingUsage.Bytes
 		newSetsUsage.Elements += incomingUsage.Elements
 
-		beforeTenant := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: oldSetsUsage.Elements + pipsUsage.Elements,
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		var beforeActiveDocs, afterActiveDocs [][]byte
+		for _, r := range replaced {
+			if r.status == statusActive {
+				beforeActiveDocs = append(beforeActiveDocs, r.canonical)
+			}
 		}
-		afterTenant := validate.Usage{
-			Bytes:    newSetsUsage.Bytes + pipsUsage.Bytes,
-			Elements: newSetsUsage.Elements + pipsUsage.Elements,
+		for i := range modifiedParents {
+			mp := &modifiedParents[i]
+			if mp.old.status == statusActive {
+				beforeActiveDocs = append(beforeActiveDocs, mp.old.canonical)
+				afterActiveDocs = append(afterActiveDocs, mp.nextDoc)
+			}
 		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newSetsUsage.Bytes - oldSetsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newSetsUsage.Elements - oldSetsUsage.Elements),
+		seenActiveID := make(map[string]bool, len(incoming))
+		for i := range incoming {
+			if incoming[i].Status != statusActive {
+				continue
+			}
+			if seenActiveID[incoming[i].PolicySetID] {
+				continue
+			}
+			seenActiveID[incoming[i].PolicySetID] = true
+			afterActiveDocs = append(afterActiveDocs, docs[i])
 		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
+		beforeCol, afterCol, err := planPolicySetsV3Size(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs)
+		if err != nil {
+			return err
+		}
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -532,6 +671,9 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			return err
 		}
 		if v3Changed {
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				return err
+			}
 			return bumpRevision(ctx, tx, collectionPolicySets)
 		}
 		return nil
@@ -564,10 +706,33 @@ func (s *store) clearPolicySets(ctx context.Context, tenant string) error {
 		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
 			return err
 		}
+		var activeDocs [][]byte
 		for _, r := range stored {
 			if r.status == statusActive {
-				return bumpRevision(ctx, tx, collectionPolicySets)
+				activeDocs = append(activeDocs, r.canonical)
 			}
+		}
+		if len(activeDocs) > 0 {
+			beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+			if err != nil {
+				return err
+			}
+			tid, err := tenantID(tenant)
+			if err != nil {
+				return err
+			}
+			removedV3, err := policySetsV3Size(activeDocs, tid)
+			if err != nil {
+				return fmt.Errorf("sizing cleared policy sets: %w", err)
+			}
+			afterCol := collectionSize{
+				itemBytes: beforeCol.itemBytes - removedV3.itemBytes,
+				itemCount: beforeCol.itemCount - removedV3.itemCount,
+			}
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				return err
+			}
+			return bumpRevision(ctx, tx, collectionPolicySets)
 		}
 		return nil
 	})
@@ -604,13 +769,33 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			}
 			found = true
 			if r.status == statusActive {
+				beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+				if err != nil {
+					return err
+				}
+				tid, err := tenantID(tenant)
+				if err != nil {
+					return err
+				}
+				removedBytes, err := exportPolicySetBytes(r.canonical, tid)
+				if err != nil {
+					return fmt.Errorf("sizing deleted policy set %s: %w", r.id, err)
+				}
+				afterCol := collectionSize{
+					itemBytes: beforeCol.itemBytes - int64(len(removedBytes)),
+					itemCount: beforeCol.itemCount - 1,
+				}
+				if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+					return err
+				}
 				return bumpRevision(ctx, tx, collectionPolicySets)
 			}
 			return nil
 		}
 		target := map[string]bool{id: true}
-		var deltaBytes, deltaElems int64
+		var deltaBytes, deltaElems, deltaV3Bytes int64
 		v3Changed := false
+		var tid json.RawMessage
 		for _, r := range stored {
 			updated, excised := model.ExcisePolicySets(&r.set, target)
 			if len(excised) == 0 {
@@ -628,6 +813,20 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			deltaElems += int64(model.CountPolicySetElements(&updated)) - int64(model.CountPolicySetElements(&r.set))
 			found = true
 			if r.status == statusActive {
+				if tid == nil {
+					if tid, err = tenantID(tenant); err != nil {
+						return err
+					}
+				}
+				beforeB, err := exportPolicySetBytes(r.canonical, tid)
+				if err != nil {
+					return fmt.Errorf("sizing policy set %s before excision: %w", r.id, err)
+				}
+				afterB, err := exportPolicySetBytes(newDoc, tid)
+				if err != nil {
+					return fmt.Errorf("sizing policy set %s after excision: %w", r.id, err)
+				}
+				deltaV3Bytes += int64(len(afterB)) - int64(len(beforeB))
 				v3Changed = true
 			}
 		}
@@ -642,6 +841,17 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			return err
 		}
 		if v3Changed {
+			beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+			if err != nil {
+				return err
+			}
+			afterCol := collectionSize{
+				itemBytes: beforeCol.itemBytes + deltaV3Bytes,
+				itemCount: beforeCol.itemCount,
+			}
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				return err
+			}
 			return bumpRevision(ctx, tx, collectionPolicySets)
 		}
 		return nil
@@ -825,19 +1035,14 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 			Bytes:    keptPIPsUsage.Bytes + nextPIPsBytes,
 			Elements: keptPIPsUsage.Elements + int64(len(next)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		afterPIPRows := buildDomainAfterPIPRows(kept, domain, next, docs, otherDomain)
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
+		if err != nil {
+			return err
 		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -846,16 +1051,10 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 				domain); err != nil {
 				return fmt.Errorf("removing the PIP declarations of domain %q: %w", domain, err)
 			}
-			for i := range next {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
-					VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
-					return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
-				}
-			}
-			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			if err := insertDomainPIPs(ctx, tx, tenant, domain, next, docs); err != nil {
 				return err
 			}
-			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+			if err := updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol); err != nil {
 				return err
 			}
 		}
@@ -930,33 +1129,22 @@ func (s *store) createDomainPIPs(ctx context.Context, tenant, domain string, nex
 			Bytes:    oldPIPsUsage.Bytes + nextPIPsBytes,
 			Elements: oldPIPsUsage.Elements + int64(len(next)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		afterPIPRows := buildDomainAfterPIPRows(storedPIPs, domain, next, docs, otherDomain)
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
+		if err != nil {
+			return err
 		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
-		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + nextPIPsBytes,
-			Elements: beforeTotal.Elements + int64(len(next)),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, len(next) == 0)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, len(next) == 0)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
 		if len(next) > 0 {
-			for i := range next {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
-					VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
-					return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
-				}
-			}
-			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			if err := insertDomainPIPs(ctx, tx, tenant, domain, next, docs); err != nil {
 				return err
 			}
-			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+			if err := updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol); err != nil {
 				return err
 			}
 		}
@@ -971,37 +1159,30 @@ func (s *store) createDomainPIPs(ctx context.Context, tenant, domain string, nex
 func (s *store) deleteDomainPIPs(ctx context.Context, tenant, domain string) (bool, error) {
 	found := false
 	_, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
-		rows, err := tx.QueryContext(ctx, `SELECT document::text FROM pips WHERE tenant = $1 AND domain = $2`,
-			tenant, domain)
+		stored, err := readAllPIPsRaw(ctx, tx, tenant)
 		if err != nil {
-			return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+			return err
 		}
-		var removedBytes int64
-		var removedElements int64
-		for rows.Next() {
-			var doc []byte
-			if err := rows.Scan(&doc); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
-			}
-			canon, err := model.Canonical(doc)
-			if err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
-			}
-			removedBytes += int64(len(canon))
-			removedElements++
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
-		}
-		_ = rows.Close()
 		if s.afterRead != nil {
 			s.afterRead()
 		}
+		var removedBytes int64
+		var removedElements int64
+		remaining := make([]tenantPIPInput, 0, len(stored))
+		for _, r := range stored {
+			if r.domain.Valid && r.domain.String == domain {
+				removedBytes += int64(len(r.canonical))
+				removedElements++
+			} else {
+				remaining = append(remaining, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
+			}
+		}
 		if removedElements == 0 {
 			return nil
+		}
+		_, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, remaining, true)
+		if err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND domain = $2`, tenant, domain); err != nil {
 			return fmt.Errorf("removing the PIP declarations of domain %q: %w", domain, err)
@@ -1010,11 +1191,11 @@ func (s *store) deleteDomainPIPs(ctx context.Context, tenant, domain string) (bo
 			Bytes:    beforeTotal.Bytes - removedBytes,
 			Elements: beforeTotal.Elements - removedElements,
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+		if err := updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol); err != nil {
 			return err
 		}
 		found = true
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return nil
 	})
 	return found, err
 }
@@ -1133,19 +1314,20 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 			Bytes:    keptPIPsUsage.Bytes + incomingBytes,
 			Elements: keptPIPsUsage.Elements + int64(len(incoming)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		afterPIPRows := make([]tenantPIPInput, 0, len(kept)+len(incoming))
+		for _, r := range kept {
+			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
 		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
+		for i := range incoming {
+			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: incoming[i].Name, domain: domains[i], raw: docs[i]})
 		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
+		if err != nil {
+			return err
 		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, false)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1171,10 +1353,7 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
 			}
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol)
 	})
 	return out, errs, err
 }
@@ -1244,19 +1423,17 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 			Bytes:    incomingBytes,
 			Elements: int64(len(incoming)),
 		}
-		beforeTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		afterPIPRows := make([]tenantPIPInput, len(incoming))
+		for i := range incoming {
+			afterPIPRows[i] = tenantPIPInput{name: incoming[i].Name, domain: domains[i], raw: docs[i]}
 		}
-		afterTenant := validate.Usage{
-			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
-			Elements: setsUsage.Elements + newPIPsUsage.Elements,
+		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
+		if err != nil {
+			return err
 		}
-		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
-			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
-		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPIPs, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1279,10 +1456,7 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
 			}
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol)
 	})
 	return out, errs, err
 }
@@ -1292,33 +1466,39 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 // collection revision unchanged.
 func (s *store) deletePIP(ctx context.Context, tenant, name string) error {
 	_, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
-		var doc []byte
-		err := tx.QueryRowContext(ctx, `SELECT document::text FROM pips WHERE tenant = $1 AND name = $2`,
-			tenant, name).Scan(&doc)
+		stored, err := readAllPIPsRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		if s.afterRead != nil {
 			s.afterRead()
 		}
-		if errors.Is(err, sql.ErrNoRows) {
+		var removedBytes int64
+		found := false
+		remaining := make([]tenantPIPInput, 0, len(stored))
+		for _, r := range stored {
+			if r.name == name {
+				removedBytes = int64(len(r.canonical))
+				found = true
+			} else {
+				remaining = append(remaining, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
+			}
+		}
+		if !found {
 			return nil
 		}
+		_, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, remaining, true)
 		if err != nil {
-			return fmt.Errorf("reading the PIP declaration %q: %w", name, err)
-		}
-		canon, err := model.Canonical(doc)
-		if err != nil {
-			return fmt.Errorf("reading the PIP declaration %q: %w", name, err)
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND name = $2`, tenant, name); err != nil {
 			return fmt.Errorf("deleting the PIP declaration %q: %w", name, err)
 		}
 		afterTotal := validate.Usage{
-			Bytes:    beforeTotal.Bytes - int64(len(canon)),
+			Bytes:    beforeTotal.Bytes - removedBytes,
 			Elements: beforeTotal.Elements - 1,
 		}
-		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
-			return err
-		}
-		return bumpRevision(ctx, tx, collectionPIPs)
+		return updatePIPState(ctx, tx, tenant, afterTotal, afterTenantCol, afterCol)
 	})
 	return err
 }
@@ -1326,25 +1506,45 @@ func (s *store) deletePIP(ctx context.Context, tenant, name string) error {
 // tenantDocument is one stored document and the tenant it belongs to.
 type tenantDocument struct {
 	tenant string
+	name   string
 	domain sql.NullString
 	doc    []byte
 }
 
-// exported reads, in one REPEATABLE READ transaction, the time of the last
-// write of collection and the documents query returns, so that the time and
-// the documents describe one committed state (ADR-0109 R7, ADR-0110 R8).
-// query returns the tenant, the domain, and the document of each row.
-func (s *store) exported(ctx context.Context, collection, query string) (time.Time, []tenantDocument, error) {
+// collectionRevision reads the current committed revision of collection from
+// collection_state.
+func (s *store) collectionRevision(ctx context.Context, collection string) (int64, error) {
 	db, err := s.open(ctx)
 	if err != nil {
-		return time.Time{}, nil, err
+		return 0, err
 	}
+	var rev int64
+	if err := db.DB.QueryRowContext(ctx,
+		`SELECT revision FROM collection_state WHERE collection = $1`, collection,
+	).Scan(&rev); err != nil {
+		return 0, fmt.Errorf("reading the revision of %s: %w", collection, err)
+	}
+	return rev, nil
+}
+
+// exported reads, in one REPEATABLE READ READ ONLY transaction, the revision
+// and last modification time of collection and the documents query returns, so
+// that the revision, time, and documents describe one committed state
+// (ADR-0109 R7, ADR-0110 R8). The transaction closes before exported returns.
+// query returns the tenant, name, domain, and document of each row.
+func (s *store) exported(ctx context.Context, collection, query string) (int64, time.Time, []tenantDocument, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return 0, time.Time{}, nil, err
+	}
+	var rev int64
 	var last time.Time
 	var docs []tenantDocument
 	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
 		func(ctx context.Context, tx bun.Tx) error {
-			if err := tx.Tx.QueryRowContext(ctx, `SELECT last_modified FROM collection_state WHERE collection = $1`,
-				collection).Scan(&last); err != nil {
+			if err := tx.Tx.QueryRowContext(ctx,
+				`SELECT revision, last_modified FROM collection_state WHERE collection = $1`,
+				collection).Scan(&rev, &last); err != nil {
 				return fmt.Errorf("reading the state of %s: %w", collection, err)
 			}
 			if s.afterRevision != nil {
@@ -1357,26 +1557,143 @@ func (s *store) exported(ctx context.Context, collection, query string) (time.Ti
 			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var d tenantDocument
-				if err := rows.Scan(&d.tenant, &d.domain, &d.doc); err != nil {
+				if err := rows.Scan(&d.tenant, &d.name, &d.domain, &d.doc); err != nil {
 					return fmt.Errorf("reading %s: %w", collection, err)
 				}
 				docs = append(docs, d)
 			}
 			return rows.Err()
 		})
-	return last, docs, err
+	return rev, last, docs, err
 }
 
 // exportedPolicySets reads the ACTIVE top-level policy sets of every tenant, in
 // the byte order of the tenants and then the order of the IDs.
-func (s *store) exportedPolicySets(ctx context.Context) (time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionPolicySets, `SELECT tenant, domain, document::text FROM policy_sets
+func (s *store) exportedPolicySets(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
+	return s.exported(ctx, collectionPolicySets, `SELECT tenant, ''::text, domain, document::text FROM policy_sets
 		WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
 }
 
 // exportedPIPs reads the PIP declarations of every tenant, in the byte order
 // of the tenants and then of the names.
-func (s *store) exportedPIPs(ctx context.Context) (time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionPIPs, `SELECT tenant, domain, document::text FROM pips
+func (s *store) exportedPIPs(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
+	return s.exported(ctx, collectionPIPs, `SELECT tenant, name, domain, document::text FROM pips
 		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
+}
+
+func computeUsageDelta(other, oldKind, newKind, beforeTotal validate.Usage) (beforeTenant, afterTenant, afterTotal validate.Usage) {
+	beforeTenant = validate.Usage{
+		Bytes:    other.Bytes + oldKind.Bytes,
+		Elements: other.Elements + oldKind.Elements,
+	}
+	afterTenant = validate.Usage{
+		Bytes:    other.Bytes + newKind.Bytes,
+		Elements: other.Elements + newKind.Elements,
+	}
+	afterTotal = validate.Usage{
+		Bytes:    beforeTotal.Bytes + (newKind.Bytes - oldKind.Bytes),
+		Elements: beforeTotal.Elements + (newKind.Elements - oldKind.Elements),
+	}
+	return beforeTenant, afterTenant, afterTotal
+}
+
+func planPolicySetsV3Size(ctx context.Context, tx *sql.Tx, tenant string,
+	beforeDocs, afterDocs [][]byte) (beforeCol, afterCol collectionSize, err error) {
+	beforeCol, err = readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, err
+	}
+	tid, err := tenantID(tenant)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, err
+	}
+	beforeV3, err := policySetsV3Size(beforeDocs, tid)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing replaced policy sets: %w", err)
+	}
+	afterV3, err := policySetsV3Size(afterDocs, tid)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing policy sets: %w", err)
+	}
+	afterCol = collectionSize{
+		itemBytes: beforeCol.itemBytes + (afterV3.itemBytes - beforeV3.itemBytes),
+		itemCount: beforeCol.itemCount + (afterV3.itemCount - beforeV3.itemCount),
+	}
+	return beforeCol, afterCol, nil
+}
+
+func buildDomainAfterPIPRows(base []storedPIP, domain string, next []model.PIP, docs [][]byte,
+	otherDomain map[string]sql.NullString) []tenantPIPInput {
+	rows := make([]tenantPIPInput, 0, len(base)+len(next))
+	for _, r := range base {
+		rows = append(rows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
+	}
+	domVal := sql.NullString{String: domain, Valid: true}
+	for i := range next {
+		if _, taken := otherDomain[next[i].Name]; !taken {
+			rows = append(rows, tenantPIPInput{name: next[i].Name, domain: domVal, raw: docs[i]})
+		}
+	}
+	return rows
+}
+
+func planTenantPIPsV3Size(ctx context.Context, tx *sql.Tx, tenant string, afterRows []tenantPIPInput,
+	tolerant bool) (beforeCol, afterCol, afterTenantCol collectionSize, err error) {
+	beforeCol, err = readCollectionSize(ctx, tx, collectionFormV3PIPs)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, err
+	}
+	beforeTenantCol, err := readTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, err
+	}
+	tid, err := tenantID(tenant)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, err
+	}
+	afterTenantCol, err = tenantV3PIPsSize(tenant, afterRows, tid, tolerant)
+	if err != nil {
+		return collectionSize{}, collectionSize{}, collectionSize{}, fmt.Errorf("sizing PIP declarations: %w", err)
+	}
+	afterCol = collectionSize{
+		itemBytes: beforeCol.itemBytes + (afterTenantCol.itemBytes - beforeTenantCol.itemBytes),
+		itemCount: beforeCol.itemCount + (afterTenantCol.itemCount - beforeTenantCol.itemCount),
+	}
+	return beforeCol, afterCol, afterTenantCol, nil
+}
+
+func appendWriteLimitErrors(refused []model.Error, beforeTenant, afterTenant, beforeTotal, afterTotal validate.Usage,
+	collection string, beforeCol, afterCol collectionSize, limits validate.Limits, removalOnly bool) []model.Error {
+	refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, limits, removalOnly)...)
+	return append(refused, validate.CheckCollectionLimit(
+		collection,
+		v3ResponseBytes(collection, beforeCol.itemBytes, beforeCol.itemCount),
+		v3ResponseBytes(collection, afterCol.itemBytes, afterCol.itemCount),
+		limits,
+		removalOnly,
+	)...)
+}
+
+func insertDomainPIPs(ctx context.Context, tx *sql.Tx, tenant, domain string, next []model.PIP, docs [][]byte) error {
+	for i := range next {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+			VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
+			return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+		}
+	}
+	return nil
+}
+
+func updatePIPState(ctx context.Context, tx *sql.Tx, tenant string, afterTotal validate.Usage,
+	afterTenantCol, afterCol collectionSize) error {
+	if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+		return err
+	}
+	if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantCol); err != nil {
+		return err
+	}
+	if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterCol); err != nil {
+		return err
+	}
+	return bumpRevision(ctx, tx, collectionPIPs)
 }

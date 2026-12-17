@@ -41,24 +41,32 @@ var (
 	databases atomic.Int64
 )
 
-// Main starts the container, runs the tests of m, removes the container, and
-// exits with the tests' code. It first removes the containers of test
-// processes that no longer run, such as one a timeout killed. Without Docker
-// it exits 1 with a message that names what is missing.
+// Main starts the container, runs the tests of m, removes the container and
+// its anonymous volumes, and exits with the tests' code. It first removes the
+// containers of test processes that no longer run, such as one a timeout
+// killed. Without Docker it exits 1 with a message that names what is missing.
 func Main(m *testing.M) {
+	os.Exit(runMain(m.Run, start))
+}
+
+func runMain(runTests func() int, startFn func() (string, string, error)) int {
 	removeOrphans()
-	id, url, err := start()
+	id, url, err := startFn()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "these tests need Docker and the image %s: %v\n", Image, err)
 		if id != "" {
-			_ = exec.Command("docker", "rm", "-f", id).Run()
+			removeContainer(id)
 		}
-		os.Exit(1)
+		return 1
 	}
 	adminURL = url
-	code := m.Run()
-	_ = exec.Command("docker", "rm", "-f", id).Run()
-	os.Exit(code)
+	code := runTests()
+	removeContainer(id)
+	return code
+}
+
+func removeContainer(id string) {
+	_ = exec.Command("docker", "rm", "-fv", id).Run()
 }
 
 func removeOrphans() {
@@ -73,14 +81,18 @@ func removeOrphans() {
 			continue
 		}
 		if n, err := strconv.Atoi(pid); err == nil && syscall.Kill(n, 0) == syscall.ESRCH {
-			_ = exec.Command("docker", "rm", "-f", id).Run()
+			removeContainer(id)
 		}
 	}
 }
 
 func start() (id, url string, err error) {
 	out, err := exec.Command("docker", "run", "-d", "--label", containerLabel+"="+strconv.Itoa(os.Getpid()),
-		"-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432", Image, "-c", "log_statement=all").Output()
+		"-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432", Image,
+		"-c", "log_statement=all",
+		"-c", "fsync=off",
+		"-c", "synchronous_commit=off",
+		"-c", "full_page_writes=off").Output()
 	if err != nil {
 		return "", "", fmt.Errorf("docker run: %w", err)
 	}

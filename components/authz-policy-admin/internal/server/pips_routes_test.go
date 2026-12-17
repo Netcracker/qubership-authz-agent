@@ -515,14 +515,12 @@ func TestPIPs_ReplaceAllRemovalOnlyLimitsAndR3(t *testing.T) {
 	}
 
 	// Lower limits below current usage to verify ADR-0112 R17 removalOnly exemption AND growth refusal.
-	srv.st.limits = validate.Limits{
-		MaxSetDepth:       validate.DefaultLimits.MaxSetDepth,
-		MaxExprChars:      validate.DefaultLimits.MaxExprChars,
-		MaxTenantElements: 1,
-		MaxTenantBytes:    1,
-		MaxTotalElements:  1,
-		MaxTotalBytes:     1,
-	}
+	lim := validate.DefaultLimits
+	lim.MaxTenantElements = 1
+	lim.MaxTenantBytes = 1
+	lim.MaxTotalElements = 1
+	lim.MaxTotalBytes = 1
+	srv.st.limits = lim
 
 	// Growth is refused with LIMIT_EXCEEDED.
 	rec = request(t, mux, http.MethodPut, pipReplaceAllPath, `[
@@ -667,14 +665,12 @@ func TestPIPs_PostAndDeleteDomainPIPsLifecycle(t *testing.T) {
 func TestPIPs_LimitsAndFramingOnNewWriteRoutes(t *testing.T) {
 	config := migratedDatabase(t)
 	srv := New(poolOn(t, config), discardLog{}, "acme")
-	srv.st.limits = validate.Limits{
-		MaxSetDepth:       validate.DefaultLimits.MaxSetDepth,
-		MaxExprChars:      validate.DefaultLimits.MaxExprChars,
-		MaxTenantElements: 1,
-		MaxTenantBytes:    10000,
-		MaxTotalElements:  10000,
-		MaxTotalBytes:     10000,
-	}
+	lim := validate.DefaultLimits
+	lim.MaxTenantElements = 1
+	lim.MaxTenantBytes = 10000
+	lim.MaxTotalElements = 10000
+	lim.MaxTotalBytes = 10000
+	srv.st.limits = lim
 	mux := handlerFor(t, srv.PublicPort())
 
 	twoPIPs := `[{"name":"subject.one","pipType":"TOKEN","claim":"1"},{"name":"subject.two","pipType":"TOKEN","claim":"2"}]`
@@ -977,14 +973,12 @@ func TestPIPs_ValidationEdgeCasesAndCrossRouteDependencies(t *testing.T) {
 		baseUsage := actualStoredUsage(t, config)
 
 		// Set MaxTenantBytes just above policy sets alone so adding a PIP exceeds tenant bytes.
-		srv.st.limits = validate.Limits{
-			MaxSetDepth:       validate.DefaultLimits.MaxSetDepth,
-			MaxExprChars:      validate.DefaultLimits.MaxExprChars,
-			MaxTenantElements: 1000,
-			MaxTenantBytes:    baseUsage.Bytes + 10,
-			MaxTotalElements:  1000,
-			MaxTotalBytes:     100000,
-		}
+		lim := validate.DefaultLimits
+		lim.MaxTenantElements = 1000
+		lim.MaxTenantBytes = baseUsage.Bytes + 10
+		lim.MaxTotalElements = 1000
+		lim.MaxTotalBytes = 100000
+		srv.st.limits = lim
 		refusedWith(t, request(t, mux, http.MethodPost, pipsPath+"d1",
 			`[{"name":"subject.p1","pipType":"TOKEN","claim":"c1"}]`), "LIMIT_EXCEEDED")
 		refusedWith(t, request(t, mux, http.MethodPost, pipImportPath,

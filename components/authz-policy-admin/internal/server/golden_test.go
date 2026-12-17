@@ -133,6 +133,8 @@ func goldenRequests() []goldenRequest {
 			path: policiesPath + "billing?tenant_id=" + strings.Repeat("t", 129), contract: matches},
 
 		{name: "v3-policy-sets", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
+		{name: "v3-policy-sets-filtered-invoice", method: http.MethodGet, path: "/access/v3/config/policySets?resource_types=Invoice", contract: matches},
+		{name: "v3-policy-sets-filtered-none", method: http.MethodGet, path: "/access/v3/config/policySets?resource_types=NoSuchType", contract: matches},
 		{name: "v3-pips", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
 
 		{name: "get-policies-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: policiesPath + "bad%0Aname", contract: breaksDomainName},

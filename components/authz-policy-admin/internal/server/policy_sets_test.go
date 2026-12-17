@@ -503,14 +503,10 @@ func TestPolicySets_PromotionCarryUnknownAndParentValidation(t *testing.T) {
 func TestPolicySets_R17DeactivationAndR4Clause1EdgeCases(t *testing.T) {
 	config := migratedDatabase(t)
 	srv := New(poolOn(t, config), discardLog{}, "acme")
-	srv.st.limits = validate.Limits{
-		MaxSetDepth:       8,
-		MaxExprChars:      64 << 10,
-		MaxTenantElements: 50_000,
-		MaxTenantBytes:    200, // deliberately tiny so stored set is over limit
-		MaxTotalElements:  150_000,
-		MaxTotalBytes:     200,
-	}
+	lim := validate.DefaultLimits
+	lim.MaxTenantBytes = 200 // deliberately tiny so stored set is over limit
+	lim.MaxTotalBytes = 200
+	srv.st.limits = lim
 	mux := handlerFor(t, srv.PublicPort())
 
 	const (
