@@ -5,7 +5,7 @@
 This file defines the recommended regression test set for `authz-agent`.
 It is aligned with the repository architecture and compatibility contract:
 
-1. The agent serves the access-control check API, and every check route is answered with the decision of the
+1. The agent serves the check API, and every check route is answered with the decision of the
    `authorize` document.
 2. Authorization semantics are two-stage: OLS first, RLS second when `ignoreRls=false`.
 3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which OPA verifies.
@@ -215,7 +215,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 The minimum CI gate for compatibility-sensitive changes should run:
 
 1. `test/scripts/test-opa.sh`
-2. `test/scripts/test-chart-render.sh`
+2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
 3. `make e2e` (the Testify suite on kind)
 4. `make parity` (the parity replay on kind)
 
