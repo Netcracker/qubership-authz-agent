@@ -27,6 +27,7 @@ import (
 
 	"authz-agent/components/authz-policy-admin/internal/model"
 	"authz-agent/components/authz-policy-admin/internal/roleform"
+	"authz-agent/components/authz-policy-admin/internal/validate"
 )
 
 // maxBodyBytes is the largest body, in bytes, that the public port accepts.
@@ -51,7 +52,7 @@ type Server struct {
 // returns, and which takes defaultTenant as the tenant of a request that
 // selects none.
 func New(open Open, log Logger, defaultTenant string) *Server {
-	return &Server{st: &store{open: open, log: log}, defaultTenant: defaultTenant}
+	return &Server{st: &store{open: open, log: log, limits: validate.DefaultLimits}, defaultTenant: defaultTenant}
 }
 
 // Paths of the public routes that hold a parameter.

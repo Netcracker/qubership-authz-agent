@@ -179,3 +179,60 @@ func TestCanonical(t *testing.T) {
 		t.Errorf("Canonical of a cut text = %s, want an error", got)
 	}
 }
+
+func TestRemovalOnlyPIPs(t *testing.T) {
+	removed := map[string]string{
+		"subject.a": `{"name":"subject.a","pipType":"TOKEN","claim":"a"}`,
+		"subject.b": `{"name":"subject.b","pipType":"TOKEN","claim":"b"}`,
+	}
+	cases := []struct {
+		name      string
+		next      []PIP
+		canonical [][]byte
+		want      bool
+	}{
+		{"empty slice clears domain", nil, nil, true},
+		{"subset with identical canonical bytes",
+			[]PIP{{Name: "subject.a"}},
+			[][]byte{[]byte(removed["subject.a"])},
+			true},
+		{"all elements unchanged",
+			[]PIP{{Name: "subject.a"}, {Name: "subject.b"}},
+			[][]byte{[]byte(removed["subject.a"]), []byte(removed["subject.b"])},
+			true},
+		{"changed canonical bytes",
+			[]PIP{{Name: "subject.a"}},
+			[][]byte{[]byte(`{"name":"subject.a","pipType":"TOKEN","claim":"other"}`)},
+			false},
+		{"added PIP not in removed",
+			[]PIP{{Name: "subject.c"}},
+			[][]byte{[]byte(`{"name":"subject.c","pipType":"TOKEN","claim":"c"}`)},
+			false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := RemovalOnlyPIPs(removed, c.next, c.canonical); got != c.want {
+				t.Errorf("RemovalOnlyPIPs(%s) = %t, want %t", c.name, got, c.want)
+			}
+		})
+	}
+}
+
+func TestCountPolicySetElements(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{"one empty policy set", `[{"policySetId":"s1"}]`, 1},
+		{"nested sets policies and rules", removedRoot, 9},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := sets(t, c.raw)
+			if got := CountPolicySetElements(&s[0]); got != c.want {
+				t.Errorf("CountPolicySetElements(%s) = %d, want %d", c.name, got, c.want)
+			}
+		})
+	}
+}

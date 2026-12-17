@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 185
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"the body of the request is refused","errors":[{"code":"PIP_NOT_DECLARED","text":"PIP \"subject.missing\" is not declared","element":"9f0f380d-69ef-1599-1b07-f6bb4b252240"}]}

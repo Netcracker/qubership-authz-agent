@@ -32,11 +32,24 @@ import (
 type Code string
 
 const (
-	// FormatInvalid marks a body or a member that is not what the route
-	// accepts.
-	FormatInvalid Code = "FORMAT_INVALID"
-	// DuplicateElement marks an ID or a name that two elements share.
+	// ElementUnreadable marks a written element that the reader cannot read or
+	// isolates (ADR-0112 R1, R15, R19).
+	ElementUnreadable Code = "ELEMENT_UNREADABLE"
+	// FormNotExecutable marks a written element with an unsupported form or a
+	// policy set that fails every evaluation (ADR-0112 R1, R15).
+	FormNotExecutable Code = "FORM_NOT_EXECUTABLE"
+	// PIPNotDeclared marks a reference to a PIP that the post-write tenant
+	// configuration does not declare (ADR-0112 R2, R15).
+	PIPNotDeclared Code = "PIP_NOT_DECLARED"
+	// DuplicateElement marks an ID or a name that two elements share
+	// (ADR-0112 R4, R15).
 	DuplicateElement Code = "DUPLICATE_ELEMENT"
+	// FormatInvalid marks a body or a member that does not match the request
+	// format or storable JSON rules (ADR-0112 R7, R15, R18).
+	FormatInvalid Code = "FORMAT_INVALID"
+	// LimitExceeded marks a write that exceeds a depth, expression-length,
+	// element-count, or stored-size limit (ADR-0112 R9 to R13, R15, R16).
+	LimitExceeded Code = "LIMIT_EXCEEDED"
 )
 
 // Error is one error of a write body.
