@@ -19,9 +19,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
@@ -39,16 +42,19 @@ var (
 	permissionsNameRE = regexp.MustCompile(`^subject\.permissions(\.[a-zA-Z_][a-zA-Z0-9_]*)*$`)
 	permScopeNameRE   = regexp.MustCompile(`^subject\.permissionScope(\.[a-zA-Z_][a-zA-Z0-9_]*)*$`)
 	resourceAttrRE    = regexp.MustCompile(`^resource(\.[a-zA-Z_][a-zA-Z0-9_]*(\[(?:[0-9]+|\*)\])*)+$`)
-	placeholderRE     = regexp.MustCompile(`\$\{([^}]+)\}`)
-	placeholderKeyRE  = regexp.MustCompile(`\$\{[^}]*\}`)
+	placeholderRE    = regexp.MustCompile(`\$\{([^}]+)\}`)
+	placeholderKeyRE = regexp.MustCompile(`\$\{[^}]*\}`)
+	// hostnameRE allows underscores in addition to RFC 1035 characters for
+	// internal service names.
+	hostnameRE = regexp.MustCompile(`^[a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?(\.[a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?)*\.?$`)
 )
 
 var emptySetsDoc = []byte(`{"policySets":[]}`)
 
 // PIPs validates each written PIP declaration on its own using
-// [policyir.FromRegular] and semantic PIP checks (ADR-0112 R1, R2, R15, R19).
-// allPIPs maps every PIP name in the post-write tenant configuration to its
-// normalized pipType (absent pipType normalized to "GENERAL").
+// [policyir.FromRegular] and semantic PIP checks (ADR-0112 R1, R2, R15, R19,
+// R20). allPIPs maps every PIP name in the post-write tenant configuration to
+// its normalized pipType (absent pipType normalized to "GENERAL").
 func PIPs(tenant string, written []model.PIP, allPIPs map[string]string) []model.Error {
 	if len(written) == 0 {
 		return nil
@@ -307,25 +313,184 @@ func validateGeneralOrFilteredPIP(p *model.PIP, pipType string, allPIPs map[stri
 }
 
 func validatePIPURL(pipName, u string, errs *[]model.Error) {
-	if n := utf8.RuneCountInString(u); n > maxPIPURLChars {
+	addFmt := func(format string, args ...any) {
 		*errs = append(*errs, model.Error{
 			Code:    model.FormatInvalid,
 			Element: pipName,
 			Record:  -1,
-			Text:    fmt.Sprintf("url is %d characters long, exceeding limit %d", n, maxPIPURLChars),
+			Text:    fmt.Sprintf(format, args...),
 		})
 	}
-	for _, m := range placeholderRE.FindAllStringSubmatch(u, -1) {
-		inner := m[1]
-		if (inner == "subject" || strings.HasPrefix(inner, "subject.")) && inner != "subject.id" {
-			*errs = append(*errs, model.Error{
-				Code:    model.FormatInvalid,
-				Element: pipName,
-				Record:  -1,
-				Text:    fmt.Sprintf("placeholder ${%s} is not allowed in url; only ${subject.id} is allowed", inner),
-			})
+	if n := utf8.RuneCountInString(u); n > maxPIPURLChars {
+		addFmt("url is %d characters long, exceeding limit %d", n, maxPIPURLChars)
+		return
+	}
+	validatePIPURLSyntaxAndPlaceholders(u, addFmt)
+}
+
+// validatePIPURLSyntaxAndPlaceholders enforces ADR-0112 R20 URL syntax and
+// placeholder rules, emitting at most one FORMAT_INVALID error.
+//
+// A valid URL uses the http or https scheme (case-insensitive), contains no
+// userinfo, whitespace, or non-printable characters, and has a non-empty
+// hostname with no percent-encoding in the authority. Unbracketed hostnames
+// follow RFC 1035 label (<= 63) and length (<= 253, excluding an optional
+// trailing dot) bounds; bracketed IPv6 literals are also accepted. An optional
+// port must be in 1..65535 with no empty trailing ":".
+//
+// Path, query, and fragment accept RFC 3986 characters, valid %XX escapes, and
+// unescaped non-ASCII UTF-8 printable characters. Well-formed non-empty
+// ${...} placeholders are allowed only in path or query, and among ${subject}
+// and ${subject.*} only ${subject.id} is allowed.
+func validatePIPURLSyntaxAndPlaceholders(u string, addFmt func(string, ...any)) {
+	if strings.ContainsFunc(u, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
+		addFmt("url must not contain whitespace or non-printable characters")
+		return
+	}
+	schemeRaw, rest, hasSep := strings.Cut(u, "://")
+	if !hasSep {
+		addFmt("url must use http or https scheme")
+		return
+	}
+	authorityRaw := rest
+	restAfterAuth := ""
+	if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+		authorityRaw = rest[:idx]
+		restAfterAuth = rest[idx:]
+	}
+	if strings.Contains(schemeRaw, "${") || strings.Contains(authorityRaw, "${") {
+		addFmt("url placeholders are allowed only in path or query, not in scheme or authority")
+		return
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		addFmt("url is not a valid http or https URL: %v", err)
+		return
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		addFmt("url scheme %q must be http or https", parsed.Scheme)
+		return
+	}
+	if parsed.User != nil {
+		addFmt("url must not contain userinfo")
+		return
+	}
+	if strings.Contains(authorityRaw, "%") {
+		addFmt("url authority must not contain percent-encoding")
+		return
+	}
+	if strings.HasSuffix(authorityRaw, ":") {
+		addFmt("url port must not be empty")
+		return
+	}
+	hostname := parsed.Hostname()
+	if hostname == "" {
+		addFmt("url must have a non-empty hostname")
+		return
+	}
+	if !isValidHostname(authorityRaw, hostname) {
+		addFmt("url hostname %q is invalid", hostname)
+		return
+	}
+	if port := parsed.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			addFmt("url port %q must be between 1 and 65535", port)
+			return
 		}
 	}
+
+	beforeFrag, fragRaw, hasFrag := strings.Cut(restAfterAuth, "#")
+	pathRaw, queryRaw, _ := strings.Cut(beforeFrag, "?")
+	if validateURLComponent(pathRaw, true, "path", addFmt) {
+		return
+	}
+	if validateURLComponent(queryRaw, true, "query", addFmt) {
+		return
+	}
+	if hasFrag {
+		validateURLComponent(fragRaw, false, "fragment", addFmt)
+	}
+}
+
+func isValidHostname(authorityRaw, hostname string) bool {
+	if strings.HasPrefix(authorityRaw, "[") {
+		// url.Parse already validated the bracketed IPv6 literal, and
+		// authorityRaw has no '%' zone ID.
+		return true
+	}
+	if !hostnameRE.MatchString(hostname) {
+		return false
+	}
+	trimmed := strings.TrimSuffix(hostname, ".")
+	if len(trimmed) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(trimmed, ".") {
+		if len(label) > 63 {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIHex(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+}
+
+// validateURLComponent validates a raw path, query, or fragment component in a
+// single pass, emitting at most one FORMAT_INVALID error and returning true
+// when it does. When allowPlaceholders is true, well-formed ${...}
+// placeholders are parsed and validated (allowing indexed expressions such as
+// ${resource.items[0].id}) while literal text outside placeholders is checked
+// for valid %XX escapes and ASCII bytes disallowed by RFC 3986 (including bare
+// '{' and '}').
+func validateURLComponent(seg string, allowPlaceholders bool, name string, addFmt func(string, ...any)) bool {
+	for i := 0; i < len(seg); {
+		b := seg[i]
+		if b == '$' && i+1 < len(seg) && seg[i+1] == '{' {
+			if !allowPlaceholders {
+				addFmt("url placeholders are allowed only in path or query, not in %s", name)
+				return true
+			}
+			endRel := strings.IndexByte(seg[i+2:], '}')
+			if endRel < 0 {
+				addFmt("url contains an unterminated placeholder")
+				return true
+			}
+			end := i + 2 + endRel
+			inner := seg[i+2 : end]
+			if strings.Contains(inner, "${") {
+				addFmt("url contains a nested placeholder")
+				return true
+			}
+			if inner == "" {
+				addFmt("empty placeholder ${} is not allowed in url")
+				return true
+			}
+			if (inner == "subject" || strings.HasPrefix(inner, "subject.")) && inner != "subject.id" {
+				addFmt("placeholder ${%s} is not allowed in url; only ${subject.id} is allowed", inner)
+				return true
+			}
+			i = end + 1
+			continue
+		}
+		if b == '%' {
+			if i+2 >= len(seg) || !isASCIIHex(seg[i+1]) || !isASCIIHex(seg[i+2]) {
+				addFmt("url %s contains an invalid percent-escape", name)
+				return true
+			}
+			i++
+			continue
+		}
+		switch b {
+		case '<', '>', '"', '\\', '^', '`', '|', '[', ']', '{', '}', '#':
+			addFmt("url %s contains an invalid character %q", name, b)
+			return true
+		}
+		i++
+	}
+	return false
 }
 
 func validatePIPHeaders(p *model.PIP, errs *[]model.Error) {

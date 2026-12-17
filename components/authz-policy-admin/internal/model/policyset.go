@@ -42,12 +42,16 @@ var (
 // A member matches only by exact case-sensitive JSON name; unknown members,
 // tenantId, and case-only mismatches such as Target or Status are dropped
 // (ADR-0112 R6). Member types are checked strictly without scalar conversion.
-// Every Unicode white-space character other than ASCII space in string values
-// (and in string values of customPredicate.params) is replaced by ASCII space.
+// Every Unicode white-space character other than ASCII space is replaced by
+// ASCII space in string values (including string values inside
+// customPredicate.params), except in policySetId, policyId, and ruleId.
 //
 // Defaults when a member is absent or null:
 //   - policySetId, policyId, and ruleId receive a random lowercase UUID v4;
-//     explicit values must be valid UUIDs and are lowercased;
+//     the characters up to U+0020 are trimmed from both ends of an explicit
+//     value, a value that is then empty also receives a random UUID v4, and
+//     any other value must be a UUID, of any version and in any case, and is
+//     lowercased;
 //   - status is left empty so the store resolves it from any stored set with
 //     the same policySetId or defaults it to ACTIVE;
 //   - type becomes DEFAULT, combiningAlgorithm (policy set and policy) becomes
@@ -79,8 +83,9 @@ func ReadPolicySets(body []byte) ([]PolicySet, []Error) {
 	return sets, nil
 }
 
-// collectRawUUIDs records every lowercase UUID string carried by policySetId,
-// policyId, or ruleId inside raw so generated UUID v4s do not collide with
+// collectRawUUIDs records every UUID string carried by policySetId, policyId,
+// or ruleId inside raw, in lower case after trimming the characters up to
+// U+0020 from both ends, so generated UUID v4s do not collide with
 // caller-supplied IDs.
 func collectRawUUIDs(raw json.RawMessage, used map[string]bool) {
 	members, ok := object(raw)
@@ -90,7 +95,7 @@ func collectRawUUIDs(raw json.RawMessage, used map[string]bool) {
 	for _, key := range []string{"policySetId", "policyId", "ruleId"} {
 		var id string
 		if json.Unmarshal(members[key], &id) == nil {
-			if lower := strings.ToLower(id); uuidForm.MatchString(lower) {
+			if lower := strings.ToLower(trimBlanks(id)); uuidForm.MatchString(lower) {
 				used[lower] = true
 			}
 		}
@@ -155,7 +160,7 @@ func readPolicySet(raw json.RawMessage, s *PolicySet, record int, parentElement,
 		emitNodeErrors(&e, pathPrefix, out)
 		return
 	}
-	elem := idElement(members, "policySetId")
+	elem := importIDElement(members, "policySetId")
 	ownPath := pathPrefix
 	if elem != "" {
 		ownPath = ""
@@ -231,7 +236,7 @@ func readPolicy(raw json.RawMessage, p *Policy, record int, parentElement, pathP
 		emitNodeErrors(&e, pathPrefix, out)
 		return
 	}
-	elem := idElement(members, "policyId")
+	elem := importIDElement(members, "policyId")
 	ownPath := pathPrefix
 	if elem != "" {
 		ownPath = ""
@@ -269,7 +274,7 @@ func readRule(raw json.RawMessage, r *Rule, record int, parentElement, pathPrefi
 		emitNodeErrors(&e, pathPrefix, out)
 		return
 	}
-	elem := idElement(members, "ruleId")
+	elem := importIDElement(members, "ruleId")
 	ownPath := pathPrefix
 	if elem != "" {
 		ownPath = ""
@@ -329,6 +334,12 @@ func readCustomPredicate(raw json.RawMessage, e *recordErrors) *CustomPredicate 
 	return &cp
 }
 
+// readOptionalUUID returns the ID that member key of members gives, in lower
+// case. It trims the characters up to U+0020 from both ends of a string value,
+// and returns a new UUID from newUUID when the member is absent, null, or
+// empty after trimming. Any other value that is not a UUID adds an error to e
+// and gives "". Other white space, such as U+00A0, is not trimmed, so a value
+// padded with it is refused.
 func readOptionalUUID(members map[string]json.RawMessage, key string, e *recordErrors, usedIDs map[string]bool) string {
 	raw, present := members[key]
 	if !present || isNull(raw) {
@@ -337,6 +348,10 @@ func readOptionalUUID(members map[string]json.RawMessage, key string, e *recordE
 	v, ok := member(members, key, e, asString)
 	if !ok {
 		return ""
+	}
+	v = trimBlanks(v)
+	if v == "" {
+		return newUUID(usedIDs)
 	}
 	lower := strings.ToLower(v)
 	if !uuidForm.MatchString(lower) {
