@@ -16,6 +16,7 @@ package policyir
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -293,4 +294,203 @@ func TestParseConditionMarksAPathOutsideTheJSONPathSubset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseConditionSpans(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		text string
+		want [][]string
+	}{
+		{"empty text", "", [][]string{{""}}},
+		{"whole bool with blanks", "  TRUE\n", [][]string{{"TRUE"}}},
+		{"disjunction and conjunction with quotes and word operators",
+			"resource.x == 'a OR b' AND resource.n GREATER THAN OR EQUAL TO 5 OR subject.isM2M",
+			[][]string{
+				{"resource.x == 'a OR b'", "resource.n GREATER THAN OR EQUAL TO 5"},
+				{"subject.isM2M"},
+			}},
+		{"JSONPath brackets preserved",
+			"resource.items[?(@.k == 'v')] IS NOT EMPTY AND subject.serviceAccount != 'svc'",
+			[][]string{
+				{"resource.items[?(@.k == 'v')] IS NOT EMPTY", "subject.serviceAccount != 'svc'"},
+			}},
+		{"internal newline and tab beside spaces preserved in original span",
+			"resource.x ==\n 'a' AND resource.y ==\t 'b' OR subject.isM2M",
+			[][]string{
+				{"resource.x ==\n 'a'", "resource.y ==\t 'b'"},
+				{"subject.isM2M"},
+			}},
+		{"leading spaces and multibyte literal offsets preserved",
+			"  resource.name == 'caf\u00e9'\n AND resource.x == 1",
+			[][]string{
+				{"resource.name == 'caf\u00e9'", "resource.x == 1"},
+			}},
+		{"quote-masked double space does not leak leading space into next atom span",
+			"x MATCH O'Brien OR  a == '1'",
+			[][]string{
+				{"x MATCH O'Brien"},
+				{"a == '1'"},
+			}},
+		{"access, const, unary, match, literal, entitled, operation, and resourceType atoms at non-zero offsets",
+			"resource.a == 1 OR subject allowed 'EDIT' on resource OR subject denied 'DELETE' on resource OR TRUE OR resource.b IS NULL OR resource.c MATCH foo* OR 'x' == resource.d OR subject.entitledResources.of('order').as('id','owner') CONTAINS resource.id OR operation == 'READ' OR resourceType == 'Order'",
+			[][]string{
+				{"resource.a == 1"},
+				{"subject allowed 'EDIT' on resource"},
+				{"subject denied 'DELETE' on resource"},
+				{"TRUE"},
+				{"resource.b IS NULL"},
+				{"resource.c MATCH foo*"},
+				{"'x' == resource.d"},
+				{"subject.entitledResources.of('order').as('id','owner') CONTAINS resource.id"},
+				{"operation == 'READ'"},
+				{"resourceType == 'Order'"},
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spans, err := ParseConditionSpans(tc.text, PlaceRuleCondition, "")
+			if err != nil {
+				t.Fatalf("ParseConditionSpans(%q): %v", tc.text, err)
+			}
+			got := make([][]string, len(spans))
+			for i, conj := range spans {
+				got[i] = make([]string, len(conj))
+				for j, sp := range conj {
+					got[i][j] = sp.Text
+				}
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("ParseConditionSpans(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+			for i := range got {
+				if !slices.Equal(got[i], tc.want[i]) {
+					t.Errorf("ParseConditionSpans(%q)[%d] = %q, want %q", tc.text, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+
+	t.Run("access allowed and denied atoms preserve Denied flag", func(t *testing.T) {
+		t.Parallel()
+		const expr = "subject allowed 'EDIT' on resource OR subject denied 'DELETE' on resource"
+		spans, err := ParseConditionSpans(expr, PlaceRuleCondition, "")
+		if err != nil {
+			t.Fatalf("ParseConditionSpans(%q): %v", expr, err)
+		}
+		want := []Access{
+			{Denied: false, Operation: "EDIT"},
+			{Denied: true, Operation: "DELETE"},
+		}
+		if len(spans) != len(want) {
+			t.Fatalf("ParseConditionSpans(%q) returned %d disjuncts, want %d", expr, len(spans), len(want))
+		}
+		for i, w := range want {
+			got, ok := spans[i][0].Atom.(Access)
+			if !ok || got != w {
+				t.Errorf("ParseConditionSpans(%q)[%d][0].Atom = %#v, want %#v", expr, i, spans[i][0].Atom, w)
+			}
+		}
+	})
+	t.Run("enclosing iterate binding is preserved", func(t *testing.T) {
+		t.Parallel()
+		const expr = "subject.permissionScope.region == 'eu'"
+		spans, err := ParseConditionSpans(expr, PlaceRuleCondition, "iterate1")
+		if err != nil {
+			t.Fatalf("ParseConditionSpans(%q, %q): %v", expr, "iterate1", err)
+		}
+		cmp, ok := spans[0][0].Atom.(Compare)
+		if !ok {
+			t.Fatalf("Atom = %#v, want Compare", spans[0][0].Atom)
+		}
+		want := PassValue{Var: "iterate1", Key: "region"}
+		if cmp.Left != want {
+			t.Errorf("Compare.Left = %#v, want %#v", cmp.Left, want)
+		}
+	})
+	t.Run("double space after OR following apostrophe in MATCH pattern is still refused", func(t *testing.T) {
+		t.Parallel()
+		const expr = "resource.x MATCH O'Brien OR  subject.isM2M OR operation == 'READ'"
+		if c, err := ParseCondition(expr, PlaceRuleCondition, ""); err == nil {
+			t.Errorf("ParseCondition(%q) = %#v, %v, want *SyntaxError", expr, c, err)
+		} else {
+			var se *SyntaxError
+			if !errors.As(err, &se) {
+				t.Errorf("ParseCondition(%q) err = %T (%v), want *SyntaxError", expr, err, err)
+			}
+		}
+		if spans, err := ParseConditionSpans(expr, PlaceRuleCondition, ""); err == nil {
+			t.Errorf("ParseConditionSpans(%q) = %#v, %v, want *SyntaxError", expr, spans, err)
+		} else {
+			var se *SyntaxError
+			if !errors.As(err, &se) {
+				t.Errorf("ParseConditionSpans(%q) err = %T (%v), want *SyntaxError", expr, err, err)
+			}
+		}
+	})
+
+	t.Run("whole bool atom values match", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			text string
+			want bool
+		}{
+			{"  TRUE\n", true},
+			{"false", false},
+		} {
+			spans, err := ParseConditionSpans(tc.text, PlaceRuleCondition, "")
+			if err != nil {
+				t.Fatalf("ParseConditionSpans(%q): %v", tc.text, err)
+			}
+			got, ok := spans[0][0].Atom.(Const)
+			if !ok || got.Value != tc.want {
+				t.Errorf("ParseConditionSpans(%q)[0][0].Atom = %#v, want Const{Value:%v}", tc.text, spans[0][0].Atom, tc.want)
+			}
+		}
+	})
+	t.Run("invalid place on whole bool is refused", func(t *testing.T) {
+		t.Parallel()
+		if spans, err := ParseConditionSpans("true", Place("unknown"), ""); err == nil {
+			t.Errorf("ParseConditionSpans(%q, unknown) = %#v, %v, want error", "true", spans, err)
+		}
+	})
+	t.Run("invalid place on parsed expression is refused", func(t *testing.T) {
+		t.Parallel()
+		if spans, err := ParseConditionSpans("resource.a == 1", Place("unknown"), ""); err == nil {
+			t.Errorf("ParseConditionSpans(%q, unknown) = %#v, %v, want error", "resource.a == 1", spans, err)
+		}
+	})
+	t.Run("syntax error is refused", func(t *testing.T) {
+		t.Parallel()
+		const expr = "subject.isM2M AND"
+		spans, err := ParseConditionSpans(expr, PlaceRuleCondition, "")
+		if err == nil {
+			t.Fatalf("ParseConditionSpans(%q) = %#v, %v, want *SyntaxError", expr, spans, err)
+		}
+		var se *SyntaxError
+		if !errors.As(err, &se) {
+			t.Errorf("ParseConditionSpans(%q) err = %T (%v), want *SyntaxError", expr, err, err)
+		}
+	})
+	t.Run("compare errors propagate through ParseConditionSpans", func(t *testing.T) {
+		t.Parallel()
+		for _, expr := range []string{
+			"1,2 IS NULL",
+			"1,2 MATCH foo*",
+			"1,2 == 1",
+		} {
+			spans, err := ParseConditionSpans(expr, PlaceRuleCondition, "")
+			if err == nil {
+				t.Errorf("ParseConditionSpans(%q) = %#v, %v, want *SyntaxError", expr, spans, err)
+				continue
+			}
+			var se *SyntaxError
+			if !errors.As(err, &se) {
+				t.Errorf("ParseConditionSpans(%q) err = %T (%v), want *SyntaxError", expr, err, err)
+			}
+		}
+	})
 }

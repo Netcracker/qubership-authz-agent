@@ -70,9 +70,9 @@ func TestPublicRoutes_ServeTheDefaultTenantAsPlainText(t *testing.T) {
 	}
 }
 
-// A method outside the methods Fiber knows reaches the routes, as any other
-// method does.
-func TestApp_AnUnknownMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T) {
+// A supported method that no route of a served path lists answers 405 with an
+// Allow header, and any other path answers 404.
+func TestApp_AnUnlistedMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T) {
 	public := New(nil, discardLog{}, "acme").PublicPort()
 	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
 	for _, tt := range []struct {
@@ -100,10 +100,40 @@ func TestApp_AnUnknownMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T)
 			http.StatusMethodNotAllowed, "GET, HEAD", `{"message":"method not allowed, supported: GET, HEAD","errors":[]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := do(t, handlerFor(t, tt.port), "BREW", tt.path, "")
+			rec := do(t, handlerFor(t, tt.port), http.MethodDelete, tt.path, "")
 			if allow := rec.Header().Get("Allow"); rec.Code != tt.wantStatus || allow != tt.wantAllow || rec.Body.String() != tt.wantBody {
-				t.Errorf("BREW %s = %d, Allow %q, body %s; want %d, Allow %q, body %s",
+				t.Errorf("DELETE %s = %d, Allow %q, body %s; want %d, Allow %q, body %s",
 					tt.path, rec.Code, allow, rec.Body, tt.wantStatus, tt.wantAllow, tt.wantBody)
+			}
+		})
+	}
+}
+
+// A method outside [fiber.DefaultMethods] answers 501 in plain text before
+// routing on both ports, whether or not a route serves the path.
+func TestApp_AnUnsupportedMethodAnswers501BeforeRouting(t *testing.T) {
+	public := New(nil, discardLog{}, "acme").PublicPort()
+	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
+	for _, tt := range []struct {
+		name   string
+		port   Port
+		method string
+		path   string
+	}{
+		{"BREW on a served path of the public port", public, "BREW", policiesPath + "BSS"},
+		{"BREW on an unserved path of the public port", public, "BREW", "/access/v1/unknown"},
+		{"BREW on the health probe of the internal port", internal, "BREW", "/health"},
+		{"UNLISTED-METHOD on a served path of the public port", public, "UNLISTED-METHOD", policiesPath + "BSS"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := do(t, handlerFor(t, tt.port), tt.method, tt.path, "")
+			gotType := rec.Header().Get("Content-Type")
+			gotAllow := rec.Header().Get("Allow")
+			if rec.Code != http.StatusNotImplemented || gotType != fiber.MIMETextPlainCharsetUTF8 ||
+				gotAllow != "" || rec.Body.String() != http.StatusText(http.StatusNotImplemented) {
+				t.Errorf("%s %s = %d, Content-Type %q, Allow %q, body %q; want 501, %q, \"\", %q",
+					tt.method, tt.path, rec.Code, gotType, gotAllow, rec.Body.String(),
+					fiber.MIMETextPlainCharsetUTF8, http.StatusText(http.StatusNotImplemented))
 			}
 		})
 	}
@@ -317,28 +347,31 @@ func TestApp_KeepsTheHeaderLimitWhateverThePlatformPropertySays(t *testing.T) {
 	}
 }
 
-// The 431 for more than 16 names in Trailer is the one error answer without
-// the body of every other error: the HTTP server answers it in plain text
-// before the application sees the request. 16 names are read.
+// More than 16 names in Trailer answer 431 in plain text before routing,
+// without the body of [errorBody]. 16 names are read. An unsupported method
+// answers 501 before the Trailer field-count check runs.
 func TestApp_AnswersMoreThan16TrailerNamesWith431InPlainText(t *testing.T) {
 	internal := Port{Routes: InternalRoutes(func() bool { return true }), Metrics: true}
-	trailer := func(n int) string {
+	trailer := func(method string, n int) string {
 		names := make([]string, n)
 		for i := range names {
 			names[i] = fmt.Sprintf("X-Trailer-%d", i+1)
 		}
-		return "GET /health HTTP/1.1\r\nHost: authz-policy-admin.test\r\nTrailer: " + strings.Join(names, ", ") + "\r\n\r\n"
+		return method + " /health HTTP/1.1\r\nHost: authz-policy-admin.test\r\nTrailer: " + strings.Join(names, ", ") + "\r\n\r\n"
 	}
 	for _, tt := range []struct {
+		name            string
+		method          string
 		names           int
 		wantStatus      int
 		wantContentType string
 	}{
-		{16, http.StatusOK, fiber.MIMEApplicationJSONCharsetUTF8},
-		{17, http.StatusRequestHeaderFieldsTooLarge, fiber.MIMETextPlainCharsetUTF8},
+		{"16 names", http.MethodGet, 16, http.StatusOK, fiber.MIMEApplicationJSONCharsetUTF8},
+		{"17 names", http.MethodGet, 17, http.StatusRequestHeaderFieldsTooLarge, fiber.MIMETextPlainCharsetUTF8},
+		{"unsupported method with 17 names", "BREW", 17, http.StatusNotImplemented, fiber.MIMETextPlainCharsetUTF8},
 	} {
-		t.Run(fmt.Sprintf("%d names", tt.names), func(t *testing.T) {
-			resp, body := exchange(t, serve(t, context.Background(), internal, discardLog{}), "", writeString(trailer(tt.names)))
+		t.Run(tt.name, func(t *testing.T) {
+			resp, body := exchange(t, serve(t, context.Background(), internal, discardLog{}), "", writeString(trailer(tt.method, tt.names)))
 			if got := resp.Header.Get("Content-Type"); resp.StatusCode != tt.wantStatus || got != tt.wantContentType {
 				t.Errorf("answered %d %q %s, want %d %q", resp.StatusCode, got, body, tt.wantStatus, tt.wantContentType)
 			}

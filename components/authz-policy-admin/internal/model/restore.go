@@ -161,18 +161,23 @@ func normalizeRecord(r Record) Record {
 // than those of its id, which restore checks on its own.
 func (rec *Record) check() []string {
 	var e recordErrors
-	if rec.Component != nil && strings.TrimFunc(*rec.Component, blankOrSpace) == "" {
+	componentOK := rec.Component == nil || strings.TrimFunc(*rec.Component, blankOrSpace) != ""
+	resourceTypeOK := strings.TrimFunc(rec.ResourceType, blankOrSpace) != ""
+	operationOK := strings.TrimFunc(rec.Operation, blankOrSpace) != ""
+	if !componentOK {
 		e.add("component is blank")
 	}
-	for _, v := range []struct{ name, value string }{
-		{"resourceType", rec.ResourceType}, {"operation", rec.Operation},
-	} {
-		if strings.TrimFunc(v.value, blankOrSpace) == "" {
-			e.add("%s is blank", v.name)
-		}
+	if !resourceTypeOK {
+		e.add("resourceType is blank")
+	}
+	if !operationOK {
+		e.add("operation is blank")
 	}
 	if rec.Predicates != nil && rec.Predicates.MongoDBPredicate == "" {
 		e.add("predicates.mongodbPredicate must be a non-empty string")
+	}
+	for _, text := range checkGlobalPolicy(rec, componentOK, resourceTypeOK, operationOK, rec.Predicates != nil) {
+		e.add("%s", text)
 	}
 	for _, text := range checkSubject(rec) {
 		e.add("%s", text)

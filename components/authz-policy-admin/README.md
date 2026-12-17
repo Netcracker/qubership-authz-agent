@@ -40,9 +40,12 @@ Each request reads and writes one tenant: the query parameter `tenant_id` where 
 
 - `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs non-blank `resourceType`
   and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or `allowM2MAccess: true`.
-  `component` is optional; when present, it cannot be `null` or blank. The service builds policy sets from them, one
-  for each `component` (or none) and `resourceType`, one policy for each operation in it, and one rule for each record,
-  and stores the sets in place of the ACTIVE simplified policy sets of the domain. It answers 200 with no body.
+  `component` is optional; when present, it cannot be `null` or blank. `resourceType` `"ALL"` is allowed only when
+  `component` is `"ALL"`, and when `component` is `"ALL"`, `resourceType` and `operation` must both be `"ALL"` with no
+  `condition`, `rsqlPredicate`, or `predicates` (exact case, no surrounding white space; ADR-0112 R7). The service
+  builds policy sets from them, one for each `component` (or none) and `resourceType`, one policy for each operation in
+  it, and one rule for each record, and stores the sets in place of the ACTIVE simplified policy sets of the domain. It
+  answers 200 with no body.
 - `GET .../domainPolicies/{domainName}` returns one record for each rule of the domain's simplified policy sets that
   a `PUT` of that record would store as the same rule, in the order of the IDs of the policy sets, then of their
   policies and rules. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
@@ -97,7 +100,7 @@ set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
-array, except the empty-body 404/409 responses on `domainPIPs` and the 431 `Trailer` response that
+array, except the empty-body 404/409 responses on `domainPIPs` and the 501/431 responses that
 [`api/openapi.yaml`](api/openapi.yaml) names.
 
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
@@ -117,16 +120,19 @@ DELETE /access/v1/policySets/{id}
 ```
 
 - `POST /access/v1/config/import` takes a JSON array of policy sets (up to 10 MiB, `Content-Type: application/json`,
-  no `Content-Encoding` other than `identity`). Absent or `null` IDs receive random lowercase UUID v4 values; explicit
-  IDs are lowercased UUIDs. Absent or `null` `status` inherits the stored status of the policy set with the same ID or
-  defaults to `ACTIVE`; `type` defaults to `DEFAULT`, `combiningAlgorithm` to `DENY_UNLESS_PERMIT`, `target` and
-  `condition` to `"true"`, `ruleType` to `DEFAULT`, and `effect` is required (`ALLOW`, `DENY`, `NOT_APPLICABLE`, or
-  `USE_FILTER_CONDITION`). `description` and `deprecated` are stored with strict type checking. Each top-level set
-  replaces any stored top-level set of the same `policySetId` or promotes a matching nested set out of its parent,
-  keeping stored unknown keys and refusing to overwrite or indirectly mutate (through a replaced or promoted ancestor
-  or a promoted descendant) an already-stored `SIMPLIFIED` policy set (`400 DUPLICATE_ELEMENT`). Targets and conditions
-  are stored as sent without role conversion. The response is 200 with the stored policy sets in request order, without
-  `tenantId`.
+  no `Content-Encoding` other than `identity`). The characters `U+0000` through `U+0020` are trimmed from both ends of
+  each `policySetId`, `policyId`, and `ruleId`; an ID that is absent, `null`, or empty after trimming receives a random
+  lowercase UUID v4 value, and any other ID must be a UUID of any version and is stored in lower case (an ID padded
+  with other white space, such as `U+00A0`, answers `400 FORMAT_INVALID`, and so does an ID that holds `\u0000`, as any
+  string of the body that holds it does). Absent or `null` `status` inherits the stored status of the policy set with
+  the same ID or defaults to `ACTIVE`; `type` defaults to `DEFAULT`, `combiningAlgorithm` to `DENY_UNLESS_PERMIT`,
+  `target` and `condition` to `"true"`, `ruleType` to `DEFAULT`, and `effect` is required (`ALLOW`, `DENY`,
+  `NOT_APPLICABLE`, or `USE_FILTER_CONDITION`). `description` and `deprecated` are stored with strict type checking.
+  Each top-level set replaces any stored top-level set of the same `policySetId` or promotes a matching nested set out
+  of its parent, keeping stored unknown keys and refusing to overwrite or indirectly mutate (through a replaced or
+  promoted ancestor or a promoted descendant) an already-stored `SIMPLIFIED` policy set (`400 DUPLICATE_ELEMENT`).
+  Targets and conditions are stored as sent without role conversion. The response is 200 with the stored policy sets in
+  request order, without `tenantId`.
 - `GET /access/v1/config/export` returns every top-level policy set of the tenant regardless of status (`ACTIVE`,
   `INACTIVE`, `DRAFT`, `ARCHIVED`) and type (`DEFAULT` and `SIMPLIFIED`), with nested policy sets, sorted by
   `policySetId`, without `tenantId` and without role conversion (`[]` when none).
@@ -226,8 +232,9 @@ GET  /prometheus   metrics in the Prometheus text format
 
 The Helm chart probes `/health` for startup and liveness and `/ready` for
 readiness, and the Docker Compose health check of the SVT stack reads `/ready`.
-On both ports, a method and a path under `/access/` or `/template/` that no
-route lists answer 404 or 405.
+On both ports, a supported method and a path under `/access/` or `/template/`
+that no route lists answer 404 or 405; an unsupported HTTP method answers 501
+before routing.
 
 ## Environment variables
 
@@ -352,6 +359,31 @@ millicores, such as `500m`. The install fails on:
   `HPA_ENABLED=true requires HPA_MAX_REPLICAS: …`;
 - a scaling policy's `*_VALUE` without its `*_PERIOD_SECONDS`, with
   `HPA_SCALING_UP_PODS_VALUE is set without HPA_SCALING_UP_PODS_PERIOD_SECONDS: …`.
+
+## Limits
+
+Operational HTTP server, request-body, and startup database limits whose numbers no ADR rule fixes are defined as named
+constants in code (limits fixed by ADR rules, such as the write body size of ADR-0112 R9 and stored number length of
+ADR-0112 R18, are defined in their owning ADRs):
+
+| Limit | Value | Constant | Scope and behavior |
+| --- | --- | --- | --- |
+| Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
+| Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/server/tenant.go`) | Maximum UTF-8 byte length of a selected `tenant_id` query parameter or `Tenant` header; longer selectors answer 400 `FORMAT_INVALID` |
+| Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter (longer names answer 400 with an empty `errors` array) or of a non-empty `domain` field in PIP import/replaceAll (longer names answer 400 `FORMAT_INVALID`) |
+| Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
+| PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
+| PIP JSONPath length | `256 characters` | `maxPIPJSONPathChars` (`internal/validate/pip.go`) | Maximum Unicode character length of `jsonPath` on a `GENERAL` `type: JSON` PIP declaration; longer expressions answer 400 `FORMAT_INVALID` |
+| PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
+| Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID ID that an error echoes in `element`: a simplified-policy `id` as sent, or a `policySetId`, `policyId`, or `ruleId` of `config/import` after trimming. A format error on a `config/import` element whose ID is longer, blank, or not a string names the nearest enclosing policy set or policy whose ID it can echo; a stored-value error (ADR-0112 R18) names only the top-level `policySetId`. An error with no ID to echo omits `element` and prefixes its text with `record <i>:` |
+| Error JSON path text length | `200 characters` | `maxPathText` (`internal/model/storable.go`) | Maximum character length of a JSON path echoed in `CheckStorable` error text; longer paths are truncated with `...` |
+| Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
+| Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
+| Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |
+| Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check, one encoding check, or one migration advisory-lock attempt |
+| Database retry initial delay | `1s` | `retryFirst` (`database.go`) | Initial pause before retrying after the database is unreachable at startup; doubles on each retry up to `retryMax` |
+| Database retry maximum delay | `30s` | `retryMax` (`database.go`) | Maximum pause between consecutive startup database retries |
+| Database unreachable warning interval | `30s` | `warnEvery` (`database.go`) | Minimum interval between warning log records while the database is unreachable at startup |
 
 ## Image
 
