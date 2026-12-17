@@ -77,8 +77,53 @@ func TestPIPs_AcceptsValidDeclarations(t *testing.T) {
 		{
 			Name:    "subject.gen_null_headers",
 			PipType: strPtr("GENERAL"),
-			URL:     strPtr("http://p/nullhdr"),
+			URL:     strPtr("https://[::1]:8443/nullhdr/${subject.id}?k=a%20b%2Fc&v=%3Cval%3E%7C#v1"),
 			Headers: json.RawMessage(`null`),
+		},
+		{
+			Name:    "subject.gen_upper_scheme",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("HTTPS://pip_stub.example.com.:65535/v1/$10/${resource.items[0].id}?id=${subject.id}&a=${resource.items[0].id}&b=${resource.items[*].id}&x=%09%af%AF#%24%7Bsubject.id%7D"),
+		},
+		{
+			Name:    "subject.gen_min_port",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("http://127.0.0.1:1/v1/$"),
+		},
+		{
+			Name:    "subject.gen_ipv6_no_port",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("https://[::1]/v1"),
+		},
+		{
+			Name:     "subject.gen_url_and_bean",
+			PipType:  strPtr("GENERAL"),
+			URL:      strPtr("https://pip-stub/gen/${subject.id}"),
+			BeanName: strPtr("generalBean"),
+		},
+		{
+			Name:    "subject.gen_pathless_query",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("https://pip?id=${subject.id}"),
+		},
+		{
+			Name:    "subject.gen_pathless_frag",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("https://pip#%24%7Bsubject.id%7D"),
+		},
+		{
+			Name:    "subject.gen_max_dns_host",
+			PipType: strPtr("GENERAL"),
+			// 63 + 1 + 63 + 1 + 63 + 1 + 61 = 253 octets plus optional trailing dot.
+			URL: strPtr("https://" + strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." +
+				strings.Repeat("c", 63) + "." + strings.Repeat("d", 61) + "./v1"),
+		},
+		{
+			Name:         "subject.filt_url_and_bean",
+			PipType:      strPtr("FILTERED"),
+			URL:          strPtr("https://pip-stub/filt/${subject.id}"),
+			BeanName:     strPtr("filteredBean"),
+			ResourceType: strPtr("Order"),
 		},
 		{
 			Name:         "subject.filt",
@@ -239,6 +284,125 @@ func TestPIPs_RejectsSemanticViolations(t *testing.T) {
 			got := PIPs("t1", []model.PIP{c.pip}, all)
 			if len(got) != 1 || got[0].Code != c.wantCode || got[0].Element != c.pip.Name || got[0].Record != -1 || got[0].Text == "" {
 				t.Errorf("PIPs(%s) = %+v, want 1 error with Code=%s Element=%s Record=-1 non-empty Text", c.name, got, c.wantCode, c.pip.Name)
+			}
+		})
+	}
+}
+
+func TestPIPs_RejectsInvalidURLs(t *testing.T) {
+	all := map[string]string{}
+	cases := []struct {
+		name     string
+		pip      model.PIP
+		wantText string
+	}{
+		{"ftp scheme", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("ftp://p/path")}, "must be http or https"},
+		{"file scheme", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("file:///etc/passwd")}, "must be http or https"},
+		{"javascript scheme", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("javascript:alert(1)")}, "must use http or https"},
+		{"scheme-relative URL", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("//p/path")}, "must use http or https"},
+		{"relative path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("/api/v1/pip")}, "must use http or https"},
+		{"bare host without scheme", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("pip-service:8080/api")}, "must use http or https"},
+		{"opaque http URL without slashes", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http:pip-service/api")}, "must use http or https"},
+		{"empty hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http:///api")}, "non-empty hostname"},
+		{"empty hostname with path placeholder", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http:///api/${subject.id}")}, "non-empty hostname"},
+		{"port-only authority", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://:8080/api")}, "non-empty hostname"},
+		{"empty IPv6 brackets", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://[]:8080/api")}, "not a valid http or https URL"},
+		{"trailing empty port on hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip:/api")}, "port must not be empty"},
+		{"trailing empty port on IPv6", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://[::1]:/api")}, "port must not be empty"},
+		{"stray closing bracket in hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip]/api")}, "hostname"},
+		{"angle brackets in hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://<pip>/api")}, "hostname"},
+		{"invalid IPv6 literal in brackets", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://[not-ip]/api")}, "not a valid http or https URL"},
+		{"IPv4 inside IPv6 brackets", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://[127.0.0.1]/api")}, "not a valid http or https URL"},
+		{"IPv6 zone ID in authority", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://[fe80::1%25eth0]/api")}, "percent-encoding"},
+		{"percent-encoded hostname letter in authority", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://p%69p/api")}, "not a valid http or https URL"},
+		{"percent-encoded IPv6 brackets in authority", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://%5b%3a%3a1%5d/api")}, "not a valid http or https URL"},
+		{"percent-encoded port separator in authority", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip%3a80/api")}, "not a valid http or https URL"},
+		{"consecutive dots in hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip..example.com/api")}, "hostname"},
+		{"leading hyphen in hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://-pip/api")}, "hostname"},
+		{"trailing hyphen in hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip-/api")}, "hostname"},
+		{"DNS label 64 octets exceeds 63", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://" + strings.Repeat("a", 64) + ".example/api")}, "hostname"},
+		{"DNS second label 64 octets exceeds 63", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://a." + strings.Repeat("b", 64) + "/api")}, "hostname"},
+		{"hostname 254 octets exceeds 253", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://" + strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 62) + "/api")}, "hostname"},
+		{"oversized url with malformed placeholders stops at length error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/" + strings.Repeat("${}", 700) + "${subject.roles}")}, "exceeding limit 2048"},
+		{"in-limit url with repeated empty placeholders reports one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/" + strings.Repeat("${}", 600))}, "empty placeholder"},
+		{"placeholder errors in path and query report one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${subject.roles}?q=${subject.tok}")}, "${subject.roles}"},
+		{"unterminated placeholder in path followed by query error reports one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${bad?q=${subject.tok}")}, "unterminated placeholder"},
+		{"nested placeholder in path followed by query error reports one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${a${b}}?q=${subject.tok}")}, "nested placeholder"},
+		{"empty placeholder in path followed by query error reports one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${}?q=${subject.tok}")}, "empty placeholder"},
+		{"placeholder errors in path and fragment report one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${}#${subject.id}")}, "empty placeholder"},
+		{"placeholder errors in query and fragment report one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?q=${subject.roles}#${subject.id}")}, "${subject.roles}"},
+		{"invalid percent escape in query followed by fragment error reports one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?q=%ZZ#${subject.id}")}, "invalid percent-escape"},
+		{"invalid character in path followed by query error reports one error", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/<foo>?q=${subject.roles}")}, "invalid character"},
+		{"ASCII control byte SOH in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api#\x01")}, "whitespace or non-printable characters"},
+		{"ASCII control byte DEL in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api#\x7f")}, "whitespace or non-printable characters"},
+		{"non-ASCII C1 control in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api#\u009f")}, "whitespace or non-printable characters"},
+		{"non-printable zero-width space in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/\u200b")}, "whitespace or non-printable characters"},
+		{"non-printable bidi override in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=\u202e")}, "whitespace or non-printable characters"},
+		{"username in userinfo", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://user@pip/api")}, "userinfo"},
+		{"username and password in userinfo", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://user:pass@pip/api")}, "userinfo"},
+		{"empty userinfo with at-sign", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://@pip/api")}, "userinfo"},
+		{"placeholder in scheme", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("${scheme}://pip/api")}, "scheme or authority"},
+		{"placeholder in hostname", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://${subject.id}.pip/api")}, "scheme or authority"},
+		{"placeholder as full authority without slash", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://${subject.id}")}, "scheme or authority"},
+		{"unterminated placeholder in authority", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://${unterminated")}, "scheme or authority"},
+		{"placeholder in port", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip:${port}/api")}, "scheme or authority"},
+		{"placeholder in userinfo", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://${subject.id}@pip/api")}, "scheme or authority"},
+		{"placeholder in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api#${subject.id}")}, "not in fragment"},
+		{"unterminated placeholder in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api#${unterminated")}, "not in fragment"},
+		{"unterminated placeholder in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${subject.id")}, "unterminated placeholder"},
+		{"placeholder crossing query separator", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/${foo?bar}")}, "unterminated placeholder"},
+		{"placeholder crossing fragment separator", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/${foo#bar}")}, "unterminated placeholder"},
+		{"nested placeholder in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${outer${subject.roles}}")}, "nested placeholder"},
+		{"empty placeholder in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/${}")}, "empty placeholder"},
+		{"disallowed subject placeholder in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?a=${subject.id}&b=${subject.roles}")}, "${subject.roles}"},
+		{"disallowed subject placeholder at start of query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?${subject.roles}")}, "${subject.roles}"},
+		{"whitespace in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api v1")}, "whitespace"},
+		{"invalid percent escape in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip/api%ZZ")}, "not a valid http or https URL"},
+		{"invalid percent escape in query first nibble", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%Z2")}, "invalid percent-escape"},
+		{"invalid percent escape in query second nibble above f", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%2g")}, "invalid percent-escape"},
+		{"invalid percent escape in query below zero", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%2/")}, "invalid percent-escape"},
+		{"invalid percent escape in query below A", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%2@")}, "invalid percent-escape"},
+		{"invalid percent escape in query above 9", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%2:")}, "invalid percent-escape"},
+		{"invalid percent escape in query above F", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%2G")}, "invalid percent-escape"},
+		{"invalid percent escape in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api#%ZZ")}, "not a valid http or https URL"},
+		{"trailing bare percent in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%")}, "invalid percent-escape"},
+		{"truncated percent escape in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%2")}, "invalid percent-escape"},
+		{"invalid percent escape after valid escape in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=%20%ZZ")}, "invalid percent-escape"},
+		{"less-than in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=<value")}, "invalid character"},
+		{"greater-than in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=value>")}, "invalid character"},
+		{"double quote in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr(`https://pip/api?id="q"`)}, "invalid character"},
+		{"backslash in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr(`https://pip/api?id=a\b`)}, "invalid character"},
+		{"caret in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=a^b")}, "invalid character"},
+		{"backtick in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=a`b")}, "invalid character"},
+		{"pipe in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=ab|cd")}, "invalid character"},
+		{"left bracket in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=a[0")}, "invalid character"},
+		{"right bracket in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=a0]")}, "invalid character"},
+		{"bare open brace in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id={broken")}, "invalid character"},
+		{"bare close brace in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=}")}, "invalid character"},
+		{"extra close brace after placeholder in query", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api?id=${subject.id}}")}, "invalid character"},
+		{"less-than in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/<foo>")}, "invalid character"},
+		{"backslash in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr(`https://pip/api/a\b`)}, "invalid character"},
+		{"bracket in path outside placeholder", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/a[0]")}, "invalid character"},
+		{"bare open brace in path", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api/{id}")}, "invalid character"},
+		{"less-than in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api#<foo>")}, "invalid character"},
+		{"extra hash in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api#a#b")}, "invalid character"},
+		{"bare open brace in fragment", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("https://pip/api#{x}")}, "invalid character"},
+		{"port zero", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip:0/api")}, "between 1 and 65535"},
+		{"port above 65535", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip:65536/api")}, "between 1 and 65535"},
+		{"non-numeric port", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip:abc/api")}, "not a valid http or https URL"},
+		{"overflowing numeric port", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://pip:999999999999999999999/api")}, "between 1 and 65535"},
+		{"PERMISSION_SCOPE url enforces http/https syntax", model.PIP{Name: "subject.permissionScope", PipType: strPtr("PERMISSION_SCOPE"), URL: strPtr("ftp://pip/scope")}, "must be http or https"},
+		{"FILTERED url enforces http/https syntax", model.PIP{Name: "subject.f", PipType: strPtr("FILTERED"), URL: strPtr("http://:8080/filt"), ResourceType: strPtr("Order")}, "non-empty hostname"},
+		{"GENERAL with both url and beanName still checks url syntax", model.PIP{Name: "subject.g", PipType: strPtr("GENERAL"), URL: strPtr("http://user:pass@pip/api"), BeanName: strPtr("myBean")}, "userinfo"},
+		{"FILTERED with both url and beanName still checks url syntax", model.PIP{Name: "subject.f", PipType: strPtr("FILTERED"), URL: strPtr("http://:8080/filt"), BeanName: strPtr("filteredBean"), ResourceType: strPtr("Order")}, "non-empty hostname"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := PIPs("t1", []model.PIP{c.pip}, all)
+			if len(got) != 1 || got[0].Code != model.FormatInvalid || got[0].Element != c.pip.Name ||
+				got[0].Record != -1 || !strings.Contains(got[0].Text, c.wantText) {
+				t.Errorf("PIPs(%q) = %+v, want 1 FORMAT_INVALID error with Element=%s Record=-1 Text containing %q",
+					*c.pip.URL, got, c.pip.Name, c.wantText)
 			}
 		})
 	}

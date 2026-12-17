@@ -102,7 +102,8 @@ func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 // routes, and the default tenant; on the internal port the probes, with the
 // metrics served beside them.
 // [TestBuild_EveryPortRefusesUnlistedRequests] sends each of [probedMethods]
-// that a path does not list to that path and requires 404 or 405.
+// that a path does not list to that path and requires 404 or 405 for supported
+// methods and 501 for unsupported methods.
 func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 	ports := build(nil, testSettings, func() bool { return true })
 	want := map[string][]string{
@@ -154,8 +155,9 @@ func TestBuild_ThePublicPortServesTheDefaultTenantOfItsSettings(t *testing.T) {
 }
 
 // On every port, a request whose method and path no route of the port lists,
-// under /access/ or /template/, answers 404 or 405 and changes no policy or
-// PIP. Besides the requests listed here, the test sends each of
+// under /access/ or /template/, answers 404 or 405 for supported methods (or
+// 501 before routing for methods Fiber does not support) and changes no policy
+// or PIP. Besides the requests listed here, the test sends each of
 // [probedMethods] that no route of a path lists to that path. A route that a
 // later change adds to a port is therefore sent requests, not only compared
 // with the list.
@@ -209,7 +211,14 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 
 	for _, p := range ports {
 		for _, c := range unlisted[p.name] {
-			if got, _ := request(t, built[p.name], c.method, c.path); got != http.StatusNotFound && got != http.StatusMethodNotAllowed {
+			got, _ := request(t, built[p.name], c.method, c.path)
+			if !slices.Contains(fiber.DefaultMethods, c.method) {
+				if got != http.StatusNotImplemented {
+					t.Errorf("%s %s on the %s port = %d, want 501", c.method, c.path, p.name, got)
+				}
+				continue
+			}
+			if got != http.StatusNotFound && got != http.StatusMethodNotAllowed {
 				t.Errorf("%s %s on the %s port = %d, want 404 or 405", c.method, c.path, p.name, got)
 			}
 		}

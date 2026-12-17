@@ -26,11 +26,13 @@ import (
 )
 
 func TestRestoreGivesTheRecordOfEachRule(t *testing.T) {
+	const id4 = "44444444-4444-4444-4444-444444444444"
 	body := `[` +
 		rec(`"roles":["ROLE_Viewer","ROLE_admin"],"serviceAccounts":["admin"],"condition":" x ","reason":"why",`+
 			`"applicableForFrontend":true,"id":"`+id1+`"`) + `,` +
-		rec(`"resourceType":"ALL","operation":" ALL","roles":["ROLE_M2M"],"rsqlPredicate":"a==1",`+
+		rec(`"resourceType":"P","operation":" ALL","roles":["ROLE_M2M"],"rsqlPredicate":"a==1",`+
 			`"predicates":{"mongodbPredicate":"{}"},"id":"`+id2+`"`) + `,` +
+		rec(`"component":"ALL","resourceType":"ALL","operation":"ALL","roles":["ROLE_M2M"],"id":"`+id4+`"`) + `,` +
 		rec(`"resourceType":" ALL ","operation":"ALL","serviceAccounts":["s"],"condition":"true"`) + `,` +
 		rec(`"roles":["ROLE_a","ROLE_b"],"id":"`+id3+`"`) +
 		`]`
@@ -40,9 +42,12 @@ func TestRestoreGivesTheRecordOfEachRule(t *testing.T) {
 		`{"component":"c","resourceType":"R","operation":"READ","roles":["ROLE_a","ROLE_b"],"serviceAccounts":null,` +
 		`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
 		`"applicableForFrontend":false,"id":"` + id3 + `"},` +
-		`{"component":"c","resourceType":"ALL","operation":" ALL","roles":null,"serviceAccounts":null,` +
+		`{"component":"c","resourceType":"P","operation":" ALL","roles":null,"serviceAccounts":null,` +
 		`"allowM2MAccess":true,"condition":null,"rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},` +
 		`"reason":null,"applicableForFrontend":false,"id":"` + id2 + `"},` +
+		`{"component":"ALL","resourceType":"ALL","operation":"ALL","roles":null,"serviceAccounts":null,` +
+		`"allowM2MAccess":true,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
+		`"applicableForFrontend":false,"id":"` + id4 + `"},` +
 		`{"component":"c","resourceType":" ALL","operation":"ALL","roles":null,"serviceAccounts":["s"],` +
 		`"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,` +
 		`"applicableForFrontend":false,"id":"2c334dcd-6e19-681d-053a-4d2da66b1bf3"}]`
@@ -94,7 +99,8 @@ func TestRestoreThenBuildKeepsTheStoredRules(t *testing.T) {
 		rec(`"roles":["ROLE_x","ROLE_y"],"reason":"p"`) + `,` +
 		rec(`"roles":["ROLE_y","ROLE_x"],"reason":"q"`) + `,` +
 		rec(`"resourceType":" ALL","operation":" ALL","serviceAccounts":["s"]`) + `,` +
-		rec(`"resourceType":"ALL","operation":"ALL","allowM2MAccess":true,"predicates":{"mongodbPredicate":"{}"}`) +
+		rec(`"operation":"ALL","allowM2MAccess":true,"predicates":{"mongodbPredicate":"{}"}`) + `,` +
+		rec(`"component":"ALL","resourceType":"ALL","operation":"ALL","allowM2MAccess":true`) +
 		`]`
 	stored := build(t, "d", body)
 	records, skipped := Restore("d", stored, false)
@@ -164,6 +170,45 @@ func TestRestoreLeavesOutARuleBuildWouldNotStore(t *testing.T) {
 		{"a service account pair in another order", func(s *PolicySet) {
 			s.Policies[0].Rules[0].Target = ptr("subject.serviceAccount IN 'a','b' OR " +
 				"subject.roles CONTAINS ANY 'ROLE_b','ROLE_a'")
+		}},
+		{"resourceType ALL with non-ALL component", func(s *PolicySet) {
+			s.Target = ptr("true")
+		}},
+		{"resourceType ALL with omitted component", func(s *PolicySet) {
+			s.Component = nil
+			s.Target = ptr("true")
+		}},
+		{"component ALL with concrete resourceType", func(s *PolicySet) {
+			s.Component = ptr("ALL")
+			s.Policies[0].Target = ptr("true")
+		}},
+		{"component ALL with concrete operation", func(s *PolicySet) {
+			s.Component = ptr("ALL")
+			s.Target = ptr("true")
+		}},
+		{"component ALL with condition", func(s *PolicySet) {
+			s.Component = ptr("ALL")
+			s.Target = ptr("true")
+			s.Policies[0].Target = ptr("true")
+			s.Policies[0].Rules[0].Condition = ptr("x == 1")
+		}},
+		{"component ALL with rsqlPredicate", func(s *PolicySet) {
+			s.Component = ptr("ALL")
+			s.Target = ptr("true")
+			s.Policies[0].Target = ptr("true")
+			s.Policies[0].Rules[0].RSQLPredicate = ptr("a==1")
+		}},
+		{"component ALL with mongodbPredicate", func(s *PolicySet) {
+			s.Component = ptr("ALL")
+			s.Target = ptr("true")
+			s.Policies[0].Target = ptr("true")
+			s.Policies[0].Rules[0].MongoDBPredicate = ptr("{}")
+		}},
+		{"component ALL with empty mongodbPredicate", func(s *PolicySet) {
+			s.Component = ptr("ALL")
+			s.Target = ptr("true")
+			s.Policies[0].Target = ptr("true")
+			s.Policies[0].Rules[0].MongoDBPredicate = ptr("")
 		}},
 	}
 	for _, c := range cases {

@@ -118,12 +118,20 @@ func IsUUID(s string) bool {
 // has no mongodbPredicate or an empty one; when roles, serviceAccounts, and
 // allowM2MAccess name no subject; or when a value of roles or serviceAccounts
 // is empty, holds only white space and the control characters up to U+001F, or
-// holds "'", " OR ", or a different number of "(" and ")". An id two records share gives
-// [DuplicateElement]. The errors of a record whose id is a string carry that
-// id as their element: in lower case when it is a UUID, as sent when it is
-// not a UUID and has at most 64 characters. A record with a longer id that is
-// not a UUID, or with no id, has errors without an element, whose text starts
-// with "record <i>: ".
+// holds "'", " OR ", or a different number of "(" and ")".
+//
+// A record is also refused with [FormatInvalid] when resourceType is "ALL"
+// and component is not "ALL" (ADR-0112 R7). When component is "ALL", it is
+// refused unless resourceType and operation are both "ALL" and condition,
+// rsqlPredicate, and predicates are all absent or null. Each comparison
+// matches "ALL" in exact case with no surrounding white space.
+//
+// An id two records share gives [DuplicateElement]. The errors of a record
+// whose id is a non-empty string carry that id as their element: in lower case
+// when it is a UUID, as sent when it is not a UUID and has at most 64
+// characters. A record with a longer id that is not a UUID, with an empty id,
+// or with no id, has errors without an element, whose text starts with
+// "record <i>: ".
 func ReadPolicies(body []byte) ([]Record, []Error) {
 	elements, errs := readArray(body)
 	records := make([]Record, len(elements))
@@ -184,20 +192,24 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 			e.add("id is not a UUID")
 		}
 	}
+	componentOK := true
 	if rawComp, present := members["component"]; present {
 		var comp string
 		switch {
 		case isNull(rawComp) || json.Unmarshal(rawComp, &comp) != nil:
 			e.add("component must be a string")
+			componentOK = false
 		case strings.TrimFunc(comp, blankOrSpace) == "":
 			e.add("component is blank")
+			componentOK = false
 		default:
 			comp = normalizeWhitespace(comp)
 			r.Component = &comp
 		}
 	}
-	r.ResourceType = required(members, "resourceType", e)
-	r.Operation = required(members, "operation", e)
+	var resourceTypeOK, operationOK bool
+	r.ResourceType, resourceTypeOK = required(members, "resourceType", e)
+	r.Operation, operationOK = required(members, "operation", e)
 	before := len(e.texts)
 	r.Roles = normalizeStrings(optional(members, "roles", e, asStrings))
 	r.ServiceAccounts = normalizeStrings(optional(members, "serviceAccounts", e, asStrings))
@@ -207,6 +219,8 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", e, asString))
 	r.Reason = normalizeStringPtr(pointer(members, "reason", e, asString))
 	r.ApplicableForFrontend = pointer(members, "applicableForFrontend", e, asBool)
+	predicatesPresent := false
+	componentIsAll := r.Component != nil && *r.Component == all
 	if raw, ok := members["predicates"]; ok && !isNull(raw) {
 		predicates, ok := object(raw)
 		var mongo string
@@ -218,11 +232,16 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 		switch {
 		case !ok:
 			e.add("predicates must be a JSON object")
+		case componentIsAll:
+			predicatesPresent = true
 		case mongo == "":
 			e.add("predicates.mongodbPredicate must be a non-empty string")
 		default:
 			r.Predicates = &Predicates{MongoDBPredicate: normalizeWhitespace(mongo)}
 		}
+	}
+	for _, text := range checkGlobalPolicy(r, componentOK, resourceTypeOK, operationOK, predicatesPresent) {
+		e.add("%s", text)
 	}
 	if subjectRead {
 		for _, text := range checkSubject(r) {
@@ -243,9 +262,10 @@ func recordElement(members map[string]json.RawMessage) string {
 }
 
 // policySetElement returns what an error of a policy set object with members
-// names as its element, using its policySetId member.
+// names as its element, using its policySetId member as [ReadPolicySets] reads
+// it.
 func policySetElement(members map[string]json.RawMessage) string {
-	return idElement(members, "policySetId")
+	return importIDElement(members, "policySetId")
 }
 
 // idElement returns what an error of an object with members names as its
@@ -257,6 +277,25 @@ func idElement(members map[string]json.RawMessage, key string) string {
 	if json.Unmarshal(members[key], &id) != nil {
 		return ""
 	}
+	return idText(id)
+}
+
+// importIDElement returns what an error of an object of a policy-set body
+// names as its element for key: after trimming the characters up to U+0020
+// from both ends of a string value, the value in lower case when it is a UUID,
+// the trimmed value when it has at most maxIDElement characters, and ""
+// otherwise.
+func importIDElement(members map[string]json.RawMessage, key string) string {
+	var id string
+	if json.Unmarshal(members[key], &id) != nil {
+		return ""
+	}
+	return idText(trimBlanks(id))
+}
+
+// idText returns id in lower case when it is a UUID, id as it is when it has
+// at most maxIDElement characters, and "" otherwise.
+func idText(id string) string {
 	if lower := strings.ToLower(id); uuidForm.MatchString(lower) {
 		return lower
 	}
@@ -275,6 +314,31 @@ func pipElement(members map[string]json.RawMessage) string {
 		return ""
 	}
 	return name
+}
+
+// checkGlobalPolicy enforces the exact-case ALL rules of ADR-0112 R7.
+func checkGlobalPolicy(r *Record, componentOK, resourceTypeOK, operationOK, predicatesPresent bool) []string {
+	var texts []string
+	if r.Component != nil && *r.Component == all {
+		if resourceTypeOK && r.ResourceType != all {
+			texts = append(texts, "resourceType must be ALL when component is ALL")
+		}
+		if operationOK && r.Operation != all {
+			texts = append(texts, "operation must be ALL when component is ALL")
+		}
+		if r.Condition != nil {
+			texts = append(texts, "condition is not allowed when component is ALL")
+		}
+		if r.RSQLPredicate != nil {
+			texts = append(texts, "rsqlPredicate is not allowed when component is ALL")
+		}
+		if predicatesPresent {
+			texts = append(texts, "predicates is not allowed when component is ALL")
+		}
+	} else if componentOK && r.ResourceType == all {
+		texts = append(texts, "resourceType ALL is allowed only when component is ALL")
+	}
+	return texts
 }
 
 // checkSubject returns what is wrong with the subject of r: a value of roles
@@ -731,18 +795,19 @@ func optional[T any](members map[string]json.RawMessage, name string, e *recordE
 	return v
 }
 
-// required reads a string member that must be present and not blank.
-func required(members map[string]json.RawMessage, name string, e *recordErrors) string {
+// required reads a string member that must be present and not blank, and
+// reports whether the member is a non-blank string.
+func required(members map[string]json.RawMessage, name string, e *recordErrors) (string, bool) {
 	v, ok := member(members, name, e, asString)
 	switch {
 	case ok && strings.TrimFunc(v, blankOrSpace) == "":
 		e.add("%s is blank", name)
+		return "", false
 	case !ok:
 		if raw, present := members[name]; !present || isNull(raw) {
 			e.add("%s is required", name)
 		}
-	default:
-		return normalizeWhitespace(v)
+		return "", false
 	}
-	return v
+	return normalizeWhitespace(v), true
 }

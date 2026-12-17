@@ -833,6 +833,85 @@ func TestPolicySets_AdminCountersLimitsRevisionsAndEdgeCases(t *testing.T) {
 	}
 }
 
+func TestPolicySets_ImportTrimsIDsUpToU0020(t *testing.T) {
+	config := migratedDatabase(t)
+	mux := serverOn(t, config, discardLog{})
+	const setID = "44444444-4444-4444-8444-444444444444"
+
+	rec := request(t, mux, http.MethodPost, importPath,
+		`[{"policySetId":" `+strings.ToUpper(setID)+`\t","name":"first",`+
+			`"policies":[{"policyId":" ","rules":[{"ruleId":"","effect":"ALLOW"}]}]}]`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST import with padded and blank IDs = %d %s, want 200", rec.Code, rec.Body)
+	}
+	var imported []model.PolicySet
+	if err := json.Unmarshal(rec.Body.Bytes(), &imported); err != nil {
+		t.Fatalf("decode import response %s: %v", rec.Body, err)
+	}
+	if len(imported) != 1 || imported[0].PolicySetID != setID ||
+		!model.IsUUID(imported[0].Policies[0].PolicyID) || !model.IsUUID(imported[0].Policies[0].Rules[0].RuleID) {
+		t.Fatalf("POST import with padded and blank IDs answered %s, want policySetId %s and generated "+
+			"policyId and ruleId", rec.Body, setID)
+	}
+
+	// A second import of the ID padded another way replaces the stored set.
+	if rec = request(t, mux, http.MethodPost, importPath,
+		`[{"policySetId":"\n`+setID+` ","name":"second"}]`); rec.Code != http.StatusOK {
+		t.Fatalf("POST import of the same ID padded otherwise = %d %s, want 200", rec.Code, rec.Body)
+	}
+	rec = request(t, mux, http.MethodGet, exportPath, "")
+	var exported []model.PolicySet
+	if err := json.Unmarshal(rec.Body.Bytes(), &exported); err != nil {
+		t.Fatalf("decode export %s: %v", rec.Body, err)
+	}
+	if len(exported) != 1 || exported[0].PolicySetID != setID || exported[0].Name != "second" {
+		t.Errorf("GET export after two imports of one padded ID = %s, want the one set %s named second",
+			rec.Body, setID)
+	}
+
+	rec = request(t, mux, http.MethodPost, importPath, `[{"policySetId":"\u00a0`+setID+`","name":"third"}]`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"FORMAT_INVALID"`) {
+		t.Errorf("POST import of an ID padded with U+00A0 = %d %s, want 400 FORMAT_INVALID", rec.Code, rec.Body)
+	}
+
+	// U+0001 is the lowest character trimmed on this route: the body check
+	// refuses any string that holds \u0000 before an ID is read.
+	const otherID = "55555555-5555-4555-8555-555555555555"
+	if rec = request(t, mux, http.MethodPost, importPath,
+		`[{"policySetId":"\u0001`+otherID+`\u0020","name":"fourth"}]`); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"policySetId":"`+otherID+`"`) {
+		t.Errorf("POST import of an ID padded with U+0001 and U+0020 = %d %s, want 200 with policySetId %s",
+			rec.Code, rec.Body, otherID)
+	}
+	for _, tc := range []struct {
+		id          string
+		wantElement string
+		wantText    string
+	}{
+		{`\u0000`, "", `record 0: policySetId: the string holds the escape \u0000`},
+		{`\u0000` + otherID, otherID, `policySetId: the string holds the escape \u0000`},
+	} {
+		rec = request(t, mux, http.MethodPost, importPath, `[{"policySetId":"`+tc.id+`","name":"fifth"}]`)
+		var refusal struct {
+			Errors []struct {
+				Code    string `json:"code"`
+				Element string `json:"element"`
+				Text    string `json:"text"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil {
+			t.Fatalf("POST import of policySetId %q: decode body %s: %v", tc.id, rec.Body, err)
+		}
+		if rec.Code != http.StatusBadRequest || len(refusal.Errors) != 1 ||
+			refusal.Errors[0].Code != "FORMAT_INVALID" ||
+			refusal.Errors[0].Element != tc.wantElement ||
+			refusal.Errors[0].Text != tc.wantText {
+			t.Errorf("POST import of policySetId %q = %d %s, want 400 with one FORMAT_INVALID error "+
+				"(element=%q, text=%q)", tc.id, rec.Code, rec.Body, tc.wantElement, tc.wantText)
+		}
+	}
+}
+
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

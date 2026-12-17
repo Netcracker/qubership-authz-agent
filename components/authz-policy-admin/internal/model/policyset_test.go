@@ -86,6 +86,168 @@ func TestReadPolicySets_DefaultsAndUUIDGeneration(t *testing.T) {
 	}
 }
 
+func TestReadPolicySets_TrimsIDsUpToU0020(t *testing.T) {
+	cases := []struct {
+		name string
+		id   string // the JSON text of the ID members, without quotes
+		want string
+	}{
+		{"space-padded UUID", ` AAAAAAAA-0000-0000-0000-000000000001 `, "aaaaaaaa-0000-0000-0000-000000000001"},
+		{"tab- and line-break-padded UUID", `\t\r\nAAAAAAAA-0000-0000-0000-000000000001\n`,
+			"aaaaaaaa-0000-0000-0000-000000000001"},
+		{"UUID padded with U+0001 and U+001F", `\u0001aaaaaaaa-0000-0000-0000-000000000001\u001f`,
+			"aaaaaaaa-0000-0000-0000-000000000001"},
+		{"UUID padded with U+0000", `\u0000aaaaaaaa-0000-0000-0000-000000000001\u0000`,
+			"aaaaaaaa-0000-0000-0000-000000000001"},
+		{"space-padded UUID of no RFC 4122 version", ` 00000000-0000-0000-0000-0000000d0c10 `,
+			"00000000-0000-0000-0000-0000000d0c10"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body := `[{"policySetId":"` + c.id + `","policies":[{"policyId":"` + c.id +
+				`","rules":[{"ruleId":"` + c.id + `","effect":"ALLOW"}]}]}]`
+			got, errs := ReadPolicySets([]byte(body))
+			if len(errs) > 0 || len(got) != 1 {
+				t.Fatalf("ReadPolicySets(%s) = %+v, errs %+v; want 1 set, no error", body, got, errs)
+			}
+			s := got[0]
+			if s.PolicySetID != c.want || s.Policies[0].PolicyID != c.want || s.Policies[0].Rules[0].RuleID != c.want {
+				t.Errorf("ReadPolicySets(%s) IDs = %q, %q, %q; want %q for each", body,
+					s.PolicySetID, s.Policies[0].PolicyID, s.Policies[0].Rules[0].RuleID, c.want)
+			}
+		})
+	}
+}
+
+// Every ID that is empty after trimming gets a fresh UUID v4 of its own, so
+// two blank IDs of one kind in one body never collide.
+func TestReadPolicySets_GeneratesIDsThatAreEmptyAfterTrimming(t *testing.T) {
+	for _, id := range []string{``, ` `, `\t\r\n `, `\u0001\u0020`, `\u0000`} {
+		policy := `{"policyId":"` + id + `","rules":[{"ruleId":"` + id + `","effect":"ALLOW"},` +
+			`{"ruleId":"` + id + `","effect":"DENY"}]}`
+		set := `{"policySetId":"` + id + `","policies":[` + policy + `,` + policy + `]}`
+		body := `[` + set + `,` + set + `]`
+		got, errs := ReadPolicySets([]byte(body))
+		if len(errs) > 0 || len(got) != 2 {
+			t.Fatalf("ReadPolicySets(%s) = %+v, errs %+v; want 2 sets, no error", body, got, errs)
+		}
+		var ids []string
+		for _, s := range got {
+			ids = append(ids, s.PolicySetID)
+			for _, p := range s.Policies {
+				ids = append(ids, p.PolicyID)
+				for _, r := range p.Rules {
+					ids = append(ids, r.RuleID)
+				}
+			}
+		}
+		seen := map[string]bool{}
+		for _, got := range ids {
+			if !IsUUID(got) || got[14] != '4' || seen[got] {
+				t.Errorf("ReadPolicySets(%s) IDs = %q; want 14 distinct generated lowercase UUID v4 values", body, ids)
+				break
+			}
+			seen[got] = true
+		}
+		if len(ids) != 14 {
+			t.Errorf("ReadPolicySets(%s) gave %d IDs, want 14", body, len(ids))
+		}
+	}
+}
+
+// For a valid UUID, a ReadPolicySets or CheckStorable error names the trimmed,
+// lowercase ID that import stores. For a non-empty non-UUID ID of at most 64
+// Unicode characters after trimming, it echoes the trimmed string. When an
+// element's ID is empty after trimming, longer than 64 characters, or not a
+// string, ReadPolicySets names the nearest enclosing policy set or policy with
+// an echoable ID and includes the relative path, while CheckStorable names only
+// the top-level policySetId. Where no ID can be echoed, the error omits element
+// and prefixes its text with "record <i>: ".
+func TestReadPolicySets_NamesTheTrimmedIDInAnError(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want Error
+	}{
+		{"padded policySetId", `[{"policySetId":" AAAAAAAA-0000-0000-0000-000000000001\t","type":"OTHER"}]`,
+			Error{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0,
+				`type "OTHER" must be one of DEFAULT, SIMPLIFIED`}},
+		{"padded policyId", `[{"policies":[{"policyId":"\tBBBBBBBB-0000-0000-0000-000000000002 ",` +
+			`"combiningAlgorithm":"BAD"}]}]`,
+			Error{FormatInvalid, "bbbbbbbb-0000-0000-0000-000000000002", 0,
+				`combiningAlgorithm "BAD" must be one of DENY_UNLESS_PERMIT, PERMIT_UNLESS_DENY, DENY_OVERRIDES, ` +
+					`PERMIT_OVERRIDES`}},
+		{"padded ruleId", `[{"policies":[{"rules":[{"ruleId":" CCCCCCCC-0000-0000-0000-000000000003\n",` +
+			`"effect":"PERMIT"}]}]}]`,
+			Error{FormatInvalid, "cccccccc-0000-0000-0000-000000000003", 0,
+				`effect "PERMIT" must be one of ALLOW, DENY, NOT_APPLICABLE, USE_FILTER_CONDITION`}},
+		{"blank ruleId under a padded policyId", `[{"policies":[{"policyId":" BBBBBBBB-0000-0000-0000-000000000002 ",` +
+			`"rules":[{"ruleId":" \t","effect":"PERMIT"}]}]}]`,
+			Error{FormatInvalid, "bbbbbbbb-0000-0000-0000-000000000002", 0,
+				`rules[0].effect "PERMIT" must be one of ALLOW, DENY, NOT_APPLICABLE, USE_FILTER_CONDITION`}},
+		{"policySetId of 64 characters after trimming", `[{"policySetId":" ` + strings.Repeat("i", 64) + `\t"}]`,
+			Error{FormatInvalid, strings.Repeat("i", 64), 0, "policySetId is not a UUID"}},
+		{"policySetId of 64 multibyte characters after trimming", `[{"policySetId":" ` + strings.Repeat(`\u00e9`, 64) + `\t"}]`,
+			Error{FormatInvalid, strings.Repeat("\u00e9", 64), 0, "policySetId is not a UUID"}},
+		{"policySetId of 65 characters after trimming", `[{"policySetId":" ` + strings.Repeat("i", 65) + `"}]`,
+			Error{FormatInvalid, "", 0, "record 0: policySetId is not a UUID"}},
+		{"nested policyId of 64 characters after trimming", `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001",` +
+			`"policies":[{"policyId":"\t` + strings.Repeat("i", 64) + `"}]}]`,
+			Error{FormatInvalid, strings.Repeat("i", 64), 0, "policyId is not a UUID"}},
+		{"nested policyId of 65 characters after trimming", `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001",` +
+			`"policies":[{"policyId":"\t` + strings.Repeat("i", 65) + `"}]}]`,
+			Error{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, "policies[0].policyId is not a UUID"}},
+		{"nested non-string policyId", `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001",` +
+			`"policies":[{"policyId":999}]}]`,
+			Error{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, "policies[0].policyId must be a string"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, errs := ReadPolicySets([]byte(c.body))
+			if want := []Error{c.want}; !reflect.DeepEqual(errs, want) {
+				t.Errorf("ReadPolicySets(%s) errs = %+v, want %+v", c.body, errs, want)
+			}
+		})
+	}
+	storable := CheckStorable([]byte(`[{"policySetId":" AAAAAAAA-0000-0000-0000-000000000001 ","name":"\ud800"}]`),
+		PolicySetBody, 64)
+	if len(storable) != 1 || storable[0].Element != "aaaaaaaa-0000-0000-0000-000000000001" {
+		t.Errorf("CheckStorable(policy set with padded ID and lone surrogate) = %+v, want one error with element "+
+			"aaaaaaaa-0000-0000-0000-000000000001", storable)
+	}
+	nestedStorable := CheckStorable([]byte(
+		`[{"policySetId":" AAAAAAAA-0000-0000-0000-000000000001 ",`+
+			`"policies":[{"policyId":"bbbbbbbb-0000-0000-0000-000000000002","name":"\ud800"}]}]`),
+		PolicySetBody, 64)
+	wantNestedText := `policies[0].name: the string holds a \u escape of a surrogate that is not part of a pair`
+	if len(nestedStorable) != 1 || nestedStorable[0].Element != "aaaaaaaa-0000-0000-0000-000000000001" ||
+		nestedStorable[0].Text != wantNestedText {
+		t.Errorf("CheckStorable(nested policy with own ID and lone surrogate) = %+v, want one error with element "+
+			"aaaaaaaa-0000-0000-0000-000000000001 and text %q", nestedStorable, wantNestedText)
+	}
+}
+
+// collectRawUUIDs reserves each caller-supplied ID in the form the import
+// stores it; a random UUID colliding with one is too rare for any test of
+// ReadPolicySets to observe.
+func TestCollectRawUUIDs_ReservesTrimmedLowercaseIDs(t *testing.T) {
+	raw := json.RawMessage(`{"policySetId":" AAAAAAAA-0000-0000-0000-000000000001\t",` +
+		`"policies":[{"policyId":"\nBBBBBBBB-0000-0000-0000-000000000002","rules":[` +
+		`{"ruleId":"CCCCCCCC-0000-0000-0000-000000000003 ","effect":"ALLOW"},{"ruleId":" bad-id ","effect":"ALLOW"}]}],` +
+		`"policySets":[{"policySetId":"\t\tDDDDDDDD-0000-0000-0000-000000000004"}]}`)
+	used := map[string]bool{}
+	collectRawUUIDs(raw, used)
+	want := map[string]bool{
+		"aaaaaaaa-0000-0000-0000-000000000001": true,
+		"bbbbbbbb-0000-0000-0000-000000000002": true,
+		"cccccccc-0000-0000-0000-000000000003": true,
+		"dddddddd-0000-0000-0000-000000000004": true,
+	}
+	if !reflect.DeepEqual(used, want) {
+		t.Errorf("collectRawUUIDs(%s) reserved %v, want %v", raw, used, want)
+	}
+}
+
 func TestReadPolicySets_FullFieldsNormalizationAndUnknownDropped(t *testing.T) {
 	body := `[{
 		"policySetId": "AAAAAAAA-0000-0000-0000-000000000001",
@@ -189,11 +351,15 @@ func TestReadPolicySets_RefusesInvalidFormat(t *testing.T) {
 		{"non-array body", `{}`, "", "the body is not a JSON array"},
 		{"non-object set", `[1]`, "", "record 0: the policy set is not a JSON object"},
 		{"non-UUID policySetId", `[{"policySetId":"bad-id"}]`, "bad-id", "policySetId is not a UUID"},
-		{"tab-padded policySetId refused", `[{"policySetId":"\taaaaaaaa-0000-0000-0000-000000000001\t"}]`,
-			"\taaaaaaaa-0000-0000-0000-000000000001\t", "policySetId is not a UUID"},
-		{"space-padded policySetId refused", `[{"policySetId":" aaaaaaaa-0000-0000-0000-000000000001 "}]`,
-			" aaaaaaaa-0000-0000-0000-000000000001 ", "policySetId is not a UUID"},
-		{"empty policySetId string", `[{"policySetId":""}]`, "", "record 0: policySetId is not a UUID"},
+		{"no-break-space-padded policySetId refused", `[{"policySetId":"\u00a0aaaaaaaa-0000-0000-0000-000000000001\u00a0"}]`,
+			"\u00a0aaaaaaaa-0000-0000-0000-000000000001\u00a0", "policySetId is not a UUID"},
+		{"DEL-padded policySetId refused", `[{"policySetId":"\u007faaaaaaaa-0000-0000-0000-000000000001"}]`,
+			"\u007faaaaaaaa-0000-0000-0000-000000000001", "policySetId is not a UUID"},
+		{"policySetId led by U+0021 refused", `[{"policySetId":"!aaaaaaaa-0000-0000-0000-000000000001"}]`,
+			"!aaaaaaaa-0000-0000-0000-000000000001", "policySetId is not a UUID"},
+		{"policySetId that is no UUID after trimming refused", `[{"policySetId":" bad-id "}]`, "bad-id",
+			"policySetId is not a UUID"},
+		{"no-break space policySetId refused", `[{"policySetId":"\u00a0"}]`, "\u00a0", "policySetId is not a UUID"},
 		{"unknown type", `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","type":"OTHER"}]`,
 			"aaaaaaaa-0000-0000-0000-000000000001", `type "OTHER" must be one of`},
 		{"unknown status", `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","status":"BOGUS"}]`,
@@ -205,6 +371,12 @@ func TestReadPolicySets_RefusesInvalidFormat(t *testing.T) {
 		{"non-array policies", `[{"policies":{}}]`, "", "policies must be a JSON array"},
 		{"null item in policies", `[{"policies":[null]}]`, "", "policies[0].the policy is not a JSON object"},
 		{"non-UUID policyId", `[{"policies":[{"policyId":"bad"}]}]`, "bad", "policyId is not a UUID"},
+		{"no-break-space-padded policyId refused",
+			`[{"policies":[{"policyId":"bbbbbbbb-0000-0000-0000-000000000002\u00a0"}]}]`,
+			"bbbbbbbb-0000-0000-0000-000000000002\u00a0", "policyId is not a UUID"},
+		{"no-break-space-padded ruleId refused",
+			`[{"policies":[{"rules":[{"ruleId":"\u00a0cccccccc-0000-0000-0000-000000000003","effect":"ALLOW"}]}]}]`,
+			"\u00a0cccccccc-0000-0000-0000-000000000003", "ruleId is not a UUID"},
 		{"unknown policy combiningAlgorithm", `[{"policies":[{"combiningAlgorithm":"BAD"}]}]`, "", `policies[0].combiningAlgorithm "BAD" must be one of`},
 		{"null item in rules", `[{"policies":[{"rules":[null]}]}]`, "", "policies[0].rules[0].the rule is not a JSON object"},
 		{"missing rule effect", `[{"policies":[{"rules":[{"ruleId":"cccccccc-0000-0000-0000-000000000003"}]}]}]`,
