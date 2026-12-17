@@ -201,22 +201,39 @@
       ],
       "internal": true
     },
-    "KUBERNETES_M2M_ENABLED": {
-      "$id": "#/properties/KUBERNETES_M2M_ENABLED",
-      "type": "boolean",
-      "title": "The KUBERNETES_M2M_ENABLED schema",
-      "description": "Parameter specifies if M2M authentication with Kubernetes service account tokens is enabled",
-      "default": false,
+    "M2M_AUTH_MODE": {
+      "$id": "#/properties/M2M_AUTH_MODE",
+      "type": "string",
+      "title": "The M2M_AUTH_MODE schema",
+      "description": "The mode that the platform's deployer passes to every application. It chooses the token that the agent sends on the policy pull and on its calls to PIPs (authz-agent-ADR-0096 R2), and what the chart mounts and passes in each mode is in R20. legacy needs the Secret <SERVICE_NAME>-client-credentials. The chart does not read KUBERNETES_M2M_ENABLED (R17)",
+      "default": "legacy",
       "examples": [
-        true,
-        false
+        "legacy",
+        "hybrid",
+        "k8s"
+      ],
+      "enum": [
+        "legacy",
+        "hybrid",
+        "k8s"
+      ]
+    },
+    "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL": {
+      "$id": "#/properties/AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL",
+      "type": "string",
+      "title": "The AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL schema",
+      "description": "Token endpoint of the agent's client credentials token, which the chart passes while M2M_AUTH_MODE is legacy. Empty builds it from IDENTITY_PROVIDER_URL (authz-agent-ADR-0096 R19); set it where Keycloak serves its realms without /auth",
+      "default": "",
+      "examples": [
+        "",
+        "http://keycloak:8080/realms/cloud-common/protocol/openid-connect/token"
       ]
     },
     "MESH_ROUTES_ENABLED": {
       "$id": "#/properties/MESH_ROUTES_ENABLED",
       "type": "boolean",
       "title": "The MESH_ROUTES_ENABLED schema",
-      "description": "Registers the check API on the platform gateways through Mesh custom resources handled by core-operator. Set to false on a cluster without core-operator, or when access-control keeps serving these routes in the same namespace",
+      "description": "Registers the check API on the platform gateways through Mesh custom resources handled by core-operator. Set to false on a cluster without core-operator, or when another service in the same namespace keeps serving these routes",
       "default": true,
       "examples": [
         true,
@@ -244,19 +261,13 @@
       "$id": "#/properties/LOG_LEVEL",
       "type": "string",
       "title": "The LOG_LEVEL schema",
-      "description": "Root log level of the service, passed to the container as LOGGING_LEVEL_ROOT",
+      "description": "Root log level of the service, passed to the container as LOG_LEVEL: debug, info, warn, error, or fatal, without regard to case. Empty runs the service at info",
       "default": "info",
       "examples": [
         "info",
         "debug"
       ],
-      "enum": [
-        "debug",
-        "info",
-        "warn",
-        "error",
-        "fatal"
-      ]
+      "pattern": "^$|^(?:[dD][eE][bB][uU][gG]|[iI][nN][fF][oO]|[wW][aA][rR][nN]|[eE][rR][rR][oO][rR]|[fF][aA][tT][aA][lL])$"
     },
     "AUTHZ_TRUSTED_PROVIDERS_FILE": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS_FILE",
@@ -272,7 +283,7 @@
       "$id": "#/properties/IDENTITY_PROVIDER_URL",
       "type": "string",
       "title": "The IDENTITY_PROVIDER_URL schema",
-      "description": "Base URL of the platform identity provider, without a realm. Used to generate the trusted providers when AUTHZ_TRUSTED_PROVIDERS is empty",
+      "description": "Base URL of the platform identity provider, without a realm. While AUTHZ_TRUSTED_PROVIDERS is empty, the chart builds the issuer of each realm in AUTHZ_IDP_REALMS from it. While M2M_AUTH_MODE is legacy and AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty, the chart builds the agent's token endpoint from it. Where the chart builds either one, it must be an http or https URL with a host",
       "default": "http://identity-provider:8080",
       "examples": [
         "http://identity-provider:8080",
@@ -381,11 +392,12 @@
       "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
       "type": "string",
       "title": "The AUTHZ_TENANT_MANAGER_URL schema",
-      "description": "Address of tenant-manager, used to resolve a realm named by its tenant display name once discovery for that name has failed. Empty disables the lookup",
+      "description": "Address of tenant-manager, used to resolve a realm named by its tenant display name once discovery for that name has failed. Empty disables the lookup. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "http://tenant-manager:8080",
       "examples": [
         "http://tenant-manager:8080"
-      ]
+      ],
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
     "AUTHZ_JWKS_BOOTSTRAP_REQUIRED": {
       "$id": "#/properties/AUTHZ_JWKS_BOOTSTRAP_REQUIRED",
@@ -407,7 +419,8 @@
       "examples": [
         5
       ],
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9223372036
     },
     "AUTHZ_JWKS_HTTP_RETRIES": {
       "$id": "#/properties/AUTHZ_JWKS_HTTP_RETRIES",
@@ -418,7 +431,8 @@
       "examples": [
         3
       ],
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 100
     },
     "AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL",
@@ -430,17 +444,19 @@
         30,
         0
       ],
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 9223372036
     },
     "AUTHZ_PAP_CLIENT_SOURCE_URL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_SOURCE_URL",
       "type": "string",
       "title": "The AUTHZ_PAP_CLIENT_SOURCE_URL schema",
-      "description": "Base URL of the policy source the pull loop reads from: the platform's access-control, or the authz-policy-admin stub from helm-templates/authz-policy-admin. Empty disables the pull",
+      "description": "Base URL of the policy source the pull loop reads from: authz-policy-admin, installed from helm-templates/authz-policy-admin. Empty disables the pull. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "",
       "examples": [
-        "http://access-control:8080"
-      ]
+        "http://authz-policy-admin:18090"
+      ],
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
     "AUTHZ_PAP_CLIENT_PULL_INTERVAL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_PULL_INTERVAL",
@@ -452,17 +468,19 @@
         30,
         0
       ],
-      "minimum": 0
+      "minimum": 0,
+      "maximum": 9223372036
     },
     "AUTHZ_ENTITLEMENTS_URL": {
       "$id": "#/properties/AUTHZ_ENTITLEMENTS_URL",
       "type": "string",
       "title": "The AUTHZ_ENTITLEMENTS_URL schema",
-      "description": "Base URL of the entitlements aggregator the ENTITLEMENT PIP calls. Empty leaves the resolver off, and entitlement-based policies evaluate against an empty set",
+      "description": "Base URL of the entitlements aggregator the ENTITLEMENT PIP calls. Empty leaves the resolver off, and entitlement-based policies evaluate against an empty set. Otherwise an http or https URL with no user, query, or fragment, in the characters RFC 3986 allows; the agent also checks its host, its port, and its percent-escapes when it starts",
       "default": "",
       "examples": [
         "http://entitlements-aggregator:8080"
-      ]
+      ],
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
     },
     "AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT": {
       "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_TIMEOUT",
@@ -473,18 +491,20 @@
       "examples": [
         5
       ],
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9223372036
     },
     "AUTHZ_ENTITLEMENTS_HTTP_RETRIES": {
       "$id": "#/properties/AUTHZ_ENTITLEMENTS_HTTP_RETRIES",
       "type": "integer",
       "title": "The AUTHZ_ENTITLEMENTS_HTTP_RETRIES schema",
-      "description": "Retry count for the entitlements aggregator call",
+      "description": "Has no effect: each call to the entitlements aggregator is one attempt",
       "default": 3,
       "examples": [
         3
       ],
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 100
     },
     "HPA_ENABLED": {
       "$id": "#/properties/HPA_ENABLED",
