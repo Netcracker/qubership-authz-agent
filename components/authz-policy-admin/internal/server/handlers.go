@@ -23,6 +23,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -61,6 +63,7 @@ const (
 	domainPoliciesPath = "/access/v1/simplifiedPolicies/domainPolicies/:domainName"
 	domainPIPsPath     = "/access/v1/simplifiedPolicies/domainPIPs/:domainName"
 	policySetPath      = "/access/v1/policySets/:id"
+	pipDeletePath      = "/access/v1/pip/delete/:name"
 )
 
 // PublicPort returns the public port: its routes, and a body of at most
@@ -76,10 +79,16 @@ func (s *Server) PublicRoutes() []Route {
 		{http.MethodPut, domainPoliciesPath, s.handlePutDomainPolicies},
 		{http.MethodGet, domainPIPsPath, s.handleGetDomainPIPs},
 		{http.MethodPut, domainPIPsPath, s.handlePutDomainPIPs},
+		{http.MethodPost, domainPIPsPath, s.handlePostDomainPIPs},
+		{http.MethodDelete, domainPIPsPath, s.handleDeleteDomainPIPs},
 		{http.MethodPost, "/access/v1/config/import", s.handleImportPolicySets},
 		{http.MethodGet, "/access/v1/config/export", s.handleExportPolicySets},
 		{http.MethodPost, "/access/v1/config/clear", s.handleClearPolicySets},
 		{http.MethodDelete, policySetPath, s.handleDeletePolicySet},
+		{http.MethodPost, "/access/v1/pip/import", s.handleImportPIPs},
+		{http.MethodGet, "/access/v1/pip/export", s.handleExportPIPs},
+		{http.MethodPut, "/access/v1/pip/replaceAll", s.handleReplaceAllPIPs},
+		{http.MethodDelete, pipDeletePath, s.handleDeletePIP},
 		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
 		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
 		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
@@ -216,6 +225,54 @@ func (s *Server) handlePutDomainPIPs(c fiber.Ctx) error {
 	return answerJSON(c, http.StatusCreated, stored)
 }
 
+// handlePostDomainPIPs creates PIP declarations for a domain that currently has
+// none, answering 409 with no body when the domain already holds PIPs, or 201
+// with the domain's declarations as GET domainPIPs reads them.
+func (s *Server) handlePostDomainPIPs(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.PIPBody, maxStoredNumber)
+	pips, formatErrs := model.ReadPIPs(raw, domain)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	stored, conflict, errs, err := s.st.createDomainPIPs(c.Context(), tenant, domain, pips)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if conflict {
+		return answerEmpty(c, http.StatusConflict)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusCreated, stored)
+}
+
+// handleDeleteDomainPIPs deletes every PIP declaration of the domain, answering
+// 404 with no body when the domain has none, or 200 with no body once the
+// transaction has committed.
+func (s *Server) handleDeleteDomainPIPs(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
+	if !ok {
+		return err
+	}
+	found, err := s.st.deleteDomainPIPs(c.Context(), tenant, domain)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if !found {
+		return answerEmpty(c, http.StatusNotFound)
+	}
+	return answerEmpty(c, http.StatusOK)
+}
+
 // Policy-set API.
 
 // tenantOnly returns the tenant of the request of c, or answers 400 and
@@ -312,6 +369,99 @@ func (s *Server) handleDeletePolicySet(c fiber.Ctx) error {
 	}
 	if !found {
 		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	return answerEmpty(c, http.StatusOK)
+}
+
+// PIP API.
+
+// handleImportPIPs upserts the PIP declarations of the body into the tenant by
+// name and answers 200 with the stored declarations in request order once the
+// transaction has committed.
+func (s *Server) handleImportPIPs(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.PIPBody, maxStoredNumber)
+	pips, formatErrs := model.ReadImportedPIPs(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	imported, errs, err := s.st.importPIPs(c.Context(), tenant, pips)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, imported)
+}
+
+// handleExportPIPs answers every PIP declaration of the tenant, sorted by name,
+// without tenantId or MAPPING merging.
+func (s *Server) handleExportPIPs(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	pips, err := s.st.exportPIPs(c.Context(), tenant)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	return answerJSON(c, http.StatusOK, pips)
+}
+
+// handleReplaceAllPIPs atomically replaces every PIP declaration of the tenant
+// with the body and answers 200 with the stored declarations in request order
+// once the transaction has committed.
+func (s *Server) handleReplaceAllPIPs(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.PIPBody, maxStoredNumber)
+	pips, formatErrs := model.ReadImportedPIPs(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	replaced, errs, err := s.st.replaceAllPIPs(c.Context(), tenant, pips)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, replaced)
+}
+
+// handleDeletePIP removes the PIP declaration with the path name from the
+// tenant's configuration and answers 200 with no body whether or not it
+// existed.
+func (s *Server) handleDeletePIP(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	name, err := url.PathUnescape(c.Params("name"))
+	if err != nil {
+		name = c.Params("name")
+	}
+	// Stored PIP names never contain control characters or invalid UTF-8;
+	// short-circuit before PostgreSQL, which rejects NUL bytes in text parameters.
+	if name == "" || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
+		return answerEmpty(c, http.StatusOK)
+	}
+	if err := s.st.deletePIP(c.Context(), tenant, name); err != nil {
+		return s.internalError(c, err)
 	}
 	return answerEmpty(c, http.StatusOK)
 }
@@ -462,6 +612,8 @@ func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 			}
 			if d.domain.Valid {
 				group[k].Domain = &d.domain.String
+			} else {
+				group[k].Domain = nil
 			}
 		}
 		for _, p := range model.MergeMappingPIPs(group) {

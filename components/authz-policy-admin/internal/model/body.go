@@ -73,6 +73,22 @@ const maxDepth = 64
 // maxPIPName is the longest PIP name, in characters, that a write accepts.
 const maxPIPName = 256
 
+// MaxDomainBytes is the longest domain name, in UTF-8 bytes, accepted in a
+// request path or PIP import body.
+const MaxDomainBytes = 128
+
+// ValidDomain reports whether domain is 1 to [MaxDomainBytes] bytes of valid
+// UTF-8 with no control character and no "/", and is neither "." nor "..".
+func ValidDomain(domain string) bool {
+	return len(domain) > 0 &&
+		len(domain) <= MaxDomainBytes &&
+		utf8.ValidString(domain) &&
+		domain != "." &&
+		domain != ".." &&
+		!strings.Contains(domain, "/") &&
+		!strings.ContainsFunc(domain, unicode.IsControl)
+}
+
 // Record is one simplified policy: an element of the body of PUT
 // domainPolicies, and of the response of GET domainPolicies, where component
 // is omitted when absent and every other absent member is written as null.
@@ -377,7 +393,7 @@ func checkSubject(r *Record) []string {
 // removes Unicode white space.
 func blankOrSpace(c rune) bool { return c <= ' ' || unicode.IsSpace(c) }
 
-// ReadPIPs reads the body of PUT domainPIPs: a JSON array of PIP
+// ReadPIPs reads the body of PUT or POST domainPIPs: a JSON array of PIP
 // declarations. It returns the declarations in body order, each with domain
 // set to domain, or every error it finds in the body, never both. Before
 // returning, it applies defaults and type-specific normalization and replaces
@@ -401,18 +417,32 @@ func blankOrSpace(c rune) bool { return c <= ' ' || unicode.IsSpace(c) }
 // mapping names to objects of string arrays, timeoutSeconds and cachePeriod a
 // JSON integer without a fraction or an exponent, cacheable and deprecated
 // booleans, and the other named members strings, except defaultValue, body,
-// and response, which may hold any JSON. A name two
-// declarations share gives [DuplicateElement]. The errors of a declaration
-// whose name is a string of at most 256 characters carry that name as their
-// element.
+// and response, which may hold any JSON. A name two declarations share gives
+// [DuplicateElement]. The errors of a declaration whose name is a string of at
+// most 256 characters carry that name as their element.
 func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
+	return readPIPs(body, &domain)
+}
+
+// ReadImportedPIPs reads the body of POST /access/v1/pip/import or PUT
+// /access/v1/pip/replaceAll: a JSON array of PIP declarations, applying the
+// same format, default, normalization, and duplicate-name rules as [ReadPIPs].
+//
+// Unlike [ReadPIPs], each declaration's domain comes from its own domain
+// member: absent, null, or "" stores a declaration without a domain (nil), and
+// any non-empty domain must satisfy [ValidDomain] verbatim without whitespace
+// normalization.
+func ReadImportedPIPs(body []byte) ([]PIP, []Error) {
+	return readPIPs(body, nil)
+}
+
+func readPIPs(body []byte, pathDomain *string) ([]PIP, []Error) {
 	elements, errs := readArray(body)
 	pips := make([]PIP, len(elements))
 	first := map[string]int{}
 	for i, raw := range elements {
 		e := recordErrors{record: i}
-		readPIP(raw, &pips[i], &e)
-		pips[i].Domain = &domain
+		readPIP(raw, &pips[i], &e, pathDomain)
 		if len(e.texts) == 0 {
 			normalizePIP(&pips[i])
 			if f, ok := first[pips[i].Name]; ok {
@@ -430,7 +460,7 @@ func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
 	return pips, nil
 }
 
-func readPIP(raw json.RawMessage, p *PIP, e *recordErrors) {
+func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, pathDomain *string) {
 	members, ok := object(raw)
 	if !ok {
 		e.add("the record is not a JSON object")
@@ -463,7 +493,17 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors) {
 		*s.field = normalizeStringPtr(pointer(members, s.name, e, asString))
 	}
 	p.Deprecated = pointer(members, "deprecated", e, asBool)
-	pointer(members, "domain", e, asString)
+	rawDomain := pointer(members, "domain", e, asString)
+	if pathDomain != nil {
+		d := *pathDomain
+		p.Domain = &d
+	} else if rawDomain != nil && *rawDomain != "" {
+		if !ValidDomain(*rawDomain) {
+			e.add("domain must be 1 to %d bytes of UTF-8 with no control characters or slashes, and not \".\" or \"..\"", MaxDomainBytes)
+		} else {
+			p.Domain = rawDomain
+		}
+	}
 	for _, a := range []struct {
 		name  string
 		field *json.RawMessage

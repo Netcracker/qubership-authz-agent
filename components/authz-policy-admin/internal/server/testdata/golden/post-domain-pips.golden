@@ -1,0 +1,6 @@
+HTTP 201
+Content-Length: 115
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"name":"subject.created","pipType":"TOKEN","type":"UUID","domain":"created","claim":"created","cacheable":false}]

@@ -24,11 +24,13 @@ the contract test of `internal/server` checks the service's answers against it. 
 These paths are those of the existing service, so callers that already load policies there work unchanged.
 
 ```text
-GET  /access/v1/simplifiedPolicies/domainPolicies/{domainName}
-PUT  /access/v1/simplifiedPolicies/domainPolicies/{domainName}
+GET    /access/v1/simplifiedPolicies/domainPolicies/{domainName}
+PUT    /access/v1/simplifiedPolicies/domainPolicies/{domainName}
 
-GET  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
-PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
+GET    /access/v1/simplifiedPolicies/domainPIPs/{domainName}
+PUT    /access/v1/simplifiedPolicies/domainPIPs/{domainName}
+POST   /access/v1/simplifiedPolicies/domainPIPs/{domainName}
+DELETE /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 ```
 
 Each request reads and writes one tenant: the query parameter `tenant_id` where it is not empty, else the header
@@ -52,17 +54,22 @@ Each request reads and writes one tenant: the query parameter `tenant_id` where 
 - `PUT .../domainPIPs/{domainName}` takes a JSON array of PIP declarations, normalizes defaults (`pipType`, `type`,
   `cacheable`, `cachePeriod`, `httpMethod`) as specified in [`api/openapi.yaml`](api/openapi.yaml), stores each in the
   domain of the path, and answers 201 with the declarations of the domain as the next `GET` returns them.
+- `POST .../domainPIPs/{domainName}` creates PIP declarations for a domain that currently has none. It applies the same
+  body validation and defaults as `PUT .../domainPIPs/{domainName}`, answers 409 with no body when the domain already
+  holds any PIP declaration, and otherwise stores them and answers 201 with the domain's declarations.
+- `DELETE .../domainPIPs/{domainName}` deletes every PIP declaration of the domain (leaving other domains, domainless
+  PIPs, and policy sets untouched) and answers 200 with no body, or 404 with no body when the domain has none.
 - `GET .../domainPIPs/{domainName}` returns the declarations of the domain in the byte order of their names, or 404
   with no body when the domain has none.
 
-Before storing, both `PUT` routes replace non-space whitespace (`\n`, `\r`, `\t`, and other Unicode whitespace) with an
-ASCII space in string values, and validate every member's JSON type strictly without converting between types. A `PUT`
-keeps the members it does not know that the stored policy set, policy, rule, or declaration of the same ID or name
-held; it drops the unknown members the body sends. A `PUT` that leaves the stored values as they are changes nothing
-that v3 serves, its time included.
+Before storing, the domain `PUT` and `POST` write routes replace non-space whitespace (`\n`, `\r`, `\t`, and other
+Unicode whitespace) with an ASCII space in string values, and validate every member's JSON type strictly without
+converting between types. A `PUT` keeps the members it does not know that the stored policy set, policy, rule, or
+declaration of the same ID or name held; domain writes drop unknown members the body sends. A write that leaves the
+stored values as they are changes nothing that v3 serves, its time included.
 
-A `PUT` that breaks a validation rule answers 400 and stores nothing. The `errors` of the answer hold every error
-reported for the write, with the code `ELEMENT_UNREADABLE`, `FORM_NOT_EXECUTABLE`, `PIP_NOT_DECLARED`,
+A domain `PUT` or `POST` that breaks a validation rule answers 400 and stores nothing. The `errors` of the answer hold
+every error reported for the write, with the code `ELEMENT_UNREADABLE`, `FORM_NOT_EXECUTABLE`, `PIP_NOT_DECLARED`,
 `DUPLICATE_ELEMENT`, `FORMAT_INVALID`, or `LIMIT_EXCEEDED`, and the ID of the policy set, policy, or rule, or the name
 of the declaration in `element` where the error concerns one. A record-level error without `element` names the record
 by its index in the body, as in `record 0: reason: the object has two members of this name`; whole-body errors and
@@ -72,7 +79,7 @@ declarations before policy sets that reference them. A write is refused when:
 - a record lacks a required member, holds a member of the wrong type, or has an `id` that is not a UUID;
 - two records build one ID, or two declarations share a name;
 - a policy set, policy, or rule the `PUT` writes has the ID of one of the same kind that another policy set of the
-  tenant holds, or a declaration's name is declared in another domain of the tenant;
+  tenant holds, or a declaration's name is declared in another domain of the tenant or without a domain;
 - a string holds `\u0000` or a `\u` escape of a lone surrogate, an object holds two members of one name, or a number
   is one PostgreSQL `numeric` refuses or takes more than 64 characters in the form PostgreSQL stores;
 - a written policy set or PIP declaration fails or is isolated by the policy reader (`ELEMENT_UNREADABLE`), carries an
@@ -89,9 +96,10 @@ declarations before policy sets that reference them. A write is refused when:
 A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, or installation limits. Removing
 or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
 
-A `PUT` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
+A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
-array, with the exceptions that [`api/openapi.yaml`](api/openapi.yaml) names.
+array, except the empty-body 404/409 responses on `domainPIPs` and the 501/431 responses that
+[`api/openapi.yaml`](api/openapi.yaml) names.
 
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
@@ -136,6 +144,37 @@ All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) 
 `POST /access/v1/config/import`.
 A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
 by content, duplicate, tenant-size, or installation limits.
+
+### PIP API (northbound, for tenant-wide PIP declarations)
+
+These routes manage domain-scoped and domainless PIP declarations for one tenant, selected by `tenant_id`, `Tenant`, or
+the default tenant under the same rules as the simplified-policy API:
+
+```text
+POST   /access/v1/pip/import
+GET    /access/v1/pip/export
+PUT    /access/v1/pip/replaceAll
+DELETE /access/v1/pip/delete/{name}
+```
+
+- `POST /access/v1/pip/import` takes a JSON array of PIP declarations (up to 10 MiB, `Content-Type: application/json`,
+  no `Content-Encoding` other than `identity`). Each element upserts by `name` within the tenant (replacing any stored
+  declaration of that name and updating or clearing its `domain`), preserves stored unknown keys, and preserves stored
+  `productMapping` on `MAPPING` declarations that omit `productMapping` or send `null`. `domain` is optional: absent,
+  `null`, or `""` stores a domainless PIP; a non-empty `domain` must satisfy the domain rules verbatim without
+  whitespace normalization. Answers 200 with the stored declarations in request order, without `tenantId`.
+- `GET /access/v1/pip/export` returns every PIP declaration of the tenant (domain-scoped and domainless) in byte order
+  of `name`, without `tenantId` and without merging `MAPPING` declarations (`[]` when none).
+- `PUT /access/v1/pip/replaceAll` atomically replaces every PIP declaration of the tenant with the body (keeping stored
+  unknown keys for matching names, without inheriting `productMapping`), and answers 200 with the stored declarations in
+  request order, without `tenantId`. A write that only removes declarations (including `[]`) is not refused by reader,
+  semantic, tenant-size, or installation limits.
+- `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
+  policy sets untouched) and answers 200 with no body whether or not it existed.
+
+All PIP format, uniqueness, reader, semantic, and limit rules of [`api/openapi.yaml`](api/openapi.yaml) apply to
+`POST /access/v1/pip/import` and `PUT /access/v1/pip/replaceAll`. Removing or replacing a PIP declaration is never
+refused because a stored policy set reads it.
 
 ### v3 config export (southbound, read by the agent's pull loop)
 
@@ -318,7 +357,7 @@ ADR-0112 R18, are defined in their owning ADRs):
 | --- | --- | --- | --- |
 | Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
 | Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/server/tenant.go`) | Maximum UTF-8 byte length of a selected `tenant_id` query parameter or `Tenant` header; longer selectors answer 400 `FORMAT_INVALID` |
-| Domain name length | `128 bytes` | `maxDomainBytes` (`internal/server/model_store.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter; longer names answer 400 with an empty `errors` array |
+| Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter (longer names answer 400 with an empty `errors` array) or of a non-empty `domain` field in PIP import/replaceAll (longer names answer 400 `FORMAT_INVALID`) |
 | Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
 | PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
 | PIP JSONPath length | `256 characters` | `maxPIPJSONPathChars` (`internal/validate/pip.go`) | Maximum Unicode character length of `jsonPath` on a `GENERAL` `type: JSON` PIP declaration; longer expressions answer 400 `FORMAT_INVALID` |
@@ -348,6 +387,7 @@ the agent at it directly.  `authz-policy-admin` is then not needed.
 
 `authz-policy-admin` implements only the subset of the API that the agent and
 its test suites use: the simplified-policy upload paths, the policy-set
-import/export/clear/delete paths, and the v3 export paths.  It does not
-implement POST / PATCH / DELETE on the PIP path (those return 405), nor any
-other management or tenant-management surface.
+import/export/clear/delete paths, the PIP import/export/replaceAll/delete
+paths, and the v3 export paths.  It returns 405 on `PATCH` for `domainPIPs`, on
+`POST`/`PATCH`/`DELETE` for `domainPolicies`, and does not implement any other
+management or tenant-management surface.

@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 93
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"name":"subject.replaced","pipType":"TOKEN","type":"UUID","claim":"rep","cacheable":false}]

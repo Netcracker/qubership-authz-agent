@@ -22,10 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/uptrace/bun"
 
@@ -33,21 +30,10 @@ import (
 	"authz-agent/components/authz-policy-admin/internal/validate"
 )
 
-// maxDomainBytes is the longest domain name, in bytes, accepted in a request path.
-const maxDomainBytes = 128
-
 // validDomain reports whether domain may appear as `{domainName}` in a request
-// path: 1 to 128 bytes of valid UTF-8 with no control character and no slash,
-// and not "." or "..". A name outside this rule is refused rather than changed
-// into a name the caller did not send.
+// path, delegating to [model.ValidDomain].
 func validDomain(domain string) bool {
-	return len(domain) > 0 &&
-		len(domain) <= maxDomainBytes &&
-		utf8.ValidString(domain) &&
-		domain != "." &&
-		domain != ".." &&
-		!strings.Contains(domain, "/") &&
-		!strings.ContainsFunc(domain, unicode.IsControl)
+	return model.ValidDomain(domain)
 }
 
 // Open returns the pool the store runs a query or a transaction on. The store
@@ -233,6 +219,13 @@ func effectivePIPType(p *model.PIP) string {
 		return "GENERAL"
 	}
 	return *p.PipType
+}
+
+func pipDomainCol(p *model.PIP) sql.NullString {
+	if p.Domain == nil || *p.Domain == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *p.Domain, Valid: true}
 }
 
 // document returns the canonical JSON bytes the database stores for v:
@@ -870,6 +863,464 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 		return err
 	})
 	return out, errs, err
+}
+
+// createDomainPIPs inserts next as the PIP declarations of domain of tenant
+// when the domain currently holds none (POST domainPIPs). It reports conflict
+// true and changes nothing when the domain already holds at least one PIP.
+func (s *store) createDomainPIPs(ctx context.Context, tenant, domain string, next []model.PIP) ([]model.PIP, bool,
+	[]model.Error, error) {
+	var out []model.PIP
+	conflict := false
+	errs, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		storedPIPs, err := readAllPIPs(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		storedSets, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		otherDomain := make(map[string]sql.NullString, len(storedPIPs))
+		for _, r := range storedPIPs {
+			if r.domain.Valid && r.domain.String == domain {
+				conflict = true
+				return nil
+			}
+			otherDomain[r.name] = r.domain
+		}
+		docs := make([][]byte, len(next))
+		var nextPIPsBytes int64
+		for i := range next {
+			if docs[i], err = document(next[i]); err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+			}
+			nextPIPsBytes += int64(len(docs[i]))
+		}
+		var refused []model.Error
+		for _, p := range next {
+			d, taken := otherDomain[p.Name]
+			if !taken {
+				continue
+			}
+			where := "without a domain"
+			if d.Valid {
+				where = fmt.Sprintf("in the domain %q", d.String)
+			}
+			refused = append(refused, model.Error{Code: model.DuplicateElement, Element: p.Name, Record: -1,
+				Text: "a PIP declaration with this name is stored " + where})
+		}
+		allPIPs := make(map[string]string, len(storedPIPs)+len(next))
+		for i := range storedPIPs {
+			allPIPs[storedPIPs[i].name] = effectivePIPType(&storedPIPs[i].pip)
+		}
+		for i := range next {
+			if _, taken := otherDomain[next[i].Name]; !taken {
+				allPIPs[next[i].Name] = effectivePIPType(&next[i])
+			}
+		}
+		refused = append(refused, validate.PIPs(tenant, next, allPIPs)...)
+
+		setsUsage := storedSetsUsage(storedSets)
+		oldPIPsUsage := storedPIPsUsage(storedPIPs)
+		newPIPsUsage := validate.Usage{
+			Bytes:    oldPIPsUsage.Bytes + nextPIPsBytes,
+			Elements: oldPIPsUsage.Elements + int64(len(next)),
+		}
+		beforeTenant := validate.Usage{
+			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
+			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		}
+		afterTenant := validate.Usage{
+			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
+			Elements: setsUsage.Elements + newPIPsUsage.Elements,
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes + nextPIPsBytes,
+			Elements: beforeTotal.Elements + int64(len(next)),
+		}
+		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, len(next) == 0)...)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+		if len(next) > 0 {
+			for i := range next {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+					VALUES ($1, $2, $3, $4::jsonb)`, tenant, next[i].Name, domain, string(docs[i])); err != nil {
+					return fmt.Errorf("writing the PIP declaration %q: %w", next[i].Name, err)
+				}
+			}
+			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+				return err
+			}
+			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+				return err
+			}
+		}
+		out, err = domainPIPs(ctx, tx, tenant, domain)
+		return err
+	})
+	return out, conflict, errs, err
+}
+
+// deleteDomainPIPs deletes every PIP declaration of domain of tenant (DELETE
+// domainPIPs) and reports whether any existed.
+func (s *store) deleteDomainPIPs(ctx context.Context, tenant, domain string) (bool, error) {
+	found := false
+	_, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		rows, err := tx.QueryContext(ctx, `SELECT document::text FROM pips WHERE tenant = $1 AND domain = $2`,
+			tenant, domain)
+		if err != nil {
+			return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+		}
+		var removedBytes int64
+		var removedElements int64
+		for rows.Next() {
+			var doc []byte
+			if err := rows.Scan(&doc); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+			}
+			canon, err := model.Canonical(doc)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+			}
+			removedBytes += int64(len(canon))
+			removedElements++
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("reading the PIP declarations of domain %q: %w", domain, err)
+		}
+		_ = rows.Close()
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		if removedElements == 0 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND domain = $2`, tenant, domain); err != nil {
+			return fmt.Errorf("removing the PIP declarations of domain %q: %w", domain, err)
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes - removedBytes,
+			Elements: beforeTotal.Elements - removedElements,
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		found = true
+		return bumpRevision(ctx, tx, collectionPIPs)
+	})
+	return found, err
+}
+
+// exportPIPs returns every PIP declaration of tenant, domain-scoped and
+// domainless, in byte order of name, as an empty non-nil slice when none exist.
+func (s *store) exportPIPs(ctx context.Context, tenant string) ([]model.PIP, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.DB.QueryContext(ctx, `SELECT domain, document::text FROM pips WHERE tenant = $1
+		ORDER BY name COLLATE "C"`, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("reading the PIP declarations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []model.PIP{}
+	for rows.Next() {
+		var d sql.NullString
+		var doc []byte
+		var pip model.PIP
+		if err := rows.Scan(&d, &doc); err != nil {
+			return nil, fmt.Errorf("reading the PIP declarations: %w", err)
+		}
+		if err := json.Unmarshal(doc, &pip); err != nil {
+			return nil, fmt.Errorf("reading a PIP declaration: %w", err)
+		}
+		if d.Valid {
+			pip.Domain = &d.String
+		} else {
+			pip.Domain = nil
+		}
+		out = append(out, pip)
+	}
+	return out, rows.Err()
+}
+
+// importPIPs upserts incoming into tenant by name (POST /access/v1/pip/import),
+// preserving stored productMapping on MAPPING declarations that omit it and
+// stored unknown keys on replaced declarations, and returns the stored
+// declarations decoded from canonical jsonb in request order.
+func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.PIP) ([]model.PIP, []model.Error, error) {
+	if len(incoming) == 0 {
+		return []model.PIP{}, nil, nil
+	}
+	var out []model.PIP
+	errs, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		storedPIPs, err := readAllPIPs(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		storedSets, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		incomingNames := make(map[string]bool, len(incoming))
+		for i := range incoming {
+			incomingNames[incoming[i].Name] = true
+		}
+		var kept []storedPIP
+		replacedPIPs := make([]model.PIP, 0, len(incoming))
+		replacedByName := make(map[string]storedPIP, len(incoming))
+		for _, r := range storedPIPs {
+			if incomingNames[r.name] {
+				replacedPIPs = append(replacedPIPs, r.pip)
+				replacedByName[r.name] = r
+			} else {
+				kept = append(kept, r)
+			}
+		}
+		for i := range incoming {
+			if effectivePIPType(&incoming[i]) != "MAPPING" || len(incoming[i].ProductMapping) > 0 {
+				continue
+			}
+			if old, ok := replacedByName[incoming[i].Name]; ok &&
+				effectivePIPType(&old.pip) == "MAPPING" && len(old.pip.ProductMapping) > 0 {
+				incoming[i].ProductMapping = bytes.Clone(old.pip.ProductMapping)
+			}
+		}
+		model.CarryUnknownPIPs(replacedPIPs, incoming)
+
+		docs := make([][]byte, len(incoming))
+		domains := make([]sql.NullString, len(incoming))
+		changed := make([]bool, len(incoming))
+		var written []model.PIP
+		var incomingBytes int64
+		for i := range incoming {
+			if docs[i], err = document(incoming[i]); err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
+			}
+			domains[i] = pipDomainCol(&incoming[i])
+			incomingBytes += int64(len(docs[i]))
+			oldRow, existed := replacedByName[incoming[i].Name]
+			if !existed || oldRow.domain != domains[i] || !bytes.Equal(oldRow.canonical, docs[i]) {
+				changed[i] = true
+				written = append(written, incoming[i])
+			}
+		}
+		allPIPs := make(map[string]string, len(kept)+len(incoming))
+		for i := range kept {
+			allPIPs[kept[i].name] = effectivePIPType(&kept[i].pip)
+		}
+		for i := range incoming {
+			allPIPs[incoming[i].Name] = effectivePIPType(&incoming[i])
+		}
+		refused := validate.PIPs(tenant, written, allPIPs)
+
+		setsUsage := storedSetsUsage(storedSets)
+		oldPIPsUsage := storedPIPsUsage(storedPIPs)
+		keptPIPsUsage := storedPIPsUsage(kept)
+		newPIPsUsage := validate.Usage{
+			Bytes:    keptPIPsUsage.Bytes + incomingBytes,
+			Elements: keptPIPsUsage.Elements + int64(len(incoming)),
+		}
+		beforeTenant := validate.Usage{
+			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
+			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		}
+		afterTenant := validate.Usage{
+			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
+			Elements: setsUsage.Elements + newPIPsUsage.Elements,
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
+			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
+		}
+		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, false)...)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		out = make([]model.PIP, len(docs))
+		for i := range docs {
+			if err := json.Unmarshal(docs[i], &out[i]); err != nil {
+				return fmt.Errorf("decoding the PIP declaration %q: %w", incoming[i].Name, err)
+			}
+		}
+		if len(written) == 0 {
+			return nil
+		}
+		for i := range incoming {
+			if !changed[i] {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+				VALUES ($1, $2, $3, $4::jsonb)
+				ON CONFLICT (tenant, name) DO UPDATE
+				SET domain = EXCLUDED.domain, document = EXCLUDED.document`,
+				tenant, incoming[i].Name, domains[i], string(docs[i])); err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
+			}
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		return bumpRevision(ctx, tx, collectionPIPs)
+	})
+	return out, errs, err
+}
+
+// replaceAllPIPs atomically replaces every PIP declaration of tenant with
+// incoming (PUT /access/v1/pip/replaceAll) and returns the stored declarations
+// decoded from canonical jsonb in request order.
+func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []model.PIP) ([]model.PIP, []model.Error, error) {
+	var out []model.PIP
+	errs, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		storedPIPs, err := readAllPIPs(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		storedSets, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		storedList := make([]model.PIP, len(storedPIPs))
+		storedCanonical := make(map[string]string, len(storedPIPs))
+		storedDomain := make(map[string]sql.NullString, len(storedPIPs))
+		for i, r := range storedPIPs {
+			storedList[i] = r.pip
+			storedCanonical[r.name] = string(r.canonical)
+			storedDomain[r.name] = r.domain
+		}
+		model.CarryUnknownPIPs(storedList, incoming)
+
+		docs := make([][]byte, len(incoming))
+		domains := make([]sql.NullString, len(incoming))
+		var written []model.PIP
+		var incomingBytes int64
+		same := len(incoming) == len(storedPIPs)
+		domainMatches := true
+		for i := range incoming {
+			if docs[i], err = document(incoming[i]); err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
+			}
+			domains[i] = pipDomainCol(&incoming[i])
+			incomingBytes += int64(len(docs[i]))
+			oldCanon, existed := storedCanonical[incoming[i].Name]
+			oldDom := storedDomain[incoming[i].Name]
+			if !existed || oldDom != domains[i] || oldCanon != string(docs[i]) {
+				same = false
+				written = append(written, incoming[i])
+			}
+			if !existed || oldDom != domains[i] {
+				domainMatches = false
+			}
+		}
+		removalOnly := domainMatches && model.RemovalOnlyPIPs(storedCanonical, incoming, docs)
+		var refused []model.Error
+		if !removalOnly {
+			allPIPs := make(map[string]string, len(incoming))
+			for i := range incoming {
+				allPIPs[incoming[i].Name] = effectivePIPType(&incoming[i])
+			}
+			refused = append(refused, validate.PIPs(tenant, written, allPIPs)...)
+		}
+
+		setsUsage := storedSetsUsage(storedSets)
+		oldPIPsUsage := storedPIPsUsage(storedPIPs)
+		newPIPsUsage := validate.Usage{
+			Bytes:    incomingBytes,
+			Elements: int64(len(incoming)),
+		}
+		beforeTenant := validate.Usage{
+			Bytes:    setsUsage.Bytes + oldPIPsUsage.Bytes,
+			Elements: setsUsage.Elements + oldPIPsUsage.Elements,
+		}
+		afterTenant := validate.Usage{
+			Bytes:    setsUsage.Bytes + newPIPsUsage.Bytes,
+			Elements: setsUsage.Elements + newPIPsUsage.Elements,
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes + (newPIPsUsage.Bytes - oldPIPsUsage.Bytes),
+			Elements: beforeTotal.Elements + (newPIPsUsage.Elements - oldPIPsUsage.Elements),
+		}
+		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, removalOnly)...)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		out = make([]model.PIP, len(docs))
+		for i := range docs {
+			if err := json.Unmarshal(docs[i], &out[i]); err != nil {
+				return fmt.Errorf("decoding the PIP declaration %q: %w", incoming[i].Name, err)
+			}
+		}
+		if same {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1`, tenant); err != nil {
+			return fmt.Errorf("clearing the PIP declarations of tenant %q: %w", tenant, err)
+		}
+		for i := range incoming {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+				VALUES ($1, $2, $3, $4::jsonb)`, tenant, incoming[i].Name, domains[i], string(docs[i])); err != nil {
+				return fmt.Errorf("writing the PIP declaration %q: %w", incoming[i].Name, err)
+			}
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		return bumpRevision(ctx, tx, collectionPIPs)
+	})
+	return out, errs, err
+}
+
+// deletePIP removes the PIP declaration named name from tenant (DELETE
+// /access/v1/pip/delete/{name}). When absent, it leaves the database and
+// collection revision unchanged.
+func (s *store) deletePIP(ctx context.Context, tenant, name string) error {
+	_, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		var doc []byte
+		err := tx.QueryRowContext(ctx, `SELECT document::text FROM pips WHERE tenant = $1 AND name = $2`,
+			tenant, name).Scan(&doc)
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading the PIP declaration %q: %w", name, err)
+		}
+		canon, err := model.Canonical(doc)
+		if err != nil {
+			return fmt.Errorf("reading the PIP declaration %q: %w", name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND name = $2`, tenant, name); err != nil {
+			return fmt.Errorf("deleting the PIP declaration %q: %w", name, err)
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes - int64(len(canon)),
+			Elements: beforeTotal.Elements - 1,
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		return bumpRevision(ctx, tx, collectionPIPs)
+	})
+	return err
 }
 
 // tenantDocument is one stored document and the tenant it belongs to.
