@@ -77,65 +77,114 @@ type Finding struct {
 // rejects any other tree as a whole.
 func (t *Tree) Unsupported() []Finding {
 	var out []Finding
+	t.VisitUnsupported(0, func(f Finding) bool {
+		out = append(out, f)
+		return true
+	})
+	return out
+}
+
+// VisitUnsupported calls visit for each form of the tree the agent cannot
+// execute yet, in the same order as [Tree.Unsupported], and stops as soon as
+// visit returns false. When maxLabelBytes is positive, each label component
+// (PIP name, simplified domain/component/resourceType, and set/policy/rule ID)
+// is truncated on a UTF-8 rune boundary to at most maxLabelBytes bytes before
+// formatting [Finding.Where].
+func (t *Tree) VisitUnsupported(maxLabelBytes int, visit func(Finding) bool) {
+	emit := visit
+
 	for _, p := range t.PIPs {
 		if p.Unsupported != "" {
-			out = append(out, Finding{Where: fmt.Sprintf("pip %q", p.Name), Form: FormPIPExtension, Text: p.Unsupported})
+			if !emit(Finding{
+				Where: fmt.Sprintf("pip %q", truncateLabel(p.Name, maxLabelBytes)),
+				Form:  FormPIPExtension,
+				Text:  p.Unsupported,
+			}) {
+				return
+			}
 		}
 	}
-	cond := func(where *node, c *Condition) {
+	cond := func(where *node, c *Condition) bool {
 		if c == nil {
-			return
+			return true
 		}
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
 				switch v := a.(type) {
 				case Unsupported:
-					out = append(out, Finding{Where: where.String(), Form: v.Form, Text: v.Text})
+					if !emit(Finding{Where: where.String(), Form: v.Form, Text: v.Text}) {
+						return false
+					}
 				case Compare:
 					for _, o := range []Operand{v.Left, v.Right} {
 						if u, ok := o.(Unsupported); ok {
-							out = append(out, Finding{Where: where.String(), Form: u.Form, Text: u.Text})
+							if !emit(Finding{Where: where.String(), Form: u.Form, Text: u.Text}) {
+								return false
+							}
 						}
 					}
 				}
 			}
 		}
+		return true
 	}
-	groups := labels(t.Simplified, groupLabel)
+
+	groups := labels(t.Simplified, func(g *SimplifiedGroup) string { return groupLabelBounded(g, maxLabelBytes) })
 	for i, g := range t.Simplified {
 		group := (*node)(nil).child(groups[i])
-		policies := labels(g.Policies, simplifiedPolicyLabel)
+		policies := labels(g.Policies, func(p *SimplifiedPolicy) string { return simplifiedPolicyLabelBounded(p, maxLabelBytes) })
 		for j, p := range g.Policies {
-			cond(group.child(policies[j]).child("condition"), p.Condition)
-		}
-	}
-	var set func(here *node, s *PolicySet, iterating bool)
-	set = func(here *node, s *PolicySet, iterating bool) {
-		if s.Iterate != nil && iterating {
-			out = append(out, Finding{Where: here.String(), Form: FormNestedIterate, Text: "iterate var " + s.Iterate.Var})
-		}
-		cond(here.child("target"), s.Target)
-		policies := labels(s.Policies, policyLabel)
-		for i, p := range s.Policies {
-			pp := here.child(policies[i])
-			cond(pp.child("target"), p.Target)
-			rules := labels(p.Rules, ruleLabel)
-			for j, r := range p.Rules {
-				rp := pp.child(rules[j])
-				cond(rp.child("target"), r.Target)
-				cond(rp.child("condition"), r.Condition)
+			if !cond(group.child(policies[j]).child("condition"), p.Condition) {
+				return
 			}
 		}
-		children := labels(s.Sets, setLabel)
+	}
+
+	setLbl := func(s *PolicySet) string { return setLabelBounded(s, maxLabelBytes) }
+	policyLbl := func(p *Policy) string { return policyLabelBounded(p, maxLabelBytes) }
+	ruleLbl := func(r *Rule) string { return ruleLabelBounded(r, maxLabelBytes) }
+
+	var set func(here *node, s *PolicySet, iterating bool) bool
+	set = func(here *node, s *PolicySet, iterating bool) bool {
+		if s.Iterate != nil && iterating {
+			if !emit(Finding{Where: here.String(), Form: FormNestedIterate, Text: "iterate var " + s.Iterate.Var}) {
+				return false
+			}
+		}
+		if !cond(here.child("target"), s.Target) {
+			return false
+		}
+		policies := labels(s.Policies, policyLbl)
+		for i, p := range s.Policies {
+			pp := here.child(policies[i])
+			if !cond(pp.child("target"), p.Target) {
+				return false
+			}
+			rules := labels(p.Rules, ruleLbl)
+			for j, r := range p.Rules {
+				rp := pp.child(rules[j])
+				if !cond(rp.child("target"), r.Target) {
+					return false
+				}
+				if !cond(rp.child("condition"), r.Condition) {
+					return false
+				}
+			}
+		}
+		children := labels(s.Sets, setLbl)
 		for i, c := range s.Sets {
-			set(here.child(children[i]), c, iterating || s.Iterate != nil)
+			if !set(here.child(children[i]), c, iterating || s.Iterate != nil) {
+				return false
+			}
+		}
+		return true
+	}
+	top := labels(t.Sets, setLbl)
+	for i, s := range t.Sets {
+		if !set((*node)(nil).child(top[i]), s, false) {
+			return
 		}
 	}
-	top := labels(t.Sets, setLabel)
-	for i, s := range t.Sets {
-		set((*node)(nil).child(top[i]), s, false)
-	}
-	return out
 }
 
 // labels names each of the sibling nodes by label, and adds the position of a
@@ -155,11 +204,57 @@ func labels[T any](nodes []T, label func(T) string) []string {
 	return out
 }
 
-func groupLabel(g *SimplifiedGroup) string {
-	return fmt.Sprintf("simplified %q/%q/%q", g.Domain, g.Component, g.ResourceType)
+func truncateLabel(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		n := 0
+		for i := range s {
+			if i > maxBytes {
+				break
+			}
+			n = i
+		}
+		return s[:n]
+	}
+	limit := maxBytes - len(ellipsis)
+	n := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		n = i
+	}
+	return s[:n] + ellipsis
 }
 
-func simplifiedPolicyLabel(p *SimplifiedPolicy) string { return fmt.Sprintf("policy %q", p.ID) }
-func setLabel(s *PolicySet) string                     { return fmt.Sprintf("set %q", s.ID) }
-func policyLabel(p *Policy) string                     { return fmt.Sprintf("policy %q", p.ID) }
-func ruleLabel(r *Rule) string                         { return fmt.Sprintf("rule %q", r.ID) }
+func groupLabel(g *SimplifiedGroup) string           { return groupLabelBounded(g, 0) }
+func simplifiedPolicyLabel(p *SimplifiedPolicy) string { return simplifiedPolicyLabelBounded(p, 0) }
+func setLabel(s *PolicySet) string                   { return setLabelBounded(s, 0) }
+func policyLabel(p *Policy) string                   { return policyLabelBounded(p, 0) }
+func ruleLabel(r *Rule) string                       { return ruleLabelBounded(r, 0) }
+
+func groupLabelBounded(g *SimplifiedGroup, maxBytes int) string {
+	return fmt.Sprintf("simplified %q/%q/%q",
+		truncateLabel(g.Domain, maxBytes),
+		truncateLabel(g.Component, maxBytes),
+		truncateLabel(g.ResourceType, maxBytes))
+}
+
+func simplifiedPolicyLabelBounded(p *SimplifiedPolicy, maxBytes int) string {
+	return fmt.Sprintf("policy %q", truncateLabel(p.ID, maxBytes))
+}
+
+func setLabelBounded(s *PolicySet, maxBytes int) string {
+	return fmt.Sprintf("set %q", truncateLabel(s.ID, maxBytes))
+}
+
+func policyLabelBounded(p *Policy, maxBytes int) string {
+	return fmt.Sprintf("policy %q", truncateLabel(p.ID, maxBytes))
+}
+
+func ruleLabelBounded(r *Rule, maxBytes int) string {
+	return fmt.Sprintf("rule %q", truncateLabel(r.ID, maxBytes))
+}

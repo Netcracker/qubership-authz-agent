@@ -35,7 +35,7 @@ func request(t *testing.T, mux http.Handler, method, path, body string, header .
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test")
-	if method == http.MethodPut || (method == http.MethodPost && body != "") {
+	if method == http.MethodPut || ((method == http.MethodPost || method == http.MethodPatch) && body != "") {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for i := 0; i+1 < len(header); i += 2 {

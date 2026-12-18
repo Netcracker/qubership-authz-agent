@@ -161,3 +161,294 @@ func TestNumericNumbersRewritesOnlyNumbers(t *testing.T) {
 		t.Errorf("NumericNumbers(%s) = %s, want %s", in, got, want)
 	}
 }
+
+func TestCheckStorable_SinglePolicySetObjectAndAllDomainsBody(t *testing.T) {
+	cases := []struct {
+		name string
+		kind BodyKind
+		body string
+		want []Error
+	}{
+		{
+			name: "SinglePolicySetBody attributes policySetId with Record -1",
+			kind: SinglePolicySetBody,
+			body: `{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","name":"\u0000"}`,
+			want: []Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", -1, `name: the string holds the escape \u0000`}},
+		},
+		{
+			name: "SinglePolicySetBody duplicate key without policySetId has no record prefix",
+			kind: SinglePolicySetBody,
+			body: `{"a":1,"a":2}`,
+			want: []Error{{FormatInvalid, "", -1, "a: the object has two members of this name"}},
+		},
+		{
+			name: "SinglePolicySetBody top-level array does not split records",
+			kind: SinglePolicySetBody,
+			body: `[{"a":1,"a":2},{"b":1,"b":2}]`,
+			want: []Error{{FormatInvalid, "", -1, "[0].a: the object has two members of this name"}},
+		},
+		{
+			name: "SinglePolicySetBody lone surrogate and oversize numeric",
+			kind: SinglePolicySetBody,
+			body: `{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","x":"\ud800"}`,
+			want: []Error{{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", -1, `x: the string holds a \u escape of a surrogate that is not part of a pair`}},
+		},
+		{
+			name: "ObjectBody single object returns Record -1 with empty Element",
+			kind: ObjectBody,
+			body: `{"target":"x\u0000"}`,
+			want: []Error{{FormatInvalid, "", -1, `target: the string holds the escape \u0000`}},
+		},
+		{
+			name: "ObjectBody top-level array does not split",
+			kind: ObjectBody,
+			body: `[{"a":1,"a":2},{"b":1,"b":2}]`,
+			want: []Error{{FormatInvalid, "", -1, "[0].a: the object has two members of this name"}},
+		},
+		{
+			name: "AllDomainsBody reports errors across domainPolicies and domainPIPs with prefixes and elements",
+			kind: AllDomainsBody,
+			body: `{"domainPolicies":[{"id":"AAAAAAAA-0000-0000-0000-000000000001","reason":"\u0000"},{"x":1,"x":2}],"domainPIPs":[{"name":"subject.a","url":"\u0000"},{"y":1,"y":2}]}`,
+			want: []Error{
+				{FormatInvalid, "aaaaaaaa-0000-0000-0000-000000000001", 0, `reason: the string holds the escape \u0000`},
+				{FormatInvalid, "", 1, "domainPolicies[1]: x: the object has two members of this name"},
+				{FormatInvalid, "subject.a", 0, `url: the string holds the escape \u0000`},
+				{FormatInvalid, "", 1, "domainPIPs[1]: y: the object has two members of this name"},
+			},
+		},
+		{
+			name: "AllDomainsBody preserves top-level member name on extra object and non-array domainPolicies",
+			kind: AllDomainsBody,
+			body: `{"extra":{"a":"\u0000"}}`,
+			want: []Error{{FormatInvalid, "", -1, `extra.a: the string holds the escape \u0000`}},
+		},
+		{
+			name: "AllDomainsBody non-array domainPolicies preserves member name",
+			kind: AllDomainsBody,
+			body: `{"domainPolicies":"\u0000"}`,
+			want: []Error{{FormatInvalid, "", -1, `domainPolicies: the string holds the escape \u0000`}},
+		},
+		{
+			name: "AllDomainsBody top-level duplicate key reported once",
+			kind: AllDomainsBody,
+			body: `{"domainPolicies":[],"domainPolicies":[]}`,
+			want: []Error{{FormatInvalid, "", -1, "domainPolicies: the object has two members of this name"}},
+		},
+		{
+			name: "AllDomainsBody non-object array falls back to single anonymous Record -1 error",
+			kind: AllDomainsBody,
+			body: `[{"a":1,"a":2},{"b":1,"b":2}]`,
+			want: []Error{{FormatInvalid, "", -1, "[0].a: the object has two members of this name"}},
+		},
+		{
+			name: "AllDomainsBody non-object NUL scalar falls back to single anonymous Record -1 error",
+			kind: AllDomainsBody,
+			body: `"\u0000"`,
+			want: []Error{{FormatInvalid, "", -1, `the string holds the escape \u0000`}},
+		},
+		{
+			name: "AllDomainsBody valid non-object has no storable errors",
+			kind: AllDomainsBody,
+			body: `[1,2,3]`,
+			want: nil,
+		},
+		{
+			name: "SinglePolicySetBody valid object returns nil",
+			kind: SinglePolicySetBody,
+			body: `{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","name":"ok"}`,
+			want: nil,
+		},
+		{
+			name: "AllDomainsBody empty object with spaces returns nil",
+			kind: AllDomainsBody,
+			body: ` {   } `,
+			want: nil,
+		},
+		{
+			name: "AllDomainsBody valid extra top-level scalar returns nil",
+			kind: AllDomainsBody,
+			body: `{"extra": 1}`,
+			want: nil,
+		},
+		{
+			name: "AllDomainsBody whitespace around colons and commas scans both arrays",
+			kind: AllDomainsBody,
+			body: `{ "domainPolicies" : [ { "a" : 1 , "a" : 2 } ] , "domainPIPs" : [ { "b" : 1 , "b" : 2 } ] }`,
+			want: []Error{
+				{FormatInvalid, "", 0, "domainPolicies[0]: a: the object has two members of this name"},
+				{FormatInvalid, "", 0, "domainPIPs[0]: b: the object has two members of this name"},
+			},
+		},
+		{
+			name: "AllDomainsBody reports at most one top-level error across multiple invalid top-level members",
+			kind: AllDomainsBody,
+			body: `{"a":"\u0000","b":1,"b":2}`,
+			want: []Error{{FormatInvalid, "", -1, `a: the string holds the escape \u0000`}},
+		},
+		{
+			name: "AllDomainsBody reports NUL escape in top-level member name",
+			kind: AllDomainsBody,
+			body: `{"a\u0000":1}`,
+			want: []Error{{FormatInvalid, "", -1, "a\x00: the member name holds the escape \\u0000"}},
+		},
+		{
+			name: "AllDomainsBody duplicate domainPolicies key does not scan second array",
+			kind: AllDomainsBody,
+			body: `{"domainPolicies":[],"domainPolicies":[{"a":1,"a":2}]}`,
+			want: []Error{{FormatInvalid, "", -1, "domainPolicies: the object has two members of this name"}},
+		},
+		{
+			name: "AllDomainsBody extra top-level array is checked as an anonymous top-level member",
+			kind: AllDomainsBody,
+			body: `{"extra":[{"a":1,"a":2}]}`,
+			want: []Error{{FormatInvalid, "", -1, "extra[0].a: the object has two members of this name"}},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := CheckStorable([]byte(c.body), c.kind, 64)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("CheckStorable(%s, %d) =\n%+v\nwant\n%+v", c.body, c.kind, got, c.want)
+			}
+		})
+	}
+
+	t.Run("AllDomainsBody checks exact entry cap boundary and stops before later members when exceeded", func(t *testing.T) {
+		var exact strings.Builder
+		exact.WriteString(`{"domainPolicies":[`)
+		for i := range maxAllDomainsUploadEntries - 1 {
+			if i > 0 {
+				exact.WriteByte(',')
+			}
+			exact.WriteString(`{}`)
+		}
+		exact.WriteString(`,{"a":1,"a":2}]}`)
+		wantExact := []Error{{
+			Code:   FormatInvalid,
+			Record: maxAllDomainsUploadEntries - 1,
+			Text:   "domainPolicies[49999]: a: the object has two members of this name",
+		}}
+		if got := CheckStorable([]byte(exact.String()), AllDomainsBody, 64); !reflect.DeepEqual(got, wantExact) {
+			t.Errorf("CheckStorable(defect at entry %d) = %+v, want %+v", maxAllDomainsUploadEntries, got, wantExact)
+		}
+
+		// Defect at entry 0 is kept, entry 50001 stops scanning with LimitExceeded, and later top-level defect is not visited.
+		var over strings.Builder
+		over.WriteString(`{"domainPolicies":[{"a":1,"a":2}`)
+		for range maxAllDomainsUploadEntries {
+			over.WriteString(`,{}`)
+		}
+		over.WriteString(`],"extra":"\u0000"}`)
+		wantOver := []Error{
+			{
+				Code:   FormatInvalid,
+				Record: 0,
+				Text:   "domainPolicies[0]: a: the object has two members of this name",
+			},
+			{
+				Code:   LimitExceeded,
+				Record: -1,
+				Text:   "simplified configuration holds more than 50000 entries",
+			},
+		}
+		if got := CheckStorable([]byte(over.String()), AllDomainsBody, 64); !reflect.DeepEqual(got, wantOver) {
+			t.Errorf("CheckStorable(over entry cap with earlier defect and trailing extra) = %+v, want %+v", got, wantOver)
+		}
+	})
+}
+
+func TestCheckStorable_OversizedDuplicateAllDomainsRefused(t *testing.T) {
+	wantLimit := []Error{{
+		Code:   LimitExceeded,
+		Record: -1,
+		Text:   "simplified configuration holds more than 50000 entries",
+	}}
+
+	// Duplicate domainPolicies: first holds 50,001 empty objects, second holds 1 valid policy.
+	var dupPol strings.Builder
+	dupPol.WriteString(`{"domainPolicies":[`)
+	for i := range maxAllDomainsUploadEntries + 1 {
+		if i > 0 {
+			dupPol.WriteByte(',')
+		}
+		dupPol.WriteString(`{}`)
+	}
+	dupPol.WriteString(`],"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`)
+	if got := CheckStorable([]byte(dupPol.String()), AllDomainsBody, 64); !reflect.DeepEqual(got, wantLimit) {
+		t.Errorf("CheckStorable(oversized then valid duplicate domainPolicies) = %+v, want %+v", got, wantLimit)
+	}
+
+	// Combined domainPolicies (25,001) + domainPIPs (25,000) followed by duplicate domainPIPs (1 valid).
+	var combined strings.Builder
+	combined.WriteString(`{"domainPolicies":[`)
+	for i := range 25001 {
+		if i > 0 {
+			combined.WriteByte(',')
+		}
+		combined.WriteString(`{}`)
+	}
+	combined.WriteString(`],"domainPIPs":[`)
+	for i := range 25000 {
+		if i > 0 {
+			combined.WriteByte(',')
+		}
+		combined.WriteString(`{}`)
+	}
+	combined.WriteString(`],"domainPIPs":[{"domain":"d1","name":"subject.ok","pipType":"TOKEN","claim":"c"}]}`)
+	if got := CheckStorable([]byte(combined.String()), AllDomainsBody, 64); !reflect.DeepEqual(got, wantLimit) {
+		t.Errorf("CheckStorable(combined oversized + duplicate domainPIPs) = %+v, want %+v", got, wantLimit)
+	}
+
+	// Positive control: exactly 50,000 valid entries produces no LimitExceeded.
+	var okCap strings.Builder
+	okCap.WriteString(`{"domainPolicies":[`)
+	for i := range maxAllDomainsUploadEntries {
+		if i > 0 {
+			okCap.WriteByte(',')
+		}
+		okCap.WriteString(`{}`)
+	}
+	okCap.WriteString(`]}`)
+	if got := CheckStorable([]byte(okCap.String()), AllDomainsBody, 64); len(got) != 0 {
+		t.Errorf("CheckStorable(exact %d entries) = %+v, want nil", maxAllDomainsUploadEntries, got)
+	}
+
+	// Three domainPolicies members [1, 50001, 1]: duplicate middle array still enforces entry cap (FORMAT_INVALID + LIMIT_EXCEEDED).
+	var midOver strings.Builder
+	midOver.WriteString(`{"domainPolicies":[{}],"domainPolicies":[`)
+	for i := range maxAllDomainsUploadEntries + 1 {
+		if i > 0 {
+			midOver.WriteByte(',')
+		}
+		midOver.WriteString(`{}`)
+	}
+	midOver.WriteString(`],"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`)
+	wantDupAndLimit := []Error{
+		{Code: FormatInvalid, Record: -1, Text: "domainPolicies: the object has two members of this name"},
+		{Code: LimitExceeded, Record: -1, Text: "simplified configuration holds more than 50000 entries"},
+	}
+	if got := CheckStorable([]byte(midOver.String()), AllDomainsBody, 64); !reflect.DeepEqual(got, wantDupAndLimit) {
+		t.Errorf("CheckStorable([1, 50001, 1] duplicate domainPolicies) = %+v, want %+v", got, wantDupAndLimit)
+	}
+
+	// Combined across duplicate occurrences: first 25,001 + duplicate 25,000 -> FORMAT_INVALID + LIMIT_EXCEEDED.
+	var dupCombined strings.Builder
+	dupCombined.WriteString(`{"domainPolicies":[`)
+	for i := range 25001 {
+		if i > 0 {
+			dupCombined.WriteByte(',')
+		}
+		dupCombined.WriteString(`{}`)
+	}
+	dupCombined.WriteString(`],"domainPolicies":[`)
+	for i := range 25000 {
+		if i > 0 {
+			dupCombined.WriteByte(',')
+		}
+		dupCombined.WriteString(`{}`)
+	}
+	dupCombined.WriteString(`]}`)
+	if got := CheckStorable([]byte(dupCombined.String()), AllDomainsBody, 64); !reflect.DeepEqual(got, wantDupAndLimit) {
+		t.Errorf("CheckStorable(25001 + dup 25000 domainPolicies) = %+v, want %+v", got, wantDupAndLimit)
+	}
+}

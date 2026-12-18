@@ -1,0 +1,6 @@
+HTTP 404
+Content-Length: 69
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"Policy set with id=not-a-uuid doesn't exist","errors":[]}

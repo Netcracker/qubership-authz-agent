@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -62,7 +61,9 @@ type Error struct {
 	// from zero, or -1 when the error is about the whole body.
 	Record int
 	// Text says what is wrong. When the error is about one record and has no
-	// Element, the text starts with "record <Record>: ".
+	// Element, the text starts with "record <Record>: " (or
+	// "domainPolicies[<Record>]: " / "domainPIPs[<Record>]: " on allDomains
+	// bodies).
 	Text string
 }
 
@@ -73,9 +74,62 @@ const maxDepth = 64
 // maxPIPName is the longest PIP name, in characters, that a write accepts.
 const maxPIPName = 256
 
-// MaxDomainBytes is the longest domain name, in UTF-8 bytes, accepted in a
-// request path or PIP import body.
+// MaxDomainBytes is the longest domain name, in UTF-8 bytes, accepted in
+// request path and query parameters, PIP import/replaceAll, allDomains, and
+// POST /access/v1/policySets bodies.
 const MaxDomainBytes = 128
+
+// maxAllDomainsUploadEntries is the maximum combined number of entries across
+// domainPolicies and domainPIPs accepted in one PUT
+// /access/v1/simplifiedPolicies/allDomains request.
+const maxAllDomainsUploadEntries = 50000
+
+// DefaultDomain is the domain assigned to domainPolicies and domainPIPs
+// entries whose domain is absent, null, or blank in PUT
+// /access/v1/simplifiedPolicies/allDomains.
+const DefaultDomain = "default"
+
+// DomainRecord is one element of domainPolicies in PUT
+// /access/v1/simplifiedPolicies/allDomains.
+type DomainRecord struct {
+	Domain string `json:"domain,omitempty"`
+	Record
+}
+
+// AllDomainsUpload is the parsed body of PUT
+// /access/v1/simplifiedPolicies/allDomains.
+type AllDomainsUpload struct {
+	DomainPolicies []DomainRecord
+	DomainPIPs     []PIP
+}
+
+// AllDomainsPolicy is one element of domainPolicies in GET
+// /access/v1/simplifiedPolicies/allDomains. Unlike [Record], optional absent
+// scalar and object fields are omitted, allowM2MAccess and
+// applicableForFrontend are booleans (never null), and roles and
+// serviceAccounts are non-nil arrays (empty [] when absent).
+type AllDomainsPolicy struct {
+	Domain                string      `json:"domain,omitempty"`
+	Component             *string     `json:"component,omitempty"`
+	Reason                *string     `json:"reason,omitempty"`
+	ResourceType          string      `json:"resourceType"`
+	Operation             string      `json:"operation"`
+	Condition             *string     `json:"condition,omitempty"`
+	RSQLPredicate         *string     `json:"rsqlPredicate,omitempty"`
+	Roles                 []string    `json:"roles"`
+	ApplicableForFrontend bool        `json:"applicableForFrontend"`
+	ID                    string      `json:"id"`
+	AllowM2MAccess        bool        `json:"allowM2MAccess"`
+	ServiceAccounts       []string    `json:"serviceAccounts"`
+	Predicates            *Predicates `json:"predicates,omitempty"`
+}
+
+// AllDomainsConfig is the response body of GET
+// /access/v1/simplifiedPolicies/allDomains.
+type AllDomainsConfig struct {
+	DomainPolicies []AllDomainsPolicy `json:"domainPolicies,omitempty"`
+	DomainPIPs     []PIP              `json:"domainPIPs,omitempty"`
+}
 
 // ValidDomain reports whether domain is 1 to [MaxDomainBytes] bytes of valid
 // UTF-8 with no control character and no "/", and is neither "." nor "..".
@@ -175,6 +229,7 @@ func ReadPolicies(body []byte) ([]Record, []Error) {
 // recordErrors collects the format errors of one record.
 type recordErrors struct {
 	record  int
+	prefix  string
 	element string
 	texts   []string
 }
@@ -186,8 +241,12 @@ func (e *recordErrors) add(format string, args ...any) {
 func (e *recordErrors) errors() []Error {
 	out := make([]Error, 0, len(e.texts))
 	for _, text := range e.texts {
-		if e.element == "" {
-			text = fmt.Sprintf("record %d: %s", e.record, text)
+		if e.element == "" && e.record >= 0 {
+			if e.prefix != "" {
+				text = fmt.Sprintf("%s[%d]: %s", e.prefix, e.record, text)
+			} else {
+				text = fmt.Sprintf("record %d: %s", e.record, text)
+			}
 		}
 		out = append(out, Error{Code: FormatInvalid, Element: e.element, Record: e.record, Text: text})
 	}
@@ -200,6 +259,10 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 		e.add("the record is not a JSON object")
 		return
 	}
+	readRecordMembers(members, r, e)
+}
+
+func readRecordMembers(members map[string]json.RawMessage, r *Record, e *recordErrors) {
 	e.element = recordElement(members)
 	if v, ok := member(members, "id", e, asString); ok {
 		if id := strings.ToLower(v); uuidForm.MatchString(id) {
@@ -227,10 +290,11 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 	r.ResourceType, resourceTypeOK = required(members, "resourceType", e)
 	r.Operation, operationOK = required(members, "operation", e)
 	before := len(e.texts)
-	r.Roles = normalizeStrings(optional(members, "roles", e, asStrings))
-	r.ServiceAccounts = normalizeStrings(optional(members, "serviceAccounts", e, asStrings))
+	var rolesOK, accountsOK bool
+	r.Roles, rolesOK = readSubjectList(members, "roles", e)
+	r.ServiceAccounts, accountsOK = readSubjectList(members, "serviceAccounts", e)
 	r.AllowM2MAccess = pointer(members, "allowM2MAccess", e, asBool)
-	subjectRead := len(e.texts) == before
+	subjectRead := rolesOK && accountsOK && len(e.texts) == before
 	r.Condition = normalizeStringPtr(pointer(members, "condition", e, asString))
 	r.RSQLPredicate = normalizeStringPtr(pointer(members, "rsqlPredicate", e, asString))
 	r.Reason = normalizeStringPtr(pointer(members, "reason", e, asString))
@@ -260,10 +324,76 @@ func readRecord(raw json.RawMessage, r *Record, e *recordErrors) {
 		e.add("%s", text)
 	}
 	if subjectRead {
-		for _, text := range checkSubject(r) {
-			e.add("%s", text)
+		m2m := r.AllowM2MAccess != nil && *r.AllowM2MAccess
+		if len(r.Roles) == 0 && len(r.ServiceAccounts) == 0 && !m2m {
+			e.add("the record names no subject: roles and serviceAccounts are empty " +
+				"and allowM2MAccess is not true")
 		}
 	}
+}
+
+// readSubjectList validates a roles or serviceAccounts JSON string array in
+// Pass 1 without allocating []string, applying whitespace normalization before
+// checking the subject rules, and materializes []string in Pass 2 only when
+// every element is valid.
+func readSubjectList(members map[string]json.RawMessage, name string, e *recordErrors) ([]string, bool) {
+	raw, ok := members[name]
+	if !ok || isNull(raw) {
+		return nil, true
+	}
+	count := 0
+	typeErr := false
+	valErr := ""
+	isArray, _ := scanJSONArrayElements(raw, func(elem []byte) bool {
+		trimmed := bytes.TrimSpace(elem)
+		if len(trimmed) == 0 || trimmed[0] != '"' {
+			typeErr = true
+			return false
+		}
+		var s string
+		if json.Unmarshal(trimmed, &s) != nil {
+			typeErr = true
+			return false
+		}
+		if msg := checkSubjectValue(name, count, normalizeWhitespace(s)); msg != "" {
+			valErr = msg
+			return false
+		}
+		count++
+		return true
+	})
+	if !isArray || typeErr {
+		e.add("%s must be %s", name, asStrings.name)
+		return nil, false
+	}
+	if valErr != "" {
+		e.add("%s", valErr)
+		return nil, false
+	}
+	out := make([]string, 0, count)
+	scanJSONArrayElements(raw, func(elem []byte) bool {
+		var s string
+		_ = json.Unmarshal(bytes.TrimSpace(elem), &s)
+		out = append(out, normalizeWhitespace(s))
+		return true
+	})
+	return out, true
+}
+
+func checkSubjectValue(name string, idx int, v string) string {
+	place := fmt.Sprintf("%s[%d]", name, idx)
+	switch {
+	case strings.TrimFunc(v, blankOrSpace) == "":
+		return place + " is empty or holds only white space and control characters"
+	case strings.Contains(v, "'"):
+		return place + ` holds "'"`
+	case strings.Contains(v, " OR "):
+		return place + ` holds " OR "`
+	case strings.Count(v, "(") != strings.Count(v, ")"):
+		return fmt.Sprintf(`%s holds %d "(" and %d ")"`, place,
+			strings.Count(v, "("), strings.Count(v, ")"))
+	}
+	return ""
 }
 
 // maxIDElement is the longest id that is not a UUID, in characters, that an
@@ -367,17 +497,8 @@ func checkSubject(r *Record) []string {
 		values []string
 	}{{"roles", r.Roles}, {"serviceAccounts", r.ServiceAccounts}} {
 		for i, v := range list.values {
-			place := fmt.Sprintf("%s[%d]", list.name, i)
-			switch {
-			case strings.TrimFunc(v, blankOrSpace) == "":
-				texts = append(texts, place+" is empty or holds only white space and control characters")
-			case strings.Contains(v, "'"):
-				texts = append(texts, place+` holds "'"`)
-			case strings.Contains(v, " OR "):
-				texts = append(texts, place+` holds " OR "`)
-			case strings.Count(v, "(") != strings.Count(v, ")"):
-				texts = append(texts, fmt.Sprintf(`%s holds %d "(" and %d ")"`, place,
-					strings.Count(v, "("), strings.Count(v, ")")))
+			if msg := checkSubjectValue(list.name, i, v); msg != "" {
+				texts = append(texts, msg)
 			}
 		}
 	}
@@ -392,6 +513,14 @@ func checkSubject(r *Record) []string {
 // [Build], which removes the characters up to U+0020, or by the agent, which
 // removes Unicode white space.
 func blankOrSpace(c rune) bool { return c <= ' ' || unicode.IsSpace(c) }
+
+type pipDomainMode int
+
+const (
+	pipDomainFromPath pipDomainMode = iota
+	pipDomainOptional
+	pipDomainDefault
+)
 
 // ReadPIPs reads the body of PUT or POST domainPIPs: a JSON array of PIP
 // declarations. It returns the declarations in body order, each with domain
@@ -410,8 +539,9 @@ func blankOrSpace(c rune) bool { return c <= ' ' || unicode.IsSpace(c) }
 // every pipType other than GENERAL.
 //
 // A declaration is refused with [FormatInvalid] when name is missing, empty,
-// longer than 256 characters, or holds a control character, or when a member
-// has a JSON type outside its schema: query must be an object of strings,
+// longer than 256 characters, or holds a control character, when pipType is
+// present as an empty or whitespace-only string, or when a member has a JSON
+// type outside its schema: query must be an object of strings,
 // headers a string, an array of strings, or an object of strings,
 // requestAttributes an object, productMapping and customMapping objects
 // mapping names to objects of string arrays, timeoutSeconds and cachePeriod a
@@ -421,7 +551,7 @@ func blankOrSpace(c rune) bool { return c <= ' ' || unicode.IsSpace(c) }
 // [DuplicateElement]. The errors of a declaration whose name is a string of at
 // most 256 characters carry that name as their element.
 func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
-	return readPIPs(body, &domain)
+	return readPIPs(body, pipDomainFromPath, domain)
 }
 
 // ReadImportedPIPs reads the body of POST /access/v1/pip/import or PUT
@@ -433,16 +563,143 @@ func ReadPIPs(body []byte, domain string) ([]PIP, []Error) {
 // any non-empty domain must satisfy [ValidDomain] verbatim without whitespace
 // normalization.
 func ReadImportedPIPs(body []byte) ([]PIP, []Error) {
-	return readPIPs(body, nil)
+	return readPIPs(body, pipDomainOptional, "")
 }
 
-func readPIPs(body []byte, pathDomain *string) ([]PIP, []Error) {
+// ReadAllDomains reads the body of PUT /access/v1/simplifiedPolicies/allDomains:
+// a JSON object with optional domainPolicies and domainPIPs arrays. It checks
+// request format, enforces [maxAllDomainsUploadEntries] combined entries,
+// normalizes absent/null/blank domains to [DefaultDomain], normalizes empty
+// subject slices on domainPolicies to nil, and checks PIP name uniqueness
+// across domainPIPs. Duplicate policy IDs are deferred to [BuildAllDomains]
+// and store-level R17 evaluation.
+func ReadAllDomains(body []byte) (AllDomainsUpload, []Error) {
+	return readAllDomains(body, maxAllDomainsUploadEntries)
+}
+
+func readAllDomains(body []byte, maxEntries int) (AllDomainsUpload, []Error) {
+	members, errs := readObject(body)
+	if len(errs) > 0 {
+		return AllDomainsUpload{}, errs
+	}
+	var upload AllDomainsUpload
+	arrayTypeErr := false
+	policyEntries := 0
+	pipEntries := 0
+
+	if raw, present := members["domainPolicies"]; present && !isNull(raw) {
+		idx := 0
+		isArray, stopped := scanJSONArrayElements(raw, func(elem []byte) bool {
+			policyEntries++
+			if maxEntries > 0 && policyEntries+pipEntries > maxEntries {
+				return false
+			}
+			e := recordErrors{record: idx, prefix: "domainPolicies"}
+			var dr DomainRecord
+			recMembers, ok := object(elem)
+			if !ok {
+				e.add("the record is not a JSON object")
+			} else {
+				readRecordMembers(recMembers, &dr.Record, &e)
+				if len(dr.Roles) == 0 {
+					dr.Roles = nil
+				}
+				if len(dr.ServiceAccounts) == 0 {
+					dr.ServiceAccounts = nil
+				}
+				rawDomain := pointer(recMembers, "domain", &e, asString)
+				if rawDomain == nil || strings.TrimSpace(*rawDomain) == "" {
+					dr.Domain = DefaultDomain
+				} else if !ValidDomain(*rawDomain) {
+					e.add("domain must be 1 to %d bytes of UTF-8 with no control characters or slashes, and not \".\" or \"..\"", MaxDomainBytes)
+				} else {
+					dr.Domain = *rawDomain
+				}
+			}
+			if len(e.texts) == 0 {
+				upload.DomainPolicies = append(upload.DomainPolicies, dr)
+			} else {
+				errs = append(errs, e.errors()...)
+			}
+			idx++
+			return true
+		})
+		if stopped {
+			return AllDomainsUpload{}, []Error{{
+				Code:   LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("simplified configuration holds more than %d entries", maxEntries),
+			}}
+		}
+		if !isArray {
+			arrayTypeErr = true
+			errs = append(errs, Error{Code: FormatInvalid, Record: -1, Text: "domainPolicies must be a JSON array"})
+		}
+	}
+
+	if raw, present := members["domainPIPs"]; present && !isNull(raw) {
+		idx := 0
+		firstPIP := map[string]int{}
+		isArray, stopped := scanJSONArrayElements(raw, func(elem []byte) bool {
+			pipEntries++
+			if maxEntries > 0 && policyEntries+pipEntries > maxEntries {
+				return false
+			}
+			e := recordErrors{record: idx, prefix: "domainPIPs"}
+			var pip PIP
+			readPIP(elem, &pip, &e, pipDomainDefault, "")
+			if len(e.texts) == 0 {
+				normalizePIP(&pip)
+				if f, ok := firstPIP[pip.Name]; ok {
+					errs = append(errs, Error{
+						Code:    DuplicateElement,
+						Element: pip.Name,
+						Record:  idx,
+						Text:    fmt.Sprintf("domainPIPs[%d] and domainPIPs[%d] have this name", f, idx),
+					})
+				} else {
+					firstPIP[pip.Name] = idx
+					upload.DomainPIPs = append(upload.DomainPIPs, pip)
+				}
+			} else {
+				errs = append(errs, e.errors()...)
+			}
+			idx++
+			return true
+		})
+		if stopped {
+			return AllDomainsUpload{}, []Error{{
+				Code:   LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("simplified configuration holds more than %d entries", maxEntries),
+			}}
+		}
+		if !isArray {
+			arrayTypeErr = true
+			errs = append(errs, Error{Code: FormatInvalid, Record: -1, Text: "domainPIPs must be a JSON array"})
+		}
+	}
+
+	if !arrayTypeErr && policyEntries+pipEntries == 0 {
+		errs = append(errs, Error{
+			Code:   FormatInvalid,
+			Record: -1,
+			Text:   "simplified configuration must contain at least one entry in 'domainPolicies' or 'domainPIPs'",
+		})
+	}
+	if len(errs) > 0 {
+		return AllDomainsUpload{}, errs
+	}
+	return upload, nil
+}
+
+func readPIPs(body []byte, mode pipDomainMode, pathDomain string) ([]PIP, []Error) {
 	elements, errs := readArray(body)
 	pips := make([]PIP, len(elements))
 	first := map[string]int{}
 	for i, raw := range elements {
 		e := recordErrors{record: i}
-		readPIP(raw, &pips[i], &e, pathDomain)
+		readPIP(raw, &pips[i], &e, mode, pathDomain)
 		if len(e.texts) == 0 {
 			normalizePIP(&pips[i])
 			if f, ok := first[pips[i].Name]; ok {
@@ -460,7 +717,7 @@ func readPIPs(body []byte, pathDomain *string) ([]PIP, []Error) {
 	return pips, nil
 }
 
-func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, pathDomain *string) {
+func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, mode pipDomainMode, pathDomain string) {
 	members, ok := object(raw)
 	if !ok {
 		e.add("the record is not a JSON object")
@@ -492,13 +749,28 @@ func readPIP(raw json.RawMessage, p *PIP, e *recordErrors, pathDomain *string) {
 	} {
 		*s.field = normalizeStringPtr(pointer(members, s.name, e, asString))
 	}
+	if p.PipType != nil && strings.TrimSpace(*p.PipType) == "" {
+		e.add("pipType must not be blank")
+	}
 	p.Deprecated = pointer(members, "deprecated", e, asBool)
 	rawDomain := pointer(members, "domain", e, asString)
-	if pathDomain != nil {
-		d := *pathDomain
+	switch mode {
+	case pipDomainFromPath:
+		d := pathDomain
 		p.Domain = &d
-	} else if rawDomain != nil && *rawDomain != "" {
-		if !ValidDomain(*rawDomain) {
+	case pipDomainOptional:
+		if rawDomain != nil && *rawDomain != "" {
+			if !ValidDomain(*rawDomain) {
+				e.add("domain must be 1 to %d bytes of UTF-8 with no control characters or slashes, and not \".\" or \"..\"", MaxDomainBytes)
+			} else {
+				p.Domain = rawDomain
+			}
+		}
+	case pipDomainDefault:
+		if rawDomain == nil || strings.TrimSpace(*rawDomain) == "" {
+			d := DefaultDomain
+			p.Domain = &d
+		} else if !ValidDomain(*rawDomain) {
 			e.add("domain must be 1 to %d bytes of UTF-8 with no control characters or slashes, and not \".\" or \"..\"", MaxDomainBytes)
 		} else {
 			p.Domain = rawDomain
@@ -589,10 +861,63 @@ var pipKinds = map[string]string{
 }
 
 // validPermissionMapping reports whether raw is a JSON object mapping names to
-// objects of non-null string arrays.
+// objects of non-null string arrays, streaming tokens without allocating maps
+// or slices.
 func validPermissionMapping(raw json.RawMessage) bool {
-	_, ok := parsePermissionMapping(raw)
-	return ok
+	if len(raw) == 0 || !bytes.HasPrefix(bytes.TrimLeft(raw, " \t\r\n"), []byte("{")) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if _, ok := keyTok.(string); !ok {
+			return false
+		}
+		innerTok, err := dec.Token()
+		if err != nil || innerTok != json.Delim('{') {
+			return false
+		}
+		for dec.More() {
+			valTok, err := dec.Token()
+			if err != nil {
+				return false
+			}
+			if _, ok := valTok.(string); !ok {
+				return false
+			}
+			arrTok, err := dec.Token()
+			if err != nil || arrTok != json.Delim('[') {
+				return false
+			}
+			for dec.More() {
+				itemTok, err := dec.Token()
+				if err != nil {
+					return false
+				}
+				if _, ok := itemTok.(string); !ok {
+					return false
+				}
+			}
+			if endArr, err := dec.Token(); err != nil || endArr != json.Delim(']') {
+				return false
+			}
+		}
+		if endInner, err := dec.Token(); err != nil || endInner != json.Delim('}') {
+			return false
+		}
+	}
+	if endOuter, err := dec.Token(); err != nil || endOuter != json.Delim('}') {
+		return false
+	}
+	_, err = dec.Token()
+	return errors.Is(err, io.EOF)
 }
 
 // decodes reports whether json.Unmarshal decodes raw into a T.
@@ -623,11 +948,38 @@ func decodesStringMap(raw json.RawMessage) bool {
 	return true
 }
 
+// validStringArray reports whether raw is a JSON array whose every element is
+// a non-null JSON string, streaming tokens without allocating []string.
+func validStringArray(raw json.RawMessage) bool {
+	if len(raw) == 0 || !bytes.HasPrefix(bytes.TrimLeft(raw, " \t\r\n"), []byte("[")) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('[') {
+		return false
+	}
+	for dec.More() {
+		itemTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if _, ok := itemTok.(string); !ok {
+			return false
+		}
+	}
+	if endTok, err := dec.Token(); err != nil || endTok != json.Delim(']') {
+		return false
+	}
+	_, err = dec.Token()
+	return errors.Is(err, io.EOF)
+}
+
 // validPIPHeaders reports whether raw is a string, an array of non-null
 // strings, or a JSON object of non-null strings.
 func validPIPHeaders(raw json.RawMessage) bool {
 	return decodes[string](raw) ||
-		(decodes[[]string](raw) && !holdsNull(raw)) ||
+		validStringArray(raw) ||
 		decodesStringMap(raw)
 }
 
@@ -723,6 +1075,26 @@ func writeNormalizedJSON(dec *json.Decoder, out *bytes.Buffer) bool {
 	return true
 }
 
+// readObject checks the whole body and returns its top-level JSON object
+// members. The body must be valid UTF-8, valid JSON no deeper than maxDepth,
+// and a single JSON object.
+func readObject(body []byte) (map[string]json.RawMessage, []Error) {
+	whole := func(text string) []Error {
+		return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
+	}
+	if !utf8.Valid(body) {
+		return nil, whole("the body is not valid UTF-8")
+	}
+	if err := checkDepth(body); err != nil {
+		return nil, whole(err.Error())
+	}
+	members, ok := object(body)
+	if !ok {
+		return nil, whole("the body is not a JSON object")
+	}
+	return members, nil
+}
+
 // readArray checks the whole body and returns its elements. The body must be
 // valid UTF-8, valid JSON no deeper than maxDepth, and a JSON array.
 func readArray(body []byte) ([]json.RawMessage, []Error) {
@@ -816,11 +1188,18 @@ func member[T any](members map[string]json.RawMessage, name string, e *recordErr
 	return v, true
 }
 
-// holdsNull reports whether raw is an array with a null element.
+// holdsNull reports whether raw is an array with a null element, scanning
+// without allocating []json.RawMessage.
 func holdsNull(raw json.RawMessage) bool {
-	var elements []json.RawMessage
-	_ = json.Unmarshal(raw, &elements) // a value that is not an array leaves elements empty
-	return slices.ContainsFunc(elements, isNull)
+	found := false
+	scanJSONArrayElements(raw, func(elem []byte) bool {
+		if isNull(elem) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func pointer[T any](members map[string]json.RawMessage, name string, e *recordErrors, k kind[T]) *T {
@@ -828,11 +1207,6 @@ func pointer[T any](members map[string]json.RawMessage, name string, e *recordEr
 		return &v
 	}
 	return nil
-}
-
-func optional[T any](members map[string]json.RawMessage, name string, e *recordErrors, k kind[T]) T {
-	v, _ := member(members, name, e, k)
-	return v
 }
 
 // required reads a string member that must be present and not blank, and

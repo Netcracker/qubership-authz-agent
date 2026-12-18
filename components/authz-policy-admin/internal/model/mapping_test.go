@@ -16,6 +16,8 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -102,4 +104,111 @@ func TestMergeMappingPIPs(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("large outer key with many inner values and repeated empty permissions deduplicates smoothly", func(t *testing.T) {
+		longAttr := "subject." + strings.Repeat("a", 4096)
+		var inner strings.Builder
+		inner.WriteByte('{')
+		for i := range 200 {
+			if i > 0 {
+				inner.WriteByte(',')
+			}
+			fmt.Fprintf(&inner, `"v%d":["p1","p1"]`, i)
+		}
+		inner.WriteString(`,"manyEmpty":[`)
+		for i := range 5000 {
+			if i > 0 {
+				inner.WriteByte(',')
+			}
+			inner.WriteString(`""`)
+		}
+		inner.WriteString(`]}`)
+		rawMapping := json.RawMessage(`{"` + longAttr + `":` + inner.String() + `}`)
+		if !validPermissionMapping(rawMapping) {
+			t.Fatalf("validPermissionMapping(large valid) = false, want true")
+		}
+		pipType := "MAPPING"
+		merged := MergeMappingPIPs([]PIP{{Name: "subject.permissions.big", PipType: &pipType, ProductMapping: rawMapping}})
+		if len(merged) != 1 {
+			t.Fatalf("len(MergeMappingPIPs) = %d, want 1", len(merged))
+		}
+		var decoded map[string]map[string][]string
+		if err := json.Unmarshal(merged[0].ProductMapping, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal(merged.ProductMapping): %v", err)
+		}
+		if got := decoded[longAttr]["manyEmpty"]; len(got) != 1 || got[0] != "" {
+			t.Errorf("decoded[longAttr][manyEmpty] = %q, want [\"\"]", got)
+		}
+		parsed, ok := parsePermissionMapping(rawMapping)
+		if !ok || len(parsed[longAttr]) != 201 {
+			t.Fatalf("parsePermissionMapping(large valid) = (ok=%t, len=%d), want (true, 201)", ok, len(parsed[longAttr]))
+		}
+		if _, hasEmpty := parsed[longAttr]["manyEmpty"][""]; len(parsed[longAttr]["manyEmpty"]) != 1 || !hasEmpty {
+			t.Errorf("parsed[longAttr][manyEmpty] = %v, want single empty-string entry", parsed[longAttr]["manyEmpty"])
+		}
+		if len(merged[0].ProductMapping) >= len(rawMapping)/2 {
+			t.Errorf("merged ProductMapping len = %d, want < %d (deduplicated)", len(merged[0].ProductMapping), len(rawMapping)/2)
+		}
+	})
+
+	t.Run("ignores MAPPING PIPs with truncated or trailing-token raw JSON payloads", func(t *testing.T) {
+		pipType := "MAPPING"
+		cases := []struct {
+			name string
+			raw  json.RawMessage
+		}{
+			{"missing closing outer brace", json.RawMessage(`{"subject.roles":{"R1":["P"]}`)},
+			{"trailing token after object", json.RawMessage(`{"subject.roles":{"R1":["P"]}}{}`)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := MergeMappingPIPs([]PIP{{
+					Name:           "subject.permissions.bad",
+					PipType:        &pipType,
+					ProductMapping: tc.raw,
+					CustomMapping:  tc.raw,
+				}})
+				if len(got) != 0 {
+					t.Errorf("MergeMappingPIPs(%s) = %+v, want empty", tc.raw, got)
+				}
+			})
+		}
+	})
+}
+
+func BenchmarkValidPermissionMappingAndParse(b *testing.B) {
+	longAttr := "subject." + strings.Repeat("a", 4096)
+	var inner strings.Builder
+	inner.WriteString(`{"manyEmpty":[`)
+	for i := range 5000 {
+		if i > 0 {
+			inner.WriteByte(',')
+		}
+		inner.WriteString(`""`)
+	}
+	inner.WriteString(`]}`)
+	rawMapping := json.RawMessage(`{"` + longAttr + `":` + inner.String() + `}`)
+
+	b.Run("validPermissionMapping", func(b *testing.B) {
+		for b.Loop() {
+			if !validPermissionMapping(rawMapping) {
+				b.Fatal("validPermissionMapping returned false")
+			}
+		}
+	})
+	b.Run("parsePermissionMapping", func(b *testing.B) {
+		for b.Loop() {
+			if _, ok := parsePermissionMapping(rawMapping); !ok {
+				b.Fatal("parsePermissionMapping returned false")
+			}
+		}
+	})
+	b.Run("jsonUnmarshal", func(b *testing.B) {
+		for b.Loop() {
+			var m map[string]map[string][]string
+			if err := json.Unmarshal(rawMapping, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

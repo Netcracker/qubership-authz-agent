@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 65
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"'domain' query parameter can't be blank","errors":[]}

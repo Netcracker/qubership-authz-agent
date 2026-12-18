@@ -429,3 +429,139 @@ func predicatesOf(r Rule) string {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestRestoreAllDomains(t *testing.T) {
+	const hexID = "aaaaaaaa-1111-1111-1111-111111111111"
+	s1 := build(t, "d1", `[`+rec(`"roles":["ROLE_A"],"id":"`+hexID+`"`)+`]`)[0]
+	s1.Policies[0].Rules[0].RuleID = strings.ToUpper(hexID) // migrated uppercase rule UUID
+	s2 := build(t, "d2", `[`+rec(`"allowM2MAccess":true,"id":"`+id2+`"`)+`]`)[0]
+	s2.Status = "DRAFT" // non-ACTIVE SIMPLIFIED must still export
+	nested := build(t, "d2", `[`+rec(`"serviceAccounts":["svc"],"id":"`+id3+`"`)+`]`)[0]
+	s2.PolicySets = []PolicySet{nested}
+	domainless := build(t, "", `[`+rec(`"roles":["ROLE_Z"],"id":"44444444-4444-4444-4444-444444444444"`)+`]`)[0]
+	domainless.Domain = ""
+	defaultSet := build(t, "d1", `[`+rec(`"roles":["ROLE_D"],"id":"55555555-5555-5555-5555-555555555555"`)+`]`)[0]
+	defaultSet.Type = "DEFAULT"
+
+	allSets := []PolicySet{s1, s2, domainless, defaultSet}
+
+	t.Run("unfiltered exports all SIMPLIFIED across statuses/depths including domainless and lowercases migrated rule UUID", func(t *testing.T) {
+		got, skipped, exceeded := RestoreAllDomains(allSets, "", 0)
+		if exceeded || len(skipped) != 0 || len(got) != 4 {
+			t.Fatalf("RestoreAllDomains(all) = (len=%d, skipped=%v, exceeded=%t), want 4, none, false", len(got), skipped, exceeded)
+		}
+		if got[0].ID != hexID || got[0].Domain != "d1" || got[0].AllowM2MAccess || got[0].ServiceAccounts == nil || len(got[0].ServiceAccounts) != 0 {
+			t.Errorf("got[0] = %+v", got[0])
+		}
+		if got[1].ID != id2 || got[1].Domain != "d2" || !got[1].AllowM2MAccess || got[1].Roles == nil || len(got[1].Roles) != 0 {
+			t.Errorf("got[1] = %+v", got[1])
+		}
+		if got[2].ID != id3 || got[2].Domain != "d2" {
+			t.Errorf("got[2] (nested) = %+v", got[2])
+		}
+		if got[3].Domain != "" || got[3].ID != "44444444-4444-4444-4444-444444444444" {
+			t.Errorf("got[3] (domainless) = %+v", got[3])
+		}
+		// Existing single-domain Restore still rejects uppercase rule UUID.
+		rSingle, sSingle := Restore("d1", []PolicySet{s1}, false)
+		if len(rSingle) != 0 || len(sSingle) != 1 {
+			t.Errorf("Restore(uppercase rule UUID) = (%d, %v), want (0, [uppercase])", len(rSingle), sSingle)
+		}
+	})
+
+	t.Run("filtered by domain excludes other domains and domainless sets", func(t *testing.T) {
+		got, skipped, exceeded := RestoreAllDomains(allSets, "d2", 0)
+		if exceeded || len(skipped) != 0 || len(got) != 2 {
+			t.Fatalf("RestoreAllDomains(d2) = (len=%d, skipped=%v, exceeded=%t), want 2", len(got), skipped, exceeded)
+		}
+		if got[0].Domain != "d2" || got[0].ID != id2 || got[1].Domain != "d2" || got[1].ID != id3 {
+			t.Errorf("RestoreAllDomains(d2) = [(%q,%q), (%q,%q)], want [(d2,%q), (d2,%q)]",
+				got[0].Domain, got[0].ID, got[1].Domain, got[1].ID, id2, id3)
+		}
+	})
+
+	t.Run("copies all optional and boolean fields on restored AllDomainsPolicy", func(t *testing.T) {
+		full := build(t, "billing", `[`+
+			rec(`"component":"comp","resourceType":"Order","operation":"CREATE","roles":["ROLE_Buyer"],`+
+				`"condition":"x == 1","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},`+
+				`"reason":"create order","applicableForFrontend":true,"id":"`+id1+`"`)+`,`+
+			rec(`"component":"comp","resourceType":"Order","operation":"CREATE","allowM2MAccess":true,`+
+				`"applicableForFrontend":false,"id":"`+id2+`"`)+`]`)
+		got, skipped, exceeded := RestoreAllDomains(full, "billing", 0)
+		if exceeded || len(skipped) != 0 || len(got) != 2 {
+			t.Fatalf("RestoreAllDomains(full) = (len=%d, skipped=%v, exceeded=%t), want (2, none, false)", len(got), skipped, exceeded)
+		}
+		p0 := got[0]
+		if p0.Domain != "billing" || p0.Component == nil || *p0.Component != "comp" ||
+			p0.Reason == nil || *p0.Reason != "create order" ||
+			p0.ResourceType != "Order" || p0.Operation != "CREATE" ||
+			p0.Condition == nil || *p0.Condition != "x == 1" ||
+			p0.RSQLPredicate == nil || *p0.RSQLPredicate != "a==1" ||
+			p0.Predicates == nil || p0.Predicates.MongoDBPredicate != "{}" ||
+			!p0.ApplicableForFrontend || p0.AllowM2MAccess || p0.ID != id1 {
+			t.Errorf("RestoreAllDomains(full)[0] = %+v", p0)
+		}
+		p1 := got[1]
+		if p1.ApplicableForFrontend || !p1.AllowM2MAccess || p1.ID != id2 {
+			t.Errorf("RestoreAllDomains(full)[1] = %+v, want frontend=false m2m=true", p1)
+		}
+	})
+
+	t.Run("exact work budget boundary on restorable, multi-rule, nested, and all-skipped sets", func(t *testing.T) {
+		fullSet := build(t, "billing", `[`+
+			rec(`"component":"comp","resourceType":"Order","operation":"CREATE","roles":["ROLE_Buyer"],`+
+				`"condition":"x == 1","rsqlPredicate":"a==1","predicates":{"mongodbPredicate":"{}"},`+
+				`"reason":"create order","id":"`+id1+`"`)+`]`)[0]
+		// Hand-derived cost for fullSet:
+		// len("billing")=7 + len("comp")=4 + len("resourceType == 'Order'")=23 +
+		// len("operation == 'CREATE'")=21 + len("subject.roles CONTAINS ANY 'ROLE_Buyer'")=39 +
+		// len("x == 1")=6 + len("create order")=12 + len("a==1")=4 + len("{}")=2 +
+		// len(id1)=36 + overhead 128 = 282.
+		const wantFullCost int64 = 7 + 4 + 23 + 21 + 39 + 6 + 12 + 4 + 2 + 36 + 128
+		if got, _, exceeded := RestoreAllDomains([]PolicySet{fullSet}, "", wantFullCost); exceeded || len(got) != 1 {
+			t.Errorf("RestoreAllDomains(wantFullCost=%d) = (len=%d, exceeded=%t), want (1, false)", wantFullCost, len(got), exceeded)
+		}
+		if got, _, exceeded := RestoreAllDomains([]PolicySet{fullSet}, "", wantFullCost-1); !exceeded || got != nil {
+			t.Errorf("RestoreAllDomains(wantFullCost-1=%d) = (%v, exceeded=%t), want (nil, true)", wantFullCost-1, got, exceeded)
+		}
+
+		// Two rules accumulate budget across rules (cost1 + cost2).
+		twoRules := []PolicySet{fullSet, fullSet}
+		if got, _, exceeded := RestoreAllDomains(twoRules, "", 2*wantFullCost); exceeded || len(got) != 2 {
+			t.Errorf("RestoreAllDomains(2 rules exact=%d) = (len=%d, exceeded=%t), want (2, false)", 2*wantFullCost, len(got), exceeded)
+		}
+		if got, _, exceeded := RestoreAllDomains(twoRules, "", 2*wantFullCost-1); !exceeded || got != nil {
+			t.Errorf("RestoreAllDomains(2 rules over=%d) = (%v, exceeded=%t), want (nil, true)", 2*wantFullCost-1, got, exceeded)
+		}
+
+		// Budget exceeded inside a nested policy set stops and reports exceeded = true.
+		parentWithNested := fullSet
+		parentWithNested.PolicySets = []PolicySet{fullSet}
+		if got, _, exceeded := RestoreAllDomains([]PolicySet{parentWithNested}, "", 2*wantFullCost-1); !exceeded || got != nil {
+			t.Errorf("RestoreAllDomains(nested over budget) = (%v, exceeded=%t), want (nil, true)", got, exceeded)
+		}
+
+		// All-skipped candidate rule still charges work budget.
+		badTarget := "subject.custom == 'x'"
+		skippedSet := PolicySet{
+			PolicySetID: "66666666-6666-6666-6666-666666666666",
+			Type:        typeSimplified,
+			Domain:      "d1",
+			Target:      ptr("resourceType == 'R'"),
+			Policies: []Policy{{
+				PolicyID: "77777777-7777-7777-7777-777777777777",
+				Target:   ptr("operation == 'READ'"),
+				Rules:    []Rule{{RuleID: id1, Target: &badTarget, Effect: effectAllow}},
+			}},
+		}
+		// len("d1")=2 + len("resourceType == 'R'")=19 + len("operation == 'READ'")=19 +
+		// len("subject.custom == 'x'")=21 + len(id1)=36 + overhead 128 = 225.
+		const skipCost int64 = 2 + 19 + 19 + 21 + 36 + 128
+		if _, skipped, exceeded := RestoreAllDomains([]PolicySet{skippedSet}, "", skipCost); exceeded || len(skipped) != 1 {
+			t.Errorf("RestoreAllDomains(skipped exact) = (skipped=%v, exceeded=%t), want (1, false)", skipped, exceeded)
+		}
+		if _, _, exceeded := RestoreAllDomains([]PolicySet{skippedSet}, "", skipCost-1); !exceeded {
+			t.Errorf("RestoreAllDomains(skipped over budget) exceeded = false, want true")
+		}
+	})
+}

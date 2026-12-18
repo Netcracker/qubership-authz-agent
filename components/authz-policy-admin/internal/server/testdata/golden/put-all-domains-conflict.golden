@@ -1,0 +1,6 @@
+HTTP 409
+Content-Length: 204
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"PIP declaration conflicts with another domain","errors":[{"code":"DUPLICATE_ELEMENT","text":"a PIP declaration with this name is stored in the domain \"billing\"","element":"subject.alldom"}]}

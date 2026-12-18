@@ -606,3 +606,257 @@ func TestReadImportedPIPs_RefusesInvalidDomainAndDuplicates(t *testing.T) {
 		}
 	})
 }
+
+func TestReadPolicies_TwoPassSubjectValidationAndExplicitBlankPipType(t *testing.T) {
+	t.Run("early, late, and whitespace-normalized invalid subject arrays fail in Pass 1 with 1 error", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			roles   string
+			wantSub string
+		}{
+			{"early empty", `["","a","a"]`, "roles[0] is empty"},
+			{"late null", `["a","a","a",null]`, "roles must be an array of strings"},
+			{"late empty", `["a","a","a",""]`, "roles[3] is empty"},
+			{"whitespace-normalized OR", `["a\tOR\tb","a\tOR\tb"]`, `roles[0] holds " OR "`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body := `[{"component":"c","resourceType":"R","operation":"READ","roles":` + tc.roles + `}]`
+				recs, errs := ReadPolicies([]byte(body))
+				if recs != nil || len(errs) != 1 || errs[0].Code != FormatInvalid || !strings.Contains(errs[0].Text, tc.wantSub) {
+					t.Errorf("ReadPolicies(%s) = (%v, %+v), want 1 FORMAT_INVALID containing %q", tc.name, recs, errs, tc.wantSub)
+				}
+			})
+		}
+	})
+
+	t.Run("over 16384 repeated ROLE_M2M entries remain accepted", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString(`[{"component":"c","resourceType":"R","operation":"READ","roles":[`)
+		for i := range 20000 {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(`"ROLE_M2M"`)
+		}
+		sb.WriteString(`]}]`)
+		recs, errs := ReadPolicies([]byte(sb.String()))
+		if len(errs) > 0 || len(recs) != 1 || len(recs[0].Roles) != 20000 {
+			t.Fatalf("ReadPolicies(20000 ROLE_M2M) = (len=%d, errs=%+v), want 1 record with 20000 roles", len(recs), errs)
+		}
+		built, bErrs := Build("d", recs)
+		if len(bErrs) > 0 || len(built) != 1 || *built[0].Policies[0].Rules[0].Target != "subject.isM2M" {
+			t.Errorf("Build(20000 ROLE_M2M) = (%+v, %+v), want target subject.isM2M", built, bErrs)
+		}
+	})
+
+	t.Run("explicit blank pipType refused during format reading while absent or null defaults to GENERAL", func(t *testing.T) {
+		for _, bad := range []string{`""`, `"   "`, `"\t"`} {
+			_, errs := ReadPIPs([]byte(`[{"name":"subject.a","pipType":`+bad+`,"url":"http://u"}]`), "d")
+			if len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Text != "pipType must not be blank" {
+				t.Errorf("ReadPIPs(pipType=%s) = %+v, want FORMAT_INVALID 'pipType must not be blank'", bad, errs)
+			}
+		}
+		pips, errs := ReadPIPs([]byte(`[{"name":"subject.a","pipType":null,"url":"http://u"}]`), "d")
+		if len(errs) > 0 || len(pips) != 1 || *pips[0].PipType != "GENERAL" {
+			t.Errorf("ReadPIPs(pipType=null) = (%+v, %+v), want GENERAL", pips, errs)
+		}
+	})
+}
+
+func TestReadAllDomains(t *testing.T) {
+	t.Run("valid policies and PIPs with blank domain normalization and empty subject slice to nil", func(t *testing.T) {
+		body := `{
+			"extraTop": 123,
+			"domainPolicies": [
+				{"resourceType":"R","operation":"READ","roles":["ROLE_A"],"serviceAccounts":[],"domain":""},
+				{"resourceType":"R","operation":"WRITE","roles":[],"serviceAccounts":["svc"],"domain":"   "},
+				{"resourceType":"R","operation":"DELETE","allowM2MAccess":true,"domain":"\u00a0"},
+				{"resourceType":"R","operation":"GET","roles":["ROLE_B"],"domain":"billing"}
+			],
+			"domainPIPs": [
+				{"name":"subject.a","pipType":"TOKEN","claim":"a"},
+				{"name":"subject.b","pipType":"TOKEN","claim":"b","domain":" \t "},
+				{"name":"subject.c","pipType":"TOKEN","claim":"c","domain":"billing"}
+			]
+		}`
+		got, errs := ReadAllDomains([]byte(body))
+		if len(errs) > 0 {
+			t.Fatalf("ReadAllDomains() errs = %+v, want none", errs)
+		}
+		if len(got.DomainPolicies) != 4 || len(got.DomainPIPs) != 3 {
+			t.Fatalf("ReadAllDomains() counts = (%d, %d), want (4, 3)", len(got.DomainPolicies), len(got.DomainPIPs))
+		}
+		if got.DomainPolicies[0].Domain != DefaultDomain || got.DomainPolicies[0].ServiceAccounts != nil {
+			t.Errorf("policy 0 = (domain=%q, sa=%v), want (default, nil)", got.DomainPolicies[0].Domain, got.DomainPolicies[0].ServiceAccounts)
+		}
+		if got.DomainPolicies[1].Domain != DefaultDomain || got.DomainPolicies[1].Roles != nil {
+			t.Errorf("policy 1 = (domain=%q, roles=%v), want (default, nil)", got.DomainPolicies[1].Domain, got.DomainPolicies[1].Roles)
+		}
+		if got.DomainPolicies[2].Domain != DefaultDomain || got.DomainPolicies[3].Domain != "billing" {
+			t.Errorf("policy 2/3 domains = (%q, %q), want (default, billing)", got.DomainPolicies[2].Domain, got.DomainPolicies[3].Domain)
+		}
+		if *got.DomainPIPs[0].Domain != DefaultDomain || *got.DomainPIPs[1].Domain != DefaultDomain || *got.DomainPIPs[2].Domain != "billing" {
+			t.Errorf("PIP domains = (%q, %q, %q), want (default, default, billing)",
+				*got.DomainPIPs[0].Domain, *got.DomainPIPs[1].Domain, *got.DomainPIPs[2].Domain)
+		}
+	})
+
+	t.Run("refuses empty object, empty arrays, invalid entries without spurious empty-config error, duplicate PIPs, and entry cap", func(t *testing.T) {
+		for _, empty := range []string{`{}`, `{"domainPolicies":[],"domainPIPs":[]}`, `{"domainPolicies":null}`} {
+			_, errs := ReadAllDomains([]byte(empty))
+			if len(errs) != 1 || errs[0].Code != FormatInvalid || !strings.Contains(errs[0].Text, "at least one entry") {
+				t.Errorf("ReadAllDomains(%s) = %+v, want 1 empty-config FORMAT_INVALID", empty, errs)
+			}
+		}
+		// {"domainPolicies":[null]} must emit ONLY the non-object error, not a spurious empty-config error.
+		_, errs := ReadAllDomains([]byte(`{"domainPolicies":[null]}`))
+		if len(errs) != 1 || errs[0].Text != "domainPolicies[0]: the record is not a JSON object" {
+			t.Errorf("ReadAllDomains([null]) = %+v, want single non-object error", errs)
+		}
+		// Duplicate PIP name reports DuplicateElement with domainPIPs[i] indices.
+		_, errs = ReadAllDomains([]byte(`{"domainPIPs":[{"name":"subject.d","pipType":"TOKEN","claim":"a","domain":"d1"},{"name":"subject.d","pipType":"TOKEN","claim":"b","domain":"d2"}]}`))
+		if len(errs) != 1 || errs[0].Code != DuplicateElement || errs[0].Element != "subject.d" || !strings.Contains(errs[0].Text, "domainPIPs[0] and domainPIPs[1]") {
+			t.Errorf("ReadAllDomains(dup PIP) = %+v", errs)
+		}
+		// Duplicate explicit policy IDs are deferred to BuildAllDomains.
+		dupPol, errs := ReadAllDomains([]byte(`{"domainPolicies":[{` + viewer + `,"id":"` + id1 + `"},{` + viewer + `,"id":"` + id1 + `"}]}`))
+		if len(errs) > 0 || len(dupPol.DomainPolicies) != 2 {
+			t.Errorf("ReadAllDomains(dup policy IDs) = (%d, %+v), want deferred to BuildAllDomains", len(dupPol.DomainPolicies), errs)
+		}
+		// Entry cap stops early with LIMIT_EXCEEDED.
+		_, errs = readAllDomains([]byte(`{"domainPolicies":[null,null,null]}`), 2)
+		wantCap := []Error{{Code: LimitExceeded, Record: -1, Text: "simplified configuration holds more than 2 entries"}}
+		if !reflect.DeepEqual(errs, wantCap) {
+			t.Errorf("readAllDomains(over cap) = %+v, want %+v", errs, wantCap)
+		}
+	})
+
+	t.Run("handles body errors, record indices, non-arrays, null domainPIPs, normalization, equal counts, and combined caps", func(t *testing.T) {
+		// Whole-body non-object and invalid JSON errors.
+		for _, bad := range []struct {
+			name string
+			body string
+			want string
+		}{
+			{"non-object array", `[]`, "the body is not a JSON object"},
+			{"malformed JSON", `{"a":}`, "the body is not valid JSON"},
+		} {
+			_, errs := ReadAllDomains([]byte(bad.body))
+			if len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Record != -1 || !strings.Contains(errs[0].Text, bad.want) {
+				t.Errorf("ReadAllDomains(%s) = %+v, want FORMAT_INVALID Record=-1 containing %q", bad.name, errs, bad.want)
+			}
+		}
+
+		// Empty config reports Record -1.
+		_, errs := ReadAllDomains([]byte(`{}`))
+		if len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Record != -1 {
+			t.Errorf("ReadAllDomains({}) = %+v, want FORMAT_INVALID Record=-1", errs)
+		}
+
+		// Record index and prefix attribution for domainPolicies[1] and domainPIPs[1].
+		_, errs = ReadAllDomains([]byte(`{"domainPolicies":[{` + viewer + `},null]}`))
+		wantPolIdx := []Error{{Code: FormatInvalid, Record: 1, Text: "domainPolicies[1]: the record is not a JSON object"}}
+		if !reflect.DeepEqual(errs, wantPolIdx) {
+			t.Errorf("ReadAllDomains(domainPolicies[1] null) = %+v, want %+v", errs, wantPolIdx)
+		}
+
+		_, errs = ReadAllDomains([]byte(`{"domainPolicies":[{` + viewer + `,"domain":"a/b"}]}`))
+		if len(errs) != 1 || errs[0].Code != FormatInvalid || errs[0].Record != 0 || !strings.Contains(errs[0].Text, "domainPolicies[0]: domain must be") {
+			t.Errorf("ReadAllDomains(invalid policy domain) = %+v", errs)
+		}
+
+		_, errs = ReadAllDomains([]byte(`{"domainPIPs":[{"name":"subject.a","pipType":"TOKEN","claim":"a"},null]}`))
+		wantPIPIdx := []Error{{Code: FormatInvalid, Record: 1, Text: "domainPIPs[1]: the record is not a JSON object"}}
+		if !reflect.DeepEqual(errs, wantPIPIdx) {
+			t.Errorf("ReadAllDomains(domainPIPs[1] null) = %+v, want %+v", errs, wantPIPIdx)
+		}
+
+		// Duplicate PIP carries Record index of the duplicate element.
+		_, errs = ReadAllDomains([]byte(`{"domainPIPs":[{"name":"subject.d","pipType":"TOKEN","claim":"a"},{"name":"subject.d","pipType":"TOKEN","claim":"b"}]}`))
+		wantDupPIP := []Error{{Code: DuplicateElement, Element: "subject.d", Record: 1, Text: "domainPIPs[0] and domainPIPs[1] have this name"}}
+		if !reflect.DeepEqual(errs, wantDupPIP) {
+			t.Errorf("ReadAllDomains(dup PIP) = %+v, want %+v", errs, wantDupPIP)
+		}
+
+		// Non-array domainPolicies or domainPIPs emits a single type error without an empty-config error.
+		for _, tc := range []struct {
+			name string
+			body string
+			want Error
+		}{
+			{"object domainPolicies", `{"domainPolicies":{}}`, Error{Code: FormatInvalid, Record: -1, Text: "domainPolicies must be a JSON array"}},
+			{"closing-bracket string domainPolicies", `{"domainPolicies":"]"}`, Error{Code: FormatInvalid, Record: -1, Text: "domainPolicies must be a JSON array"}},
+			{"object domainPIPs", `{"domainPIPs":{}}`, Error{Code: FormatInvalid, Record: -1, Text: "domainPIPs must be a JSON array"}},
+		} {
+			_, errs := ReadAllDomains([]byte(tc.body))
+			if !reflect.DeepEqual(errs, []Error{tc.want}) {
+				t.Errorf("ReadAllDomains(%s) = %+v, want [%+v]", tc.name, errs, tc.want)
+			}
+		}
+
+		// Null domainPIPs is ignored; equal nonzero counts (1 policy + 1 PIP) succeed and normalize PIPs.
+		gotNullPIPs, errs := ReadAllDomains([]byte(`{"domainPolicies":[{` + viewer + `}],"domainPIPs":null}`))
+		if len(errs) > 0 || len(gotNullPIPs.DomainPolicies) != 1 || len(gotNullPIPs.DomainPIPs) != 0 {
+			t.Errorf("ReadAllDomains(domainPIPs:null) = (%+v, %+v), want 1 policy and 0 PIPs", gotNullPIPs, errs)
+		}
+
+		equalBody := `{"domainPolicies":[{` + viewer + `}],"domainPIPs":[{"name":"subject.a","pipType":"TOKEN","claim":"a"}]}`
+		gotEqual, errs := ReadAllDomains([]byte(equalBody))
+		if len(errs) > 0 || len(gotEqual.DomainPolicies) != 1 || len(gotEqual.DomainPIPs) != 1 {
+			t.Fatalf("ReadAllDomains(1 policy + 1 PIP) = (%+v, %+v), want (1, 1)", gotEqual, errs)
+		}
+		if gotEqual.DomainPIPs[0].Type == nil || *gotEqual.DomainPIPs[0].Type != "UUID" ||
+			string(gotEqual.DomainPIPs[0].Cacheable) != "false" {
+			t.Errorf("ReadAllDomains normalized PIP = %+v, want Type=UUID Cacheable=false", gotEqual.DomainPIPs[0])
+		}
+
+		// Combined entry cap boundaries (unlimited maxEntries=0, exact fit, and overflow in domainPIPs).
+		if _, errs := readAllDomains([]byte(equalBody), 0); len(errs) > 0 {
+			t.Errorf("readAllDomains(maxEntries=0) errs = %+v, want none", errs)
+		}
+		if _, errs := readAllDomains([]byte(`{"domainPolicies":[{`+viewer+`},{`+viewer+`}]}`), 2); len(errs) > 0 {
+			t.Errorf("readAllDomains(2 policies at cap 2) errs = %+v, want none", errs)
+		}
+		if _, errs := readAllDomains([]byte(equalBody), 2); len(errs) > 0 {
+			t.Errorf("readAllDomains(1 policy + 1 PIP at cap 2) errs = %+v, want none", errs)
+		}
+		overPIPs := `{"domainPolicies":[{` + viewer + `}],"domainPIPs":[{"name":"subject.a","pipType":"TOKEN","claim":"a"},{"name":"subject.b","pipType":"TOKEN","claim":"b"}]}`
+		wantCap := []Error{{Code: LimitExceeded, Record: -1, Text: "simplified configuration holds more than 2 entries"}}
+		if _, errs := readAllDomains([]byte(overPIPs), 2); !reflect.DeepEqual(errs, wantCap) {
+			t.Errorf("readAllDomains(1 policy + 2 PIPs at cap 2) = %+v, want %+v", errs, wantCap)
+		}
+	})
+}
+
+func TestReadPolicies_SubjectTypeErrorSuppressesMissingSubjectAndRefusesBracketString(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []Error
+	}{
+		{
+			name: "bad serviceAccounts does not also emit missing-subject error",
+			body: `[{"resourceType":"R","operation":"READ","serviceAccounts":123}]`,
+			want: []Error{{Code: FormatInvalid, Record: 0, Text: "record 0: serviceAccounts must be an array of strings"}},
+		},
+		{
+			name: "bad allowM2MAccess does not also emit missing-subject error",
+			body: `[{"resourceType":"R","operation":"READ","allowM2MAccess":"yes"}]`,
+			want: []Error{{Code: FormatInvalid, Record: 0, Text: "record 0: allowM2MAccess must be a boolean"}},
+		},
+		{
+			name: "roles string holding closing bracket is refused as non-array",
+			body: `[{"resourceType":"R","operation":"READ","roles":"]"}]`,
+			want: []Error{{Code: FormatInvalid, Record: 0, Text: "record 0: roles must be an array of strings"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recs, errs := ReadPolicies([]byte(tc.body))
+			if recs != nil || !reflect.DeepEqual(errs, tc.want) {
+				t.Errorf("ReadPolicies(%s) = (%v, %+v), want (nil, %+v)", tc.body, recs, errs, tc.want)
+			}
+		})
+	}
+}

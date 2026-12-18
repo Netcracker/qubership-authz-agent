@@ -62,11 +62,16 @@ func answerJSON(c fiber.Ctx, status int, v any) error {
 
 // refused answers 400 with message and errs (ADR-0112 R15).
 func refused(c fiber.Ctx, message string, errs []model.Error) error {
+	return refusedStatus(c, http.StatusBadRequest, message, errs)
+}
+
+// refusedStatus answers status with message and errs formatted as [errorBody].
+func refusedStatus(c fiber.Ctx, status int, message string, errs []model.Error) error {
 	entries := make([]errorEntry, len(errs))
 	for i, e := range errs {
 		entries[i] = errorEntry{Code: string(e.Code), Text: e.Text, Element: e.Element}
 	}
-	return answerJSON(c, http.StatusBadRequest, errorBody{Message: message, Errors: entries})
+	return answerJSON(c, status, errorBody{Message: message, Errors: entries})
 }
 
 // bodyRefused is the message of the answer to a write whose body is refused.

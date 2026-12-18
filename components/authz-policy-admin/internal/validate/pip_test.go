@@ -492,3 +492,408 @@ func TestPIPs_ReportsSpecificMessagesAndOrphanShortCircuit(t *testing.T) {
 		}
 	})
 }
+
+func TestPIPs_BoundedDiagnosticsAndStreamingHeaders(t *testing.T) {
+	t.Run("long unknown pipType is not echoed verbatim in reference errors", func(t *testing.T) {
+		longType := strings.Repeat("Z", 4096)
+		p := model.PIP{
+			Name:              "subject.caller",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(`{"a":"${subject.bad}","b":"${subject.bad}"}`),
+		}
+		got := PIPs("t1", []model.PIP{p}, map[string]string{"subject.bad": longType})
+		if len(got) != 1 || !strings.Contains(got[0].Text, "got invalid pipType") || strings.Contains(got[0].Text, longType) {
+			t.Errorf("PIPs(long invalid pipType ref) = %+v, want 1 deduplicated error with 'got invalid pipType'", got)
+		}
+	})
+
+	t.Run("requestAttributes caps distinct undeclared refs, streams arrays, and handles deep objects", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString(`{"arr":[`)
+		for i := range 200 {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(`"${subject.x`)
+			sb.WriteString(itoa(i))
+			sb.WriteString(`}"`)
+		}
+		sb.WriteString(`]}`)
+		p := model.PIP{
+			Name:              "subject.many",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(sb.String()),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != maxPIPDiagnosticsPerDeclaration {
+			t.Errorf("PIPs(200 distinct refs) error count = %d, want %d", len(got), maxPIPDiagnosticsPerDeclaration)
+		}
+
+		// Deeply nested objects (59 levels) wrapping a large payload with repeated identical placeholder.
+		deep := `"` + strings.Repeat("${subject} ", 200) + `"`
+		for range 59 {
+			deep = `{"k":` + deep + `}`
+		}
+		pDeep := model.PIP{
+			Name:              "subject.deep",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(deep),
+		}
+		gotDeep := PIPs("t1", []model.PIP{pDeep}, nil)
+		if len(gotDeep) != 1 || !strings.Contains(gotDeep[0].Text, "bare ${subject}") {
+			t.Errorf("PIPs(deep repeated ${subject}) = %+v, want 1 deduplicated error", gotDeep)
+		}
+	})
+
+	t.Run("headers streaming bounds blank and prohibited diagnostics and scopes to GENERAL/FILTERED with URL", func(t *testing.T) {
+		pComma := model.PIP{
+			Name:    "subject.h1",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("http://svc/p"),
+			Headers: json.RawMessage(`"` + strings.Repeat(",", 10000) + `Authorization,authorization,Tenant,TENANT"`),
+		}
+		got := PIPs("t1", []model.PIP{pComma}, nil)
+		if len(got) != 3 {
+			t.Errorf("PIPs(comma headers) = %d errors (%+v), want 3 (1 blank + 1 auth + 1 tenant)", len(got), got)
+		}
+
+		// Large empty-string array on GENERAL+URL via ReadAllDomains -> PIPs upload path.
+		var arr strings.Builder
+		arr.WriteString(`{"domainPIPs":[{"name":"subject.h2","pipType":"GENERAL","url":"http://svc/p","headers":[`)
+		for i := range 5000 {
+			if i > 0 {
+				arr.WriteByte(',')
+			}
+			arr.WriteString(`""`)
+		}
+		arr.WriteString(`]}]}`)
+		up, rErrs := model.ReadAllDomains([]byte(arr.String()))
+		if len(rErrs) > 0 || len(up.DomainPIPs) != 1 {
+			t.Fatalf("ReadAllDomains(5000 empty headers) = (%d, %+v)", len(up.DomainPIPs), rErrs)
+		}
+		gotArr := PIPs("t1", up.DomainPIPs, map[string]string{"subject.h2": "GENERAL"})
+		if len(gotArr) != 1 || gotArr[0].Text != "headers must not contain a blank header name" {
+			t.Errorf("PIPs(5000 empty headers) = %+v, want 1 blank-header error", gotArr)
+		}
+
+		// TOKEN and beanName-only PIPs with blank/prohibited header arrays remain accepted (openapi.yaml:1018-1022).
+		pToken := model.PIP{
+			Name:    "subject.tok",
+			PipType: strPtr("TOKEN"),
+			Claim:   strPtr("sub"),
+			Headers: json.RawMessage(`["","Authorization","Tenant"]`),
+		}
+		pBean := model.PIP{
+			Name:     "subject.bean",
+			PipType:  strPtr("GENERAL"),
+			BeanName: strPtr("myBean"),
+			Headers:  json.RawMessage(`["","Authorization"]`),
+		}
+		if gotTok := PIPs("t1", []model.PIP{pToken, pBean}, nil); len(gotTok) != 0 {
+			t.Errorf("PIPs(TOKEN/beanName with headers) = %+v, want none", gotTok)
+		}
+
+		// Non-string headers array fails FromRegular as ELEMENT_UNREADABLE; object headers report FormPIPExtension.
+		pNumArr := model.PIP{Name: "subject.num", PipType: strPtr("TOKEN"), Claim: strPtr("sub"), Headers: json.RawMessage(`[123]`)}
+		if gotNum := PIPs("t1", []model.PIP{pNumArr}, nil); len(gotNum) != 1 || gotNum[0].Code != model.ElementUnreadable {
+			t.Errorf("PIPs([123] headers) = %+v, want ELEMENT_UNREADABLE", gotNum)
+		}
+		pObj := model.PIP{Name: "subject.obj", PipType: strPtr("TOKEN"), Claim: strPtr("sub"), Headers: json.RawMessage(`{"X-A":"1"}`)}
+		if gotObj := PIPs("t1", []model.PIP{pObj}, nil); len(gotObj) != 1 || gotObj[0].Code != model.FormNotExecutable {
+			t.Errorf("PIPs(object headers) = %+v, want FORM_NOT_EXECUTABLE", gotObj)
+		}
+	})
+}
+
+func TestPIPs_HeadersArraysAndMalformedJSON(t *testing.T) {
+	t.Run("null element in GENERAL URL array reports blank header and continues to prohibited header", func(t *testing.T) {
+		p := model.PIP{
+			Name:    "subject.hnull",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("http://svc/p"),
+			Headers: json.RawMessage(`[null,"Authorization"]`),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 2 ||
+			got[0].Code != model.FormatInvalid || got[0].Text != "headers must not contain a blank header name" ||
+			got[1].Code != model.FormatInvalid || !strings.Contains(got[1].Text, `"Authorization" is prohibited`) {
+			t.Errorf("PIPs([null,Authorization]) = %+v, want 2 FORMAT_INVALID errors (blank then Authorization)", got)
+		}
+	})
+
+	t.Run("FILTERED URL array deduplicates null, blank, and prohibited headers to three errors", func(t *testing.T) {
+		p := model.PIP{
+			Name:         "subject.hfilt",
+			PipType:      strPtr("FILTERED"),
+			URL:          strPtr("http://svc/p"),
+			ResourceType: strPtr("Order"),
+			Headers:      json.RawMessage(`[null,"","Authorization","authorization","Tenant","TENANT",null]`),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 3 ||
+			got[0].Code != model.FormatInvalid || got[0].Text != "headers must not contain a blank header name" ||
+			got[1].Code != model.FormatInvalid || !strings.Contains(got[1].Text, `"Authorization" is prohibited`) ||
+			got[2].Code != model.FormatInvalid || !strings.Contains(got[2].Text, `"Tenant" is prohibited`) {
+			t.Errorf("PIPs(FILTERED mixed headers) = %+v, want 3 deduplicated FORMAT_INVALID errors", got)
+		}
+	})
+
+	t.Run("non-URL FILTERED and other pipTypes ignore blank and prohibited header arrays", func(t *testing.T) {
+		badHeaders := json.RawMessage(`[null,"","Authorization","Tenant"]`)
+		pips := []model.PIP{
+			{Name: "subject.fbean", PipType: strPtr("FILTERED"), BeanName: strPtr("filtBean"), Headers: badHeaders},
+			{Name: "subject.permissionScope", PipType: strPtr("PERMISSION_SCOPE"), URL: strPtr("http://svc/scope"), Headers: badHeaders},
+			{Name: "subject.hdr", PipType: strPtr("HEADER"), Header: strPtr("X-Ok"), Headers: badHeaders},
+			{Name: "subject.permissions.m", PipType: strPtr("MAPPING"), Headers: badHeaders},
+		}
+		if got := PIPs("t1", pips, nil); len(got) != 0 {
+			t.Errorf("PIPs(non-URL/other pipTypes with header array) = %+v, want none", got)
+		}
+	})
+
+	t.Run("non-string element after null in header array fails as ELEMENT_UNREADABLE", func(t *testing.T) {
+		p := model.PIP{
+			Name:    "subject.hnum",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("http://svc/p"),
+			Headers: json.RawMessage(`[null,123]`),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 1 || got[0].Code != model.ElementUnreadable || got[0].Element != p.Name || got[0].Record != -1 {
+			t.Errorf("PIPs([null,123] headers) = %+v, want 1 ELEMENT_UNREADABLE error", got)
+		}
+	})
+
+	malformed := []struct {
+		name string
+		pip  model.PIP
+	}{
+		{
+			name: "truncated headers array",
+			pip: model.PIP{
+				Name:    "subject.htrunc",
+				PipType: strPtr("GENERAL"),
+				URL:     strPtr("http://svc/p"),
+				Headers: json.RawMessage(`["X-A"`),
+			},
+		},
+		{
+			name: "trailing comma in headers array",
+			pip: model.PIP{
+				Name:    "subject.hcomma",
+				PipType: strPtr("GENERAL"),
+				URL:     strPtr("http://svc/p"),
+				Headers: json.RawMessage(`["X-A",]`),
+			},
+		},
+		{
+			name: "malformed requestAttributes JSON",
+			pip: model.PIP{
+				Name:              "subject.badreq",
+				PipType:           strPtr("GENERAL"),
+				URL:               strPtr("http://svc/p"),
+				RequestAttributes: json.RawMessage(`{bad`),
+			},
+		},
+		{
+			name: "malformed productMapping JSON",
+			pip: model.PIP{
+				Name:           "subject.permissions.badprod",
+				PipType:        strPtr("MAPPING"),
+				ProductMapping: json.RawMessage(`{bad`),
+			},
+		},
+		{
+			name: "malformed customMapping JSON",
+			pip: model.PIP{
+				Name:          "subject.permissions.badcust",
+				PipType:       strPtr("MAPPING"),
+				CustomMapping: json.RawMessage(`{bad`),
+			},
+		},
+	}
+	for _, tc := range malformed {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PIPs("t1", []model.PIP{tc.pip}, nil)
+			if len(got) != 1 || got[0].Code != model.ElementUnreadable || got[0].Element != tc.pip.Name || got[0].Record != -1 {
+				t.Errorf("PIPs(%s) = %+v, want 1 ELEMENT_UNREADABLE error for %s", tc.name, got, tc.pip.Name)
+			}
+		})
+	}
+}
+
+func TestPIPs_RequestAttributesScannerAndDiagnostics(t *testing.T) {
+	t.Run("placeholder key also validates its value", func(t *testing.T) {
+		p := model.PIP{
+			Name:              "subject.pkval",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(`{"${k}":"${subject.missing}"}`),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 2 ||
+			got[0].Code != model.FormatInvalid || !strings.Contains(got[0].Text, `placeholder key "${k}"`) ||
+			got[1].Code != model.PIPNotDeclared || !strings.Contains(got[1].Text, `"subject.missing"`) {
+			t.Errorf("PIPs(placeholder key with missing PIP value) = %+v, want FormatInvalid then PIPNotDeclared", got)
+		}
+	})
+
+	t.Run("duplicate placeholder key in another object still validates its value", func(t *testing.T) {
+		p := model.PIP{
+			Name:              "subject.duppk",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(`{"a":{"${k}":"ok"},"b":{"${k}":"${subject.missing}"}}`),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 2 ||
+			got[0].Code != model.FormatInvalid || !strings.Contains(got[0].Text, `placeholder key "${k}"`) ||
+			got[1].Code != model.PIPNotDeclared || !strings.Contains(got[1].Text, `"subject.missing"`) {
+			t.Errorf("PIPs(duplicate placeholder key) = %+v, want FormatInvalid then PIPNotDeclared", got)
+		}
+	})
+
+	t.Run("whitespace, escaped strings, and primitive values do not hide later placeholders", func(t *testing.T) {
+		p := model.PIP{
+			Name:    "subject.scan",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(
+				"{\n\t\"esc\" : \"say \\\"hi\\\\\\\"\" ,\r\n\t\"num\" : 123 ,\n\t\"flag\" : false ,\n\t\"nil\" : null ,\n\t\"arr\" : [ 1 , true , null , \"${subject.inArr}\" ] ,\n\t\"target\" : \"${subject.afterPrims}\"\n}",
+			),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 2 ||
+			got[0].Code != model.PIPNotDeclared || !strings.Contains(got[0].Text, `"subject.inArr"`) ||
+			got[1].Code != model.PIPNotDeclared || !strings.Contains(got[1].Text, `"subject.afterPrims"`) {
+			t.Errorf("PIPs(formatted JSON with primitives and escapes) = %+v, want subject.inArr then subject.afterPrims", got)
+		}
+	})
+
+	t.Run("null requestAttributes is accepted", func(t *testing.T) {
+		p := model.PIP{
+			Name:              "subject.nullreq",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(`null`),
+		}
+		if got := PIPs("t1", []model.PIP{p}, nil); len(got) != 0 {
+			t.Errorf("PIPs(null requestAttributes) = %+v, want none", got)
+		}
+	})
+
+	t.Run("duplicate keys in small object use the last value", func(t *testing.T) {
+		// Repeating k1 three times ensures the second occurrence does not leave a stale entry behind.
+		pCleared := model.PIP{
+			Name:              "subject.dup3",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(`{"k0":"ok","k1":"${subject.v1}","k1":"${subject.v2}","k1":"ok"}`),
+		}
+		if got := PIPs("t1", []model.PIP{pCleared}, nil); len(got) != 0 {
+			t.Errorf("PIPs(small object duplicate overwritten with ok) = %+v, want none", got)
+		}
+
+		pBroken := model.PIP{
+			Name:              "subject.dupbad",
+			PipType:           strPtr("GENERAL"),
+			URL:               strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(`{"k0":"ok","k1":"ok","k1":"${subject.final}"}`),
+		}
+		got := PIPs("t1", []model.PIP{pBroken}, nil)
+		if len(got) != 1 || got[0].Code != model.PIPNotDeclared || !strings.Contains(got[0].Text, `"subject.final"`) {
+			t.Errorf("PIPs(small object duplicate overwritten with missing PIP) = %+v, want subject.final", got)
+		}
+	})
+
+	t.Run("duplicate keys and additional entries in large object use last value and validate all keys", func(t *testing.T) {
+		p := model.PIP{
+			Name:    "subject.bigdup",
+			PipType: strPtr("GENERAL"),
+			URL:     strPtr("http://svc/p"),
+			RequestAttributes: json.RawMessage(
+				`{"k0":"ok","k1":"${subject.old1}","k2":"ok","k3":"ok","k4":"ok","k5":"ok","k6":"ok","k7":"ok","k8":"${subject.old8}","k1":"ok","k8":"${subject.new8}","k9":"${subject.e9}","${k10}":"ok"}`,
+			),
+		}
+		got := PIPs("t1", []model.PIP{p}, nil)
+		if len(got) != 3 ||
+			got[0].Code != model.FormatInvalid || !strings.Contains(got[0].Text, `placeholder key "${k10}"`) ||
+			got[1].Code != model.PIPNotDeclared || !strings.Contains(got[1].Text, `"subject.new8"`) ||
+			got[2].Code != model.PIPNotDeclared || !strings.Contains(got[2].Text, `"subject.e9"`) {
+			t.Errorf("PIPs(large object duplicates) = %+v, want ${k10}, subject.new8, subject.e9 in sorted order", got)
+		}
+	})
+}
+
+func TestPIPs_DisallowedReferencedPIPTypeReportsKnownTypeName(t *testing.T) {
+	all := map[string]string{
+		"subject.gen":             "GENERAL",
+		"subject.filt":            "FILTERED",
+		"subject.permissions.m":   "MAPPING",
+		"subject.permissionScope": "PERMISSION_SCOPE",
+	}
+	cases := []struct {
+		name     string
+		ref      string
+		wantType string
+	}{
+		{"GENERAL reference", "subject.gen", "GENERAL"},
+		{"FILTERED reference", "subject.filt", "FILTERED"},
+		{"MAPPING reference", "subject.permissions.m", "MAPPING"},
+		{"PERMISSION_SCOPE reference", "subject.permissionScope", "PERMISSION_SCOPE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := model.PIP{
+				Name:              "subject.caller",
+				PipType:           strPtr("GENERAL"),
+				URL:               strPtr("http://svc/p"),
+				RequestAttributes: json.RawMessage(`{"k":"${` + tc.ref + `}"}`),
+			}
+			got := PIPs("t1", []model.PIP{p}, all)
+			wantSubstr := "got " + tc.wantType
+			if len(got) != 1 || got[0].Code != model.FormatInvalid || !strings.Contains(got[0].Text, wantSubstr) {
+				t.Errorf("PIPs(ref %s) = %+v, want 1 FORMAT_INVALID containing %q", tc.ref, got, wantSubstr)
+			}
+		})
+	}
+}
+
+func TestPIPs_MappingCapsDiagnosticsAtLimit(t *testing.T) {
+	var prod, cust strings.Builder
+	prod.WriteByte('{')
+	for i := range 40 {
+		if i > 0 {
+			prod.WriteByte(',')
+		}
+		prod.WriteString(`"subject.p`)
+		prod.WriteString(itoa(i))
+		prod.WriteString(`":{"v":["p"]}`)
+	}
+	prod.WriteByte('}')
+
+	cust.WriteByte('{')
+	for i := range 40 {
+		if i > 0 {
+			cust.WriteByte(',')
+		}
+		cust.WriteString(`"subject.c`)
+		cust.WriteString(itoa(i))
+		cust.WriteString(`":{"v":["p"]}`)
+	}
+	cust.WriteByte('}')
+
+	p := model.PIP{
+		Name:           "subject.permissions.capped",
+		PipType:        strPtr("MAPPING"),
+		ProductMapping: json.RawMessage(prod.String()),
+		CustomMapping:  json.RawMessage(cust.String()),
+	}
+	got := PIPs("t1", []model.PIP{p}, nil)
+	if len(got) != maxPIPDiagnosticsPerDeclaration {
+		t.Errorf("PIPs(80 missing mapping PIPs) error count = %d, want %d", len(got), maxPIPDiagnosticsPerDeclaration)
+	}
+}

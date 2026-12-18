@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 178
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"policySetId":"55555555-5555-4555-8555-555555555555","name":"Child Set","type":"DEFAULT","domain":"","status":"ACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT"}
