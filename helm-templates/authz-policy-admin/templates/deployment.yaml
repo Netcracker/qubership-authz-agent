@@ -65,10 +65,13 @@ spec:
         # The connection properties of the database, in the layout of the
         # DBaaS Operator: metadata.json and connectionProperties.json. Not
         # optional: a Pod without them cannot reach its database, so it waits
-        # in ContainerCreating until the Secret exists.
+        # in ContainerCreating until the Secret exists. Mode 0444: the Pod sets
+        # no fsGroup, so the files belong to root, and the container's
+        # non-root user reads them through the permission bits for others.
         - name: database
           secret:
             secretName: '{{ include "authz-policy-admin.databaseSecret" . }}'
+            defaultMode: 292
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
           image: '{{ .Values.IMAGE_REPOSITORY }}:{{ .Values.TAG }}'

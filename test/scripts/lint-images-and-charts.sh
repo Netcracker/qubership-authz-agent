@@ -51,12 +51,16 @@ esac
 
 # Calls "$@" once per chart and values set, with the chart directory name, the
 # file the render goes to (product/ is scanned by trivy, test-stand/ is not),
-# and the values arguments.
+# and the values arguments. authz-policy-admin renders twice: with the dev
+# profile, whose autoscaler is off, and with the prod profile, whose
+# autoscaler is on, so kubeconform validates both forms of it.
 for_each_chart() {
   "$@" authz-agent product/authz-agent.yaml \
     -f helm-templates/authz-agent/resource-profiles/dev.yaml -f test/k8s/values.yaml
   "$@" authz-policy-admin product/authz-policy-admin.yaml \
     -f helm-templates/authz-policy-admin/resource-profiles/dev.yaml -f test/k8s/policy-admin-values.yaml
+  "$@" authz-policy-admin product/authz-policy-admin-prod.yaml \
+    -f helm-templates/authz-policy-admin/resource-profiles/prod.yaml -f test/k8s/policy-admin-values.yaml
   "$@" authz-test-stand test-stand/e2e.yaml -f test/k8s/test-stand-values.yaml
   "$@" authz-test-stand test-stand/parity.yaml -f test/k8s/parity/test-stand-values.yaml
 }
