@@ -1,4 +1,6 @@
 HTTP 200
-Content-Type: application/json
+Content-Length: 135
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
 [{"name":"nulls","defaultValue":null,"requestAttributes":{"tenant":""},"headers":null,"query":{"page":""},"body":null,"response":null}]

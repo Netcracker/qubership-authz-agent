@@ -1,5 +1,6 @@
 HTTP 400
-Content-Type: text/plain; charset=utf-8
-X-Content-Type-Options: nosniff
+Content-Length: 111
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-{"error":"invalid domain name: allowed characters are letters, digits, dot, underscore and dash"}
+{"message":"invalid domain name: allowed characters are letters, digits, dot, underscore and dash","errors":[]}

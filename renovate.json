@@ -15,7 +15,7 @@
       "postUpdateOptions": ["helmUpdateSubChartArchives"]
     },
     {
-      "description": "fiber stays on v2 until qubership-core-lib-go-fiber-server-utils publishes its /v3 module. The management server is built by that library: fiberserver.New takes a fiber v2 Config and its builder returns a fiber v2 App, so the service cannot move to fiber v3 alone. Remove this rule in the change that moves the library and fiber to v3 together.",
+      "description": "authz-agent stays on fiber v2. Its management server is built by qubership-core-lib-go-fiber-server-utils v2: fiberserver.New takes a fiber v2 Config and its builder returns a fiber v2 App, so the agent cannot move to fiber v3 alone. authz-policy-admin is built on fiber v3 through the /v3 module of that library and is not affected by this rule. Remove the rule in the change that moves the agent to that /v3 module and fiber v3 together.",
       "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/gofiber/fiber/v2"],
       "matchUpdateTypes": ["major"],

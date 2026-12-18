@@ -1,4 +1,6 @@
 HTTP 200
-Content-Type: application/json
+Content-Length: 84
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
 {"count":2,"domain":"BSS","hash":"c138f115c0c5d44e","revision":5,"status":"updated"}

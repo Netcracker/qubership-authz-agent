@@ -16,13 +16,14 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
 )
 
-// maxBodyBytes caps an upload.
+// maxBodyBytes is the largest body, in bytes, that the public port accepts.
 const maxBodyBytes = 10 << 20
 
 // Server serves the routes of the public port over one store.
@@ -45,6 +46,18 @@ func New(open Open, log Logger, defaultTenant string) *Server {
 	return &Server{st: &store{open: open, log: log}, defaultTenant: defaultTenant}
 }
 
+// Paths of the public routes that hold a parameter.
+const (
+	domainPoliciesPath = "/access/v1/simplifiedPolicies/domainPolicies/:domainName"
+	domainPIPsPath     = "/access/v1/simplifiedPolicies/domainPIPs/:domainName"
+)
+
+// PublicPort returns the public port: its routes, and a body of at most
+// [maxBodyBytes].
+func (s *Server) PublicPort() Port {
+	return Port{Routes: s.PublicRoutes(), BodyLimit: maxBodyBytes}
+}
+
 // PublicRoutes returns the routes of the public port.
 func (s *Server) PublicRoutes() []Route {
 	return []Route{
@@ -52,119 +65,124 @@ func (s *Server) PublicRoutes() []Route {
 		// GET and PUT are what this stub supports; access-control also serves
 		// POST / PATCH / DELETE on the PIP path, and those answer 405 here rather
 		// than pretending to work.
-		{"GET /access/v1/simplifiedPolicies/domainPolicies/{domainName}", s.handleGetDomainPolicies},
-		{"PUT /access/v1/simplifiedPolicies/domainPolicies/{domainName}", s.handlePutDomainPolicies},
-		{"/access/v1/simplifiedPolicies/domainPolicies/{domainName}", methodNotAllowed("GET, PUT")},
-		{"GET /access/v1/simplifiedPolicies/domainPIPs/{domainName}", s.handleGetDomainPIPs},
-		{"PUT /access/v1/simplifiedPolicies/domainPIPs/{domainName}", s.handlePutDomainPIPs},
-		{"/access/v1/simplifiedPolicies/domainPIPs/{domainName}", methodNotAllowed("GET, PUT")},
+		{http.MethodGet, domainPoliciesPath, s.handleGetDomainPolicies},
+		{http.MethodPut, domainPoliciesPath, s.handlePutDomainPolicies},
+		{http.MethodGet, domainPIPsPath, s.handleGetDomainPIPs},
+		{http.MethodPut, domainPIPsPath, s.handlePutDomainPIPs},
 
 		// v3 config export — what the agent's PolicyPuller reads. Serves the union
 		// of every domain.
-		{"GET /access/v3/config/policySets", s.handleV3PolicySets},
-		{"GET /access/v3/config/pips", s.handleV3PIPs},
+		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
+		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
 
 		// The key of the policy data of the default tenant. The route checks no
 		// token.
-		{"GET /access/v1/technical/defaultTenant", s.handleDefaultTenant},
-		{"/access/v1/technical/defaultTenant", methodNotAllowed("GET")},
+		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
 
 		// The status of the store: its hashes, revision and domains. It carries no
 		// policy content.
-		{"GET /authz-policy-admin/hash", s.handleHash},
-
-		{"/", handleNotFound},
+		{http.MethodGet, "/authz-policy-admin/hash", s.handleHash},
 	}
 }
 
 // ── Simplified-policy API ─────────────────────────────────────────────────────
 
-func (s *Server) handleGetDomainPolicies(w http.ResponseWriter, r *http.Request) {
-	handleGetDomain[simplifiedPolicy](s, kindPolicies, w, r)
+func (s *Server) handleGetDomainPolicies(c fiber.Ctx) error {
+	return handleGetDomain[simplifiedPolicy](s, kindPolicies, c)
 }
 
-func (s *Server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request) {
-	handlePutDomain[simplifiedPolicy](s, kindPolicies, w, r)
+func (s *Server) handlePutDomainPolicies(c fiber.Ctx) error {
+	return handlePutDomain[simplifiedPolicy](s, kindPolicies, c)
 }
 
-func (s *Server) handleGetDomainPIPs(w http.ResponseWriter, r *http.Request) {
-	handleGetDomain[simplifiedPIP](s, kindPIPs, w, r)
+func (s *Server) handleGetDomainPIPs(c fiber.Ctx) error {
+	return handleGetDomain[simplifiedPIP](s, kindPIPs, c)
 }
 
-func (s *Server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
-	handlePutDomain[simplifiedPIP](s, kindPIPs, w, r)
+func (s *Server) handlePutDomainPIPs(c fiber.Ctx) error {
+	return handlePutDomain[simplifiedPIP](s, kindPIPs, c)
 }
 
-func handleGetDomain[T any](s *Server, kind string, w http.ResponseWriter, r *http.Request) {
-	domain, ok := pathDomain(w, r)
+func handleGetDomain[T any](s *Server, kind string, c fiber.Ctx) error {
+	domain, ok := pathDomain(c)
 	if !ok {
-		return
+		return refuse(c, http.StatusBadRequest, invalidDomainMessage)
 	}
-	items, err := domainItems[T](r.Context(), s.st, kind, domain)
+	items, err := domainItems[T](c.Context(), s.st, kind, domain)
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return s.internalError(c, err)
 	}
-	writeJSON(w, http.StatusOK, items)
+	return c.Status(http.StatusOK).JSON(items)
 }
 
 // handlePutDomain answers 200 only once the transaction that stored the body
 // has committed.
-func handlePutDomain[T any](s *Server, kind string, w http.ResponseWriter, r *http.Request) {
-	domain, ok := pathDomain(w, r)
+func handlePutDomain[T any](s *Server, kind string, c fiber.Ctx) error {
+	domain, ok := pathDomain(c)
 	if !ok {
-		return
+		return refuse(c, http.StatusBadRequest, invalidDomainMessage)
 	}
-	raw, ok := readBody(w, r)
-	if !ok {
-		return
+	if !identityEncoded(c) {
+		return refuse(c, http.StatusUnsupportedMediaType, "a Content-Encoding other than identity is not supported")
 	}
+	// BodyRaw, not Body: Body decodes a Content-Encoding and answers a decoded
+	// body over the limit itself.
+	raw := c.BodyRaw()
 	var items []T
 	if err := json.Unmarshal(raw, &items); err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusBadRequest)
-		return
+		return refuse(c, http.StatusBadRequest, "the body is not a JSON array of the request format: "+err.Error())
 	}
-	hash, revision, err := put[T](r.Context(), s.st, kind, domain, raw)
+	hash, revision, err := put[T](c.Context(), s.st, kind, domain, raw)
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return s.internalError(c, err)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return c.Status(http.StatusOK).JSON(map[string]any{
 		"status": "updated", "domain": domain, "count": len(items),
 		"hash": hash, "revision": revision,
 	})
 }
 
+// identityEncoded reports whether every coding that the request of c names in
+// Content-Encoding is empty or identity. It reads each Content-Encoding line,
+// and each comma-separated value in it.
+func identityEncoded(c fiber.Ctx) bool {
+	for _, line := range c.Request().Header.PeekAll(fiber.HeaderContentEncoding) {
+		for coding := range strings.SplitSeq(string(line), ",") {
+			coding = strings.TrimSpace(coding)
+			if coding != "" && !strings.EqualFold(coding, "identity") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ── v3 config export ──────────────────────────────────────────────────────────
 
-func (s *Server) handleV3PolicySets(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Authorization") == "" {
-		http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
-		return
+func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
+	if c.Get(fiber.HeaderAuthorization) == "" {
+		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	policies, hash, err := export[simplifiedPolicy](r.Context(), s.st, kindPolicies)
+	policies, hash, err := export[simplifiedPolicy](c.Context(), s.st, kindPolicies)
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return s.internalError(c, err)
 	}
-	writeJSON(w, http.StatusOK, v3PolicySetsResponse{
+	return c.Status(http.StatusOK).JSON(v3PolicySetsResponse{
 		Hash:                      hash,
 		LastModificationTimestamp: timestamp(),
 		PolicySets:                toV3PolicySets(policies),
 	})
 }
 
-func (s *Server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Authorization") == "" {
-		http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
-		return
+func (s *Server) handleV3PIPs(c fiber.Ctx) error {
+	if c.Get(fiber.HeaderAuthorization) == "" {
+		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	pips, hash, err := export[simplifiedPIP](r.Context(), s.st, kindPIPs)
+	pips, hash, err := export[simplifiedPIP](c.Context(), s.st, kindPIPs)
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return s.internalError(c, err)
 	}
-	writeJSON(w, http.StatusOK, v3PIPsResponse{
+	return c.Status(http.StatusOK).JSON(v3PIPsResponse{
 		Hash:                      hash,
 		LastModificationTimestamp: timestamp(),
 		PIPs:                      toV3PIPs(pips),
@@ -173,20 +191,20 @@ func (s *Server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
 
 // ── Default tenant ────────────────────────────────────────────────────────────
 
-func (s *Server) handleDefaultTenant(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = io.WriteString(w, s.defaultTenant)
+// handleDefaultTenant answers the key as text/plain, the content type that
+// SendString sets.
+func (s *Server) handleDefaultTenant(c fiber.Ctx) error {
+	return c.SendString(s.defaultTenant)
 }
 
 // ── Status ────────────────────────────────────────────────────────────────────
 
-func (s *Server) handleHash(w http.ResponseWriter, r *http.Request) {
-	st, err := s.st.status(r.Context())
+func (s *Server) handleHash(c fiber.Ctx) error {
+	st, err := s.st.status(c.Context())
 	if err != nil {
-		s.internalError(w, err)
-		return
+		return s.internalError(c, err)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return c.Status(http.StatusOK).JSON(map[string]any{
 		// `hash` is kept for callers written against the single-counter version
 		// of this stub.
 		"hash":         st.policiesHash,
@@ -199,48 +217,20 @@ func (s *Server) handleHash(w http.ResponseWriter, r *http.Request) {
 
 // internalError logs err and answers 500 with a body that carries none of its
 // text, so no detail of the database reaches the caller.
-func (s *Server) internalError(w http.ResponseWriter, err error) {
+func (s *Server) internalError(c fiber.Ctx, err error) error {
 	s.st.log.Errorf("answering 500: %v", err)
-	http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
-}
-
-func handleNotFound(w http.ResponseWriter, r *http.Request) {
-	http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-}
-
-func methodNotAllowed(allow string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Allow", allow)
-		http.Error(w, fmt.Sprintf(`{"error":"method not allowed, supported: %s"}`, allow), http.StatusMethodNotAllowed)
-	}
+	return refuse(c, http.StatusInternalServerError, "internal error")
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// pathDomain returns `{domainName}` of the request, or answers 400 when the
-// name does not match domainPattern.
-func pathDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := r.PathValue("domainName")
-	if !validDomain(domain) {
-		http.Error(w, `{"error":"invalid domain name: allowed characters are letters, digits, dot, underscore and dash"}`, http.StatusBadRequest)
-		return "", false
-	}
-	return domain, true
-}
+const invalidDomainMessage = "invalid domain name: allowed characters are letters, digits, dot, underscore and dash"
 
-func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-	if err != nil {
-		http.Error(w, `{"error":"read body"}`, http.StatusBadRequest)
-		return nil, false
-	}
-	return raw, true
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+// pathDomain returns `:domainName` of the request of c, and whether it
+// matches domainPattern.
+func pathDomain(c fiber.Ctx) (string, bool) {
+	domain := c.Params("domainName")
+	return domain, validDomain(domain)
 }
 
 func timestamp() string {
