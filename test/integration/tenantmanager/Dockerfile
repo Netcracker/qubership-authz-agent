@@ -10,6 +10,5 @@ FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.2@sha256:e8f95ea40d06ac08
 COPY --chmod=555 --from=builder /tenant-manager /usr/local/bin/tenant-manager
 USER 10001:10001
 EXPOSE 8080
-# The binary is the entrypoint, as in the product images: the base image's
-# entrypoint script loads certificates the emulator does not use.
-ENTRYPOINT ["tenant-manager"]
+# The binary is the command of the base image's entrypoint, as in pip-stub.
+CMD ["tenant-manager"]
