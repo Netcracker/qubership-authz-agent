@@ -47,6 +47,11 @@
 //	GET  /access/v3/config/policySets   — v3 policy-set export envelope
 //	GET  /access/v3/config/pips         — v3 PIP export envelope
 //
+// The key of the policy data of the default tenant, the tenant of a request
+// that names none, as AUTHZ_DEFAULT_TENANT gives it:
+//
+//	GET  /access/v1/technical/defaultTenant  — the key, as plain text
+//
 // One stub-specific route remains:
 //
 //	GET  /authz-policy-admin/hash       — current hashes, revision and known domains
@@ -119,13 +124,14 @@ func main() {
 		logStop("%v", err)
 		os.Exit(1)
 	}
+	logger.Infof("default tenant: %q, used as given", cfg.defaultTenant)
 	db, err := openDatabase()
 	if err != nil {
 		logStop("%v", err)
 		os.Exit(1)
 	}
 	ready := &atomic.Bool{}
-	logStop("%v", start(context.Background(), build(db.store, cfg.publicPort, ready.Load), db.migrate, ready))
+	logStop("%v", start(context.Background(), build(db.store, cfg, ready.Load), db.migrate, ready))
 	os.Exit(1)
 }
 
@@ -141,12 +147,13 @@ type port struct {
 	routes []server.Route
 }
 
-// build returns the ports of the command: the public port on publicPort,
-// whose store runs its queries on the pool that open returns, then the
-// internal port, whose /ready answers what ready returns.
-func build(open server.Open, publicPort string, ready func() bool) []port {
+// build returns the ports of the command: the public port on the port of cfg,
+// whose store runs its queries on the pool that open returns and which serves
+// the default tenant of cfg, then the internal port, whose /ready answers what
+// ready returns.
+func build(open server.Open, cfg settings, ready func() bool) []port {
 	return []port{
-		{name: "public", addr: "0.0.0.0:" + publicPort, routes: server.New(open, logger).PublicRoutes()},
+		{name: "public", addr: "0.0.0.0:" + cfg.publicPort, routes: server.New(open, logger, cfg.defaultTenant).PublicRoutes()},
 		{name: "internal", addr: "0.0.0.0:" + internalPort, routes: server.InternalRoutes(ready)},
 	}
 }

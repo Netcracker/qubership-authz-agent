@@ -77,6 +77,13 @@ LOG_LEVEL: info
 # port of the probes and metrics takes it.
 AUTHZ_POLICY_ADMIN_PORT: 18090
 
+# The name of the default tenant, the tenant of a request that names none;
+# empty means default. The stub uses the name as given as the key of the policy
+# data of the tenant: 1 to 128 bytes of UTF-8 text without control characters.
+# Only the stub reads this value: authz-agent does not take a default tenant
+# from its configuration yet.
+AUTHZ_DEFAULT_TENANT: ""
+
 # The database (authz-agent-ADR-0109). The stub keeps everything it stores in
 # a PostgreSQL database that it reaches through the DBaaS client, which reads
 # the connection properties from a Secret mounted under

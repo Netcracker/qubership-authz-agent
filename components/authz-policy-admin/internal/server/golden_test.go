@@ -84,6 +84,8 @@ func goldenRequests() []goldenRequest {
 		{name: "hash-of-an-empty-store", method: http.MethodGet, path: "/authz-policy-admin/hash", contract: matches},
 		{name: "v3-policy-sets-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
 		{name: "v3-pips-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
+		{name: "get-the-default-tenant", method: http.MethodGet, path: defaultTenantPath, noAuth: true, contract: matches},
+		{name: "post-the-default-tenant", method: http.MethodPost, path: defaultTenantPath, contract: unrouted},
 		{name: "v3-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v3/config/policySets", noAuth: true, contract: breaksSecurity},
 		{name: "v3-pips-without-authorization", method: http.MethodGet, path: "/access/v3/config/pips", noAuth: true, contract: breaksSecurity},
 
