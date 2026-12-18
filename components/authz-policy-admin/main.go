@@ -58,17 +58,24 @@
 //	GET  /ready                         — readiness
 //	GET  /prometheus                    — metrics in the Prometheus text format
 //
+// The policies and PIPs are kept in a PostgreSQL database that the command
+// reaches through the DBaaS client. A start serves the internal port first,
+// with /ready answering 503, then applies the schema migrations, and only
+// then serves the public port and answers /ready with 200.
+//
 // Hash semantics: each collection's hash is a content hash (see
 // internal/server/store.go), so the puller re-fetches when the data actually
-// changed and a restart that reloads the same data keeps serving the same hash.
+// changed, and every replica over one database serves the same hash.
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
@@ -89,25 +96,36 @@ type logSink interface {
 var logger logSink
 
 func init() {
-	// The environment is the only property source, as in authz-agent: the
-	// image ships no application.yaml, and the chart configures the stub
-	// through the variables of the README's table.
-	configloader.Init(configloader.EnvPropertySource())
+	loadConfig()
 	logger = logging.GetLogger("authz-policy-admin")
 }
 
+// loadConfig loads the properties of the platform libraries from the
+// environment, as authz-agent does: the image ships no application.yaml, and
+// the chart configures the command through the variables of the README's
+// table. The properties of [dbaasProperties] are loaded after the environment
+// and win over it.
+func loadConfig() {
+	configloader.Init(configloader.EnvPropertySource(), &configloader.PropertySource{Provider: dbaasProperties{}})
+}
+
 func main() {
+	// Stated on every start, whatever else the start does, because whoever
+	// reads these logs should know it: the upload API accepts policies from
+	// anyone who can reach it.
+	logger.Warnf("the simplified-policy API is unauthenticated — deploy this only in development and test namespaces")
 	cfg, err := readSettings(os.Environ())
 	if err != nil {
 		logStop("%v", err)
 		os.Exit(1)
 	}
-	ports, err := build(cfg.dataDir, cfg.publicPort)
+	db, err := openDatabase()
 	if err != nil {
 		logStop("%v", err)
 		os.Exit(1)
 	}
-	logStop("%v", serve(ports))
+	ready := &atomic.Bool{}
+	logStop("%v", start(context.Background(), build(db.store, cfg.publicPort, ready.Load), db.migrate, ready))
 	os.Exit(1)
 }
 
@@ -123,55 +141,61 @@ type port struct {
 	routes []server.Route
 }
 
-// build opens the store under dataDir and returns the ports of the command:
-// the public port on publicPort, then the internal port. An empty dataDir
-// keeps the policies in memory, which the run reports, as it reports that the
-// upload API is open to whoever can reach it.
-func build(dataDir, publicPort string) ([]port, error) {
-	srv, err := server.New(dataDir, logger)
-	if err != nil {
-		return nil, fmt.Errorf("store under %s: %w", envDataDir, err)
-	}
-	if dataDir == "" {
-		logger.Warnf("persistence disabled: AUTHZ_POLICY_ADMIN_DATA_DIR not set, policies live in memory only and are lost on restart")
-	} else {
-		logger.Infof("persisting policies and PIPs under %s", dataDir)
-	}
-	// Stated on every start, because whoever reads these logs should know it:
-	// the upload API accepts policies from anyone who can reach it.
-	logger.Warnf("the simplified-policy API is unauthenticated — deploy this only in development and test namespaces")
-	if ds := srv.Domains(); len(ds) > 0 {
-		logger.Infof("domains with uploads: %v", ds)
-	}
+// build returns the ports of the command: the public port on publicPort,
+// whose store runs its queries on the pool that open returns, then the
+// internal port, whose /ready answers what ready returns.
+func build(open server.Open, publicPort string, ready func() bool) []port {
 	return []port{
-		{name: "public", addr: "0.0.0.0:" + publicPort, routes: srv.PublicRoutes()},
-		{name: "internal", addr: "0.0.0.0:" + internalPort, routes: server.InternalRoutes()},
-	}, nil
+		{name: "public", addr: "0.0.0.0:" + publicPort, routes: server.New(open, logger).PublicRoutes()},
+		{name: "internal", addr: "0.0.0.0:" + internalPort, routes: server.InternalRoutes(ready)},
+	}
 }
 
-// serve binds every port in the order given, then serves each one, and
-// returns the first error: the one of a port it could not bind, or the one
-// that ended a port it served.
-func serve(ports []port) error {
-	listeners := make([]net.Listener, 0, len(ports))
-	for _, p := range ports {
-		l, err := net.Listen("tcp", p.addr)
-		if err != nil {
-			for _, bound := range listeners {
-				_ = bound.Close()
-			}
-			return fmt.Errorf("listening on %s: %w", p.addr, err)
-		}
-		listeners = append(listeners, l)
-	}
+// start serves the internal port of ports, runs migrate, then serves the
+// public port and sets ready. It returns the first error: the one of a port it
+// could not bind, the one of migrate, the one that ended a port it served, or
+// the end of ctx. No route of the public port is served before migrate returns
+// nil. The servers it started are closed, with their connections, when it
+// returns.
+func start(ctx context.Context, ports []port, migrate func(context.Context) error, ready *atomic.Bool) error {
+	public, internal := ports[0], ports[1]
 	failed := make(chan error, len(ports))
-	for i, p := range ports {
-		logger.Infof("authz-policy-admin serves the %s port on %s", p.name, p.addr)
-		go func() {
-			failed <- fmt.Errorf("serving %s: %w", p.addr, http.Serve(listeners[i], server.Mux(p.routes)))
-		}()
+	internalServer, err := serve(internal, failed)
+	if err != nil {
+		return err
 	}
-	return <-failed
+	defer func() { _ = internalServer.Close() }()
+	if err := migrate(ctx); err != nil {
+		return fmt.Errorf("preparing the database: %w", err)
+	}
+	publicServer, err := serve(public, failed)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = publicServer.Close() }()
+	ready.Store(true)
+	logger.Infof("authz-policy-admin is ready")
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// serve binds p and serves its routes until the listener fails, then sends
+// the error to failed. It returns the server, or the error of the bind.
+func serve(p port, failed chan<- error) (*http.Server, error) {
+	l, err := net.Listen("tcp", p.addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", p.addr, err)
+	}
+	logger.Infof("authz-policy-admin serves the %s port on %s", p.name, p.addr)
+	srv := &http.Server{Handler: server.Mux(p.routes)}
+	go func() {
+		failed <- fmt.Errorf("serving %s: %w", p.addr, srv.Serve(l))
+	}()
+	return srv, nil
 }
 
 // logStop writes the line after which main exits with status 1 to stderr,

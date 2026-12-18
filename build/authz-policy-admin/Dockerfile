@@ -20,8 +20,8 @@ FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.2@sha256:e8f95ea40d06ac08
 
 COPY --chmod=555 --from=builder /out/authz-policy-admin /usr/local/bin/authz-policy-admin
 
-# No data directory here: the chart mounts a PersistentVolumeClaim at
-# AUTHZ_POLICY_ADMIN_DATA_DIR, and the Compose stacks keep policies in memory.
+# No data directory here: the store is the PostgreSQL database that the DBaaS
+# client finds for the service.
 USER 10001:10001
 
 EXPOSE 18090 8181

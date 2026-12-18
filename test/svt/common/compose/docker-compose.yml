@@ -17,16 +17,53 @@ services:
     volumes:
       - ./keycloak/svt-realm.json:/opt/keycloak/data/import/svt-realm.json:ro
 
+  # The database of authz-policy-admin, which the DBaaS Operator provides on a
+  # platform stand. The data lives in memory: `scripts/up` seeds the policies
+  # at every start.
+  authz-policy-admin-postgres:
+    image: postgres:16.14-alpine3.24@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    environment:
+      POSTGRES_DB: authz_policy_admin
+      POSTGRES_USER: authz_policy_admin
+      POSTGRES_PASSWORD: authz-policy-admin-test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: while the entrypoint creates the database, the server it
+      # runs listens on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U authz_policy_admin -d authz_policy_admin"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   authz-policy-admin:
     build:
       context: ../../../..
       dockerfile: build/authz-policy-admin/Dockerfile
     pull_policy: build
     image: authz-policy-admin:local
+    depends_on:
+      authz-policy-admin-postgres:
+        condition: service_healthy
+        # The database lives in memory, so a new or restarted PostgreSQL
+        # container starts empty, and the stub creates its tables only when
+        # it starts.
+        restart: true
+    # The stub waits for its database at start, and exits when a later step
+    # fails, such as the schema migration; Compose then starts it again.
+    restart: on-failure
     ports:
       - "${SVT_AUTHZ_POLICY_ADMIN_PORT:-28093}:18090"
     environment:
       AUTHZ_POLICY_ADMIN_PORT: "18090"
+      # The classifier the DBaaS client looks the database up by, which
+      # dbaas-secrets/authz-policy-admin/metadata.json names.
+      MICROSERVICE_NAME: authz-policy-admin
+      MICROSERVICE_NAMESPACE: authz-svt
+    volumes:
+      # The connection properties of the database, in the layout of the
+      # Secret the DBaaS Operator mounts.
+      - ./dbaas-secrets:/etc/secrets/dbaas-secrets:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8181/ready || exit 1"]
       interval: 2s

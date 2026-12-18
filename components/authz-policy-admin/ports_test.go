@@ -34,6 +34,18 @@ func request(p port, method, path string) *httptest.ResponseRecorder {
 	return rec
 }
 
+// The public port binds the port it is given and the internal port binds
+// 8181, the port the probes of the chart name, both on every interface.
+func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
+	var got []string
+	for _, p := range build(nil, "18090", func() bool { return true }) {
+		got = append(got, p.name+" "+p.addr)
+	}
+	if want := []string{"public 0.0.0.0:18090", "internal 0.0.0.0:8181"}; !slices.Equal(got, want) {
+		t.Errorf("build returned the ports %q, want %q", got, want)
+	}
+}
+
 // Every pattern a port registers, with a method or without, is one of the
 // routes the port may serve: on the public port the simplified-policy routes
 // that the stub serves, the hash route, and the patterns without a method
@@ -41,11 +53,7 @@ func request(p port, method, path string) *httptest.ResponseRecorder {
 // and the metrics. [TestBuild_EveryPortRefusesUnlistedRequests] sends requests
 // to each pattern without a method and requires 404 or 405.
 func TestBuild_EveryPortRegistersOnlyItsRoutes(t *testing.T) {
-	records(t)
-	ports, err := build("", "18090")
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
+	ports := build(nil, "18090", func() bool { return true })
 	want := map[string][]string{
 		"public": {
 			"/",
@@ -89,10 +97,7 @@ func TestBuild_EveryPortRegistersOnlyItsRoutes(t *testing.T) {
 // adds to a port is therefore sent requests, not only compared with the list.
 func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	records(t)
-	ports, err := build("", "18090")
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
+	ports := build(containerDatabase(t).store, "18090", func() bool { return true })
 	const (
 		policies = "/access/v1/simplifiedPolicies/domainPolicies/BSS"
 		pips     = "/access/v1/simplifiedPolicies/domainPIPs/BSS"

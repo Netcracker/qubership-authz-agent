@@ -18,10 +18,10 @@ DEPLOYMENT_VERSION: ''
 APPLICATION_NAME: 'Platform-Core-Security'
 # Read-only root file system for the container, on Kubernetes; on OpenShift the
 # template leaves it writable, as the platform's charts do. Safe at any value:
-# every write of the stub lands on its mounted volume, and the base image's
-# entrypoint rebuilds the CA store only when it finds certificate files under
-# /tmp/cert or the service-account mount, neither of which this chart provides
-# (the Pod mounts no service-account token).
+# the stub writes no file, and the base image's entrypoint rebuilds the CA
+# store only when it finds certificate files under /tmp/cert or the
+# service-account mount, neither of which this chart provides (the Pod mounts
+# no service-account token).
 READONLY_CONTAINER_FILE_SYSTEM_ENABLED: true
 # The app.kubernetes.io/managed-by label of every object but the Pod template.
 # Cloud-Deployer overrides it (argocd installs set `argocd`).
@@ -55,7 +55,7 @@ LOG_LEVEL: info
 # control surface, and the agent pulls them from this chart's Service:
 # set the agent's AUTHZ_PAP_CLIENT_SOURCE_URL to http://authz-policy-admin:18090
 # with the defaults of this chart (the Service is named SERVICE_NAME). Policies
-# are loaded at runtime and stored on the stub's volume:
+# are loaded at runtime and stored in the stub's database:
 #
 #   kubectl port-forward svc/authz-policy-admin 18090:18090
 #   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPolicies/SALES -d @policies.json
@@ -76,29 +76,41 @@ LOG_LEVEL: info
 # the test stacks and every documented curl. 8181 is refused: the internal
 # port of the probes and metrics takes it.
 AUTHZ_POLICY_ADMIN_PORT: 18090
-# Where the stub keeps policies.json / pips.json. Must stay inside the volume
-# mount — it is the mount path.
-AUTHZ_POLICY_ADMIN_DATA_DIR: /var/lib/authz-policy-admin
-# Volume holding the uploaded policies. It is the only copy: the chart creates
-# no seed ConfigMap.
-AUTHZ_POLICY_ADMIN_STORAGE_SIZE: 1Gi
-# Empty → the cluster's default StorageClass (the key is not rendered at all,
-# which is different from rendering an empty string).
-AUTHZ_POLICY_ADMIN_STORAGE_CLASS: ''
-# Keep the volume when the release is uninstalled. Cleanup is then a manual
-# `kubectl delete pvc authz-policy-admin-data`.
-AUTHZ_POLICY_ADMIN_STORAGE_RETAIN: true
+
+# The database (authz-agent-ADR-0109). The stub keeps everything it stores in
+# a PostgreSQL database that it reaches through the DBaaS client, which reads
+# the connection properties from a Secret mounted under
+# /etc/secrets/dbaas-secrets. No value of this chart holds a database address,
+# user, or password.
+#
+# By default the chart creates an InternalDatabase and a DatabaseSecretClaim,
+# and the DBaaS Operator writes the Secret
+# <SERVICE_NAME>-postgresql-service-default-credentials. helm install then
+# needs the DBaaS Operator on the cluster, and fails on the unknown kinds
+# without it.
+#
+# The name of an existing Secret to mount instead. Where it is set, the chart
+# creates no DBaaS object. The Secret has the keys of a Secret the DBaaS Operator writes:
+# metadata.json with the classifier (microserviceName SERVICE_NAME, namespace
+# the namespace of the release, scope service) and type postgresql, and
+# connectionProperties.json with url, username, password, and role.
+AUTHZ_POLICY_ADMIN_DATABASE_SECRET: ''
+# The address of the DBaaS aggregator, a platform parameter that the deployer
+# passes to every chart. The chart reads the namespace of the DBaaS Operator
+# from its host, http://<aggregator>.<namespace>:<port>, and fails without it
+# unless AUTHZ_POLICY_ADMIN_DATABASE_SECRET is set.
+API_DBAAS_ADDRESS: ''
 
 # CPU_REQUEST, CPU_LIMIT, MEMORY_REQUEST and MEMORY_LIMIT are set per
 # environment by the resource profiles and have no default here. The schema
 # requires all four, so an install without a profile stops at validation. The
 # deployer's PROFILE parameter selects one of `resource-profiles/` (dev, dev-ha,
-# prod, prod-nonha); by hand, pass the file with `-f`. The stub serves a few
-# megabytes of JSON from memory, so its profiles do not follow the agent's
-# sizing.
+# prod, prod-nonha); by hand, pass the file with `-f`. The profiles also set
+# REPLICAS, the number of Pods, which is 1 without a profile. The stub serves
+# a few megabytes of JSON, so its profiles do not follow the agent's sizing.
 
-# The uploads go to the volume; the container's own ephemeral storage holds
-# only the writable layer and the logs, so a small allowance is enough, and the
+# The stub writes no file; the container's own ephemeral storage holds only
+# the writable layer and the logs, so a small allowance is enough, and the
 # limit keeps a runaway log from filling the node.
 AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST: 64Mi
 AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT: 256Mi

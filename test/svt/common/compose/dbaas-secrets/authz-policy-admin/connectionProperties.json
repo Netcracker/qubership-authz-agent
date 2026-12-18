@@ -1,0 +1,1 @@
+{"url":"jdbc:postgresql://authz-policy-admin-postgres:5432/authz_policy_admin","name":"authz_policy_admin","username":"authz_policy_admin","password":"authz-policy-admin-test","role":"admin"}
