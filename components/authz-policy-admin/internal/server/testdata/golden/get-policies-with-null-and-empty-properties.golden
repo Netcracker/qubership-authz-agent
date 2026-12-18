@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+[{"component":"","resourceType":"","operation":"","roles":[null]},{"component":"SALES","resourceType":"Report","operation":"READ"}]

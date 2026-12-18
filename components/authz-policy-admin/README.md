@@ -16,6 +16,9 @@ a dev install, passed with `-f`.
 
 ## HTTP API
 
+[`api/openapi.yaml`](api/openapi.yaml) states the request and response formats of every route on the public port, and
+the contract test of `internal/server` checks the stub's answers against it. The sections below summarize the routes.
+
 ### Simplified-policy API (northbound, for seeding policies)
 
 These paths mirror the access-control v1 simplified-policy surface, so callers

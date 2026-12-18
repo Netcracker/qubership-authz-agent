@@ -42,6 +42,8 @@ type goldenRequest struct {
 	body   string
 	// noAuth sends the request without an Authorization header.
 	noAuth bool
+	// contract is how the request stands against api/openapi.yaml.
+	contract contract
 }
 
 // Every public route answers the same status, headers, and body as
@@ -54,70 +56,9 @@ type goldenRequest struct {
 func TestRoutesAnswerAsRecorded(t *testing.T) {
 	mux := newTestServer(t)
 
-	requests := []goldenRequest{
-		{name: "hash-of-an-empty-store", method: http.MethodGet, path: "/authz-policy-admin/hash"},
-		{name: "v3-policy-sets-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/policySets"},
-		{name: "v3-pips-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/pips"},
-		{name: "v3-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v3/config/policySets", noAuth: true},
-		{name: "v3-pips-without-authorization", method: http.MethodGet, path: "/access/v3/config/pips", noAuth: true},
-
-		{name: "put-policies", method: http.MethodPut, path: policiesPath + "BSS", body: `[
-  {"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"]},
-  {"component":"BSS","resourceType":"Invoice","operation":"UPDATE","condition":"subject.tenant == resource.tenant",
-   "rsqlPredicate":"tenant==${subject.tenant}","roles":["ROLE_ADMIN"]}
-]`},
-		{name: "get-policies", method: http.MethodGet, path: policiesPath + "BSS"},
-		{name: "put-the-same-policies-again", method: http.MethodPut, path: policiesPath + "BSS", body: `[
-  {"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"]},
-  {"component":"BSS","resourceType":"Invoice","operation":"UPDATE","condition":"subject.tenant == resource.tenant",
-   "rsqlPredicate":"tenant==${subject.tenant}","roles":["ROLE_ADMIN"]}
-]`},
-		{name: "put-policies-of-the-same-component-in-another-domain", method: http.MethodPut, path: policiesPath + "OSS",
-			body: `[{"component":"BSS","resourceType":"Invoice","operation":"DELETE","roles":["ROLE_ADMIN"]}]`},
-		{name: "put-an-empty-policy-array", method: http.MethodPut, path: policiesPath + "EMPTY", body: `[]`},
-		{name: "get-policies-of-an-unknown-domain", method: http.MethodGet, path: policiesPath + "NOPE"},
-
-		{name: "put-pips-with-a-repeated-name", method: http.MethodPut, path: pipsPath + "BSS", body: `[
-  {"name":"tenant","pipType":"TOKEN","claim":"tenant_id"},
-  {"name":"tenant","pipType":"HTTP","url":"http://tenant-manager:8080/api/v4/tenants/{tenant}","httpMethod":"GET",
-   "jsonPath":"$.id"}
-]`},
-		{name: "get-pips", method: http.MethodGet, path: pipsPath + "BSS"},
-		{name: "put-an-empty-pip-array", method: http.MethodPut, path: pipsPath + "EMPTY", body: `[]`},
-		{name: "get-pips-of-an-unknown-domain", method: http.MethodGet, path: pipsPath + "NOPE"},
-
-		{name: "v3-policy-sets", method: http.MethodGet, path: "/access/v3/config/policySets"},
-		{name: "v3-pips", method: http.MethodGet, path: "/access/v3/config/pips"},
-		{name: "hash-after-uploads", method: http.MethodGet, path: "/authz-policy-admin/hash"},
-
-		{name: "get-policies-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: policiesPath + "bad!name"},
-		{name: "put-pips-of-a-domain-with-a-forbidden-character", method: http.MethodPut, path: pipsPath + "bad!name", body: `[]`},
-		{name: "get-policies-of-a-dot-dot-domain", method: http.MethodGet, path: policiesPath + ".."},
-		{name: "put-policies-with-a-body-that-is-not-json", method: http.MethodPut, path: policiesPath + "BSS", body: `[{`},
-		{name: "put-pips-with-a-body-that-is-not-json", method: http.MethodPut, path: pipsPath + "BSS", body: `[{`},
-		{name: "delete-policies", method: http.MethodDelete, path: policiesPath + "BSS"},
-		{name: "post-pips", method: http.MethodPost, path: pipsPath + "BSS", body: `[]`},
-		{name: "post-v3-policy-sets", method: http.MethodPost, path: "/access/v3/config/policySets"},
-		{name: "get-an-unknown-path-under-access", method: http.MethodGet, path: "/access/v2/config/policySets"},
-		{name: "get-an-unknown-path-under-template", method: http.MethodGet, path: "/template/v1/templates"},
-
-		{name: "put-policies-of-exactly-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
-			body: policiesPaddedTo(maxBodyBytes)},
-		{name: "put-policies-one-byte-over-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
-			body: policiesPaddedTo(maxBodyBytes + 1)},
-
-		{name: "hash-after-every-request", method: http.MethodGet, path: "/authz-policy-admin/hash"},
-	}
-
-	for _, r := range requests {
+	for _, r := range goldenRequests() {
 		t.Run(r.name, func(t *testing.T) {
-			req := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
-			if !r.noAuth {
-				req.Header.Set("Authorization", "Bearer test")
-			}
-			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, req)
-			got := goldenRecord(rec)
+			got := goldenRecord(send(mux, r))
 
 			file := filepath.Join("testdata", "golden", r.name+".golden")
 			if *updateGolden {
@@ -135,6 +76,148 @@ func TestRoutesAnswerAsRecorded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// goldenRequests returns the golden sequence, in the order it runs.
+func goldenRequests() []goldenRequest {
+	return []goldenRequest{
+		{name: "hash-of-an-empty-store", method: http.MethodGet, path: "/authz-policy-admin/hash", contract: matches},
+		{name: "v3-policy-sets-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
+		{name: "v3-pips-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
+		{name: "v3-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v3/config/policySets", noAuth: true, contract: breaksSecurity},
+		{name: "v3-pips-without-authorization", method: http.MethodGet, path: "/access/v3/config/pips", noAuth: true, contract: breaksSecurity},
+
+		{name: "put-policies", method: http.MethodPut, path: policiesPath + "BSS", body: `[
+  {"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"]},
+  {"component":"BSS","resourceType":"Invoice","operation":"UPDATE","condition":"subject.tenant == resource.tenant",
+   "rsqlPredicate":"tenant==${subject.tenant}","roles":["ROLE_ADMIN"]}
+]`, contract: matches},
+		{name: "get-policies", method: http.MethodGet, path: policiesPath + "BSS", contract: matches},
+		{name: "put-the-same-policies-again", method: http.MethodPut, path: policiesPath + "BSS", body: `[
+  {"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"]},
+  {"component":"BSS","resourceType":"Invoice","operation":"UPDATE","condition":"subject.tenant == resource.tenant",
+   "rsqlPredicate":"tenant==${subject.tenant}","roles":["ROLE_ADMIN"]}
+]`, contract: matches},
+		{name: "put-policies-of-the-same-component-in-another-domain", method: http.MethodPut, path: policiesPath + "OSS",
+			body: `[{"component":"BSS","resourceType":"Invoice","operation":"DELETE","roles":["ROLE_ADMIN"]}]`, contract: matches},
+		{name: "put-an-empty-policy-array", method: http.MethodPut, path: policiesPath + "EMPTY", body: `[]`, contract: matches},
+		{name: "get-policies-of-an-unknown-domain", method: http.MethodGet, path: policiesPath + "NOPE", contract: matches},
+
+		{name: "put-pips-with-a-repeated-name", method: http.MethodPut, path: pipsPath + "BSS", body: `[
+  {"name":"tenant","pipType":"TOKEN","claim":"tenant_id"},
+  {"name":"tenant","pipType":"HTTP","url":"http://tenant-manager:8080/api/v4/tenants/{tenant}","httpMethod":"GET",
+   "jsonPath":"$.id"}
+]`, contract: matches},
+		{name: "get-pips", method: http.MethodGet, path: pipsPath + "BSS", contract: matches},
+		{name: "put-an-empty-pip-array", method: http.MethodPut, path: pipsPath + "EMPTY", body: `[]`, contract: matches},
+		{name: "get-pips-of-an-unknown-domain", method: http.MethodGet, path: pipsPath + "NOPE", contract: matches},
+
+		{name: "v3-policy-sets", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
+		{name: "v3-pips", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
+		{name: "hash-after-uploads", method: http.MethodGet, path: "/authz-policy-admin/hash", contract: matches},
+
+		{name: "get-policies-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: policiesPath + "bad!name", contract: breaksDomainName},
+		{name: "put-pips-of-a-domain-with-a-forbidden-character", method: http.MethodPut, path: pipsPath + "bad!name", body: `[]`, contract: breaksDomainName},
+		{name: "get-policies-of-a-dot-dot-domain", method: http.MethodGet, path: policiesPath + "..", contract: redirected},
+		{name: "put-policies-with-a-body-that-is-not-json", method: http.MethodPut, path: policiesPath + "BSS", body: `[{`, contract: breaksBody},
+		{name: "put-pips-with-a-body-that-is-not-json", method: http.MethodPut, path: pipsPath + "BSS", body: `[{`, contract: breaksBody},
+		{name: "delete-policies", method: http.MethodDelete, path: policiesPath + "BSS", contract: unrouted},
+		{name: "post-pips", method: http.MethodPost, path: pipsPath + "BSS", body: `[]`, contract: unrouted},
+		{name: "post-v3-policy-sets", method: http.MethodPost, path: "/access/v3/config/policySets", contract: unrouted},
+		{name: "get-an-unknown-path-under-access", method: http.MethodGet, path: "/access/v2/config/policySets", contract: unrouted},
+		{name: "get-an-unknown-path-under-template", method: http.MethodGet, path: "/template/v1/templates", contract: unrouted},
+
+		{name: "put-policies-of-exactly-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
+			body: policiesPaddedTo(maxBodyBytes), contract: matches},
+		{name: "put-policies-one-byte-over-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
+			body: policiesPaddedTo(maxBodyBytes + 1), contract: matches},
+		// The bracket past the limit would make the JSON invalid, so the 200
+		// shows that the stub never reads it. The document check reads one
+		// JSON value and ignores what follows, so the request matches.
+		{name: "put-policies-whose-json-ends-at-the-body-limit", method: http.MethodPut, path: policiesPath + "LARGE",
+			body: policiesPaddedTo(maxBodyBytes) + "]", contract: matches},
+
+		{name: "get-pips-of-a-domain-with-a-forbidden-character", method: http.MethodGet, path: pipsPath + "bad!name",
+			contract: breaksDomainName},
+		{name: "get-policies-of-a-64-character-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 64),
+			contract: matches},
+		{name: "get-policies-of-a-65-character-domain", method: http.MethodGet, path: policiesPath + strings.Repeat("d", 65),
+			contract: breaksDomainName},
+		// An escaped dot segment is not cleaned before routing, so the
+		// handler reads the domain name ".." and refuses it.
+		{name: "get-policies-of-an-escaped-dot-dot-domain", method: http.MethodGet, path: policiesPath + "%2e%2e",
+			contract: breaksDomainName},
+		{name: "put-pips-of-an-escaped-dot-dot-domain", method: http.MethodPut, path: pipsPath + "%2e%2e", body: `[]`,
+			contract: breaksDomainName},
+		{name: "get-an-escaped-dot-dot-path-under-v3", method: http.MethodGet, path: "/access/v3/config/%2e%2e",
+			contract: unrouted},
+		{name: "delete-policies-of-an-escaped-dot-dot-domain", method: http.MethodDelete, path: policiesPath + "%2e%2e",
+			contract: unrouted},
+		{name: "put-policies-of-a-dot-domain", method: http.MethodPut, path: policiesPath + ".", body: `[]`,
+			contract: redirected},
+		{name: "get-a-path-with-an-empty-segment", method: http.MethodGet, path: "//access/v3/config/pips",
+			contract: redirected},
+
+		// The parser's message holds a double quote, so the text of the 400 is
+		// not valid JSON. The error lies inside the first JSON value, where a
+		// validator that reads one value finds it too.
+		{name: "put-policies-whose-parser-error-has-a-quote", method: http.MethodPut, path: policiesPath + "SALES",
+			body: `["a" "b"]`, contract: breaksBody},
+		{name: "put-policies-of-an-object", method: http.MethodPut, path: policiesPath + "SALES", body: `{}`,
+			contract: breaksBody},
+		{name: "put-policies-with-an-empty-body", method: http.MethodPut, path: policiesPath + "SALES",
+			contract: breaksBody},
+		{name: "put-policies-of-null", method: http.MethodPut, path: policiesPath + "NULL", body: `null`, contract: matches},
+		{name: "get-policies-of-null", method: http.MethodGet, path: policiesPath + "NULL", contract: matches},
+		{name: "put-policies-of-a-null-item", method: http.MethodPut, path: policiesPath + "NULL-ITEM", body: `[null]`,
+			contract: matches},
+		{name: "get-policies-of-a-null-item", method: http.MethodGet, path: policiesPath + "NULL-ITEM", contract: matches},
+		{name: "put-policies-with-a-differently-cased-key-and-no-other", method: http.MethodPut, path: policiesPath + "SALES",
+			body: `[{"Component":"SALES"}]`, contract: matches},
+		{name: "get-policies-with-a-differently-cased-key-and-no-other", method: http.MethodGet, path: policiesPath + "SALES",
+			contract: matches},
+		{name: "get-policies-of-an-escaped-name", method: http.MethodGet, path: policiesPath + "%53ALES", contract: matches},
+		{name: "put-policies-with-null-and-empty-properties", method: http.MethodPut, path: policiesPath + "NULL-PROPERTIES",
+			body: `[
+  {"component":null,"resourceType":null,"operation":null,"condition":null,"rsqlPredicate":"","sqlPredicate":null,
+   "mongodbPredicate":null,"predicate":null,"roles":[null]},
+  {"component":"SALES","resourceType":"Report","operation":"READ","roles":[]}
+]`, contract: matches},
+		{name: "get-policies-with-null-and-empty-properties", method: http.MethodGet, path: policiesPath + "NULL-PROPERTIES",
+			contract: matches},
+		{name: "put-pips-with-null-and-empty-properties", method: http.MethodPut, path: pipsPath + "NULL-PROPERTIES",
+			body: `[
+  {"name":null,"pipType":null,"url":"","httpMethod":null,"header":null,"claim":null,"beanName":null,"domain":null,
+   "type":null,"jsonPath":null,"timeoutSeconds":null,"requestAttributes":{},"query":null}
+]`, contract: matches},
+		{name: "get-pips-with-null-and-empty-properties", method: http.MethodGet, path: pipsPath + "NULL-PROPERTIES",
+			contract: matches},
+		{name: "head-policies", method: http.MethodHead, path: policiesPath + "SALES", contract: unrouted},
+		{name: "put-pips-with-null-values", method: http.MethodPut, path: pipsPath + "NULLS", body: `[
+  {"name":"nulls","defaultValue":null,"headers":null,"body":null,"response":null,
+   "requestAttributes":{"tenant":null},"query":{"page":null}}
+]`, contract: matches},
+		{name: "get-pips-with-null-values", method: http.MethodGet, path: pipsPath + "NULLS", contract: matches},
+		{name: "v3-pips-with-null-values", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
+
+		{name: "hash-after-every-request", method: http.MethodGet, path: "/authz-policy-admin/hash", contract: matches},
+	}
+}
+
+// send serves r on mux and returns the response. A request with a body
+// carries Content-Type: application/json, as api/openapi.yaml requires; the
+// stub does not read the header.
+func send(mux http.Handler, r goldenRequest) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
+	if !r.noAuth {
+		req.Header.Set("Authorization", "Bearer test")
+	}
+	if r.body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
 }
 
 // goldenRecord renders the status, every header sorted by name, and the body

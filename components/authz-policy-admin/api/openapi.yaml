@@ -1,0 +1,568 @@
+openapi: 3.0.3
+info:
+  title: authz-policy-admin
+  version: 0.0.1
+  description: |
+    HTTP contract of the public port of authz-policy-admin, the policy stub:
+    port 18090 by default, set by `AUTHZ_POLICY_ADMIN_PORT`. It carries the
+    simplified-policy API, which takes the policies and PIPs of a domain, the
+    v3 config API, which authz-agent pulls, and the status of the store.
+
+    A second port, 8181, serves the probes (`/health`, `/ready`) and the
+    metrics (`/prometheus`). It is not part of this contract.
+
+    Outside the operations below, the public port answers as follows:
+      - A request other than CONNECT whose path, as sent with its percent
+        escapes, has a `.` or `..` segment or an empty segment (`//`)
+        answers 307, with `Location` set to the cleaned path, before any
+        operation runs. A percent-encoded dot segment such as `%2e%2e` is
+        not cleaned and is routed like any other segment: GET, HEAD, and
+        PUT on a simplified-policy path refuse it as a domain name with
+        400, another method there answers 405, and a path with no
+        operation answers 404.
+      - HEAD on a path that has a GET operation answers with the status,
+        `Content-Type`, and `Content-Length` of that GET, and no body.
+      - Any method other than GET, HEAD, and PUT on a simplified-policy
+        path answers 405 with `Allow: GET, PUT`.
+      - Any other method or path answers 404.
+
+    Every error answers `text/plain` (see `components/responses`).
+
+    `info.version` mirrors the `version` of
+    `helm-templates/authz-policy-admin/Chart.yaml`.
+servers:
+  - url: http://localhost:18090
+    description: The public port, reached from the host through a port-forward to the authz-policy-admin Service.
+tags:
+  - name: simplified
+    description: The policies and PIPs of one domain, as uploaded.
+  - name: v3
+    description: The policies and PIPs of every domain, in the shape authz-agent pulls.
+  - name: status
+    description: The state of the store.
+paths:
+  /access/v1/simplifiedPolicies/domainPolicies/{domainName}:
+    parameters:
+      - $ref: '#/components/parameters/DomainName'
+    get:
+      operationId: getDomainPolicies
+      tags: [simplified]
+      summary: The policies of a domain.
+      description: |
+        Returns the policies of the last PUT on the domain, as the stub decoded
+        them (see the PUT operation), or an empty array for a domain that has
+        none.
+      responses:
+        '200':
+          description: The policies of the domain.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: putDomainPolicies
+      tags: [simplified]
+      summary: Replace the policies of a domain.
+      description: |
+        Stores the body as the policies of the domain, in place of the previous
+        ones. Every PUT the stub stores increments the revision of the store, a
+        PUT of the policies already stored too, and the answer comes once the
+        body is stored.
+
+        A key matches its property case-insensitively, and a missing or unknown
+        property is accepted. A GET then returns each policy as the stub
+        decoded it, with the property names of `StoredPolicy` and without the
+        unknown properties. `component`, `resourceType`, and `operation` come
+        back as an empty string where the PUT left them out or sent `null`. Any
+        other property the PUT left out or sent as `null` is left out, and so
+        is a predicate sent as an empty string and an empty `roles`. `null` as
+        the body stores no policies.
+
+        The stub parses the first 10 MiB (10485760 bytes) of the body as the
+        whole body and reads no byte past them: a body cut inside its JSON
+        answers 400, and a body whose JSON ends within the first 10 MiB is
+        stored as if the bytes past them were not there.
+      requestBody:
+        $ref: '#/components/requestBodies/Policies'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/simplifiedPolicies/domainPIPs/{domainName}:
+    parameters:
+      - $ref: '#/components/parameters/DomainName'
+    get:
+      operationId: getDomainPIPs
+      tags: [simplified]
+      summary: The PIPs of a domain.
+      description: |
+        Returns the PIPs of the last PUT on the domain, as the stub decoded
+        them (see the PUT operation), or an empty array for a domain that has
+        none.
+      responses:
+        '200':
+          description: The PIPs of the domain.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoredPIP'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: putDomainPIPs
+      tags: [simplified]
+      summary: Replace the PIPs of a domain.
+      description: |
+        Stores the body as the PIPs of the domain, in place of the previous
+        ones. Every PUT the stub stores increments the revision of the store, a
+        PUT of the PIPs already stored too, and the answer comes once the body
+        is stored. Two PIPs may share a name.
+
+        A key matches its property case-insensitively, and a missing or unknown
+        property is accepted. A GET then returns each PIP as the stub decoded
+        it, with the property names of `StoredPIP` and without the unknown
+        properties. `name` comes back as an empty string where the PUT left it
+        out or sent `null`, and `defaultValue`, `headers`, `body`, and
+        `response` keep the JSON value sent, `null` included. Any other property the
+        PUT left out or sent as `null` is left out, and so is a string or an
+        object sent empty. A `null` value of `requestAttributes` or `query`
+        becomes an empty string. `null` as the body stores no PIPs.
+
+        The stub parses the first 10 MiB (10485760 bytes) of the body as the
+        whole body and reads no byte past them: a body cut inside its JSON
+        answers 400, and a body whose JSON ends within the first 10 MiB is
+        stored as if the bytes past them were not there.
+      requestBody:
+        $ref: '#/components/requestBodies/PIPs'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v3/config/policySets:
+    get:
+      operationId: getV3PolicySets
+      tags: [v3]
+      summary: The policy sets of every domain.
+      description: |
+        Converts the policies of every domain, domains in the byte order of
+        their names, into policy sets: one per component and resource type, one
+        policy per set of roles in it, and one rule per uploaded policy.
+        `policySets` is `null` while no domain has a policy.
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: The policy sets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V3PolicySets'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v3/config/pips:
+    get:
+      operationId: getV3PIPs
+      tags: [v3]
+      summary: The PIPs of every domain.
+      description: |
+        Returns the PIPs of every domain, domains in the byte order of their
+        names. A PIP without a `domain` gets `default`, and `tenantId` repeats
+        `domain`.
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: The PIPs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V3PIPs'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /authz-policy-admin/hash:
+    get:
+      operationId: getStatus
+      tags: [status]
+      summary: The hashes, revision, and domains of the store.
+      description: |
+        Returns the hash of the policies and of the PIPs of every domain, the
+        number of PUTs the store has taken, and every domain that a PUT of
+        policies or PIPs has stored a body for, an empty array or `null`
+        included, in the byte order of their names. It carries no policy
+        content.
+      responses:
+        '200':
+          description: The state of the store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    authorizationHeader:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        Any value that is not empty. The stub checks only that the header is
+        present; it verifies no token.
+  parameters:
+    DomainName:
+      name: domainName
+      in: path
+      required: true
+      description: |
+        The domain, as the path segment reads after percent-decoding: 1 to 64
+        letters, digits, dots, underscores, and dashes, other than `.` and
+        `..`. Any other name answers 400.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^([A-Za-z0-9_-]|\.[A-Za-z0-9_-]|\.\.[A-Za-z0-9._-])[A-Za-z0-9._-]*$'
+  requestBodies:
+    Policies:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            nullable: true
+            items:
+              $ref: '#/components/schemas/UploadedPolicy'
+    PIPs:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            nullable: true
+            items:
+              $ref: '#/components/schemas/UploadedPIP'
+  responses:
+    Updated:
+      description: The body is stored.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Updated'
+    BadRequest:
+      description: |
+        The domain name is outside `DomainName`, or, on PUT, the stub cannot
+        parse the first 10 MiB of the body into its policies or PIPs: the body
+        is empty, is not JSON, is neither an array nor `null`, is cut inside
+        its JSON by that limit, holds an item that is neither an object nor
+        `null`, or holds a property whose value its type cannot hold, such as a string for `timeoutSeconds` or a number beyond the
+        range of a double in `condition`.
+      content:
+        text/plain:
+          schema:
+            $ref: '#/components/schemas/ErrorText'
+    Unauthorized:
+      description: The request has no `Authorization` header, or an empty one.
+      content:
+        text/plain:
+          schema:
+            $ref: '#/components/schemas/ErrorText'
+    InternalError:
+      description: The store failed. The text carries no detail of the failure.
+      content:
+        text/plain:
+          schema:
+            $ref: '#/components/schemas/ErrorText'
+  schemas:
+    ErrorText:
+      type: string
+      description: |
+        Usually a JSON object with one property, `error`, such as
+        `{"error":"missing Authorization header"}`. For a PUT body that cannot
+        be parsed, the text embeds the parser's message unescaped, so it may
+        not be valid JSON.
+    UploadedPolicy:
+      type: object
+      nullable: true
+      description: |
+        A policy as a PUT sends it. `null`, as the policy or as any of its
+        properties, stands for the empty value.
+      additionalProperties: true
+      properties:
+        component: { type: string, nullable: true }
+        resourceType: { type: string, nullable: true }
+        operation: { type: string, nullable: true }
+        condition:
+          nullable: true
+          description: Any JSON value.
+        rsqlPredicate: { type: string, nullable: true }
+        sqlPredicate: { type: string, nullable: true }
+        mongodbPredicate: { type: string, nullable: true }
+        predicate: { type: string, nullable: true }
+        roles:
+          type: array
+          nullable: true
+          items:
+            nullable: true
+            description: Any JSON value.
+    StoredPolicy:
+      type: object
+      description: A policy as the stub stored it (see `putDomainPolicies`).
+      additionalProperties: false
+      required: [component, resourceType, operation]
+      properties:
+        component: { type: string }
+        resourceType: { type: string }
+        operation: { type: string }
+        condition:
+          description: Any JSON value but `null`.
+        rsqlPredicate: { type: string }
+        sqlPredicate: { type: string }
+        mongodbPredicate: { type: string }
+        predicate: { type: string }
+        roles:
+          type: array
+          items:
+            nullable: true
+            description: Any JSON value.
+    UploadedPIP:
+      type: object
+      nullable: true
+      description: |
+        A PIP as a PUT sends it. `null`, as the PIP, as a string or integer
+        property, as a map, or as a value of `requestAttributes` or `query`,
+        stands for the empty value; `defaultValue`, `headers`, `body`, and
+        `response` keep a `null` as sent.
+      additionalProperties: true
+      properties:
+        name: { type: string, nullable: true }
+        pipType: { type: string, nullable: true }
+        url: { type: string, nullable: true }
+        httpMethod: { type: string, nullable: true }
+        header: { type: string, nullable: true }
+        claim: { type: string, nullable: true }
+        beanName: { type: string, nullable: true }
+        defaultValue: { $ref: '#/components/schemas/AnyValue' }
+        domain: { type: string, nullable: true }
+        requestAttributes: { $ref: '#/components/schemas/UploadedStringMap' }
+        headers: { $ref: '#/components/schemas/AnyValue' }
+        type: { type: string, nullable: true }
+        jsonPath: { type: string, nullable: true }
+        query: { $ref: '#/components/schemas/UploadedStringMap' }
+        body: { $ref: '#/components/schemas/AnyValue' }
+        timeoutSeconds: { type: integer, format: int64, nullable: true }
+        response: { $ref: '#/components/schemas/AnyValue' }
+    StoredPIP:
+      type: object
+      description: A PIP as the stub stored it (see `putDomainPIPs`).
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string }
+        pipType: { type: string }
+        url: { type: string }
+        httpMethod: { type: string }
+        header: { type: string }
+        claim: { type: string }
+        beanName: { type: string }
+        defaultValue: { $ref: '#/components/schemas/AnyValue' }
+        domain: { type: string }
+        requestAttributes: { $ref: '#/components/schemas/StringMap' }
+        headers: { $ref: '#/components/schemas/AnyValue' }
+        type: { type: string }
+        jsonPath: { type: string }
+        query: { $ref: '#/components/schemas/StringMap' }
+        body: { $ref: '#/components/schemas/AnyValue' }
+        timeoutSeconds: { type: integer, format: int64 }
+        response: { $ref: '#/components/schemas/AnyValue' }
+    AnyValue:
+      nullable: true
+      description: |
+        Any JSON value. The stub keeps the value a PUT sent, `null` included,
+        though not its spacing.
+    UploadedStringMap:
+      type: object
+      nullable: true
+      additionalProperties:
+        type: string
+        nullable: true
+    StringMap:
+      type: object
+      additionalProperties:
+        type: string
+    Updated:
+      type: object
+      additionalProperties: false
+      required: [status, domain, count, hash, revision]
+      properties:
+        status:
+          type: string
+          enum: [updated]
+        domain:
+          type: string
+          description: The domain of the path.
+        count:
+          type: integer
+          description: The number of items the body holds.
+        hash:
+          type: string
+          description: |
+            The `policiesHash` or `pipsHash` of `getStatus`, for the kind the
+            PUT stored, as the PUT left it.
+        revision:
+          type: integer
+          format: int64
+          description: The number of PUTs the store has taken, this one included.
+    Timestamp:
+      type: string
+      description: The time of the response, in UTC, to the microsecond.
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$'
+    V3PolicySets:
+      type: object
+      additionalProperties: false
+      required: [hash, lastModificationTimestamp, policySets]
+      properties:
+        hash:
+          type: string
+          description: The `policiesHash` of `getStatus`.
+        lastModificationTimestamp: { $ref: '#/components/schemas/Timestamp' }
+        policySets:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/V3PolicySet'
+    V3PolicySet:
+      type: object
+      additionalProperties: false
+      required: [policySetId, name, type, domain, status, target, combiningAlgorithm, tenantId, policies]
+      properties:
+        policySetId: { type: string }
+        name: { type: string }
+        type: { type: string }
+        domain:
+          type: string
+          description: The `component` of the uploaded policies.
+        status: { type: string }
+        target: { type: string }
+        combiningAlgorithm: { type: string }
+        tenantId:
+          type: string
+          description: Repeats `domain`.
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/V3Policy'
+    V3Policy:
+      type: object
+      additionalProperties: false
+      required: [policyId, target, combiningAlgorithm, rules]
+      properties:
+        policyId: { type: string }
+        target: { type: string }
+        combiningAlgorithm: { type: string }
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/V3Rule'
+    V3Rule:
+      type: object
+      additionalProperties: false
+      required: [ruleId, name, target, condition, effect]
+      properties:
+        ruleId: { type: string }
+        name: { type: string }
+        target: { type: string }
+        condition:
+          type: string
+          nullable: true
+          description: |
+            The condition of the uploaded policy as a string: a string as
+            sent, any other value as text the stub formats, which is not JSON.
+            `null` where the condition was absent, `null`, or an empty
+            string.
+        effect: { type: string }
+        rsqlPredicate: { type: string }
+        sqlPredicate: { type: string }
+        mongodbPredicate: { type: string }
+        predicate: { type: string }
+    V3PIPs:
+      type: object
+      additionalProperties: false
+      required: [hash, lastModificationTimestamp, pips]
+      properties:
+        hash:
+          type: string
+          description: The `pipsHash` of `getStatus`.
+        lastModificationTimestamp: { $ref: '#/components/schemas/Timestamp' }
+        pips:
+          type: array
+          items:
+            $ref: '#/components/schemas/V3PIP'
+    V3PIP:
+      type: object
+      additionalProperties: false
+      required: [name, pipType, domain, tenantId]
+      properties:
+        name: { type: string }
+        pipType: { type: string }
+        url: { type: string }
+        httpMethod: { type: string }
+        header: { type: string }
+        claim: { type: string }
+        beanName: { type: string }
+        defaultValue: { $ref: '#/components/schemas/AnyValue' }
+        domain: { type: string }
+        tenantId: { type: string }
+        type: { type: string }
+        jsonPath: { type: string }
+        requestAttributes: { $ref: '#/components/schemas/StringMap' }
+        headers: { $ref: '#/components/schemas/AnyValue' }
+        query: { $ref: '#/components/schemas/StringMap' }
+        body: { $ref: '#/components/schemas/AnyValue' }
+        timeoutSeconds: { type: integer, format: int64 }
+        response: { $ref: '#/components/schemas/AnyValue' }
+    Status:
+      type: object
+      additionalProperties: false
+      required: [hash, policiesHash, pipsHash, revision, domains]
+      properties:
+        hash:
+          type: string
+          description: Repeats `policiesHash`.
+        policiesHash:
+          type: string
+          description: |
+            A hash of the policies of every domain as the stub decoded them,
+            in the byte order of the domain names. It covers the policies,
+            not the domain each belongs to, and not the v3 policy sets they
+            convert to: two sets of policies that convert to the same policy
+            sets may hash differently.
+        pipsHash:
+          type: string
+          description: The hash of the PIPs of every domain, computed as `policiesHash` is.
+        revision:
+          type: integer
+          format: int64
+          description: The number of PUTs the store has taken.
+        domains:
+          type: array
+          items: { type: string }
