@@ -35,8 +35,8 @@ kichasov
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
   ADR-0105 R2, the provider `kubernetes` in every installation, and ADR-0105 R5, which by default loads the keys of
   that provider from the API server at an in-cluster address.
-- [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](https://github.com/Netcracker/qubership-authz-agent/pull/235),
-  proposed in #235: R1 holds in that runtime as on Kubernetes.
+- [authz-agent-ADR-0101: Run the agent from its image in a container runtime without Kubernetes](20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md):
+  R1 holds in that runtime as on Kubernetes.
 
 ## Context
 
@@ -185,9 +185,6 @@ Negative:
 
 Follow-ups:
 
-- Whichever of #235 and this change merges second links the two records to each other's files under Related ADRs, and
-  removes from ADR-0101 each citation of a rule that this record does not have, together with what that rule alone
-  supported.
 - The section on trusting a private CA that #250 adds to `components/authz-agent/README.md`, and its comment on
   `SSL_SECRET` in `helm-templates/authz-agent/values.yaml`, name the Secret of R4, the names of the files that the base
   image takes from `/tmp/cert` (Context), the new Pods that a change of the CAs needs (R7, Negative consequences), and
