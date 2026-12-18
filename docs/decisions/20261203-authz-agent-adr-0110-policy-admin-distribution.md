@@ -1,0 +1,262 @@
+# Distribute the configuration of all tenants, and hold a poll that has nothing new
+
+## Status
+
+Proposed
+
+<!-- markdownlint-disable-next-line MD001 -->
+#### Owner
+
+kichasov
+
+#### Participants and approvers
+
+- The project architect (`mr-joom`) approves this record.
+
+#### Related ADRs
+
+- [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
+  case-insensitive string equality used by the `resource_types` filter (R2) and concrete resource type matching in
+  obligations (R3).
+- [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
+  the expression grammar shared by the `resource_types` filter (R2) and the v3 rewrite (R4, R13).
+- [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
+  the distribution routes (R3), `GET /api-version` (R4), the OpenAPI document and contract tests (R10), and the write
+  routes that change a tenant configuration (R2, R8).
+- [authz-agent-ADR-0109: Keep tenant configurations in PostgreSQL, one JSON document per top-level policy set](20261203-authz-agent-adr-0109-policy-admin-storage.md):
+  the database that all replicas share, and the transaction of a write (R7).
+
+## Context
+
+Policy decision points read the configuration of every tenant from the distribution routes of ADR-0108 R3. The Java
+client libraries keep all tenants in memory, pick the tenant of a request themselves, keep the obligations in a map by
+tenant, role, and resource type, and read the newest API version that `GET /api-version` lists for `/access`. Clients
+that evaluate `subject.isM2M` and `subject.serviceAccount` directly read `/access/v4/config/policySets`, while older
+in-process clients that evaluate only the role form read `/access/v3/config/policySets` or
+`/access/v1/config/export/all/active`.
+
+A client that polls sends the hash it last received for each collection and a timeout of 120 seconds by default. On
+`200` it fetches the collections that the response marks as changed; on `204` it polls again at once; on any other
+answer, a connection error, or a read timeout it waits 10 seconds and polls again. The Spring-based clients have a fixed
+read timeout of 125 seconds. A client treats a response without a hash as a failed fetch.
+
+Several replicas of authz-policy-admin share one database (ADR-0109), and each of them answers distribution routes and
+polls.
+
+## Decision
+
+We will serve one snapshot of all tenants per collection with one hash, answer every request from the state the database
+has committed, and hold a poll that has nothing new until a change or a bounded hold duration, as R1 to R5 and R7 to
+R13 state.
+
+### Terms
+
+- **tenant configuration**: as ADR-0108 defines it.
+- **top-level policy set**: as ADR-0109 defines it.
+- **collection**: one of the policy sets, the PIP declarations, and the obligations, each across all tenants.
+- **collection route**: a route of ADR-0108 R3 other than `GET /access/v3/config/polling`.
+- **distributed content**: what R1 and R3 select for a collection with no `resource_types` filter, with every
+  expression as it is stored, plus each tenant's merged wildcard (`all`) obligations before expansion into concrete
+  resource types.
+- **poll**: a request to `GET /access/v3/config/polling`.
+- **current hash**: the hash of a collection in the committed state that a replica reads under R8 for the comparison at
+  hand.
+
+### Rules
+
+#### Content
+
+- **R1** (`policy-admin`). A collection route returns the elements of every tenant. A route that returns policy sets
+  returns the top-level policy sets with the status `ACTIVE`, each with every policy set, policy, and rule it contains,
+  whatever the status of a contained policy set. A route that returns PIP declarations merges each tenant's `MAPPING`
+  declarations into one `subject.permissions` declaration with `pipType` `MAPPING`, `type` `UUID`, `cacheable` `true`,
+  and no `domain`. It merges `productMapping` and `customMapping` separately, combining nested `(attribute, value)`
+  entries across all `MAPPING` declarations of the tenant by taking the deduplicated union of their permission lists in
+  a deterministic order independent of declaration order, so no declaration replaces another's mappings. It includes
+  `productMapping` when at least one `MAPPING` declaration of the tenant has a non-empty `productMapping`, includes
+  `customMapping` when at least one has a non-null `customMapping` (preserving an empty `{}` map rather than omitting
+  it), and omits the merged declaration when neither field is included.
+- **R2** (`policy-admin`). On `GET /access/v3/config/policySets`, `GET /access/v4/config/policySets`,
+  `GET /access/v1/config/export/all/active`, and `GET /access/v3/config/obligations`, the `resource_types` query
+  parameter is parsed across all occurrences as comma-separated values trimmed of surrounding white space, ignoring
+  empty values. When no non-empty value is present or any value is `*`, filtering is disabled and all elements of R1
+  and R3 are returned. Otherwise, resource type names are matched case-insensitively under ADR-0083 string equality.
+  For policy sets, filtering operates conservatively on top-level policy sets, keeping all nested policy sets, policies,
+  and rules of each included set unchanged. A top-level policy set is omitted when its `target` parses under ADR-0090
+  and every disjunct restricts `resourceType` through exact case-insensitive membership constraints (`=`, `==`,
+  `EQUALS`, `!=`, `NOT EQUALS`, `IN`, or `NOT IN` against quoted strings) exclusively to values outside the requested
+  set (predicates outside exact case-insensitive membership, such as `MATCH`, are treated as unconstrained while exact
+  constraints in the same conjunction still apply). Every other top-level policy set is included, including sets with
+  an empty or `true` `target`, sets whose `target` does not constrain `resourceType`, and sets whose `target` does not
+  parse under ADR-0090. For obligations, filtering applies together with wildcard expansion as R3 states.
+- **R3** (`policy-admin`). A route that returns obligations returns one entry per tenant, role, and resource type,
+  merged from the obligations of every domain of that tenant, so that no obligation of one domain replaces one of
+  another. Concrete resource types are matched case-insensitively under ADR-0083 string equality across all domains and
+  roles of that tenant (including within a single domain), and each concrete resource type's canonical spelling for that
+  tenant is its lexicographically smallest stored spelling in UTF-8 byte order. Operation `ALL` expands to both `READ`
+  and `WRITE`. For each tenant, role, resource type, and operation (`READ` or `WRITE`), `FULL_ACCESS` from any
+  contributing obligation yields full access for that operation; otherwise, the field lists of contributing obligations
+  are combined by set union per field-policy type in a deterministic order. Wildcard obligations (resource type `all`,
+  matched case-insensitively and normalized to `all` in output) apply to any resource type:
+  - With an active `resource_types` filter (R2), requested names are deduplicated case-insensitively keeping the first
+    requested spelling; wildcard obligations are expanded and merged into each requested resource type alongside any
+    concrete obligations for that type (using the concrete type's canonical spelling when matched, the requested
+    spelling when unlisted, and `all` when `all` is requested), and unrequested concrete types are omitted.
+  - Without an active `resource_types` filter, wildcard obligations are merged into every concrete resource type
+    present in that tenant's obligations across all domains and roles (independent of policy sets); when a tenant has
+    no concrete resource types in its obligations, the merged entry is returned under resource type `all`.
+- **R4** (`policy-admin`). `GET /access/v4/config/policySets` returns the `target` of each policy set, policy, and rule
+  and the `condition` of each rule, at every depth, as it is stored, leaving out any `target` or `condition` that the
+  stored element does not have. `GET /access/v3/config/policySets` and `GET /access/v1/config/export/all/active` parse
+  each stored `target` and `condition` at every depth with the expression grammar of ADR-0090, rewrite positive M2M
+  predicates into role form and negated M2M predicates as R13 states, and leave out any `target` or `condition` that
+  the stored element does not have. If a stored `target` or `condition` fails to parse under ADR-0090, both routes
+  return that expression unchanged rather than failing the response or dropping the element. Positive M2M rewrites
+  are:
+  - Standalone `subject.isM2M`, and any equality, inequality, or membership predicate (`=`, `==`, `EQUALS`, `!=`,
+    `NOT EQUALS`, `IN`, or `NOT IN`, with either operand order for equality and inequality) comparing `subject.isM2M`
+    only against boolean literals (`true`, `false`) parsed as boolean literals under ADR-0090, is rewritten by its
+    boolean truth value over `subject.isM2M`: predicates that hold only when `subject.isM2M` is `true` become
+    `subject.roles CONTAINS 'ROLE_M2M'`, predicates that hold for both `true` and `false` (such as
+    `subject.isM2M IN true , false`) become `true`, and negated or unsatisfiable cases follow R13.
+  - `subject.serviceAccount` compared equal (`=`, `==`, or `EQUALS`) to a non-empty quoted string `'<s>'` (with either
+    operand order) becomes `subject.roles CONTAINS 'ROLE_<s>'`.
+  - `subject.serviceAccount IN` a list literal of quoted strings filters to its non-empty values `'<s>'`: when two or
+    more remain, it becomes `subject.roles CONTAINS ANY` with `'ROLE_<s>'` for each remaining value joined by `,`; when
+    one remains, it becomes `subject.roles CONTAINS 'ROLE_<s>'`; when none remains, the predicate stays unchanged.
+  - Within a disjunction, `subject.roles CONTAINS` or `CONTAINS ANY` terms (or list elements) already covered by a
+    rewritten M2M predicate in the same disjunction are omitted without changing evaluation semantics.
+
+  Because the rewrite follows the ADR-0090 grammar, text inside quoted string literals, JSONPath square brackets, and
+  compound operators such as `GREATER THAN OR EQUAL TO` and `LESS THAN OR EQUAL TO` is never split or rewritten.
+  Predicates on `subject.isM2M` or `subject.serviceAccount` outside the rewritten forms of R4 and R13 (such as `MATCH`,
+  null tests, empty-string comparisons, or `IN`/`NOT IN` with dynamic operands or with non-string operands on
+  `subject.serviceAccount` or non-boolean operands on `subject.isM2M`) stay unchanged. Every expression accepted on
+  write (under the validation record) remains syntactically valid under ADR-0090 after R4 and R13, and preserves
+  authorization decisions for clients that evaluate the role form whenever all of its M2M predicates are in the
+  rewritten forms.
+- **R13** (`policy-admin`). Within the grammar-aware rewrite of R4 on `GET /access/v3/config/policySets` and
+  `GET /access/v1/config/export/all/active`, negated M2M predicates are also rewritten into negated role form wherever
+  they appear in an expression:
+  - Any equality, inequality, or membership predicate comparing `subject.isM2M` only against boolean literals (`true`,
+    `false`) parsed as boolean literals under ADR-0090 that holds only when `subject.isM2M` is `false` (such as
+    `subject.isM2M == false`, `subject.isM2M != true`, `subject.isM2M IN false`, or `subject.isM2M NOT IN true`) becomes
+    `subject.roles NOT CONTAINS 'ROLE_M2M'`; one that holds for neither `true` nor `false` (such as
+    `subject.isM2M NOT IN true , false`) becomes `false`.
+  - `subject.serviceAccount` compared not equal (`!=` or `NOT EQUALS`) to a non-empty quoted string `'<s>'` (with either
+    operand order) becomes `subject.roles NOT CONTAINS 'ROLE_<s>'`.
+  - `subject.serviceAccount NOT IN` a list literal of quoted strings filters to its non-empty values `'<s>'`: when two
+    or more remain, it becomes `subject.roles NOT CONTAINS ANY` with `'ROLE_<s>'` for each remaining value joined by
+    `,`; when one remains, it becomes `subject.roles NOT CONTAINS 'ROLE_<s>'`; when none remains, the predicate stays
+    unchanged.
+- **R5** (`policy-admin`). `GET /api-version` lists the major versions 1, 2, 3, and 4 for `/access`, and no other.
+
+#### Change signal
+
+- **R7** (`policy-admin`). Every `200` response of a collection route under `/access/v3/` or `/access/v4/` carries the
+  hash of its collection, and a poll compares with the same hash. The hash is a non-empty string computed from the
+  distributed content. Replicas of one release and of two adjacent releases give one hash for equal distributed content,
+  and the order of the top-level elements of a collection, the version of a route, and a `resource_types` filter do not
+  change it.
+- **R8** (`policy-admin`). Except as R12 states, a replica answers a request to a collection route from a committed
+  state that it reads after the request arrives and that includes every write that committed before that read. It
+  compares the hashes of a poll when it receives the poll, and again when it answers a held poll, each time with a
+  committed state that it reads at that point and that includes every write that committed before that read.
+
+#### Polling
+
+- **R9** (`policy-admin`). Except as R10 (invalid `timeout`) and R12 state, a poll in which the hash of any collection
+  is missing or differs from the current hash of that collection gets `200` at once, with a body that marks each
+  collection whose hash is missing or differs.
+- **R10** (`policy-admin`). A poll whose `timeout` parameter is present, non-empty, and not a base-10 integer gets
+  `400` at once, before reading the database or comparing hashes. Otherwise, except as R11 and R12 state, a replica
+  holds a poll in which every hash equals the current hash, bounded by a server-side maximum hold duration that stays
+  strictly below the read timeout of Spring-based clients and any gateway or ingress timeout on the path. The replica
+  answers the held poll no later than when its `timeout` parameter (in seconds) or that maximum hold duration ends,
+  whichever is first; for a poll with a missing, empty, or non-positive `timeout`, that time ends when the maximum hold
+  duration ends. The replica answers `200` as R9 states where a hash differs at the time it answers, and `204` only
+  when that time ends.
+- **R11** (`policy-admin`). Each replica enforces an upper bound on the number of polls it holds concurrently; once
+  that bound is reached, the replica answers any further poll that R10 would hold with `503` at once.
+- **R12** (`policy-admin`). A replica that stops answers every poll it holds with `204` before it exits, whether or not
+  it can read the database. A replica that cannot read the committed state of R8 answers with `503` every request to a
+  collection route, and every poll except a poll that gets `400` under R10 and a held poll of a replica that stops.
+
+### Implementation notes
+
+Adds no requirement. Each write raises a revision of the collections it changes, in its transaction, and a replica
+rebuilds its copy of a collection and the hash only when the revision has moved. The operational bounds of R10 and R11
+are kept in code and documented under `## Limits` in `components/authz-policy-admin/README.md`. Waking held polls on a
+change, for example over PostgreSQL `LISTEN`/`NOTIFY`, can come later without a change to the protocol.
+
+### Justification
+
+Clients hold every tenant and pick one per request, read each tenant's `MAPPING` PIP declarations merged into one
+`subject.permissions` entry (R1), and read obligations merged per tenant, role, and resource type (R3). Conservative
+filtering by `resource_types` ensures an in-process client never misses an applicable policy set such as a `DENY` rule
+with `target: "true"` or `IN`, which would widen access compared to an unfiltered fetch (R2). Defining the obligation
+merge and wildcard expansion rules keeps independent implementations in agreement on field visibility across domains
+(R3). Older v3 clients read only the role form and cannot evaluate positive or negated predicates on `subject.isM2M` or
+`subject.serviceAccount`, while rewriting through the ADR-0090 grammar prevents corrupting valid expressions that
+contain ` OR ` inside quoted literals, JSONPath brackets, or compound operators (R4, R13). A hash of the distributed
+content makes a client fetch only when what it receives has changed, and answers from the committed state keep replicas
+in agreement (R7, R8). Clients poll again at once on `204` and wait 10 seconds after any other answer, so holding polls
+for a duration bounded below client and gateway read timeouts and capping concurrent held polls per replica prevent
+tight polling loops, read timeouts, and unbounded connection growth (R10, R11).
+
+### Alternatives considered
+
+- **A1. Compute the hash with database triggers over the rows of each table.** Rejected by R7: it hashes rows rather
+  than the distributed content, so a change to a policy set that is not distributed would make every client fetch
+  again.
+- **A2. Let each replica refresh its copy on a timer.** Rejected by R8: replicas would disagree for up to one period,
+  and a client could fetch a collection older than the hash that another replica reported.
+- **A3. Answer `204` at once when every hash matches.** Rejected by R10: clients poll again at once on `204`.
+- **A4. Hold every poll with no limit.** Rejected by R11: the number of held connections would grow with the number of
+  clients.
+- **A5. State the response formats as JSON Schema in this record.** Rejected by ADR-0108 R10: a format change would
+  then take a new record, where the OpenAPI document changes with the code.
+- **A6. Rewrite v3 expressions by scanning raw text for ` OR ` and ` AND ` without parsing the expression grammar.**
+  Rejected by R4 and R13: raw text splitting corrupts expressions containing ` OR ` inside quoted literals or compound
+  operators (`GREATER THAN OR EQUAL TO`, `LESS THAN OR EQUAL TO`), which can break parsing or alter authorization
+  decisions on v3 clients.
+- **A7. Filter `resource_types` only by exact string match on `resourceType == '<rt>'`.** Rejected by R2: omitting
+  policy sets whose `target` is `true`, `IN`, or `OR` can drop applicable `DENY` rules and widen access compared to an
+  unfiltered fetch.
+
+## Consequences
+
+Positive:
+
+- A write is visible on every replica as soon as it commits, and a repeated import does not make clients fetch again.
+- Valid expressions containing ` OR ` inside quoted literals, JSONPath brackets, or compound operators remain intact
+  and parseable on both v3 and v4 routes (R4, R13).
+
+Negative:
+
+- Every distribution request and poll reads the database, so distribution and polling stop while the database does not
+  answer; clients keep the configuration they have (R8, R12).
+- Each collection route serves a single committed snapshot of its own collection (R8; ADR-0109 R7), while separate
+  requests to `policySets`, `pips`, and `obligations` may observe different committed states when a write commits
+  between them.
+- Conservative `resource_types` filtering may return policy sets whose `target` uses an unsupported predicate (such as
+  `MATCH`), does not parse, or is `true`, alongside sets restricted to the requested types (R2).
+- Until held polls are woken on a change, a client learns of a change up to the server's maximum poll hold duration
+  late (R10).
+- A client over the concurrent held-poll bound of a replica waits 10 seconds before it polls again (R11).
+- A change to the stored form that does not change the role form makes v3 clients fetch an unchanged payload (R7).
+- The way the hash is computed cannot change between adjacent releases without a step that keeps both ways (R7).
+- authz-policy-admin keeps the role form of M2M predicates for as long as clients read v3 (R4, R13).
+- A v3 client that reads only the role form cannot evaluate a predicate on `subject.isM2M` or `subject.serviceAccount`
+  outside the rewritten forms of R4 and R13 (such as `MATCH`, null tests, or dynamic `IN` operands); it receives that
+  predicate unchanged (R4, R13).
+
+Follow-ups:
+
+- The OpenAPI document of authz-policy-admin, with its contract tests (ADR-0108 R10).
+- Switch `authz-agent` to pull policy sets from `/access/v4/config/policySets` so it evaluates stored M2M expressions
+  directly without v3 rewriting (R4).
+- Scaling the replicas by the number of held polls, in the chart record.
+- Waking held polls on a change.
+- A compatibility-principles record governing observable-contract parity and intentional departures from the existing
+  service.
