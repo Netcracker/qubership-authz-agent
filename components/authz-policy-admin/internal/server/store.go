@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package server
 
 import (
 	"crypto/sha256"
@@ -82,6 +82,7 @@ type persistedState struct {
 type store struct {
 	dataDir string // empty = in-memory only
 
+	log          Logger
 	mu           sync.RWMutex
 	policies     map[string][]simplifiedPolicy
 	pips         map[string][]simplifiedPIP
@@ -97,9 +98,10 @@ type store struct {
 // returned): a stub that answers 200 to every upload and then loses the data on
 // the next reschedule is worse than a Pod that fails to start with the
 // directory and uid named in its logs.
-func newStore(dataDir string) (*store, error) {
+func newStore(dataDir string, log Logger) (*store, error) {
 	s := &store{
 		dataDir:  dataDir,
+		log:      log,
 		policies: map[string][]simplifiedPolicy{},
 		pips:     map[string][]simplifiedPIP{},
 	}
@@ -117,7 +119,7 @@ func newStore(dataDir string) (*store, error) {
 	}
 	// A SIGKILL between CreateTemp and Rename leaves a temp file behind. Sweep
 	// them at startup so they cannot accumulate on a small volume.
-	sweepTempFiles(dataDir)
+	s.sweepTempFiles()
 
 	s.loadFromDisk()
 	return s, nil
@@ -127,38 +129,38 @@ func newStore(dataDir string) (*store, error) {
 // file is logged and skipped — it is deliberately left in place as evidence, and
 // the next successful upload for that domain overwrites it.
 func (s *store) loadFromDisk() {
-	for _, f := range globDomainFiles(s.dataDir, policiesFilePrefix) {
+	for _, f := range s.globDomainFiles(policiesFilePrefix) {
 		raw, err := os.ReadFile(f.path)
 		if err != nil {
-			logger.Errorf(unreadableFile, f.path, err)
+			s.log.Errorf(unreadableFile, f.path, err)
 			continue
 		}
 		var items []simplifiedPolicy
 		if err := json.Unmarshal(raw, &items); err != nil {
-			logger.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
+			s.log.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
 			continue
 		}
 		s.policies[f.domain] = normalizePolicies(items)
-		logger.Infof("loaded %d policies for domain %q from %s", len(items), f.domain, f.path)
+		s.log.Infof("loaded %d policies for domain %q from %s", len(items), f.domain, f.path)
 	}
-	for _, f := range globDomainFiles(s.dataDir, pipsFilePrefix) {
+	for _, f := range s.globDomainFiles(pipsFilePrefix) {
 		raw, err := os.ReadFile(f.path)
 		if err != nil {
-			logger.Errorf(unreadableFile, f.path, err)
+			s.log.Errorf(unreadableFile, f.path, err)
 			continue
 		}
 		var items []simplifiedPIP
 		if err := json.Unmarshal(raw, &items); err != nil {
-			logger.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
+			s.log.Errorf("%s is malformed, skipping domain %q: %v", f.path, f.domain, err)
 			continue
 		}
 		s.pips[f.domain] = normalizePIPs(items)
-		logger.Infof("loaded %d PIPs for domain %q from %s", len(items), f.domain, f.path)
+		s.log.Infof("loaded %d PIPs for domain %q from %s", len(items), f.domain, f.path)
 	}
-	if raw, ok := readIfPresent(s.dataDir, stateFileName); ok {
+	if raw, ok := s.readIfPresent(stateFileName); ok {
 		var st persistedState
 		if err := json.Unmarshal(raw, &st); err != nil {
-			logger.Errorf("%s is malformed, restarting revision at 0: %v", stateFileName, err)
+			s.log.Errorf("%s is malformed, restarting revision at 0: %v", stateFileName, err)
 		} else {
 			s.revision = st.Revision
 		}
@@ -277,7 +279,8 @@ func (s *store) Status() (policiesHash, pipsHash string, revision int) {
 	return s.policiesHash, s.pipsHash, s.revision
 }
 
-// Domains lists the domains that have any content, for the startup log.
+// Domains lists, sorted, every domain that policies or PIPs were uploaded for,
+// including an upload of an empty array.
 func (s *store) Domains() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -314,8 +317,8 @@ func (s *store) mergedPIPsLocked() []simplifiedPIP {
 }
 
 func (s *store) rehashLocked() {
-	s.policiesHash = hashItems(s.mergedPoliciesLocked())
-	s.pipsHash = hashItems(s.mergedPIPsLocked())
+	s.policiesHash = s.hashItems(s.mergedPoliciesLocked())
+	s.pipsHash = s.hashItems(s.mergedPIPsLocked())
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -326,10 +329,10 @@ func (s *store) rehashLocked() {
 //
 // A marshalling failure yields a blank hash, which PolicyPuller treats as
 // "always changed" — it re-fetches instead of caching a wrong identity.
-func hashItems(v any) string {
+func (s *store) hashItems(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
-		logger.Errorf("hashing failed, serving a blank hash: %v", err)
+		s.log.Errorf("hashing failed, serving a blank hash: %v", err)
 		return ""
 	}
 	sum := sha256.Sum256(b)
@@ -360,8 +363,8 @@ type domainFile struct {
 // globDomainFiles finds `<prefix><domain>.json` files and recovers the domain
 // from the name. Files whose recovered domain is not a legal domain are ignored
 // and logged: they cannot have been written by this stub.
-func globDomainFiles(dir, prefix string) []domainFile {
-	matches, err := filepath.Glob(filepath.Join(dir, prefix+"*.json"))
+func (s *store) globDomainFiles(prefix string) []domainFile {
+	matches, err := filepath.Glob(filepath.Join(s.dataDir, prefix+"*.json"))
 	if err != nil {
 		return nil
 	}
@@ -371,7 +374,7 @@ func globDomainFiles(dir, prefix string) []domainFile {
 		name := filepath.Base(m)
 		domain := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
 		if !validDomain(domain) {
-			logger.Warnf("ignoring %s: %q is not a valid domain name", m, domain)
+			s.log.Warnf("ignoring %s: %q is not a valid domain name", m, domain)
 			continue
 		}
 		out = append(out, domainFile{domain: domain, path: m})
@@ -406,11 +409,11 @@ func sortedKeysOfPIPs(m map[string][]simplifiedPIP) []string {
 	return out
 }
 
-func readIfPresent(dir, name string) ([]byte, bool) {
-	raw, err := os.ReadFile(filepath.Join(dir, name))
+func (s *store) readIfPresent(name string) ([]byte, bool) {
+	raw, err := os.ReadFile(filepath.Join(s.dataDir, name))
 	if err != nil {
 		if !os.IsNotExist(err) {
-			logger.Errorf(unreadableFile, filepath.Join(dir, name), err)
+			s.log.Errorf(unreadableFile, filepath.Join(s.dataDir, name), err)
 		}
 		return nil, false
 	}
@@ -430,14 +433,14 @@ func probeWritable(dir string) error {
 	return os.Remove(name)
 }
 
-func sweepTempFiles(dir string) {
-	matches, err := filepath.Glob(filepath.Join(dir, tempFilePattern))
+func (s *store) sweepTempFiles() {
+	matches, err := filepath.Glob(filepath.Join(s.dataDir, tempFilePattern))
 	if err != nil {
 		return
 	}
 	for _, m := range matches {
 		if err := os.Remove(m); err == nil {
-			logger.Infof("removed stale temp file %s", m)
+			s.log.Infof("removed stale temp file %s", m)
 		}
 	}
 }

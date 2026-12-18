@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package main
+package server
 
 import (
 	"encoding/json"
@@ -25,44 +25,64 @@ import (
 // maxBodyBytes caps an upload.
 const maxBodyBytes = 10 << 20
 
-// server wires the HTTP surface to the store.
+// Server serves the routes of the public port over one store.
 //
 // The paths are access-control's own, prefix included: this stub stands in for
 // access-control, so the endpoints it supports have to be reachable at the URLs
 // access-control serves them at (authz-agent-ADR-0073). Nothing here is
 // authenticated, which is why the stub is limited to development and test
 // namespaces.
-type server struct {
+type Server struct {
 	st *store
 }
 
-func (s *server) routes(mux *http.ServeMux) {
-	// Simplified-policy API — access-control's northbound config surface.
-	// GET and PUT are what this stub supports; access-control also serves
-	// POST / PATCH / DELETE on the PIP path, and those answer 405 here rather
-	// than pretending to work.
-	mux.HandleFunc("GET /access/v1/simplifiedPolicies/domainPolicies/{domainName}", s.handleGetDomainPolicies)
-	mux.HandleFunc("PUT /access/v1/simplifiedPolicies/domainPolicies/{domainName}", s.handlePutDomainPolicies)
-	mux.HandleFunc("/access/v1/simplifiedPolicies/domainPolicies/{domainName}", methodNotAllowed("GET, PUT"))
-	mux.HandleFunc("GET /access/v1/simplifiedPolicies/domainPIPs/{domainName}", s.handleGetDomainPIPs)
-	mux.HandleFunc("PUT /access/v1/simplifiedPolicies/domainPIPs/{domainName}", s.handlePutDomainPIPs)
-	mux.HandleFunc("/access/v1/simplifiedPolicies/domainPIPs/{domainName}", methodNotAllowed("GET, PUT"))
+// New opens the store under dataDir and returns the server over it. An empty
+// dataDir keeps the policies in memory. New returns an error when dataDir
+// cannot be created or written to.
+func New(dataDir string, log Logger) (*Server, error) {
+	st, err := newStore(dataDir, log)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{st: st}, nil
+}
 
-	// v3 config export — what the agent's PolicyPuller reads. Serves the union
-	// of every domain.
-	mux.HandleFunc("GET /access/v3/config/policySets", s.handleV3PolicySets)
-	mux.HandleFunc("GET /access/v3/config/pips", s.handleV3PIPs)
+// Domains returns, sorted, every domain that policies or PIPs were uploaded
+// for, including an upload of an empty array.
+func (s *Server) Domains() []string {
+	return s.st.Domains()
+}
 
-	// The one stub-specific route left: the container health probe. It carries
-	// no policy content.
-	mux.HandleFunc("GET /authz-policy-admin/hash", s.handleHash)
+// PublicRoutes returns the routes of the public port.
+func (s *Server) PublicRoutes() []Route {
+	return []Route{
+		// Simplified-policy API — access-control's northbound config surface.
+		// GET and PUT are what this stub supports; access-control also serves
+		// POST / PATCH / DELETE on the PIP path, and those answer 405 here rather
+		// than pretending to work.
+		{"GET /access/v1/simplifiedPolicies/domainPolicies/{domainName}", s.handleGetDomainPolicies},
+		{"PUT /access/v1/simplifiedPolicies/domainPolicies/{domainName}", s.handlePutDomainPolicies},
+		{"/access/v1/simplifiedPolicies/domainPolicies/{domainName}", methodNotAllowed("GET, PUT")},
+		{"GET /access/v1/simplifiedPolicies/domainPIPs/{domainName}", s.handleGetDomainPIPs},
+		{"PUT /access/v1/simplifiedPolicies/domainPIPs/{domainName}", s.handlePutDomainPIPs},
+		{"/access/v1/simplifiedPolicies/domainPIPs/{domainName}", methodNotAllowed("GET, PUT")},
 
-	mux.HandleFunc("/", handleNotFound)
+		// v3 config export — what the agent's PolicyPuller reads. Serves the union
+		// of every domain.
+		{"GET /access/v3/config/policySets", s.handleV3PolicySets},
+		{"GET /access/v3/config/pips", s.handleV3PIPs},
+
+		// The status of the store: its hashes, revision and domains. It carries no
+		// policy content.
+		{"GET /authz-policy-admin/hash", s.handleHash},
+
+		{"/", handleNotFound},
+	}
 }
 
 // ── Simplified-policy API ─────────────────────────────────────────────────────
 
-func (s *server) handleGetDomainPolicies(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetDomainPolicies(w http.ResponseWriter, r *http.Request) {
 	domain, ok := pathDomain(w, r)
 	if !ok {
 		return
@@ -70,7 +90,7 @@ func (s *server) handleGetDomainPolicies(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, s.st.DomainPolicies(domain))
 }
 
-func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request) {
 	domain, ok := pathDomain(w, r)
 	if !ok {
 		return
@@ -88,7 +108,7 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 		// The upload did not reach disk, so it is not committed in memory
 		// either. Telling the caller beats a 200 that quietly evaporates on
 		// the next restart.
-		logger.Errorf("policy upload for domain %q rejected: %v", domain, err)
+		s.st.log.Errorf("policy upload for domain %q rejected: %v", domain, err)
 		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
 		return
 	}
@@ -99,7 +119,7 @@ func (s *server) handlePutDomainPolicies(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *server) handleGetDomainPIPs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	domain, ok := pathDomain(w, r)
 	if !ok {
 		return
@@ -107,7 +127,7 @@ func (s *server) handleGetDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.st.DomainPIPs(domain))
 }
 
-func (s *server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 	domain, ok := pathDomain(w, r)
 	if !ok {
 		return
@@ -122,7 +142,7 @@ func (s *server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.st.SetDomainPIPs(domain, items, raw); err != nil {
-		logger.Errorf("PIP upload for domain %q rejected: %v", domain, err)
+		s.st.log.Errorf("PIP upload for domain %q rejected: %v", domain, err)
 		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
 		return
 	}
@@ -135,7 +155,7 @@ func (s *server) handlePutDomainPIPs(w http.ResponseWriter, r *http.Request) {
 
 // ── v3 config export ──────────────────────────────────────────────────────────
 
-func (s *server) handleV3PolicySets(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleV3PolicySets(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
 		http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
 		return
@@ -148,7 +168,7 @@ func (s *server) handleV3PolicySets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
 		http.Error(w, `{"error":"missing Authorization header"}`, http.StatusUnauthorized)
 		return
@@ -161,13 +181,13 @@ func (s *server) handleV3PIPs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ── Health ────────────────────────────────────────────────────────────────────
+// ── Status ────────────────────────────────────────────────────────────────────
 
-func (s *server) handleHash(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHash(w http.ResponseWriter, r *http.Request) {
 	policiesHash, pipsHash, revision := s.st.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
 		// `hash` is kept for callers written against the single-counter version
-		// of this stub (the Compose health checks).
+		// of this stub.
 		"hash":         policiesHash,
 		"policiesHash": policiesHash,
 		"pipsHash":     pipsHash,

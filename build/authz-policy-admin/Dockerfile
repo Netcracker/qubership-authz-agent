@@ -24,6 +24,6 @@ COPY --chmod=555 --from=builder /out/authz-policy-admin /usr/local/bin/authz-pol
 # AUTHZ_POLICY_ADMIN_DATA_DIR, and the Compose stacks keep policies in memory.
 USER 10001:10001
 
-EXPOSE 18090
+EXPOSE 18090 8181
 
 CMD ["authz-policy-admin"]

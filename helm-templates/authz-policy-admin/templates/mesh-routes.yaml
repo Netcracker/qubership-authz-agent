@@ -1,23 +1,20 @@
 {{- if .Values.MESH_ROUTES_ENABLED }}
 # authz-policy-admin northbound API (authz-agent-ADR-0073, ADR-0074).
 #
-# The stub serves access-control's own simplified-policy paths, prefix included,
-# so this registers exactly what access-control registers on this gateway:
-# `/access/v1/simplifiedPolicies`. A caller that loaded policies into
-# access-control keeps working against the stub with no URL change.
+# The stub serves its simplified-policy API under
+# `/access/v1/simplifiedPolicies`, and this registers that prefix on this
+# gateway.
 #
-# Internal gateway only. access-control also exposes this prefix on its private
-# gateway and two GET-only sub-paths on its public one; a policy-authoring
-# surface with no authentication does not belong on either.
+# Internal gateway only: a policy-authoring surface with no authentication
+# belongs on neither the private gateway nor the public one.
 #
 # The v3 config API (`/access/v3/config/*`) is deliberately NOT registered: the
 # agent's pull loop reaches the stub directly by Service DNS inside the
 # namespace, so a gateway route would add no reachability while exposing the whole
 # policy set for reading.
 #
-# In a namespace that also runs access-control this prefix is already taken by it
-# — that is the conflict MESH_ROUTES_ENABLED exists to resolve. Being the same
-# prefix is the point: the stub replaces access-control, it does not sit beside it.
+# In a namespace where another service already registers this prefix, the two
+# routes conflict; MESH_ROUTES_ENABLED exists to resolve that.
 #
 # These are unauthenticated policy writes, and the gateway does not change that:
 # on the R&D cluster the internal gateway's ext_authz filter was observed passing
@@ -62,8 +59,8 @@ spec:
               endpoint: 'http://{{ .Values.SERVICE_NAME }}:{{ .Values.AUTHZ_POLICY_ADMIN_PORT }}'
             rules:
               # GET/PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}
-              # and .../domainPIPs/{domain}. The stub answers 405 on the verbs
-              # access-control supports and it does not (POST, PATCH, DELETE).
+              # and .../domainPIPs/{domain}. The stub answers 405 on POST,
+              # PATCH, and DELETE.
               - match:
                   prefix: /access/v1/simplifiedPolicies
 {{- end }}

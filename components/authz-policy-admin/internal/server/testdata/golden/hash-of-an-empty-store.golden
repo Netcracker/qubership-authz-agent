@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+{"domains":[],"hash":"4f53cda18c2baa0c","pipsHash":"4f53cda18c2baa0c","policiesHash":"4f53cda18c2baa0c","revision":0}

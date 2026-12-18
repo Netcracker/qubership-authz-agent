@@ -33,11 +33,10 @@ DEPLOYMENT_SESSION_ID: ''
 # Service-mesh route registration (authz-agent-ADR-0073, ADR-0074).
 #
 # Registers the stub's policy-upload API, `/access/v1/simplifiedPolicies`, on
-# the internal gateway at access-control's own prefix, so a caller that loaded
-# policies into access-control keeps working against the stub with no URL
-# change. The CR is a `core.netcracker.com/v1` `Mesh` object handled by
-# core-operator. That surface has no authentication, and in a namespace that
-# also runs access-control it takes the prefix over from it.
+# the internal gateway. The CR is a `core.netcracker.com/v1` `Mesh` object
+# handled by core-operator. That surface has no authentication, and in a
+# namespace where another service registers the same prefix the two routes
+# conflict.
 #
 # Set to false on a cluster without core-operator (a plain kubeadm or kind
 # cluster has no `meshes.core.netcracker.com` CRD, and `helm install` fails on
@@ -49,26 +48,24 @@ MESH_ROUTES_ENABLED: true
 # deliberately used and the newest build must win on restart.
 IMAGE_PULL_POLICY: IfNotPresent
 
-# Root log level of the platform logger, rendered as LOGGING_LEVEL_ROOT, the
-# variable the logger reads logging.level.root from.
+# Root log level of the platform logger, passed to the container as LOG_LEVEL.
 LOG_LEVEL: info
 
-# The stub serves the access-control v3 config API from policies uploaded over
-# its own control surface, and the agent pulls them from this chart's Service:
+# The stub serves the v3 config API from policies uploaded over its own
+# control surface, and the agent pulls them from this chart's Service:
 # set the agent's AUTHZ_PAP_CLIENT_SOURCE_URL to http://authz-policy-admin:18090
 # with the defaults of this chart (the Service is named SERVICE_NAME). Policies
 # are loaded at runtime and stored on the stub's volume:
 #
 #   kubectl port-forward svc/authz-policy-admin 18090:18090
-#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPolicies/BSS -d @policies.json
-#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPIPs/BSS     -d @pips.json
+#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPolicies/SALES -d @policies.json
+#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPIPs/SALES     -d @pips.json
 #
-# Those are access-control's own paths: the stub serves the endpoints it
-# supports at the URLs access-control serves them at, per domain, and its v3
-# export is the union of every domain. With MESH_ROUTES_ENABLED the same paths
-# are reachable through the internal gateway, so a CI job needs no
-# port-forward. The agent picks a change up within its
-# AUTHZ_PAP_CLIENT_PULL_INTERVAL (30 seconds by default).
+# The stub keeps the policies and PIPs of each domain apart, and its v3 export
+# is the union of every domain. With MESH_ROUTES_ENABLED the same paths are
+# reachable through the internal gateway, so a CI job needs no port-forward.
+# The agent picks a change up within its AUTHZ_PAP_CLIENT_PULL_INTERVAL (30
+# seconds by default).
 #
 # NOT for production. The control surface has no authentication, so any
 # workload that can reach the Service, or the internal gateway with
@@ -76,7 +73,8 @@ LOG_LEVEL: info
 # pulling from it. Install this chart in development and test namespaces only.
 
 # HTTP port, used for the container port and the Service port. 18090 matches
-# the test stacks and every documented curl.
+# the test stacks and every documented curl. 8181 is refused: the internal
+# port of the probes and metrics takes it.
 AUTHZ_POLICY_ADMIN_PORT: 18090
 # Where the stub keeps policies.json / pips.json. Must stay inside the volume
 # mount — it is the mount path.

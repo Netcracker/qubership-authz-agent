@@ -1,0 +1,6 @@
+HTTP 405
+Allow: GET, PUT
+Content-Type: text/plain; charset=utf-8
+X-Content-Type-Options: nosniff
+
+{"error":"method not allowed, supported: GET, PUT"}

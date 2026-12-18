@@ -1,0 +1,6 @@
+HTTP 307
+Content-Type: text/html; charset=utf-8
+Location: /access/v1/simplifiedPolicies
+
+<a href="/access/v1/simplifiedPolicies">Temporary Redirect</a>.
+
