@@ -36,6 +36,13 @@ func (e *SyntaxError) Error() string {
 	return fmt.Sprintf("condition %q: %s", e.Text, e.Reason)
 }
 
+// AtomSpan pairs a parsed [Atom] with its source text slice from the original
+// condition text.
+type AtomSpan struct {
+	Atom Atom
+	Text string
+}
+
 // ParseCondition parses the text of a target or a condition at place. Empty
 // text, and the whole text "true" or "false" in any ASCII letter case, are
 // constants, and so is such a text with characters up to U+0020 around it.
@@ -53,23 +60,49 @@ func (e *SyntaxError) Error() string {
 // operand, except on the right of MATCH and NOT MATCH, where the path is
 // pattern text.
 func ParseCondition(text string, place Place, iterVar string) (*Condition, error) {
+	c, _, err := parseConditionSpans(text, place, iterVar)
+	return c, err
+}
+
+// ParseConditionSpans parses text with the same grammar and validation as
+// [ParseCondition] and returns each disjunct as a slice of [AtomSpan]. Empty
+// text returns a single Const{Value: true} span with Text "".
+func ParseConditionSpans(text string, place Place, iterVar string) ([][]AtomSpan, error) {
+	_, spans, err := parseConditionSpans(text, place, iterVar)
+	return spans, err
+}
+
+func parseConditionSpans(text string, place Place, iterVar string) (*Condition, [][]AtomSpan, error) {
 	if b, ok := wholeBool(text); ok {
-		return NewCondition(place, []Atom{Const{Value: b}})
+		c, err := NewCondition(place, []Atom{Const{Value: b}})
+		if err != nil {
+			return nil, nil, err
+		}
+		trimmed := strings.TrimFunc(text, func(r rune) bool { return r <= ' ' })
+		return c, [][]AtomSpan{{{Atom: Const{Value: b}, Text: trimmed}}}, nil
 	}
 	p, err := newParser(text)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p.iterVar = iterVar
-	disjuncts, err := p.expr()
+	spans, err := p.exprSpans()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	disjuncts := make([][]Atom, len(spans))
+	for i, conj := range spans {
+		atoms := make([]Atom, len(conj))
+		for j, sp := range conj {
+			atoms[j] = sp.Atom
+		}
+		disjuncts[i] = atoms
 	}
 	c, err := NewCondition(place, disjuncts...)
 	if err != nil {
-		return nil, p.fail(err.Error())
+		return nil, nil, p.fail(err.Error())
 	}
-	return c, nil
+	return c, spans, nil
 }
 
 // wholeBool reports the value of text when it is "true" or "false" in any ASCII
@@ -96,6 +129,7 @@ func asciiLower(r rune) rune {
 type parser struct {
 	text    string
 	s       string
+	origPos []int
 	i       int
 	iterVar string
 	attr    *attrScanner
@@ -164,11 +198,13 @@ func newParser(text string) (*parser, error) {
 	if text != "" && strings.TrimSpace(text) == "" {
 		return fail("blank")
 	}
-	s, ok := dropLineBreaks(text)
+	s, pos, ok := dropLineBreaks(text)
 	if !ok {
 		return fail("tab or line break between tokens")
 	}
+	lead := len(s) - len(strings.TrimLeft(s, " "))
 	s = strings.Trim(s, " ")
+	pos = pos[lead : lead+len(s)]
 	masked := quotedRE.ReplaceAllString(s, "''")
 	masked = joinListCommas(masked)
 	outside := bracketsRE.ReplaceAllString(masked, "[]")
@@ -186,14 +222,16 @@ func newParser(text string) (*parser, error) {
 			return fail("no space before a connective")
 		}
 	}
-	return &parser{text: text, s: s, attr: newAttrScanner(s)}, nil
+	return &parser{text: text, s: s, origPos: pos, attr: newAttrScanner(s)}, nil
 }
 
 // dropLineBreaks drops a tab, a line feed, or a carriage return outside a
 // string where it stands beside a space or at either end, and reports false
-// where one stands for the single space between two tokens.
-func dropLineBreaks(s string) (string, bool) {
+// where one stands for the single space between two tokens. It also returns
+// the byte offset in s for every byte kept in the normalized string.
+func dropLineBreaks(s string) (string, []int, bool) {
 	var out strings.Builder
+	pos := make([]int, 0, len(s))
 	quoted := false
 	tail := len(strings.TrimRightFunc(s, unicode.IsSpace))
 	for i, ch := range s {
@@ -206,11 +244,15 @@ func dropLineBreaks(s string) (string, bool) {
 			if out.Len() == 0 || prev == ' ' || strings.HasPrefix(next, " ") || i >= tail {
 				continue
 			}
-			return "", false
+			return "", nil, false
 		}
+		n := utf8.RuneLen(ch)
 		out.WriteRune(ch)
+		for k := 0; k < n; k++ {
+			pos = append(pos, i+k)
+		}
 	}
-	return out.String(), true
+	return out.String(), pos, true
 }
 
 // joinListCommas removes the spaces around each comma between two list
@@ -306,13 +348,13 @@ func (p *parser) eat(w string) bool {
 	return false
 }
 
-func (p *parser) expr() ([][]Atom, error) {
+func (p *parser) exprSpans() ([][]AtomSpan, error) {
 	if p.s == "" {
-		return [][]Atom{{Const{Value: true}}}, nil
+		return [][]AtomSpan{{{Atom: Const{Value: true}, Text: ""}}}, nil
 	}
-	var ors [][]Atom
+	var ors [][]AtomSpan
 	for {
-		c, err := p.conj()
+		c, err := p.conjSpans()
 		if err != nil {
 			return nil, err
 		}
@@ -331,14 +373,18 @@ func (p *parser) expr() ([][]Atom, error) {
 	return ors, nil
 }
 
-func (p *parser) conj() ([]Atom, error) {
-	var ands []Atom
+func (p *parser) origSpan(start, end int) string {
+	return p.text[p.origPos[start] : p.origPos[end-1]+1]
+}
+
+func (p *parser) conjSpans() ([]AtomSpan, error) {
+	var ands []AtomSpan
 	for {
-		a, err := p.atom()
+		sp, err := p.atomSpan()
 		if err != nil {
 			return nil, err
 		}
-		ands = append(ands, a)
+		ands = append(ands, sp)
 		if !p.eat("AND") {
 			return ands, nil
 		}
@@ -351,29 +397,38 @@ func followedByConnective(rest string) bool {
 	return rest == "" || strings.HasPrefix(rest, " OR ") || strings.HasPrefix(rest, " AND ")
 }
 
-func (p *parser) atom() (Atom, error) {
+func (p *parser) atomSpan() (AtomSpan, error) {
 	p.ws()
+	start, a, err := p.atomBody()
+	if err != nil {
+		return AtomSpan{}, err
+	}
+	return AtomSpan{Atom: a, Text: p.origSpan(start, p.i)}, nil
+}
+
+func (p *parser) atomBody() (int, Atom, error) {
+	start := p.i
 	rest := p.rest()
 	if m := accessRE.FindStringSubmatch(rest); m != nil && endsToken(rest[len(m[0]):]) {
 		p.i += len(m[0])
-		return Access{Denied: m[1] == "denied", Operation: m[2]}, nil
+		return start, Access{Denied: m[1] == "denied", Operation: m[2]}, nil
 	}
 	if strings.HasPrefix(rest, "subject.isM2M") && followedByConnective(rest[len("subject.isM2M"):]) {
 		p.i += len("subject.isM2M")
-		return IsM2M{}, nil
+		return start, IsM2M{}, nil
 	}
 	if m := constAtomRE.FindString(rest); m != "" && followedByConnective(rest[len(m):]) {
 		p.i += len(m)
-		return Const{Value: strings.EqualFold(m, "TRUE")}, nil
+		return start, Const{Value: strings.EqualFold(m, "TRUE")}, nil
 	}
-	left, err := p.operand()
+	leftStart, left, err := p.operandSpan()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	p.ws()
 	if misspelledOpRE.MatchString(p.rest()) && !strings.HasPrefix(p.rest(), "LESS THAN OR EQUAL TO") &&
 		!strings.HasPrefix(p.rest(), "GREATER THAN OR EQUAL TO") {
-		return nil, p.fail("misspelled word operator")
+		return 0, nil, p.fail("misspelled word operator")
 	}
 	var op Operator
 	for _, w := range opWords {
@@ -386,26 +441,28 @@ func (p *parser) atom() (Atom, error) {
 	if op == "" {
 		switch {
 		case lowerOpRE.MatchString(p.rest()):
-			return nil, p.fail("lower-case keyword")
+			return 0, nil, p.fail("lower-case keyword")
 		default:
-			return nil, p.fail("operator at: " + truncate(p.rest(), 25))
+			return 0, nil, p.fail("operator at: " + truncate(p.rest(), 25))
 		}
 	}
 	if op.Unary() {
-		return p.compare(op, left, nil)
+		a, err := p.compare(op, left, nil)
+		return leftStart, a, err
 	}
 	p.ws()
 	if op == OpMatch || op == OpNotMatch {
 		right, err := p.pattern()
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
-		return p.compare(op, left, right)
+		a, err := p.compare(op, left, right)
+		return leftStart, a, err
 	}
-	start := p.i
+	rStart := p.i
 	right, err := p.operand()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if m := filteredRE.FindStringSubmatch(p.rest()); m != nil {
 		if ref, ok := right.(PIPRef); ok {
@@ -415,13 +472,14 @@ func (p *parser) atom() (Atom, error) {
 	}
 	if op.TakesList() {
 		if lit, ok := right.(Literal); ok {
-			right, err = p.list(lit, start)
+			right, err = p.list(lit, rStart)
 			if err != nil {
-				return nil, err
+				return 0, nil, err
 			}
 		}
 	}
-	return p.compare(op, left, right)
+	a, err := p.compare(op, left, right)
+	return leftStart, a, err
 }
 
 // compare returns the comparison, with an operand its position does not admit
@@ -533,10 +591,16 @@ func (p *parser) literal() (Operand, error) {
 }
 
 func (p *parser) operand() (Operand, error) {
+	_, op, err := p.operandSpan()
+	return op, err
+}
+
+func (p *parser) operandSpan() (int, Operand, error) {
 	p.ws()
+	start := p.i
 	lit, err := p.literal()
 	if err != nil || lit != nil {
-		return lit, err
+		return start, lit, err
 	}
 	rest := p.rest()
 	if m := entitledRE.FindStringSubmatch(rest); m != nil {
@@ -545,18 +609,18 @@ func (p *parser) operand() (Operand, error) {
 		for _, a := range entitledAsRE.FindAllStringSubmatch(m[2], -1) {
 			as = append(as, a[1])
 		}
-		return Entitled{ResourceType: m[1], As: as}, nil
+		return start, Entitled{ResourceType: m[1], As: as}, nil
 	}
 	if strings.HasPrefix(rest, "NOT ") {
-		return nil, p.fail("standalone NOT")
+		return 0, nil, p.fail("standalone NOT")
 	}
 	path := rest[:p.attr.tokenLen(p.i)]
 	if path == "" || keywords[path] {
-		return nil, p.fail("operand: " + truncate(rest, 30))
+		return 0, nil, p.fail("operand: " + truncate(rest, 30))
 	}
 	p.i += len(path)
 	if o := p.subjectToken(path); o != nil {
-		return o, nil
+		return start, o, nil
 	}
 	written := path
 	if strings.HasSuffix(path, ".") && !strings.HasSuffix(path, "..") {
@@ -565,15 +629,15 @@ func (p *parser) operand() (Operand, error) {
 	path = normalizeIndexes(path)
 	switch {
 	case path == "operation":
-		return Operation{}, nil
+		return start, Operation{}, nil
 	case path == "resourceType":
-		return ResourceType{}, nil
+		return start, ResourceType{}, nil
 	case path == "resource" || strings.HasPrefix(path, "resource.") || strings.HasPrefix(path, "resource["):
-		return p.resource(path[len("resource"):], written), nil
+		return start, p.resource(path[len("resource"):], written), nil
 	case path == "subject":
-		return nil, p.fail("bare subject")
+		return 0, nil, p.fail("bare subject")
 	}
-	return p.resource("."+path, written), nil
+	return start, p.resource("."+path, written), nil
 }
 
 // normalizeIndexes drops the spaces inside each index step of path, [ 0 ] to
