@@ -4,6 +4,14 @@ Create an issue with a type (`gh issue create --type Bug|Feature|Task`), not a `
 
 The Rego in `policies/` interprets simplified policies at run time and is maintenance-only until a translator from policies to Rego replaces it. Do not review it or report defects in it, and change it only to keep the existing tests passing.
 
+The agent's configuration is trusted as the operator is: the chart values, the files and directories the agent reads,
+and the volumes or git-sync checkouts behind them. Policies are neither trusted nor untrusted: report a finding whose
+only attacker writes policies, and name that assumption in it. Anything that arrives at run time from a caller, a PIP,
+or an issuer's JWKS or discovery endpoint is untrusted, including when it fills only part of a configured value, such
+as a tenant name inside a configured URL. Guard against a security defect, and report one in a review, only where an
+untrusted source can trigger it; a chart value that points a PIP at an internal address is not one. A value the
+configuration gets wrong is still a defect under the fail-fast rule below.
+
 For a fixed policy set, time and memory per request stay linear, up to a sort's log factor, in untrusted bytes from the
 caller and PIPs. Reading a byte once per nesting level or per item of another array or object breaks that unless a limit
 keeps it linear. Cost should stay polynomial in policy size. Input too big or too deep fails its request or load, not
