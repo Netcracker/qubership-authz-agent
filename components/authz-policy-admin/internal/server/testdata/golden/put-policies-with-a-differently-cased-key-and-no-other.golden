@@ -1,6 +1,0 @@
-HTTP 200
-Content-Length: 87
-Content-Type: application/json; charset=utf-8
-X-Request-Id: <id>
-
-{"count":1,"domain":"SALES","hash":"c91c62a68ba4a6e5","revision":11,"status":"updated"}

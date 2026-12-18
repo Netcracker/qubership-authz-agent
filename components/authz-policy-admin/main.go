@@ -12,65 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Command authz-policy-admin is a stand-in for the access-control v3 config API
-// (GET /access/v3/config/policySets and GET /access/v3/config/pips).
+// Command authz-policy-admin keeps the policy sets and PIP declarations of
+// each tenant in PostgreSQL, takes them over the simplified-policy API, and
+// serves them to authz-agent over the v3 config API.
 //
-// It accepts simplified policies and PIPs on access-control's own upload paths
-// and serves them back in v3 export shape — the same shape the real access-control serves
-// and the PolicyPuller pulls. This means the converter under test is the real
-// production one, not a shortcut.
-//
-// It has two consumers:
-//
-//   - the automated test suites: testify and parity run it on kind, SVT in
-//     Docker Compose, and all three seed it over the same upload paths;
-//   - its own Helm chart, helm-templates/authz-policy-admin, installed beside
-//     the agent's, which lets a team with no other policy source load
-//     policies into authz-agent through the same pull path production uses
-//     (authz-agent-ADR-0073).
-//
-// The simplified-policy API — access-control's own paths, prefix included, so a
-// caller that loaded policies into access-control keeps working unchanged:
+// The paths are those of the existing service, prefix included, so a caller
+// that loads policies there keeps working unchanged. On the public port,
+// AUTHZ_POLICY_ADMIN_PORT:
 //
 //	GET  /access/v1/simplifiedPolicies/domainPolicies/{domainName}
-//	PUT  /access/v1/simplifiedPolicies/domainPolicies/{domainName}  — replace a domain
+//	PUT  /access/v1/simplifiedPolicies/domainPolicies/{domainName}  — replace the policies of a domain
 //	GET  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
-//	PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}      — replace a domain
+//	PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}      — replace the PIPs of a domain
+//	GET  /access/v3/config/policySets   — the policy sets of every tenant
+//	GET  /access/v3/config/pips         — the PIP declarations of every tenant
+//	GET  /access/v1/technical/defaultTenant  — the default tenant, as plain text
 //
-// access-control also serves POST / PATCH / DELETE on the PIP path; this stub
-// answers 405 there rather than pretending. Nothing is authenticated, which is
-// exactly why the stub is limited to development and test namespaces (ADR-0073).
+// The simplified routes read and write the tenant that the query parameter
+// tenant_id or the header Tenant selects, or the default tenant,
+// AUTHZ_DEFAULT_TENANT, where neither does. Nothing is authenticated: the v3
+// routes check only that Authorization is not empty.
 //
-// The v3 API surface (pap-client puller → stub) serves the union of all
-// domains:
-//
-//	GET  /access/v3/config/policySets   — v3 policy-set export envelope
-//	GET  /access/v3/config/pips         — v3 PIP export envelope
-//
-// The key of the policy data of the default tenant, the tenant of a request
-// that names none, as AUTHZ_DEFAULT_TENANT gives it:
-//
-//	GET  /access/v1/technical/defaultTenant  — the key, as plain text
-//
-// One stub-specific route remains:
-//
-//	GET  /authz-policy-admin/hash       — current hashes, revision and known domains
-//
-// The routes above are on the public port, AUTHZ_POLICY_ADMIN_PORT. The
-// internal port, 8181, serves the probes and the metrics:
+// The internal port, 8181, serves the probes and the metrics:
 //
 //	GET  /health                        — liveness
 //	GET  /ready                         — readiness
 //	GET  /prometheus                    — metrics in the Prometheus text format
 //
-// The policies and PIPs are kept in a PostgreSQL database that the command
-// reaches through the DBaaS client. A start serves the internal port first,
-// with /ready answering 503, then applies the schema migrations, and only
-// then serves the public port and answers /ready with 200.
-//
-// Hash semantics: each collection's hash is a content hash (see
-// internal/server/store.go), so the puller re-fetches when the data actually
-// changed, and every replica over one database serves the same hash.
+// The command reaches its database through the DBaaS client. A start serves
+// the internal port first, with /ready answering 503, then applies the schema
+// migrations, and only then serves the public port and answers /ready with
+// 200. Every replica over one database serves the same answers: the hash of
+// each v3 answer is computed from its bytes, and its time is that of the last
+// write that changed the collection.
 package main
 
 import (

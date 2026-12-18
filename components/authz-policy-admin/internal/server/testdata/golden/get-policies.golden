@@ -1,6 +1,6 @@
 HTTP 200
-Content-Length: 284
+Content-Length: 754
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-[{"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"]},{"component":"BSS","resourceType":"Invoice","operation":"UPDATE","condition":"subject.tenant == resource.tenant","rsqlPredicate":"tenant==${subject.tenant}","roles":["ROLE_ADMIN"]}]
+[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"],"serviceAccounts":null,"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,"applicableForFrontend":false,"id":"5f0c3a8e-6d0b-4c63-9b9e-0b7d1c2a4e11","predicate":null,"sqlPredicate":null,"mongodbPredicate":null},{"component":"billing","resourceType":"Invoice","operation":"UPDATE","roles":["ROLE_ADMIN"],"serviceAccounts":null,"allowM2MAccess":null,"condition":"subject.tenant == resource.tenant","rsqlPredicate":"tenant==${subject.tenant}","predicates":null,"reason":null,"applicableForFrontend":false,"id":"8a2e4b6c-1d3f-4e5a-8b7c-9d0e1f2a3b4c","predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]

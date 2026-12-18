@@ -95,11 +95,16 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	resourceType, ok1 := targetValue(s.Target, resourceTypeTarget)
 	operation, ok2 := targetValue(p.Target, operationTarget)
 	roles, accounts, m2m, ok3 := subject(r.Target)
-	if !ok1 || !ok2 || !ok3 || s.Component == nil {
+	if !ok1 || !ok2 || !ok3 {
 		return Record{}, false
 	}
+	var comp *string
+	if s.Component != nil {
+		c := *s.Component
+		comp = &c
+	}
 	rec := Record{
-		Component:       *s.Component,
+		Component:       comp,
 		ResourceType:    resourceType,
 		Operation:       operation,
 		Roles:           roles,
@@ -131,7 +136,8 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	if !uuidForm.MatchString(id) || rec.check() != nil {
 		return Record{}, false
 	}
-	built, errs := Build(domain, []Record{rec})
+	normalized := normalizeRecord(rec)
+	built, errs := Build(domain, []Record{normalized})
 	if errs != nil || len(built) != 1 {
 		return Record{}, false
 	}
@@ -141,13 +147,31 @@ func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {
 	return rec, sameSet(bs, s) && samePolicy(bp, p) && sameRule(&br, r)
 }
 
+func normalizeRecord(r Record) Record {
+	r.Component = normalizeStringPtr(r.Component)
+	r.ResourceType = normalizeWhitespace(r.ResourceType)
+	r.Operation = normalizeWhitespace(r.Operation)
+	r.Roles = normalizeStrings(r.Roles)
+	r.ServiceAccounts = normalizeStrings(r.ServiceAccounts)
+	r.Condition = normalizeStringPtr(r.Condition)
+	r.RSQLPredicate = normalizeStringPtr(r.RSQLPredicate)
+	r.Reason = normalizeStringPtr(r.Reason)
+	r.Predicate = normalizeStringPtr(r.Predicate)
+	r.SQLPredicate = normalizeStringPtr(r.SQLPredicate)
+	if r.Predicates != nil {
+		p := Predicates{MongoDBPredicate: normalizeWhitespace(r.Predicates.MongoDBPredicate)}
+		r.Predicates = &p
+	}
+	return r
+}
+
 // check returns the texts of the errors [ReadPolicies] finds in rec, other
 // than those of its id, which restore checks on its own.
 func (rec *Record) check() []string {
 	var e recordErrors
-	componentOK := trimBlanks(rec.Component) != ""
-	resourceTypeOK := trimBlanks(rec.ResourceType) != ""
-	operationOK := trimBlanks(rec.Operation) != ""
+	componentOK := rec.Component == nil || strings.TrimFunc(*rec.Component, blankOrSpace) != ""
+	resourceTypeOK := strings.TrimFunc(rec.ResourceType, blankOrSpace) != ""
+	operationOK := strings.TrimFunc(rec.Operation, blankOrSpace) != ""
 	if !componentOK {
 		e.add("component is blank")
 	}

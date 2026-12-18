@@ -1,6 +1,4 @@
-HTTP 200
-Content-Length: 2
-Content-Type: application/json; charset=utf-8
+HTTP 404
+Content-Length: 0
 X-Request-Id: <id>
 
-[]

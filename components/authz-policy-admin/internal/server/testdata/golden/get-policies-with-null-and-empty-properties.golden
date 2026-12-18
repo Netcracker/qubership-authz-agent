@@ -1,6 +1,0 @@
-HTTP 200
-Content-Length: 131
-Content-Type: application/json; charset=utf-8
-X-Request-Id: <id>
-
-[{"component":"","resourceType":"","operation":"","roles":[null]},{"component":"SALES","resourceType":"Report","operation":"READ"}]

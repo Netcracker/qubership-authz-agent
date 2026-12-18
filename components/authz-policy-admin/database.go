@@ -41,9 +41,9 @@ import (
 // "authzpa" read as a number.
 const migrationLockKey int64 = 0x617574687a7061
 
-// The bounds of the start. Each attempt to reach the database ends after
-// connectTimeout; the attempts repeat after a pause that doubles from
-// retryFirst up to retryMax, and the start warns of them at most once in
+// The bounds of the start. The connection check and the encoding check are
+// each bounded by connectTimeout; attempts repeat after a pause that doubles
+// from retryFirst up to retryMax, and the start warns of them at most once in
 // warnEvery. A replica tries the lock once in lockPoll, each try bounded by
 // connectTimeout, and gives up lockWait after its first try.
 const (

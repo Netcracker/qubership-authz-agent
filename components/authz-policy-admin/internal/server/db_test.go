@@ -107,18 +107,29 @@ func (discardLog) Infof(string, ...any)  {}
 func (discardLog) Warnf(string, ...any)  {}
 func (discardLog) Errorf(string, ...any) {}
 
-// recordLog keeps every error line.
+// recordLog keeps every warning and every error line.
 type recordLog struct {
-	mu     sync.Mutex
-	errors []string
+	mu       sync.Mutex
+	errors   []string
+	warnings []string
 }
 
 func (*recordLog) Infof(string, ...any) {}
-func (*recordLog) Warnf(string, ...any) {}
+func (l *recordLog) Warnf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
+}
 func (l *recordLog) Errorf(format string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.errors = append(l.errors, fmt.Sprintf(format, args...))
+}
+
+func (l *recordLog) warned() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.warnings...)
 }
 
 func (l *recordLog) lines() []string {
@@ -131,6 +142,9 @@ func do(t *testing.T, mux http.Handler, method, path, body string) *httptest.Res
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test")
+	if method == http.MethodPut {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec

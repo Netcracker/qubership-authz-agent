@@ -1,6 +1,6 @@
-HTTP 200
-Content-Length: 87
+HTTP 201
+Content-Length: 151
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-{"count":1,"domain":"NULLS","hash":"a7e311fc338fb105","revision":14,"status":"updated"}
+[{"name":"subject.nulls","pipType":"GENERAL","type":"UUID","domain":"nulls","requestAttributes":{"tenant":null},"cacheable":true,"query":{"page":"1"}}]
