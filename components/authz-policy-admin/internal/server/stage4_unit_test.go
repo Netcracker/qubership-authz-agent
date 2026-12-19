@@ -159,12 +159,14 @@ func TestEncodeAllDomainsBoundedBoundaries(t *testing.T) {
 		t.Errorf("empty budget=1 err = %v, want errExportBudgetExceeded", err)
 	}
 
-	// Verify exact fit vs exact-1 AND header-level failure across policies-only, pips-only, and combined (2 items each).
+	// Verify exact fit vs exact-1 AND header-level failure across single-item, two-item, and combined shapes.
 	for _, tc := range []struct {
 		name     string
 		policies []model.AllDomainsPolicy
 		pips     []model.PIP
 	}{
+		{"single policy", []model.AllDomainsPolicy{pol1}, nil},
+		{"single pip", nil, []model.PIP{pip1}},
 		{"policies only", []model.AllDomainsPolicy{pol1, pol2}, nil},
 		{"pips only", nil, []model.PIP{pip1, pip2}},
 		{"both policies and pips", []model.AllDomainsPolicy{pol1, pol2}, []model.PIP{pip1, pip2}},

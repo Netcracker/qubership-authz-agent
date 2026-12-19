@@ -515,6 +515,11 @@ func TestBuild_RoleM2MSkippedAndRoleFormLengthBoundary(t *testing.T) {
 			{"quoted attribute prefix after semicolon does not false-bail", false, []string{"ROLE_sa1", "foo;subject.roles a]b"}, nil},
 			{"newline and CR inside role rewrite", false, []string{"ROLE_sa1", "line1\nline2\r"}, nil},
 			{"newline inside ServiceAccounts rewrites", false, []string{"ROLE_sa1"}, []string{"sa\n1"}},
+			{"multiple regular roles with comma separator", false, []string{"ROLE_sa1", "ROLE_ADMIN", "ROLE_AUDITOR"}, nil},
+			{"multiple ServiceAccounts with quote bailout", false, []string{"ROLE_sa1"}, []string{"sa1", "bad'sa"}},
+			{"m2m plus SA role plus regular role plus ServiceAccount", true, []string{"ROLE_sa1", "ROLE_ADMIN"}, []string{"extra-sa"}},
+			{"boundary chars in SA role name and non-SA uppercase/empty suffix", false, []string{"ROLE_az09_-", "ROLE_", "ROLE_Bad"}, nil},
+			{"all legacy attr punctuation chars before exposed right bracket bail out", false, []string{"ROLE_sa1", "$@,:?*(=)-.~><&|!]x"}, nil},
 		} {
 			raw, heads := buildRawAndHeads(tc.m2m, tc.roles, tc.sas)
 			got := buildOversizedStoredTarget(raw, heads, tc.m2m, tc.roles, tc.sas)

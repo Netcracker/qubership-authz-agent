@@ -552,6 +552,111 @@ func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
 			}
 		}
 	})
+
+	openPreReconcileDB := func(t *testing.T) (*pgx.ConnConfig, *pgx.Conn) {
+		t.Helper()
+		cfg := pgtest.Database(t)
+		pre := migrate.NewMigrations()
+		for _, m := range all[:2] {
+			pre.Add(migrate.Migration{Name: m.name, Up: m.up})
+		}
+		f := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg, f, nil), Fence: f, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: pre,
+		}); err != nil {
+			t.Fatalf("pre-reconcile migrate: %v", err)
+		}
+		return cfg, pgtest.Connect(t, cfg)
+	}
+	runReconcileMigrations := func(t *testing.T, cfg *pgx.ConnConfig) {
+		t.Helper()
+		f := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg, f, nil), Fence: f, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: Migrations(),
+		}); err != nil {
+			t.Fatalf("reconcile migrate: %v", err)
+		}
+	}
+
+	t.Run("omitted pipType defaults to non-MAPPING and advances collection_state", func(t *testing.T) {
+		cfg, conn := openPreReconcileDB(t)
+		// Same length SQL name vs JSON name so v3 byte delta is 0, isolating check.PipType == nil.
+		const (
+			genRaw     = `{"domain":"dG","name":"subject.old1","url":"http://x"}`
+			genSQLName = "subject.new1"
+		)
+		genItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{{
+			Name: genSQLName, Domain: "dG", HasDomain: true, Raw: []byte(genRaw),
+		}}, true)
+		if err != nil || len(genItems) != 1 {
+			t.Fatalf("BuildTenantV3PIPs(omitted pipType) = (%d, %v), want 1", len(genItems), err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'dG', $2::jsonb)`,
+			genSQLName, genRaw); err != nil {
+			t.Fatalf("seed omitted-pipType pip: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', $1, 1)`,
+			int64(len(genItems[0]))); err != nil {
+			t.Fatalf("seed tenant_collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`,
+			int64(len(genItems[0]))); err != nil {
+			t.Fatalf("seed collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 9, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		runReconcileMigrations(t, cfg)
+		var rev int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev); err != nil || rev != 10 {
+			t.Errorf("collection_state(pips) revision = %d (%v), want 10", rev, err)
+		}
+	})
+
+	t.Run("empty MAPPING with stale tenant_collection_sizes clears row and adjusts collection_sizes", func(t *testing.T) {
+		cfg, conn := openPreReconcileDB(t)
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.empty_sql', 'dE', '{"domain":"dE","name":"subject.empty_old","pipType":"MAPPING"}'::jsonb)`); err != nil {
+			t.Fatalf("seed empty-mapping pip: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', 50, 1)`); err != nil {
+			t.Fatalf("seed stale tenant_collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_sizes SET item_bytes = 50, item_count = 1 WHERE form = 'v3_pips'`); err != nil {
+			t.Fatalf("seed stale collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 11, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		runReconcileMigrations(t, cfg)
+		var tcsCount int
+		if err := conn.QueryRow(context.Background(),
+			`SELECT count(*) FROM tenant_collection_sizes WHERE tenant = 't1' AND form = 'v3_pips'`).Scan(&tcsCount); err != nil || tcsCount != 0 {
+			t.Errorf("tenant_collection_sizes row count = %d (%v), want 0 (deleted)", tcsCount, err)
+		}
+		var colBytes, colCount int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colBytes, &colCount); err != nil || colBytes != 0 || colCount != 0 {
+			t.Errorf("collection_sizes(v3_pips) = (%d, %d) (%v), want (0, 0)", colBytes, colCount, err)
+		}
+		var rev int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev); err != nil || rev != 12 {
+			t.Errorf("collection_state(pips) revision = %d (%v), want 12 (v3 size changed)", rev, err)
+		}
+	})
 }
 
 // The model migration leaves policy_sets and pips empty, and admin_state and

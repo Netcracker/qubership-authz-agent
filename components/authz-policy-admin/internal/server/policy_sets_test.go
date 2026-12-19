@@ -1071,9 +1071,10 @@ func TestPolicySets_CreateGetChildPatchAndLifecycle(t *testing.T) {
 	if got := policySetRev(t, config); got != revPatch {
 		t.Errorf("policySets revision after no-op PATCH = %d, want %d", got, revPatch)
 	}
-	// Blank target -> 400 with element == rootID; R18 duplicate key -> 400 with element == rootID; non-object -> anonymous.
+	// Blank target -> 400 with element == rootID; R18 duplicate key (including leading whitespace) -> 400 with element == rootID; non-object -> anonymous.
 	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+rootID, `{"target":"   "}`), "FORMAT_INVALID "+rootID)
 	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+rootID, `{"a":1,"a":2}`), "FORMAT_INVALID "+rootID)
+	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+rootID, " \t\n{\"a\":1,\"a\":2}"), "FORMAT_INVALID "+rootID)
 	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+rootID, `[]`), "FORMAT_INVALID")
 
 	// Real PATCH on nested child updates fields and bumps revision (since root is ACTIVE).
@@ -1170,10 +1171,25 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 	refusedWith(t, request(t, mux, http.MethodPost, policySetBase+sparseActiveID,
 		`{"policySetId":"`+sparseActiveID+`","name":"SelfChild"}`), "DUPLICATE_ELEMENT "+sparseActiveID)
 
-	// 4. Sparse SIMPLIFIED parent/target refused on POST child, PATCH, and lifecycle.
-	refusedWith(t, request(t, mux, http.MethodPost, policySetBase+sparseSimpID, `{"name":"c"}`), "FORMAT_INVALID "+sparseSimpID)
-	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+sparseSimpID, `{"name":"x"}`), "FORMAT_INVALID "+sparseSimpID)
-	refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+sparseSimpID+"/deactivate", ""), "FORMAT_INVALID "+sparseSimpID)
+	// 4. Sparse SIMPLIFIED parent/target refused on POST child, PATCH, and lifecycle with exact message.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"POST child", http.MethodPost, policySetBase + sparseSimpID, `{"name":"c"}`},
+		{"PATCH", http.MethodPatch, policySetBase + sparseSimpID, `{"name":"x"}`},
+		{"deactivate", http.MethodPatch, policySetBase + sparseSimpID + "/deactivate", ""},
+	} {
+		t.Run("SIMPLIFIED refusal "+tc.name, func(t *testing.T) {
+			r := request(t, mux, tc.method, tc.path, tc.body)
+			refusedWith(t, r, "FORMAT_INVALID "+sparseSimpID)
+			if !strings.Contains(r.Body.String(), `"text":"a SIMPLIFIED policy set is changed only through domainPolicies"`) {
+				t.Errorf("%s on SIMPLIFIED set body = %s, want exact SIMPLIFIED refusal text", tc.name, r.Body)
+			}
+		})
+	}
 
 	// 5. No-op PATCH {} and same-status /activate on sparse root leave raw DB document, revision,
 	// and last_modified untouched while returning resolved status ACTIVE; name-only PATCH persists
@@ -1812,6 +1828,18 @@ func TestPolicySets_CountersLimitsPrecedenceAndMultiPIPs(t *testing.T) {
 	// 4. Valid INACTIVE -> ACTIVE transition.
 	assertCollectionLimitRefusal("PATCH /policySets/{id}/activate", http.MethodPatch, policySetBase+colInactiveID+"/activate",
 		"", baseResp+10)
+
+	// Tight MaxTenantBytes refusals on POST child and PATCH expanding an existing root.
+	{
+		saved := srv.st.limits
+		curBytes := adminCounters(t, config).Bytes
+		srv.st.limits.MaxTenantBytes = curBytes + 10
+		refusedWith(t, request(t, mux, http.MethodPost, policySetBase+colActiveID,
+			`{"policySetId":"`+colChildID+`","name":"OverTenantByteChild","status":"ACTIVE","target":"true"}`), "LIMIT_EXCEEDED")
+		refusedWith(t, request(t, mux, http.MethodPatch, policySetBase+colActiveID,
+			`{"name":"`+strings.Repeat("b", 120)+`"}`), "LIMIT_EXCEEDED")
+		srv.st.limits = saved
+	}
 
 	// Clean up colActiveID and colInactiveID.
 	if r := request(t, mux, http.MethodDelete, policySetBase+colActiveID, ""); r.Code != http.StatusOK {

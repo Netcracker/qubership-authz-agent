@@ -588,26 +588,44 @@ func TestAllDomains_JointValidationR17ConflictAndCorruptTolerance(t *testing.T) 
 	}
 	exec(t, config, `DELETE FROM pips WHERE tenant = 'acme' AND domain = 'dBlank'`)
 
-	// 5. Migrated PIP with stale/omitted JSON name resolves identity from SQL name column in GET, PUT, and v3 projection.
+	// 5. Migrated PIP with stale/omitted JSON name or omitted JSON domain resolves identity from SQL columns,
+	// and a whitespace-only SQL domain PIP is excluded from unfiltered GET allDomains.
 	exec(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES
-		('acme', 'subject.real', 'dSqlName', '{"cacheable":false,"claim":"r","domain":"dSqlName","legacyMeta":"keep-real","name":"subject.stale","pipType":"TOKEN","type":"UUID"}')`)
+		('acme', 'subject.real', 'dSqlName', '{"cacheable":false,"claim":"r","legacyMeta":"keep-real","name":"subject.stale","pipType":"TOKEN","type":"UUID"}'),
+		('acme', 'subject.blank_dom', '   ', '{"cacheable":false,"claim":"b","name":"subject.blank_dom","pipType":"TOKEN","type":"UUID"}')`)
 	getSqlName := request(t, mux, http.MethodGet, allDomainsPath+"?domain=dSqlName", "")
 	if getSqlName.Code != http.StatusOK || !strings.Contains(getSqlName.Body.String(), `"name":"subject.real"`) ||
+		!strings.Contains(getSqlName.Body.String(), `"domain":"dSqlName"`) ||
 		strings.Contains(getSqlName.Body.String(), `"name":"subject.stale"`) {
-		t.Errorf("GET allDomains?domain=dSqlName = %d %s, want SQL name subject.real", getSqlName.Code, getSqlName.Body)
+		t.Errorf("GET allDomains?domain=dSqlName = %d %s, want SQL name subject.real and SQL domain dSqlName", getSqlName.Code, getSqlName.Body)
 	}
-	// Retaining dSqlName untouched while uploading a new subject.stale in ANOTHER domain dOther must export
-	// ONE subject.real and ONE subject.stale in v3 pips (never two subject.stale entries).
+	getUnfilteredBlankDom := request(t, mux, http.MethodGet, allDomainsPath, "")
+	if getUnfilteredBlankDom.Code != http.StatusOK || strings.Contains(getUnfilteredBlankDom.Body.String(), `"subject.blank_dom"`) {
+		t.Errorf("GET allDomains (unfiltered) = %d %s, want whitespace-domain PIP excluded", getUnfilteredBlankDom.Code, getUnfilteredBlankDom.Body)
+	}
+	exec(t, config, `DELETE FROM pips WHERE tenant = 'acme' AND name = 'subject.blank_dom'`)
+	// Retaining dSqlName untouched while uploading new PIPs in ANOTHER domain dOther must export
+	// ONE subject.real, ONE subject.stale, and ONE subject.stale2 in v3 pips (never two subject.stale entries).
+	// Uploading subject.real in dOther must conflict (409) with the exact conflict message, code, element, and text.
+	conflictRec := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPIPs":[
+		{"domain":"dOther","name":"subject.real","pipType":"TOKEN","claim":"collide"}
+	]}`)
+	wantConflict := `{"message":"PIP declaration conflicts with another domain","errors":[{"code":"DUPLICATE_ELEMENT","text":"a PIP declaration with this name is stored in the domain \"dSqlName\"","element":"subject.real"}]}`
+	if conflictRec.Code != http.StatusConflict || strings.TrimSpace(conflictRec.Body.String()) != wantConflict {
+		t.Errorf("PUT colliding PIP across domains = %d %s, want 409 %s", conflictRec.Code, conflictRec.Body, wantConflict)
+	}
 	if r := request(t, mux, http.MethodPut, allDomainsPath, `{"domainPIPs":[
-		{"domain":"dOther","name":"subject.stale","pipType":"TOKEN","claim":"other-stale"}
+		{"domain":"dOther","name":"subject.stale","pipType":"TOKEN","claim":"other-stale"},
+		{"domain":"dOther","name":"subject.stale2","pipType":"TOKEN","claim":"other-stale2"}
 	]}`); r.Code != http.StatusOK {
 		t.Fatalf("PUT dOther subject.stale while retaining dSqlName = %d %s, want 200", r.Code, r.Body)
 	}
 	v3RetainedPIPs := request(t, mux, http.MethodGet, "/access/v3/config/pips", "")
 	if v3RetainedPIPs.Code != http.StatusOK ||
 		strings.Count(v3RetainedPIPs.Body.String(), `"name":"subject.real"`) != 1 ||
-		strings.Count(v3RetainedPIPs.Body.String(), `"name":"subject.stale"`) != 1 {
-		t.Errorf("v3 pips after retaining stale-JSON subject.real = %d %s, want 1 subject.real and 1 subject.stale",
+		strings.Count(v3RetainedPIPs.Body.String(), `"name":"subject.stale"`) != 1 ||
+		strings.Count(v3RetainedPIPs.Body.String(), `"name":"subject.stale2"`) != 1 {
+		t.Errorf("v3 pips after retaining stale-JSON subject.real = %d %s, want 1 each of subject.real, subject.stale, subject.stale2",
 			v3RetainedPIPs.Code, v3RetainedPIPs.Body)
 	}
 	// Clean up dOther before testing replacement of dSqlName itself.
@@ -1279,6 +1297,15 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 		t.Errorf("rolled-back byte-limit PIP write left %d rows (err=%v), want 0", pipCount, err)
 	}
 	exec(t, config, `DELETE FROM policy_sets WHERE tenant = 'acme'`)
+	// Tight MaxTenantBytes and MaxTenantElements refusals on domainPolicies in PUT allDomains.
+	srv.st.limits = validate.DefaultLimits
+	srv.st.limits.MaxTenantBytes = 100
+	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath,
+		`{"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`), "LIMIT_EXCEEDED")
+	srv.st.limits = validate.DefaultLimits
+	srv.st.limits.MaxTenantElements = 2
+	refusedWith(t, request(t, mux, http.MethodPut, allDomainsPath,
+		`{"domainPolicies":[{"domain":"d1","resourceType":"R","operation":"READ","roles":["ROLE_A"]}]}`), "LIMIT_EXCEEDED")
 
 	// 5. Empty object, null entry, duplicate-oversized bypass refusal, real MAPPING productMapping, oversized roles.
 	srv.st.limits = validate.DefaultLimits

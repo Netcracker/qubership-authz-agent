@@ -623,6 +623,11 @@ func TestCanonicalBoundedCountOnlyAndEquals(t *testing.T) {
 		{"shorter target", `{"a":1,"b":2}`, `{"a":1}`, false},
 		{"longer target", `{"a":1}`, `{"a":1,"b":2}`, false},
 		{"mismatch before expanding number still returns false", `{"a":1,"b":1e63}`, `{"a":2,"b":1` + strings.Repeat("0", 63) + `}`, false},
+		{"mismatched string bytes", `{"a":"hello"}`, `{"a":"world"}`, false},
+		{"shorter target on string write", `{"a":"hello"}`, `{"a":"he`, false},
+		{"mismatched boolean literal", `{"a":true}`, `{"a":false}`, false},
+		{"shorter target on boolean write", `{"a":true}`, `{"a":tr`, false},
+		{"mismatched array element", `[1,2,3]`, `[1,9,3]`, false},
 	}
 	for _, tc := range eqCases {
 		t.Run(tc.name, func(t *testing.T) {
