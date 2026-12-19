@@ -36,6 +36,16 @@ const (
 	// PolicySetBody is the body of POST config/import: an error names the
 	// policySetId of its top-level policy set, as [ReadPolicySets] does.
 	PolicySetBody
+	// SinglePolicySetBody is the body of POST policySets and POST
+	// policySets/{id}: a single policy-set object whose error names its
+	// policySetId with Record -1 and never splits a top-level array.
+	SinglePolicySetBody
+	// ObjectBody is a single JSON object body such as PATCH policySets/{id}:
+	// at most one error with Record -1 and no element attribution.
+	ObjectBody
+	// AllDomainsBody is the body of PUT simplifiedPolicies/allDomains: an
+	// object holding optional domainPolicies and domainPIPs arrays.
+	AllDomainsBody
 )
 
 // maxPathText is the longest JSON path, in characters, that the text of an
@@ -51,16 +61,41 @@ const maxPathText = 200
 // numberLimit characters. Every member is checked, also one that the reader of
 // the body drops.
 //
-// When body is a JSON array, each element gets at most one error, for its
-// first such value, and the error names the element as the reader of kind
-// does: its text starts with "record <i>: " only when it names none. Any other
-// body gets at most one error, for its first such value, with Record -1. A body
-// that is not valid UTF-8 or not valid JSON gets no error: the reader of the
-// body refuses it. The check uses no call per level of nesting, so a deep body
-// costs it no stack.
+// When body is a JSON array and kind is [PolicyBody], [PIPBody], or
+// [PolicySetBody], each element gets at most one error, for its first such
+// value, and the error names the element as the reader of kind does: its text
+// starts with "record <i>: " only when it names none. [SinglePolicySetBody]
+// and [ObjectBody] never split a top-level array and report at most one error
+// with Record -1. [AllDomainsBody] checks top-level keys and non-array members
+// with Record -1 and checks elements of domainPolicies and domainPIPs arrays
+// up to [maxAllDomainsUploadEntries] combined entries, attributing element IDs
+// or names and prefixing unnamed element errors with "domainPolicies[<i>]: "
+// or "domainPIPs[<i>]: ". Any other body gets at most one error, for its first
+// such value, with Record -1. A body that is not valid UTF-8 or not valid JSON
+// gets no error: the reader of the body refuses it. The check uses no call per
+// level of nesting, so a deep body costs it no stack.
 func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 	if !utf8.Valid(body) || !json.Valid(body) {
 		return nil
+	}
+	switch kind {
+	case SinglePolicySetBody:
+		text := firstProblem(body, numberLimit)
+		if text == "" {
+			return nil
+		}
+		element := ""
+		if members, ok := object(body); ok {
+			element = policySetElement(members)
+		}
+		return []Error{{Code: FormatInvalid, Element: element, Record: -1, Text: text}}
+	case ObjectBody:
+		if text := firstProblem(body, numberLimit); text != "" {
+			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
+		}
+		return nil
+	case AllDomainsBody:
+		return checkAllDomainsStorable(body, numberLimit)
 	}
 	var elements []json.RawMessage
 	if b := strings.TrimLeft(string(body), " \t\r\n"); !strings.HasPrefix(b, "[") ||
@@ -95,6 +130,202 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 	return errs
 }
 
+func checkAllDomainsStorable(body []byte, numberLimit int) []Error {
+	i := skipJSONSpace(body, 0)
+	if i >= len(body) || body[i] != '{' {
+		if text := firstProblem(body, numberLimit); text != "" {
+			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
+		}
+		return nil
+	}
+	s := scan{
+		b:     body,
+		i:     i + 1,
+		stack: []frame{{object: true, names: map[string]struct{}{}}},
+		path:  []string{""},
+	}
+	s.space()
+	if s.i < len(s.b) && s.b[s.i] == '}' {
+		return nil
+	}
+	var errs []Error
+	hasTopErr := false
+	addTopErr := func(text string) {
+		if hasTopErr || text == "" {
+			return
+		}
+		hasTopErr = true
+		errs = append(errs, Error{Code: FormatInvalid, Record: -1, Text: text})
+	}
+	entries := 0
+	for {
+		name, nul, lone := s.str(true)
+		s.path[0] = "." + name
+		dup := false
+		if text := s.stringProblem(nul, lone, "the member name"); text != "" {
+			addTopErr(text)
+		} else if _, seen := s.stack[0].names[name]; seen {
+			dup = true
+			addTopErr(s.problem("the object has two members of this name"))
+		} else {
+			s.stack[0].names[name] = struct{}{}
+		}
+		s.space()
+		s.i++ // ':'
+		s.space()
+		valStart := s.i
+		valEnd := skipJSONValue(s.b, valStart)
+		val := s.b[valStart:valEnd]
+		s.i = valEnd
+
+		if (name == "domainPolicies" || name == "domainPIPs") && len(val) > 0 && val[0] == '[' {
+			idx := 0
+			_, stopped := scanJSONArrayElements(val, func(elem []byte) bool {
+				entries++
+				if entries > maxAllDomainsUploadEntries {
+					return false
+				}
+				if !dup {
+					if text := firstProblem(elem, numberLimit); text != "" {
+						element := ""
+						if members, ok := object(elem); ok {
+							if name == "domainPIPs" {
+								element = pipElement(members)
+							} else {
+								element = recordElement(members)
+							}
+						}
+						if element == "" {
+							text = name + "[" + strconv.Itoa(idx) + "]: " + text
+						}
+						errs = append(errs, Error{Code: FormatInvalid, Element: element, Record: idx, Text: text})
+					}
+				}
+				idx++
+				return true
+			})
+			if stopped {
+				errs = append(errs, Error{
+					Code:   LimitExceeded,
+					Record: -1,
+					Text:   "simplified configuration holds more than " + strconv.Itoa(maxAllDomainsUploadEntries) + " entries",
+				})
+				return errs
+			}
+		} else if !hasTopErr {
+			addTopErr(firstProblemAt(val, numberLimit, "."+name))
+		}
+
+		s.space()
+		if s.i >= len(s.b) || s.b[s.i] != ',' {
+			break
+		}
+		s.i++ // ','
+		s.space()
+	}
+	return errs
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipJSONString(b []byte, i int) int {
+	i++ // opening '"'
+	for i < len(b) {
+		switch b[i] {
+		case '\\':
+			i += 2
+		case '"':
+			return i + 1
+		default:
+			i++
+		}
+	}
+	return i
+}
+
+// skipJSONValue advances past one valid JSON value starting at i without
+// allocating or using recursion.
+func skipJSONValue(b []byte, i int) int {
+	i = skipJSONSpace(b, i)
+	if i >= len(b) {
+		return i
+	}
+	switch b[i] {
+	case '"':
+		return skipJSONString(b, i)
+	case '[', '{':
+		depth := 1
+		i++
+		for i < len(b) && depth > 0 {
+			switch b[i] {
+			case '"':
+				i = skipJSONString(b, i)
+			case '[', '{':
+				depth++
+				i++
+			case ']', '}':
+				depth--
+				i++
+			default:
+				i++
+			}
+		}
+		return i
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', ']', '}':
+				return i
+			default:
+				i++
+			}
+		}
+		return i
+	}
+}
+
+// scanJSONArrayElements visits each top-level element of a valid JSON array in
+// raw as a zero-copy sub-slice without allocating []json.RawMessage. It
+// reports whether raw is a JSON array and whether visit stopped iteration
+// early by returning false.
+func scanJSONArrayElements(raw []byte, visit func(elem []byte) bool) (isArray bool, stopped bool) {
+	i := skipJSONSpace(raw, 0)
+	if i >= len(raw) || raw[i] != '[' {
+		return false, false
+	}
+	i = skipJSONSpace(raw, i+1)
+	if i < len(raw) && raw[i] == ']' {
+		return true, false
+	}
+	for i < len(raw) {
+		start := i
+		end := skipJSONValue(raw, start)
+		if !visit(raw[start:end]) {
+			return true, true
+		}
+		i = skipJSONSpace(raw, end)
+		if i < len(raw) && raw[i] == ',' {
+			i = skipJSONSpace(raw, i+1)
+			continue
+		}
+		if i < len(raw) && raw[i] == ']' {
+			return true, false
+		}
+		return false, false
+	}
+	return false, false
+}
+
 // frame is an array or an object that a scan is inside.
 type frame struct {
 	object bool
@@ -116,7 +347,14 @@ type scan struct {
 // firstProblem returns the text of the first value of b, a valid JSON value,
 // that [CheckStorable] refuses, or "" when it refuses none.
 func firstProblem(b []byte, numberLimit int) string {
+	return firstProblemAt(b, numberLimit, "")
+}
+
+func firstProblemAt(b []byte, numberLimit int, prefix string) string {
 	s := scan{b: b}
+	if prefix != "" {
+		s.path = []string{prefix}
+	}
 	needValue := true
 	for {
 		s.space()

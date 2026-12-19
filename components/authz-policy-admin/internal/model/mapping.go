@@ -15,7 +15,11 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -40,8 +44,8 @@ func MergeMappingPIPs(pips []PIP) []PIP {
 		}
 	}
 
-	product := map[string]map[string][]string{}
-	custom := map[string]map[string][]string{}
+	product := map[string]map[string]map[string]struct{}{}
+	custom := map[string]map[string]map[string]struct{}{}
 	hasProduct := false
 	hasCustom := false
 
@@ -95,54 +99,105 @@ func MergeMappingPIPs(pips []PIP) []PIP {
 	return out
 }
 
-func parsePermissionMapping(raw json.RawMessage) (map[string]map[string][]string, bool) {
-	var decoded map[string]map[string][]json.RawMessage
-	if err := json.Unmarshal(raw, &decoded); err != nil || decoded == nil {
+func parsePermissionMapping(raw json.RawMessage) (map[string]map[string]map[string]struct{}, bool) {
+	if len(raw) == 0 || !bytes.HasPrefix(bytes.TrimLeft(raw, " \t\r\n"), []byte("{")) {
 		return nil, false
 	}
-	out := make(map[string]map[string][]string, len(decoded))
-	for attr, byVal := range decoded {
-		if byVal == nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	out := map[string]map[string]map[string]struct{}{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
 			return nil, false
 		}
-		inner := make(map[string][]string, len(byVal))
-		for val, items := range byVal {
-			if items == nil {
+		attr, ok := keyTok.(string)
+		if !ok {
+			return nil, false
+		}
+		innerTok, err := dec.Token()
+		if err != nil || innerTok != json.Delim('{') {
+			return nil, false
+		}
+		inner := map[string]map[string]struct{}{}
+		for dec.More() {
+			valTok, err := dec.Token()
+			if err != nil {
 				return nil, false
 			}
-			perms := make([]string, len(items))
-			for i, item := range items {
-				if isNull(item) || json.Unmarshal(item, &perms[i]) != nil {
+			val, ok := valTok.(string)
+			if !ok {
+				return nil, false
+			}
+			arrTok, err := dec.Token()
+			if err != nil || arrTok != json.Delim('[') {
+				return nil, false
+			}
+			perms := map[string]struct{}{}
+			for dec.More() {
+				itemTok, err := dec.Token()
+				if err != nil {
 					return nil, false
 				}
+				perm, ok := itemTok.(string)
+				if !ok {
+					return nil, false
+				}
+				perms[perm] = struct{}{}
+			}
+			if endArr, err := dec.Token(); err != nil || endArr != json.Delim(']') {
+				return nil, false
 			}
 			inner[val] = perms
 		}
+		if endInner, err := dec.Token(); err != nil || endInner != json.Delim('}') {
+			return nil, false
+		}
 		out[attr] = inner
+	}
+	if endOuter, err := dec.Token(); err != nil || endOuter != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
 	}
 	return out, true
 }
 
-func mergePermissionMap(dst, src map[string]map[string][]string) {
+func mergePermissionMap(dst, src map[string]map[string]map[string]struct{}) {
 	for attr, byVal := range src {
-		if dst[attr] == nil {
-			dst[attr] = map[string][]string{}
+		target := dst[attr]
+		if target == nil {
+			target = make(map[string]map[string]struct{}, len(byVal))
+			dst[attr] = target
 		}
 		for val, perms := range byVal {
-			if dst[attr][val] == nil {
-				dst[attr][val] = []string{}
+			destSet := target[val]
+			if destSet == nil {
+				destSet = make(map[string]struct{}, len(perms))
+				target[val] = destSet
 			}
-			dst[attr][val] = append(dst[attr][val], perms...)
+			maps.Copy(destSet, perms)
 		}
 	}
 }
 
-func sortPermissionMap(m map[string]map[string][]string) map[string]map[string][]string {
-	for _, byVal := range m {
-		for val, perms := range byVal {
+func sortPermissionMap(m map[string]map[string]map[string]struct{}) map[string]map[string][]string {
+	out := make(map[string]map[string][]string, len(m))
+	for attr, byVal := range m {
+		inner := make(map[string][]string, len(byVal))
+		for val, permSet := range byVal {
+			perms := make([]string, 0, len(permSet))
+			for p := range permSet {
+				perms = append(perms, p)
+			}
 			slices.Sort(perms)
-			byVal[val] = slices.Compact(perms)
+			inner[val] = perms
 		}
+		out[attr] = inner
 	}
-	return m
+	return out
 }

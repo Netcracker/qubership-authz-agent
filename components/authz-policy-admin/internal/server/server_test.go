@@ -85,6 +85,18 @@ func TestApp_AnUnlistedMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T
 	}{
 		{"a simplified-policy path", public, policiesPath + "BSS", http.StatusMethodNotAllowed, "GET, PUT, HEAD",
 			`{"message":"method not allowed, supported: GET, PUT, HEAD","errors":[]}`},
+		{"the allDomains path", public, allDomainsPath, http.StatusMethodNotAllowed, "GET, PUT, HEAD",
+			`{"message":"method not allowed, supported: GET, PUT, HEAD","errors":[]}`},
+		{"the policySets collection path", public, policySetsPath, http.StatusMethodNotAllowed, "POST",
+			`{"message":"method not allowed, supported: POST","errors":[]}`},
+		{"a policySet lifecycle activate path", public, policySetBase + "11111111-1111-4111-8111-111111111111/activate", http.StatusMethodNotAllowed, "PATCH",
+			`{"message":"method not allowed, supported: PATCH","errors":[]}`},
+		{"a policySet lifecycle deactivate path", public, policySetBase + "11111111-1111-4111-8111-111111111111/deactivate", http.StatusMethodNotAllowed, "PATCH",
+			`{"message":"method not allowed, supported: PATCH","errors":[]}`},
+		{"a policySet lifecycle draft path", public, policySetBase + "11111111-1111-4111-8111-111111111111/draft", http.StatusMethodNotAllowed, "PATCH",
+			`{"message":"method not allowed, supported: PATCH","errors":[]}`},
+		{"a policySet lifecycle archive path", public, policySetBase + "11111111-1111-4111-8111-111111111111/archive", http.StatusMethodNotAllowed, "PATCH",
+			`{"message":"method not allowed, supported: PATCH","errors":[]}`},
 		{"a path under access that no route serves", public, "/access/v1/unknown", http.StatusNotFound, "",
 			`{"message":"no route for this method and path","errors":[]}`},
 		{"the health probe", internal, "/health", http.StatusMethodNotAllowed, "GET, HEAD",
@@ -107,6 +119,15 @@ func TestApp_AnUnlistedMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T
 			}
 		})
 	}
+	t.Run("the policySets item path answers 405 on PUT with Allow", func(t *testing.T) {
+		rec := do(t, handlerFor(t, public), http.MethodPut, policySetBase+"11111111-1111-4111-8111-111111111111", "")
+		const wantAllow = "GET, PATCH, POST, DELETE, HEAD"
+		const wantBody = `{"message":"method not allowed, supported: GET, PATCH, POST, DELETE, HEAD","errors":[]}`
+		if allow := rec.Header().Get("Allow"); rec.Code != http.StatusMethodNotAllowed || allow != wantAllow || rec.Body.String() != wantBody {
+			t.Errorf("PUT policySets/:id = %d, Allow %q, body %s; want 405, Allow %q, body %s",
+				rec.Code, allow, rec.Body, wantAllow, wantBody)
+		}
+	})
 }
 
 // A method outside [fiber.DefaultMethods] answers 501 in plain text before

@@ -15,7 +15,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -23,8 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -146,41 +143,27 @@ func hashCanonicalEntries(entries []canonicalHashEntry) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// canonicalJSONWithDomain canonicalizes raw, a JSON object document, and aligns
-// its top-level "domain" member to the SQL domain column without decoding into
-// model.PIP struct fields.
-func canonicalJSONWithDomain(raw []byte, domain sql.NullString) ([]byte, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil {
-		return nil, err
-	}
-	if obj == nil {
-		return nil, errors.New("stored PIP document is null")
-	}
-	if domain.Valid {
-		obj["domain"] = domain.String
-	} else {
-		delete(obj, "domain")
-	}
-	encoded, err := encode(obj)
-	if err != nil {
-		return nil, err
-	}
-	return model.NumericNumbers(encoded), nil
+// canonicalJSONWithIdentity canonicalizes raw, a JSON object document, aligns
+// its top-level "name" member to name (when non-empty), and aligns its
+// top-level "domain" member to the SQL domain column.
+func canonicalJSONWithIdentity(raw []byte, name string, domain sql.NullString) ([]byte, error) {
+	return model.CanonicalPIPWithIdentity(raw, name, domain.String, domain.Valid)
 }
 
 // exportPolicySetBytes encodes one canonical stored policy set document in the
 // v3 response shape (role form, tenantId on every set, policy, and rule, and
 // non-nil policySets array).
 func exportPolicySetBytes(canonDoc []byte, tenantJSON json.RawMessage) ([]byte, error) {
-	var ps model.PolicySet
-	if err := json.Unmarshal(canonDoc, &ps); err != nil {
-		return nil, err
-	}
-	exportSet(&ps, tenantJSON)
-	return encode(ps)
+	return model.ExportPolicySetV3Bytes(canonDoc, tenantJSON, false)
+}
+
+// exportPolicySetBytesForSizing encodes one canonical policy set document in
+// the v3 response shape via [model.ExportPolicySetV3Bytes]. When
+// skipOversizedRewrite is true (used only for already-refused candidate writes),
+// expressions longer than [model.MaxExprCharsForSizing] (65536 runes) skip
+// roleform.ToRoleForm rewriting.
+func exportPolicySetBytesForSizing(canonDoc []byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) ([]byte, error) {
+	return model.ExportPolicySetV3Bytes(canonDoc, tenantJSON, skipOversizedRewrite)
 }
 
 // tenantPIPInput is one stored PIP row of a single tenant.
@@ -193,105 +176,23 @@ type tenantPIPInput struct {
 // buildTenantPIPs produces the v3 encoded PIP items and canonical hash entries
 // for one tenant. When tolerant is true, rows whose JSONB cannot decode into
 // model.PIP are skipped rather than returning an error.
-func buildTenantPIPs(tenant string, rows []tenantPIPInput, tenantJSON json.RawMessage, tolerant bool) ([][]byte, []canonicalHashEntry, error) {
-	sorted := slices.Clone(rows)
-	slices.SortFunc(sorted, func(a, b tenantPIPInput) int {
-		return strings.Compare(a.name, b.name)
-	})
-
-	type nonMappingRow struct {
-		pip   model.PIP
-		canon []byte
-	}
-	var nonMapping []nonMappingRow
-	var mapping []model.PIP
-
-	for _, r := range sorted {
-		var check model.PIP
-		if err := json.Unmarshal(r.raw, &check); err != nil {
-			if tolerant {
-				continue
-			}
-			return nil, nil, err
-		}
-		canonDoc, err := canonicalJSONWithDomain(r.raw, r.domain)
-		if err != nil {
-			if tolerant {
-				continue
-			}
-			return nil, nil, err
-		}
-		var pip model.PIP
-		if err := json.Unmarshal(canonDoc, &pip); err != nil {
-			if tolerant {
-				continue
-			}
-			return nil, nil, err
-		}
-		if effectivePIPType(&pip) == "MAPPING" {
-			mapping = append(mapping, pip)
-		} else {
-			nonMapping = append(nonMapping, nonMappingRow{pip: pip, canon: canonDoc})
+func buildTenantPIPs(tenant string, rows []tenantPIPInput, _ json.RawMessage, tolerant bool) ([][]byte, []canonicalHashEntry, error) {
+	modelRows := make([]model.TenantPIPInput, len(rows))
+	for i, r := range rows {
+		modelRows[i] = model.TenantPIPInput{
+			Name:      r.name,
+			Domain:    r.domain.String,
+			HasDomain: r.domain.Valid,
+			Raw:       r.raw,
 		}
 	}
-
-	mergedSlice := model.MergeMappingPIPs(mapping)
-	var hasMerged bool
-	var mergedPIP model.PIP
-	var mergedCanon []byte
-	if len(mergedSlice) == 1 {
-		hasMerged = true
-		mergedPIP = mergedSlice[0]
-		rawMerged, err := encode(mergedPIP)
-		if err != nil {
-			return nil, nil, err
-		}
-		mergedCanon, err = model.Canonical(rawMerged)
-		if err != nil {
-			return nil, nil, err
-		}
+	items, canonicals, err := model.BuildTenantV3PIPs(tenant, modelRows, tolerant)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	capHint := len(nonMapping)
-	if hasMerged {
-		capHint++
-	}
-	items := make([][]byte, 0, capHint)
-	hashEntries := make([]canonicalHashEntry, 0, capHint)
-	insertedMerged := !hasMerged
-
-	emitMerged := func() error {
-		hashEntries = append(hashEntries, canonicalHashEntry{tenant: tenant, canonical: mergedCanon})
-		p := mergedPIP
-		p.Unknown = withTenant(p.Unknown, tenantJSON)
-		raw, err := encode(p)
-		if err != nil {
-			return err
-		}
-		items = append(items, raw)
-		return nil
-	}
-
-	for _, nm := range nonMapping {
-		if !insertedMerged && strings.Compare(mergedPIP.Name, nm.pip.Name) < 0 {
-			if err := emitMerged(); err != nil {
-				return nil, nil, err
-			}
-			insertedMerged = true
-		}
-		hashEntries = append(hashEntries, canonicalHashEntry{tenant: tenant, canonical: nm.canon})
-		p := nm.pip
-		p.Unknown = withTenant(p.Unknown, tenantJSON)
-		raw, err := encode(p)
-		if err != nil {
-			return nil, nil, err
-		}
-		items = append(items, raw)
-	}
-	if !insertedMerged {
-		if err := emitMerged(); err != nil {
-			return nil, nil, err
-		}
+	hashEntries := make([]canonicalHashEntry, len(canonicals))
+	for i, c := range canonicals {
+		hashEntries[i] = canonicalHashEntry{tenant: tenant, canonical: c}
 	}
 	return items, hashEntries, nil
 }
@@ -452,7 +353,11 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 	tenantCache := make(map[string]json.RawMessage)
 
 	for i, d := range docs {
-		canonDoc, err := model.Canonical(d.doc)
+		var check model.PolicySet
+		if err := json.Unmarshal(d.doc, &check); err != nil {
+			return nil, 0, err
+		}
+		canonDoc, err := model.CanonicalPolicySetWithMetadata(d.doc, d.name, d.status, d.typ, d.domain.String, d.domain.Valid)
 		if err != nil {
 			return nil, 0, fmt.Errorf("canonicalizing policy set: %w", err)
 		}
@@ -462,6 +367,7 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 		if err := json.Unmarshal(canonDoc, &stored); err != nil {
 			return nil, 0, err
 		}
+		model.ApplyStoredPolicySetMetadata(&stored, d.name, d.status, d.typ, d.domain.String, d.domain.Valid)
 		matcher := buildResourceTypeMatcher(stored.Target)
 
 		tid, ok := tenantCache[d.tenant]

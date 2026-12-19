@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 398
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"policySetId":"44444444-4444-4444-8444-444444444444","name":"Renamed Root","type":"DEFAULT","domain":"","status":"INACTIVE","target":"resourceType == 'Invoice'","combiningAlgorithm":"DENY_UNLESS_PERMIT","policySets":[{"policySetId":"55555555-5555-4555-8555-555555555555","name":"Child Set","type":"DEFAULT","domain":"","status":"ACTIVE","target":"true","combiningAlgorithm":"DENY_UNLESS_PERMIT"}]}

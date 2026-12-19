@@ -1,0 +1,6 @@
+HTTP 404
+Content-Length: 95
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"Policy set with id=99999999-9999-4999-8999-999999999999 doesn't exist","errors":[]}

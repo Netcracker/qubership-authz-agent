@@ -17,7 +17,9 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"authz-agent/internal/policyir"
@@ -269,6 +271,374 @@ func TestCarryUnknownPIPsMovesKeysByName(t *testing.T) {
 	CarryUnknownPIPs(stored, next)
 	if got, want := mustMarshal(t, next), `[{"name":"a","x":1},{"name":"c"}]`; got != want {
 		t.Errorf("next after CarryUnknownPIPs = %s, want %s", got, want)
+	}
+}
+
+func TestCarryUnknown_FourPassIndexedSingleUseAndCaseInsensitive(t *testing.T) {
+	t.Run("repeated rule ID in next consumes stored unknown at most once", func(t *testing.T) {
+		bigVal := `"` + strings.Repeat("x", 1024) + `"`
+		stored := sets(t, `[{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","policies":[{"policyId":"p1","rules":[{"ruleId":"BBBBBBBB-0000-0000-0000-000000000001","extra":`+bigVal+`}]}]}]`)
+		var rules strings.Builder
+		for i := range 200 {
+			if i > 0 {
+				rules.WriteByte(',')
+			}
+			rules.WriteString(`{"ruleId":"bbbbbbbb-0000-0000-0000-000000000001"}`)
+		}
+		next := sets(t, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","policies":[{"policyId":"p1","rules":[`+rules.String()+`]}]}]`)
+		CarryUnknown(stored, next)
+		carriedCount := 0
+		for _, r := range next[0].Policies[0].Rules {
+			if len(r.Unknown) > 0 {
+				carriedCount++
+			}
+		}
+		if carriedCount != 1 {
+			t.Errorf("rules carrying unknown = %d, want 1 (stored candidate consumed at most once)", carriedCount)
+		}
+	})
+
+	t.Run("wrong-ancestor duplicate before exact-ancestor unchanged occurrence does not steal unknown", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","policies":[{"policyId":"PPPPPPPP-0000-0000-0000-000000000001","rules":[{"ruleId":"RRRRRRRR-0000-0000-0000-000000000001","target":"t1","meta":"exact"}]}]}]`)
+		next := sets(t, `[
+			{"policySetId":"aaaaaaaa-0000-0000-0000-000000000002","policies":[{"policyId":"pppppppp-0000-0000-0000-000000000002","rules":[{"ruleId":"rrrrrrrr-0000-0000-0000-000000000001","target":"t1"}]}]},
+			{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","policies":[{"policyId":"pppppppp-0000-0000-0000-000000000001","rules":[{"ruleId":"rrrrrrrr-0000-0000-0000-000000000001","target":"t1"}]}]}
+		]`)
+		CarryUnknown(stored, next)
+		if len(next[0].Policies[0].Rules[0].Unknown) != 0 {
+			t.Errorf("wrong-ancestor rule got Unknown = %v, want empty", next[0].Policies[0].Rules[0].Unknown)
+		}
+		if got := string(next[1].Policies[0].Rules[0].Unknown["meta"]); got != `"exact"` {
+			t.Errorf("exact-ancestor rule Unknown[meta] = %s, want \"exact\"", got)
+		}
+	})
+
+	t.Run("same-ID same-parent siblings preserve second sibling metadata via Pass 1", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s1","policies":[{"policyId":"p1","rules":[`+
+			`{"ruleId":"RRRRRRRR-0000-0000-0000-000000000001","target":"t1","meta":"first"},`+
+			`{"ruleId":"RRRRRRRR-0000-0000-0000-000000000001","target":"t2","meta":"second"}`+
+			`]}]}]`)
+		next := sets(t, `[{"policySetId":"s1","name":"edited","policies":[{"policyId":"p1","rules":[`+
+			`{"ruleId":"rrrrrrrr-0000-0000-0000-000000000001","target":"t2"}`+
+			`]}]}]`)
+		CarryUnknown(stored, next)
+		if got := string(next[0].Policies[0].Rules[0].Unknown["meta"]); got != `"second"` {
+			t.Errorf("retained second sibling Unknown[meta] = %s, want \"second\"", got)
+		}
+	})
+
+	t.Run("many stored duplicates vs many incoming duplicates across ancestors", func(t *testing.T) {
+		const n = 500
+		stored := make([]PolicySet, n)
+		next := make([]PolicySet, n)
+		for i := range n {
+			sid := fmt.Sprintf("00000000-0000-0000-0000-%012d", i)
+			meta := json.RawMessage(fmt.Sprintf(`"%d"`, i))
+			stored[i] = PolicySet{
+				PolicySetID: strings.ToUpper(sid),
+				Policies: []Policy{{
+					PolicyID: "p1",
+					Rules:    []Rule{{RuleID: "rrrrrrrr-0000-0000-0000-000000000001", Unknown: map[string]json.RawMessage{"m": meta}}},
+				}},
+			}
+			next[i] = PolicySet{
+				PolicySetID: sid,
+				Policies: []Policy{{
+					PolicyID: "p1",
+					Rules:    []Rule{{RuleID: "rrrrrrrr-0000-0000-0000-000000000001"}},
+				}},
+			}
+		}
+		CarryUnknown(stored, next)
+		for i := range n {
+			want := fmt.Sprintf(`"%d"`, i)
+			if got := string(next[i].Policies[0].Rules[0].Unknown["m"]); got != want {
+				t.Fatalf("next[%d] Unknown[m] = %s, want %s", i, got, want)
+			}
+		}
+	})
+}
+
+func TestCanonicalAndCanonicalBounded(t *testing.T) {
+	in := ` { "b" : [ 1.50e1 , -0 , "<&>" , { "z" : 1 , "a" : 2 } ] , "a" : true } `
+	want := `{"a":true,"b":[15.0,0,"<&>",{"a":2,"z":1}]}`
+	got, err := Canonical([]byte(in))
+	if err != nil {
+		t.Fatalf("Canonical() error = %v", err)
+	}
+	if string(got) != want {
+		t.Errorf("Canonical() = %s, want %s", got, want)
+	}
+
+	// Expanding numeric array exceeds maxBytes without retaining buffer while counting exact total bytes.
+	var sb strings.Builder
+	sb.WriteString(`{"nums":[`)
+	for i := range 500 {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`1e63`)
+	}
+	sb.WriteString(`]}`)
+	out, total, exceeded, err := CanonicalBounded([]byte(sb.String()), 1024)
+	if err != nil {
+		t.Fatalf("CanonicalBounded() error = %v", err)
+	}
+	if !exceeded || out != nil {
+		t.Errorf("CanonicalBounded(1024) = (len=%d, exceeded=%t), want (nil, true)", len(out), exceeded)
+	}
+	// Exact length: len(`{"nums":[`) + 500*64 + 499 commas + len(`]}`) = 9 + 32000 + 499 + 2 = 32510
+	const wantTotal = 9 + 500*64 + 499 + 2
+	if total != wantTotal {
+		t.Errorf("CanonicalBounded(1024) totalBytes = %d, want %d", total, wantTotal)
+	}
+
+	// Exact boundary maxBytes == total succeeds.
+	outExact, totalExact, exceededExact, err := CanonicalBounded([]byte(sb.String()), wantTotal)
+	if err != nil || exceededExact || totalExact != wantTotal || int64(len(outExact)) != wantTotal {
+		t.Errorf("CanonicalBounded(exact) = (len=%d, total=%d, exceeded=%t, err=%v), want exact fit",
+			len(outExact), totalExact, exceededExact, err)
+	}
+}
+
+func TestCarryUnknown_AllFourPassesFirstCandidateAndAncestorBoundaries(t *testing.T) {
+	t.Run("matches first stored top-level policy set across all four priority passes", func(t *testing.T) {
+		stored := `[{"policySetId":"s","target":"t1","x":"first"},{"policySetId":"s","target":"t2","x":"second"}]`
+		cases := []struct {
+			name string
+			next string
+			want string
+		}{
+			{"pass 1 same root ancestors and own fields", `[{"policySetId":"s","target":"t1"}]`, `"first"`},
+			{"pass 2 same root ancestors with changed own fields", `[{"policySetId":"s","target":"t3"}]`, `"first"`},
+			{"pass 3 moved to nested with matching own fields", `[{"policySetId":"p","policySets":[{"policySetId":"s","target":"t1"}]}]`, `"first"`},
+			{"pass 4 moved to nested with changed own fields", `[{"policySetId":"p","policySets":[{"policySetId":"s","target":"t3"}]}]`, `"first"`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dst := sets(t, tc.next)
+				CarryUnknown(sets(t, stored), dst)
+				var got string
+				walk(dst, func(o occurrence) {
+					if o.kind == kindSet && o.id == "s" {
+						got = string(o.set.Unknown["x"])
+					}
+				})
+				if got != tc.want {
+					t.Errorf("CarryUnknown(%s) x = %s, want %s", tc.name, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("pass 1 matched item does not take a second match in pass 2 and pass 2 continues to later items", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s","policies":[`+
+			`{"policyId":"p1","rules":[{"ruleId":"x","target":"t1","a":1}]},`+
+			`{"policyId":"p2","rules":[{"ruleId":"x","target":"t2","b":2},{"ruleId":"x","target":"t3","c":3}]}]}]`)
+		next := sets(t, `[{"policySetId":"s","policies":[`+
+			`{"policyId":"p2","rules":[{"ruleId":"x","target":"t2"},{"ruleId":"x","target":"t-edited"}]}]}]`)
+		CarryUnknown(stored, next)
+		r0 := next[0].Policies[0].Rules[0]
+		r1 := next[0].Policies[0].Rules[1]
+		if string(r0.Unknown["b"]) != "2" || r0.Unknown["c"] != nil {
+			t.Errorf("pass 1 rule Unknown = %v, want only b=2", r0.Unknown)
+		}
+		if string(r1.Unknown["c"]) != "3" || r1.Unknown["a"] != nil {
+			t.Errorf("pass 2 rule Unknown = %v, want only c=3", r1.Unknown)
+		}
+	})
+
+	t.Run("pass 2 matched item does not take a second match in pass 3 and pass 3 continues to later items", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s","policies":[`+
+			`{"policyId":"p1","rules":[{"ruleId":"x","target":"t1","a":1}]},`+
+			`{"policyId":"p2","rules":[{"ruleId":"x","target":"t-other","c":3}]},`+
+			`{"policyId":"p3","rules":[{"ruleId":"x","target":"t2","b":2}]}]}]`)
+		next := sets(t, `[{"policySetId":"s","policies":[`+
+			`{"policyId":"p1","rules":[{"ruleId":"x","target":"t2"}]},`+
+			`{"policyId":"p9","rules":[{"ruleId":"x","target":"t2"}]}]}]`)
+		CarryUnknown(stored, next)
+		r0 := next[0].Policies[0].Rules[0]
+		r1 := next[0].Policies[1].Rules[0]
+		if string(r0.Unknown["a"]) != "1" || r0.Unknown["b"] != nil || r0.Unknown["c"] != nil {
+			t.Errorf("pass 2 rule Unknown = %v, want only a=1", r0.Unknown)
+		}
+		if string(r1.Unknown["b"]) != "2" || r1.Unknown["a"] != nil || r1.Unknown["c"] != nil {
+			t.Errorf("pass 3 rule Unknown = %v, want only b=2", r1.Unknown)
+		}
+	})
+
+	t.Run("pass 3 matched item does not take a second match in pass 4 and pass 4 continues to later items", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s","policies":[`+
+			`{"policyId":"p1","rules":[{"ruleId":"x","target":"t1","a":1}]},`+
+			`{"policyId":"p2","rules":[{"ruleId":"x","target":"t2","b":2}]}]}]`)
+		next := sets(t, `[{"policySetId":"s","policies":[`+
+			`{"policyId":"p9","rules":[{"ruleId":"x","target":"t1"}]},`+
+			`{"policyId":"p8","rules":[{"ruleId":"x","target":"t3"}]}]}]`)
+		CarryUnknown(stored, next)
+		r0 := next[0].Policies[0].Rules[0]
+		r1 := next[0].Policies[1].Rules[0]
+		if string(r0.Unknown["a"]) != "1" || r0.Unknown["b"] != nil {
+			t.Errorf("pass 3 rule Unknown = %v, want only a=1", r0.Unknown)
+		}
+		if string(r1.Unknown["b"]) != "2" || r1.Unknown["a"] != nil {
+			t.Errorf("pass 4 rule Unknown = %v, want only b=2", r1.Unknown)
+		}
+	})
+
+	t.Run("ancestor key length-prefixing separates delimiter collisions", func(t *testing.T) {
+		// Ancestors ["a;:b", "c"] vs ["a", "b;:c"] collide if lengths are omitted.
+		storedDelim := sets(t, `[
+			{"policySetId":"a;:b","policies":[{"policyId":"c","rules":[{"ruleId":"x","target":"t1","m":"first"}]}]},
+			{"policySetId":"a","policies":[{"policyId":"b;:c","rules":[{"ruleId":"x","target":"t2","m":"second"}]}]}
+		]`)
+		nextDelim := sets(t, `[{"policySetId":"a","policies":[{"policyId":"b;:c","rules":[{"ruleId":"x","target":"t3"}]}]}]`)
+		CarryUnknown(storedDelim, nextDelim)
+		if got := string(nextDelim[0].Policies[0].Rules[0].Unknown["m"]); got != `"second"` {
+			t.Errorf("delimiter collision m = %s, want \"second\"", got)
+		}
+
+		// Ancestors [";2ab;4cde0"] vs ["0", "ab", "cde0"] collide if the colon separator is omitted.
+		storedColon := sets(t, `[
+			{"policySetId":";2ab;4cde0","policySets":[{"policySetId":"x","target":"t1","m":"first"}]},
+			{"policySetId":"0","policySets":[{"policySetId":"ab","policySets":[{"policySetId":"cde0","policySets":[{"policySetId":"x","target":"t2","m":"second"}]}]}]}
+		]`)
+		nextColon := sets(t, `[{"policySetId":"0","policySets":[{"policySetId":"ab","policySets":[{"policySetId":"cde0","policySets":[{"policySetId":"x","target":"t3"}]}]}]}]`)
+		CarryUnknown(storedColon, nextColon)
+		gotColon := string(nextColon[0].PolicySets[0].PolicySets[0].PolicySets[0].Unknown["m"])
+		if gotColon != `"second"` {
+			t.Errorf("colon collision m = %s, want \"second\"", gotColon)
+		}
+	})
+}
+
+func TestCanonical_PrimitivesDuplicatesInvalidAndBoundedEdges(t *testing.T) {
+	validCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty object", ` { } `, `{}`},
+		{"empty array", ` [ ] `, `[]`},
+		{"false and null literals", `[false, null, true]`, `[false,null,true]`},
+		{"out-of-range numeric kept verbatim", `1e131072`, `1e131072`},
+		{"small object duplicate keeps last value", `{"a":1,"b":2,"b":3}`, `{"a":1,"b":3}`},
+		{"large object over map threshold deduplicates early and late keys",
+			`{"k7":7,"k6":6,"k5":5,"k4":4,"k3":3,"k2":2,"k1":1,"k0":0,"k8":8,"k9":9,"k1":11,"k8":88}`,
+			`{"k0":0,"k1":11,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":88,"k9":9}`},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Canonical([]byte(tc.in))
+			if err != nil {
+				t.Fatalf("Canonical(%s) error = %v", tc.in, err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("Canonical(%s) = %s, want %s", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	for _, bad := range []string{`{}{}`, `xyz`, `01`} {
+		t.Run("rejects invalid JSON "+bad, func(t *testing.T) {
+			if got, err := Canonical([]byte(bad)); err == nil {
+				t.Errorf("Canonical(%s) = %s, want error", bad, got)
+			}
+		})
+	}
+
+	boundedCases := []struct {
+		name         string
+		in           string
+		maxBytes     int64
+		wantOut      string
+		wantTotal    int64
+		wantExceeded bool
+	}{
+		{"writeByte overflow on closing brace", `{"a":1}`, 6, "", 7, true},
+		{"writeBytes exact fit on string", `"hello"`, 7, `"hello"`, 7, false},
+		{"writeBytes overflow on string", `"hello"`, 6, "", 7, true},
+		{"writeString exact fit on boolean", `true`, 4, `true`, 4, false},
+		{"writeString overflow on boolean", `true`, 3, "", 4, true},
+		{"numeric short-circuit exact fit", `1e10`, 11, `10000000000`, 11, false},
+		{"numeric short-circuit overflow as final token", `1e10`, 10, "", 11, true},
+		{"count-only negative maxBytes counts exact length with zero buffer", `{"b":1e63,"a":true}`, -1, "", int64(len(`{"a":true,"b":1` + strings.Repeat("0", 63) + `}`)), true},
+	}
+	for _, tc := range boundedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, total, exceeded, err := CanonicalBounded([]byte(tc.in), tc.maxBytes)
+			if err != nil {
+				t.Fatalf("CanonicalBounded(%s, %d) error = %v", tc.in, tc.maxBytes, err)
+			}
+			if exceeded != tc.wantExceeded || total != tc.wantTotal || string(out) != tc.wantOut {
+				t.Errorf("CanonicalBounded(%s, %d) = (%q, %d, %t), want (%q, %d, %t)",
+					tc.in, tc.maxBytes, out, total, exceeded, tc.wantOut, tc.wantTotal, tc.wantExceeded)
+			}
+		})
+	}
+}
+
+func TestCanonicalBoundedCountOnlyAndEquals(t *testing.T) {
+	// Verify count-only mode (-1) takes the numericLength fast path on many expanding numbers without buffering.
+	var sb strings.Builder
+	sb.WriteString(`{"nums":[`)
+	for i := range 200 {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`1e63`)
+	}
+	sb.WriteString(`]}`)
+	raw := []byte(sb.String())
+	wantCanon, err := Canonical(raw)
+	if err != nil {
+		t.Fatalf("Canonical: %v", err)
+	}
+	out, total, exceeded, err := CanonicalBounded(raw, -1)
+	if err != nil || !exceeded || out != nil || total != int64(len(wantCanon)) {
+		t.Fatalf("CanonicalBounded(-1) = (len=%d, total=%d, exceeded=%t, err=%v), want (nil, %d, true, nil)",
+			len(out), total, exceeded, err, len(wantCanon))
+	}
+	// Calling NumericText on 200 expanding 1e63 numbers allocates far more than the numericLength fast path.
+	fullAllocs := testing.AllocsPerRun(10, func() {
+		_, _, _, _ = CanonicalBounded(raw, 0)
+	})
+	countOnlyAllocs := testing.AllocsPerRun(10, func() {
+		_, _, _, _ = CanonicalBounded(raw, -1)
+	})
+	if countOnlyAllocs*2 >= fullAllocs {
+		t.Errorf("CanonicalBounded(200x 1e63, -1) allocs = %.1f vs unbounded %.1f, want < half (numericLength fast path)",
+			countOnlyAllocs, fullAllocs)
+	}
+
+	// Verify CanonicalEquals across formatting/key-order/number normalization, mismatches, length diffs, and invalid JSON.
+	eqCases := []struct {
+		name   string
+		raw    string
+		target string
+		want   bool
+	}{
+		{"reordered keys and expanded number", `{ "b" : 1e2 , "a" : [ true , false , null , "hi" ] }`, `{"a":[true,false,null,"hi"],"b":100}`, true},
+		{"expanded 1e63 matches canonical", `{"x":1e63}`, `{"x":1` + strings.Repeat("0", 63) + `}`, true},
+		{"different value after match", `{"a":1,"b":2}`, `{"a":1,"b":3}`, false},
+		{"shorter target", `{"a":1,"b":2}`, `{"a":1}`, false},
+		{"longer target", `{"a":1}`, `{"a":1,"b":2}`, false},
+		{"mismatch before expanding number still returns false", `{"a":1,"b":1e63}`, `{"a":2,"b":1` + strings.Repeat("0", 63) + `}`, false},
+		{"mismatched string bytes", `{"a":"hello"}`, `{"a":"world"}`, false},
+		{"shorter target on string write", `{"a":"hello"}`, `{"a":"he`, false},
+		{"mismatched boolean literal", `{"a":true}`, `{"a":false}`, false},
+		{"shorter target on boolean write", `{"a":true}`, `{"a":tr`, false},
+		{"mismatched array element", `[1,2,3]`, `[1,9,3]`, false},
+	}
+	for _, tc := range eqCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := CanonicalEquals([]byte(tc.raw), []byte(tc.target))
+			if err != nil || got != tc.want {
+				t.Errorf("CanonicalEquals(%s, %s) = (%t, %v), want (%t, nil)", tc.raw, tc.target, got, err, tc.want)
+			}
+		})
+	}
+	if _, err := CanonicalEquals([]byte(`{bad`), []byte(`{}`)); err == nil {
+		t.Errorf("CanonicalEquals(invalid JSON) = nil error, want error")
 	}
 }
 

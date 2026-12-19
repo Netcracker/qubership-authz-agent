@@ -17,9 +17,12 @@ package model
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 )
 
 // TestBuildDerivesTheIDsFromTheRecordText checks three records against IDs
@@ -318,4 +321,291 @@ func ruleIDs(sets []PolicySet) []string {
 		}
 	}
 	return out
+}
+
+func TestBuildAllDomains_MultiDomainAndCrossDomainDuplicates(t *testing.T) {
+	body := `{"domainPolicies":[
+		{"domain":"d1","component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"],"id":"` + id1 + `"},
+		{"domain":"d2","component":"c","resourceType":"R","operation":"WRITE","roles":["ROLE_B"],"id":"` + id2 + `"},
+		{"domain":"d1","component":"c","resourceType":"R","operation":"DELETE","roles":["ROLE_C"],"id":"` + id1 + `"},
+		{"domain":"d2","component":"c","resourceType":"R","operation":"PATCH","roles":["ROLE_D"],"id":"` + id1 + `"}
+	]}`
+	upload, errs := ReadAllDomains([]byte(body))
+	if len(errs) > 0 {
+		t.Fatalf("ReadAllDomains() errs = %+v", errs)
+	}
+	byDom, domains, dupErrs := BuildAllDomains(upload.DomainPolicies)
+	if !reflect.DeepEqual(domains, []string{"d1", "d2"}) {
+		t.Errorf("domains = %v, want [d1 d2]", domains)
+	}
+	if len(byDom["d1"]) != 1 || len(byDom["d2"]) != 1 {
+		t.Errorf("byDom sets kept alongside dupErrs = (%d, %d), want (1, 1)", len(byDom["d1"]), len(byDom["d2"]))
+	}
+	if len(dupErrs) != 2 {
+		t.Fatalf("dupErrs = %+v, want 2 (intra-domain + cross-domain)", dupErrs)
+	}
+	if dupErrs[0].Text != "domainPolicies[0] and domainPolicies[2] build two rules with this id" || dupErrs[0].Record != 2 {
+		t.Errorf("dupErrs[0] = %+v", dupErrs[0])
+	}
+	if dupErrs[1].Text != "domainPolicies[0] and domainPolicies[3] build two rules with this id" || dupErrs[1].Record != 3 {
+		t.Errorf("dupErrs[1] = %+v", dupErrs[1])
+	}
+}
+
+func TestBuildAllDomains_EmptyAndSingleRecordPerDomain(t *testing.T) {
+	t.Run("empty input returns nil maps and slices", func(t *testing.T) {
+		byDom, domains, dupErrs := BuildAllDomains(nil)
+		if byDom != nil || domains != nil || dupErrs != nil {
+			t.Errorf("BuildAllDomains(nil) = (%v, %v, %v), want (nil, nil, nil)", byDom, domains, dupErrs)
+		}
+	})
+
+	t.Run("preserves first-seen domain order when each domain appears once", func(t *testing.T) {
+		body := `{"domainPolicies":[
+			{"domain":"alpha","component":"c","resourceType":"R","operation":"READ","roles":["ROLE_A"],"id":"` + id1 + `"},
+			{"domain":"beta","component":"c","resourceType":"R","operation":"WRITE","roles":["ROLE_B"],"id":"` + id2 + `"}
+		]}`
+		upload, errs := ReadAllDomains([]byte(body))
+		if len(errs) > 0 {
+			t.Fatalf("ReadAllDomains() errs = %+v, want none", errs)
+		}
+		byDom, domains, dupErrs := BuildAllDomains(upload.DomainPolicies)
+		if len(dupErrs) > 0 {
+			t.Fatalf("BuildAllDomains() dupErrs = %+v, want none", dupErrs)
+		}
+		if want := []string{"alpha", "beta"}; !slices.Equal(domains, want) {
+			t.Errorf("BuildAllDomains() domains = %v, want %v", domains, want)
+		}
+		if len(byDom["alpha"]) != 1 || len(byDom["beta"]) != 1 {
+			t.Errorf("BuildAllDomains() counts = (%d, %d), want (1, 1)", len(byDom["alpha"]), len(byDom["beta"]))
+		}
+	})
+}
+
+func TestBuild_RoleM2MSkippedAndRoleFormLengthBoundary(t *testing.T) {
+	t.Run("ROLE_M2M is omitted from roles list even when raw target does not parse under ADR-0090", func(t *testing.T) {
+		comp := "c"
+		rec := Record{
+			Component:    &comp,
+			ResourceType: "R",
+			Operation:    "READ",
+			Roles:        []string{"ROLE_M2M", "a'b"},
+		}
+		sets, errs := Build("d", []Record{rec})
+		if len(errs) > 0 || len(sets) != 1 {
+			t.Fatalf("Build() = (len=%d, errs=%+v), want 1 set", len(sets), errs)
+		}
+		got := *sets[0].Policies[0].Rules[0].Target
+		want := "subject.isM2M OR subject.roles CONTAINS ANY 'a'b'"
+		if got != want {
+			t.Errorf("rule target = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("oversized service-account role target preserves stored form, Restore round-trip, and RemovalOnly", func(t *testing.T) {
+		const rolePrefix = "ROLE_"
+		overRole := rolePrefix + strings.Repeat("a", 66000)
+		comp := "c"
+		rec := Record{
+			Component:    &comp,
+			ResourceType: "R",
+			Operation:    "READ",
+			Roles:        []string{overRole},
+		}
+
+		overSets, errs := Build("d", []Record{rec})
+		if len(errs) > 0 || len(overSets) != 1 {
+			t.Fatalf("Build(over) = (len=%d, errs=%+v), want 1 set", len(overSets), errs)
+		}
+		wantOver := "subject.serviceAccount EQUALS '" + overRole[len(rolePrefix):] +
+			"' OR subject.roles CONTAINS '" + overRole + "'"
+		if got := *overSets[0].Policies[0].Rules[0].Target; got != wantOver {
+			t.Errorf("Build(over %d chars) target len = %d (prefix %.60q), want rewritten service-account form",
+				len(overRole), len(got), got)
+		}
+		restored, _ := Restore("d", overSets, false)
+		if len(restored) != 1 || len(restored[0].Roles) != 1 || restored[0].Roles[0] != overRole {
+			t.Fatalf("Restore(oversized service-account set) = %d records, want 1 record preserving %d-char role",
+				len(restored), len(overRole))
+		}
+		rebuilt, errs := Build("d", restored)
+		if len(errs) > 0 || !RemovalOnly(overSets, rebuilt) {
+			t.Errorf("RemovalOnly(overSets, Build(Restore(overSets))) = false (errs=%+v), want true", errs)
+		}
+	})
+
+	t.Run("buildOversizedStoredTarget matches roleform.ToStored across edge cases", func(t *testing.T) {
+		buildRawAndHeads := func(m2m bool, roles, sas []string) (string, []int) {
+			roleCount := 0
+			for _, v := range roles {
+				if trimBlanks(v) == roleM2M {
+					m2m = true
+				} else {
+					roleCount++
+				}
+			}
+			var sb strings.Builder
+			var heads []int
+			hasTerm := false
+			if m2m {
+				sb.WriteString(isM2MTerm)
+				hasTerm = true
+			}
+			if roleCount > 0 {
+				if hasTerm {
+					heads = append(heads, sb.Len())
+					sb.WriteString(" OR ")
+				}
+				sb.WriteString(rolesAnyTerm)
+				heads = append(heads, sb.Len()-len(" CONTAINS ANY "))
+				sb.WriteByte('\'')
+				wrote := false
+				for _, v := range roles {
+					tv := trimBlanks(v)
+					if tv == roleM2M {
+						continue
+					}
+					if wrote {
+						sb.WriteString("','")
+					}
+					sb.WriteString(tv)
+					wrote = true
+				}
+				sb.WriteByte('\'')
+				hasTerm = true
+			}
+			if len(sas) > 0 {
+				if hasTerm {
+					if len(heads) == 0 {
+						heads = append(heads, sb.Len())
+					}
+					sb.WriteString(" OR ")
+				}
+				sb.WriteString(serviceAccountsTerm)
+				heads = append(heads, sb.Len()-len(" IN "))
+				sb.WriteByte('\'')
+				for i, v := range sas {
+					if i > 0 {
+						sb.WriteString("','")
+					}
+					sb.WriteString(trimBlanks(v))
+				}
+				sb.WriteByte('\'')
+			}
+			return sb.String(), heads
+		}
+
+		for _, tc := range []struct {
+			name  string
+			m2m   bool
+			roles []string
+			sas   []string
+		}{
+			{"single SA role", false, []string{"ROLE_svc-1"}, nil},
+			{"multiple SA roles with m2m", true, []string{"ROLE_sa_1", "ROLE_sa_2"}, nil},
+			{"mixed SA and regular roles", false, []string{"ROLE_sa_1", "ROLE_ADMIN", "ROLE_M2M"}, nil},
+			{"duplicate ServiceAccounts matches expanded SA roles", false, []string{"ROLE_sa1", "ROLE_sa2"}, []string{"sa1", "sa2"}},
+			{"distinct ServiceAccounts preserved", false, []string{"ROLE_sa1"}, []string{"other-sa"}},
+			{"no SA roles", true, []string{"ROLE_ADMIN"}, []string{"sa1"}},
+			{"odd embedded quote bails out", false, []string{"ROLE_sa1", "a'b"}, nil},
+			{"exposed right bracket in role bails out", false, []string{"ROLE_sa1", "a]b"}, nil},
+			{"exposed right bracket in ServiceAccounts bails out", false, []string{"ROLE_sa1"}, []string{"a]b"}},
+			{"shielded right bracket after semicolon rewrites", false, []string{"ROLE_sa1", "a;b]c"}, nil},
+			{"shielded right bracket after open bracket rewrites", false, []string{"ROLE_sa1", "a[b]c"}, nil},
+			{"quoted attribute prefix after semicolon does not false-bail", false, []string{"ROLE_sa1", "foo;subject.roles a]b"}, nil},
+			{"newline and CR inside role rewrite", false, []string{"ROLE_sa1", "line1\nline2\r"}, nil},
+			{"newline inside ServiceAccounts rewrites", false, []string{"ROLE_sa1"}, []string{"sa\n1"}},
+			{"multiple regular roles with comma separator", false, []string{"ROLE_sa1", "ROLE_ADMIN", "ROLE_AUDITOR"}, nil},
+			{"multiple ServiceAccounts with quote bailout", false, []string{"ROLE_sa1"}, []string{"sa1", "bad'sa"}},
+			{"m2m plus SA role plus regular role plus ServiceAccount", true, []string{"ROLE_sa1", "ROLE_ADMIN"}, []string{"extra-sa"}},
+			{"boundary chars in SA role name and non-SA uppercase/empty suffix", false, []string{"ROLE_az09_-", "ROLE_", "ROLE_Bad"}, nil},
+			{"all legacy attr punctuation chars before exposed right bracket bail out", false, []string{"ROLE_sa1", "$@,:?*(=)-.~><&|!]x"}, nil},
+		} {
+			raw, heads := buildRawAndHeads(tc.m2m, tc.roles, tc.sas)
+			got := buildOversizedStoredTarget(raw, heads, tc.m2m, tc.roles, tc.sas)
+			want := roleform.ToStored(raw)
+			if got != want {
+				t.Errorf("%s:\n got: %q\nwant: %q", tc.name, got, want)
+			}
+		}
+	})
+
+	t.Run("1 MiB SA role builds with bounded allocated bytes", func(t *testing.T) {
+		bigRole := "ROLE_" + strings.Repeat("a", 1<<20)
+		comp := "c"
+		rec := Record{Component: &comp, ResourceType: "R", Operation: "READ", Roles: []string{bigRole}}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		sets, errs := Build("d", []Record{rec})
+		runtime.ReadMemStats(&after)
+		if len(errs) > 0 || len(sets) != 1 {
+			t.Fatalf("Build(1MiB) = (%d, %+v)", len(sets), errs)
+		}
+		gotTarget := *sets[0].Policies[0].Rules[0].Target
+		if !strings.HasPrefix(gotTarget, "subject.serviceAccount EQUALS '") || !strings.Contains(gotTarget, "' OR subject.roles CONTAINS 'ROLE_") {
+			t.Errorf("1 MiB target not in stored SA form: prefix %.80q", gotTarget)
+		}
+		// Direct construction allocates only ~O(1) copies (~8-12 MiB); invoking full ADR-0090
+		// parser tables (dropLineBreaks + attrScanner) on the 2 MiB expanded target allocates > 60 MiB.
+		if allocBytes := after.TotalAlloc - before.TotalAlloc; allocBytes > 24<<20 {
+			t.Errorf("Build(1MiB SA role) allocated %d bytes (> 24 MiB); oversized target likely invoked full parser", allocBytes)
+		}
+	})
+}
+
+func TestCanonicalPolicySetWithMetadata_NullAndDomainHandling(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	for _, tc := range []struct {
+		name      string
+		raw       string
+		hasDomain bool
+		domain    string
+		want      string
+	}{
+		{
+			name:      "absent domain with SQL NULL stays absent",
+			raw:       `{"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			hasDomain: false,
+			want:      `{"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+		},
+		{
+			name:      "empty domain with SQL NULL stays empty",
+			raw:       `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			hasDomain: false,
+			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+		},
+		{
+			name:      "JSON null domain with SQL NULL normalizes to empty string",
+			raw:       `{"domain":null,"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			hasDomain: false,
+			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+		},
+		{
+			name:      "stale string domain with SQL NULL normalizes to empty string",
+			raw:       `{"domain":"stale","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			hasDomain: false,
+			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+		},
+		{
+			name:      "numeric domain with SQL NULL normalizes to empty string",
+			raw:       `{"domain":123,"policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+			hasDomain: false,
+			want:      `{"domain":"","policySetId":"` + id + `","status":"ACTIVE","type":"DEFAULT"}`,
+		},
+		{
+			name:      "uppercase matching UUID preserves case and sets SQL domain",
+			raw:       `{"policySetId":"` + strings.ToUpper(id) + `","status":"DRAFT","type":"DEFAULT"}`,
+			hasDomain: true,
+			domain:    "dom1",
+			want:      `{"domain":"dom1","policySetId":"` + strings.ToUpper(id) + `","status":"ACTIVE","type":"DEFAULT"}`,
+		},
+	} {
+		got, err := CanonicalPolicySetWithMetadata([]byte(tc.raw), id, "ACTIVE", "DEFAULT", tc.domain, tc.hasDomain)
+		if err != nil {
+			t.Fatalf("%s: CanonicalPolicySetWithMetadata = %v", tc.name, err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s:\n got: %s\nwant: %s", tc.name, got, tc.want)
+		}
+	}
 }

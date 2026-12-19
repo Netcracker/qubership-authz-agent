@@ -28,6 +28,13 @@ import (
 	"authz-agent/internal/policyir"
 )
 
+const (
+	maxFormErrorsPerSet      = 64
+	maxMissingPIPsPerSet     = 64
+	maxUnsupportedLabelBytes = 256
+	defaultMaxExprChars      = 64 << 10
+)
+
 // predicateSubjectRefRE matches ${subject.<key>} placeholders in filter
 // predicate templates, matching extractPlaceholderKeys in simplifiedpolicies.
 var predicateSubjectRefRE = regexp.MustCompile(`\$\{subject\.([^}]+)\}`)
@@ -58,10 +65,20 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 	declaredPIPs map[string]struct{}, lim Limits) []model.Error {
 	// Wrap the top-level set with tenantId and status ACTIVE so FromRegular
 	// reads inactive or draft top-level sets too (ADR-0112 R1). Nested sets
-	// keep their own status.
-	wrapped := *s
+	// keep their own status. When any expression exceeds max(lim.MaxExprChars,
+	// 65,536) runes, deep-clone before replacing oversized expressions with
+	// "true" so policyir does not build giant parse tables while checkExprLengths
+	// still inspects the untouched original s.
+	skipThreshold := max(lim.MaxExprChars, defaultMaxExprChars)
+	var wrapped model.PolicySet
+	if hasOversizedExpr(s, skipThreshold) {
+		wrapped = model.ClonePolicySet(s)
+		replaceOversizedExprs(&wrapped, skipThreshold)
+	} else {
+		wrapped = *s
+	}
 	wrapped.Status = "ACTIVE"
-	wrapped.Unknown = withKey(s.Unknown, "tenantId", tenantJSON)
+	wrapped.Unknown = withKey(wrapped.Unknown, "tenantId", tenantJSON)
 	setBytes, err := encodeNoEscape(wrapped)
 	if err != nil {
 		return []model.Error{{
@@ -108,13 +125,18 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 	}
 
 	var errs []model.Error
-	checkTreeSets(s.PolicySetID, tree.Sets, &errs)
-	for _, f := range tree.Unsupported() {
-		errs = append(errs, model.Error{
-			Code:    model.FormNotExecutable,
-			Element: s.PolicySetID,
-			Record:  -1,
-			Text:    fmt.Sprintf("%s: unsupported %s: %s", f.Where, f.Form, f.Text),
+	remainingFormErrs := maxFormErrorsPerSet
+	checkTreeSets(s.PolicySetID, tree.Sets, &errs, &remainingFormErrs)
+	if remainingFormErrs > 0 {
+		tree.VisitUnsupported(maxUnsupportedLabelBytes, func(f policyir.Finding) bool {
+			errs = append(errs, model.Error{
+				Code:    model.FormNotExecutable,
+				Element: s.PolicySetID,
+				Record:  -1,
+				Text:    fmt.Sprintf("%s: unsupported %s: %s", f.Where, f.Form, f.Text),
+			})
+			remainingFormErrs--
+			return remainingFormErrs > 0
 		})
 	}
 
@@ -141,7 +163,57 @@ func validatePolicySet(tenant string, tenantJSON json.RawMessage, s *model.Polic
 	return errs
 }
 
-func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Error) {
+func isOversizedExpr(expr *string, limit int) bool {
+	return expr != nil && utf8.RuneCountInString(*expr) > limit
+}
+
+func hasOversizedExpr(s *model.PolicySet, limit int) bool {
+	if isOversizedExpr(s.Target, limit) {
+		return true
+	}
+	for i := range s.Policies {
+		p := &s.Policies[i]
+		if isOversizedExpr(p.Target, limit) {
+			return true
+		}
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			if isOversizedExpr(r.Target, limit) || isOversizedExpr(r.Condition, limit) {
+				return true
+			}
+		}
+	}
+	for i := range s.PolicySets {
+		if hasOversizedExpr(&s.PolicySets[i], limit) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceOversizedExprs(s *model.PolicySet, limit int) {
+	replace := func(expr **string) {
+		if isOversizedExpr(*expr, limit) {
+			t := "true"
+			*expr = &t
+		}
+	}
+	replace(&s.Target)
+	for i := range s.Policies {
+		p := &s.Policies[i]
+		replace(&p.Target)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			replace(&r.Target)
+			replace(&r.Condition)
+		}
+	}
+	for i := range s.PolicySets {
+		replaceOversizedExprs(&s.PolicySets[i], limit)
+	}
+}
+
+func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Error, remainingFormErrs *int) {
 	for _, ps := range sets {
 		if ps.Isolated != "" {
 			text := ps.Isolated
@@ -155,7 +227,7 @@ func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Erro
 				Text:    text,
 			})
 		}
-		if ps.AlwaysFails != "" {
+		if ps.AlwaysFails != "" && *remainingFormErrs > 0 {
 			text := ps.AlwaysFails
 			if ps.ID != "" && ps.ID != rootID {
 				text = fmt.Sprintf("nested policy set %s: %s", ps.ID, ps.AlwaysFails)
@@ -166,14 +238,18 @@ func checkTreeSets(rootID string, sets []*policyir.PolicySet, errs *[]model.Erro
 				Record:  -1,
 				Text:    text,
 			})
+			*remainingFormErrs--
 		}
-		checkTreeSets(rootID, ps.Sets, errs)
+		checkTreeSets(rootID, ps.Sets, errs, remainingFormErrs)
 	}
 }
 
 func collectMissingPIPs(tree *policyir.Tree, declared map[string]struct{}, missing map[string]struct{}) {
 	for _, g := range tree.Simplified {
 		for _, sp := range g.Policies {
+			if len(missing) >= maxMissingPIPsPerSet {
+				return
+			}
 			collectConditionPIPs(sp.Condition, declared, missing)
 			collectPredicatePIPs(sp.Predicates, declared, missing)
 		}
@@ -181,15 +257,24 @@ func collectMissingPIPs(tree *policyir.Tree, declared map[string]struct{}, missi
 	var walkSets func(sets []*policyir.PolicySet)
 	walkSets = func(sets []*policyir.PolicySet) {
 		for _, ps := range sets {
+			if len(missing) >= maxMissingPIPsPerSet {
+				return
+			}
 			collectConditionPIPs(ps.Target, declared, missing)
-			if ps.Iterate != nil {
+			if ps.Iterate != nil && len(missing) < maxMissingPIPsPerSet {
 				if _, exists := declared["subject.permissionScope"]; !exists {
 					missing["subject.permissionScope"] = struct{}{}
 				}
 			}
 			for _, p := range ps.Policies {
+				if len(missing) >= maxMissingPIPsPerSet {
+					return
+				}
 				collectConditionPIPs(p.Target, declared, missing)
 				for _, r := range p.Rules {
+					if len(missing) >= maxMissingPIPsPerSet {
+						return
+					}
 					collectConditionPIPs(r.Target, declared, missing)
 					collectConditionPIPs(r.Condition, declared, missing)
 					collectPredicatePIPs(r.Predicates, declared, missing)
@@ -202,16 +287,22 @@ func collectMissingPIPs(tree *policyir.Tree, declared map[string]struct{}, missi
 }
 
 func collectConditionPIPs(c *policyir.Condition, declared map[string]struct{}, missing map[string]struct{}) {
-	if c == nil {
+	if c == nil || len(missing) >= maxMissingPIPsPerSet {
 		return
 	}
 	for _, d := range c.Disjuncts {
 		for _, atom := range d {
+			if len(missing) >= maxMissingPIPsPerSet {
+				return
+			}
 			cmp, ok := atom.(policyir.Compare)
 			if !ok {
 				continue
 			}
 			for _, op := range []policyir.Operand{cmp.Left, cmp.Right} {
+				if len(missing) >= maxMissingPIPsPerSet {
+					return
+				}
 				switch o := op.(type) {
 				case policyir.PIPRef:
 					if _, exists := declared[o.Name]; !exists {
@@ -230,13 +321,21 @@ func collectConditionPIPs(c *policyir.Condition, declared map[string]struct{}, m
 }
 
 func collectPredicatePIPs(preds policyir.Predicates, declared map[string]struct{}, missing map[string]struct{}) {
+	if len(missing) >= maxMissingPIPsPerSet {
+		return
+	}
 	for _, dialect := range policyir.Dialects() {
 		tmpl, ok := preds.Text[dialect]
 		if !ok {
 			continue
 		}
-		for _, m := range predicateSubjectRefRE.FindAllStringSubmatch(tmpl, -1) {
-			key := m[1]
+		for pos := 0; pos < len(tmpl) && len(missing) < maxMissingPIPsPerSet; {
+			loc := predicateSubjectRefRE.FindStringSubmatchIndex(tmpl[pos:])
+			if loc == nil {
+				break
+			}
+			key := tmpl[pos+loc[2] : pos+loc[3]]
+			pos += loc[1]
 			if isBuiltInSubjectRef(key) {
 				continue
 			}

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -71,6 +72,10 @@ type store struct {
 	// afterRead, when set, runs in a write right after the read of the
 	// tenant's stored state; tests use it.
 	afterRead func()
+	// afterReadSets, when set, runs in getAllDomains between reading
+	// policy_sets and reading pips inside the REPEATABLE READ transaction;
+	// tests use it.
+	afterReadSets func()
 	// afterRevision, when set, runs in a read of the v3 export between the
 	// read of collection_state and the read of the documents; tests use it.
 	afterRevision func()
@@ -83,6 +88,14 @@ type refusal struct {
 }
 
 func (r *refusal) Error() string { return fmt.Sprintf("%d errors", len(r.errs)) }
+
+// conflictRefusal is the error putAllDomains returns from its transaction to
+// roll it back and answer 409 Conflict with errs.
+type conflictRefusal struct {
+	errs []model.Error
+}
+
+func (r *conflictRefusal) Error() string { return fmt.Sprintf("%d conflict errors", len(r.errs)) }
 
 // write runs fn in a transaction that holds the lock of the writes and passes
 // the committed installation counters from admin_state. It returns the errors
@@ -181,9 +194,13 @@ func updateTenantCollectionSize(ctx context.Context, tx *sql.Tx, tenant, form st
 }
 
 func policySetsV3Size(canonDocs [][]byte, tenantJSON json.RawMessage) (collectionSize, error) {
+	return policySetsV3SizeForSizing(canonDocs, tenantJSON, false)
+}
+
+func policySetsV3SizeForSizing(canonDocs [][]byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) (collectionSize, error) {
 	var sz collectionSize
 	for _, doc := range canonDocs {
-		encoded, err := exportPolicySetBytes(doc, tenantJSON)
+		encoded, err := exportPolicySetBytesForSizing(doc, tenantJSON, skipOversizedRewrite)
 		if err != nil {
 			return collectionSize{}, err
 		}
@@ -258,8 +275,8 @@ type storedSet struct {
 }
 
 // readSets reads the policy sets of tenant in the order of their IDs.
-func readSets(ctx context.Context, tx *sql.Tx, tenant string) ([]storedSet, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id::text, status, type, domain, document::text FROM policy_sets
+func readSets(ctx context.Context, q querier, tenant string) ([]storedSet, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id::text, status, type, domain, document::text FROM policy_sets
 		WHERE tenant = $1 ORDER BY id`, tenant)
 	if err != nil {
 		return nil, fmt.Errorf("reading the policy sets: %w", err)
@@ -334,6 +351,138 @@ func storedPIPsUsage(rows []storedPIP) validate.Usage {
 	return u
 }
 
+func rawPIPsUsage(rows []rawPIPRow) validate.Usage {
+	var u validate.Usage
+	for i := range rows {
+		u.Bytes += int64(len(rows[i].canonical))
+	}
+	u.Elements = int64(len(rows))
+	return u
+}
+
+// extractRawPIPType decodes only the top-level "pipType" string member from
+// canonical JSON bytes, returning "GENERAL" when absent, null, or non-string.
+func extractRawPIPType(canonical []byte) string {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(canonical, &obj) != nil {
+		return "GENERAL"
+	}
+	raw, ok := obj["pipType"]
+	if !ok {
+		return "GENERAL"
+	}
+	var pt *string
+	if json.Unmarshal(raw, &pt) != nil || pt == nil {
+		return "GENERAL"
+	}
+	return *pt
+}
+
+// resolveStoredRoot returns a copy of r.set with all four authoritative SQL
+// root metadata columns (id, status, type, domain) applied so stale or omitted
+// JSON fields cannot disagree with SQL state. A JSON policySetId that matches
+// r.id case-insensitively keeps its stored case so no-op reads do not rewrite
+// uppercase migrated UUIDs.
+func resolveStoredRoot(r *storedSet) model.PolicySet {
+	out := r.set
+	model.ApplyStoredPolicySetMetadata(&out, r.id, r.status, r.typ, r.domain.String, r.domain.Valid)
+	return out
+}
+
+// v3DocOfStoredSet returns the canonical JSON document of r aligned with SQL
+// root metadata so v3 sizing matches buildPolicySetsSnapshot. When r.set
+// already matches SQL metadata, it returns r.canonical without re-encoding.
+func v3DocOfStoredSet(r *storedSet) ([]byte, error) {
+	dom := ""
+	if r.domain.Valid {
+		dom = r.domain.String
+	}
+	if (r.id == "" || (r.set.PolicySetID != "" && strings.EqualFold(r.set.PolicySetID, r.id))) &&
+		(r.status == "" || r.set.Status == r.status) &&
+		(r.typ == "" || r.set.Type == r.typ) &&
+		r.set.Domain == dom {
+		return r.canonical, nil
+	}
+	return document(resolveStoredRoot(r))
+}
+
+func resolvedSets(rows []storedSet) []model.PolicySet {
+	out := make([]model.PolicySet, len(rows))
+	for i := range rows {
+		out[i] = resolveStoredRoot(&rows[i])
+	}
+	return out
+}
+
+// readSetsUsageRaw reads the canonical byte size and element count of every
+// policy set row of tenant without decoding into model.PolicySet, so PIP-only
+// writes succeed even when an unrelated policy_sets row holds corrupt JSON
+// fields.
+func readSetsUsageRaw(ctx context.Context, tx *sql.Tx, tenant string) (validate.Usage, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT document::text FROM policy_sets WHERE tenant = $1`, tenant)
+	if err != nil {
+		return validate.Usage{}, fmt.Errorf("reading the policy sets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var u validate.Usage
+	for rows.Next() {
+		var doc []byte
+		if err := rows.Scan(&doc); err != nil {
+			return validate.Usage{}, fmt.Errorf("reading the policy sets: %w", err)
+		}
+		canon, err := model.Canonical(doc)
+		if err != nil {
+			return validate.Usage{}, fmt.Errorf("reading a policy set: %w", err)
+		}
+		u.Bytes += int64(len(canon))
+		u.Elements += int64(countPolicySetElementsRaw(canon))
+	}
+	return u, rows.Err()
+}
+
+func countPolicySetElementsRaw(raw []byte) int {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return 1
+	}
+	n := 1
+	if pRaw, ok := obj["policies"]; ok {
+		var policies []json.RawMessage
+		if json.Unmarshal(pRaw, &policies) == nil {
+			for _, pr := range policies {
+				var pObj map[string]json.RawMessage
+				if json.Unmarshal(pr, &pObj) != nil || pObj == nil {
+					continue
+				}
+				n++
+				if rRaw, ok := pObj["rules"]; ok {
+					var rules []json.RawMessage
+					if json.Unmarshal(rRaw, &rules) == nil {
+						for _, rr := range rules {
+							var rObj map[string]json.RawMessage
+							if json.Unmarshal(rr, &rObj) == nil && rObj != nil {
+								n++
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if psRaw, ok := obj["policySets"]; ok {
+		var children []json.RawMessage
+		if json.Unmarshal(psRaw, &children) == nil {
+			for _, cr := range children {
+				var cObj map[string]json.RawMessage
+				if json.Unmarshal(cr, &cObj) == nil && cObj != nil {
+					n += countPolicySetElementsRaw(cr)
+				}
+			}
+		}
+	}
+	return n
+}
+
 func effectivePIPType(p *model.PIP) string {
 	if p.PipType == nil {
 		return "GENERAL"
@@ -385,8 +534,13 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 				kept = append(kept, r)
 			}
 		}
-		removedSets := sets(removed)
-		model.CarryUnknown(removedSets, next)
+		removedSets := resolvedSets(removed)
+		removalOnly := model.RemovalOnly(removedSets, next)
+		if removalOnly {
+			model.CarryUnknownForRemoval(removedSets, next)
+		} else {
+			model.CarryUnknown(removedSets, next)
+		}
 		removedByID := make(map[string][]byte, len(removed))
 		for _, r := range removed {
 			removedByID[r.id] = r.canonical
@@ -404,10 +558,9 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 				written = append(written, next[i])
 			}
 		}
-		removalOnly := model.RemovalOnly(removedSets, next)
 		var refused []model.Error
 		if !removalOnly {
-			refused = append(refused, model.StoredDuplicates(written, sets(kept))...)
+			refused = append(refused, model.StoredDuplicates(written, resolvedSets(kept))...)
 			declaredPIPs := make(map[string]struct{}, len(storedPIPs))
 			for _, p := range storedPIPs {
 				declaredPIPs[p.name] = struct{}{}
@@ -423,10 +576,12 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 		}
 		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
 		removedDocs := make([][]byte, len(removed))
-		for i, r := range removed {
-			removedDocs[i] = r.canonical
+		for i := range removed {
+			if removedDocs[i], err = v3DocOfStoredSet(&removed[i]); err != nil {
+				return fmt.Errorf("preparing policy set %s for sizing: %w", removed[i].id, err)
+			}
 		}
-		beforeCol, afterCol, err := planPolicySetsV3Size(ctx, tx, tenant, removedDocs, docs)
+		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, removedDocs, docs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
@@ -435,7 +590,7 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
-		if sameValues(removed, docs) {
+		if sameValues(removed, next, docs) {
 			return nil
 		}
 		ids := make([]string, len(removed))
@@ -485,14 +640,14 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			s.afterRead()
 		}
 
-		storedSets := sets(stored)
+		storedSets := resolvedSets(stored)
 		refused := model.FindStoredSimplifiedSetIDs(incoming, storedSets)
 		model.ResolveImportStatuses(incoming, model.CollectSetStatuses(storedSets))
 
 		incomingRootIDs := make(map[string]bool, len(incoming))
 		rootCount := make(map[string]int, len(incoming))
 		for i := range incoming {
-			id := incoming[i].PolicySetID
+			id := strings.ToLower(incoming[i].PolicySetID)
 			incomingRootIDs[id] = true
 			rootCount[id]++
 		}
@@ -501,7 +656,7 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			old     storedSet
 			next    model.PolicySet
 			nextDoc []byte
-			excised []model.PolicySet
+			excised []model.ExcisedPolicySet
 		}
 		var replaced, keptUnchanged []storedSet
 		var modifiedParents []modifiedParent
@@ -510,7 +665,8 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 				replaced = append(replaced, r)
 				continue
 			}
-			updated, excised := model.ExcisePolicySets(&r.set, incomingRootIDs)
+			resolved := resolveStoredRoot(&r)
+			updated, excised := model.ExcisePolicySetsLowerWithAncestors(&resolved, incomingRootIDs)
 			if len(excised) > 0 {
 				nextDoc, err := document(updated)
 				if err != nil {
@@ -527,13 +683,17 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			keptUnchanged = append(keptUnchanged, r)
 		}
 
-		replacedSets := sets(replaced)
-		carrySources := make([]model.PolicySet, 0, len(replacedSets))
-		carrySources = append(carrySources, replacedSets...)
-		for i := range modifiedParents {
-			carrySources = append(carrySources, modifiedParents[i].excised...)
+		replacedSets := resolvedSets(replaced)
+		removalOnly := len(modifiedParents) == 0 && model.RemovalOnly(replacedSets, incoming)
+		if removalOnly {
+			model.CarryUnknownForRemoval(replacedSets, incoming)
+		} else {
+			var allExcised []model.ExcisedPolicySet
+			for i := range modifiedParents {
+				allExcised = append(allExcised, modifiedParents[i].excised...)
+			}
+			model.CarryUnknownWithExcised(replacedSets, allExcised, incoming)
 		}
-		model.CarryUnknown(carrySources, incoming)
 
 		replacedByID := make(map[string]storedSet, len(replaced))
 		for _, r := range replaced {
@@ -550,9 +710,12 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			}
 			incomingUsage.Bytes += int64(len(docs[i]))
 			incomingUsage.Elements += int64(model.CountPolicySetElements(&incoming[i]))
-			id := incoming[i].PolicySetID
+			id := strings.ToLower(incoming[i].PolicySetID)
 			oldRow, existed := replacedByID[id]
-			if rootCount[id] == 1 && existed && bytes.Equal(oldRow.canonical, docs[i]) {
+			domainCol := sql.NullString{String: incoming[i].Domain, Valid: incoming[i].Domain != ""}
+			if rootCount[id] == 1 && existed &&
+				oldRow.status == incoming[i].Status && oldRow.typ == incoming[i].Type && oldRow.domain == domainCol &&
+				bytes.Equal(oldRow.canonical, docs[i]) {
 				unchangedIncoming = append(unchangedIncoming, incoming[i])
 			} else {
 				changed[i] = true
@@ -566,10 +729,9 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			writtenSets = append(writtenSets, modifiedParents[i].next)
 		}
 		unchangedSets := make([]model.PolicySet, 0, len(keptUnchanged)+len(unchangedIncoming))
-		unchangedSets = append(unchangedSets, sets(keptUnchanged)...)
+		unchangedSets = append(unchangedSets, resolvedSets(keptUnchanged)...)
 		unchangedSets = append(unchangedSets, unchangedIncoming...)
 
-		removalOnly := len(modifiedParents) == 0 && model.RemovalOnly(replacedSets, incoming)
 		if !removalOnly {
 			refused = append(refused, model.CheckImportDuplicates(incoming, writtenSets, unchangedSets)...)
 			declaredPIPs := make(map[string]struct{}, len(storedPIPs))
@@ -591,15 +753,23 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 
 		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
 		var beforeActiveDocs, afterActiveDocs [][]byte
-		for _, r := range replaced {
-			if r.status == statusActive {
-				beforeActiveDocs = append(beforeActiveDocs, r.canonical)
+		for i := range replaced {
+			if replaced[i].status == statusActive {
+				doc, err := v3DocOfStoredSet(&replaced[i])
+				if err != nil {
+					return fmt.Errorf("preparing policy set %s for sizing: %w", replaced[i].id, err)
+				}
+				beforeActiveDocs = append(beforeActiveDocs, doc)
 			}
 		}
 		for i := range modifiedParents {
 			mp := &modifiedParents[i]
 			if mp.old.status == statusActive {
-				beforeActiveDocs = append(beforeActiveDocs, mp.old.canonical)
+				doc, err := v3DocOfStoredSet(&mp.old)
+				if err != nil {
+					return fmt.Errorf("preparing policy set %s for sizing: %w", mp.old.id, err)
+				}
+				beforeActiveDocs = append(beforeActiveDocs, doc)
 				afterActiveDocs = append(afterActiveDocs, mp.nextDoc)
 			}
 		}
@@ -614,7 +784,7 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			seenActiveID[incoming[i].PolicySetID] = true
 			afterActiveDocs = append(afterActiveDocs, docs[i])
 		}
-		beforeCol, afterCol, err := planPolicySetsV3Size(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs)
+		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
@@ -707,9 +877,13 @@ func (s *store) clearPolicySets(ctx context.Context, tenant string) error {
 			return err
 		}
 		var activeDocs [][]byte
-		for _, r := range stored {
-			if r.status == statusActive {
-				activeDocs = append(activeDocs, r.canonical)
+		for i := range stored {
+			if stored[i].status == statusActive {
+				doc, err := v3DocOfStoredSet(&stored[i])
+				if err != nil {
+					return fmt.Errorf("preparing policy set %s for sizing: %w", stored[i].id, err)
+				}
+				activeDocs = append(activeDocs, doc)
 			}
 		}
 		if len(activeDocs) > 0 {
@@ -777,7 +951,11 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 				if err != nil {
 					return err
 				}
-				removedBytes, err := exportPolicySetBytes(r.canonical, tid)
+				v3Doc, err := v3DocOfStoredSet(&r)
+				if err != nil {
+					return fmt.Errorf("preparing deleted policy set %s for sizing: %w", r.id, err)
+				}
+				removedBytes, err := exportPolicySetBytes(v3Doc, tid)
 				if err != nil {
 					return fmt.Errorf("sizing deleted policy set %s: %w", r.id, err)
 				}
@@ -792,12 +970,14 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			}
 			return nil
 		}
-		target := map[string]bool{id: true}
+		target := map[string]bool{strings.ToLower(id): true}
 		var deltaBytes, deltaElems, deltaV3Bytes int64
 		v3Changed := false
 		var tid json.RawMessage
-		for _, r := range stored {
-			updated, excised := model.ExcisePolicySets(&r.set, target)
+		for i := range stored {
+			r := &stored[i]
+			resolved := resolveStoredRoot(r)
+			updated, excised := model.ExcisePolicySetsLower(&resolved, target)
 			if len(excised) == 0 {
 				continue
 			}
@@ -818,7 +998,11 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 						return err
 					}
 				}
-				beforeB, err := exportPolicySetBytes(r.canonical, tid)
+				beforeDoc, err := v3DocOfStoredSet(r)
+				if err != nil {
+					return fmt.Errorf("preparing policy set %s before excision: %w", r.id, err)
+				}
+				beforeB, err := exportPolicySetBytes(beforeDoc, tid)
 				if err != nil {
 					return fmt.Errorf("sizing policy set %s before excision: %w", r.id, err)
 				}
@@ -859,31 +1043,870 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 	return found, err
 }
 
-// sameValues reports whether the stored values of removed are, as a
-// multiset, the values next will be written as.
-func sameValues(removed []storedSet, next [][]byte) bool {
-	if len(removed) != len(next) {
+// getPolicySet returns the policy set with id in tenant (top-level or nested,
+// matching top-level rows before nested sets) without mutating stored state.
+func (s *store) getPolicySet(ctx context.Context, tenant, id string) (model.PolicySet, bool, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return model.PolicySet{}, false, err
+	}
+	stored, err := readSets(ctx, db.DB, tenant)
+	if err != nil {
+		return model.PolicySet{}, false, err
+	}
+	for i := range stored {
+		if stored[i].id == id {
+			return resolveStoredRoot(&stored[i]), true, nil
+		}
+	}
+	found, ok := model.FindPolicySet(resolvedSets(stored), id)
+	return found, ok, nil
+}
+
+// createPolicySet inserts incoming as a new top-level policy set of tenant
+// (POST /access/v1/policySets) and returns the stored policy set decoded from
+// its canonical jsonb form.
+func (s *store) createPolicySet(ctx context.Context, tenant string, incoming model.PolicySet) (model.PolicySet, []model.Error, error) {
+	var out model.PolicySet
+	errs, err := s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		storedPIPs, err := readAllPIPsRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+		doc, err := document(incoming)
+		if err != nil {
+			return fmt.Errorf("writing the policy set %s: %w", incoming.PolicySetID, err)
+		}
+		refused := model.StoredDuplicates([]model.PolicySet{incoming}, resolvedSets(stored))
+		declaredPIPs := make(map[string]struct{}, len(storedPIPs))
+		for _, p := range storedPIPs {
+			declaredPIPs[p.name] = struct{}{}
+		}
+		refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{incoming}, declaredPIPs, s.limits)...)
+
+		oldSetsUsage := storedSetsUsage(stored)
+		newSetsUsage := validate.Usage{
+			Bytes:    oldSetsUsage.Bytes + int64(len(doc)),
+			Elements: oldSetsUsage.Elements + int64(model.CountPolicySetElements(&incoming)),
+		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
+
+		var afterActiveDocs [][]byte
+		if incoming.Status == statusActive {
+			afterActiveDocs = [][]byte{doc}
+		}
+		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, nil, afterActiveDocs, len(refused) > 0)
+		if err != nil {
+			return err
+		}
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, false)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		domainCol := sql.NullString{String: incoming.Domain, Valid: incoming.Domain != ""}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO policy_sets (tenant, id, status, type, domain, document)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+			tenant, incoming.PolicySetID, incoming.Status, incoming.Type, domainCol, string(doc)); err != nil {
+			return fmt.Errorf("writing the policy set %s: %w", incoming.PolicySetID, err)
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		if incoming.Status == statusActive {
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				return err
+			}
+			if err := bumpRevision(ctx, tx, collectionPolicySets); err != nil {
+				return err
+			}
+		}
+		if err := json.Unmarshal(doc, &out); err != nil {
+			return fmt.Errorf("decoding the policy set %s: %w", incoming.PolicySetID, err)
+		}
+		return nil
+	})
+	return out, errs, err
+}
+
+// createChildPolicySet appends child under parentID in tenant (POST
+// /access/v1/policySets/{id}), locating parentID top-level-first, and returns
+// the stored child decoded from canonical jsonb, or parentMissing = true when
+// parentID does not exist in tenant.
+func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID string, child model.PolicySet) (
+	out model.PolicySet, parentMissing bool, errs []model.Error, err error) {
+	errs, err = s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		storedPIPs, err := readAllPIPsRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+
+		matchIdx := -1
+		var updatedRoot model.PolicySet
+		var parentSimplified bool
+		for i := range stored {
+			if stored[i].id == parentID {
+				resolved := resolveStoredRoot(&stored[i])
+				var found bool
+				updatedRoot, parentSimplified, found = model.AppendChildPolicySet(&resolved, parentID, child)
+				if found {
+					matchIdx = i
+				}
+				break
+			}
+		}
+		if matchIdx < 0 {
+			for i := range stored {
+				resolved := resolveStoredRoot(&stored[i])
+				var found bool
+				updatedRoot, parentSimplified, found = model.AppendChildPolicySet(&resolved, parentID, child)
+				if found {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx < 0 {
+			parentMissing = true
+			return nil
+		}
+		if parentSimplified {
+			return &refusal{[]model.Error{{
+				Code:    model.FormatInvalid,
+				Element: parentID,
+				Record:  -1,
+				Text:    "a SIMPLIFIED policy set is changed only through domainPolicies",
+			}}}
+		}
+
+		oldRoot := &stored[matchIdx]
+		otherRoots := make([]model.PolicySet, 0, len(stored)-1)
+		for i := range stored {
+			if i != matchIdx {
+				otherRoots = append(otherRoots, resolveStoredRoot(&stored[i]))
+			}
+		}
+
+		refused := model.CheckImportDuplicates(nil, []model.PolicySet{updatedRoot}, otherRoots)
+		newRootDoc, err := document(updatedRoot)
+		if err != nil {
+			return fmt.Errorf("writing the policy set %s: %w", oldRoot.id, err)
+		}
+		childDoc, err := document(child)
+		if err != nil {
+			return fmt.Errorf("writing the policy set %s: %w", child.PolicySetID, err)
+		}
+
+		declaredPIPs := make(map[string]struct{}, len(storedPIPs))
+		for _, p := range storedPIPs {
+			declaredPIPs[p.name] = struct{}{}
+		}
+		refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{updatedRoot}, declaredPIPs, s.limits)...)
+
+		oldSetsUsage := storedSetsUsage(stored)
+		rootOldUsage := validate.Usage{
+			Bytes:    int64(len(oldRoot.canonical)),
+			Elements: int64(model.CountPolicySetElements(&oldRoot.set)),
+		}
+		rootNewUsage := validate.Usage{
+			Bytes:    int64(len(newRootDoc)),
+			Elements: int64(model.CountPolicySetElements(&updatedRoot)),
+		}
+		newSetsUsage := validate.Usage{
+			Bytes:    oldSetsUsage.Bytes - rootOldUsage.Bytes + rootNewUsage.Bytes,
+			Elements: oldSetsUsage.Elements - rootOldUsage.Elements + rootNewUsage.Elements,
+		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
+
+		var beforeActiveDocs, afterActiveDocs [][]byte
+		if oldRoot.status == statusActive {
+			beforeDoc, err := v3DocOfStoredSet(oldRoot)
+			if err != nil {
+				return fmt.Errorf("preparing policy set %s for sizing: %w", oldRoot.id, err)
+			}
+			beforeActiveDocs = [][]byte{beforeDoc}
+			afterActiveDocs = [][]byte{newRootDoc}
+		}
+		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
+		if err != nil {
+			return err
+		}
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, false)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE policy_sets SET document = $3::jsonb WHERE tenant = $1 AND id = $2`,
+			tenant, oldRoot.id, string(newRootDoc)); err != nil {
+			return fmt.Errorf("updating the policy set %s: %w", oldRoot.id, err)
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		if oldRoot.status == statusActive {
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				return err
+			}
+			if err := bumpRevision(ctx, tx, collectionPolicySets); err != nil {
+				return err
+			}
+		}
+		if err := json.Unmarshal(childDoc, &out); err != nil {
+			return fmt.Errorf("decoding the policy set %s: %w", child.PolicySetID, err)
+		}
+		return nil
+	})
+	return out, parentMissing, errs, err
+}
+
+// patchPolicySet updates mutable fields and/or status on policy set id in
+// tenant (PATCH /access/v1/policySets/{id} and lifecycle routes), locating id
+// top-level-first and returning found = false when id does not exist.
+func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch model.PolicySetPatch) (
+	out model.PolicySet, found bool, errs []model.Error, err error) {
+	errs, err = s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		stored, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+
+		matchIdx := -1
+		var (
+			updatedRoot   model.PolicySet
+			updatedTarget model.PolicySet
+			changed       bool
+			isSimplified  bool
+			transitionErr *model.Error
+		)
+		for i := range stored {
+			if stored[i].id == id {
+				resolved := resolveStoredRoot(&stored[i])
+				var ok bool
+				updatedRoot, updatedTarget, changed, isSimplified, transitionErr, ok = model.ApplyPolicySetPatch(&resolved, id, patch)
+				if ok {
+					matchIdx = i
+				}
+				break
+			}
+		}
+		if matchIdx < 0 {
+			for i := range stored {
+				resolved := resolveStoredRoot(&stored[i])
+				var ok bool
+				updatedRoot, updatedTarget, changed, isSimplified, transitionErr, ok = model.ApplyPolicySetPatch(&resolved, id, patch)
+				if ok {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx < 0 {
+			return nil
+		}
+		found = true
+		if isSimplified {
+			return &refusal{[]model.Error{{
+				Code:    model.FormatInvalid,
+				Element: id,
+				Record:  -1,
+				Text:    "a SIMPLIFIED policy set is changed only through domainPolicies",
+			}}}
+		}
+		if transitionErr != nil {
+			return &refusal{[]model.Error{*transitionErr}}
+		}
+		if !changed {
+			out = updatedTarget
+			return nil
+		}
+
+		oldRoot := &stored[matchIdx]
+		newRootDoc, err := document(updatedRoot)
+		if err != nil {
+			return fmt.Errorf("writing the policy set %s: %w", oldRoot.id, err)
+		}
+		targetDoc, err := document(updatedTarget)
+		if err != nil {
+			return fmt.Errorf("writing the policy set %s: %w", id, err)
+		}
+		if err := json.Unmarshal(targetDoc, &out); err != nil {
+			return fmt.Errorf("decoding the policy set %s: %w", id, err)
+		}
+
+		storedPIPs, err := readAllPIPsRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+
+		oldRootResolved := resolveStoredRoot(oldRoot)
+		removalOnly := model.RemovalOnly([]model.PolicySet{oldRootResolved}, []model.PolicySet{updatedRoot})
+		if oldRoot.set.Status != "" && oldRoot.set.Status != statusActive && updatedRoot.Status == statusActive {
+			removalOnly = false
+		}
+		var refused []model.Error
+		if !removalOnly {
+			otherRoots := make([]model.PolicySet, 0, len(stored)-1)
+			for i := range stored {
+				if i != matchIdx {
+					otherRoots = append(otherRoots, resolveStoredRoot(&stored[i]))
+				}
+			}
+			refused = append(refused, model.CheckImportDuplicates(nil, []model.PolicySet{updatedRoot}, otherRoots)...)
+			declaredPIPs := make(map[string]struct{}, len(storedPIPs))
+			for _, p := range storedPIPs {
+				declaredPIPs[p.name] = struct{}{}
+			}
+			refused = append(refused, validate.PolicySets(tenant, []model.PolicySet{updatedRoot}, declaredPIPs, s.limits)...)
+		}
+
+		oldSetsUsage := storedSetsUsage(stored)
+		newSetsUsage := validate.Usage{
+			Bytes:    oldSetsUsage.Bytes - int64(len(oldRoot.canonical)) + int64(len(newRootDoc)),
+			Elements: oldSetsUsage.Elements,
+		}
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
+
+		var beforeActiveDocs, afterActiveDocs [][]byte
+		if oldRoot.status == statusActive {
+			beforeDoc, err := v3DocOfStoredSet(oldRoot)
+			if err != nil {
+				return fmt.Errorf("preparing policy set %s for sizing: %w", oldRoot.id, err)
+			}
+			beforeActiveDocs = [][]byte{beforeDoc}
+		}
+		if updatedRoot.Status == statusActive {
+			afterActiveDocs = [][]byte{newRootDoc}
+		}
+		v3Changed := oldRoot.status == statusActive || updatedRoot.Status == statusActive
+		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
+		if err != nil {
+			return err
+		}
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE policy_sets SET status = $3, document = $4::jsonb WHERE tenant = $1 AND id = $2`,
+			tenant, oldRoot.id, updatedRoot.Status, string(newRootDoc)); err != nil {
+			return fmt.Errorf("updating the policy set %s: %w", oldRoot.id, err)
+		}
+		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
+			return err
+		}
+		if v3Changed {
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				return err
+			}
+			return bumpRevision(ctx, tx, collectionPolicySets)
+		}
+		return nil
+	})
+	return out, found, errs, err
+}
+
+// getAllDomains reads all policy sets (resolved with their SQL metadata
+// columns) and domain-scoped PIPs of tenant in one REPEATABLE READ READ ONLY
+// transaction (GET /access/v1/simplifiedPolicies/allDomains).
+func (s *store) getAllDomains(ctx context.Context, tenant, domainFilter string) ([]model.PolicySet, []model.PIP, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var setsOut []model.PolicySet
+	var pipsOut []model.PIP
+	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
+		func(ctx context.Context, tx bun.Tx) error {
+			storedSets, err := readSets(ctx, tx.Tx, tenant)
+			if err != nil {
+				return err
+			}
+			setsOut = resolvedSets(storedSets)
+			if s.afterReadSets != nil {
+				s.afterReadSets()
+			}
+
+			var rows *sql.Rows
+			if domainFilter == "" {
+				rows, err = tx.Tx.QueryContext(ctx, `SELECT name, domain, document::text FROM pips
+					WHERE tenant = $1 AND domain IS NOT NULL AND domain <> ''
+					ORDER BY name COLLATE "C"`, tenant)
+			} else {
+				rows, err = tx.Tx.QueryContext(ctx, `SELECT name, domain, document::text FROM pips
+					WHERE tenant = $1 AND domain = $2
+					ORDER BY name COLLATE "C"`, tenant, domainFilter)
+			}
+			if err != nil {
+				return fmt.Errorf("reading the PIP declarations: %w", err)
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var name string
+				var d sql.NullString
+				var doc []byte
+				if err := rows.Scan(&name, &d, &doc); err != nil {
+					return fmt.Errorf("reading the PIP declarations: %w", err)
+				}
+				if domainFilter == "" && (!d.Valid || strings.TrimSpace(d.String) == "") {
+					continue
+				}
+				var pip model.PIP
+				if err := json.Unmarshal(doc, &pip); err != nil {
+					return fmt.Errorf("reading a PIP declaration: %w", err)
+				}
+				pip.Name = name
+				dom := d.String
+				pip.Domain = &dom
+				pipsOut = append(pipsOut, pip)
+			}
+			return rows.Err()
+		})
+	return setsOut, pipsOut, err
+}
+
+// putAllDomains atomically replaces ACTIVE SIMPLIFIED policy sets for
+// policyDomains and PIP declarations for pipDomains in tenant (PUT
+// /access/v1/simplifiedPolicies/allDomains). When incomingPIPs collide with
+// PIPs stored outside pipDomains (or without a domain), it rolls back and
+// returns conflictErrs (for 409 Conflict) carrying both the conflicts and any
+// independent validation/duplicate/limit errors.
+func (s *store) putAllDomains(ctx context.Context, tenant string,
+	policyDomains []string, setsByDomain map[string][]model.PolicySet, buildDupErrs []model.Error,
+	pipDomains []string, incomingPIPs []model.PIP) (conflictErrs []model.Error, errs []model.Error, err error) {
+	errs, err = s.write(ctx, func(ctx context.Context, tx *sql.Tx, beforeTotal validate.Usage) error {
+		storedPIPs, err := readAllPIPsRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		var storedSets []storedSet
+		var oldSetsUsage validate.Usage
+		if len(policyDomains) > 0 {
+			storedSets, err = readSets(ctx, tx, tenant)
+			if err != nil {
+				return err
+			}
+			oldSetsUsage = storedSetsUsage(storedSets)
+		} else {
+			oldSetsUsage, err = readSetsUsageRaw(ctx, tx, tenant)
+			if err != nil {
+				return err
+			}
+		}
+		if s.afterRead != nil {
+			s.afterRead()
+		}
+
+		policyDomainSet := make(map[string]bool, len(policyDomains))
+		for _, d := range policyDomains {
+			policyDomainSet[d] = true
+		}
+		pipDomainSet := make(map[string]bool, len(pipDomains))
+		for _, d := range pipDomains {
+			pipDomainSet[d] = true
+		}
+		storedPIPsByName := make(map[string]*rawPIPRow, len(storedPIPs))
+		for i := range storedPIPs {
+			storedPIPsByName[storedPIPs[i].name] = &storedPIPs[i]
+		}
+
+		// Record PIP conflicts without returning early so independent
+		// errors are also collected (ADR-0112 R15).
+		var conflicts []model.Error
+		conflictingPIPNames := map[string]bool{}
+		for i := range incomingPIPs {
+			p := &incomingPIPs[i]
+			r, exists := storedPIPsByName[p.Name]
+			if !exists {
+				continue
+			}
+			if !r.domain.Valid || !pipDomainSet[r.domain.String] {
+				where := "without a domain"
+				if r.domain.Valid {
+					where = fmt.Sprintf("in the domain %q", r.domain.String)
+				}
+				conflicts = append(conflicts, model.Error{
+					Code:    model.DuplicateElement,
+					Element: p.Name,
+					Record:  -1,
+					Text:    "a PIP declaration with this name is stored " + where,
+				})
+				conflictingPIPNames[p.Name] = true
+			}
+		}
+
+		// Plan PIP replacement.
+		oldPIPsUsage := rawPIPsUsage(storedPIPs)
+		var removedPIPs, keptPIPs []rawPIPRow
+		var pipDocs [][]byte
+		var writtenPIPs []model.PIP
+		var newPIPsUsage validate.Usage
+		pipsSame := true
+		pipsRemovalOnly := true
+		anyPIPExceeded := false
+
+		if len(pipDomains) > 0 {
+			for _, r := range storedPIPs {
+				if r.domain.Valid && pipDomainSet[r.domain.String] {
+					removedPIPs = append(removedPIPs, r)
+				} else {
+					keptPIPs = append(keptPIPs, r)
+				}
+			}
+			removedPIPValues := make([]model.PIP, 0, len(removedPIPs))
+			for _, r := range removedPIPs {
+				var p model.PIP
+				if json.Unmarshal(r.canonical, &p) == nil {
+					p.Name = r.name
+					removedPIPValues = append(removedPIPValues, p)
+				}
+			}
+			model.CarryUnknownPIPs(removedPIPValues, incomingPIPs)
+
+			beforeTenantBytes := oldSetsUsage.Bytes + oldPIPsUsage.Bytes
+			maxPIPCanonBufBytes := max(s.limits.MaxTenantBytes, s.limits.MaxCollectionBytes, beforeTenantBytes) + 1
+			remainingBuf := maxPIPCanonBufBytes
+			pipDocs = make([][]byte, len(incomingPIPs))
+			var nextPIPsBytes int64
+			pipsSame = len(incomingPIPs) == len(removedPIPs)
+			for i := range incomingPIPs {
+				p := &incomingPIPs[i]
+				rawEnc, err := encode(*p)
+				if err != nil {
+					return fmt.Errorf("writing the PIP declaration %q: %w", p.Name, err)
+				}
+				var outDoc []byte
+				var totalBytes int64
+				var exceeded bool
+				if !anyPIPExceeded && remainingBuf > 0 {
+					outDoc, totalBytes, exceeded, err = model.CanonicalBounded(rawEnc, remainingBuf)
+				} else {
+					outDoc, totalBytes, exceeded, err = model.CanonicalBounded(rawEnc, -1)
+				}
+				if err != nil {
+					return fmt.Errorf("writing the PIP declaration %q: %w", p.Name, err)
+				}
+				nextPIPsBytes += totalBytes
+				if exceeded {
+					if !anyPIPExceeded {
+						clear(pipDocs)
+					}
+					anyPIPExceeded = true
+					remainingBuf = 0
+				} else {
+					pipDocs[i] = outDoc
+					remainingBuf -= totalBytes
+				}
+
+				dom := pipDomainCol(p)
+				old, existed := storedPIPsByName[p.Name]
+				inRemoved := existed && old.domain.Valid && pipDomainSet[old.domain.String]
+				matchesOld := false
+				if inRemoved && old.domain == dom {
+					if !anyPIPExceeded {
+						matchesOld = bytes.Equal(old.canonical, pipDocs[i])
+					} else if totalBytes == int64(len(old.canonical)) {
+						matchesOld, err = model.CanonicalEquals(rawEnc, old.canonical)
+						if err != nil {
+							return fmt.Errorf("comparing the PIP declaration %q: %w", p.Name, err)
+						}
+					}
+				}
+				if !matchesOld {
+					pipsSame = false
+					pipsRemovalOnly = false
+					writtenPIPs = append(writtenPIPs, *p)
+				}
+			}
+
+			var keptPIPsUsage validate.Usage
+			for _, r := range keptPIPs {
+				if conflictingPIPNames[r.name] {
+					continue
+				}
+				keptPIPsUsage.Bytes += int64(len(r.canonical))
+				keptPIPsUsage.Elements++
+			}
+			newPIPsUsage = validate.Usage{
+				Bytes:    keptPIPsUsage.Bytes + nextPIPsBytes,
+				Elements: keptPIPsUsage.Elements + int64(len(incomingPIPs)),
+			}
+		} else {
+			keptPIPs = storedPIPs
+			newPIPsUsage = oldPIPsUsage
+		}
+
+		// Decide policy-set removal eligibility before unknown carry.
+		var removedSets, keptSets []storedSet
+		var resolvedRemovedSets, resolvedKeptSets []model.PolicySet
+		var nextSets []model.PolicySet
+		var setDocs [][]byte
+		var writtenSets []model.PolicySet
+		setsSame := true
+		setsRemovalOnly := true
+		newSetsUsage := oldSetsUsage
+
+		if len(policyDomains) > 0 {
+			for _, r := range storedSets {
+				if r.typ == typeSimplified && r.status == statusActive && r.domain.Valid && policyDomainSet[r.domain.String] {
+					removedSets = append(removedSets, r)
+				} else {
+					keptSets = append(keptSets, r)
+				}
+			}
+			resolvedRemovedSets = resolvedSets(removedSets)
+			resolvedKeptSets = resolvedSets(keptSets)
+			for _, d := range policyDomains {
+				nextSets = append(nextSets, setsByDomain[d]...)
+			}
+			setsRemovalOnly = model.RemovalOnly(resolvedRemovedSets, nextSets)
+		}
+
+		overallRemovalOnly := setsRemovalOnly && pipsRemovalOnly
+
+		declaredPIPsAfter := make(map[string]struct{}, len(keptPIPs)+len(incomingPIPs))
+		for _, r := range keptPIPs {
+			declaredPIPsAfter[r.name] = struct{}{}
+		}
+		for i := range incomingPIPs {
+			declaredPIPsAfter[incomingPIPs[i].Name] = struct{}{}
+		}
+		var afterPIPsMap map[string]string
+		if len(pipDomains) > 0 {
+			afterPIPsMap = make(map[string]string, len(keptPIPs)+len(incomingPIPs))
+			for _, r := range keptPIPs {
+				afterPIPsMap[r.name] = extractRawPIPType(r.canonical)
+			}
+			for i := range incomingPIPs {
+				afterPIPsMap[incomingPIPs[i].Name] = effectivePIPType(&incomingPIPs[i])
+			}
+		}
+
+		if len(policyDomains) > 0 {
+			if setsRemovalOnly {
+				model.CarryUnknownForRemoval(resolvedRemovedSets, nextSets)
+			} else {
+				model.CarryUnknown(resolvedRemovedSets, nextSets)
+			}
+			removedByID := make(map[string]storedSet, len(removedSets))
+			for _, r := range removedSets {
+				removedByID[r.id] = r
+			}
+			nextRootCount := make(map[string]int, len(nextSets))
+			for i := range nextSets {
+				nextRootCount[nextSets[i].PolicySetID]++
+			}
+			setDocs = make([][]byte, len(nextSets))
+			var nextSetsUsage validate.Usage
+			for i := range nextSets {
+				if setDocs[i], err = document(nextSets[i]); err != nil {
+					return fmt.Errorf("writing the policy set %s: %w", nextSets[i].PolicySetID, err)
+				}
+				nextSetsUsage.Bytes += int64(len(setDocs[i]))
+				nextSetsUsage.Elements += int64(model.CountPolicySetElements(&nextSets[i]))
+				oldRow, existed := removedByID[nextSets[i].PolicySetID]
+				if nextRootCount[nextSets[i].PolicySetID] > 1 || !existed ||
+					!oldRow.domain.Valid || oldRow.domain.String != nextSets[i].Domain ||
+					!bytes.Equal(oldRow.canonical, setDocs[i]) {
+					writtenSets = append(writtenSets, nextSets[i])
+				}
+			}
+			keptSetsUsage := storedSetsUsage(keptSets)
+			newSetsUsage = validate.Usage{
+				Bytes:    keptSetsUsage.Bytes + nextSetsUsage.Bytes,
+				Elements: keptSetsUsage.Elements + nextSetsUsage.Elements,
+			}
+			setsSame = sameValues(removedSets, nextSets, setDocs)
+		}
+
+		// Joint validation.
+		var refused []model.Error
+		if !overallRemovalOnly {
+			if len(buildDupErrs) > 0 {
+				refused = append(refused, buildDupErrs...)
+			}
+			if len(pipDomains) > 0 {
+				refused = append(refused, validate.PIPs(tenant, writtenPIPs, afterPIPsMap)...)
+			}
+			if len(policyDomains) > 0 {
+				refused = append(refused, model.StoredDuplicates(writtenSets, resolvedKeptSets)...)
+				refused = append(refused, validate.PolicySets(tenant, writtenSets, declaredPIPsAfter, s.limits)...)
+			}
+		}
+
+		// Joint usage and limits.
+		beforeTenant := validate.Usage{
+			Bytes:    oldSetsUsage.Bytes + oldPIPsUsage.Bytes,
+			Elements: oldSetsUsage.Elements + oldPIPsUsage.Elements,
+		}
+		afterTenant := validate.Usage{
+			Bytes:    newSetsUsage.Bytes + newPIPsUsage.Bytes,
+			Elements: newSetsUsage.Elements + newPIPsUsage.Elements,
+		}
+		afterTotal := validate.Usage{
+			Bytes:    beforeTotal.Bytes + (afterTenant.Bytes - beforeTenant.Bytes),
+			Elements: beforeTotal.Elements + (afterTenant.Elements - beforeTenant.Elements),
+		}
+		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, overallRemovalOnly)...)
+
+		var afterSetCol collectionSize
+		if len(policyDomains) > 0 {
+			removedSetDocs := make([][]byte, len(removedSets))
+			for i := range removedSets {
+				if removedSetDocs[i], err = v3DocOfStoredSet(&removedSets[i]); err != nil {
+					return fmt.Errorf("preparing policy set %s for sizing: %w", removedSets[i].id, err)
+				}
+			}
+			var beforeSetCol collectionSize
+			beforeSetCol, afterSetCol, err = planPolicySetsV3SizeWithSkip(ctx, tx, tenant, removedSetDocs, setDocs, len(refused) > 0 || len(conflicts) > 0)
+			if err != nil {
+				return err
+			}
+			refused = append(refused, validate.CheckCollectionLimit(
+				collectionPolicySets,
+				v3ResponseBytes(collectionPolicySets, beforeSetCol.itemBytes, beforeSetCol.itemCount),
+				v3ResponseBytes(collectionPolicySets, afterSetCol.itemBytes, afterSetCol.itemCount),
+				s.limits,
+				overallRemovalOnly,
+			)...)
+		}
+
+		var afterPIPCol, afterTenantPIPCol collectionSize
+		if len(pipDomains) > 0 && !anyPIPExceeded {
+			afterPIPRows := make([]tenantPIPInput, 0, len(keptPIPs)+len(incomingPIPs))
+			for _, r := range keptPIPs {
+				if conflictingPIPNames[r.name] {
+					continue
+				}
+				afterPIPRows = append(afterPIPRows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
+			}
+			for i := range incomingPIPs {
+				afterPIPRows = append(afterPIPRows, tenantPIPInput{
+					name:   incomingPIPs[i].Name,
+					domain: pipDomainCol(&incomingPIPs[i]),
+					raw:    pipDocs[i],
+				})
+			}
+			var beforePIPCol collectionSize
+			beforePIPCol, afterPIPCol, afterTenantPIPCol, err = planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, true)
+			if err != nil {
+				return err
+			}
+			refused = append(refused, validate.CheckCollectionLimit(
+				collectionPIPs,
+				v3ResponseBytes(collectionPIPs, beforePIPCol.itemBytes, beforePIPCol.itemCount),
+				v3ResponseBytes(collectionPIPs, afterPIPCol.itemBytes, afterPIPCol.itemCount),
+				s.limits,
+				overallRemovalOnly,
+			)...)
+		}
+
+		if len(conflicts) > 0 {
+			return &conflictRefusal{errs: append(conflicts, refused...)}
+		}
+		if len(refused) > 0 {
+			return &refusal{refused}
+		}
+
+		// Apply writes.
+		setsChanged := len(policyDomains) > 0 && !setsSame
+		pipsChanged := len(pipDomains) > 0 && !pipsSame
+		if !setsChanged && !pipsChanged {
+			return nil
+		}
+		if setsChanged {
+			if len(removedSets) > 0 {
+				ids := make([]string, len(removedSets))
+				for i, r := range removedSets {
+					ids[i] = r.id
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM policy_sets WHERE tenant = $1 AND id::text = ANY($2)`,
+					tenant, ids); err != nil {
+					return fmt.Errorf("removing the policy sets: %w", err)
+				}
+			}
+			for i := range nextSets {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO policy_sets (tenant, id, status, type, domain, document)
+					VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+					tenant, nextSets[i].PolicySetID, statusActive, typeSimplified, nextSets[i].Domain, string(setDocs[i])); err != nil {
+					return fmt.Errorf("writing the policy set %s: %w", nextSets[i].PolicySetID, err)
+				}
+			}
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterSetCol); err != nil {
+				return err
+			}
+			if err := bumpRevision(ctx, tx, collectionPolicySets); err != nil {
+				return err
+			}
+		}
+		if pipsChanged {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM pips WHERE tenant = $1 AND domain = ANY($2)`,
+				tenant, pipDomains); err != nil {
+				return fmt.Errorf("removing the PIP declarations: %w", err)
+			}
+			for i := range incomingPIPs {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO pips (tenant, name, domain, document)
+					VALUES ($1, $2, $3, $4::jsonb)`,
+					tenant, incomingPIPs[i].Name, pipDomainCol(&incomingPIPs[i]), string(pipDocs[i])); err != nil {
+					return fmt.Errorf("writing the PIP declaration %q: %w", incomingPIPs[i].Name, err)
+				}
+			}
+			if err := updateTenantCollectionSize(ctx, tx, tenant, collectionFormV3PIPs, afterTenantPIPCol); err != nil {
+				return err
+			}
+			if err := updateCollectionSize(ctx, tx, collectionFormV3PIPs, afterPIPCol); err != nil {
+				return err
+			}
+			if err := bumpRevision(ctx, tx, collectionPIPs); err != nil {
+				return err
+			}
+		}
+		return updateAdminState(ctx, tx, afterTotal)
+	})
+	var cr *conflictRefusal
+	if errors.As(err, &cr) {
+		return cr.errs, nil, nil
+	}
+	return nil, errs, err
+}
+
+// sameValues reports whether the stored rows of removed match next and
+// nextDocs as a multiset of (lowercase SQL id, SQL domain, canonical document)
+// tuples.
+func sameValues(removed []storedSet, next []model.PolicySet, nextDocs [][]byte) bool {
+	if len(removed) != len(next) || len(next) != len(nextDocs) {
 		return false
 	}
 	a := make([]string, len(removed))
 	for i, r := range removed {
-		a[i] = string(r.canonical)
+		a[i] = strings.ToLower(r.id) + "\x00" + r.domain.String + "\x00" + string(r.canonical)
 	}
 	b := make([]string, len(next))
-	for i, n := range next {
-		b[i] = string(n)
+	for i := range next {
+		b[i] = strings.ToLower(next[i].PolicySetID) + "\x00" + next[i].Domain + "\x00" + string(nextDocs[i])
 	}
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)
-}
-
-func sets(rows []storedSet) []model.PolicySet {
-	out := make([]model.PolicySet, len(rows))
-	for i, r := range rows {
-		out[i] = r.set
-	}
-	return out
 }
 
 // policySets returns the policy sets of tenant, in the order of their IDs.
@@ -1507,6 +2530,8 @@ func (s *store) deletePIP(ctx context.Context, tenant, name string) error {
 type tenantDocument struct {
 	tenant string
 	name   string
+	status string
+	typ    string
 	domain sql.NullString
 	doc    []byte
 }
@@ -1557,7 +2582,7 @@ func (s *store) exported(ctx context.Context, collection, query string) (int64, 
 			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var d tenantDocument
-				if err := rows.Scan(&d.tenant, &d.name, &d.domain, &d.doc); err != nil {
+				if err := rows.Scan(&d.tenant, &d.name, &d.status, &d.typ, &d.domain, &d.doc); err != nil {
 					return fmt.Errorf("reading %s: %w", collection, err)
 				}
 				docs = append(docs, d)
@@ -1570,14 +2595,14 @@ func (s *store) exported(ctx context.Context, collection, query string) (int64, 
 // exportedPolicySets reads the ACTIVE top-level policy sets of every tenant, in
 // the byte order of the tenants and then the order of the IDs.
 func (s *store) exportedPolicySets(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionPolicySets, `SELECT tenant, ''::text, domain, document::text FROM policy_sets
+	return s.exported(ctx, collectionPolicySets, `SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets
 		WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
 }
 
 // exportedPIPs reads the PIP declarations of every tenant, in the byte order
 // of the tenants and then of the names.
 func (s *store) exportedPIPs(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionPIPs, `SELECT tenant, name, domain, document::text FROM pips
+	return s.exported(ctx, collectionPIPs, `SELECT tenant, name, ''::text, ''::text, domain, document::text FROM pips
 		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
 }
 
@@ -1597,8 +2622,8 @@ func computeUsageDelta(other, oldKind, newKind, beforeTotal validate.Usage) (bef
 	return beforeTenant, afterTenant, afterTotal
 }
 
-func planPolicySetsV3Size(ctx context.Context, tx *sql.Tx, tenant string,
-	beforeDocs, afterDocs [][]byte) (beforeCol, afterCol collectionSize, err error) {
+func planPolicySetsV3SizeWithSkip(ctx context.Context, tx *sql.Tx, tenant string,
+	beforeDocs, afterDocs [][]byte, skipOversizedRewrite bool) (beforeCol, afterCol collectionSize, err error) {
 	beforeCol, err = readCollectionSize(ctx, tx, collectionFormV3PolicySets)
 	if err != nil {
 		return collectionSize{}, collectionSize{}, err
@@ -1607,11 +2632,33 @@ func planPolicySetsV3Size(ctx context.Context, tx *sql.Tx, tenant string,
 	if err != nil {
 		return collectionSize{}, collectionSize{}, err
 	}
-	beforeV3, err := policySetsV3Size(beforeDocs, tid)
+	diffBefore, diffAfter := beforeDocs, afterDocs
+	if len(beforeDocs) > 0 && len(afterDocs) > 0 {
+		beforeCount := make(map[string]int, len(beforeDocs))
+		for _, doc := range beforeDocs {
+			beforeCount[string(doc)]++
+		}
+		diffAfter = make([][]byte, 0, len(afterDocs))
+		for _, doc := range afterDocs {
+			if beforeCount[string(doc)] > 0 {
+				beforeCount[string(doc)]--
+				continue
+			}
+			diffAfter = append(diffAfter, doc)
+		}
+		diffBefore = make([][]byte, 0, len(beforeDocs))
+		for _, doc := range beforeDocs {
+			if beforeCount[string(doc)] > 0 {
+				beforeCount[string(doc)]--
+				diffBefore = append(diffBefore, doc)
+			}
+		}
+	}
+	beforeV3, err := policySetsV3SizeForSizing(diffBefore, tid, false)
 	if err != nil {
 		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing replaced policy sets: %w", err)
 	}
-	afterV3, err := policySetsV3Size(afterDocs, tid)
+	afterV3, err := policySetsV3SizeForSizing(diffAfter, tid, skipOversizedRewrite)
 	if err != nil {
 		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing policy sets: %w", err)
 	}

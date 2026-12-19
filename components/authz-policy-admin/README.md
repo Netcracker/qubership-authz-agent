@@ -31,6 +31,9 @@ GET    /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 PUT    /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 POST   /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 DELETE /access/v1/simplifiedPolicies/domainPIPs/{domainName}
+
+GET    /access/v1/simplifiedPolicies/allDomains
+PUT    /access/v1/simplifiedPolicies/allDomains
 ```
 
 Each request reads and writes one tenant: the query parameter `tenant_id` where it is not empty, else the header
@@ -61,6 +64,19 @@ Each request reads and writes one tenant: the query parameter `tenant_id` where 
   PIPs, and policy sets untouched) and answers 200 with no body, or 404 with no body when the domain has none.
 - `GET .../domainPIPs/{domainName}` returns the declarations of the domain in the byte order of their names, or 404
   with no body when the domain has none.
+- `GET .../allDomains` exports simplified policies from every `SIMPLIFIED` policy set of the tenant (at any depth and
+  in any status, excluding `DEFAULT` sets) and domain-scoped PIP declarations (excluding domainless and
+  whitespace-only-domain PIPs) from one consistent snapshot. Empty sections are omitted (`{}` when none). An optional
+  `?domain=<name>` query parameter filters to one domain (blank or invalid values answer 400 with `errors: []`);
+  unfiltered export preserves domainless `SIMPLIFIED` policy sets with `domain` omitted. Candidate inspection and
+  response encoding are each capped at 24 MiB (`500` if exceeded).
+- `PUT .../allDomains` atomically replaces `ACTIVE` top-level `SIMPLIFIED` policy sets for domains listed in
+  `domainPolicies` and PIP declarations for domains listed in `domainPIPs`, leaving untouched domains, `DEFAULT` sets,
+  non-`ACTIVE` `SIMPLIFIED` sets, and domainless PIPs intact. Absent, `null`, or blank `domain` entries default to
+  `"default"`. The body must hold 1 to 50000 combined entries (exceeding 50000 answers 400 `LIMIT_EXCEEDED`). A PIP
+  name that collides with a PIP stored outside the domains listed in `domainPIPs` (or without a domain) rolls back the
+  transaction and answers 409 Conflict with an `Error` body carrying the conflicts and any independent errors. The
+  ADR-0112 R17 removal-only exemption applies across both arrays together.
 
 Before storing, the domain `PUT` and `POST` write routes replace non-space whitespace (`\n`, `\r`, `\t`, and other
 Unicode whitespace) with an ASCII space in string values, and validate every member's JSON type strictly without
@@ -116,7 +132,15 @@ These routes manage full policy sets (both `DEFAULT` and `SIMPLIFIED`) for one t
 POST   /access/v1/config/import
 GET    /access/v1/config/export
 POST   /access/v1/config/clear
+POST   /access/v1/policySets
+GET    /access/v1/policySets/{id}
+PATCH  /access/v1/policySets/{id}
+POST   /access/v1/policySets/{id}
 DELETE /access/v1/policySets/{id}
+PATCH  /access/v1/policySets/{id}/activate
+PATCH  /access/v1/policySets/{id}/deactivate
+PATCH  /access/v1/policySets/{id}/draft
+PATCH  /access/v1/policySets/{id}/archive
 ```
 
 - `POST /access/v1/config/import` takes a JSON array of policy sets (up to 10 MiB, `Content-Type: application/json`,
@@ -138,12 +162,30 @@ DELETE /access/v1/policySets/{id}
   `policySetId`, without `tenantId` and without role conversion (`[]` when none).
 - `POST /access/v1/config/clear` deletes every policy set of the tenant regardless of status or type while leaving PIP
   declarations untouched, and answers 200 with no body. It requires no request body and no `Content-Type` header.
+- `POST /access/v1/policySets` creates a top-level `DEFAULT` policy set without child `policies` or child `policySets`
+  (empty `[]` is preserved; non-empty arrays and `type: SIMPLIFIED` answer 400 `FORMAT_INVALID`). Absent or `null`
+  `status` defaults to `ACTIVE`; non-empty `domain` must satisfy `MaxDomainBytes` and domain format rules verbatim.
+  Answers 200 with the created policy set without `tenantId`.
+- `GET /access/v1/policySets/{id}` fetches a policy set by ID (top-level or nested, searching top-level rows first,
+  matched case-insensitively as a UUID) without mutating stored state, or answers 404 when absent.
+- `PATCH /access/v1/policySets/{id}` updates `name`, `status`, `target`, and/or `combiningAlgorithm` on a
+  non-`SIMPLIFIED` policy set (top-level or nested). Absent or `null` fields and `"name": ""` leave stored values
+  unchanged; `"target": ""` or whitespace-only answers 400 `FORMAT_INVALID`. Status transitions follow
+  `DRAFT <-> INACTIVE <-> ACTIVE <-> ARCHIVED`, with `DRAFT -> INACTIVE` requiring at least one direct policy holding at
+  least one rule. A no-op patch changes neither the database nor v3 revisions; a status-only change to a non-`ACTIVE`
+  status receives the ADR-0112 R17 exemption.
+- `POST /access/v1/policySets/{id}` appends a new child `DEFAULT` policy set (without child `policies` or `policySets`)
+  under parent `{id}` and answers 200 with the created child. A non-UUID `{id}` answers 404; a valid UUID absent from
+  the tenant answers 400 with `errors: []`; a `SIMPLIFIED` parent or ancestor answers 400 `FORMAT_INVALID`.
+- `PATCH /access/v1/policySets/{id}/{activate,deactivate,draft,archive}` transitions the policy set to `ACTIVE`,
+  `INACTIVE`, `DRAFT`, or `ARCHIVED` under the same lifecycle and `SIMPLIFIED` rules as
+  `PATCH /access/v1/policySets/{id}` without requiring a `Content-Type` header.
 - `DELETE /access/v1/policySets/{id}` deletes a top-level policy set or excises a nested policy set from its parent
   document (matching `id` case-insensitively as a UUID) and answers 200 with no body, or 404 with
   `{"message":"Policy set with id=<id> doesn't exist","errors":[]}` when absent.
 
 All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
-`POST /access/v1/config/import`.
+`POST /access/v1/config/import` and `/access/v1/policySets*`.
 A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
 by content, duplicate, tenant-size, installation, or v3 collection-response limits.
 
@@ -370,12 +412,15 @@ ADR-0112 R18, are defined in their owning ADRs):
 | --- | --- | --- | --- |
 | Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
 | Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/server/tenant.go`) | Maximum UTF-8 byte length of a selected `tenant_id` query parameter or `Tenant` header; longer selectors answer 400 `FORMAT_INVALID` |
-| Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter (longer names answer 400 with an empty `errors` array) or of a non-empty `domain` field in PIP import/replaceAll (longer names answer 400 `FORMAT_INVALID`) |
-| Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
+| Domain name length | `128 bytes` | `MaxDomainBytes` (`internal/model/body.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter or `?domain=` query parameter (longer names answer 400 with an empty `errors` array), or of a non-empty `domain` field in PIP import/replaceAll, `allDomains`, and `POST /access/v1/policySets*` (longer names answer 400 `FORMAT_INVALID`) |
+| Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array or object is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
+| All-domains upload entry count | `50000` | `maxAllDomainsUploadEntries` (`internal/model/body.go`) | Maximum combined number of entries across `domainPolicies` and `domainPIPs` in one `PUT /access/v1/simplifiedPolicies/allDomains` request (enforced before deduplication or R17 removal); larger bodies answer 400 `LIMIT_EXCEEDED` |
+| All-domains restore work budget | `24 MiB` | `maxAllDomainsRestoreWorkBytes` (`internal/server/handlers.go`) | Maximum candidate-rule inspection work budget for one `GET /access/v1/simplifiedPolicies/allDomains` request (counting all inspected candidates, including skipped rules); larger reads answer 500 |
+| All-domains export response budget | `24 MiB` | `maxAllDomainsExportBytes` (`internal/server/handlers.go`) | Maximum encoded JSON response size for one `GET /access/v1/simplifiedPolicies/allDomains` request; larger responses answer 500 |
 | PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
 | PIP JSONPath length | `256 characters` | `maxPIPJSONPathChars` (`internal/validate/pip.go`) | Maximum Unicode character length of `jsonPath` on a `GENERAL` `type: JSON` PIP declaration; longer expressions answer 400 `FORMAT_INVALID` |
 | PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
-| Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID ID that an error echoes in `element`: a simplified-policy `id` as sent, or a `policySetId`, `policyId`, or `ruleId` of `config/import` after trimming. A format error on a `config/import` element whose ID is longer, blank, or not a string names the nearest enclosing policy set or policy whose ID it can echo; a stored-value error (ADR-0112 R18) names only the top-level `policySetId`. An error with no ID to echo omits `element` and prefixes its text with `record <i>:` |
+| Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID ID that an error echoes in `element`: a simplified-policy `id` as sent, or a `policySetId`, `policyId`, or `ruleId` after trimming. A format error on a `config/import` element whose ID is longer, blank, or not a string names the nearest enclosing policy set or policy whose ID it can echo; a stored-value error (ADR-0112 R18) names only the top-level `policySetId`. An error with no ID to echo omits `element` and prefixes its text with `record <i>:` on array routes, `domainPolicies[<i>]:` or `domainPIPs[<i>]:` on `allDomains`, or no index prefix on single-object routes |
 | Error JSON path text length | `200 characters` | `maxPathText` (`internal/model/storable.go`) | Maximum character length of a JSON path echoed in `CheckStorable` error text; longer paths are truncated with `...` |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
@@ -398,9 +443,9 @@ When a platform access-control service is available (for example, in a
 production Netcracker environment), set `AUTHZ_PAP_CLIENT_SOURCE_URL` to point
 the agent at it directly.  `authz-policy-admin` is then not needed.
 
-`authz-policy-admin` implements only the subset of the API that the agent and
-its test suites use: the simplified-policy upload paths, the policy-set
-import/export/clear/delete paths, the PIP import/export/replaceAll/delete
-paths, and the v3 export paths.  It returns 405 on `PATCH` for `domainPIPs`, on
-`POST`/`PATCH`/`DELETE` for `domainPolicies`, and does not implement any other
-management or tenant-management surface.
+`authz-policy-admin` implements the subset of the API that the agent and its
+test suites use: the simplified-policy upload and `allDomains` paths, the
+policy-set import/export/clear/CRUD/lifecycle paths, the PIP
+import/export/replaceAll/delete paths, and the v3 export paths.  It returns 405
+on `PATCH` for `domainPIPs`, on `POST`/`PATCH`/`DELETE` for `domainPolicies`,
+and does not implement obligations, permissions, or tenant-management routes.

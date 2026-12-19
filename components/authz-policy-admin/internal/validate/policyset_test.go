@@ -436,3 +436,420 @@ func containsCode(codes []model.Code, want model.Code) bool {
 	}
 	return false
 }
+
+func TestPolicySets_BoundedFormMissingPIPsAndOversizedExpressions(t *testing.T) {
+	t.Run("shared 64-finding FormNotExecutable cap across AlwaysFails and VisitUnsupported with truncated labels", func(t *testing.T) {
+		// Build a root with 70 nested sets that each have an unsupported condition and long labels.
+		longDomain := strings.Repeat("d", 400)
+		longComp := strings.Repeat("c", 400)
+		longRes := strings.Repeat("r", 400)
+		var conds strings.Builder
+		for i := range 80 {
+			if i > 0 {
+				conds.WriteString(" OR ")
+			}
+			conds.WriteString("resource.a[:] == 'x'")
+		}
+		condStr := conds.String()
+		s := model.PolicySet{
+			PolicySetID:        "11111111-1111-4111-8111-111111111111",
+			Name:               "big",
+			Type:               "SIMPLIFIED",
+			Domain:             longDomain,
+			Component:          &longComp,
+			Status:             "ACTIVE",
+			Target:             strPtr("resourceType == '" + longRes + "'"),
+			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+			Policies: []model.Policy{{
+				PolicyID:           "22222222-2222-4222-8222-222222222222",
+				Name:               "p",
+				Target:             strPtr("operation == 'READ'"),
+				CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+				Rules: []model.Rule{{
+					RuleID:    "33333333-3333-4333-8333-333333333333",
+					RuleType:  "DEFAULT",
+					Target:    strPtr("subject.isM2M"),
+					Condition: &condStr,
+					Effect:    "ALLOW",
+				}},
+			}},
+		}
+		errs := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		formErrs := 0
+		for _, e := range errs {
+			if e.Code == model.FormNotExecutable {
+				formErrs++
+				if len(e.Text) > 1024 {
+					t.Errorf("FormNotExecutable text len = %d, want truncated labels", len(e.Text))
+				}
+			}
+		}
+		if formErrs != maxFormErrorsPerSet {
+			t.Errorf("FormNotExecutable count = %d, want %d", formErrs, maxFormErrorsPerSet)
+		}
+	})
+
+	t.Run("oversized ASCII expression skips parser without mutating input; valid multibyte <=65536 runes still parses", func(t *testing.T) {
+		hugeCond := strings.Repeat("a == 1 OR ", 10000) + "a == 1"
+		s := model.PolicySet{
+			PolicySetID:        "11111111-1111-4111-8111-111111111111",
+			Name:               "huge",
+			Type:               "DEFAULT",
+			Status:             "ACTIVE",
+			Target:             strPtr("true"),
+			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+			Policies: []model.Policy{{
+				PolicyID:           "22222222-2222-4222-8222-222222222222",
+				Name:               "p",
+				Target:             strPtr("true"),
+				CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+				Rules: []model.Rule{{
+					RuleID:    "33333333-3333-4333-8333-333333333333",
+					RuleType:  "DEFAULT",
+					Target:    strPtr("true"),
+					Condition: &hugeCond,
+					Effect:    "ALLOW",
+				}},
+			}},
+		}
+		origPtr := s.Policies[0].Rules[0].Condition
+		errs := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		if s.Policies[0].Rules[0].Condition != origPtr || *s.Policies[0].Rules[0].Condition != hugeCond {
+			t.Errorf("validate.PolicySets mutated caller's PolicySet condition")
+		}
+		hasLimit := false
+		for _, e := range errs {
+			if e.Code == model.LimitExceeded {
+				hasLimit = true
+			}
+		}
+		if !hasLimit {
+			t.Errorf("PolicySets(hugeCond) = %+v, want LIMIT_EXCEEDED", errs)
+		}
+
+		// 22000 3-byte UTF-8 runes (>64 KiB bytes, <=65536 runes) must still run FromRegular normally.
+		mbVal := strings.Repeat("\u4e2d", 22000)
+		mbCond := "resource.x == '" + mbVal + "'"
+		sMB := s
+		sMB.Policies = []model.Policy{{
+			PolicyID:           "22222222-2222-4222-8222-222222222222",
+			Name:               "p",
+			Target:             strPtr("true"),
+			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+			Rules: []model.Rule{{
+				RuleID:    "33333333-3333-4333-8333-333333333333",
+				RuleType:  "DEFAULT",
+				Target:    strPtr("true"),
+				Condition: &mbCond,
+				Effect:    "ALLOW",
+			}},
+		}}
+		if mbErrs := PolicySets("t1", []model.PolicySet{sMB}, nil, DefaultLimits); len(mbErrs) != 0 {
+			t.Errorf("PolicySets(22000 multibyte runes) = %+v, want no errors", mbErrs)
+		}
+	})
+
+	t.Run("rsqlPredicate with >64 distinct missing PIPs caps at 64", func(t *testing.T) {
+		var pred strings.Builder
+		for i := range 100 {
+			if i > 0 {
+				pred.WriteByte(';')
+			}
+			pred.WriteString("a==${subject.p")
+			pred.WriteString(itoa(i))
+			pred.WriteByte('}')
+		}
+		rsql := pred.String()
+		s := model.PolicySet{
+			PolicySetID:        "11111111-1111-4111-8111-111111111111",
+			Name:               "preds",
+			Type:               "DEFAULT",
+			Status:             "ACTIVE",
+			Target:             strPtr("true"),
+			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+			Policies: []model.Policy{{
+				PolicyID:           "22222222-2222-4222-8222-222222222222",
+				Name:               "p",
+				Target:             strPtr("true"),
+				CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+				Rules: []model.Rule{{
+					RuleID:        "33333333-3333-4333-8333-333333333333",
+					RuleType:      "DEFAULT",
+					Target:        strPtr("true"),
+					Condition:     strPtr("true"),
+					Effect:        "USE_FILTER_CONDITION",
+					RSQLPredicate: &rsql,
+				}},
+			}},
+		}
+		errs := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		if len(errs) != maxMissingPIPsPerSet {
+			t.Errorf("PolicySets(100 missing predicate PIPs) = %d errors, want %d", len(errs), maxMissingPIPsPerSet)
+		}
+	})
+}
+
+func TestPolicySets_OversizedExpressionThresholdAndNonMutation(t *testing.T) {
+	t.Run("expression at exact 65536-rune threshold is parsed normally", func(t *testing.T) {
+		prefix := "subject.atLimit == '"
+		expr := prefix + strings.Repeat("a", defaultMaxExprChars-len(prefix)-1) + "'"
+		s := validRegularSet("s-at-limit")
+		s.Policies[0].Rules[0].Condition = &expr
+
+		got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		if len(got) != 1 || got[0].Code != model.PIPNotDeclared || !strings.Contains(got[0].Text, `"subject.atLimit"`) {
+			t.Errorf("PolicySets(65536-rune expr) = %+v, want 1 PIP_NOT_DECLARED for subject.atLimit", got)
+		}
+	})
+
+	oversizedPrefix := "subject.oversized == '"
+	oversizedExpr := oversizedPrefix + strings.Repeat("a", defaultMaxExprChars-len(oversizedPrefix)) + "'"
+
+	slots := []struct {
+		name      string
+		build     func() model.PolicySet
+		slot      func(*model.PolicySet) **string
+		wantPlace string
+	}{
+		{
+			name: "root set target",
+			build: func() model.PolicySet {
+				s := validRegularSet("s-over-root")
+				expr := oversizedExpr
+				s.Target = &expr
+				s.Policies[0].Rules[0].Condition = strPtr("subject.kept == 'x'")
+				return s
+			},
+			slot:      func(s *model.PolicySet) **string { return &s.Target },
+			wantPlace: "policy set s-over-root target",
+		},
+		{
+			name: "second policy target",
+			build: func() model.PolicySet {
+				s := validRegularSet("s-over-pol")
+				s.Policies[0].Rules[0].Condition = strPtr("subject.kept == 'x'")
+				expr := oversizedExpr
+				s.Policies = append(s.Policies, model.Policy{
+					PolicyID:           "p-second",
+					Name:               "pol-second",
+					CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+					Target:             &expr,
+					Rules: []model.Rule{{
+						RuleID:    "r-second",
+						RuleType:  "DEFAULT",
+						Target:    strPtr("true"),
+						Condition: strPtr("true"),
+						Effect:    "ALLOW",
+					}},
+				})
+				return s
+			},
+			slot:      func(s *model.PolicySet) **string { return &s.Policies[1].Target },
+			wantPlace: "policy p-second target",
+		},
+		{
+			name: "second rule target",
+			build: func() model.PolicySet {
+				s := validRegularSet("s-over-rtarget")
+				s.Policies[0].Rules[0].Condition = strPtr("subject.kept == 'x'")
+				expr := oversizedExpr
+				s.Policies[0].Rules = append(s.Policies[0].Rules, model.Rule{
+					RuleID:    "r-second",
+					RuleType:  "DEFAULT",
+					Target:    &expr,
+					Condition: strPtr("true"),
+					Effect:    "ALLOW",
+				})
+				return s
+			},
+			slot:      func(s *model.PolicySet) **string { return &s.Policies[0].Rules[1].Target },
+			wantPlace: "rule r-second target",
+		},
+		{
+			name: "second rule condition",
+			build: func() model.PolicySet {
+				s := validRegularSet("s-over-rcond")
+				s.Policies[0].Rules[0].Condition = strPtr("subject.kept == 'x'")
+				expr := oversizedExpr
+				s.Policies[0].Rules = append(s.Policies[0].Rules, model.Rule{
+					RuleID:    "r-second",
+					RuleType:  "DEFAULT",
+					Target:    strPtr("true"),
+					Condition: &expr,
+					Effect:    "ALLOW",
+				})
+				return s
+			},
+			slot:      func(s *model.PolicySet) **string { return &s.Policies[0].Rules[1].Condition },
+			wantPlace: "rule r-second condition",
+		},
+		{
+			name: "second nested policy set target",
+			build: func() model.PolicySet {
+				s := validRegularSet("s-over-child")
+				s.Policies[0].Rules[0].Condition = strPtr("subject.kept == 'x'")
+				child0 := validRegularSet("s-child-0")
+				child1 := validRegularSet("s-child-1")
+				expr := oversizedExpr
+				child1.Target = &expr
+				s.PolicySets = []model.PolicySet{child0, child1}
+				return s
+			},
+			slot:      func(s *model.PolicySet) **string { return &s.PolicySets[1].Target },
+			wantPlace: "policy set s-child-1 target",
+		},
+	}
+
+	for _, tc := range slots {
+		t.Run("skips oversized "+tc.name+" without mutating caller input", func(t *testing.T) {
+			sets := []model.PolicySet{tc.build()}
+			slotPtr := tc.slot(&sets[0])
+			origPtr := *slotPtr
+
+			got := PolicySets("t1", sets, nil, DefaultLimits)
+			if *slotPtr != origPtr || **slotPtr != oversizedExpr {
+				t.Errorf("PolicySets(%s) mutated caller expression pointer or content", tc.name)
+			}
+			if len(got) != 2 ||
+				got[0].Code != model.PIPNotDeclared || !strings.Contains(got[0].Text, `"subject.kept"`) ||
+				got[1].Code != model.LimitExceeded || !strings.Contains(got[1].Text, tc.wantPlace) {
+				t.Errorf("PolicySets(%s) = %+v, want [PIP_NOT_DECLARED(subject.kept), LIMIT_EXCEEDED(%s)]", tc.name, got, tc.wantPlace)
+			}
+		})
+	}
+}
+
+func TestPolicySets_FormErrorCapSharedBetweenAlwaysFailsAndUnsupported(t *testing.T) {
+	t.Run("65 AlwaysFails children plus unsupported condition caps at 64", func(t *testing.T) {
+		root := validRegularSet("s-cap-af")
+		root.Policies[0].Rules[0].Condition = strPtr("resource.a[:] == 'x'")
+		root.PolicySets = make([]model.PolicySet, 65)
+		for i := range 65 {
+			child := validRegularSet("s-af-" + itoa(i))
+			child.Iterate = &model.Iterate{Foreach: "subject.roles", CombiningAlgorithm: "PERMIT_OVERRIDES"}
+			root.PolicySets[i] = child
+		}
+
+		got := PolicySets("t1", []model.PolicySet{root}, nil, DefaultLimits)
+		if len(got) != maxFormErrorsPerSet {
+			t.Fatalf("PolicySets(65 AlwaysFails + 1 unsupported) returned %d errors, want %d", len(got), maxFormErrorsPerSet)
+		}
+		for i, e := range got {
+			if e.Code != model.FormNotExecutable || !strings.Contains(e.Text, "nested policy set s-af-") {
+				t.Errorf("error[%d] = %+v, want FORM_NOT_EXECUTABLE from nested AlwaysFails child", i, e)
+			}
+		}
+	})
+
+	t.Run("10 AlwaysFails children plus 60 unsupported conditions share the 64-error cap", func(t *testing.T) {
+		var cond strings.Builder
+		for i := range 60 {
+			if i > 0 {
+				cond.WriteString(" OR ")
+			}
+			cond.WriteString("resource.a[:] == 'x'")
+		}
+		root := validRegularSet("s-cap-shared")
+		root.Policies[0].Rules[0].Condition = strPtr(cond.String())
+		root.PolicySets = make([]model.PolicySet, 10)
+		for i := range 10 {
+			child := validRegularSet("s-af-" + itoa(i))
+			child.Iterate = &model.Iterate{Foreach: "subject.roles", CombiningAlgorithm: "PERMIT_OVERRIDES"}
+			root.PolicySets[i] = child
+		}
+
+		got := PolicySets("t1", []model.PolicySet{root}, nil, DefaultLimits)
+		if len(got) != maxFormErrorsPerSet {
+			t.Fatalf("PolicySets(10 AlwaysFails + 60 unsupported) returned %d errors, want %d", len(got), maxFormErrorsPerSet)
+		}
+		alwaysFailsCount := 0
+		for _, e := range got {
+			if e.Code != model.FormNotExecutable {
+				t.Errorf("unexpected error code %s (%+v), want FORM_NOT_EXECUTABLE", e.Code, e)
+			}
+			if strings.Contains(e.Text, "nested policy set s-af-") {
+				alwaysFailsCount++
+			}
+		}
+		if alwaysFailsCount != 10 {
+			t.Errorf("AlwaysFails error count = %d, want 10 (with 54 remaining for VisitUnsupported)", alwaysFailsCount)
+		}
+	})
+}
+
+func TestPolicySets_MissingPIPsEdgeCasesAndCap(t *testing.T) {
+	t.Run("nil targets and conditions are accepted", func(t *testing.T) {
+		s := model.PolicySet{
+			PolicySetID:        "s-nil-exprs",
+			Name:               "nil-exprs",
+			Status:             "ACTIVE",
+			Type:               "REGULAR",
+			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+			Policies: []model.Policy{{
+				PolicyID:           "p-nil",
+				Name:               "pol-nil",
+				CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+				Rules: []model.Rule{{
+					RuleID:   "r-nil",
+					RuleType: "DEFAULT",
+					Effect:   "ALLOW",
+				}},
+			}},
+		}
+		if got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits); len(got) != 0 {
+			t.Errorf("PolicySets(nil targets/conditions) = %+v, want none", got)
+		}
+	})
+
+	t.Run("condition caps missing PIPs at 64 even across two operands of the 64th comparison", func(t *testing.T) {
+		var cond strings.Builder
+		for i := range 63 {
+			if i > 0 {
+				cond.WriteString(" AND ")
+			}
+			cond.WriteString("subject.c")
+			cond.WriteString(itoa(i))
+			cond.WriteString(" == 'x'")
+		}
+		cond.WriteString(" AND subject.c63 == subject.c64")
+
+		s := validRegularSet("s-cond-cap")
+		s.Policies[0].Rules[0].Condition = strPtr(cond.String())
+
+		got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		if len(got) != maxMissingPIPsPerSet {
+			t.Fatalf("PolicySets(65 condition PIPs) returned %d errors, want %d", len(got), maxMissingPIPsPerSet)
+		}
+		for i, e := range got {
+			if e.Code != model.PIPNotDeclared {
+				t.Errorf("error[%d] = %+v, want PIP_NOT_DECLARED", i, e)
+			}
+		}
+	})
+
+	t.Run("iterate permissionScope is not added after set target already reaches 64 missing PIPs", func(t *testing.T) {
+		var target strings.Builder
+		for i := range 64 {
+			if i > 0 {
+				target.WriteString(" AND ")
+			}
+			target.WriteString("subject.p")
+			target.WriteString(itoa(i))
+			target.WriteString(" == 'x'")
+		}
+
+		s := validRegularSet("s-iter-cap")
+		s.Target = strPtr(target.String())
+		s.Iterate = &model.Iterate{Foreach: "subject.permissionScope", CombiningAlgorithm: "PERMIT_OVERRIDES"}
+
+		got := PolicySets("t1", []model.PolicySet{s}, nil, DefaultLimits)
+		if len(got) != maxMissingPIPsPerSet {
+			t.Fatalf("PolicySets(64 target PIPs + iterate) returned %d errors, want %d", len(got), maxMissingPIPsPerSet)
+		}
+		for i, e := range got {
+			if e.Code != model.PIPNotDeclared || strings.Contains(e.Text, "subject.permissionScope") {
+				t.Errorf("error[%d] = %+v, want PIP_NOT_DECLARED without subject.permissionScope", i, e)
+			}
+		}
+	})
+}

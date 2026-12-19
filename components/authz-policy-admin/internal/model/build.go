@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"authz-agent/components/authz-policy-admin/internal/roleform"
 )
@@ -73,6 +74,45 @@ const (
 // rule IDs derived for it equal those of an earlier record that was not
 // skipped; a record with an id is never skipped.
 func Build(domain string, records []Record) ([]PolicySet, []Error) {
+	origIdx := make([]int, len(records))
+	for i := range origIdx {
+		origIdx[i] = i
+	}
+	return buildDomain(domain, records, origIdx, "records", false, map[string]int{}, map[string]int{}, map[string]int{})
+}
+
+// BuildAllDomains builds the policy sets for each domain present in records,
+// returning sets grouped by domain, the domains in first-seen order, and any
+// intra-domain or cross-domain [DuplicateElement] errors citing original
+// domainPolicies[<i>] indices. Unlike [Build], built sets are still returned
+// alongside dupErrs so the store can evaluate ADR-0112 R17 removal-only
+// eligibility before refusing duplicates.
+func BuildAllDomains(records []DomainRecord) (byDomain map[string][]PolicySet, domains []string, dupErrs []Error) {
+	if len(records) == 0 {
+		return nil, nil, nil
+	}
+	groupedRecs := map[string][]Record{}
+	groupedIdx := map[string][]int{}
+	for i := range records {
+		d := records[i].Domain
+		if _, seen := groupedRecs[d]; !seen {
+			domains = append(domains, d)
+		}
+		groupedRecs[d] = append(groupedRecs[d], records[i].Record)
+		groupedIdx[d] = append(groupedIdx[d], i)
+	}
+	byDomain = make(map[string][]PolicySet, len(domains))
+	firstSet, firstPolicy, firstRule := map[string]int{}, map[string]int{}, map[string]int{}
+	for _, d := range domains {
+		sets, errs := buildDomain(d, groupedRecs[d], groupedIdx[d], "domainPolicies", true, firstSet, firstPolicy, firstRule)
+		byDomain[d] = sets
+		dupErrs = append(dupErrs, errs...)
+	}
+	return byDomain, domains, dupErrs
+}
+
+func buildDomain(domain string, records []Record, origIdx []int, label string, keepOnDup bool,
+	firstSet, firstPolicy, firstRule map[string]int) ([]PolicySet, []Error) {
 	var sets []*PolicySet
 	setOf := map[[2]string]*PolicySet{}
 	// lastPolicy maps a set and a target to the index of the last policy of
@@ -80,16 +120,21 @@ func Build(domain string, records []Record) ([]PolicySet, []Error) {
 	lastPolicy := map[*PolicySet]map[string]int{}
 	seen := map[[3]string]bool{}
 	var errs []Error
-	firstSet, firstPolicy, firstRule := map[string]int{}, map[string]int{}, map[string]int{}
-	claim := func(first map[string]int, id string, record int, what string) {
+	claim := func(first map[string]int, id string, recIdx int, what string) {
 		if f, ok := first[id]; ok {
-			errs = append(errs, Error{Code: DuplicateElement, Element: id, Record: record,
-				Text: fmt.Sprintf("records %d and %d build two %s with this id", f, record, what)})
+			var text string
+			if label == "records" {
+				text = fmt.Sprintf("records %d and %d build two %s with this id", f, recIdx, what)
+			} else {
+				text = fmt.Sprintf("%s[%d] and %s[%d] build two %s with this id", label, f, label, recIdx, what)
+			}
+			errs = append(errs, Error{Code: DuplicateElement, Element: id, Record: recIdx, Text: text})
 			return
 		}
-		first[id] = record
+		first[id] = recIdx
 	}
 	for i := range records {
+		recIdx := origIdx[i]
 		r := &records[i]
 		setID, policyID, ruleID := derive(domain, r)
 		if r.ID != nil {
@@ -128,7 +173,7 @@ func Build(domain string, records []Record) ([]PolicySet, []Error) {
 			setOf[key] = set
 			sets = append(sets, set)
 			lastPolicy[set] = map[string]int{}
-			claim(firstSet, setID, i, "policy sets")
+			claim(firstSet, setID, recIdx, "policy sets")
 		}
 		p, found := lastPolicy[set][operationTarget+r.Operation+"'"]
 		if !found {
@@ -145,21 +190,21 @@ func Build(domain string, records []Record) ([]PolicySet, []Error) {
 			})
 			p = len(set.Policies) - 1
 			lastPolicy[set][*t] = p
-			claim(firstPolicy, policyID, i, "policies")
+			claim(firstPolicy, policyID, recIdx, "policies")
 		}
 		rule := rule(r)
 		rule.RuleID = ruleID
 		set.Policies[p].Rules = append(set.Policies[p].Rules, rule)
-		claim(firstRule, ruleID, i, "rules")
+		claim(firstRule, ruleID, recIdx, "rules")
 	}
-	if errs != nil {
+	if errs != nil && !keepOnDup {
 		return nil, errs
 	}
 	out := make([]PolicySet, len(sets))
 	for i, s := range sets {
 		out[i] = *s
 	}
-	return out, nil
+	return out, errs
 }
 
 // derive returns the set, policy, and rule IDs derived for r, as the doc
@@ -217,30 +262,76 @@ func target(prefix, value string) *string {
 // rule returns the rule that r gives, without its ID.
 func rule(r *Record) Rule {
 	m2m := r.AllowM2MAccess != nil && *r.AllowM2MAccess
-	var roles, accounts []string
+	roleCount := 0
 	for _, v := range r.Roles {
-		if v = trimBlanks(v); v == roleM2M {
+		if trimBlanks(v) == roleM2M {
 			m2m = true
 		} else {
-			roles = append(roles, v)
+			roleCount++
 		}
 	}
-	for _, v := range r.ServiceAccounts {
-		accounts = append(accounts, trimBlanks(v))
-	}
-	var terms []string
+	var sb strings.Builder
+	var headSpaces [3]int
+	nHeadSpaces := 0
+	hasTerm := false
 	if m2m {
-		terms = append(terms, isM2MTerm)
+		sb.WriteString(isM2MTerm)
+		hasTerm = true
 	}
-	if len(roles) > 0 {
-		terms = append(terms, rolesAnyTerm+quoted(roles))
+	if roleCount > 0 {
+		if hasTerm {
+			headSpaces[nHeadSpaces] = sb.Len()
+			nHeadSpaces++
+			sb.WriteString(" OR ")
+		}
+		sb.WriteString(rolesAnyTerm)
+		headSpaces[nHeadSpaces] = sb.Len() - len(" CONTAINS ANY ")
+		nHeadSpaces++
+		sb.WriteByte('\'')
+		wroteRole := false
+		for _, v := range r.Roles {
+			tv := trimBlanks(v)
+			if tv == roleM2M {
+				continue
+			}
+			if wroteRole {
+				sb.WriteString("','")
+			}
+			sb.WriteString(tv)
+			wroteRole = true
+		}
+		sb.WriteByte('\'')
+		hasTerm = true
 	}
-	if len(accounts) > 0 {
-		terms = append(terms, serviceAccountsTerm+quoted(accounts))
+	if len(r.ServiceAccounts) > 0 {
+		if hasTerm {
+			if nHeadSpaces == 0 {
+				headSpaces[nHeadSpaces] = sb.Len()
+				nHeadSpaces++
+			}
+			sb.WriteString(" OR ")
+		}
+		sb.WriteString(serviceAccountsTerm)
+		headSpaces[nHeadSpaces] = sb.Len() - len(" IN ")
+		nHeadSpaces++
+		sb.WriteByte('\'')
+		for i, v := range r.ServiceAccounts {
+			if i > 0 {
+				sb.WriteString("','")
+			}
+			sb.WriteString(trimBlanks(v))
+		}
+		sb.WriteByte('\'')
+		hasTerm = true
 	}
 	t := targetTrue
-	if len(terms) > 0 {
-		t = roleform.ToStored(strings.Join(terms, " OR "))
+	if hasTerm {
+		rawTarget := sb.String()
+		if utf8.RuneCountInString(rawTarget) <= MaxExprCharsForSizing {
+			t = roleform.ToStored(rawTarget)
+		} else {
+			t = buildOversizedStoredTarget(rawTarget, headSpaces[:nHeadSpaces], m2m, r.Roles, r.ServiceAccounts)
+		}
 	}
 	condition := targetTrue
 	if r.Condition != nil && trimBlanks(*r.Condition) != "" {
@@ -265,12 +356,182 @@ func rule(r *Record) Rule {
 	}
 }
 
-// quoted returns values in quotes, joined with ",".
-func quoted(values []string) string {
-	return "'" + strings.Join(values, "','") + "'"
-}
-
 // trimBlanks removes the characters up to U+0020 from both ends of s.
 func trimBlanks(s string) string {
 	return strings.TrimFunc(s, func(c rune) bool { return c <= ' ' })
+}
+
+// buildOversizedStoredTarget produces the exact [roleform.ToStored] stored
+// form for an oversized simplified rule target in O(L) time and linear memory
+// without invoking the full ADR-0090 parser (whose scanner tables would expand
+// an oversized upload by ~24x). HTTP [ReadPolicies] forbids single quotes in
+// roles and service accounts; any single quote or exposed ']' that would make
+// ADR-0090 parsing fail returns rawTarget unchanged.
+func buildOversizedStoredTarget(rawTarget string, rawHeadSpaces []int, m2m bool, rawRoles, rawSAs []string) string {
+	if hasSwallowedBracketAt(rawTarget, rawHeadSpaces) {
+		return rawTarget
+	}
+	var accounts, others []string
+	for _, v := range rawRoles {
+		tv := trimBlanks(v)
+		if tv == roleM2M {
+			m2m = true
+			continue
+		}
+		if strings.IndexByte(tv, '\'') >= 0 {
+			return rawTarget
+		}
+		if acc, ok := serviceAccountRoleName(tv); ok {
+			accounts = append(accounts, acc)
+		} else {
+			others = append(others, tv)
+		}
+	}
+	if len(accounts) == 0 {
+		return rawTarget
+	}
+	var trimmedSAs []string
+	if len(rawSAs) > 0 {
+		trimmedSAs = make([]string, len(rawSAs))
+		for i, v := range rawSAs {
+			tv := trimBlanks(v)
+			if strings.IndexByte(tv, '\'') >= 0 {
+				return rawTarget
+			}
+			trimmedSAs[i] = tv
+		}
+	}
+
+	type disjunct struct {
+		text       string
+		spaceAfter int // offset of the space immediately following the attribute name, or -1 if none
+	}
+	var parts []disjunct
+	addPart := func(text string, spaceAfter int) {
+		for _, p := range parts {
+			if p.text == text {
+				return
+			}
+		}
+		parts = append(parts, disjunct{text: text, spaceAfter: spaceAfter})
+	}
+	if m2m {
+		addPart(isM2MTerm, -1)
+	}
+	if len(accounts) == 1 {
+		addPart("subject.serviceAccount EQUALS '"+accounts[0]+"'", len("subject.serviceAccount"))
+		addPart("subject.roles CONTAINS 'ROLE_"+accounts[0]+"'", len("subject.roles"))
+	} else {
+		var saBuf, roleBuf strings.Builder
+		saBuf.WriteString(serviceAccountsTerm)
+		saBuf.WriteByte('\'')
+		roleBuf.WriteString(rolesAnyTerm)
+		roleBuf.WriteByte('\'')
+		for i, a := range accounts {
+			if i > 0 {
+				saBuf.WriteString("','")
+				roleBuf.WriteString("','")
+			}
+			saBuf.WriteString(a)
+			roleBuf.WriteString("ROLE_")
+			roleBuf.WriteString(a)
+		}
+		saBuf.WriteByte('\'')
+		roleBuf.WriteByte('\'')
+		addPart(saBuf.String(), len("subject.serviceAccount"))
+		addPart(roleBuf.String(), len("subject.roles"))
+	}
+	if len(others) > 0 {
+		var b strings.Builder
+		b.WriteString(rolesAnyTerm)
+		b.WriteByte('\'')
+		for i, o := range others {
+			if i > 0 {
+				b.WriteString("','")
+			}
+			b.WriteString(o)
+		}
+		b.WriteByte('\'')
+		addPart(b.String(), len("subject.roles"))
+	}
+	if len(trimmedSAs) > 0 {
+		var b strings.Builder
+		b.WriteString(serviceAccountsTerm)
+		b.WriteByte('\'')
+		for i, sa := range trimmedSAs {
+			if i > 0 {
+				b.WriteString("','")
+			}
+			b.WriteString(sa)
+		}
+		b.WriteByte('\'')
+		addPart(b.String(), len("subject.serviceAccount"))
+	}
+
+	var out strings.Builder
+	var candSpaces [6]int
+	nCandSpaces := 0
+	for i, p := range parts {
+		if i > 0 {
+			out.WriteString(" OR ")
+		}
+		base := out.Len()
+		out.WriteString(p.text)
+		if p.spaceAfter >= 0 {
+			candSpaces[nCandSpaces] = base + p.spaceAfter
+			nCandSpaces++
+		} else if i+1 < len(parts) {
+			// subject.isM2M followed by " OR ..."
+			candSpaces[nCandSpaces] = out.Len()
+			nCandSpaces++
+		}
+	}
+	cand := out.String()
+	if hasSwallowedBracketAt(cand, candSpaces[:nCandSpaces]) {
+		return rawTarget
+	}
+	return cand
+}
+
+func serviceAccountRoleName(role string) (string, bool) {
+	const prefix = "ROLE_"
+	if !strings.HasPrefix(role, prefix) || len(role) <= len(prefix) {
+		return "", false
+	}
+	for i := len(prefix); i < len(role); i++ {
+		c := role[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return "", false
+		}
+	}
+	return role[len(prefix):], true
+}
+
+// hasSwallowedBracketAt mirrors policyir.attrScanner.tokenLen on each space
+// position following a disjunct-head attribute token: if scanning forward over
+// isLegacyAttrChar(c) || c == ' ' reaches ']', ADR-0090 lexing swallows the
+// expression through ']' and ParseConditionSpans fails.
+func hasSwallowedBracketAt(s string, spacePositions []int) bool {
+	for _, pos := range spacePositions {
+		j := pos
+		for j < len(s) && (isLegacyAttrChar(s[j]) || s[j] == ' ') {
+			j++
+		}
+		if j < len(s) && s[j] == ']' {
+			return true
+		}
+	}
+	return false
+}
+
+// isLegacyAttrChar matches internal/policyir/token.go:isAttrChar.
+func isLegacyAttrChar(c byte) bool {
+	if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+		return true
+	}
+	switch c {
+	case '$', '@', ',', ':', '?', '*', '(', '=', ')', '-', '.', '~', '>', '<', '/', '&', '|', '!', '\'':
+		return true
+	}
+	return false
 }

@@ -17,6 +17,7 @@ package model
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -834,5 +835,597 @@ func TestReadPolicySets_NestedObjectFieldErrorPrefixes(t *testing.T) {
 		if errs[i].Element != w.elem || errs[i].Text != w.text {
 			t.Errorf("errs[%d] = %+v, want element %q text %q", i, errs[i], w.elem, w.text)
 		}
+	}
+}
+
+func TestReadPolicySetObject(t *testing.T) {
+	t.Run("minimal object defaults status ACTIVE and generates UUID", func(t *testing.T) {
+		got, errs := ReadPolicySetObject([]byte(`{"name":"root\t1","unknownKey":1}`))
+		if len(errs) > 0 {
+			t.Fatalf("ReadPolicySetObject(minimal) errs = %+v, want none", errs)
+		}
+		if !IsUUID(got.PolicySetID) || got.Status != "ACTIVE" || got.Type != "DEFAULT" ||
+			got.CombiningAlgorithm != "DENY_UNLESS_PERMIT" || got.Name != "root 1" ||
+			got.Target == nil || *got.Target != "true" {
+			t.Errorf("ReadPolicySetObject(minimal) = %+v, unexpected defaults", got)
+		}
+		if got.Policies != nil || got.PolicySets != nil {
+			t.Errorf("absent child arrays = (%v, %v), want (nil, nil)", got.Policies, got.PolicySets)
+		}
+	})
+
+	t.Run("preserves explicit status and empty child arrays while omitting null arrays", func(t *testing.T) {
+		got, errs := ReadPolicySetObject([]byte(`{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","status":"DRAFT","domain":"billing","policies":[],"policySets":null}`))
+		if len(errs) > 0 {
+			t.Fatalf("ReadPolicySetObject() errs = %+v, want none", errs)
+		}
+		if got.PolicySetID != "aaaaaaaa-0000-0000-0000-000000000001" || got.Status != "DRAFT" || got.Domain != "billing" {
+			t.Errorf("ReadPolicySetObject() = %+v", got)
+		}
+		if got.Policies == nil || len(got.Policies) != 0 || got.PolicySets != nil {
+			t.Errorf("child slices = (policies=%v, policySets=%v), want ([], nil)", got.Policies, got.PolicySets)
+		}
+	})
+
+	t.Run("refuses SIMPLIFIED, non-empty child arrays, invalid domain, and never leaks generated UUID", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			body     string
+			wantElem string
+			wantSub  string
+		}{
+			{"SIMPLIFIED type", `{"type":"SIMPLIFIED"}`, "", "SIMPLIFIED"},
+			{"non-empty policies", `{"policies":[1,2,3]}`, "", "must not contain child entities"},
+			{"non-empty policySets", `{"policySets":[{}]}`, "", "must not contain child entities"},
+			{"large numeric policies array checked without decoding", `{"policies":[` + strings.Repeat("1,", 5000) + `1]}`, "", "must not contain child entities"},
+			{"non-array policies", `{"policies":{}}`, "", "policies must be a JSON array"},
+			{"domain over 128 bytes", `{"domain":"` + strings.Repeat("d", MaxDomainBytes+1) + `"}`, "", "domain must be"},
+			{"domain with slash", `{"domain":"a/b"}`, "", "domain must be"},
+			{"domain with control char", `{"domain":"a\nb"}`, "", "domain must be"},
+			{"invalid status attributes explicit policySetId", `{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","status":"BOGUS"}`, "aaaaaaaa-0000-0000-0000-000000000001", "status"},
+			{"non-object body", `[]`, "", "not a JSON object"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, errs := ReadPolicySetObject([]byte(tc.body))
+				if len(errs) == 0 || got.PolicySetID != "" {
+					t.Fatalf("ReadPolicySetObject(%s) = (%+v, %+v), want error", tc.name, got, errs)
+				}
+				if errs[0].Code != FormatInvalid || errs[0].Record != -1 || errs[0].Element != tc.wantElem ||
+					!strings.Contains(errs[0].Text, tc.wantSub) || strings.HasPrefix(errs[0].Text, "record -1:") {
+					t.Errorf("ReadPolicySetObject(%s) err[0] = %+v, want FORMAT_INVALID Record=-1 Element=%q containing %q",
+						tc.name, errs[0], tc.wantElem, tc.wantSub)
+				}
+			})
+		}
+	})
+}
+
+func TestReadPolicySetPatch(t *testing.T) {
+	const tid = "aaaaaaaa-0000-0000-0000-000000000001"
+	t.Run("valid fields, unknown dropped, empty name ignored, spaces name preserved, null target ignored", func(t *testing.T) {
+		p1, errs := ReadPolicySetPatch([]byte(`{"name":"","target":null,"status":"INACTIVE","combiningAlgorithm":"PERMIT_OVERRIDES","extra":1}`), tid)
+		if len(errs) > 0 {
+			t.Fatalf("ReadPolicySetPatch() errs = %+v", errs)
+		}
+		want1 := PolicySetPatch{Status: "INACTIVE", CombiningAlgorithm: "PERMIT_OVERRIDES"}
+		if p1 != want1 {
+			t.Errorf("ReadPolicySetPatch() = %+v, want %+v", p1, want1)
+		}
+		p2, errs := ReadPolicySetPatch([]byte(`{"name":" \t ","target":"x == 1"}`), tid)
+		if len(errs) > 0 {
+			t.Fatalf("ReadPolicySetPatch(spaces name) errs = %+v", errs)
+		}
+		if p2.Name != "   " || p2.Target != "x == 1" {
+			t.Errorf("ReadPolicySetPatch(spaces name) = %+v, want Name=\"   \" Target=\"x == 1\"", p2)
+		}
+	})
+
+	t.Run("field errors attribute targetID while whole-body errors are anonymous", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantElem string
+			wantSub  string
+		}{
+			{"empty target", `{"target":""}`, tid, "target must not be blank"},
+			{"whitespace target", `{"target":" \t\n "}`, tid, "target must not be blank"},
+			{"invalid status", `{"status":"UNKNOWN"}`, tid, "status"},
+			{"invalid combiningAlgorithm", `{"combiningAlgorithm":"BAD"}`, tid, "combiningAlgorithm"},
+			{"non-string name", `{"name":123}`, tid, "name must be a string"},
+			{"non-object array", `[]`, "", "not a JSON object"},
+			{"malformed JSON", `{"a":}`, "", "not valid JSON"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, errs := ReadPolicySetPatch([]byte(tc.body), tid)
+				if len(errs) == 0 || errs[0].Code != FormatInvalid || errs[0].Record != -1 ||
+					errs[0].Element != tc.wantElem || !strings.Contains(errs[0].Text, tc.wantSub) ||
+					strings.HasPrefix(errs[0].Text, "record -1:") {
+					t.Errorf("ReadPolicySetPatch(%s) = %+v, want FORMAT_INVALID Element=%q containing %q",
+						tc.name, errs, tc.wantElem, tc.wantSub)
+				}
+			})
+		}
+	})
+}
+
+func TestValidateStatusTransition_MatrixAndDraftRules(t *testing.T) {
+	withRule := &PolicySet{
+		PolicySetID: "s1",
+		Policies:    []Policy{{PolicyID: "p1", Rules: []Rule{{RuleID: "r1", Effect: "ALLOW"}}}},
+	}
+	validPairs := map[[2]string]bool{
+		{"DRAFT", "DRAFT"}:       true,
+		{"DRAFT", "INACTIVE"}:    true,
+		{"INACTIVE", "DRAFT"}:    true,
+		{"INACTIVE", "INACTIVE"}: true,
+		{"INACTIVE", "ACTIVE"}:   true,
+		{"ACTIVE", "INACTIVE"}:   true,
+		{"ACTIVE", "ACTIVE"}:     true,
+		{"ACTIVE", "ARCHIVED"}:   true,
+		{"ARCHIVED", "ACTIVE"}:   true,
+		{"ARCHIVED", "ARCHIVED"}: true,
+	}
+	for _, oldSt := range validStatuses {
+		for _, newSt := range validStatuses {
+			s := *withRule
+			s.Status = oldSt
+			err := ValidateStatusTransition(&s, newSt)
+			wantOK := validPairs[[2]string{oldSt, newSt}]
+			if (err == nil) != wantOK {
+				t.Errorf("ValidateStatusTransition(%s -> %s) = %v, wantOK %t", oldSt, newSt, err, wantOK)
+			}
+		}
+	}
+
+	// DRAFT -> INACTIVE checks direct policies only.
+	noPolicies := &PolicySet{PolicySetID: "s-nop", Status: "DRAFT"}
+	if err := ValidateStatusTransition(noPolicies, "INACTIVE"); err == nil || !strings.Contains(err.Text, "no policies") {
+		t.Errorf("ValidateStatusTransition(0 policies) = %v, want 'no policies'", err)
+	}
+	emptyPolicy := &PolicySet{PolicySetID: "s-nor", Status: "DRAFT", Policies: []Policy{{PolicyID: "p1"}}}
+	if err := ValidateStatusTransition(emptyPolicy, "INACTIVE"); err == nil || !strings.Contains(err.Text, "no rules") {
+		t.Errorf("ValidateStatusTransition(0 rules) = %v, want 'no rules'", err)
+	}
+	onlyNestedRules := &PolicySet{
+		PolicySetID: "s-nested",
+		Status:      "DRAFT",
+		PolicySets:  []PolicySet{{PolicySetID: "child", Policies: []Policy{{PolicyID: "p1", Rules: []Rule{{RuleID: "r1"}}}}}},
+	}
+	if err := ValidateStatusTransition(onlyNestedRules, "INACTIVE"); err == nil || !strings.Contains(err.Text, "no policies") {
+		t.Errorf("ValidateStatusTransition(only nested rules) = %v, want 'no policies'", err)
+	}
+}
+
+func TestTreeHelpers_FindAppendPatchAndCaseInsensitiveNormalization(t *testing.T) {
+	const sharedID = "aaaaaaaa-0000-0000-0000-000000000001"
+	const otherRoot = "00000000-0000-0000-0000-000000000001"
+
+	// Top-level-first precedence when nested set under earlier root shares ID with top-level set.
+	all := []PolicySet{
+		{
+			PolicySetID: otherRoot,
+			Name:        "outer",
+			Status:      "ACTIVE",
+			Type:        "DEFAULT",
+			PolicySets:  []PolicySet{{PolicySetID: strings.ToUpper(sharedID), Name: "nested-copy", Status: "ACTIVE", Type: "DEFAULT"}},
+		},
+		{
+			PolicySetID: strings.ToUpper(sharedID),
+			Name:        "top-level-copy",
+			Status:      "DRAFT",
+			Type:        "DEFAULT",
+		},
+	}
+	gotFound, ok := FindPolicySet(all, sharedID)
+	if !ok || gotFound.Name != "top-level-copy" {
+		t.Errorf("FindPolicySet(sharedID) = (%q, %t), want (top-level-copy, true)", gotFound.Name, ok)
+	}
+	statuses := CollectSetStatuses(all)
+	if statuses[sharedID] != "DRAFT" {
+		t.Errorf("CollectSetStatuses[sharedID] = %q, want DRAFT (top-level precedence)", statuses[sharedID])
+	}
+
+	// Case-insensitive ExcisePolicySets, ResolveImportStatuses, FindStoredSimplifiedSetIDs.
+	excisedRoot, excised := ExcisePolicySets(&all[0], map[string]bool{sharedID: true})
+	if len(excised) != 1 || len(excisedRoot.PolicySets) != 0 {
+		t.Errorf("ExcisePolicySets(uppercase nested) = (kept=%d, excised=%d), want (0, 1)", len(excisedRoot.PolicySets), len(excised))
+	}
+	inc := []PolicySet{{PolicySetID: sharedID}}
+	ResolveImportStatuses(inc, statuses)
+	if inc[0].Status != "DRAFT" {
+		t.Errorf("ResolveImportStatuses() status = %q, want DRAFT", inc[0].Status)
+	}
+	simpStored := []PolicySet{{PolicySetID: strings.ToUpper(sharedID), Type: "SIMPLIFIED"}}
+	if simpErrs := FindStoredSimplifiedSetIDs([]PolicySet{{PolicySetID: sharedID}}, simpStored); len(simpErrs) != 1 {
+		t.Errorf("FindStoredSimplifiedSetIDs(uppercase stored) = %+v, want 1 error", simpErrs)
+	}
+
+	// AppendChildPolicySet and ApplyPolicySetPatch: nested depth-2/3, SIMPLIFIED ancestor, no-op, non-mutation.
+	tgt := "true"
+	root := PolicySet{
+		PolicySetID:        strings.ToUpper(otherRoot),
+		Name:               "root",
+		Status:             "ACTIVE",
+		Type:               "DEFAULT",
+		Domain:             "dom",
+		Target:             &tgt,
+		CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+		Unknown:            map[string]json.RawMessage{"k": json.RawMessage(`1`)},
+		PolicySets: []PolicySet{{
+			PolicySetID:        strings.ToUpper(sharedID),
+			Name:               "child",
+			Status:             "ACTIVE",
+			Type:               "DEFAULT",
+			Target:             &tgt,
+			CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+		}},
+	}
+	newChild := PolicySet{PolicySetID: "cccccccc-0000-0000-0000-000000000001", Name: "grandchild", Status: "ACTIVE", Type: "DEFAULT"}
+	appended, isSimp, found := AppendChildPolicySet(&root, sharedID, newChild)
+	if !found || isSimp || len(appended.PolicySets[0].PolicySets) != 1 || len(root.PolicySets[0].PolicySets) != 0 {
+		t.Errorf("AppendChildPolicySet() = (found=%t, isSimp=%t, newLen=%d, origLen=%d)",
+			found, isSimp, len(appended.PolicySets[0].PolicySets), len(root.PolicySets[0].PolicySets))
+	}
+
+	// No-op patch returns changed=false and preserves resolved fields without mutating root.
+	_, noopTarget, changed, isSimp, transErr, found := ApplyPolicySetPatch(&root, sharedID, PolicySetPatch{Name: "child", Status: "ACTIVE"})
+	if !found || isSimp || transErr != nil || changed || noopTarget.Name != "child" {
+		t.Errorf("ApplyPolicySetPatch(noop) = (found=%t, isSimp=%t, transErr=%v, changed=%t)", found, isSimp, transErr, changed)
+	}
+
+	// Real patch updates target and preserves Unknown on root.
+	updRoot, updTarget, changed, isSimp, transErr, found := ApplyPolicySetPatch(&root, sharedID, PolicySetPatch{Name: "renamed", Status: "INACTIVE"})
+	if !found || isSimp || transErr != nil || !changed || updTarget.Name != "renamed" || updTarget.Status != "INACTIVE" ||
+		string(updRoot.Unknown["k"]) != "1" || root.PolicySets[0].Name != "child" {
+		t.Errorf("ApplyPolicySetPatch(edit) failed: target=%+v, root=%+v", updTarget, root)
+	}
+
+	// SIMPLIFIED ancestor rejects both AppendChildPolicySet and ApplyPolicySetPatch.
+	simpParent := root
+	simpParent.Type = "SIMPLIFIED"
+	if _, simp, ok := AppendChildPolicySet(&simpParent, sharedID, newChild); !ok || !simp {
+		t.Errorf("AppendChildPolicySet(SIMPLIFIED ancestor) = (simp=%t, ok=%t), want (true, true)", simp, ok)
+	}
+	if _, _, _, simp, _, ok := ApplyPolicySetPatch(&simpParent, sharedID, PolicySetPatch{Name: "x"}); !ok || !simp {
+		t.Errorf("ApplyPolicySetPatch(SIMPLIFIED ancestor) = (simp=%t, ok=%t), want (true, true)", simp, ok)
+	}
+}
+
+func TestFindStoredSimplifiedSetIDs_IgnoresNonSetElementsWithSameID(t *testing.T) {
+	const id = "aaaaaaaa-0000-0000-0000-000000000001"
+	stored := sets(t, `[{"policySetId":"`+id+`","type":"SIMPLIFIED"}]`)
+	incoming := sets(t, `[{"policySetId":"bbbbbbbb-0000-0000-0000-000000000001","type":"DEFAULT",`+
+		`"policies":[{"policyId":"`+id+`","rules":[{"ruleId":"`+id+`","effect":"ALLOW"}]}]}]`)
+	if got := FindStoredSimplifiedSetIDs(incoming, stored); len(got) != 0 {
+		t.Errorf("FindStoredSimplifiedSetIDs(policy/rule sharing SIMPLIFIED set ID) = %+v, want none", got)
+	}
+}
+
+func TestReadPolicySetObject_OptionalFieldsEmptyDomainAndSingleChildError(t *testing.T) {
+	t.Run("reads optional fields, empty domain, null and non-null iterate, and empty policySets", func(t *testing.T) {
+		body := `{
+			"policySetId":"AAAAAAAA-0000-0000-0000-000000000001",
+			"name":"full",
+			"domain":"",
+			"component":"comp\t1",
+			"externalId":"ext\t1",
+			"description":"desc\t1",
+			"deprecated":true,
+			"iterate":{"foreach":"item\t1","combiningAlgorithm":"PERMIT_OVERRIDES"},
+			"policySets":[]
+		}`
+		got, errs := ReadPolicySetObject([]byte(body))
+		if len(errs) > 0 {
+			t.Fatalf("ReadPolicySetObject(full) errs = %+v, want none", errs)
+		}
+		if got.Domain != "" ||
+			got.Component == nil || *got.Component != "comp 1" ||
+			got.ExternalID == nil || *got.ExternalID != "ext 1" ||
+			got.Description == nil || *got.Description != "desc 1" ||
+			got.Deprecated == nil || !*got.Deprecated ||
+			got.Iterate == nil || got.Iterate.Foreach != "item 1" || got.Iterate.CombiningAlgorithm != "PERMIT_OVERRIDES" ||
+			got.PolicySets == nil || len(got.PolicySets) != 0 {
+			t.Errorf("ReadPolicySetObject(full) = %+v", got)
+		}
+
+		nullIter, errs := ReadPolicySetObject([]byte(`{"iterate":null}`))
+		if len(errs) > 0 || nullIter.Iterate != nil {
+			t.Errorf("ReadPolicySetObject(iterate:null) = (%+v, %+v), want nil iterate and no errors", nullIter.Iterate, errs)
+		}
+	})
+
+	t.Run("reports child entities error once when both policies and policySets are non-empty", func(t *testing.T) {
+		_, errs := ReadPolicySetObject([]byte(`{"policies":[{}],"policySets":[{}]}`))
+		want := []Error{{Code: FormatInvalid, Record: -1, Text: "policy set must not contain child entities"}}
+		if !reflect.DeepEqual(errs, want) {
+			t.Errorf("ReadPolicySetObject(both child arrays) = %+v, want %+v", errs, want)
+		}
+	})
+
+	t.Run("refuses invalid UTF-8 object body", func(t *testing.T) {
+		_, errs := ReadPolicySetObject([]byte("{\"name\":\"\xff\"}"))
+		want := []Error{{Code: FormatInvalid, Record: -1, Text: "the body is not valid UTF-8"}}
+		if !reflect.DeepEqual(errs, want) {
+			t.Errorf("ReadPolicySetObject(invalid UTF-8) = %+v, want %+v", errs, want)
+		}
+	})
+}
+
+func TestValidateStatusTransition_UnknownStatusesAndExactErrorFields(t *testing.T) {
+	withRule := &PolicySet{
+		PolicySetID: "s1",
+		Policies:    []Policy{{PolicyID: "p1", Rules: []Rule{{RuleID: "r1", Effect: "ALLOW"}}}},
+	}
+
+	cases := []struct {
+		name      string
+		target    *PolicySet
+		newStatus string
+		want      *Error
+	}{
+		{
+			name:      "unknown current status to DRAFT",
+			target:    &PolicySet{PolicySetID: "s1", Status: "BOGUS"},
+			newStatus: "DRAFT",
+			want:      &Error{Code: FormatInvalid, Element: "s1", Record: -1, Text: `can't change policy set status from "BOGUS" to "DRAFT"`},
+		},
+		{
+			name:      "DRAFT to unknown target status",
+			target:    &PolicySet{PolicySetID: "s1", Status: "DRAFT"},
+			newStatus: "BOGUS",
+			want:      &Error{Code: FormatInvalid, Element: "s1", Record: -1, Text: `can't change policy set status from "DRAFT" to "BOGUS"`},
+		},
+		{
+			name:      "disallowed jump DRAFT to ACTIVE carries full Error metadata",
+			target:    &PolicySet{PolicySetID: "s1", Status: "DRAFT", Policies: withRule.Policies},
+			newStatus: "ACTIVE",
+			want:      &Error{Code: FormatInvalid, Element: "s1", Record: -1, Text: `can't change policy set status from "DRAFT" to "ACTIVE"`},
+		},
+		{
+			name:      "DRAFT to DRAFT without policies is allowed",
+			target:    &PolicySet{PolicySetID: "s1", Status: "DRAFT"},
+			newStatus: "DRAFT",
+			want:      nil,
+		},
+		{
+			name:      "DRAFT to INACTIVE without policies carries full Error metadata",
+			target:    &PolicySet{PolicySetID: "s-nop", Status: "DRAFT"},
+			newStatus: "INACTIVE",
+			want:      &Error{Code: FormatInvalid, Element: "s-nop", Record: -1, Text: "can't change policy set status: there are no policies"},
+		},
+		{
+			name:      "DRAFT to INACTIVE with empty policy carries full Error metadata",
+			target:    &PolicySet{PolicySetID: "s-nor", Status: "DRAFT", Policies: []Policy{{PolicyID: "p1"}}},
+			newStatus: "INACTIVE",
+			want:      &Error{Code: FormatInvalid, Element: "s-nor", Record: -1, Text: "can't change policy set status: policies contain no rules"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ValidateStatusTransition(tc.target, tc.newStatus)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ValidateStatusTransition(%s -> %s) = %+v, want %+v", tc.target.Status, tc.newStatus, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTreeHelpers_NestedFindMissingIDsAndSingleFieldPatches(t *testing.T) {
+	all := []PolicySet{
+		{
+			PolicySetID: "r1",
+			Name:        "root1",
+			PolicySets: []PolicySet{
+				{PolicySetID: "c1", Name: "child1"},
+				{
+					PolicySetID: "c2",
+					Name:        "child2",
+					PolicySets:  []PolicySet{{PolicySetID: "GC2", Name: "grandchild2"}},
+				},
+			},
+		},
+		{
+			PolicySetID: "r2",
+			Name:        "root2",
+			PolicySets:  []PolicySet{{PolicySetID: "C3", Name: "child3"}},
+		},
+	}
+
+	if got, ok := FindPolicySet(all, "c3"); !ok || got.Name != "child3" {
+		t.Errorf("FindPolicySet(c3 in second root) = (%q, %t), want (child3, true)", got.Name, ok)
+	}
+	if got, ok := FindPolicySet(all, "gc2"); !ok || got.Name != "grandchild2" {
+		t.Errorf("FindPolicySet(gc2 depth 3) = (%q, %t), want (grandchild2, true)", got.Name, ok)
+	}
+	if got, ok := FindPolicySet(all, "missing"); ok || got.PolicySetID != "" {
+		t.Errorf("FindPolicySet(missing) = (%+v, %t), want (zero, false)", got, ok)
+	}
+
+	if upd, simp, found := AppendChildPolicySet(&all[0], "missing", PolicySet{PolicySetID: "new"}); found || simp || upd.PolicySetID != "" {
+		t.Errorf("AppendChildPolicySet(missing) = (%+v, simp=%t, found=%t), want (zero, false, false)", upd, simp, found)
+	}
+
+	tgt := "true"
+	base := PolicySet{
+		PolicySetID:        "s1",
+		Name:               "orig",
+		Status:             "ACTIVE",
+		Type:               "DEFAULT",
+		Target:             &tgt,
+		CombiningAlgorithm: "DENY_UNLESS_PERMIT",
+	}
+
+	if _, _, _, _, _, found := ApplyPolicySetPatch(&base, "missing", PolicySetPatch{Name: "x"}); found {
+		t.Errorf("ApplyPolicySetPatch(missing) found = true, want false")
+	}
+
+	if updRoot, updTgt, changed, simp, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{Status: "DRAFT"}); !found ||
+		changed || simp || transErr == nil || transErr.Code != FormatInvalid || updRoot.PolicySetID != "" || updTgt.PolicySetID != "" {
+		t.Errorf("ApplyPolicySetPatch(ACTIVE->DRAFT) = (root=%q, tgt=%q, changed=%t, simp=%t, err=%+v, found=%t), want transition error",
+			updRoot.PolicySetID, updTgt.PolicySetID, changed, simp, transErr, found)
+	}
+
+	// Single-field change and no-op cases.
+	if _, _, changed, _, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{}); !found || transErr != nil || changed {
+		t.Errorf("ApplyPolicySetPatch(empty) = (changed=%t, err=%v, found=%t), want (false, nil, true)", changed, transErr, found)
+	}
+	if _, _, changed, _, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{Target: "true", CombiningAlgorithm: "DENY_UNLESS_PERMIT"}); !found || transErr != nil || changed {
+		t.Errorf("ApplyPolicySetPatch(same target and alg) = (changed=%t, err=%v, found=%t), want (false, nil, true)", changed, transErr, found)
+	}
+	if _, updTgt, changed, _, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{Name: "newName"}); !found || transErr != nil || !changed || updTgt.Name != "newName" || updTgt.Status != "ACTIVE" {
+		t.Errorf("ApplyPolicySetPatch(name only) = (tgt=%+v, changed=%t, err=%v, found=%t)", updTgt, changed, transErr, found)
+	}
+	if _, updTgt, changed, _, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{Status: "INACTIVE"}); !found || transErr != nil || !changed || updTgt.Status != "INACTIVE" || updTgt.Name != "orig" {
+		t.Errorf("ApplyPolicySetPatch(status only) = (tgt=%+v, changed=%t, err=%v, found=%t)", updTgt, changed, transErr, found)
+	}
+	if _, updTgt, changed, _, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{Target: "x == 1"}); !found || transErr != nil || !changed || updTgt.Target == nil || *updTgt.Target != "x == 1" {
+		t.Errorf("ApplyPolicySetPatch(target only) = (tgt=%+v, changed=%t, err=%v, found=%t)", updTgt, changed, transErr, found)
+	}
+	if _, updTgt, changed, _, transErr, found := ApplyPolicySetPatch(&base, "s1", PolicySetPatch{CombiningAlgorithm: "PERMIT_OVERRIDES"}); !found || transErr != nil || !changed || updTgt.CombiningAlgorithm != "PERMIT_OVERRIDES" {
+		t.Errorf("ApplyPolicySetPatch(alg only) = (tgt=%+v, changed=%t, err=%v, found=%t)", updTgt, changed, transErr, found)
+	}
+
+	nilTarget := base
+	nilTarget.Target = nil
+	if _, updTgt, changed, _, transErr, found := ApplyPolicySetPatch(&nilTarget, "s1", PolicySetPatch{Target: "x == 1"}); !found || transErr != nil || !changed || updTgt.Target == nil || *updTgt.Target != "x == 1" {
+		t.Errorf("ApplyPolicySetPatch(nil target -> x == 1) = (tgt=%+v, changed=%t, err=%v, found=%t)", updTgt, changed, transErr, found)
+	}
+}
+
+func TestExcisePolicySets_ZeroAllocsOnLeafAndLowerHelper(t *testing.T) {
+	largeIDs := make(map[string]bool, 200)
+	for i := range 200 {
+		largeIDs["aaaaaaaa-0000-4000-8000-"+strings.Repeat("0", 12-len(strconv.Itoa(i)))+strconv.Itoa(i)] = true
+	}
+	leaf := PolicySet{PolicySetID: "bbbbbbbb-0000-4000-8000-000000000001", Name: "leaf"}
+	nested := PolicySet{
+		PolicySetID: "bbbbbbbb-0000-4000-8000-000000000002",
+		Name:        "parent",
+		PolicySets: []PolicySet{{
+			PolicySetID: "CCCCCCCC-0000-4000-8000-000000000003",
+			Name:        "child",
+		}},
+	}
+
+	// Empty ids short-circuits cleanly.
+	if upd, exc := ExcisePolicySets(&nested, nil); upd.PolicySetID != "" || exc != nil {
+		t.Errorf("ExcisePolicySets(nil ids) = (%q, %+v), want zero", upd.PolicySetID, exc)
+	}
+	if upd, exc := ExcisePolicySetsLower(&nested, nil); upd.PolicySetID != "" || exc != nil {
+		t.Errorf("ExcisePolicySetsLower(nil ids) = (%q, %+v), want zero", upd.PolicySetID, exc)
+	}
+	// Leaf root never rebuilds lowerIDs map (0 allocs even with 200 incoming IDs).
+	if allocs := testing.AllocsPerRun(50, func() {
+		upd, exc := ExcisePolicySets(&leaf, largeIDs)
+		if upd.PolicySetID != "" || exc != nil {
+			t.Fatalf("ExcisePolicySets(leaf) = (id=%q, len(excised)=%d), want (\"\", 0)", upd.PolicySetID, len(exc))
+		}
+	}); allocs != 0 {
+		t.Errorf("ExcisePolicySets(leaf, 200 ids) allocs = %.1f, want 0", allocs)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		upd, exc := ExcisePolicySetsLower(&leaf, largeIDs)
+		if upd.PolicySetID != "" || exc != nil {
+			t.Fatalf("ExcisePolicySetsLower(leaf) = (id=%q, len(excised)=%d), want (\"\", 0)", upd.PolicySetID, len(exc))
+		}
+	}); allocs != 0 {
+		t.Errorf("ExcisePolicySetsLower(leaf, 200 ids) allocs = %.1f, want 0", allocs)
+	}
+	// Mixed-case key in ExcisePolicySets matches uppercase nested child.
+	updMixed, excMixed := ExcisePolicySets(&nested, map[string]bool{"CcCcCcCc-0000-4000-8000-000000000003": true})
+	if len(excMixed) != 1 || excMixed[0].Name != "child" || len(updMixed.PolicySets) != 0 {
+		t.Errorf("ExcisePolicySets(mixed-case key) = (kept=%d, exc=%d), want (0, 1)", len(updMixed.PolicySets), len(excMixed))
+	}
+	// ExcisePolicySetsLower matches uppercase nested child with pre-lowercased map without mutating input.
+	matchLower := map[string]bool{"cccccccc-0000-4000-8000-000000000003": true}
+	upd, exc := ExcisePolicySetsLower(&nested, matchLower)
+	if len(exc) != 1 || exc[0].Name != "child" || len(upd.PolicySets) != 0 || len(nested.PolicySets) != 1 {
+		t.Errorf("ExcisePolicySetsLower(uppercase nested) = (kept=%d, exc=%d, orig=%d), want (0, 1, 1)",
+			len(upd.PolicySets), len(exc), len(nested.PolicySets))
+	}
+	// ExcisePolicySetsLower on non-matching nested set does not rebuild the 200-entry map (<= 1 alloc from ToLower on child ID).
+	if allocs := testing.AllocsPerRun(50, func() {
+		u, e := ExcisePolicySetsLower(&nested, largeIDs)
+		if u.PolicySetID != "" || e != nil {
+			t.Fatalf("ExcisePolicySetsLower(non-matching nested) = (id=%q, len(excised)=%d), want (\"\", 0)", u.PolicySetID, len(e))
+		}
+	}); allocs > 2 {
+		t.Errorf("ExcisePolicySetsLower(non-matching nested, 200 ids) allocs = %.1f, want <= 2 (no map rebuild)", allocs)
+	}
+}
+
+func TestCarryUnknownWithExcised_PreservesAncestorPaths(t *testing.T) {
+	const (
+		rootPID  = "10000000-0000-4000-8000-000000000001"
+		midQID   = "10000000-0000-4000-8000-000000000002"
+		sharedID = "10000000-0000-4000-8000-000000000003"
+		promID   = "10000000-0000-4000-8000-000000000004"
+	)
+
+	// Parent P contains nested sharedID (with origin:"nested") and deeper Q -> promID (with origin:"deep").
+	parentP := PolicySet{
+		PolicySetID: rootPID,
+		Name:        "ParentP",
+		Type:        typeDefault,
+		Status:      statusActive,
+		PolicySets: []PolicySet{
+			{
+				PolicySetID: sharedID,
+				Name:        "NestedName",
+				Type:        typeDefault,
+				Status:      statusActive,
+				Unknown:     map[string]json.RawMessage{"origin": json.RawMessage(`"nested"`)},
+			},
+			{
+				PolicySetID: midQID,
+				Name:        "MidQ",
+				Type:        typeDefault,
+				Status:      statusActive,
+				PolicySets: []PolicySet{
+					{
+						PolicySetID: promID,
+						Name:        "PromotedOnly",
+						Type:        typeDefault,
+						Status:      statusActive,
+						Unknown:     map[string]json.RawMessage{"origin": json.RawMessage(`"deep"`)},
+					},
+				},
+			},
+		},
+	}
+
+	// Top-level sharedID has different Name ("TopOld") and distinct unknown key origin:"top".
+	topShared := PolicySet{
+		PolicySetID: sharedID,
+		Name:        "TopOld",
+		Type:        typeDefault,
+		Status:      statusActive,
+		Unknown:     map[string]json.RawMessage{"origin": json.RawMessage(`"top"`)},
+	}
+
+	updP, excised := ExcisePolicySetsLowerWithAncestors(&parentP, map[string]bool{sharedID: true, promID: true})
+	if len(excised) != 2 || len(updP.PolicySets) != 1 || len(updP.PolicySets[0].PolicySets) != 0 {
+		t.Fatalf("ExcisePolicySetsLowerWithAncestors = (excised=%d, kept=%d), want (2, 1)", len(excised), len(updP.PolicySets))
+	}
+	if len(excised[0].Ancestors) != 1 || excised[0].Ancestors[0] != rootPID {
+		t.Errorf("excised[0].Ancestors = %v, want [%s]", excised[0].Ancestors, rootPID)
+	}
+	if len(excised[1].Ancestors) != 2 || excised[1].Ancestors[0] != rootPID || excised[1].Ancestors[1] != midQID {
+		t.Errorf("excised[1].Ancestors = %v, want [%s %s]", excised[1].Ancestors, rootPID, midQID)
+	}
+
+	// Importing top-level sharedID edited to Name:"NestedName" must match topShared by ancestor path ([]),
+	// NOT the excised nested copy (ancestors [rootPID]), while pure promotion of promID carries origin:"deep".
+	incoming := []PolicySet{
+		{PolicySetID: sharedID, Name: "NestedName", Type: typeDefault, Status: statusActive},
+		{PolicySetID: promID, Name: "PromotedEdited", Type: typeDefault, Status: statusActive},
+	}
+	CarryUnknownWithExcised([]PolicySet{topShared}, excised, incoming)
+	if got := string(incoming[0].Unknown["origin"]); got != `"top"` {
+		t.Errorf("top-level sharedID origin = %s, want %q (must not steal excised nested metadata)", got, `"top"`)
+	}
+	if got := string(incoming[1].Unknown["origin"]); got != `"deep"` {
+		t.Errorf("promoted promID origin = %s, want %q", got, `"deep"`)
 	}
 }
