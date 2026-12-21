@@ -31,6 +31,8 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/uptrace/bun"
+
+	"authz-agent/components/authz-policy-admin/internal/model"
 )
 
 // contractDocument is the OpenAPI document of the public port.
@@ -47,6 +49,10 @@ const (
 	breaksSecurity contract = "breaks the security requirement"
 	// breaksDomainName: the domain name is outside the DomainName parameter.
 	breaksDomainName contract = "breaks the domainName parameter"
+	// breaksLevel: the level query parameter is outside the PermissionLevel enum.
+	breaksLevel contract = "breaks the level parameter"
+	// breaksRole: the role path parameter is outside the RoleName pattern.
+	breaksRole contract = "breaks the role parameter"
 	// breaksBody: the body is outside the request body of the operation.
 	breaksBody contract = "breaks the request body"
 	// normalized: the path has a "." or ".." segment, as sent or
@@ -174,6 +180,10 @@ func classify(err error) contract {
 		return breaksSecurity
 	case errors.As(err, &request) && request.Parameter != nil && request.Parameter.Name == "domainName":
 		return breaksDomainName
+	case errors.As(err, &request) && request.Parameter != nil && request.Parameter.Name == "level":
+		return breaksLevel
+	case errors.As(err, &request) && request.Parameter != nil && request.Parameter.Name == "role":
+		return breaksRole
 	case errors.As(err, &request) && request.RequestBody != nil:
 		return breaksBody
 	}
@@ -258,6 +268,10 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		{goldenRequest{method: http.MethodGet, path: pipExportPath}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPut, path: pipReplaceAllPath, body: `[]`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodDelete, path: pipDeleteBase + "subject.fail"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPut, path: "/access/v2/obligations/domainObligations/sales", body: `[]`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: permissionsListPath}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: permissionsAssignPath, body: `{"role":"ROLE_ADMIN","mapping":[]}`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/policySets"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/pips"}, http.StatusServiceUnavailable},
 	} {
@@ -356,6 +370,35 @@ func TestContractDomainNameIsWhatTheServiceStores(t *testing.T) {
 	}
 	if validDomain("a\xffb") {
 		t.Errorf("validDomain(invalid UTF-8) = true, want false")
+	}
+
+	// ObligationDomainName rejects blank domains (ASCII whitespace and U+00A0)
+	// while DomainName on existing routes keeps accepting them. Remaining
+	// unicode.IsSpace runes (such as U+2003) are also refused by model.BlankDomain.
+	oblSchema := c.doc.Components.Parameters["ObligationDomainName"].Value.Schema.Value
+	for _, blank := range []string{" ", "   ", "\u00a0", " \u00a0 "} {
+		if err := schema.VisitJSON(blank); err != nil {
+			t.Errorf("DomainName refuses %q, which existing domain routes accept: %v", blank, err)
+		}
+		if err := oblSchema.VisitJSON(blank); err == nil {
+			t.Errorf("ObligationDomainName accepts blank domain %q, want refusal", blank)
+		}
+		if !model.BlankDomain(blank) {
+			t.Errorf("model.BlankDomain(%q) = false, want true", blank)
+		}
+	}
+	for _, name := range valid {
+		if err := oblSchema.VisitJSON(name); err != nil {
+			t.Errorf("ObligationDomainName refuses valid domain %q: %v", name, err)
+		}
+	}
+	for _, name := range invalid {
+		if err := oblSchema.VisitJSON(name); err == nil {
+			t.Errorf("ObligationDomainName accepts invalid domain %q, want refusal", name)
+		}
+	}
+	if !model.BlankDomain("\u2003") {
+		t.Errorf("model.BlankDomain(U+2003) = false, want true")
 	}
 }
 
@@ -461,6 +504,9 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: exportPath},
 		{path: policySetBase + "11111111-1111-4111-8111-111111111111"},
 		{path: pipExportPath},
+		{path: permissionsListPath},
+		{path: "/access/v1/permissions/list/ROLE_ADMIN"},
+		{path: "/access/v1/permissions/list/bad%0Arole"},
 		{path: "/access/v3/config/pips"},
 		{path: defaultTenantPath},
 		{path: policiesPath + "bad%0Aname"},
@@ -517,4 +563,204 @@ func openAPIPath(path string) string {
 		}
 	}
 	return strings.Join(segments, "/")
+}
+
+func TestContractSchemaConstraints_ObligationsAndPermissionLevel(t *testing.T) {
+	c := newContractChecker(t)
+
+	validateReq := func(t *testing.T, method, path, body string) contract {
+		t.Helper()
+		req, err := http.NewRequest(method, c.doc.Servers[0].URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		req.Header.Set("Authorization", "Bearer test")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		route, params, err := c.router.FindRoute(req)
+		if err != nil {
+			return unrouted
+		}
+		for name, value := range params {
+			decoded, err := url.PathUnescape(value)
+			if err != nil {
+				t.Fatalf("decode %s: %v", name, err)
+			}
+			params[name] = decoded
+		}
+		in := &openapi3filter.RequestValidationInput{
+			Request:    req,
+			PathParams: params,
+			Route:      route,
+			Options:    validationOptions,
+		}
+		return classify(openapi3filter.ValidateRequest(context.Background(), in))
+	}
+
+	// All 9 Obligation (roles, fieldPolicyType, fields) combinations.
+	oblPath := "/access/v2/obligations/domainObligations/billing"
+	for _, tc := range []struct {
+		name string
+		body string
+		want contract
+	}{
+		{
+			name: "WHITELIST with non-empty fields",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f1"]}]`,
+			want: matches,
+		},
+		{
+			name: "FULL_ACCESS with omitted fields",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: matches,
+		},
+		{
+			name: "FULL_ACCESS with null fields",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS","fields":null}]`,
+			want: matches,
+		},
+		{
+			name: "FULL_ACCESS with empty fields",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS","fields":[]}]`,
+			want: matches,
+		},
+		{
+			name: "empty roles array rejected",
+			body: `[{"component":"c","resourceType":"R","roles":[],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "WHITELIST with empty fields rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":[]}]`,
+			want: breaksBody,
+		},
+		{
+			name: "WHITELIST with null fields rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":null}]`,
+			want: breaksBody,
+		},
+		{
+			name: "WHITELIST with omitted fields rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "FULL_ACCESS with non-empty fields rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS","fields":["f1"]}]`,
+			want: breaksBody,
+		},
+		// Non-blank and forbidden-character constraints on Obligation strings.
+		{
+			name: "blank component empty rejected",
+			body: `[{"component":"","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "blank component spaces rejected",
+			body: `[{"component":"   \u00a0","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "blank resourceType rejected",
+			body: `[{"component":"c","resourceType":"  ","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "role containing hash rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R#1"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "role hash only rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["#"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "blank role rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["  "],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`,
+			want: breaksBody,
+		},
+		{
+			name: "WHITELIST empty field string rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":[""]}]`,
+			want: breaksBody,
+		},
+		{
+			name: "WHITELIST blank field string rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":[" \u00a0 "]}]`,
+			want: breaksBody,
+		},
+		{
+			name: "WHITELIST field containing hash rejected",
+			body: `[{"component":"c","resourceType":"R","roles":["R1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f#1"]}]`,
+			want: breaksBody,
+		},
+		{
+			name: "obligation strings containing embedded newlines accepted",
+			body: `[{"component":"a\nb","resourceType":"R\n1","roles":["R\n1"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["f\n1"]}]`,
+			want: matches,
+		},
+	} {
+		t.Run("Obligation/"+tc.name, func(t *testing.T) {
+			if got := validateReq(t, http.MethodPut, oblPath, tc.body); got != tc.want {
+				t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+
+	// PermissionLevel query param and AssignPermissionsRequest.level enum constraints.
+	for _, tc := range []struct {
+		name string
+		path string
+		want contract
+	}{
+		{"omitted", "/access/v1/permissions/list/ROLE_ADMIN", matches},
+		{"empty", "/access/v1/permissions/list/ROLE_ADMIN?level=", matches},
+		{"product", "/access/v1/permissions/list/ROLE_ADMIN?level=product", matches},
+		{"custom", "/access/v1/permissions/list/ROLE_ADMIN?level=custom", matches},
+		{"wrong", "/access/v1/permissions/list/ROLE_ADMIN?level=wrong", breaksLevel},
+		{"role_with_hash", "/access/v1/permissions/list/ROLE%231", matches},
+		{"role_blank_space", "/access/v1/permissions/list/%20", breaksRole},
+		{"role_blank_nbsp", "/access/v1/permissions/list/%C2%A0", breaksRole},
+		{"role_control_lf", "/access/v1/permissions/list/bad%0Arole", breaksRole},
+		{"role_control_del", "/access/v1/permissions/list/bad%7Frole", breaksRole},
+	} {
+		t.Run("GET_level/"+tc.name, func(t *testing.T) {
+			if got := validateReq(t, http.MethodGet, tc.path, ""); got != tc.want {
+				t.Errorf("GET %s: got %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want contract
+	}{
+		{"omitted", `{"role":"ROLE_ADMIN","mapping":[]}`, matches},
+		{"null", `{"role":"ROLE_ADMIN","level":null,"mapping":[]}`, matches},
+		{"empty", `{"role":"ROLE_ADMIN","level":"","mapping":[]}`, matches},
+		{"product", `{"role":"ROLE_ADMIN","level":"product","mapping":[]}`, matches},
+		{"custom", `{"role":"ROLE_ADMIN","level":"custom","mapping":[]}`, matches},
+		{"wrong", `{"role":"ROLE_ADMIN","level":"wrong","mapping":[]}`, breaksBody},
+		// Non-blank and control-character constraints on AssignPermissionsRequest / AssignPermissionMapping.
+		{"role_empty", `{"role":"","mapping":[]}`, breaksBody},
+		{"role_spaces", `{"role":"   ","mapping":[]}`, breaksBody},
+		{"role_nbsp", `{"role":"\u00a0","mapping":[]}`, breaksBody},
+		{"role_control_lf", `{"role":"R\n1","mapping":[]}`, breaksBody},
+		{"role_control_del", `{"role":"R\u007f1","mapping":[]}`, breaksBody},
+		{"role_control_c1", `{"role":"R\u00851","mapping":[]}`, breaksBody},
+		{"role_spaces_and_hash_valid", `{"role":" ROLE#1 ","mapping":[{"permission":"p1","pipNames":null}]}`, matches},
+		{"permission_empty", `{"role":"ROLE_ADMIN","mapping":[{"permission":""}]}`, breaksBody},
+		{"permission_blank", `{"role":"ROLE_ADMIN","mapping":[{"permission":" \u00a0 "}]}`, breaksBody},
+		{"pipName_empty", `{"role":"ROLE_ADMIN","mapping":[{"permission":"p1","pipNames":[""]}]}`, breaksBody},
+		{"pipName_blank", `{"role":"ROLE_ADMIN","mapping":[{"permission":"p1","pipNames":["  "]}]}`, breaksBody},
+		{"pipNames_empty_array_valid", `{"role":"ROLE_ADMIN","mapping":[{"permission":"p1","pipNames":[]}]}`, matches},
+	} {
+		t.Run("POST_level/"+tc.name, func(t *testing.T) {
+			if got := validateReq(t, http.MethodPost, permissionsAssignPath, tc.body); got != tc.want {
+				t.Errorf("POST assign (%s): got %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
 }

@@ -30,8 +30,9 @@ import (
 
 // Collection form names stored in collection_sizes and tenant_collection_sizes.
 const (
-	collectionFormV3PolicySets = "v3_policySets"
-	collectionFormV3PIPs       = "v3_pips"
+	collectionFormV3PolicySets  = "v3_policySets"
+	collectionFormV3PIPs        = "v3_pips"
+	collectionFormV3Obligations = "v3_obligations"
 
 	v3TimestampLayout = "2006-01-02T15:04:05.000000"
 	v3HashHexLen      = 64

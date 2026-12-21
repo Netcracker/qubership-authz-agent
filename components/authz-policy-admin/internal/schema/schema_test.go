@@ -61,10 +61,13 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
 		 VALUES ('t', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '{"policySetId":"11111111-1111-1111-1111-111111111111","status":"ACTIVE","type":"SIMPLIFIED","domain":"billing","x": 1}')`,
 		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t', 'p', 'billing', '{"name": "p"}')`,
-		`UPDATE admin_state SET source_bytes = 42, source_elements = 3 WHERE id = 1`,
+		`INSERT INTO obligations (tenant, domain, document, accounted_bytes) VALUES ('t', 'billing', '[]', 2)`,
+		`UPDATE admin_state SET source_bytes = 42, source_elements = 3, obligations_count = 1, obligations_bytes = 2 WHERE id = 1`,
 		`UPDATE collection_state SET revision = 3, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
+		`UPDATE collection_state SET revision = 4, last_modified = '2026-01-02T00:00:00Z' WHERE collection = 'obligations'`,
 		`UPDATE collection_sizes SET item_bytes = 128, item_count = 2 WHERE form = 'v3_pips'`,
-		`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t', 'v3_pips', 128, 2)`,
+		`UPDATE collection_sizes SET item_bytes = 64, item_count = 1 WHERE form = 'v3_obligations'`,
+		`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t', 'v3_pips', 128, 2), ('t', 'v3_obligations', 64, 1)`,
 	} {
 		if _, err := conn.Exec(context.Background(), s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -677,12 +680,13 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 	}
 	conn := pgtest.Connect(t, config)
 	for query, want := range map[string]string{
-		`SELECT count(*)::text FROM policy_sets`:                                                          "0",
-		`SELECT count(*)::text FROM pips`:                                                                 "0",
-		`SELECT string_agg(id || ':' || source_bytes || ':' || source_elements, ',') FROM admin_state`:     "1:0:0",
-		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`: "pips:0,policySets:0",
-		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`: "v3_pips:0:0,v3_policySets:0:0",
-		`SELECT count(*)::text FROM tenant_collection_sizes`:                                                         "0",
+		`SELECT count(*)::text FROM policy_sets`: "0",
+		`SELECT count(*)::text FROM pips`:        "0",
+		`SELECT count(*)::text FROM obligations`: "0",
+		`SELECT string_agg(id || ':' || source_bytes || ':' || source_elements || ':' || obligations_count || ':' || obligations_bytes, ',') FROM admin_state`: "1:0:0:0:0",
+		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`:                                                      "obligations:0,pips:0,policySets:0",
+		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`:                                           "v3_obligations:0:0,v3_pips:0:0,v3_policySets:0:0",
+		`SELECT count(*)::text FROM tenant_collection_sizes`:                                                                                                   "0",
 	} {
 		var got string
 		if err := conn.QueryRow(context.Background(), query).Scan(&got); err != nil {
@@ -727,6 +731,170 @@ func TestMigration_LeavesNothingWhenAStatementFails(t *testing.T) {
 	}
 }
 
+// Upgrade from the prior three migrations creates the obligations table,
+// seeds its collection_state and collection_sizes rows, installs the
+// legacy-write barrier trigger, and enforces mixed-version safety while
+// allowing the documented SQL maintenance rollback transaction.
+func TestMigrations_ObligationsTableAndLegacyWriteBarrier(t *testing.T) {
+	ctx := context.Background()
+	config := pgtest.Database(t)
+	preUpgrade := migrate.NewMigrations()
+	for _, m := range all[:3] {
+		preUpgrade.Add(migrate.Migration{Name: m.name, Up: m.up})
+	}
+	fence := &pgstart.Fence{}
+	if err := pgstart.Run(ctx, pgstart.Config{
+		Open:         pgstart.OpenWith(config, fence, nil),
+		Fence:        fence,
+		LockKey:      1,
+		LockWait:     10 * time.Second,
+		LockPoll:     50 * time.Millisecond,
+		CheckTimeout: 5 * time.Second,
+		Migrations:   preUpgrade,
+	}); err != nil {
+		t.Fatalf("pre-upgrade migrate: %v", err)
+	}
+
+	conn := pgtest.Connect(t, config)
+	if _, err := conn.Exec(ctx, `UPDATE admin_state SET source_bytes = 100, source_elements = 2 WHERE id = 1`); err != nil {
+		t.Fatalf("seed admin_state: %v", err)
+	}
+
+	// Upgrade to the full migration set.
+	fence2 := &pgstart.Fence{}
+	if err := pgstart.Run(ctx, pgstart.Config{
+		Open:         pgstart.OpenWith(config, fence2, nil),
+		Fence:        fence2,
+		LockKey:      1,
+		LockWait:     10 * time.Second,
+		LockPoll:     50 * time.Millisecond,
+		CheckTimeout: 5 * time.Second,
+		Migrations:   Migrations(),
+	}); err != nil {
+		t.Fatalf("upgrade migrate: %v", err)
+	}
+
+	// Rolling upgrade: while obligations_count == 0, legacy writes succeed.
+	if _, err := conn.Exec(ctx, `UPDATE admin_state SET source_bytes = 120 WHERE id = 1`); err != nil {
+		t.Fatalf("legacy UPDATE with obligations_count = 0 failed: %v", err)
+	}
+
+	// Store an obligation row and bump obligations_count/obligations_bytes with authz.obligations_aware = '1'.
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin seed obligations tx: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('authz.obligations_aware', '1', true)`); err != nil {
+		t.Fatalf("set_config: %v", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO obligations (tenant, domain, document, accounted_bytes) VALUES ('t1', 'billing', '[{"id":"11111111-1111-4111-8111-111111111111"}]'::jsonb, 47)`); err != nil {
+		t.Fatalf("insert obligation: %v", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_obligations', 150, 1)`); err != nil {
+		t.Fatalf("insert tenant_collection_sizes: %v", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE collection_sizes SET item_bytes = 150, item_count = 1 WHERE form = 'v3_obligations'`); err != nil {
+		t.Fatalf("update collection_sizes: %v", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE admin_state SET source_bytes = 167, obligations_count = 1, obligations_bytes = 47 WHERE id = 1`); err != nil {
+		t.Fatalf("update admin_state with obligations_aware: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit seed obligations tx: %v", err)
+	}
+
+	// Rerunning the obligations migration leaves populated data intact.
+	beforeRerun := state(t, conn)
+	db := bun.NewDB(stdlib.OpenDB(*config), pgdialect.New())
+	t.Cleanup(func() { _ = db.Close() })
+	migrator := migrate.NewMigrator(db, Migrations())
+	if err := obligationsTable.up(ctx, migrator, nil); err != nil {
+		t.Fatalf("rerun obligationsTable: %v", err)
+	}
+	if afterRerun := state(t, conn); afterRerun != beforeRerun {
+		t.Errorf("rerunning obligationsTable mutated state:\nbefore:\n%s\nafter:\n%s", beforeRerun, afterRerun)
+	}
+
+	// Legacy write without authz.obligations_aware must be rejected when OLD.obligations_count > 0.
+	if _, err := conn.Exec(ctx, `UPDATE admin_state SET source_bytes = 999 WHERE id = 1`); err == nil ||
+		!strings.Contains(err.Error(), "cannot write policy sets or PIPs from a pre-obligations replica while obligations exist") {
+		t.Fatalf("legacy UPDATE with obligations_count > 0 = %v, want barrier trigger error", err)
+	}
+	var gotSourceBytes int64
+	if err := conn.QueryRow(ctx, `SELECT source_bytes FROM admin_state WHERE id = 1`).Scan(&gotSourceBytes); err != nil {
+		t.Fatalf("read source_bytes after rejected legacy write: %v", err)
+	}
+	if gotSourceBytes != 167 {
+		t.Errorf("source_bytes after rejected legacy write = %d, want 167", gotSourceBytes)
+	}
+
+	// Obligations-aware write succeeds when OLD.obligations_count > 0.
+	tx2, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin aware tx: %v", err)
+	}
+	if _, err := tx2.Exec(ctx, `SELECT set_config('authz.obligations_aware', '1', true)`); err != nil {
+		t.Fatalf("set_config aware tx: %v", err)
+	}
+	if _, err := tx2.Exec(ctx, `UPDATE admin_state SET source_bytes = 170 WHERE id = 1`); err != nil {
+		t.Fatalf("aware UPDATE failed: %v", err)
+	}
+	if err := tx2.Commit(ctx); err != nil {
+		t.Fatalf("commit aware tx: %v", err)
+	}
+
+	// Documented SQL maintenance rollback transaction clears obligations and
+	// re-enables legacy writes cleanly.
+	tx3, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin rollback maintenance tx: %v", err)
+	}
+	var sb, se, oc, ob int64
+	if err := tx3.QueryRow(ctx,
+		`SELECT source_bytes, source_elements, obligations_count, obligations_bytes FROM admin_state WHERE id = 1 FOR UPDATE`).
+		Scan(&sb, &se, &oc, &ob); err != nil {
+		t.Fatalf("lock admin_state: %v", err)
+	}
+	if sb != 170 || se != 2 || oc != 1 || ob != 47 {
+		t.Fatalf("admin_state before rollback = (%d,%d,%d,%d), want (170,2,1,47)", sb, se, oc, ob)
+	}
+	if _, err := tx3.Exec(ctx, `SELECT set_config('authz.obligations_aware', '1', true)`); err != nil {
+		t.Fatalf("set_config rollback tx: %v", err)
+	}
+	if _, err := tx3.Exec(ctx, `DELETE FROM obligations`); err != nil {
+		t.Fatalf("delete obligations: %v", err)
+	}
+	if _, err := tx3.Exec(ctx, `DELETE FROM tenant_collection_sizes WHERE form = 'v3_obligations'`); err != nil {
+		t.Fatalf("delete tenant_collection_sizes: %v", err)
+	}
+	if _, err := tx3.Exec(ctx, `UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form = 'v3_obligations'`); err != nil {
+		t.Fatalf("zero collection_sizes: %v", err)
+	}
+	if _, err := tx3.Exec(ctx,
+		`UPDATE admin_state SET source_bytes = GREATEST(0, source_bytes - obligations_bytes), obligations_bytes = 0, obligations_count = 0 WHERE id = 1`); err != nil {
+		t.Fatalf("zero admin_state obligations counters: %v", err)
+	}
+	if err := tx3.Commit(ctx); err != nil {
+		t.Fatalf("commit rollback maintenance tx: %v", err)
+	}
+
+	// Legacy writes work again and source_bytes reflects the subtracted obligations_bytes.
+	if _, err := conn.Exec(ctx, `UPDATE admin_state SET source_bytes = source_bytes + 10 WHERE id = 1`); err != nil {
+		t.Fatalf("legacy UPDATE after rollback maintenance failed: %v", err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT source_bytes, obligations_count, obligations_bytes FROM admin_state WHERE id = 1`).
+		Scan(&sb, &oc, &ob); err != nil {
+		t.Fatalf("read admin_state after legacy write: %v", err)
+	}
+	if sb != 133 || oc != 0 || ob != 0 {
+		t.Errorf("admin_state after legacy write = (source_bytes=%d, obligations_count=%d, obligations_bytes=%d), want (133, 0, 0)", sb, oc, ob)
+	}
+}
+
 // state renders the columns, constraints, and indexes of the public schema
 // and the rows of the tables of the stub store.
 func state(t *testing.T, conn *pgx.Conn) string {
@@ -738,11 +906,14 @@ func state(t *testing.T, conn *pgx.Conn) string {
 		`SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
 		 FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2`,
 		`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
+		`SELECT tgname, pg_get_triggerdef(oid)
+		 FROM pg_trigger WHERE NOT tgisinternal AND tgrelid = 'admin_state'::regclass ORDER BY 1`,
 		`SELECT kind, domain, encode(body, 'hex') FROM stub_domain_documents ORDER BY 1, 2`,
 		`SELECT id, revision FROM stub_state ORDER BY 1`,
 		`SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets ORDER BY 1, 2`,
 		`SELECT tenant, name, domain, document::text FROM pips ORDER BY 1, 2`,
-		`SELECT id, source_bytes, source_elements FROM admin_state ORDER BY 1`,
+		`SELECT tenant, domain, accounted_bytes, document::text FROM obligations ORDER BY tenant COLLATE "C", domain COLLATE "C"`,
+		`SELECT id, source_bytes, source_elements, obligations_count, obligations_bytes FROM admin_state ORDER BY 1`,
 		`SELECT collection, revision, last_modified::text FROM collection_state ORDER BY 1`,
 		`SELECT form, item_bytes, item_count FROM collection_sizes ORDER BY 1`,
 		`SELECT tenant, form, item_bytes, item_count FROM tenant_collection_sizes ORDER BY 1, 2`,

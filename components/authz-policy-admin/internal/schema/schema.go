@@ -430,8 +430,47 @@ func reconcilePolicySetIdentities(ctx context.Context, tx *sql.Tx) (int64, bool,
 	return sourceBytesDelta, activeChanged, nil
 }
 
+// obligationsTable creates the obligations table and the accounting and
+// legacy-write barrier columns on admin_state (ADR-0109 R5, R6). Every
+// obligations-aware write transaction sets authz.obligations_aware = '1' after
+// locking admin_state FOR UPDATE; while obligations_count > 0, the trigger on
+// admin_state rejects writes from pre-obligations replicas so they cannot
+// bypass per-tenant MaxTenantBytes accounting.
+var obligationsTable = migration{
+	name: "20261221000001_obligations_table",
+	statements: []string{
+		`CREATE TABLE IF NOT EXISTS obligations (
+			tenant text NOT NULL,
+			domain text NOT NULL,
+			document jsonb NOT NULL,
+			accounted_bytes bigint NOT NULL DEFAULT 0,
+			PRIMARY KEY (tenant, domain)
+		)`,
+		`ALTER TABLE admin_state
+			ADD COLUMN IF NOT EXISTS obligations_count bigint NOT NULL DEFAULT 0,
+			ADD COLUMN IF NOT EXISTS obligations_bytes bigint NOT NULL DEFAULT 0`,
+		`INSERT INTO collection_state (collection, revision, last_modified)
+			VALUES ('obligations', 0, now()) ON CONFLICT DO NOTHING`,
+		`INSERT INTO collection_sizes (form, item_bytes, item_count)
+			VALUES ('v3_obligations', 0, 0) ON CONFLICT DO NOTHING`,
+		`CREATE OR REPLACE FUNCTION reject_legacy_write_with_obligations()
+		RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('authz.obligations_aware', true) IS DISTINCT FROM '1'
+			   AND OLD.obligations_count > 0 THEN
+				RAISE EXCEPTION 'cannot write policy sets or PIPs from a pre-obligations replica while obligations exist';
+			END IF;
+			RETURN NEW;
+		END $$`,
+		`DROP TRIGGER IF EXISTS reject_legacy_write_with_obligations ON admin_state`,
+		`CREATE TRIGGER reject_legacy_write_with_obligations
+			BEFORE UPDATE ON admin_state
+			FOR EACH ROW EXECUTE FUNCTION reject_legacy_write_with_obligations()`,
+	},
+}
+
 // all lists the migrations in the order they apply.
-var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity}
+var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity, obligationsTable}
 
 // migration is one migration: its name, which the migrator records once the
 // migration has committed, its statements, and an optional Go step run in the

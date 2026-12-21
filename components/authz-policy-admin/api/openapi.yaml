@@ -8,8 +8,9 @@ info:
     simplified-policy API (per-domain policies and PIPs as well as
     multi-domain `allDomains` export and replacement), the policy-set API
     (import, export, clear, CRUD, and status lifecycle transitions), the PIP
-    API (import, export, replaceAll, and delete), the v3 config API that
-    authz-agent pulls, and the default tenant.
+    API (import, export, replaceAll, and delete), the domain obligations API,
+    the permissions administration API, the v3 config API that authz-agent
+    pulls, and the default tenant.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -58,6 +59,10 @@ tags:
     description: The policies and PIPs of one domain of one tenant.
   - name: policy-sets
     description: Full policy sets of one tenant.
+  - name: obligations
+    description: Field-level obligations of one domain of one tenant.
+  - name: permissions
+    description: Permission discovery, role inspection, and role assignment of one tenant.
   - name: pips
     description: PIP declarations of one tenant.
   - name: v3
@@ -1052,6 +1057,138 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /access/v2/obligations/domainObligations/{domainName}:
+    put:
+      operationId: putDomainObligations
+      tags: [obligations]
+      summary: Replace the field-level obligations of one domain.
+      description: |
+        Atomically replaces all stored field-level obligations for `{domainName}`
+        of the selected tenant and returns the stored obligations array. An
+        empty array `[]` clears the domain. At most 50,000 obligations may be
+        sent in one request (`LIMIT_EXCEEDED`). Duplicate IDs within the body
+        or colliding (for added or changed obligations) with another domain of
+        the same tenant answer `400 DUPLICATE_ELEMENT`. Subset removals receive
+        the ADR-0112 R17 exemption.
+      parameters:
+        - $ref: '#/components/parameters/ObligationDomainName'
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        $ref: '#/components/requestBodies/Obligations'
+      responses:
+        '200':
+          description: The stored obligations of the domain.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Obligation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/permissions/list:
+    get:
+      operationId: listPermissions
+      tags: [permissions]
+      summary: List permissions referenced across ACTIVE policy sets.
+      description: |
+        Extracts and aggregates all permissions referenced through
+        `subject.permissions` across `ACTIVE` top-level policy sets of the
+        selected tenant, sorted by permission name. Responses exceeding 24 MiB
+        answer 500.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: Aggregated permissions referenced by ACTIVE policy sets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PermissionSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/permissions/list/{role}:
+    get:
+      operationId: listPermissionsByRole
+      tags: [permissions]
+      summary: List permissions assigned to a role.
+      description: |
+        Returns the permissions assigned to `{role}` at the requested or
+        effective mapping level (`product` or `custom`), together with the
+        sorted names of the permission `MAPPING` PIP declarations holding each
+        permission. Responses exceeding 24 MiB answer 500.
+      parameters:
+        - $ref: '#/components/parameters/RoleName'
+        - $ref: '#/components/parameters/PermissionLevel'
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: Permissions assigned to the role at the selected level.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionsByRoleResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/permissions/assign:
+    post:
+      operationId: assignPermissions
+      tags: [permissions]
+      summary: Assign or unassign permissions for a role.
+      description: |
+        Atomically updates the tenant's `MAPPING` PIP declarations for the
+        requested role and mapping level (`product` or `custom`; absent, `null`,
+        or `""` resolves to the effective level).
+
+        `mapping` is the complete desired permission set for `(role, level)`
+        across the tenant's permission `MAPPING` PIPs (names containing
+        `subject.permissions`): any permission omitted from `mapping` is
+        removed from `role` on those permission PIPs, and sending
+        `"mapping": []` clears all permissions for `role` at `level`. For each
+        entry in `mapping`:
+        - when `pipNames` is provided and non-empty, the permission is assigned
+          to each named `MAPPING` PIP declaration; every modified declaration
+          must satisfy PIP validation (including the `subject.permissions`
+          naming rule for `MAPPING` declarations — attempting to modify a
+          legacy non-permission `MAPPING` PIP answers `400 FORMAT_INVALID`);
+        - when `pipNames` is omitted, `null`, or `[]`, the permission stays on
+          whichever permission `MAPPING` PIPs already hold it for `role`, or
+          falls back to `subject.permissions` (auto-creating a domainless
+          `subject.permissions` declaration when none exists).
+
+        At most 50,000 mapping entries may be sent in one request
+        (`LIMIT_EXCEEDED`). Answers 200 with no body once committed.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        $ref: '#/components/requestBodies/AssignPermissions'
+      responses:
+        '200':
+          description: Permissions assigned.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /access/v1/technical/defaultTenant:
     get:
       operationId: getDefaultTenant
@@ -1095,6 +1232,55 @@ components:
         minLength: 1
         maxLength: 128
         pattern: '^([^\x00-\x1f\x7f-\x9f/.]|\.[^.\x00-\x1f\x7f-\x9f/]|\.\.[^\x00-\x1f\x7f-\x9f/])[^\x00-\x1f\x7f-\x9f/]*$'
+    ObligationDomainName:
+      name: domainName
+      in: path
+      required: true
+      description: |
+        The domain, as the path segment reads after percent-decoding: 1 to 128
+        bytes of valid UTF-8 with no control character, no `/`, other than `.`
+        and `..`, and not blank (at least one non-whitespace character; any
+        other `unicode.IsSpace` rune such as U+2003 is also refused by the
+        service). Any other name answers 400.
+      schema:
+        type: string
+        allOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^([^\x00-\x1f\x7f-\x9f/.]|\.[^.\x00-\x1f\x7f-\x9f/]|\.\.[^\x00-\x1f\x7f-\x9f/])[^\x00-\x1f\x7f-\x9f/]*$'
+          - type: string
+            pattern: '.*[^\s\xa0].*'
+    RoleName:
+      name: role
+      in: path
+      required: true
+      description: |
+        The role name, decoded verbatim from the path segment without
+        whitespace normalization: non-blank valid UTF-8 with no control
+        characters and valid percent-encoding. Any other value answers 400.
+
+        HTTP path routing applies before the handler runs: dot-segments (`.`
+        and `..`) are cleaned by HTTP path resolution, a trailing `/.` answers
+        404, unescaped `/` splits path segments, and request lines plus headers
+        over 10,240 bytes answer 431. Roles outside the URL-path-safe subset
+        can be inspected via `GET /access/v1/pip/export` and mutated via
+        `POST /access/v1/permissions/assign`.
+      schema:
+        type: string
+        minLength: 1
+        pattern: '^[\x20\xa0]*[^\x00-\x20\x7f-\xa0][^\x00-\x1f\x7f-\x9f]*$'
+    PermissionLevel:
+      name: level
+      in: query
+      required: false
+      description: |
+        Mapping level (`product` or `custom`). When absent or empty, resolves
+        to `custom` if any permission `MAPPING` PIP of the tenant holds a
+        non-null `customMapping`, else `product`. Any other value answers 400.
+      schema:
+        type: string
+        enum: [product, custom, ""]
     PolicySetID:
       name: id
       in: path
@@ -1146,6 +1332,20 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/UploadedPolicy'
+    Obligations:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/Obligation'
+    AssignPermissions:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AssignPermissionsRequest'
     PIPs:
       required: true
       content:
@@ -1958,3 +2158,140 @@ components:
         name: { type: string }
         domain: { type: string }
         tenantId: { type: string }
+    Obligation:
+      type: object
+      additionalProperties: true
+      required: [component, resourceType, roles, fieldPolicyOperation, fieldPolicyType]
+      properties:
+        id:
+          type: string
+          nullable: true
+        domain:
+          type: string
+          nullable: true
+        component:
+          type: string
+          minLength: 1
+          pattern: '[^\x00-\x20\x85\xa0]'
+        resourceType:
+          type: string
+          minLength: 1
+          pattern: '[^\x00-\x20\x85\xa0]'
+        reason:
+          type: string
+          nullable: true
+        roles:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            pattern: '^[\x00-\x20\x85\xa0]*[^\x00-\x20\x85\xa0#][^#]*$'
+        fieldPolicyOperation:
+          type: string
+          enum: [READ, WRITE, ALL]
+        fieldPolicyType:
+          type: string
+          enum: [WHITELIST, FULL_ACCESS]
+        fields:
+          type: array
+          nullable: true
+          items:
+            type: string
+            minLength: 1
+            pattern: '^[\x00-\x20\x85\xa0]*[^\x00-\x20\x85\xa0#][^#]*$'
+      oneOf:
+        - required: [fields]
+          properties:
+            fieldPolicyType:
+              type: string
+              enum: [WHITELIST]
+            fields:
+              type: array
+              minItems: 1
+              nullable: false
+              items:
+                type: string
+                minLength: 1
+                pattern: '^[\x00-\x20\x85\xa0]*[^\x00-\x20\x85\xa0#][^#]*$'
+        - properties:
+            fieldPolicyType:
+              type: string
+              enum: [FULL_ACCESS]
+            fields:
+              type: array
+              maxItems: 0
+              nullable: true
+              items:
+                type: string
+    PermissionSummary:
+      type: object
+      additionalProperties: false
+      required: [name, descriptionFromName, description, deprecated]
+      properties:
+        name:
+          type: string
+        descriptionFromName:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        deprecated:
+          type: boolean
+    RolePermission:
+      type: object
+      additionalProperties: false
+      required: [permission, pipNames]
+      properties:
+        permission:
+          type: string
+        pipNames:
+          type: array
+          items:
+            type: string
+    PermissionsByRoleResponse:
+      type: object
+      additionalProperties: false
+      required: [level, permissions]
+      properties:
+        level:
+          type: string
+          enum: [product, custom]
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RolePermission'
+    AssignPermissionMapping:
+      type: object
+      additionalProperties: true
+      required: [permission]
+      properties:
+        permission:
+          type: string
+          minLength: 1
+          pattern: '[^\x00-\x20\x85\xa0]'
+        pipNames:
+          type: array
+          nullable: true
+          items:
+            type: string
+            minLength: 1
+            pattern: '[^\x00-\x20\x85\xa0]'
+    AssignPermissionsRequest:
+      type: object
+      additionalProperties: true
+      required: [role, mapping]
+      properties:
+        role:
+          type: string
+          minLength: 1
+          pattern: '^[\x20\xa0]*[^\x00-\x20\x7f-\xa0][^\x00-\x1f\x7f-\x9f]*$'
+        level:
+          type: string
+          nullable: true
+          enum: [product, custom, "", null]
+        mapping:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssignPermissionMapping'

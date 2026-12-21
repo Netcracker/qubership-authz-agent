@@ -419,6 +419,43 @@ func goldenRequests() []goldenRequest {
 			body: strings.Repeat(" ", maxBodyBytes) + "{}", contract: matches},
 		{name: "put-all-domains-wrong-content-type", method: http.MethodPut, path: allDomainsPath + "?tenant_id=all-domains",
 			body: `{}`, contentType: "text/plain", contract: breaksBody},
+
+		// Domain obligations and permissions administration routes (tenant_id=obl-perm).
+		{name: "put-domain-obligations", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/billing?tenant_id=obl-perm",
+			body:     `[{"id":"11111111-1111-4111-8111-111111111111","component":"billing","resourceType":"Invoice","roles":["ROLE_ADMIN"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["id","amount"]}]`,
+			contract: matches},
+		{name: "put-domain-obligations-empty", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/billing?tenant_id=obl-perm",
+			body: `[]`, contract: matches},
+		{name: "put-domain-obligations-invalid", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/billing?tenant_id=obl-perm",
+			body:     `[{"component":"billing","resourceType":"Invoice","roles":["ROLE#BAD"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":[]}]`,
+			contract: breaksBody},
+		{name: "put-domain-obligations-blank-domain", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/%20?tenant_id=obl-perm",
+			body: `[]`, contract: breaksDomainName},
+		{name: "put-domain-obligations-too-large", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/billing?tenant_id=obl-perm",
+			body: strings.Repeat(" ", maxBodyBytes) + "[]", contract: matches},
+		{name: "put-domain-obligations-wrong-content-type", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/billing?tenant_id=obl-perm",
+			body: `[]`, contentType: "text/plain", contract: breaksBody},
+
+		{name: "list-permissions-empty", method: http.MethodGet, path: permissionsListPath + "?tenant_id=obl-perm", contract: matches},
+		{name: "list-permissions-invalid-tenant", method: http.MethodGet, path: permissionsListPath + "?tenant_id=bad%0Atenant", contract: matches},
+		{name: "import-policy-set-with-permissions", method: http.MethodPost, path: importPath + "?tenant_id=obl-perm",
+			body:     `[{"policySetId":"22222222-2222-4222-8222-222222222222","name":"BillingSet","description":"Billing access","status":"ACTIVE","target":"'invoice.read' IN subject.permissions","policies":[{"policyId":"33333333-3333-4333-8333-333333333333","name":"InvoicePolicy","rules":[{"ruleId":"44444444-4444-4444-8444-444444444444","name":"AllowRule","condition":"subject.permissions CONTAINS 'invoice.write'","effect":"ALLOW"}]}]}]`,
+			contract: matches},
+		{name: "list-permissions", method: http.MethodGet, path: permissionsListPath + "?tenant_id=obl-perm", contract: matches},
+
+		{name: "list-permissions-by-role-empty", method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN?tenant_id=obl-perm", contract: matches},
+		{name: "list-permissions-by-role-invalid-level", method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN?tenant_id=obl-perm&level=wrong", contract: breaksLevel},
+		{name: "assign-permissions", method: http.MethodPost, path: permissionsAssignPath + "?tenant_id=obl-perm",
+			body:     `{"role":"ROLE_ADMIN","mapping":[{"permission":"invoice.read"},{"permission":"invoice.write"}]}`,
+			contract: matches},
+		{name: "list-permissions-by-role", method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN?tenant_id=obl-perm", contract: matches},
+		{name: "assign-permissions-invalid", method: http.MethodPost, path: permissionsAssignPath + "?tenant_id=obl-perm",
+			body:     `{"role":"","mapping":[]}`,
+			contract: breaksBody},
+		{name: "assign-permissions-too-large", method: http.MethodPost, path: permissionsAssignPath + "?tenant_id=obl-perm",
+			body: strings.Repeat(" ", maxBodyBytes) + `{"role":"ROLE_ADMIN","mapping":[]}`, contract: matches},
+		{name: "assign-permissions-wrong-content-type", method: http.MethodPost, path: permissionsAssignPath + "?tenant_id=obl-perm",
+			body: `{}`, contentType: "text/plain", contract: breaksBody},
 	}
 }
 

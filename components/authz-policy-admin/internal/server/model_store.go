@@ -45,8 +45,9 @@ type Open func(ctx context.Context) (*bun.DB, error)
 
 // Collections of collection_state.
 const (
-	collectionPolicySets = "policySets"
-	collectionPIPs       = "pips"
+	collectionPolicySets  = "policySets"
+	collectionPIPs        = "pips"
+	collectionObligations = "obligations"
 )
 
 // The type and the status of the policy sets PUT domainPolicies writes.
@@ -111,6 +112,9 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 			`SELECT source_bytes, source_elements FROM admin_state WHERE id = 1 FOR UPDATE`,
 		).Scan(&total.Bytes, &total.Elements); err != nil {
 			return fmt.Errorf("locking admin_state: %w", err)
+		}
+		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config('authz.obligations_aware', '1', true)`); err != nil {
+			return fmt.Errorf("marking transaction obligations-aware: %w", err)
 		}
 		return fn(ctx, tx.Tx, total)
 	})
@@ -360,6 +364,50 @@ func rawPIPsUsage(rows []rawPIPRow) validate.Usage {
 	return u
 }
 
+// readObligationsUsageRaw reads every obligation row of tenant, sums its
+// canonical stored byte size (with Elements == 0 per ADR-0112 R11), and
+// returns drift = actualCanonicalBytes - sum(accounted_bytes) so R16 growth
+// checks see actual tenant obligation bytes even if a stored obligation row
+// drifted in length outside this service.
+func readObligationsUsageRaw(ctx context.Context, tx *sql.Tx, tenant string) (usage validate.Usage, drift int64, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT accounted_bytes, document::text FROM obligations WHERE tenant = $1`, tenant)
+	if err != nil {
+		return validate.Usage{}, 0, fmt.Errorf("reading the obligations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var accountedSum int64
+	for rows.Next() {
+		var accounted int64
+		var doc []byte
+		if err := rows.Scan(&accounted, &doc); err != nil {
+			return validate.Usage{}, 0, fmt.Errorf("reading the obligations: %w", err)
+		}
+		canon, err := model.Canonical(doc)
+		if err != nil {
+			return validate.Usage{}, 0, fmt.Errorf("reading an obligation document: %w", err)
+		}
+		usage.Bytes += int64(len(canon))
+		accountedSum += accounted
+	}
+	if err := rows.Err(); err != nil {
+		return validate.Usage{}, 0, err
+	}
+	return usage, usage.Bytes - accountedSum, nil
+}
+
+func applyObligationsDrift(beforeTotal, afterTotal validate.Usage, oblDrift int64) (beforeCheck, afterCheck validate.Usage) {
+	delta := afterTotal.Bytes - beforeTotal.Bytes
+	beforeCheck = validate.Usage{
+		Bytes:    max(int64(0), beforeTotal.Bytes+oblDrift),
+		Elements: beforeTotal.Elements,
+	}
+	afterCheck = validate.Usage{
+		Bytes:    max(int64(0), beforeCheck.Bytes+delta),
+		Elements: afterTotal.Elements,
+	}
+	return beforeCheck, afterCheck
+}
+
 // extractRawPIPType decodes only the top-level "pipType" string member from
 // canonical JSON bytes, returning "GENERAL" when absent, null, or non-string.
 func extractRawPIPType(canonical []byte) string {
@@ -523,6 +571,10 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 		if err != nil {
 			return err
 		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		if s.afterRead != nil {
 			s.afterRead()
 		}
@@ -568,13 +620,15 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 			refused = append(refused, validate.PolicySets(tenant, written, declaredPIPs, s.limits)...)
 		}
 		pipsUsage := storedPIPsUsage(storedPIPs)
+		otherUsage := validate.Usage{Bytes: pipsUsage.Bytes + oblUsage.Bytes, Elements: pipsUsage.Elements}
 		oldSetsUsage := storedSetsUsage(stored)
 		keptSetsUsage := storedSetsUsage(kept)
 		newSetsUsage := validate.Usage{
 			Bytes:    keptSetsUsage.Bytes + nextSetsUsage.Bytes,
 			Elements: keptSetsUsage.Elements + nextSetsUsage.Elements,
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		removedDocs := make([][]byte, len(removed))
 		for i := range removed {
 			if removedDocs[i], err = v3DocOfStoredSet(&removed[i]); err != nil {
@@ -585,7 +639,7 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -633,6 +687,10 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			return err
 		}
 		storedPIPs, err := readAllPIPs(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
 		if err != nil {
 			return err
 		}
@@ -742,6 +800,7 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		}
 
 		pipsUsage := storedPIPsUsage(storedPIPs)
+		otherUsage := validate.Usage{Bytes: pipsUsage.Bytes + oblUsage.Bytes, Elements: pipsUsage.Elements}
 		oldSetsUsage := storedSetsUsage(stored)
 		newSetsUsage := storedSetsUsage(keptUnchanged)
 		for i := range modifiedParents {
@@ -751,7 +810,8 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		newSetsUsage.Bytes += incomingUsage.Bytes
 		newSetsUsage.Elements += incomingUsage.Elements
 
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(pipsUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		var beforeActiveDocs, afterActiveDocs [][]byte
 		for i := range replaced {
 			if replaced[i].status == statusActive {
@@ -788,7 +848,7 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -1077,6 +1137,10 @@ func (s *store) createPolicySet(ctx context.Context, tenant string, incoming mod
 		if err != nil {
 			return err
 		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		if s.afterRead != nil {
 			s.afterRead()
 		}
@@ -1096,7 +1160,10 @@ func (s *store) createPolicySet(ctx context.Context, tenant string, incoming mod
 			Bytes:    oldSetsUsage.Bytes + int64(len(doc)),
 			Elements: oldSetsUsage.Elements + int64(model.CountPolicySetElements(&incoming)),
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
+		otherUsage := rawPIPsUsage(storedPIPs)
+		otherUsage.Bytes += oblUsage.Bytes
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 
 		var afterActiveDocs [][]byte
 		if incoming.Status == statusActive {
@@ -1106,7 +1173,7 @@ func (s *store) createPolicySet(ctx context.Context, tenant string, incoming mod
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPolicySets, beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -1149,6 +1216,10 @@ func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID strin
 			return err
 		}
 		storedPIPs, err := readAllPIPsRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
 		if err != nil {
 			return err
 		}
@@ -1231,7 +1302,10 @@ func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID strin
 			Bytes:    oldSetsUsage.Bytes - rootOldUsage.Bytes + rootNewUsage.Bytes,
 			Elements: oldSetsUsage.Elements - rootOldUsage.Elements + rootNewUsage.Elements,
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
+		otherUsage := rawPIPsUsage(storedPIPs)
+		otherUsage.Bytes += oblUsage.Bytes
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 
 		var beforeActiveDocs, afterActiveDocs [][]byte
 		if oldRoot.status == statusActive {
@@ -1246,7 +1320,7 @@ func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID strin
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPolicySets, beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -1356,6 +1430,10 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 		if err != nil {
 			return err
 		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 
 		oldRootResolved := resolveStoredRoot(oldRoot)
 		removalOnly := model.RemovalOnly([]model.PolicySet{oldRootResolved}, []model.PolicySet{updatedRoot})
@@ -1383,7 +1461,10 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 			Bytes:    oldSetsUsage.Bytes - int64(len(oldRoot.canonical)) + int64(len(newRootDoc)),
 			Elements: oldSetsUsage.Elements,
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(rawPIPsUsage(storedPIPs), oldSetsUsage, newSetsUsage, beforeTotal)
+		otherUsage := rawPIPsUsage(storedPIPs)
+		otherUsage.Bytes += oblUsage.Bytes
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldSetsUsage, newSetsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 
 		var beforeActiveDocs, afterActiveDocs [][]byte
 		if oldRoot.status == statusActive {
@@ -1401,7 +1482,7 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -1512,6 +1593,10 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 				return err
 			}
 		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		if s.afterRead != nil {
 			s.afterRead()
 		}
@@ -1582,7 +1667,7 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 			}
 			model.CarryUnknownPIPs(removedPIPValues, incomingPIPs)
 
-			beforeTenantBytes := oldSetsUsage.Bytes + oldPIPsUsage.Bytes
+			beforeTenantBytes := oldSetsUsage.Bytes + oldPIPsUsage.Bytes + oblUsage.Bytes
 			maxPIPCanonBufBytes := max(s.limits.MaxTenantBytes, s.limits.MaxCollectionBytes, beforeTenantBytes) + 1
 			remainingBuf := maxPIPCanonBufBytes
 			pipDocs = make([][]byte, len(incomingPIPs))
@@ -1755,18 +1840,19 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 
 		// Joint usage and limits.
 		beforeTenant := validate.Usage{
-			Bytes:    oldSetsUsage.Bytes + oldPIPsUsage.Bytes,
+			Bytes:    oldSetsUsage.Bytes + oldPIPsUsage.Bytes + oblUsage.Bytes,
 			Elements: oldSetsUsage.Elements + oldPIPsUsage.Elements,
 		}
 		afterTenant := validate.Usage{
-			Bytes:    newSetsUsage.Bytes + newPIPsUsage.Bytes,
+			Bytes:    newSetsUsage.Bytes + newPIPsUsage.Bytes + oblUsage.Bytes,
 			Elements: newSetsUsage.Elements + newPIPsUsage.Elements,
 		}
 		afterTotal := validate.Usage{
 			Bytes:    beforeTotal.Bytes + (afterTenant.Bytes - beforeTenant.Bytes),
 			Elements: beforeTotal.Elements + (afterTenant.Elements - beforeTenant.Elements),
 		}
-		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, s.limits, overallRemovalOnly)...)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
+		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck, s.limits, overallRemovalOnly)...)
 
 		var afterSetCol collectionSize
 		if len(policyDomains) > 0 {
@@ -1993,6 +2079,10 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 		if err != nil {
 			return err
 		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		if s.afterRead != nil {
 			s.afterRead()
 		}
@@ -2052,19 +2142,21 @@ func (s *store) putPIPs(ctx context.Context, tenant, domain string, next []model
 			refused = append(refused, validate.PIPs(tenant, written, allPIPs)...)
 		}
 		setsUsage := storedSetsUsage(storedSets)
+		otherUsage := validate.Usage{Bytes: setsUsage.Bytes + oblUsage.Bytes, Elements: setsUsage.Elements}
 		oldPIPsUsage := storedPIPsUsage(storedPIPs)
 		keptPIPsUsage := storedPIPsUsage(kept)
 		newPIPsUsage := validate.Usage{
 			Bytes:    keptPIPsUsage.Bytes + nextPIPsBytes,
 			Elements: keptPIPsUsage.Elements + int64(len(next)),
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		afterPIPRows := buildDomainAfterPIPRows(kept, domain, next, docs, otherDomain)
 		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPIPs, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -2100,6 +2192,10 @@ func (s *store) createDomainPIPs(ctx context.Context, tenant, domain string, nex
 			return err
 		}
 		storedSets, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
 		if err != nil {
 			return err
 		}
@@ -2147,18 +2243,20 @@ func (s *store) createDomainPIPs(ctx context.Context, tenant, domain string, nex
 		refused = append(refused, validate.PIPs(tenant, next, allPIPs)...)
 
 		setsUsage := storedSetsUsage(storedSets)
+		otherUsage := validate.Usage{Bytes: setsUsage.Bytes + oblUsage.Bytes, Elements: setsUsage.Elements}
 		oldPIPsUsage := storedPIPsUsage(storedPIPs)
 		newPIPsUsage := validate.Usage{
 			Bytes:    oldPIPsUsage.Bytes + nextPIPsBytes,
 			Elements: oldPIPsUsage.Elements + int64(len(next)),
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		afterPIPRows := buildDomainAfterPIPRows(storedPIPs, domain, next, docs, otherDomain)
 		beforeCol, afterCol, afterTenantCol, err := planTenantPIPsV3Size(ctx, tx, tenant, afterPIPRows, false)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPIPs, beforeCol, afterCol, s.limits, len(next) == 0)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -2275,6 +2373,10 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 		if err != nil {
 			return err
 		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
 		if s.afterRead != nil {
 			s.afterRead()
 		}
@@ -2331,13 +2433,15 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 		refused := validate.PIPs(tenant, written, allPIPs)
 
 		setsUsage := storedSetsUsage(storedSets)
+		otherUsage := validate.Usage{Bytes: setsUsage.Bytes + oblUsage.Bytes, Elements: setsUsage.Elements}
 		oldPIPsUsage := storedPIPsUsage(storedPIPs)
 		keptPIPsUsage := storedPIPsUsage(kept)
 		newPIPsUsage := validate.Usage{
 			Bytes:    keptPIPsUsage.Bytes + incomingBytes,
 			Elements: keptPIPsUsage.Elements + int64(len(incoming)),
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		afterPIPRows := make([]tenantPIPInput, 0, len(kept)+len(incoming))
 		for _, r := range kept {
 			afterPIPRows = append(afterPIPRows, tenantPIPInput{name: r.name, domain: r.domain, raw: r.canonical})
@@ -2349,7 +2453,7 @@ func (s *store) importPIPs(ctx context.Context, tenant string, incoming []model.
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPIPs, beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
@@ -2392,6 +2496,10 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 			return err
 		}
 		storedSets, err := readSets(ctx, tx, tenant)
+		if err != nil {
+			return err
+		}
+		oblUsage, oblDrift, err := readObligationsUsageRaw(ctx, tx, tenant)
 		if err != nil {
 			return err
 		}
@@ -2441,12 +2549,14 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 		}
 
 		setsUsage := storedSetsUsage(storedSets)
+		otherUsage := validate.Usage{Bytes: setsUsage.Bytes + oblUsage.Bytes, Elements: setsUsage.Elements}
 		oldPIPsUsage := storedPIPsUsage(storedPIPs)
 		newPIPsUsage := validate.Usage{
 			Bytes:    incomingBytes,
 			Elements: int64(len(incoming)),
 		}
-		beforeTenant, afterTenant, afterTotal := computeUsageDelta(setsUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTenant, afterTenant, afterTotal := computeUsageDelta(otherUsage, oldPIPsUsage, newPIPsUsage, beforeTotal)
+		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		afterPIPRows := make([]tenantPIPInput, len(incoming))
 		for i := range incoming {
 			afterPIPRows[i] = tenantPIPInput{name: incoming[i].Name, domain: domains[i], raw: docs[i]}
@@ -2455,7 +2565,7 @@ func (s *store) replaceAllPIPs(ctx context.Context, tenant string, incoming []mo
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotal, afterTotal,
+		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
 			collectionPIPs, beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}

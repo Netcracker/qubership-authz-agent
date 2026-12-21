@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 207
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"name":"invoice.read","descriptionFromName":"BillingSet","description":"Billing access","deprecated":false},{"name":"invoice.write","descriptionFromName":"AllowRule","description":null,"deprecated":false}]
