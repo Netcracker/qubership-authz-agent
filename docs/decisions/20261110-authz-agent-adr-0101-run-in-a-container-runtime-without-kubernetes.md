@@ -41,8 +41,8 @@ kichasov
 - [authz-agent-ADR-0105: Let an operator override parts of the trusted providers through the Helm chart values](20261123-authz-agent-adr-0105-providers-through-chart-values.md):
   ADR-0105 R16, the realm that the chart lists in `readinessRealms` by default.
 - [authz-agent-ADR-0106: Trust a private CA only through the system roots of the agent's image](20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md):
-  the system roots and the cluster CA, and ADR-0106 R1, which has every HTTPS request of the agent verify against
-  them.
+  the cluster CA, ADR-0106 R4 (the CA files in `/tmp/cert`), ADR-0106 R8 (the writable paths under a read-only root
+  file system), and its Negative consequences on re-creating a container after a CA change.
 - [authz-agent-ADR-0107: Have the agent check its own settings, whether or not the chart renders them](20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md):
   the checks of the agent's settings, which hold on this target as on any other, and ADR-0107 R3, the empty default of
   the address of a service.
@@ -57,16 +57,6 @@ The image of the agent is built on the platform's base image `qubership-core-bas
 On `SIGTERM` that entrypoint waits `SIGTERM_EXIT_DELAY` seconds, 10 by default, before it forwards the signal, to avoid
 502 and 503 errors during a rollout ([the guide of the base
 image](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/agent-packages/qubership-dockerfile-usage/.apm/skills/qubership-dockerfile-usage/SKILL.md)).
-At each start of the container, it adds the CA certificates under `/tmp/cert` to the trust store of the container
-([its README](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/README.md#adding-custom-certificates)).
-Under a read-only root file system the base image needs the deployment to mount the paths its entrypoint writes
-([the guide](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/agent-packages/qubership-dockerfile-usage/.apm/skills/qubership-dockerfile-usage/SKILL.md)),
-and the image declares volumes for the directories of that trust store
-([`Dockerfile`](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/images/core-alpine/Dockerfile#L33-L38)),
-which a runtime such as Docker creates. The entrypoint never deletes a certificate it added, so on such a runtime a
-certificate removed from `/tmp/cert` stays trusted across a restart of the container and across a re-creation that keeps
-the volumes of the earlier container
-([qubership-core-base-images#388](https://github.com/Netcracker/qubership-core-base-images/issues/388)).
 
 ## Decision
 
@@ -97,7 +87,7 @@ runtime, or the operator, or record it as lost. The repository ships an example 
 - **Provider directory**, **provider file**, **provider `identity-provider`**, **provider `kubernetes`**, **`realms`
   provider**, **`single` provider**, **required source**, **Kubernetes token**: as ADR-0104 defines them.
 - **Token for the API server**, **token for `netcracker`**, **topology file**: as ADR-0094 defines them.
-- **System roots**, **cluster CA**: as ADR-0106 defines them.
+- **Cluster CA**: as ADR-0106 defines it.
 
 ### Rules
 
@@ -144,7 +134,7 @@ runtime, or the operator, or record it as lost. The repository ships an example 
   | Clock | Operator | Keeps a host clock that differs from the clocks of the token issuers by less than the leeway of ADR-0091 R44. |
   | Graceful termination | Agent and runtime | The agent stops within the time of R31, and the runtime waits for the container to exit, longer than 10 seconds after the agent receives `SIGTERM`, before it kills the container. |
   | A pause before the stop | Operator | Sets `SIGTERM_EXIT_DELAY` to `0`, so that nothing delays `SIGTERM` to the agent. |
-  | Trust in a private CA | Operator | Puts the CA certificates into `/tmp/cert` as the base image `qubership-core-base` documents, and after it changes them re-creates the container without the volumes of the earlier container. |
+  | Trust in a private CA | Operator | Does what the chart does on Kubernetes for the CA files of ADR-0106 R4 and the writable paths of ADR-0106 R8. After it changes the CAs, re-creates the container without the volumes of the earlier container (ADR-0106, Negative consequences). |
   | Replicas, their spread over nodes, autoscaling, and a rolling update | None | Nothing keeps a second agent serving while the agent is replaced or while its host is down, so an upgrade or a failure of the host stops the authorization checks for its duration, and nothing adds an agent under load. |
   | The token for the API server, the cluster CA, and the topology file | None | Nothing gives the agent a token for the API server, the cluster CA, or a topology file. With provider files that hold no provider `kubernetes`, the agent needs none of them (R5). |
 
@@ -188,10 +178,6 @@ anyone on the path sign tokens that the agent accepts. Which networks a path cro
 its ends, so the record states the property, a private path, and the container page names setups that have it (R33). The
 TLS proxy keeps the limits of the gateways of the chart, which publish `check/filter` on the internal gateway alone
 (R33).
-
-A private CA reaches the agent only through the system roots (ADR-0106 R1), and the entrypoint of the image adds the
-certificates under `/tmp/cert` to them. A removed certificate stays trusted until the container is re-created without
-its volumes (Context), so the operator re-creates it that way after each change (R33).
 
 A reader looks in the README files for how to run the agent, so both link the container page, and a sentence that ties
 the agent to Kubernetes would send that reader away (R28).

@@ -170,8 +170,9 @@ Negative:
 - A change of the CAs, a removal included, reaches the agent with new Pods. An upgrade that changes
   `CERTIFICATE_BUNDLE_MD5SUM` recreates the Pods (R7). A change of the cluster CA in the ConfigMap `kube-root-ca.crt`,
   or of the Secret of `SSL_SECRET` outside the deployer, reaches the agent once its Pods are recreated, such as by
-  `kubectl rollout restart`. This record promises nothing about the system roots of a container that restarts in a
-  running Pod.
+  `kubectl rollout restart`. Without Kubernetes, a change of the CAs, a removal included, reaches the agent once the
+  container is recreated without the volumes of the earlier container. This record promises nothing about the system
+  roots of a container that restarts in a running Pod or keeps the volumes of an earlier container.
 - A key of the Secret of `SSL_SECRET` whose name does not end in `.crt`, `.cer`, or `.pem` adds nothing to the system
   roots (R4, Context).
 - A certificate other than a CA in the Secret of `SSL_SECRET`, such as the certificate of a server in the key
