@@ -37,7 +37,7 @@ RUN flags='-tags=integration' \
        fi \
     && rm /tmp/check.test /tmp/check.log
 
-FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.2@sha256:e8f95ea40d06ac086ab2e378d610ffd1e8df1c79bbd475af299800551de7a766
+FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.3@sha256:ec33616e334d1880c270985e5912217ee69619bf7444051c746b8b0e3f450b6c
 
 # Everything the image ships stays root-owned: the inputs world-readable, the
 # binary world-executable, so the runtime uid can run it but not change it.
