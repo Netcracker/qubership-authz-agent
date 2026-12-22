@@ -227,9 +227,9 @@ The pull from `AUTHZ_PAP_CLIENT_SOURCE_URL` and the lookups at `AUTHZ_TENANT_MAN
 same conditions. A pull or a lookup that meets another redirect fails. Its log line, a warning for the pull and the
 default tenant and an info line for a realm, carries an error that names the url that answered with the redirect, the
 status, the origin of the `Location`, the condition it breaks, and the setting to change. The url the agent sent is
-shown with its user name and password masked as `xxxxx`. A redirect target appears only by its origin because the
-server that redirected wrote its path. After a redirect the error also names the original URL, as in
-`the redirect target on http://pap:8080 (from http://pap:8080/access/v3/config/pips)`.
+shown whole, unless it has an `@` in its path: the start refuses a setting whose URL has a user. A redirect target
+appears only by its origin because the server that redirected wrote its path. After a redirect the error also names the
+original URL, as in `the redirect target on http://pap:8080 (from http://pap:8080/access/v3/config/pips)`.
 A URL with an `@` outside its user information, in the path, query, or fragment, may hold part of a password in
 what is read as its host. That URL and every URL a redirect made after it, is shown as `<hidden: may hold a password>`,
 the `Location` of the refused redirect included, even on another host. The rule also covers an `@` in a dot segment
