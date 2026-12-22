@@ -9,14 +9,17 @@ require (
 	github.com/lestrrat-go/jwx/v3 v3.4.0
 	github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0
 	github.com/netcracker/qubership-core-lib-go/v3 v3.16.1
-	github.com/open-policy-agent/opa v1.23.0
+	github.com/open-policy-agent/opa v1.23.2
 	github.com/prometheus/client_golang v1.25.0
 	github.com/quasilyte/go-ruleguard v0.4.5
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/valyala/fasthttp v1.79.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/tools v0.52.0
 )
+
+require golang.org/x/text v0.44.0 // indirect
 
 require (
 	github.com/KimMachineGun/automemlimit v0.7.5 // indirect
@@ -35,7 +38,7 @@ require (
 	github.com/goccy/go-json v0.11.2 // indirect
 	github.com/gofiber/adaptor/v2 v2.2.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/klauspost/compress v1.20.4 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/knadh/koanf/maps v0.1.3 // indirect
 	github.com/knadh/koanf/parsers/yaml v1.1.1 // indirect
 	github.com/knadh/koanf/providers/env/v2 v2.0.2 // indirect

@@ -28,8 +28,8 @@ import (
 	"authz-agent/internal/badrequest"
 )
 
-// RegisterPublic adds the public routes to app: the check routes of the
-// legacy access-control API translated by package legacy, /api-version,
+// RegisterPublic adds the public routes to app: the routes of the legacy
+// check API translated by package legacy, /api-version,
 // /health, and 404 {"message":"not found"} for every other path. Each
 // answers as the Envoy container answered it. A route accepts any method, as
 // the Envoy path matches did; the check routes then read the body, and the
@@ -103,8 +103,8 @@ type TenantCounts struct {
 }
 
 // publicHealth is the public surface's /health: the status and the tenant
-// counts for GET, 200 when healthy and 503 otherwise, and 405 for any
-// other method, as access-control answers.
+// counts for GET, 200 when healthy and 503 otherwise, and 405
+// {"message":"method not allowed"} for any other method.
 func (s *Server) publicHealth(c *fiber.Ctx) error {
 	if c.Method() != fiber.MethodGet {
 		return c.Status(http.StatusMethodNotAllowed).JSON(fiber.Map{"message": "method not allowed"})

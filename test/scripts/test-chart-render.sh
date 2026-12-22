@@ -340,11 +340,11 @@ if [[ "$(jq -r '.providers[0].issuer' <<<"${slashed}")" == "http://identity-prov
 else
   fail "trailing slash leaked into the issuer: ${slashed}"
 fi
-slashed_token_url="$(env_value AUTHZ_M2M_TOKEN_URL --set IDENTITY_PROVIDER_URL=http://identity-provider:8080/)"
+slashed_token_url="$(env_value AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL --set IDENTITY_PROVIDER_URL=http://identity-provider:8080/)"
 if [[ "${slashed_token_url}" == "http://identity-provider:8080/auth/realms/cloud-common/protocol/openid-connect/token" ]]; then
   pass "a trailing slash on IDENTITY_PROVIDER_URL is absorbed in the token URL"
 else
-  fail "trailing slash leaked into AUTHZ_M2M_TOKEN_URL: ${slashed_token_url}"
+  fail "trailing slash leaked into AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ${slashed_token_url}"
 fi
 
 # ── An explicit list wins outright ───────────────────────────────────────
@@ -401,12 +401,12 @@ else
 fi
 # Helm reads a number in a values file as a float and prints a large one with an
 # exponent, which the agent refuses as seconds.
-large_numbers="$(for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT AUTHZ_JWKS_HTTP_RETRIES \
+large_numbers="$(for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT \
   AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
   printf '%s=%s ' "${name}" "$(env_value "${name}" --set-json "${name}=1000000")"
 done)"
-if [[ "${large_numbers}" != *e+* && "$(grep -o '=1000000 ' <<<"${large_numbers}" | wc -l | tr -d ' ')" == 5 ]]; then
-  pass "a seven-digit number of seconds or attempts renders as digits"
+if [[ "${large_numbers}" != *e+* && "$(grep -o '=1000000 ' <<<"${large_numbers}" | wc -l | tr -d ' ')" == 4 ]]; then
+  pass "a seven-digit number of seconds renders as digits"
 else
   fail "the value 1000000 renders as ${large_numbers}, expected each of them as 1000000"
 fi
@@ -522,16 +522,16 @@ done
 
 # The M2M identity, which a platform install takes through a projected
 # service-account token. The default above does not render it.
-k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set KUBERNETES_M2M_ENABLED=true)"
+k8s_m2m="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s)"
 if [[ "${k8s_m2m}" == *"serviceAccountToken"* && "${k8s_m2m}" != *"client-credentials"* ]]; then
-  pass "the agent Pod takes the projected token under KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the projected token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod does not take the projected token under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the projected token in M2M_AUTH_MODE k8s"
 fi
-if [[ "${k8s_m2m}" != *"AUTHZ_M2M_TOKEN_URL"* ]]; then
-  pass "the agent Pod asks no identity provider for a token under KUBERNETES_M2M_ENABLED"
+if [[ "${k8s_m2m}" != *"AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"* ]]; then
+  pass "the agent Pod asks no identity provider for a token in M2M_AUTH_MODE k8s"
 else
-  fail "the agent Pod still sets AUTHZ_M2M_TOKEN_URL under KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod still sets AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL in M2M_AUTH_MODE k8s"
 fi
 # The token lands at /var/run/secrets/tokens/netcracker/token, where the
 # platform's charts put the netcracker-audience token and the agent reads its
@@ -543,9 +543,9 @@ else
   fail "the projected token renders ${token_summary}, expected path=netcracker/token audience=netcracker mount=/var/run/secrets/tokens"
 fi
 if [[ "${all_manifests}" == *"client-credentials"* && "${all_manifests}" != *"serviceAccountToken"* ]]; then
-  pass "the agent Pod takes the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  pass "the agent Pod takes the client-credentials Secret in M2M_AUTH_MODE legacy"
 else
-  fail "the agent Pod does not take the client-credentials Secret without KUBERNETES_M2M_ENABLED"
+  fail "the agent Pod does not take the client-credentials Secret in M2M_AUTH_MODE legacy"
 fi
 
 # The token endpoint is built from IDENTITY_PROVIDER_URL, so an install that
@@ -553,11 +553,11 @@ fi
 # the token.
 explicit_providers='AUTHZ_TRUSTED_PROVIDERS=[{"id":"p","issuer":"http://idp/auth/realms/p"}]'
 no_idp="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${explicit_providers}" --set IDENTITY_PROVIDER_URL= 2>&1 || true)"
-no_idp_k8s="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${explicit_providers}" --set IDENTITY_PROVIDER_URL= --set KUBERNETES_M2M_ENABLED=true 2>&1 || true)"
-if [[ "${no_idp}" == *"IDENTITY_PROVIDER_URL must not be empty when KUBERNETES_M2M_ENABLED is false"* && "${no_idp_k8s}" == *"kind: Deployment"* ]]; then
+no_idp_k8s="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${explicit_providers}" --set IDENTITY_PROVIDER_URL= --set M2M_AUTH_MODE=k8s 2>&1 || true)"
+if [[ "${no_idp}" == *"IDENTITY_PROVIDER_URL is empty. While M2M_AUTH_MODE is legacy"* && "${no_idp_k8s}" == *"kind: Deployment"* ]]; then
   pass "an empty IDENTITY_PROVIDER_URL stops the render only where the agent fetches its own token"
 else
-  fail "with AUTHZ_TRUSTED_PROVIDERS set and IDENTITY_PROVIDER_URL empty, the render $(grep -m1 -o 'Error:.*' <<<"${no_idp}" || echo 'succeeds'), and with KUBERNETES_M2M_ENABLED=true it $(grep -m1 -o 'Error:.*' <<<"${no_idp_k8s}" || echo 'succeeds'); expected the first to fail naming IDENTITY_PROVIDER_URL and the second to succeed"
+  fail "with AUTHZ_TRUSTED_PROVIDERS set and IDENTITY_PROVIDER_URL empty, the render $(grep -m1 -o 'Error:.*' <<<"${no_idp}" || echo 'succeeds'), and with M2M_AUTH_MODE=k8s it $(grep -m1 -o 'Error:.*' <<<"${no_idp_k8s}" || echo 'succeeds'); expected the first to fail naming IDENTITY_PROVIDER_URL and the second to succeed"
 fi
 
 # Every setting the service reads has to reach it, and the objects it reads
@@ -589,7 +589,7 @@ if [[ "${mesh_endpoints}" == "endpoint: 'http://authz-agent:8080'" && "${mesh}" 
 else
   fail "the mesh routes render the endpoints ${mesh_endpoints}$([[ "${mesh}" == *"prefixRewrite"* ]] && echo ' and a prefixRewrite'), expected endpoint: 'http://authz-agent:8080' alone and no prefixRewrite"
 fi
-# The agent serves the access-control check API and no decision route of its
+# The agent serves the check API and no decision route of its
 # own, so no gateway registers /access/v1/authorize.
 if [[ "${mesh}" != *"/access/v1/authorize"* ]]; then
   pass "no gateway registers /access/v1/authorize"
@@ -1024,38 +1024,75 @@ fi
 
 # ── Log level ────────────────────────────────────────────────────────────
 #
-# Both services log through the platform logger, which resolves its root level
-# from logging.level.root, and LOGGING_LEVEL_ROOT is the variable that sets
-# that property. Without this env entry the level could only be changed by
-# editing the Deployment, so what the charts have to render is the variable,
-# under the name the logger reads, on both services.
+# Both services log through the platform logger, which reads the root level
+# from LOGGING_LEVEL_ROOT or, where that is unset or empty, from LOG_LEVEL.
+# Without this env entry the level could only be changed by editing the
+# Deployment. The agent's chart renders the level as LOG_LEVEL, the name the
+# agent checks (ADR-0107 R5); the stub's chart renders LOGGING_LEVEL_ROOT.
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
-  rendered="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT)"
+  variable=LOGGING_LEVEL_ROOT
+  if [[ "${chart}" == "${CHART_DIR}" ]]; then
+    variable=LOG_LEVEL
+  fi
+  rendered="$(env_value_of "${chart}" "${variable}")"
   if [[ "${rendered}" == "info" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT info by default"
+    pass "${name} renders ${variable} info by default"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${rendered}', expected info"
+    fail "${name} renders ${variable} '${rendered}', expected info"
   fi
 
-  raised="$(env_value_of "${chart}" LOGGING_LEVEL_ROOT --set LOG_LEVEL=debug)"
+  raised="$(env_value_of "${chart}" "${variable}" --set LOG_LEVEL=debug)"
   if [[ "${raised}" == "debug" ]]; then
-    pass "${name} renders LOGGING_LEVEL_ROOT from LOG_LEVEL"
+    pass "${name} renders ${variable} from LOG_LEVEL"
   else
-    fail "${name} renders LOGGING_LEVEL_ROOT '${raised}' for LOG_LEVEL=debug, expected debug"
+    fail "${name} renders ${variable} '${raised}' for LOG_LEVEL=debug, expected debug"
   fi
 
   # A level the logger does not parse leaves it at info, which reads in
   # production as a level that was set and did nothing; the schema refuses it
-  # at install time instead.
-  for bad_level in verbose ""; do
+  # at install time instead. The agent reads a level without regard to case,
+  # and an empty one as info, so its chart accepts both (ADR-0107 R1); the
+  # stub's chart refuses the empty level.
+  bad_levels=(verbose)
+  good_levels=(INFO "")
+  if [[ "${chart}" == "${STUB_CHART_DIR}" ]]; then
+    bad_levels=(verbose "")
+    good_levels=()
+  fi
+  for bad_level in "${bad_levels[@]}"; do
     if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${bad_level}" >/dev/null 2>&1; then
       fail "${name} accepted LOG_LEVEL '${bad_level}', which the logger does not parse"
     else
       pass "${name} refuses LOG_LEVEL '${bad_level}'"
     fi
   done
+  for good_level in ${good_levels[@]+"${good_levels[@]}"}; do
+    if helm template t "${chart}" -f "${SIZING}" --set "LOG_LEVEL=${good_level}" >/dev/null 2>&1; then
+      pass "${name} accepts LOG_LEVEL '${good_level}'"
+    else
+      fail "${name} refused LOG_LEVEL '${good_level}', which the agent reads"
+    fi
+  done
 done
+
+# The agent's chart sets no variable the platform logger reads other than
+# LOG_LEVEL (ADR-0107 R5). The logger reads a variable whose name, lower-cased
+# with each underscore read as a dot, is log.level or begins with log.level.
+# or logging.level., such as LOGGING_LEVEL_ROOT.
+logger_variables="$(helm template t "${CHART_DIR}" -f "${SIZING}" \
+  | awk '$1 == "-" && $2 == "name:" {
+      name = $3
+      gsub(/["\047]/, "", name)
+      folded = tolower(name)
+      gsub(/_/, ".", folded)
+      if (folded == "log.level" || folded ~ /^log\.level\./ || folded ~ /^logging\.level\./) print name
+    }' | sort -u | paste -sd ' ' -)"
+if [[ "${logger_variables}" == "LOG_LEVEL" ]]; then
+  pass "authz-agent sets LOG_LEVEL and no other variable the logger reads"
+else
+  fail "authz-agent sets the logger variables '${logger_variables}', expected LOG_LEVEL alone"
+fi
 
 # ── Test-stand pip-stub resources ────────────────────────────────────────
 #

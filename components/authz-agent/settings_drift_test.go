@@ -56,27 +56,6 @@ func reportSettingsDrift(t *testing.T, found map[string]string, prefixes ...stri
 	}
 }
 
-// readEnvNames returns the variable of every key loadConfig reads.
-func readEnvNames() map[string]bool {
-	read := map[string]bool{}
-	_, _ = loadConfig(func(key, fallback string) string {
-		read[envName(key)] = true
-		return fallback
-	})
-	return read
-}
-
-// withOne is loadConfig with the variable name set to value and every other
-// key unset.
-func withOne(name, value string) (config, error) {
-	return loadConfig(func(key, fallback string) string {
-		if envName(key) == name {
-			return value
-		}
-		return fallback
-	})
-}
-
 // readmeSetting is one variable of the configuration table in README.md:
 // its default, "" where the row says empty, and the text of its Meaning
 // column.
@@ -85,8 +64,9 @@ type readmeSetting struct {
 }
 
 // readmeRow matches a row of the configuration table whose first cell names
-// one or more environment variables.
-var readmeRow = regexp.MustCompile("(?m)^\\| (`[A-Z][A-Z0-9_]+`(?:, `[A-Z][A-Z0-9_]+`)*) \\| ([^|]*) \\| (.*) \\|$")
+// one or more environment variables. It captures the names, the defaults, and
+// the Meaning cell.
+var readmeRow = regexp.MustCompile("(?m)^\\| (`[A-Z][A-Z0-9_]+`(?:, `[A-Z][A-Z0-9_]+`)*) \\| ([^|]*) \\| [^|]* \\| (.*) \\|$")
 
 var backticked = regexp.MustCompile("`([^`]*)`")
 
@@ -94,12 +74,9 @@ var backticked = regexp.MustCompile("`([^`]*)`")
 // names several variables gives their defaults in the same order.
 func readmeSettings(t *testing.T) map[string]readmeSetting {
 	t.Helper()
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := readFile(t, "README.md")
 	settings := map[string]readmeSetting{}
-	for _, row := range readmeRow.FindAllStringSubmatch(string(raw), -1) {
+	for _, row := range readmeRow.FindAllStringSubmatch(raw, -1) {
 		names := backticked.FindAllStringSubmatch(row[1], -1)
 		defs := backticked.FindAllStringSubmatch(row[2], -1)
 		if strings.TrimSpace(row[2]) != "empty" && len(defs) != len(names) {
@@ -119,62 +96,18 @@ func readmeSettings(t *testing.T) map[string]readmeSetting {
 	return settings
 }
 
-var chartEnvEntry = regexp.MustCompile(`(?m)^\s*- name: ([A-Z][A-Z0-9_]+)\s*$`)
-
-// chartEnvNames returns the environment variables the chart sets on the
-// container, under any condition of the template.
-func chartEnvNames(t *testing.T) map[string]bool {
-	t.Helper()
-	const path = "../../helm-templates/authz-agent/templates/deployment.yaml"
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := map[string]bool{}
-	for _, m := range chartEnvEntry.FindAllStringSubmatch(string(raw), -1) {
-		names[m[1]] = true
-	}
-	if len(names) == 0 {
-		t.Fatalf("%s has no line matching %s; the env list changed its format", path, chartEnvEntry)
-	}
-	return names
-}
-
-// The variables loadConfig reads, the rows of the README configuration
-// table, and the env entries of the chart name the same environment variables.
-// A variable missing from the chart cannot be set by a Helm install.
-func TestSettingsDrift_EveryVariableIsReadDocumentedAndRendered(t *testing.T) {
-	read, doc, chart := readEnvNames(), readmeSettings(t), chartEnvNames(t)
-	found := map[string]string{}
-	for name := range read {
-		if _, ok := doc[name]; !ok {
-			found["no README row "+name] = "loadConfig reads it, and README.md has no row for it"
-		}
-		if !chart[name] {
-			found["unrendered "+name] = "loadConfig reads it, and deployment.yaml sets no env entry for it"
-		}
-	}
-	for name := range doc {
-		if !read[name] {
-			found["unread "+name] = "README.md documents it, and loadConfig never reads it"
-		}
-	}
-	for name := range chart {
-		if !read[name] {
-			found["unread "+name] = "deployment.yaml sets it, and loadConfig never reads it"
-		}
-	}
-	reportSettingsDrift(t, found, "no README row ", "unrendered ", "unread ")
-}
-
 // Setting a variable to the default its README row gives leaves the
-// configuration as it is with nothing set.
+// configuration as it is with the variable unset.
 func TestSettingsDrift_TheDocumentedDefaultIsTheDefault(t *testing.T) {
-	want := mustLoad(t, nil)
+	env := newAgentEnv(t)
 	for name, s := range readmeSettings(t) {
-		got, err := withOne(name, s.def)
+		want, err := env.load(name)
+		if err != nil {
+			t.Fatalf("loadConfig without %s: %v", name, err)
+		}
+		got, err := env.load(name, name+"="+s.def)
 		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("loadConfig with %s=%q = %+v, %v; want the configuration with nothing set, %+v", name, s.def, got, err, want)
+			t.Errorf("loadConfig with %s=%q = %+v, %v; want the configuration without it, %+v", name, s.def, got, err, want)
 		}
 	}
 }
@@ -185,24 +118,28 @@ func TestSettingsDrift_TheDocumentedDefaultIsTheDefault(t *testing.T) {
 var emptyMeaning = regexp.MustCompile(`(?i)(^|[;.] )empty\b`)
 
 // A boundary value that loadConfig accepts, so that the configuration
-// differs from the one with nothing set, has a meaning only where the
+// differs from the one with the variable unset, has a meaning only where the
 // README row names it: a clause opening with "empty" for "", `0` for 0. A
 // value loadConfig refuses has none to document.
 func TestSettingsDrift_EveryAcceptedBoundaryValueIsDocumented(t *testing.T) {
 	doc := readmeSettings(t)
-	unset := mustLoad(t, nil)
+	env := newAgentEnv(t)
 	found := map[string]string{}
-	for name := range readEnvNames() {
+	for name := range agentVariables() {
 		row, ok := doc[name]
 		if !ok {
-			continue // reported by TestSettingsDrift_EveryVariableIsReadDocumentedAndRendered
+			continue // reported by TestSettingsTable_NamesEverySettingTheAgentReads
+		}
+		unset, err := env.load(name)
+		if err != nil {
+			t.Fatalf("loadConfig without %s: %v", name, err)
 		}
 		probes := map[string]bool{"": emptyMeaning.MatchString(row.meaning)}
 		if _, err := strconv.Atoi(row.def); err == nil {
 			probes["0"] = strings.Contains(row.meaning, "`0`")
 		}
 		for value, named := range probes {
-			got, err := withOne(name, value)
+			got, err := env.load(name, name+"="+value)
 			if named || err != nil || reflect.DeepEqual(got, unset) {
 				continue
 			}
@@ -220,35 +157,36 @@ func printable(value string) string {
 	return value
 }
 
-// Every variable loadConfig reads goes through one rule: a value it does
-// not accept fails the start with an error that quotes the variable and the
-// value, and names no other variable. The probes are values one of the
-// kinds of setting refuses.
+// An error that refuses one variable opens with its name, followed by the
+// value and what the variable accepts, or for a URL by the rule the value
+// breaks, and names no other variable. The probes are values one of the kinds
+// of setting refuses.
 func TestSettingsDrift_EveryRefusalNamesItsVariable(t *testing.T) {
-	read := readEnvNames()
+	read, env := agentVariables(), newAgentEnv(t)
 	for name := range read {
 		for _, value := range []string{"", "0", "-1", "soon", "1.5"} {
-			_, err := withOne(name, value)
+			_, err := env.load(name, name+"="+value)
 			if err == nil {
 				continue
 			}
-			if want := name + " is " + strconv.Quote(value) + "; expected "; !strings.Contains(err.Error(), want) {
-				t.Errorf("loadConfig with %s=%q: error %q, want one containing %q", name, value, err, want)
+			want := name + "=" + strconv.Quote(value) + ": expected "
+			if urlVariable(name) {
+				want = name + " has no http or https scheme; "
+			}
+			if !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("loadConfig with %s=%q: error %q, want one that starts with %q", name, value, err, want)
 			}
 			for other := range read {
-				if other != name && strings.Contains(err.Error(), other+" ") {
-					t.Errorf("loadConfig with %s=%q: error %q also names %s, which is unset", name, value, err, other)
+				if other != name && strings.Contains(err.Error(), other) {
+					t.Errorf("loadConfig with %s=%q: error %q also names %s", name, value, err, other)
 				}
 			}
 		}
 	}
 }
 
-const chartDir = "../../helm-templates/authz-agent"
-
 var (
 	valuesKey     = regexp.MustCompile(`(?m)^(AUTHZ_[A-Z0-9_]+):`)
-	authzName     = regexp.MustCompile(`\bAUTHZ_[A-Z0-9_]+\b`)
 	valuesUsedKey = regexp.MustCompile(`\.Values\.(AUTHZ_[A-Z0-9_]+)\b`)
 )
 
@@ -262,12 +200,11 @@ func readFile(t *testing.T, path string) string {
 	return string(raw)
 }
 
-// The settings values.yaml offers reach the container: every variable of
-// the agent that values.yaml names is an env entry of the chart, every
-// AUTHZ_ key that values.yaml declares is declared in values.schema.json
-// and read by a template, and every AUTHZ_ key a template reads is
-// declared in values.yaml, so that no env entry renders empty.
-func TestSettingsDrift_EveryValueTheChartOffersReachesTheContainer(t *testing.T) {
+// Every AUTHZ_ key that values.yaml declares is declared in
+// values.schema.json and read by a template, and every AUTHZ_ key a template
+// reads is declared in values.yaml, so that no env entry renders empty.
+// TestChart_RendersWhatTheAgentReads checks the entries themselves.
+func TestSettingsDrift_EveryValueTheChartDeclaresIsSchematizedAndUsed(t *testing.T) {
 	values := readFile(t, chartDir+"/values.yaml")
 	var schema struct {
 		Properties map[string]json.RawMessage `json:"properties"`
@@ -289,13 +226,7 @@ func TestSettingsDrift_EveryValueTheChartOffersReachesTheContainer(t *testing.T)
 	for _, m := range valuesKey.FindAllStringSubmatch(values, -1) {
 		declared[m[1]] = true
 	}
-	read, chart := readEnvNames(), chartEnvNames(t)
 	found := map[string]string{}
-	for _, name := range authzName.FindAllString(values, -1) {
-		if read[name] && !chart[name] {
-			found["unrendered "+name] = "values.yaml names it, and deployment.yaml sets no env entry for it"
-		}
-	}
 	for name := range declared {
 		if _, ok := schema.Properties[name]; !ok {
 			found["unschematized "+name] = "values.yaml declares it, and values.schema.json has no property for it"
@@ -312,19 +243,25 @@ func TestSettingsDrift_EveryValueTheChartOffersReachesTheContainer(t *testing.T)
 	reportSettingsDrift(t, found, "unschematized ", "unused ", "undeclared ")
 }
 
-// The startup error README.md quotes is the one loadConfig returns for the
-// value it quotes.
-func TestSettingsDrift_TheQuotedStartupErrorIsTheOneReturned(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
+// The lines README.md quotes under "configuration: " are the ones the agent
+// logs for a value of the wrong form, a URL with a query, and a setting
+// spelled in lower case, in this order.
+func TestSettingsDrift_TheQuotedStartupErrorsAreTheOnesReturned(t *testing.T) {
+	quoted := regexp.MustCompile("(?m)^configuration: .*$").FindAllString(readFile(t, "README.md"), -1)
+	env := newAgentEnv(t)
+	var want []string
+	for _, entry := range []string{
+		"AUTHZ_PAP_CLIENT_PULL_INTERVAL=2s",
+		"AUTHZ_PAP_CLIENT_SOURCE_URL=http://policy-admin:8080?x=1",
+		"authz_pap_client_pull_interval=30",
+	} {
+		_, err := env.load("", entry)
+		if err == nil {
+			t.Fatalf("loadConfig with %s: no error", entry)
+		}
+		want = append(want, "configuration: "+err.Error())
 	}
-	m := regexp.MustCompile("(?m)^```text\n(invalid configuration: (AUTHZ_[A-Z0-9_]+) is \"([^\"]*)\";.*)\n```$").FindSubmatch(raw)
-	if m == nil {
-		t.Fatal("README.md has no text block quoting an invalid configuration error")
-	}
-	_, got := withOne(string(m[2]), string(m[3]))
-	if got == nil || got.Error() != string(m[1]) {
-		t.Errorf("loadConfig with %s=%q: error %v, want the README text %q", m[2], m[3], got, m[1])
+	if !slices.Equal(quoted, want) {
+		t.Errorf("README.md quotes\n%q\nwant\n%q", quoted, want)
 	}
 }

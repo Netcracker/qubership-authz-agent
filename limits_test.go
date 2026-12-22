@@ -278,6 +278,7 @@ var limitName = regexp.MustCompile(`^(?:[mM]ax[A-Z0-9_]|Default\w*Timeout$)`)
 // notListed are the constants named as a limit that the Limits table
 // leaves out, each with the reason.
 var notListed = map[string]string{
+	"components/authz-agent.maxRetries":                        "the largest value of a setting, which the error of the setting states",
 	"components/authz-agent.maxSeconds":                        "the largest value of a setting in seconds, which the error of the setting states",
 	"components/authz-policy-admin.maxBodyBytes":               "a limit of authz-policy-admin, not of the agent",
 	"internal/costcheck.MaxStack":                              "the stack of a test subprocess",

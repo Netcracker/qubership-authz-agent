@@ -5,7 +5,7 @@
 This file defines the recommended regression test set for `authz-agent`.
 It is aligned with the repository architecture and compatibility contract:
 
-1. The agent serves the access-control check API, and every check route is answered by the Rego module the agent
+1. The agent serves the check API, and every check route is answered by the Rego module the agent
    generates for the tenant of the request.
 2. The tenant of a request is the one `tenant_id` names, else the one the `Tenant` header names, else the default
    tenant; a caller whose token is not M2M may name only its own tenant.
@@ -229,7 +229,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 The minimum CI gate for compatibility-sensitive changes should run:
 
 1. `test/scripts/test-opa.sh`
-2. `test/scripts/test-chart-render.sh`
+2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
 3. `make e2e` (the Testify suite on kind)
 4. `make parity` (the parity replay on kind)
 

@@ -21,63 +21,78 @@ in ADR 0080 under `docs/decisions`.
   before it expires, or read from a file another party keeps current. The pull and the PIP calls send it. Without a
   current token, before the first one or once it expired after failed refreshes, neither the pull nor a PIP call is
   made.
-- `internal/legacy`: the check routes of the legacy access-control API: the request body and headers each route
-  accepts, and the response shape it answers with.
+- `internal/legacy`: the routes of the legacy check API: the request body and headers each route accepts, and the
+  response shape it answers with.
 - `internal/server`: the routes, on two listeners. The public surface carries the nine check routes,
   `GET /api-version`, `/health`, and `404 {"message":"not found"}` for every other path. The internal surface
   carries `/health`, `/ready`, `/api-version`, and `/prometheus`. No route reads or writes a store document: only
   the loops in the process write the store.
-- `main.go` and `config.go`: configuration from the environment through configloader.
+- `main.go` and `config.go`: configuration from environment variables.
 
 The chart assembles the agent Pod as this one container.
 
 ## Configuration
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `LOGGING_LEVEL_ROOT` | `info` | Level of the platform logger, one of `debug`, `info`, `warn`, `error`, and `fatal`; the chart sets it from its `LOG_LEVEL` value |
-| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | Listen address of the public surface, `host:port` with a port from 1 to 65535 |
-| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | Listen address of the internal surface, which serves the probes, the metrics, and `/api-version`; written as `AUTHZ_PUBLIC_ADDR` is |
-| `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | The trusted providers; empty runs without them |
-| `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` | `true` | Strict mode: every provider has to bootstrap; `false` wants one. `yes`, `no`, `on`, `off`, `1`, and `0` are accepted too |
-| `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | Seconds per discovery or JWKS request, 1 or more |
-| `AUTHZ_JWKS_HTTP_RETRIES` | `3` | Attempts per request, 1 or more |
-| `AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL` | `30` | Seconds between checks of the file for a change; `0` never reloads |
-| `AUTHZ_TENANT_MANAGER_URL` | empty | Base URL of tenant-manager. When discovery for a trusted provider fails, the agent looks up the last path segment of its issuer as a tenant display name and retries discovery under the realm name that tenant-manager returns. Empty disables the lookup, so a provider whose issuer ends in a tenant display name does not bootstrap, and its discovery failure ends with `if '<segment>' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default. With lookup enabled, the agent also resolves `AUTHZ_DEFAULT_TENANT` and answers 503 on `/ready` until it succeeds. With lookup disabled, it uses the display name as the ID |
-| `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | Base URL of the policy source; empty disables the pull |
-| `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | Seconds between pulls; `0` disables the pull |
-| `AUTHZ_DEFAULT_TENANT` | `default` | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. It may not be empty |
-| `AUTHZ_PIP_TIMEOUT` | `2` | Seconds a policy waits for one call of a PIP, 1 or more; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
-| `AUTHZ_ENTITLEMENTS_URL` | empty | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed: subject.entitledResources` |
-| `AUTHZ_M2M_TOKEN_URL` | empty | Token endpoint for the client-credentials grant; empty reads the token from the projected token file instead |
-| `AUTHZ_M2M_CLIENT_ID_FILE`, `AUTHZ_M2M_CLIENT_SECRET_FILE` | `/etc/secret/username`, `/etc/secret/password` | The client credentials; neither file name may be empty |
-| `AUTHZ_M2M_RENEW_BEFORE_SECONDS` | `60` | Seconds before its expiry that the token is refreshed, at half its lifetime at the earliest. The refresh starts at least a tenth of the lifetime before the expiry, so with a smaller value, `0` included, a token that lives 300 seconds is refreshed 30 seconds before its expiry; a refresh that takes longer than that leaves no token to present until it completes |
+| Variable | Default | Required | Meaning |
+| --- | --- | --- | --- |
+| `LOG_LEVEL` | `info` | No | Level of the platform logger: `debug`, `info`, `warn`, `error`, or `fatal`. A non-empty `LOGGING_LEVEL_ROOT` takes precedence over it. The agent checks no other variable that the logger reads |
+| `AUTHZ_PUBLIC_ADDR` | `0.0.0.0:8080` | No | Listen address of the public surface |
+| `AUTHZ_HTTP_ADDR` | `0.0.0.0:8181` | No | Listen address of the internal surface: the probes, the metrics, and `/api-version` |
+| `AUTHZ_TRUSTED_PROVIDERS_FILE` | `/etc/authz/trusted-providers.json` | No | The trusted providers; empty runs without them |
+| `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` | `true` | No | Strict mode: every provider has to bootstrap; `false` wants one |
+| `AUTHZ_JWKS_HTTP_TIMEOUT` | `5` | No | Seconds per discovery or JWKS request, at least `1` |
+| `AUTHZ_JWKS_HTTP_RETRIES` | `3` | No | Attempts per request, from `1` to `100` |
+| `AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL` | `30` | No | Seconds between checks of the file for a change; `0` never reloads |
+| `AUTHZ_TENANT_MANAGER_URL` | empty | No | Base URL of tenant-manager. When discovery for a trusted provider fails, the agent looks up the last path segment of its issuer as a tenant display name and retries discovery under the realm name that tenant-manager returns. Empty disables the lookup, so a provider whose issuer ends in a tenant display name does not bootstrap, and its discovery failure ends with `if '<segment>' is a tenant display name, set AUTHZ_TENANT_MANAGER_URL to the address of tenant-manager so that the agent can look up its realm name`. The chart sets it from its `AUTHZ_TENANT_MANAGER_URL` value, `http://tenant-manager:8080` by default. With lookup enabled, the agent also resolves `AUTHZ_DEFAULT_TENANT` and answers 503 on `/ready` until it succeeds. With lookup disabled, it uses the display name as the ID |
+| `AUTHZ_PAP_CLIENT_SOURCE_URL` | empty | No | Base URL of the policy source; empty disables the pull |
+| `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | No | Seconds between pulls; `0` disables the pull |
+| `AUTHZ_DEFAULT_TENANT` | `default` | No | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. White space around the name is ignored. An empty name stops the start |
+| `AUTHZ_PIP_TIMEOUT` | `2` | No | Seconds a policy waits for one call of a PIP, at least `1`; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
+| `AUTHZ_ENTITLEMENTS_URL` | empty | No | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed: subject.entitledResources` |
+| `M2M_AUTH_MODE` | `legacy` | No | `legacy`, `hybrid`, or `k8s`. Chooses the token that the agent sends ([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2); in `hybrid` the agent logs its choice at the start (R21) |
+| `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | In `legacy`, and in `hybrid` while no file is present at `/var/run/secrets/tokens/netcracker/token` at the start | Token endpoint of the agent's client credentials token (ADR-0096 R20), a URL. Empty is the same as unset: while the Required condition holds, the start stops with a message that names `IDENTITY_PROVIDER_URL`, from which the chart builds it (R19), and says that a run without the chart sets it whole; otherwise the agent does not use it |
+| `AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE` | `/etc/secret/username` | No | The file that holds the client id; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
+| `AUTHZ_CLIENT_CREDENTIALS_CLIENT_SECRET_FILE` | `/etc/secret/password` | No | The file that holds the client secret; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
+| `AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS` | `60` | No | Seconds before its expiry at which the client credentials token is renewed, at least `0`; the renewal comes no earlier than half the token's lifetime and no later than a tenth of it before the expiry. With a smaller value, `0` included, a token that lives 300 seconds is renewed 30 seconds before its expiry. A renewal that takes longer than the time left leaves the agent without a token until it completes |
 
-An unset variable takes its default, and white space around the value of an `AUTHZ_` variable is ignored. A variable set
-to the empty string switches its feature off where the table says so. A URL is an `http` or `https` URL with a host, and
-seconds and counts are whole numbers. Any other value, such as an empty one where the row gives empty no meaning, stops
-the service at start, and the error names every variable at fault:
+A variable set to the empty string switches its feature off where the table says so. An unset variable takes the
+default, and so does an empty number, an empty listen address, an empty `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, an empty
+`LOG_LEVEL`, and an empty `M2M_AUTH_MODE`.
+
+A number is an integer in decimal digits with an optional sign. A number of seconds is at most `9223372036`, about 292
+years, which is the longest duration Go holds. A listen address is `<host>:<port>`, where the host is empty, an IP
+address, or a host name, and the port is from `0` to `65535`; `0` picks a free port. A URL is an `http` or `https` URL
+with a host, a port from `1` to `65535` if it has one, and no user, query, or fragment, written in the characters a URL
+allows without escaping, so a space is written as `%20`. `AUTHZ_JWKS_BOOTSTRAP_REQUIRED` is `true` or `false`. The
+scheme of a URL, `AUTHZ_JWKS_BOOTSTRAP_REQUIRED`, `LOG_LEVEL`, and `M2M_AUTH_MODE` are read without regard to case.
+
+The agent checks the variables in the table as
+[ADR-0107](../../docs/decisions/20261125-authz-agent-adr-0107-agent-checks-its-own-settings.md) R2 states. As ADR-0107
+R6 states, it also refuses a variable whose name begins with `AUTHZ_` in any case and is none of them, such as a setting
+spelled in lower case; the variables of a Kubernetes Service and those of authz-policy-admin are exempt. A refusal stops
+the start: the agent logs one line, at any log level, and exits with status 1 before it listens. The line names each
+refused variable with the values it accepts. For a URL it names the rule the value breaks in place of the value, which
+can hold a password, and states the URL form once at the end. For example:
 
 ```text
-invalid configuration: AUTHZ_PIP_TIMEOUT is "0"; expected a whole number of seconds from 1 to 9223372036
+configuration: AUTHZ_PAP_CLIENT_PULL_INTERVAL="2s": expected an integer number of seconds from 0 to 9223372036
+configuration: AUTHZ_PAP_CLIENT_SOURCE_URL has a query; each URL setting expects an http or https URL with a host, a port from 1 to 65535 if it has one, and no user, query, or fragment, in the characters RFC 3986 allows
+configuration: authz_pap_client_pull_interval is set, but the agent has no setting of this name: expected AUTHZ_PAP_CLIENT_PULL_INTERVAL
 ```
 
-Logs and errors mask the user name and password of a URL as `xxxxx`, even when it has only a user name. A URL that
-does not parse, holds an `@` outside its user information, or names a user under a scheme other than `http` and `https`
-stops the service at start. The agent shows it as `<hidden: may hold a password>` because it cannot tell a password
-from the rest of the URL. The error names which of the three it is and what to change: the port and every `%` escape
-of a URL that does not parse, a `#`, `/`, `?`, or `@` in a user name or a password written as `%23`, `%2F`, `%3F`, or
-`%40` and an `@` anywhere else as `%40`, or the scheme `http://` or `https://`, as in:
+A listen address can have that form and still fail to bind, for example when its host name does not resolve or its port
+is in use. The agent then stops when it opens its listeners, which it does after the trusted providers' bootstrap has
+ended, whatever its outcome. The line names the variable, at any log level:
 
 ```text
-invalid configuration: AUTHZ_PAP_CLIENT_SOURCE_URL is <hidden: may hold a password>; expected an http or https URL, such as http://host:8080, or empty; the value is hidden because it names a user under a scheme other than http and https: write the URL with http:// or https://
+public listener on AUTHZ_PUBLIC_ADDR="0.0.0.0:8080": listen tcp 0.0.0.0:8080: bind: address already in use
 ```
 
 The agent reads these files at fixed paths, and the deployment puts them there:
 
 | Path | What |
 | --- | --- |
-| `/var/run/secrets/tokens/netcracker/token` | The token for `netcracker`, the projected token that the platform's charts mount here, read every 15 seconds when `AUTHZ_M2M_TOKEN_URL` is empty |
+| `/var/run/secrets/tokens/netcracker/token` | The token that the agent sends in `k8s`, and in `hybrid` when a file is present here at the start (ADR-0096 R2): the projected token for the audience `netcracker`, which the chart mounts here. The agent reads it again every 15 seconds (R22) |
 
 The policy source is the only way policies reach the agent. A pull that fails keeps the published snapshots and is
 retried on the next tick. The first failure writes a warning with its cause, a failure with another cause writes

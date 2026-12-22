@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package legacy translates between the check routes of the legacy
-// access-control API and the canonical authorize decision. Each route's
+// Package legacy translates between the routes of the legacy check API
+// and the canonical authorize decision. Each route's
 // body and headers become the input the policies evaluate, and the decision
 // becomes the response shape of that route, as the Lua filters of the Envoy
 // container did before the service took the routes over.
