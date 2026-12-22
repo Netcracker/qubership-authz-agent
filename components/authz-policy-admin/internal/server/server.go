@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/recover"
@@ -63,6 +64,9 @@ type Port struct {
 	// Metrics serves the metrics of the default Prometheus registry at
 	// [metricsPath].
 	Metrics bool
+	// WriteTimeout is the maximum duration allowed for writing one response
+	// after its handler returns. Zero applies [defaultWriteTimeout].
+	WriteTimeout time.Duration
 }
 
 // metricsPath is the path of the metrics of a port whose [Port.Metrics] is set.
@@ -72,6 +76,11 @@ const metricsPath = "/prometheus"
 // headers of a request, the blank line that ends them included. A request
 // with more answers 431.
 const headerLimit = 10240
+
+// defaultWriteTimeout is the default maximum duration for writing an HTTP
+// response after its handler returns, bounding stalled or slow readers so
+// obsolete distribution snapshots are not retained indefinitely.
+const defaultWriteTimeout = 30 * time.Second
 
 // App returns the application that serves p. The request contexts of its
 // routes derive from ctx.
@@ -93,6 +102,10 @@ const headerLimit = 10240
 // build. It needs a security middleware registered with the service loader of
 // the platform before it is built.
 func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
+	writeTimeout := p.WriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = defaultWriteTimeout
+	}
 	builder := fiberserver.New(fiber.Config{
 		// No route keeps a string of the request past its answer, so this
 		// is a defensive setting: a string the request context returns does
@@ -102,6 +115,7 @@ func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
 		CaseSensitive:  true,
 		BodyLimit:      p.BodyLimit,
 		ReadBufferSize: headerLimit,
+		WriteTimeout:   writeTimeout,
 		ErrorHandler:   errorHandler(log, bodyLimit(p)),
 	})
 	if p.Metrics {

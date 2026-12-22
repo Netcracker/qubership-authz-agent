@@ -273,7 +273,12 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		{goldenRequest{method: http.MethodGet, path: "/access/v1/permissions/list/ROLE_ADMIN"}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPost, path: permissionsAssignPath, body: `{"role":"ROLE_ADMIN","mapping":[]}`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/policySets"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v4/config/policySets"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/pips"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/obligations"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v1/config/export/all/active"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v1/pip/export/all"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/api-version", noAuth: true}, http.StatusOK},
 	} {
 		rec := send(failing, r.req)
 		if rec.Code != r.wantStatus {
@@ -296,11 +301,16 @@ func answerV3FromCorruptStore(t *testing.T, c *contractChecker, answered map[str
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
 		 ('acme', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
 		  '{"policySetId":"11111111-1111-1111-1111-111111111111","policies":1}')`,
-		`INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'a', 'billing', '{"name":1}')`)
+		`INSERT INTO pips (tenant, name, domain, document) VALUES ('acme', 'a', 'billing', '{"name":1}')`,
+		`INSERT INTO obligations (tenant, domain, document, accounted_bytes) VALUES ('acme', 'billing', '{"not":"an-array"}', 18)`)
 	corrupt := serverOn(t, config, discardLog{})
 	for _, r := range []goldenRequest{
 		{method: http.MethodGet, path: "/access/v3/config/policySets"},
+		{method: http.MethodGet, path: "/access/v4/config/policySets"},
 		{method: http.MethodGet, path: "/access/v3/config/pips"},
+		{method: http.MethodGet, path: "/access/v3/config/obligations"},
+		{method: http.MethodGet, path: "/access/v1/config/export/all/active"},
+		{method: http.MethodGet, path: "/access/v1/pip/export/all"},
 	} {
 		rec := send(corrupt, r)
 		if rec.Code != http.StatusInternalServerError {
@@ -508,6 +518,12 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: "/access/v1/permissions/list/ROLE_ADMIN"},
 		{path: "/access/v1/permissions/list/bad%0Arole"},
 		{path: "/access/v3/config/pips"},
+		{path: "/access/v3/config/policySets"},
+		{path: "/access/v4/config/policySets"},
+		{path: "/access/v3/config/obligations"},
+		{path: "/access/v1/config/export/all/active"},
+		{path: "/access/v1/pip/export/all"},
+		{path: "/api-version", noAuth: true},
 		{path: defaultTenantPath},
 		{path: policiesPath + "bad%0Aname"},
 		{path: pipsPath + "%2e%2e"},

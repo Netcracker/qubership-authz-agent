@@ -222,13 +222,21 @@ func TestV3_ServesThePolicySetsOfEveryTenant(t *testing.T) {
 			t.Fatalf("canonicalize active set: %v", err)
 		}
 		tJSON, _ := json.Marshal(tenant)
+		v4Enc, err := model.ExportPolicySetV4Bytes(canon, tJSON)
+		if err != nil {
+			t.Fatalf("export v4 active set: %v", err)
+		}
+		v4Canon, err := model.Canonical(v4Enc)
+		if err != nil {
+			t.Fatalf("canonicalize v4 active set: %v", err)
+		}
 		if i > 0 {
 			preimage = append(preimage, ',')
 		}
 		preimage = append(preimage, '[')
 		preimage = append(preimage, tJSON...)
 		preimage = append(preimage, ',')
-		preimage = append(preimage, canon...)
+		preimage = append(preimage, v4Canon...)
 		preimage = append(preimage, ']')
 	}
 	rows.Close()

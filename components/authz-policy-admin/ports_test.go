@@ -112,16 +112,21 @@ func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 			"DELETE /access/v1/policySets/:id",
 			"DELETE /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"GET /access/v1/config/export",
+			"GET /access/v1/config/export/all/active",
 			"GET /access/v1/permissions/list",
 			"GET /access/v1/permissions/list/:role",
 			"GET /access/v1/pip/export",
+			"GET /access/v1/pip/export/all",
 			"GET /access/v1/policySets/:id",
 			"GET /access/v1/simplifiedPolicies/allDomains",
 			"GET /access/v1/simplifiedPolicies/domainPIPs/:domainName",
 			"GET /access/v1/simplifiedPolicies/domainPolicies/:domainName",
 			"GET /access/v1/technical/defaultTenant",
+			"GET /access/v3/config/obligations",
 			"GET /access/v3/config/pips",
 			"GET /access/v3/config/policySets",
+			"GET /access/v4/config/policySets",
+			"GET /api-version",
 			"PATCH /access/v1/policySets/:id",
 			"PATCH /access/v1/policySets/:id/activate",
 			"PATCH /access/v1/policySets/:id/archive",
@@ -220,14 +225,30 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 			t.Fatalf("PUT %s = %d %s", path, code, answer)
 		}
 	}
-	// state is what v3 serves: the policy sets and the PIPs, each with the
-	// time of the last write that changed it.
+	// state is what v3 serves: the policy sets, PIPs, and obligations, each
+	// with the time of the last write that changed it.
 	state := func() string {
 		_, sets := request(t, public, http.MethodGet, "/access/v3/config/policySets")
 		_, pipList := request(t, public, http.MethodGet, "/access/v3/config/pips")
-		return sets + "\n" + pipList
+		_, obls := request(t, public, http.MethodGet, "/access/v3/config/obligations")
+		return sets + "\n" + pipList + "\n" + obls
 	}
 	before := state()
+
+	// Every public-only distribution and version-discovery path must answer
+	// exactly 404 on the internal port (ADR-0108 R5).
+	internal := built["internal"]
+	for _, pubPath := range []string{
+		"/access/v3/config/obligations",
+		"/access/v4/config/policySets",
+		"/access/v1/config/export/all/active",
+		"/access/v1/pip/export/all",
+		"/api-version",
+	} {
+		if got, _ := request(t, internal, http.MethodGet, pubPath); got != http.StatusNotFound {
+			t.Errorf("GET %s on the internal port = %d, want 404", pubPath, got)
+		}
+	}
 
 	for _, p := range ports {
 		for _, c := range unlisted[p.name] {

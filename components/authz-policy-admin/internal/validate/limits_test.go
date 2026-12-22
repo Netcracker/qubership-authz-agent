@@ -161,3 +161,22 @@ func TestCheckCollectionLimit(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckVersionedCollectionLimit(t *testing.T) {
+	lim := Limits{MaxCollectionBytes: 500}
+	if got := CheckVersionedCollectionLimit("v4", "policySets", 200, 500, lim, false); len(got) != 0 {
+		t.Errorf("CheckVersionedCollectionLimit(v4, 200 -> 500) = %+v, want none", got)
+	}
+	if got := CheckVersionedCollectionLimit("v4", "policySets", 600, 650, lim, true); len(got) != 0 {
+		t.Errorf("CheckVersionedCollectionLimit(v4, removalOnly=true) = %+v, want none", got)
+	}
+	got := CheckVersionedCollectionLimit("v4", "policySets", 500, 501, lim, false)
+	if len(got) != 1 {
+		t.Fatalf("CheckVersionedCollectionLimit(v4, 500 -> 501) returned %d errors (%+v), want 1", len(got), got)
+	}
+	wantText := "v4 policySets response would be 501 bytes, exceeding the limit of 500 bytes"
+	if got[0].Code != model.LimitExceeded || got[0].Element != "" || got[0].Record != -1 || got[0].Text != wantText {
+		t.Errorf("CheckVersionedCollectionLimit(v4, 500 -> 501) = %+v, want Code=%s Element=\"\" Record=-1 Text=%q",
+			got[0], model.LimitExceeded, wantText)
+	}
+}

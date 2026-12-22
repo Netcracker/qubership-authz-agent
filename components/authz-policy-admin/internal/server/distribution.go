@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -31,6 +32,7 @@ import (
 // Collection form names stored in collection_sizes and tenant_collection_sizes.
 const (
 	collectionFormV3PolicySets  = "v3_policySets"
+	collectionFormV4PolicySets  = "v4_policySets"
 	collectionFormV3PIPs        = "v3_pips"
 	collectionFormV3Obligations = "v3_obligations"
 
@@ -198,41 +200,77 @@ func buildTenantPIPs(tenant string, rows []tenantPIPInput, _ json.RawMessage, to
 	return items, hashEntries, nil
 }
 
-// policySetEntry holds one pre-encoded v3 policy set item and its conservative
-// resourceType matcher.
+// policySetEntry holds one pre-encoded policy set item in v3 (role-form) and
+// v4 (stored-expression) shapes alongside its conservative resourceType
+// matcher. When both encodings are identical, v4Raw aliases v3Raw.
 type policySetEntry struct {
-	raw     []byte
+	v3Raw   []byte
+	v4Raw   []byte
 	matcher resourceTypeMatcher
 }
 
-// policySetsSnapshot is an immutable cached snapshot of the v3 policySets
-// collection at one committed revision.
+// policySetsSnapshot is an immutable cached snapshot of the policySets
+// collection at one committed revision, shared by v3, v4, and v1 routes.
 type policySetsSnapshot struct {
 	lastModified time.Time
 	hash         string
-	allBody      []byte
+	v3AllBody    []byte
+	v4AllBody    []byte
+	v1AllBody    []byte
 	entries      []policySetEntry
 }
 
-// filteredBody returns the v3 JSON response body filtered to requested resource
-// types, preserving the collection hash and lastModificationTimestamp.
-func (s *policySetsSnapshot) filteredBody(requested map[string]struct{}) ([]byte, error) {
+// filteredV3Body returns the v3 JSON response body filtered to requested
+// resource types, preserving the collection hash and lastModificationTimestamp.
+func (s *policySetsSnapshot) filteredV3Body(requested map[string]struct{}) ([]byte, error) {
 	if len(requested) == 0 {
-		return s.allBody, nil
+		return s.v3AllBody, nil
 	}
 	matched := make([][]byte, 0, len(s.entries))
 	for _, e := range s.entries {
 		if e.matcher.matchesAny(requested) {
-			matched = append(matched, e.raw)
+			matched = append(matched, e.v3Raw)
 		}
 	}
 	return v3Envelope("policySets", s.hash, s.lastModified, joinJSONArray(matched))
 }
 
-// pipsSnapshot is an immutable cached snapshot of the v3 pips collection at one
-// committed revision.
+// filteredV4Body returns the v4 JSON response body filtered to requested
+// resource types, preserving the collection hash and lastModificationTimestamp.
+func (s *policySetsSnapshot) filteredV4Body(requested map[string]struct{}) ([]byte, error) {
+	if len(requested) == 0 {
+		return s.v4AllBody, nil
+	}
+	matched := make([][]byte, 0, len(s.entries))
+	for _, e := range s.entries {
+		if e.matcher.matchesAny(requested) {
+			matched = append(matched, e.v4Raw)
+		}
+	}
+	return v3Envelope("policySets", s.hash, s.lastModified, joinJSONArray(matched))
+}
+
+// filteredV1Body returns the bare JSON array of v3-encoded ACTIVE policy sets
+// filtered to requested resource types.
+func (s *policySetsSnapshot) filteredV1Body(requested map[string]struct{}) []byte {
+	if len(requested) == 0 {
+		return s.v1AllBody
+	}
+	matched := make([][]byte, 0, len(s.entries))
+	for _, e := range s.entries {
+		if e.matcher.matchesAny(requested) {
+			matched = append(matched, e.v3Raw)
+		}
+	}
+	return joinJSONArray(matched)
+}
+
+// pipsSnapshot is an immutable cached snapshot of the pips collection at one
+// committed revision, shared by v3 and v1 routes.
 type pipsSnapshot struct {
+	hash    string
 	allBody []byte
+	v1Body  []byte
 }
 
 type rebuildFlight[T any] struct {
@@ -349,9 +387,11 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 		return nil, 0, wrapDBUnavailable(err)
 	}
 	entries := make([]policySetEntry, len(docs))
-	rawItems := make([][]byte, len(docs))
+	v3Items := make([][]byte, len(docs))
+	v4Items := make([][]byte, len(docs))
 	hashEntries := make([]canonicalHashEntry, len(docs))
 	tenantCache := make(map[string]json.RawMessage)
+	anyDiff := false
 
 	for i, d := range docs {
 		var check model.PolicySet
@@ -362,7 +402,6 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 		if err != nil {
 			return nil, 0, fmt.Errorf("canonicalizing policy set: %w", err)
 		}
-		hashEntries[i] = canonicalHashEntry{tenant: d.tenant, canonical: canonDoc}
 
 		var stored model.PolicySet
 		if err := json.Unmarshal(canonDoc, &stored); err != nil {
@@ -379,27 +418,57 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 			}
 			tenantCache[d.tenant] = tid
 		}
-		exportSet(&stored, tid)
-		encoded, err := encode(stored)
+		model.StampTenantV4(&stored, tid)
+		v4Encoded, err := encode(stored)
 		if err != nil {
 			return nil, 0, err
 		}
-		rawItems[i] = encoded
-		entries[i] = policySetEntry{raw: encoded, matcher: matcher}
+		v4Canon, err := model.Canonical(v4Encoded)
+		if err != nil {
+			return nil, 0, fmt.Errorf("canonicalizing distributed policy set: %w", err)
+		}
+		hashEntries[i] = canonicalHashEntry{tenant: d.tenant, canonical: v4Canon}
+
+		rewriteSetRoleForm(&stored)
+		v3Encoded, err := encode(stored)
+		if err != nil {
+			return nil, 0, err
+		}
+		if bytes.Equal(v3Encoded, v4Encoded) {
+			v4Encoded = v3Encoded
+		} else {
+			anyDiff = true
+		}
+		v3Items[i] = v3Encoded
+		v4Items[i] = v4Encoded
+		entries[i] = policySetEntry{v3Raw: v3Encoded, v4Raw: v4Encoded, matcher: matcher}
 	}
 
 	hash, err := hashCanonicalEntries(hashEntries)
 	if err != nil {
 		return nil, 0, err
 	}
-	allBody, err := v3Envelope("policySets", hash, last, joinJSONArray(rawItems))
+	v3Array := joinJSONArray(v3Items)
+	v3AllBody, err := v3Envelope("policySets", hash, last, v3Array)
 	if err != nil {
 		return nil, 0, err
+	}
+	v1Start := len(v3AllBody) - 1 - len(v3Array)
+	v1AllBody := v3AllBody[v1Start : len(v3AllBody)-1]
+
+	v4AllBody := v3AllBody
+	if anyDiff {
+		v4AllBody, err = v3Envelope("policySets", hash, last, joinJSONArray(v4Items))
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	return &policySetsSnapshot{
 		lastModified: last,
 		hash:         hash,
-		allBody:      allBody,
+		v3AllBody:    v3AllBody,
+		v4AllBody:    v4AllBody,
+		v1AllBody:    v1AllBody,
 		entries:      entries,
 	}, rev, nil
 }
@@ -441,11 +510,15 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 	if err != nil {
 		return nil, 0, err
 	}
-	allBody, err := v3Envelope("pips", hash, last, joinJSONArray(allItems))
+	itemsArray := joinJSONArray(allItems)
+	allBody, err := v3Envelope("pips", hash, last, itemsArray)
 	if err != nil {
 		return nil, 0, err
 	}
+	v1Start := len(allBody) - 1 - len(itemsArray)
 	return &pipsSnapshot{
+		hash:    hash,
 		allBody: allBody,
+		v1Body:  allBody[v1Start : len(allBody)-1],
 	}, rev, nil
 }

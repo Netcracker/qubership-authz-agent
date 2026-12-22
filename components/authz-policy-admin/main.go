@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Command authz-policy-admin keeps the policy sets and PIP declarations of
-// each tenant in PostgreSQL, takes them over the simplified-policy,
-// policy-set, and PIP APIs, and serves them to authz-agent over the v3 config
-// API.
+// Command authz-policy-admin keeps the policy sets, PIP declarations, and
+// obligations of each tenant in PostgreSQL, takes them over the
+// simplified-policy, policy-set, PIP, obligations, and permissions APIs, and
+// serves them to authz-agent and evaluators over the v1/v3/v4 distribution
+// APIs and /api-version.
 //
 // The paths are those of the existing service, prefix included, so a caller
 // that loads policies there keeps working unchanged. On the public port,
@@ -27,33 +28,56 @@
 //	PUT    /access/v1/simplifiedPolicies/domainPIPs/{domainName}      - replace the PIPs of a domain
 //	POST   /access/v1/simplifiedPolicies/domainPIPs/{domainName}      - create the PIPs of an empty domain
 //	DELETE /access/v1/simplifiedPolicies/domainPIPs/{domainName}      - delete the PIPs of a domain
-//	POST   /access/v1/config/import         - import policy sets
-//	GET    /access/v1/config/export         - export every policy set of a tenant
-//	POST   /access/v1/config/clear          - delete every policy set of a tenant
-//	DELETE /access/v1/policySets/{id}       - delete one policy set of a tenant
-//	POST   /access/v1/pip/import            - import PIP declarations
-//	GET    /access/v1/pip/export            - export every PIP declaration of a tenant
-//	PUT    /access/v1/pip/replaceAll        - replace every PIP declaration of a tenant
-//	DELETE /access/v1/pip/delete/{name}     - delete one PIP declaration of a tenant
-//	GET    /access/v3/config/policySets     - the policy sets of every tenant
-//	GET    /access/v3/config/pips           - the PIP declarations of every tenant
-//	GET    /access/v1/technical/defaultTenant - the default tenant, as plain text
+//	GET    /access/v1/simplifiedPolicies/allDomains                   - export simplified policies and PIPs of a tenant
+//	PUT    /access/v1/simplifiedPolicies/allDomains                   - replace simplified policies and PIPs across domains
+//	POST   /access/v1/config/import                                   - import policy sets
+//	GET    /access/v1/config/export                                   - export every policy set of a tenant
+//	POST   /access/v1/config/clear                                    - delete every policy set of a tenant
+//	POST   /access/v1/policySets                                      - create a top-level policy set
+//	GET    /access/v1/policySets/{id}                                 - fetch one policy set of a tenant
+//	PATCH  /access/v1/policySets/{id}                                 - update mutable fields or status of a policy set
+//	POST   /access/v1/policySets/{id}                                 - create a child policy set
+//	DELETE /access/v1/policySets/{id}                                 - delete one policy set of a tenant
+//	PATCH  /access/v1/policySets/{id}/activate                        - transition a policy set to ACTIVE
+//	PATCH  /access/v1/policySets/{id}/deactivate                      - transition a policy set to INACTIVE
+//	PATCH  /access/v1/policySets/{id}/draft                           - transition a policy set to DRAFT
+//	PATCH  /access/v1/policySets/{id}/archive                         - transition a policy set to ARCHIVED
+//	POST   /access/v1/pip/import                                      - import PIP declarations
+//	GET    /access/v1/pip/export                                      - export every PIP declaration of a tenant
+//	PUT    /access/v1/pip/replaceAll                                  - replace every PIP declaration of a tenant
+//	DELETE /access/v1/pip/delete/{name}                               - delete one PIP declaration of a tenant
+//	PUT    /access/v2/obligations/domainObligations/{domainName}      - replace the obligations of a domain
+//	GET    /access/v1/permissions/list                                - list permissions used in ACTIVE policy sets
+//	GET    /access/v1/permissions/list/{role}                         - list permissions assigned to a role
+//	POST   /access/v1/permissions/assign                              - assign or unassign permissions for a role
+//	GET    /access/v3/config/policySets                               - the ACTIVE policy sets of every tenant (v3 role form)
+//	GET    /access/v4/config/policySets                               - the ACTIVE policy sets of every tenant (stored expressions)
+//	GET    /access/v3/config/pips                                     - the PIP declarations of every tenant
+//	GET    /access/v3/config/obligations                              - the merged obligations of every tenant
+//	GET    /access/v1/config/export/all/active                        - bare JSON array of ACTIVE policy sets (v3 role form)
+//	GET    /access/v1/pip/export/all                                  - bare JSON array of PIP declarations
+//	GET    /api-version                                               - supported API major versions
+//	GET    /access/v1/technical/defaultTenant                         - the default tenant, as plain text
 //
-// The simplified, policy-set, and PIP routes read and write the tenant that
-// the query parameter tenant_id or the header Tenant selects, or the default
-// tenant, AUTHZ_DEFAULT_TENANT, where neither does. Nothing is authenticated:
-// the v3 routes check only that Authorization is not empty.
+// The tenant administration routes (simplified policies, policy sets, PIPs,
+// domain obligations, and permissions) read and write the tenant that the query
+// parameter tenant_id or the header Tenant selects, or the default tenant,
+// AUTHZ_DEFAULT_TENANT, where neither does. The collection distribution routes
+// (v1/v3/v4 policy-set exports, v1/v3 PIP exports, and v3 obligations export)
+// ignore tenant selectors and serve every tenant (ADR-0109 R6, ADR-0114 R5).
+// Nothing is authenticated: the collection distribution routes check only that
+// Authorization is not empty, and /api-version checks no token.
 //
 // The internal port, 8181, serves the probes and the metrics:
 //
-//	GET  /health                        — liveness
-//	GET  /ready                         — readiness
-//	GET  /prometheus                    — metrics in the Prometheus text format
+//	GET  /health                        - liveness
+//	GET  /ready                         - readiness
+//	GET  /prometheus                    - metrics in the Prometheus text format
 //
 // The command reaches its database through the DBaaS client. A start serves
 // the internal port first, with /ready answering 503, then applies the schema
 // migrations, and only then serves the public port and answers /ready with
-// 200. Every replica over one database serves the same answers: each v3
+// 200. Every replica over one database serves the same answers: each v3/v4
 // collection carries the SHA-256 hex digest of its canonical distributed
 // content and the timestamp of the last write that changed the collection.
 package main

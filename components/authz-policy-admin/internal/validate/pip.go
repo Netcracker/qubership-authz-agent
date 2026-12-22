@@ -44,8 +44,8 @@ var (
 	permissionsNameRE = regexp.MustCompile(`^subject\.permissions(\.[a-zA-Z_][a-zA-Z0-9_]*)*$`)
 	permScopeNameRE   = regexp.MustCompile(`^subject\.permissionScope(\.[a-zA-Z_][a-zA-Z0-9_]*)*$`)
 	resourceAttrRE    = regexp.MustCompile(`^resource(\.[a-zA-Z_][a-zA-Z0-9_]*(\[(?:[0-9]+|\*)\])*)+$`)
-	placeholderRE    = regexp.MustCompile(`\$\{([^}]+)\}`)
-	placeholderKeyRE = regexp.MustCompile(`\$\{[^}]*\}`)
+	placeholderRE     = regexp.MustCompile(`\$\{([^}]+)\}`)
+	placeholderKeyRE  = regexp.MustCompile(`\$\{[^}]*\}`)
 	// hostnameRE allows underscores in addition to RFC 1035 characters for
 	// internal service names.
 	hostnameRE = regexp.MustCompile(`^[a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?(\.[a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?)*\.?$`)

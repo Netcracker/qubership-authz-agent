@@ -60,8 +60,10 @@ const (
 // PostgreSQL (ADR-0109). It keeps nothing in memory between requests, so the
 // stores of several replicas over one database answer the same.
 //
-// Every query of a route that reads or writes one tenant takes the tenant as a
-// parameter; only the reads of the v3 export read all tenants (ADR-0109 R6).
+// Every query of a tenant administration route takes the tenant as a
+// parameter; only the collection distribution reads (v1/v3/v4 policy-set
+// exports, v1/v3 PIP exports, and v3 obligations export) read across all
+// tenants (ADR-0109 R6).
 // A write runs under READ COMMITTED and first locks the one row of
 // admin_state, so the writes of all replicas take effect one after the other,
 // each on what the previous one committed (ADR-0109 R7, R8; ADR-0112 R14).
@@ -115,6 +117,9 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 		}
 		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config('authz.obligations_aware', '1', true)`); err != nil {
 			return fmt.Errorf("marking transaction obligations-aware: %w", err)
+		}
+		if _, err := tx.Tx.ExecContext(ctx, `SELECT set_config('authz.v4_policysets_aware', '1', true)`); err != nil {
+			return fmt.Errorf("marking transaction v4-policysets-aware: %w", err)
 		}
 		return fn(ctx, tx.Tx, total)
 	})
@@ -197,19 +202,47 @@ func updateTenantCollectionSize(ctx context.Context, tx *sql.Tx, tenant, form st
 	return nil
 }
 
-func policySetsV3Size(canonDocs [][]byte, tenantJSON json.RawMessage) (collectionSize, error) {
-	return policySetsV3SizeForSizing(canonDocs, tenantJSON, false)
+// policySetsCollectionSizes pairs the v3 and v4 policySets collection size
+// counters read from and written to collection_sizes.
+type policySetsCollectionSizes struct {
+	v3 collectionSize
+	v4 collectionSize
 }
 
-func policySetsV3SizeForSizing(canonDocs [][]byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) (collectionSize, error) {
-	var sz collectionSize
+func readPolicySetsSizes(ctx context.Context, tx *sql.Tx) (policySetsCollectionSizes, error) {
+	v3, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+	if err != nil {
+		return policySetsCollectionSizes{}, err
+	}
+	v4, err := readCollectionSize(ctx, tx, collectionFormV4PolicySets)
+	if err != nil {
+		return policySetsCollectionSizes{}, err
+	}
+	return policySetsCollectionSizes{v3: v3, v4: v4}, nil
+}
+
+func updatePolicySetsCollectionSizes(ctx context.Context, tx *sql.Tx, sz policySetsCollectionSizes) error {
+	if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, sz.v3); err != nil {
+		return err
+	}
+	return updateCollectionSize(ctx, tx, collectionFormV4PolicySets, sz.v4)
+}
+
+func policySetsSizesForSizing(canonDocs [][]byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) (policySetsCollectionSizes, error) {
+	var sz policySetsCollectionSizes
 	for _, doc := range canonDocs {
-		encoded, err := exportPolicySetBytesForSizing(doc, tenantJSON, skipOversizedRewrite)
+		encodedV3, err := exportPolicySetBytesForSizing(doc, tenantJSON, skipOversizedRewrite)
 		if err != nil {
-			return collectionSize{}, err
+			return policySetsCollectionSizes{}, err
 		}
-		sz.itemBytes += int64(len(encoded))
-		sz.itemCount++
+		encodedV4, err := model.ExportPolicySetV4Bytes(doc, tenantJSON)
+		if err != nil {
+			return policySetsCollectionSizes{}, err
+		}
+		sz.v3.itemBytes += int64(len(encodedV3))
+		sz.v3.itemCount++
+		sz.v4.itemBytes += int64(len(encodedV4))
+		sz.v4.itemCount++
 	}
 	return sz, nil
 }
@@ -635,12 +668,12 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 				return fmt.Errorf("preparing policy set %s for sizing: %w", removed[i].id, err)
 			}
 		}
-		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, removedDocs, docs, len(refused) > 0)
+		beforeCol, afterCol, err := planPolicySetsSizesWithSkip(ctx, tx, tenant, removedDocs, docs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
-			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
+		refused = appendPolicySetsWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
+			beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -665,7 +698,7 @@ func (s *store) putPolicies(ctx context.Context, tenant, domain string, next []m
 		if err := updateAdminState(ctx, tx, afterTotal); err != nil {
 			return err
 		}
-		if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+		if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 			return err
 		}
 		return bumpRevision(ctx, tx, collectionPolicySets)
@@ -844,12 +877,12 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			seenActiveID[incoming[i].PolicySetID] = true
 			afterActiveDocs = append(afterActiveDocs, docs[i])
 		}
-		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
+		beforeCol, afterCol, err := planPolicySetsSizesWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
-			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
+		refused = appendPolicySetsWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
+			beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -901,7 +934,7 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			return err
 		}
 		if v3Changed {
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 				return err
 			}
 			return bumpRevision(ctx, tx, collectionPolicySets)
@@ -947,7 +980,7 @@ func (s *store) clearPolicySets(ctx context.Context, tenant string) error {
 			}
 		}
 		if len(activeDocs) > 0 {
-			beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+			beforeCol, err := readPolicySetsSizes(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -955,15 +988,21 @@ func (s *store) clearPolicySets(ctx context.Context, tenant string) error {
 			if err != nil {
 				return err
 			}
-			removedV3, err := policySetsV3Size(activeDocs, tid)
+			removedSizes, err := policySetsSizesForSizing(activeDocs, tid, false)
 			if err != nil {
 				return fmt.Errorf("sizing cleared policy sets: %w", err)
 			}
-			afterCol := collectionSize{
-				itemBytes: beforeCol.itemBytes - removedV3.itemBytes,
-				itemCount: beforeCol.itemCount - removedV3.itemCount,
+			afterCol := policySetsCollectionSizes{
+				v3: collectionSize{
+					itemBytes: beforeCol.v3.itemBytes - removedSizes.v3.itemBytes,
+					itemCount: beforeCol.v3.itemCount - removedSizes.v3.itemCount,
+				},
+				v4: collectionSize{
+					itemBytes: beforeCol.v4.itemBytes - removedSizes.v4.itemBytes,
+					itemCount: beforeCol.v4.itemCount - removedSizes.v4.itemCount,
+				},
 			}
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 				return err
 			}
 			return bumpRevision(ctx, tx, collectionPolicySets)
@@ -1003,7 +1042,7 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			}
 			found = true
 			if r.status == statusActive {
-				beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+				beforeCol, err := readPolicySetsSizes(ctx, tx)
 				if err != nil {
 					return err
 				}
@@ -1015,15 +1054,25 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 				if err != nil {
 					return fmt.Errorf("preparing deleted policy set %s for sizing: %w", r.id, err)
 				}
-				removedBytes, err := exportPolicySetBytes(v3Doc, tid)
+				removedV3, err := exportPolicySetBytes(v3Doc, tid)
 				if err != nil {
 					return fmt.Errorf("sizing deleted policy set %s: %w", r.id, err)
 				}
-				afterCol := collectionSize{
-					itemBytes: beforeCol.itemBytes - int64(len(removedBytes)),
-					itemCount: beforeCol.itemCount - 1,
+				removedV4, err := model.ExportPolicySetV4Bytes(v3Doc, tid)
+				if err != nil {
+					return fmt.Errorf("sizing deleted v4 policy set %s: %w", r.id, err)
 				}
-				if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+				afterCol := policySetsCollectionSizes{
+					v3: collectionSize{
+						itemBytes: beforeCol.v3.itemBytes - int64(len(removedV3)),
+						itemCount: beforeCol.v3.itemCount - 1,
+					},
+					v4: collectionSize{
+						itemBytes: beforeCol.v4.itemBytes - int64(len(removedV4)),
+						itemCount: beforeCol.v4.itemCount - 1,
+					},
+				}
+				if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 					return err
 				}
 				return bumpRevision(ctx, tx, collectionPolicySets)
@@ -1031,7 +1080,7 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			return nil
 		}
 		target := map[string]bool{strings.ToLower(id): true}
-		var deltaBytes, deltaElems, deltaV3Bytes int64
+		var deltaBytes, deltaElems, deltaV3Bytes, deltaV4Bytes int64
 		v3Changed := false
 		var tid json.RawMessage
 		for i := range stored {
@@ -1062,15 +1111,24 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 				if err != nil {
 					return fmt.Errorf("preparing policy set %s before excision: %w", r.id, err)
 				}
-				beforeB, err := exportPolicySetBytes(beforeDoc, tid)
+				beforeV3, err := exportPolicySetBytes(beforeDoc, tid)
 				if err != nil {
 					return fmt.Errorf("sizing policy set %s before excision: %w", r.id, err)
 				}
-				afterB, err := exportPolicySetBytes(newDoc, tid)
+				afterV3, err := exportPolicySetBytes(newDoc, tid)
 				if err != nil {
 					return fmt.Errorf("sizing policy set %s after excision: %w", r.id, err)
 				}
-				deltaV3Bytes += int64(len(afterB)) - int64(len(beforeB))
+				beforeV4, err := model.ExportPolicySetV4Bytes(beforeDoc, tid)
+				if err != nil {
+					return fmt.Errorf("sizing v4 policy set %s before excision: %w", r.id, err)
+				}
+				afterV4, err := model.ExportPolicySetV4Bytes(newDoc, tid)
+				if err != nil {
+					return fmt.Errorf("sizing v4 policy set %s after excision: %w", r.id, err)
+				}
+				deltaV3Bytes += int64(len(afterV3)) - int64(len(beforeV3))
+				deltaV4Bytes += int64(len(afterV4)) - int64(len(beforeV4))
 				v3Changed = true
 			}
 		}
@@ -1085,15 +1143,21 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			return err
 		}
 		if v3Changed {
-			beforeCol, err := readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+			beforeCol, err := readPolicySetsSizes(ctx, tx)
 			if err != nil {
 				return err
 			}
-			afterCol := collectionSize{
-				itemBytes: beforeCol.itemBytes + deltaV3Bytes,
-				itemCount: beforeCol.itemCount,
+			afterCol := policySetsCollectionSizes{
+				v3: collectionSize{
+					itemBytes: beforeCol.v3.itemBytes + deltaV3Bytes,
+					itemCount: beforeCol.v3.itemCount,
+				},
+				v4: collectionSize{
+					itemBytes: beforeCol.v4.itemBytes + deltaV4Bytes,
+					itemCount: beforeCol.v4.itemCount,
+				},
 			}
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 				return err
 			}
 			return bumpRevision(ctx, tx, collectionPolicySets)
@@ -1169,12 +1233,12 @@ func (s *store) createPolicySet(ctx context.Context, tenant string, incoming mod
 		if incoming.Status == statusActive {
 			afterActiveDocs = [][]byte{doc}
 		}
-		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, nil, afterActiveDocs, len(refused) > 0)
+		beforeCol, afterCol, err := planPolicySetsSizesWithSkip(ctx, tx, tenant, nil, afterActiveDocs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
-			collectionPolicySets, beforeCol, afterCol, s.limits, false)
+		refused = appendPolicySetsWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
+			beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1189,7 +1253,7 @@ func (s *store) createPolicySet(ctx context.Context, tenant string, incoming mod
 			return err
 		}
 		if incoming.Status == statusActive {
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 				return err
 			}
 			if err := bumpRevision(ctx, tx, collectionPolicySets); err != nil {
@@ -1316,12 +1380,12 @@ func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID strin
 			beforeActiveDocs = [][]byte{beforeDoc}
 			afterActiveDocs = [][]byte{newRootDoc}
 		}
-		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
+		beforeCol, afterCol, err := planPolicySetsSizesWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
-			collectionPolicySets, beforeCol, afterCol, s.limits, false)
+		refused = appendPolicySetsWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
+			beforeCol, afterCol, s.limits, false)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1334,7 +1398,7 @@ func (s *store) createChildPolicySet(ctx context.Context, tenant, parentID strin
 			return err
 		}
 		if oldRoot.status == statusActive {
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 				return err
 			}
 			if err := bumpRevision(ctx, tx, collectionPolicySets); err != nil {
@@ -1478,12 +1542,12 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 			afterActiveDocs = [][]byte{newRootDoc}
 		}
 		v3Changed := oldRoot.status == statusActive || updatedRoot.Status == statusActive
-		beforeCol, afterCol, err := planPolicySetsV3SizeWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
+		beforeCol, afterCol, err := planPolicySetsSizesWithSkip(ctx, tx, tenant, beforeActiveDocs, afterActiveDocs, len(refused) > 0)
 		if err != nil {
 			return err
 		}
-		refused = appendWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
-			collectionPolicySets, beforeCol, afterCol, s.limits, removalOnly)
+		refused = appendPolicySetsWriteLimitErrors(refused, beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck,
+			beforeCol, afterCol, s.limits, removalOnly)
 		if len(refused) > 0 {
 			return &refusal{refused}
 		}
@@ -1496,7 +1560,7 @@ func (s *store) patchPolicySet(ctx context.Context, tenant, id string, patch mod
 			return err
 		}
 		if v3Changed {
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterCol); err != nil {
 				return err
 			}
 			return bumpRevision(ctx, tx, collectionPolicySets)
@@ -1854,7 +1918,7 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 		beforeTotalCheck, afterTotalCheck := applyObligationsDrift(beforeTotal, afterTotal, oblDrift)
 		refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotalCheck, afterTotalCheck, s.limits, overallRemovalOnly)...)
 
-		var afterSetCol collectionSize
+		var afterSetCol policySetsCollectionSizes
 		if len(policyDomains) > 0 {
 			removedSetDocs := make([][]byte, len(removedSets))
 			for i := range removedSets {
@@ -1862,18 +1926,12 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 					return fmt.Errorf("preparing policy set %s for sizing: %w", removedSets[i].id, err)
 				}
 			}
-			var beforeSetCol collectionSize
-			beforeSetCol, afterSetCol, err = planPolicySetsV3SizeWithSkip(ctx, tx, tenant, removedSetDocs, setDocs, len(refused) > 0 || len(conflicts) > 0)
+			var beforeSetCol policySetsCollectionSizes
+			beforeSetCol, afterSetCol, err = planPolicySetsSizesWithSkip(ctx, tx, tenant, removedSetDocs, setDocs, len(refused) > 0 || len(conflicts) > 0)
 			if err != nil {
 				return err
 			}
-			refused = append(refused, validate.CheckCollectionLimit(
-				collectionPolicySets,
-				v3ResponseBytes(collectionPolicySets, beforeSetCol.itemBytes, beforeSetCol.itemCount),
-				v3ResponseBytes(collectionPolicySets, afterSetCol.itemBytes, afterSetCol.itemCount),
-				s.limits,
-				overallRemovalOnly,
-			)...)
+			refused = append(refused, checkPolicySetsCollectionLimits(beforeSetCol, afterSetCol, s.limits, overallRemovalOnly)...)
 		}
 
 		var afterPIPCol, afterTenantPIPCol collectionSize
@@ -1937,7 +1995,7 @@ func (s *store) putAllDomains(ctx context.Context, tenant string,
 					return fmt.Errorf("writing the policy set %s: %w", nextSets[i].PolicySetID, err)
 				}
 			}
-			if err := updateCollectionSize(ctx, tx, collectionFormV3PolicySets, afterSetCol); err != nil {
+			if err := updatePolicySetsCollectionSizes(ctx, tx, afterSetCol); err != nil {
 				return err
 			}
 			if err := bumpRevision(ctx, tx, collectionPolicySets); err != nil {
@@ -2716,6 +2774,13 @@ func (s *store) exportedPIPs(ctx context.Context) (int64, time.Time, []tenantDoc
 		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
 }
 
+// exportedObligations reads the domain obligation arrays of every tenant, in
+// the byte order of the tenants and then of the domains.
+func (s *store) exportedObligations(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
+	return s.exported(ctx, collectionObligations, `SELECT tenant, domain, ''::text, ''::text, NULL::text, document::text FROM obligations
+		ORDER BY tenant COLLATE "C", domain COLLATE "C"`)
+}
+
 func computeUsageDelta(other, oldKind, newKind, beforeTotal validate.Usage) (beforeTenant, afterTenant, afterTotal validate.Usage) {
 	beforeTenant = validate.Usage{
 		Bytes:    other.Bytes + oldKind.Bytes,
@@ -2732,15 +2797,15 @@ func computeUsageDelta(other, oldKind, newKind, beforeTotal validate.Usage) (bef
 	return beforeTenant, afterTenant, afterTotal
 }
 
-func planPolicySetsV3SizeWithSkip(ctx context.Context, tx *sql.Tx, tenant string,
-	beforeDocs, afterDocs [][]byte, skipOversizedRewrite bool) (beforeCol, afterCol collectionSize, err error) {
-	beforeCol, err = readCollectionSize(ctx, tx, collectionFormV3PolicySets)
+func planPolicySetsSizesWithSkip(ctx context.Context, tx *sql.Tx, tenant string,
+	beforeDocs, afterDocs [][]byte, skipOversizedRewrite bool) (beforeCol, afterCol policySetsCollectionSizes, err error) {
+	beforeCol, err = readPolicySetsSizes(ctx, tx)
 	if err != nil {
-		return collectionSize{}, collectionSize{}, err
+		return policySetsCollectionSizes{}, policySetsCollectionSizes{}, err
 	}
 	tid, err := tenantID(tenant)
 	if err != nil {
-		return collectionSize{}, collectionSize{}, err
+		return policySetsCollectionSizes{}, policySetsCollectionSizes{}, err
 	}
 	diffBefore, diffAfter := beforeDocs, afterDocs
 	if len(beforeDocs) > 0 && len(afterDocs) > 0 {
@@ -2764,19 +2829,50 @@ func planPolicySetsV3SizeWithSkip(ctx context.Context, tx *sql.Tx, tenant string
 			}
 		}
 	}
-	beforeV3, err := policySetsV3SizeForSizing(diffBefore, tid, false)
+	beforeSizes, err := policySetsSizesForSizing(diffBefore, tid, false)
 	if err != nil {
-		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing replaced policy sets: %w", err)
+		return policySetsCollectionSizes{}, policySetsCollectionSizes{}, fmt.Errorf("sizing replaced policy sets: %w", err)
 	}
-	afterV3, err := policySetsV3SizeForSizing(diffAfter, tid, skipOversizedRewrite)
+	afterSizes, err := policySetsSizesForSizing(diffAfter, tid, skipOversizedRewrite)
 	if err != nil {
-		return collectionSize{}, collectionSize{}, fmt.Errorf("sizing policy sets: %w", err)
+		return policySetsCollectionSizes{}, policySetsCollectionSizes{}, fmt.Errorf("sizing policy sets: %w", err)
 	}
-	afterCol = collectionSize{
-		itemBytes: beforeCol.itemBytes + (afterV3.itemBytes - beforeV3.itemBytes),
-		itemCount: beforeCol.itemCount + (afterV3.itemCount - beforeV3.itemCount),
+	afterCol = policySetsCollectionSizes{
+		v3: collectionSize{
+			itemBytes: beforeCol.v3.itemBytes + (afterSizes.v3.itemBytes - beforeSizes.v3.itemBytes),
+			itemCount: beforeCol.v3.itemCount + (afterSizes.v3.itemCount - beforeSizes.v3.itemCount),
+		},
+		v4: collectionSize{
+			itemBytes: beforeCol.v4.itemBytes + (afterSizes.v4.itemBytes - beforeSizes.v4.itemBytes),
+			itemCount: beforeCol.v4.itemCount + (afterSizes.v4.itemCount - beforeSizes.v4.itemCount),
+		},
 	}
 	return beforeCol, afterCol, nil
+}
+
+func checkPolicySetsCollectionLimits(before, after policySetsCollectionSizes, limits validate.Limits, removalOnly bool) []model.Error {
+	errs := validate.CheckVersionedCollectionLimit(
+		"v3",
+		collectionPolicySets,
+		v3ResponseBytes(collectionPolicySets, before.v3.itemBytes, before.v3.itemCount),
+		v3ResponseBytes(collectionPolicySets, after.v3.itemBytes, after.v3.itemCount),
+		limits,
+		removalOnly,
+	)
+	return append(errs, validate.CheckVersionedCollectionLimit(
+		"v4",
+		collectionPolicySets,
+		v3ResponseBytes(collectionPolicySets, before.v4.itemBytes, before.v4.itemCount),
+		v3ResponseBytes(collectionPolicySets, after.v4.itemBytes, after.v4.itemCount),
+		limits,
+		removalOnly,
+	)...)
+}
+
+func appendPolicySetsWriteLimitErrors(refused []model.Error, beforeTenant, afterTenant, beforeTotal, afterTotal validate.Usage,
+	beforeCol, afterCol policySetsCollectionSizes, limits validate.Limits, removalOnly bool) []model.Error {
+	refused = append(refused, validate.CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal, limits, removalOnly)...)
+	return append(refused, checkPolicySetsCollectionLimits(beforeCol, afterCol, limits, removalOnly)...)
 }
 
 func buildDomainAfterPIPRows(base []storedPIP, domain string, next []model.PIP, docs [][]byte,

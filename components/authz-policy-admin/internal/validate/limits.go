@@ -101,6 +101,14 @@ func CheckLimits(beforeTenant, afterTenant, beforeTotal, afterTotal Usage, lim L
 // afterBytes both exceeds lim.MaxCollectionBytes and increases over
 // beforeBytes.
 func CheckCollectionLimit(collection string, beforeBytes, afterBytes int64, lim Limits, removalOnly bool) []model.Error {
+	return CheckVersionedCollectionLimit("v3", collection, beforeBytes, afterBytes, lim, removalOnly)
+}
+
+// CheckVersionedCollectionLimit checks the collection response size limit for
+// version (such as "v3" or "v4") and collection (ADR-0112 R13, R17). It
+// refuses only when removalOnly is false and afterBytes both exceeds
+// lim.MaxCollectionBytes and increases over beforeBytes.
+func CheckVersionedCollectionLimit(version, collection string, beforeBytes, afterBytes int64, lim Limits, removalOnly bool) []model.Error {
 	if removalOnly {
 		return nil
 	}
@@ -108,8 +116,8 @@ func CheckCollectionLimit(collection string, beforeBytes, afterBytes int64, lim 
 		return []model.Error{{
 			Code:   model.LimitExceeded,
 			Record: -1,
-			Text: fmt.Sprintf("v3 %s response would be %d bytes, exceeding the limit of %d bytes",
-				collection, afterBytes, lim.MaxCollectionBytes),
+			Text: fmt.Sprintf("%s %s response would be %d bytes, exceeding the limit of %d bytes",
+				version, collection, afterBytes, lim.MaxCollectionBytes),
 		}}
 	}
 	return nil

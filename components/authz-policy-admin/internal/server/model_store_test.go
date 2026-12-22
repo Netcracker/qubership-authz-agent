@@ -34,9 +34,14 @@ const (
 	pipsPath     = "/access/v1/simplifiedPolicies/domainPIPs/"
 	// defaultTenantPath is the path of the default tenant, which the test
 	// servers serve as acme.
-	defaultTenantPath = "/access/v1/technical/defaultTenant"
-	v3PolicySetsPath  = "/access/v3/config/policySets"
-	v3PIPsPath        = "/access/v3/config/pips"
+	defaultTenantPath      = "/access/v1/technical/defaultTenant"
+	v3PolicySetsPath       = "/access/v3/config/policySets"
+	v4PolicySetsPath       = "/access/v4/config/policySets"
+	v3PIPsPath             = "/access/v3/config/pips"
+	v3ObligationsPath      = "/access/v3/config/obligations"
+	v1ActivePolicySetsPath = "/access/v1/config/export/all/active"
+	v1AllPIPsPath          = "/access/v1/pip/export/all"
+	apiVersionPath         = "/api-version"
 )
 
 const billingPolicies = `[
@@ -57,6 +62,51 @@ func exec(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 		if _, err := conn.Exec(context.Background(), s); err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
+	}
+}
+
+// execV4Aware runs statements inside one transaction after setting
+// authz.v4_policysets_aware = '1' so test fixtures can seed or reset
+// collection_sizes across the v4_policySets write barrier.
+func execV4Aware(t *testing.T, config *pgx.ConnConfig, statements ...string) {
+	t.Helper()
+	conn := pgtest.Connect(t, config)
+	tx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin v4-aware tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.v4_policysets_aware', '1', true)`); err != nil {
+		t.Fatalf("set authz.v4_policysets_aware: %v", err)
+	}
+	for _, s := range statements {
+		if _, err := tx.Exec(context.Background(), s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit v4-aware tx: %v", err)
+	}
+}
+
+// execV4AwareArgs runs one parameterized SQL statement inside a transaction
+// with authz.v4_policysets_aware = '1'.
+func execV4AwareArgs(t *testing.T, config *pgx.ConnConfig, statement string, args ...any) {
+	t.Helper()
+	conn := pgtest.Connect(t, config)
+	tx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin v4-aware tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `SELECT set_config('authz.v4_policysets_aware', '1', true)`); err != nil {
+		t.Fatalf("set authz.v4_policysets_aware: %v", err)
+	}
+	if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit v4-aware tx: %v", err)
 	}
 }
 

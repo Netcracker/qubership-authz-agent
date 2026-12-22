@@ -518,21 +518,24 @@ func TestV3_CachedSnapshotIsNotServedWhenCollectionStateUnreadable(t *testing.T)
 	}, discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
-	// Warm both caches.
-	if rec := request(t, mux, http.MethodGet, v3PolicySetsPath, ""); rec.Code != http.StatusOK {
-		t.Fatalf("warm policySets = %d", rec.Code)
-	}
-	if rec := request(t, mux, http.MethodGet, v3PIPsPath, ""); rec.Code != http.StatusOK {
-		t.Fatalf("warm pips = %d", rec.Code)
+	// Warm all three collection caches (policySets, pips, obligations).
+	for _, path := range []string{v3PolicySetsPath, v4PolicySetsPath, v1ActivePolicySetsPath, v3PIPsPath, v1AllPIPsPath, v3ObligationsPath} {
+		if rec := request(t, mux, http.MethodGet, path, ""); rec.Code != http.StatusOK {
+			t.Fatalf("warm %s = %d %s", path, rec.Code, rec.Body)
+		}
 	}
 
-	// Once DB is unreachable, ADR-0110 R8 and R12 require 503 rather than stale cache.
+	// Once DB is unreachable, ADR-0110 R8 and R12 require 503 on every
+	// collection route rather than stale cache, while /api-version stays 200.
 	failOpen.Store(true)
-	for _, path := range []string{v3PolicySetsPath, v3PIPsPath} {
+	for _, path := range []string{v3PolicySetsPath, v4PolicySetsPath, v1ActivePolicySetsPath, v3PIPsPath, v1AllPIPsPath, v3ObligationsPath} {
 		rec := request(t, mux, http.MethodGet, path, "")
 		if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != serviceUnavailableBody {
 			t.Errorf("GET %s with unreachable DB = %d %q, want 503 %q", path, rec.Code, rec.Body, serviceUnavailableBody)
 		}
+	}
+	if rec := request(t, mux, http.MethodGet, apiVersionPath, ""); rec.Code != http.StatusOK {
+		t.Errorf("GET %s with unreachable DB = %d %q, want 200", apiVersionPath, rec.Code, rec.Body)
 	}
 }
 
@@ -558,8 +561,9 @@ func TestV3Hash_CanonicalPropertiesAndVectors(t *testing.T) {
 			setB = `{"policySetId":"22222222-2222-4222-8222-222222222222","name":"B","type":"DEFAULT","domain":"d","status":"ACTIVE","target":"resourceType == 'Invoice'","combiningAlgorithm":"DENY_UNLESS_PERMIT"}`
 		)
 
-		// Compute fixed vector directly from stored canonical JSON (before roleform conversion).
-		canonA := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":"d","name":"A","policies":[{"combiningAlgorithm":"DENY_UNLESS_PERMIT","name":"P","policyId":"11111111-1111-4111-8111-111111111112","rules":[{"condition":"true","effect":"ALLOW","ruleId":"11111111-1111-4111-8111-111111111113","ruleType":"DEFAULT","target":"subject.isM2M"}],"target":"true"}],"policySetId":"11111111-1111-4111-8111-111111111111","status":"ACTIVE","target":"resourceType == 'Order'","type":"DEFAULT"}`
+		// Compute fixed vector directly from canonical v4 exported JSON (normalized
+		// stored-expression form including tenantId and policySets:[]).
+		canonA := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":"d","name":"A","policies":[{"combiningAlgorithm":"DENY_UNLESS_PERMIT","name":"P","policyId":"11111111-1111-4111-8111-111111111112","rules":[{"condition":"true","effect":"ALLOW","ruleId":"11111111-1111-4111-8111-111111111113","ruleType":"DEFAULT","target":"subject.isM2M","tenantId":"acme"}],"target":"true","tenantId":"acme"}],"policySetId":"11111111-1111-4111-8111-111111111111","policySets":[],"status":"ACTIVE","target":"resourceType == 'Order'","tenantId":"acme","type":"DEFAULT"}`
 		wantSumA := sha256.Sum256([]byte(`[["acme",` + canonA + `]]`))
 		wantHashA := hex.EncodeToString(wantSumA[:])
 
@@ -760,14 +764,16 @@ func TestV3PolicySets_ResourceTypesFilterMatrix(t *testing.T) {
 		}
 	}
 
-	// Sets always conservatively included for every non-empty resource_types filter.
+	// Sets always conservatively included for every non-empty resource_types filter
+	// (including target: "false" and resourceType != resourceType per ADR-0110 R2).
 	alwaysIncluded := []string{
 		"or-with-op", "match-pattern", "not-match-pattern", "rt-eq-rt",
-		"dynamic-eq", "target-nil", "target-true", "unparseable", "or-eq-match",
+		"rt-ne-rt", "dynamic-eq", "target-nil", "target-true", "target-false",
+		"unparseable", "or-eq-match",
 	}
-	// Contradictory / false sets excluded whenever any filter is active.
+	// Contradictory exact quoted-string membership constraints excluded whenever any filter is active.
 	neverIncluded := []string{
-		"and-contradiction", "and-eq-ne-same", "and-false", "rt-ne-rt", "target-false", "and-mixed-case-eq-ne",
+		"and-contradiction", "and-eq-ne-same", "and-mixed-case-eq-ne",
 	}
 
 	checkQuery := func(query string, want []string) {
@@ -792,24 +798,26 @@ func TestV3PolicySets_ResourceTypesFilterMatrix(t *testing.T) {
 	}
 
 	// Case-insensitive Order (also verifies t1 precedes t2, mixed-case conjunction
-	// and-mixed-case-eq matches, and duplicate folded tokens Order,order still exclude ne-order).
+	// and-mixed-case-eq matches, and-false matches Order via its exact constraint,
+	// and duplicate folded tokens Order,order still exclude ne-order).
 	wantOrder := []string{
-		"eq-order", "in-list", "and-with-op", "or-two-eq",
+		"eq-order", "in-list", "and-with-op", "and-false", "or-two-eq",
 		"or-with-op", "match-pattern", "not-match-pattern", "rt-eq-rt",
-		"dynamic-eq", "target-nil", "target-true", "unparseable",
-		"or-eq-match", "and-mixed-case-eq",
+		"rt-ne-rt", "dynamic-eq", "target-nil", "target-true", "target-false",
+		"unparseable", "or-eq-match", "and-mixed-case-eq",
 		"t2-order",
 	}
 	for _, q := range []string{"?resource_types=Order", "?resource_types=order", "?resource_types=ORDER", "?resource_types=Order,order"} {
 		checkQuery(q, wantOrder)
 	}
 
-	// Case-insensitive Invoice (includes rev-eq-invoice, ne-order, and-in-ne, and-eq-match).
+	// Case-insensitive Invoice (includes rev-eq-invoice, ne-order, and-in-ne, and-eq-match;
+	// omits and-false because its exact resourceType == 'Order' excludes Invoice).
 	wantInvoice := []string{
 		"rev-eq-invoice", "ne-order", "and-in-ne",
 		"or-with-op", "match-pattern", "not-match-pattern", "rt-eq-rt",
-		"dynamic-eq", "target-nil", "target-true", "unparseable",
-		"and-eq-match", "or-eq-match",
+		"rt-ne-rt", "dynamic-eq", "target-nil", "target-true", "target-false",
+		"unparseable", "and-eq-match", "or-eq-match",
 	}
 	for _, q := range []string{"?resource_types=Invoice", "?resource_types=invoice", "?resource_types=INVOICE"} {
 		checkQuery(q, wantInvoice)
@@ -818,10 +826,10 @@ func TestV3PolicySets_ResourceTypesFilterMatrix(t *testing.T) {
 	// Multiple values via comma with spaces AND via repeated query params.
 	wantOrderAndTicket := []string{
 		"eq-order", "ne-order", "in-single", "in-list", "not-in-list",
-		"and-with-op", "and-two-ne", "or-two-eq",
+		"and-with-op", "and-false", "and-two-ne", "or-two-eq",
 		"or-with-op", "match-pattern", "not-match-pattern", "rt-eq-rt",
-		"dynamic-eq", "target-nil", "target-true", "unparseable",
-		"or-eq-match", "and-mixed-case-eq",
+		"rt-ne-rt", "dynamic-eq", "target-nil", "target-true", "target-false",
+		"unparseable", "or-eq-match", "and-mixed-case-eq",
 		"t2-order",
 	}
 	checkQuery("?resource_types=%20Order%20,%20Ticket%20", wantOrderAndTicket)
@@ -859,6 +867,17 @@ func TestCollectionSizes_RandomizedWriteSequenceMatchesExactV3Bytes(t *testing.T
 		if wantPS := int64(len(psRec.Body.Bytes())); gotPS != wantPS {
 			t.Fatalf("seed=%d step=%d (%s): v3_policySets tracked=%d (bytes=%d count=%d), actual=%d\nbody=%s",
 				seed, step, op, gotPS, psSz.itemBytes, psSz.itemCount, wantPS, psRec.Body)
+		}
+
+		v4Rec := request(t, mux, http.MethodGet, v4PolicySetsPath, "")
+		if v4Rec.Code != http.StatusOK {
+			t.Fatalf("seed=%d step=%d (%s): GET v4 policySets = %d %s", seed, step, op, v4Rec.Code, v4Rec.Body)
+		}
+		v4Sz := readDBCollectionSizeConn(t, conn, collectionFormV4PolicySets)
+		gotV4 := v3ResponseBytes(collectionPolicySets, v4Sz.itemBytes, v4Sz.itemCount)
+		if wantV4 := int64(len(v4Rec.Body.Bytes())); gotV4 != wantV4 {
+			t.Fatalf("seed=%d step=%d (%s): v4_policySets tracked=%d (bytes=%d count=%d), actual=%d\nbody=%s",
+				seed, step, op, gotV4, v4Sz.itemBytes, v4Sz.itemCount, wantV4, v4Rec.Body)
 		}
 
 		pipRec := request(t, mux, http.MethodGet, v3PIPsPath, "")
@@ -985,7 +1004,7 @@ func TestCollectionSizes_R13LimitEnforcementAndR17Exemption(t *testing.T) {
 			t.Fatalf("clear = %d", rec.Code)
 		}
 		srv.st.limits.MaxCollectionBytes = exactBytes - 1
-		refusedWith(t, request(t, mux, http.MethodPost, importPath+"?tenant_id=t1", `[`+set1+`]`), "LIMIT_EXCEEDED")
+		refusedWith(t, request(t, mux, http.MethodPost, importPath+"?tenant_id=t1", `[`+set1+`]`), "LIMIT_EXCEEDED", "LIMIT_EXCEEDED")
 		if sz := readDBCollectionSize(t, config, collectionFormV3PolicySets); sz != (collectionSize{}) {
 			t.Errorf("collection_sizes after refused import = %+v, want zero", sz)
 		}
@@ -995,10 +1014,10 @@ func TestCollectionSizes_R13LimitEnforcementAndR17Exemption(t *testing.T) {
 			t.Fatalf("import at exact MaxCollectionBytes (%d) = %d %s, want 200", exactBytes, rec.Code, rec.Body)
 		}
 
-		// A second tenant adding an active policy set grows installation v3 response past limit -> refused.
+		// A second tenant adding an active policy set grows installation v3 and v4 responses past limit -> refused.
 		const set2 = `{"policySetId":"22222222-2222-4222-8222-222222222222","name":"Set2","status":"ACTIVE","target":"resourceType == 'Invoice'"}`
-		refusedWith(t, request(t, mux, http.MethodPost, importPath+"?tenant_id=t2", `[`+set2+`]`), "LIMIT_EXCEEDED")
-		refusedWith(t, request(t, mux, http.MethodPut, policiesPath+"billing?tenant_id=t2", billingPolicies), "LIMIT_EXCEEDED")
+		refusedWith(t, request(t, mux, http.MethodPost, importPath+"?tenant_id=t2", `[`+set2+`]`), "LIMIT_EXCEEDED", "LIMIT_EXCEEDED")
+		refusedWith(t, request(t, mux, http.MethodPut, policiesPath+"billing?tenant_id=t2", billingPolicies), "LIMIT_EXCEEDED", "LIMIT_EXCEEDED")
 
 		// Lower limit below current response size and verify R17 deactivation (ACTIVE -> INACTIVE) still succeeds.
 		srv.st.limits.MaxCollectionBytes = 100
@@ -1044,7 +1063,7 @@ func TestCollectionSizes_R13LimitEnforcementAndR17Exemption(t *testing.T) {
 		}
 		// 1-byte larger replacement in the same domain must be refused.
 		largerReplacement := strings.Replace(billingPolicies, `"Invoice"`, `"InvoiceX"`, 1)
-		refusedWith(t, request(t, mux, http.MethodPut, policiesPath+"billing?tenant_id=t1", largerReplacement), "LIMIT_EXCEEDED")
+		refusedWith(t, request(t, mux, http.MethodPut, policiesPath+"billing?tenant_id=t1", largerReplacement), "LIMIT_EXCEEDED", "LIMIT_EXCEEDED")
 		// Lower limit below current size; removal via PUT domainPolicies [] must still succeed (R17).
 		srv.st.limits.MaxCollectionBytes = 100
 		if rec := request(t, mux, http.MethodPut, policiesPath+"billing?tenant_id=t1", `[]`); rec.Code != http.StatusOK {
@@ -1439,6 +1458,163 @@ func TestResourceFilter_EdgeCases(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("large exclusion conjunction after unconstrained atom compiles in place without quadratic map copies", func(t *testing.T) {
+		reqSet := func(names ...string) map[string]struct{} {
+			m := make(map[string]struct{}, len(names))
+			for _, n := range names {
+				m[legacyvalue.Fold(n)] = struct{}{}
+			}
+			return m
+		}
+		const nExcl = 2000
+		var sb strings.Builder
+		sb.WriteString("false")
+		for i := range nExcl {
+			// Lowercase ASCII avoids per-atom strings.ToLower allocations so AllocsPerRun
+			// isolates map growth (~32 allocs in place vs >4,000 maps with quadratic copying).
+			fmt.Fprintf(&sb, " AND resourceType != 'r%d'", i)
+		}
+		cond, err := policyir.ParseCondition(sb.String(), policyir.PlaceSetTarget, "")
+		if err != nil {
+			t.Fatalf("ParseCondition: %v", err)
+		}
+		m := compileResourceTypeCondition(cond)
+		if m.admitsAll {
+			t.Fatal("matcher.admitsAll = true, want false")
+		}
+		if m.matchesAny(reqSet("R0", "R1999")) {
+			t.Error("matchesAny(excluded R0, R1999) = true, want false")
+		}
+		if !m.matchesAny(reqSet("R0", "R2000")) {
+			t.Error("matchesAny(R0, R2000) = false, want true")
+		}
+		if allocs := testing.AllocsPerRun(5, func() { _ = compileResourceTypeCondition(cond) }); allocs > 200 {
+			t.Errorf("compileResourceTypeCondition(2000 !=) allocs = %.0f, want <= 200", allocs)
+		}
+
+		// Finite IN followed by 500 != exclusions also narrows in place without quadratic copying.
+		var sbIn strings.Builder
+		sbIn.WriteString("resourceType IN ")
+		for i := range 600 {
+			if i > 0 {
+				sbIn.WriteString(", ")
+			}
+			fmt.Fprintf(&sbIn, "'f%d'", i)
+		}
+		for i := range 500 {
+			fmt.Fprintf(&sbIn, " AND resourceType != 'f%d'", i)
+		}
+		condIn, err := policyir.ParseCondition(sbIn.String(), policyir.PlaceSetTarget, "")
+		if err != nil {
+			t.Fatalf("ParseCondition(IN+NE): %v", err)
+		}
+		mIn := compileResourceTypeCondition(condIn)
+		if mIn.matchesAny(reqSet("F0", "F499")) {
+			t.Error("IN+NE matchesAny(F0, F499) = true, want false")
+		}
+		if !mIn.matchesAny(reqSet("F500")) {
+			t.Error("IN+NE matchesAny(F500) = false, want true")
+		}
+		if allocs := testing.AllocsPerRun(5, func() { _ = compileResourceTypeCondition(condIn) }); allocs > 200 {
+			t.Errorf("compileResourceTypeCondition(IN+500 !=) allocs = %.0f, want <= 200", allocs)
+		}
+	})
+
+	t.Run("mixed-type NOT IN after exclusion leaves prior exclusions unmodified", func(t *testing.T) {
+		cond := &policyir.Condition{
+			Disjuncts: [][]policyir.Atom{
+				{
+					policyir.Compare{Left: policyir.ResourceType{}, Op: policyir.OpNE, Right: policyir.String{Value: "R0"}},
+					policyir.Compare{
+						Left: policyir.ResourceType{},
+						Op:   policyir.OpNotIn,
+						Right: policyir.List{
+							Items: []policyir.Literal{
+								policyir.String{Value: "R1"},
+								policyir.Number{Text: "1"},
+							},
+						},
+					},
+				},
+			},
+		}
+		m := compileResourceTypeCondition(cond)
+		if m.admitsAll {
+			t.Fatal("matcher.admitsAll = true, want false (R0 exclusion must be preserved)")
+		}
+		if m.matchesAny(map[string]struct{}{legacyvalue.Fold("r0"): {}}) {
+			t.Error("matchesAny(r0) = true, want false")
+		}
+		if !m.matchesAny(map[string]struct{}{legacyvalue.Fold("R1"): {}}) {
+			t.Error("matchesAny(R1) = false, want true (mixed-type NOT IN must not mutate exclusions)")
+		}
+	})
+
+	t.Run("order-dependent IN/EQ/NE/NOT IN intersections", func(t *testing.T) {
+		reqSet := func(names ...string) map[string]struct{} {
+			m := make(map[string]struct{}, len(names))
+			for _, n := range names {
+				m[legacyvalue.Fold(n)] = struct{}{}
+			}
+			return m
+		}
+		cases := []struct {
+			name   string
+			target string
+			admit  []string
+			reject []string
+		}{
+			{
+				name:   "IN followed by case-folded matching EQ narrows to singleton",
+				target: "resourceType IN 'Order', 'Invoice' AND resourceType == 'order'",
+				admit:  []string{"Order", "ORDER"},
+				reject: []string{"Invoice", "Ticket"},
+			},
+			{
+				name:   "IN followed by non-matching EQ admits nothing",
+				target: "resourceType IN 'Order', 'Invoice' AND resourceType == 'Ticket'",
+				reject: []string{"Order", "Invoice", "Ticket"},
+			},
+			{
+				name:   "NE followed by case-folded excluded EQ admits nothing",
+				target: "resourceType != 'Order' AND resourceType == 'order'",
+				reject: []string{"Order", "Invoice"},
+			},
+			{
+				name:   "NE followed by non-excluded EQ narrows to singleton",
+				target: "resourceType != 'Order' AND resourceType == 'Invoice'",
+				admit:  []string{"invoice"},
+				reject: []string{"Order", "Ticket"},
+			},
+			{
+				name:   "finite IN followed by quoted-string NOT IN narrows case-insensitively",
+				target: "resourceType IN 'Order', 'Invoice', 'Ticket' AND resourceType NOT IN 'order', 'TICKET'",
+				admit:  []string{"INVOICE"},
+				reject: []string{"Order", "Ticket", "Payment"},
+			},
+			{
+				name:   "finite IN followed by quoted-string NOT IN covering all elements admits nothing",
+				target: "resourceType IN 'Order', 'Invoice' AND resourceType NOT IN 'order', 'invoice'",
+				reject: []string{"Order", "Invoice", "Ticket"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				m := buildResourceTypeMatcher(strPtr(tc.target))
+				for _, rt := range tc.admit {
+					if !m.matchesAny(reqSet(rt)) {
+						t.Errorf("target %q: matchesAny(%q) = false, want true", tc.target, rt)
+					}
+				}
+				for _, rt := range tc.reject {
+					if m.matchesAny(reqSet(rt)) {
+						t.Errorf("target %q: matchesAny(%q) = true, want false", tc.target, rt)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
@@ -1630,7 +1806,7 @@ func TestMigrationReconcile_InvalidatesPrewarmedV3Caches(t *testing.T) {
 	srv.policySetsCache.mu.Lock()
 	srv.policySetsCache.hasSnap = true
 	srv.policySetsCache.snapRev = 0
-	srv.policySetsCache.snap = &policySetsSnapshot{lastModified: oldStamp, hash: staleHash, allBody: staleSetsBody}
+	srv.policySetsCache.snap = &policySetsSnapshot{lastModified: oldStamp, hash: staleHash, v3AllBody: staleSetsBody, v4AllBody: staleSetsBody}
 	srv.policySetsCache.onRebuild = func() { setRebuilds.Add(1) }
 	srv.policySetsCache.mu.Unlock()
 

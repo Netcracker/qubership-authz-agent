@@ -131,6 +131,40 @@ func TenantJSON(tenant string) (json.RawMessage, error) {
 	return encode(tenant)
 }
 
+// ExportPolicySetV4Bytes encodes one canonical stored policy set document in
+// the v4 response shape: tenantId stamped on every set, policy, and rule, and
+// non-nil policySets arrays, with every target and condition preserved as
+// stored (ADR-0110 R4).
+func ExportPolicySetV4Bytes(canonDoc []byte, tenantJSON json.RawMessage) ([]byte, error) {
+	var ps PolicySet
+	if err := json.Unmarshal(canonDoc, &ps); err != nil {
+		return nil, err
+	}
+	StampTenantV4(&ps, tenantJSON)
+	return encode(ps)
+}
+
+// StampTenantV4 stamps tenantJSON onto set and every nested policy set,
+// policy, and rule and replaces any nil policySets slice with an empty slice,
+// leaving stored target and condition expressions unchanged.
+func StampTenantV4(set *PolicySet, tenantJSON json.RawMessage) {
+	set.Unknown = withTenantID(set.Unknown, tenantJSON)
+	for i := range set.Policies {
+		p := &set.Policies[i]
+		p.Unknown = withTenantID(p.Unknown, tenantJSON)
+		for j := range p.Rules {
+			r := &p.Rules[j]
+			r.Unknown = withTenantID(r.Unknown, tenantJSON)
+		}
+	}
+	if set.PolicySets == nil {
+		set.PolicySets = []PolicySet{}
+	}
+	for i := range set.PolicySets {
+		StampTenantV4(&set.PolicySets[i], tenantJSON)
+	}
+}
+
 // ExportPolicySetV3Bytes encodes one canonical stored policy set document in
 // the v3 response shape (role form, tenantId on every set, policy, and rule,
 // and non-nil policySets array). When skipOversizedRewrite is true (used only

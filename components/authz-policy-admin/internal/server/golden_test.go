@@ -96,12 +96,22 @@ func goldenRequests() []goldenRequest {
 	)
 	return []goldenRequest{
 		{name: "v3-policy-sets-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/policySets", contract: matches},
+		{name: "v4-policy-sets-of-an-empty-store", method: http.MethodGet, path: "/access/v4/config/policySets", contract: matches},
+		{name: "v1-export-all-active-of-an-empty-store", method: http.MethodGet, path: "/access/v1/config/export/all/active", contract: matches},
 		{name: "v3-pips-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
+		{name: "v1-pip-export-all-of-an-empty-store", method: http.MethodGet, path: "/access/v1/pip/export/all", contract: matches},
+		{name: "v3-obligations-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/obligations", contract: matches},
+		{name: "api-version", method: http.MethodGet, path: "/api-version", noAuth: true, contract: matches},
+		{name: "post-api-version", method: http.MethodPost, path: "/api-version", noAuth: true, contract: unrouted},
 		{name: "export-policy-sets-empty", method: http.MethodGet, path: exportPath, contract: matches},
 		{name: "get-the-default-tenant", method: http.MethodGet, path: defaultTenantPath, noAuth: true, contract: matches},
 		{name: "post-the-default-tenant", method: http.MethodPost, path: defaultTenantPath, contract: unrouted},
 		{name: "v3-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v3/config/policySets", noAuth: true, contract: breaksSecurity},
+		{name: "v4-policy-sets-without-authorization", method: http.MethodGet, path: "/access/v4/config/policySets", noAuth: true, contract: breaksSecurity},
+		{name: "v1-export-all-active-without-authorization", method: http.MethodGet, path: "/access/v1/config/export/all/active", noAuth: true, contract: breaksSecurity},
 		{name: "v3-pips-without-authorization", method: http.MethodGet, path: "/access/v3/config/pips", noAuth: true, contract: breaksSecurity},
+		{name: "v1-pip-export-all-without-authorization", method: http.MethodGet, path: "/access/v1/pip/export/all", noAuth: true, contract: breaksSecurity},
+		{name: "v3-obligations-without-authorization", method: http.MethodGet, path: "/access/v3/config/obligations", noAuth: true, contract: breaksSecurity},
 
 		{name: "put-pips-with-a-repeated-name", method: http.MethodPut, path: pipsPath + "billing",
 			body: "[" + tokenPIP + "," + strings.Replace(tokenPIP, "TOKEN", "HEADER", 1) + "]", contract: matches},
@@ -456,6 +466,21 @@ func goldenRequests() []goldenRequest {
 			body: strings.Repeat(" ", maxBodyBytes) + `{"role":"ROLE_ADMIN","mapping":[]}`, contract: matches},
 		{name: "assign-permissions-wrong-content-type", method: http.MethodPost, path: permissionsAssignPath + "?tenant_id=obl-perm",
 			body: `{}`, contentType: "text/plain", contract: breaksBody},
+
+		// Stage 5 distribution routes (v4 policySets, v1 active policySets, v1 PIPs, v3 obligations).
+		{name: "put-obligations-for-distribution", method: http.MethodPut, path: "/access/v2/obligations/domainObligations/billing?tenant_id=obl-perm",
+			body:     `[{"id":"11111111-1111-4111-8111-111111111111","component":"billing","resourceType":"Invoice","roles":["ROLE_ADMIN"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["id","amount"]},{"id":"11111111-1111-4111-8111-111111111112","component":"billing","resourceType":"all","roles":["ROLE_AUDITOR"],"fieldPolicyOperation":"ALL","fieldPolicyType":"WHITELIST","fields":["tenantId"]}]`,
+			contract: matches},
+		{name: "import-m2m-policy-set-for-distribution", method: http.MethodPost, path: importPath + "?tenant_id=obl-perm",
+			body:     `[{"policySetId":"55555555-5555-4555-8555-555555555555","name":"M2MSet","status":"ACTIVE","target":"resourceType == 'Invoice' AND subject.isM2M == true","policies":[{"policyId":"66666666-6666-4666-8666-666666666666","name":"M2MPolicy","rules":[{"ruleId":"77777777-7777-4777-8777-777777777778","name":"AllowM2M","condition":"subject.serviceAccount == 'svc-a'","effect":"ALLOW"}]}]}]`,
+			contract: matches},
+		{name: "v4-policy-sets", method: http.MethodGet, path: "/access/v4/config/policySets", contract: matches},
+		{name: "v4-policy-sets-filtered-invoice", method: http.MethodGet, path: "/access/v4/config/policySets?resource_types=Invoice", contract: matches},
+		{name: "v1-export-all-active", method: http.MethodGet, path: "/access/v1/config/export/all/active", contract: matches},
+		{name: "v1-export-all-active-filtered-invoice", method: http.MethodGet, path: "/access/v1/config/export/all/active?resource_types=Invoice", contract: matches},
+		{name: "v1-pip-export-all", method: http.MethodGet, path: "/access/v1/pip/export/all", contract: matches},
+		{name: "v3-obligations", method: http.MethodGet, path: "/access/v3/config/obligations", contract: matches},
+		{name: "v3-obligations-filtered", method: http.MethodGet, path: "/access/v3/config/obligations?resource_types=invoice,UnlistedType", contract: matches},
 	}
 }
 

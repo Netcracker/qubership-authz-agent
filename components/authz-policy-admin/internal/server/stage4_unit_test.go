@@ -128,17 +128,17 @@ func TestExportPolicySetBytesForSizingBoundaryAndRecursion(t *testing.T) {
 	if n := strings.Count(string(fullBytes), "ROLE_M2M"); n != 9 {
 		t.Errorf("ROLE_M2M count with skip=false = %d, want 9", n)
 	}
-	// policySetsV3Size wrapper must also use skip=false (so full size > skipped size because ROLE_M2M is longer than subject.isM2M).
-	fullSz, err := policySetsV3Size([][]byte{canonDoc}, tid)
+	// policySetsSizesForSizing(skip=false) must rewrite oversized expressions too (so full v3 size > skipped v3 size because ROLE_M2M is longer than subject.isM2M).
+	fullSz, err := policySetsSizesForSizing([][]byte{canonDoc}, tid, false)
 	if err != nil {
-		t.Fatalf("policySetsV3Size: %v", err)
+		t.Fatalf("policySetsSizesForSizing(false): %v", err)
 	}
-	skipSz, err := policySetsV3SizeForSizing([][]byte{canonDoc}, tid, true)
+	skipSz, err := policySetsSizesForSizing([][]byte{canonDoc}, tid, true)
 	if err != nil {
-		t.Fatalf("policySetsV3SizeForSizing(true): %v", err)
+		t.Fatalf("policySetsSizesForSizing(true): %v", err)
 	}
-	if fullSz.itemBytes <= skipSz.itemBytes {
-		t.Errorf("policySetsV3Size (%d) <= skip=true size (%d), want full rewrite larger", fullSz.itemBytes, skipSz.itemBytes)
+	if fullSz.v3.itemBytes <= skipSz.v3.itemBytes {
+		t.Errorf("policySetsSizesForSizing(false) v3 (%d) <= skip=true v3 (%d), want full rewrite larger", fullSz.v3.itemBytes, skipSz.v3.itemBytes)
 	}
 }
 
