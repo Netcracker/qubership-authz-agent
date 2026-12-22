@@ -96,6 +96,33 @@ func readmeSettings(t *testing.T) map[string]readmeSetting {
 	return settings
 }
 
+// chartEnvEntry matches the line of deployment.yaml that names an environment
+// variable of the container, and captures the name.
+var chartEnvEntry = regexp.MustCompile(`(?m)^\s*- name: ([A-Z][A-Z0-9_]+)\s*$`)
+
+// The template is read as text, so an entry counts under any condition of the
+// template. TestChart_RendersWhatTheAgentReads checks what the chart renders,
+// and needs helm and the build tag charttest.
+func TestSettingsDrift_TheChartHasAnEntryForExactlyTheVariablesTheAgentReads(t *testing.T) {
+	entries := map[string]bool{}
+	for _, m := range chartEnvEntry.FindAllStringSubmatch(readFile(t, chartDir+"/templates/deployment.yaml"), -1) {
+		entries[m[1]] = true
+	}
+	read := agentVariables()
+	found := map[string]string{}
+	for name := range read {
+		if !entries[name] {
+			found["unrendered "+name] = "loadConfig reads it, and deployment.yaml has no env entry for it"
+		}
+	}
+	for name := range entries {
+		if !read[name] {
+			found["unread "+name] = "deployment.yaml has an env entry for it, and loadConfig never reads it"
+		}
+	}
+	reportSettingsDrift(t, found, "unrendered ", "unread ")
+}
+
 // Setting a variable to the default its README row gives leaves the
 // configuration as it is with the variable unset.
 func TestSettingsDrift_TheDocumentedDefaultIsTheDefault(t *testing.T) {
