@@ -118,7 +118,7 @@ type Status struct {
 // Puller loads the documents into the snapshots.
 type Puller struct {
 	cfg Config
-	// shownURL is cfg.SourceURL as [urltext.Shown] shows it, for log lines
+	// shownURL is cfg.SourceURL as [urltext.Text] shows it, for log lines
 	// and errors.
 	shownURL string
 	tokens   Tokens

@@ -27,42 +27,41 @@ import (
 	"authz-agent/internal/httpclient"
 )
 
-func TestShown(t *testing.T) {
+func TestText(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw, want string
-		hidden          Reason
 	}{
-		{"a password is masked", "http://reader:s3cret@h:8080/p?q=1", "http://xxxxx:xxxxx@h:8080/p?q=1", NotHidden},
-		{"a password under https is masked", "https://reader:s3cret@h/p", "https://xxxxx:xxxxx@h/p", NotHidden},
-		{"a user without a password is masked", "http://reader@h/p", "http://xxxxx@h/p", NotHidden},
-		{"a url without a user is kept as written", "http://h:8080/p#f", "http://h:8080/p#f", NotHidden},
-		{"a url with no host is kept as written", "http://", "http://", NotHidden},
-		{"a password in a url with no scheme is masked", "//reader:s3cret@h/p", "//xxxxx:xxxxx@h/p", NotHidden},
+		{"a password is masked", "http://reader:s3cret@h:8080/p?q=1", "http://xxxxx:xxxxx@h:8080/p?q=1"},
+		{"a password under https is masked", "https://reader:s3cret@h/p", "https://xxxxx:xxxxx@h/p"},
+		{"a user without a password is masked", "http://reader@h/p", "http://xxxxx@h/p"},
+		{"a url without a user is kept as written", "http://h:8080/p#f", "http://h:8080/p#f"},
+		{"a url with no host is kept as written", "http://", "http://"},
+		{"a password in a url with no scheme is masked", "//reader:s3cret@h/p", "//xxxxx:xxxxx@h/p"},
 		{"an @ in the user information is masked with the password", "http://reader:s3@cret@h/p",
-			"http://xxxxx:xxxxx@h/p", NotHidden},
-		{"a password that starts with # is hidden", "http://reader:#s3cret@h:8080", Hidden, AtOutsideUserinfo},
-		{"a password that starts with / is hidden", "http://reader:/s3cret@h:8080", Hidden, AtOutsideUserinfo},
-		{"a password that starts with ? is hidden", "http://reader:?s3cret@h:8080", Hidden, AtOutsideUserinfo},
-		{"an @ in the path after a user is hidden", "HTTP://reader:s3cret@h/a@b", Hidden, AtOutsideUserinfo},
-		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@h", Hidden, AtOutsideUserinfo},
-		{"an @ with no scheme is hidden", "reader:s3cret@h:8080", Hidden, AtOutsideUserinfo},
-		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", Hidden, DoesNotParse},
-		{"a user under another scheme is hidden", "reader://s3cret@h/p", Hidden, UserUnderOtherScheme},
-		{"a url under another scheme without a user is kept", "ftp://h/p", "ftp://h/p", NotHidden},
+			"http://xxxxx:xxxxx@h/p"},
+		{"a password that starts with # is hidden", "http://reader:#s3cret@h:8080", Hidden},
+		{"a password that starts with / is hidden", "http://reader:/s3cret@h:8080", Hidden},
+		{"a password that starts with ? is hidden", "http://reader:?s3cret@h:8080", Hidden},
+		{"an @ in the path after a user is hidden", "HTTP://reader:s3cret@h/a@b", Hidden},
+		{"an @ with no scheme separator is hidden", "http:/reader:s3cret@h", Hidden},
+		{"an @ with no scheme is hidden", "reader:s3cret@h:8080", Hidden},
+		{"a url that does not parse is hidden", "http://reader:s3cret@h:port", Hidden},
+		{"a user under another scheme is hidden", "reader://s3cret@h/p", Hidden},
+		{"a url under another scheme without a user is kept", "ftp://h/p", "ftp://h/p"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, hidden := Shown(tc.raw); got != tc.want || hidden != tc.hidden {
-				t.Errorf("Shown(%q) = %q, %v; want %q, %v", tc.raw, got, hidden, tc.want, tc.hidden)
+			if got := Text(tc.raw); got != tc.want {
+				t.Errorf("Text(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
 		})
 	}
 }
 
-// A setting and a url a request sent are hidden by one rule: Shown hides a
+// A setting and a url a request sent are hidden by one rule: Text hides a
 // url exactly where [httpclient.ShownURL] does, including where only the url
 // String writes holds an @, as for an @ escaped as %40 in a fragment that
 // holds a second #.
-func TestShown_HidesAURLWhereShownURLHidesIt(t *testing.T) {
+func TestText_HidesAURLWhereShownURLHidesIt(t *testing.T) {
 	for _, raw := range []string{
 		"%2F/reader @host",
 		"/%2F; %23\\",
@@ -79,13 +78,13 @@ func TestShown_HidesAURLWhereShownURLHidesIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("url.Parse(%q): %v", raw, err)
 		}
-		_, hidden := Shown(raw)
+		text := Text(raw)
 		at := httpclient.At{URL: u}
-		if shown := AtText(at); (hidden != NotHidden) != (shown == Hidden) {
-			t.Errorf("Shown(%q) hides it: %v, AtText gives %q", raw, hidden != NotHidden, shown)
+		if shown := AtText(at); (text == Hidden) != (shown == Hidden) {
+			t.Errorf("Text(%q) = %q, AtText gives %q", raw, text, shown)
 		}
-		if shown := httpclient.ShownURL(u); (hidden != NotHidden) != (shown == httpclient.HiddenURL) {
-			t.Errorf("Shown(%q) hides it: %v; httpclient.ShownURL gives %q", raw, hidden != NotHidden, shown)
+		if shown := httpclient.ShownURL(u); (text == Hidden) != (shown == httpclient.HiddenURL) {
+			t.Errorf("Text(%q) = %q, httpclient.ShownURL gives %q", raw, text, shown)
 		}
 	}
 }
@@ -95,10 +94,10 @@ func TestShown_HidesAURLWhereShownURLHidesIt(t *testing.T) {
 // leave unencoded.
 const passwordChars = "#/?@:%[]!$&'()*+,;=-._~aZ09"
 
-// TestShown_NeverShowsAPassword writes passwords whose characters, unencoded,
+// TestText_NeverShowsAPassword writes passwords whose characters, unencoded,
 // end the authority or the user information where url.Parse reads them, and
-// checks that no text Shown or Error returns holds the password's marker.
-func TestShown_NeverShowsAPassword(t *testing.T) {
+// checks that no text Text or Error returns holds the password's marker.
+func TestText_NeverShowsAPassword(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
 	r := rand.New(rand.NewPCG(seed, 0))
 	piece := func() string {
@@ -112,10 +111,10 @@ func TestShown_NeverShowsAPassword(t *testing.T) {
 		raw := []string{"http://", "https://", "//", "http:/", ""}[r.IntN(5)] + "reader" + piece() + ":" +
 			piece() + "S3CRET" + piece() + "@policy-source" + []string{"", ":8080"}[r.IntN(2)] +
 			[]string{"", "/p", "/p@q", "?q=a@b", "#f"}[r.IntN(5)]
-		shown, _ := Shown(raw)
+		shown := Text(raw)
 		failed := Error(&url.Error{Op: "Get", URL: raw, Err: errors.New("connection refused")}).Error()
 		if strings.Contains(shown, "S3CRET") || strings.Contains(failed, "S3CRET") {
-			t.Fatalf("Shown(%q) = %q, Error gives %q; want neither to hold S3CRET (seed %d)", raw, shown, failed, seed)
+			t.Fatalf("Text(%q) = %q, Error gives %q; want neither to hold S3CRET (seed %d)", raw, shown, failed, seed)
 		}
 	}
 }

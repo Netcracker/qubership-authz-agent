@@ -334,7 +334,7 @@ func ShownURL(u *url.URL) string {
 }
 
 // Hidden reports whether [ShownURL] shows u as [HiddenURL]: u holds an @
-// outside its user information ([AtOutsideUserinfo]), or has user
+// outside its user information ([atOutsideUserinfo]), or has user
 // information and a scheme other than http and https. Such a url may hold a
 // password outside the password field. In http://reader:123/x@host,
 // [url.Parse] reads reader:123 as the host. In reader:s3cret@host/x it
@@ -343,13 +343,13 @@ func ShownURL(u *url.URL) string {
 // show no part of u, even its scheme. The same rule applies to URLs in
 // settings and to requests that use them.
 func Hidden(u *url.URL) bool {
-	return AtOutsideUserinfo(u) || u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https"
+	return atOutsideUserinfo(u) || u.User != nil && u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https"
 }
 
-// AtOutsideUserinfo reports whether u holds an @ that does not belong to
+// atOutsideUserinfo reports whether u holds an @ that does not belong to
 // its user information, as u.String writes it. The host never holds one:
 // url.Parse ends the user information at the last @ of the authority.
-func AtOutsideUserinfo(u *url.URL) bool {
+func atOutsideUserinfo(u *url.URL) bool {
 	c := *u
 	c.User = nil
 	return strings.Contains(c.String(), "@")
