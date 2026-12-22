@@ -89,11 +89,12 @@ meaning and only toward less access, and record every other departure in an ADR 
 #### The text of an answer
 
 - **R7** (`translate`). The body of an answer matches the legacy answer byte for byte, including the escaping, the
-  quotation marks, the URL encoding, and a mongodb predicate that is not valid JSON. ADR-0099 R13 states how a value
-  from the policy data or the request is substituted into a predicate. A departure
-  under R2 or R4 changes the bytes that its change of meaning needs and no others. Where legacy writes the elements of
-  a list or the terms of a predicate in an order that changes from one run of legacy to the next, that order is not
-  part of the legacy answer, and any order matches it.
+  quotation marks, the URL encoding, and a mongodb predicate that is not valid JSON. The JSON of a
+  `check/filter` answer writes `<`, `>`, and `&` as they are, not as `\u003c`, `\u003e`, and `\u0026`. ADR-0099 R13
+  states how a value from the policy data or the request is substituted into a predicate. A departure under R2 or R4
+  changes the bytes that its change of meaning needs and no others. Where legacy writes the elements of a list or the
+  terms of a predicate in an order that changes from one run of legacy to the next, that order is not part of the legacy
+  answer, and any order matches it.
 
 #### The record of departures
 
@@ -122,6 +123,10 @@ meaning and only toward less access, and record every other departure in an ADR 
   bulk/operations body. The limit bounds the memory and the time one request takes; split the request into requests of
   at most 1000 decisions.`, before any decision is made. Legacy sets no such limit and answers 200 to a bulk request of
   3000 items; the limit is new behavior under R6.
+- **R14** (`handler`). In a request to `check/resource/bulk/operations`, v1 or v2, the length of the `id` of each item
+  or entry, in bytes of UTF-8, times the number of elements of its `operations`, summed over all items, is at most
+  1 MiB (1048576 bytes). A request over the limit is refused with 400, before any decision is made. Legacy sets no
+  such limit; the limit is new behavior under R6.
 
 #### The body of a check request
 
@@ -189,6 +194,11 @@ One request of the agent has to fit the memory and the time of one decision, and
 20 to 50 items, so a limit of 1000 items refuses no request a project sends today. The owner approved the limit on
 2026-12-02 (R12).
 
+The answer of `check/resource/bulk/operations` names an item once under each operation it allows, so a body of 1 MiB
+with one long `id` and 200 operations got an answer of 200 MiB. The format fixes the repetition, so the limit is on the
+request. At 1000 operations it leaves about 1000 bytes for each `id`, and a UUID takes 36. The owner approved the limit
+on 2026-12-22 (R14).
+
 A proxy or a PEP in front of the agent may read the first value of a repeated key, where legacy reads the last. The PEP
 then checks one resource, and the agent decides about another. Invalid UTF-8 and an unpaired surrogate escape open the
 same gap, because JSON parsers differ in whether they replace such text, keep it, or refuse it. Refusing the body
@@ -218,6 +228,8 @@ Negative:
 
 - Legacy defects that allow access stay in the agent until an ADR names each of them.
 - A check request that asks about more than 1000 items gets 400, where legacy answers it (R12).
+- A `check/resource/bulk/operations` request whose ids, each counted once per operation, take more than 1 MiB gets
+  400, where legacy answers it (R14).
 - A check body with a key repeated in one object gets 400, where legacy decides it on the last value (R13). A body with
   invalid UTF-8 or an unpaired surrogate escape gets 400 too, and the goldens do not show whether legacy decides it.
   A body that is not JSON, is cut off, nests deeper than 10000 levels, or breaks several of these rules gets 400 with

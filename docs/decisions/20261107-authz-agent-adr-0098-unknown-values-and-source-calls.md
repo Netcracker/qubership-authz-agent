@@ -94,7 +94,12 @@ it, answer 200, and read each value from its source at most once per request and
 - **R1** (`translate`). A condition is evaluated in Kleene's three-valued logic. A comparison with an unknown value is
   unknown, `AND` is false when any operand is false, and `OR` is true when any operand is true.
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
-  Otherwise it is denied. R11 denies some resources that this rule alone would allow.
+  Otherwise it is denied. R11 and R23 deny some resources that this rule alone would allow.
+- **R21** (`translate`). A comparison that reads `subject.permissionScope.<key>` at a node that no set with `iterate`
+  over the permission scope encloses has no scope to read. A set with `iterate` does not enclose its own target. In a
+  target, such a comparison is false, and every other comparison of the target keeps its value: with a failed
+  `subject.g`, `subject.permissionScope.region IS EMPTY OR subject.g == 'x'` is unknown, and in `check/filter`
+  `subject.permissionScope.region IS EMPTY OR resource.a == 'y'` is unknown through `resource.a`.
 - **R3** (`handler`). A source failure, and a policy or a policy set of item 5 or 7 of the unknown values that a
   request reaches, never make a check route answer 500. The answer is 200, and each resource gets its decision under
   R2. The exception is a subject whose token has no roles at all in a request with
@@ -112,10 +117,10 @@ it, answer 200, and read each value from its source at most once per request and
      allows them. Where a dialect cannot write the denied rows, that dialect gets `null`, and the answer follows
      ADR-0099 R5. ADR-0099 R14 states that no dialect writes rows that depend on a comparison of a condition or a target
      with an attribute of the resource.
-- **R4** (`translate`). A resource denied under R2 because of an unknown value, under R11, or under ADR-0099 R10
-  because a target is an unknown target through a failed value, gets the denial reason `PIP resolution failed`, with
-  the names of the sources that failed, of the policies and policy sets of item 5 or 7 whose decision it depends on,
-  of the operator and the operand of item 8, or of the source or the operand `subject.permissions` that gave a value of
+- **R4** (`translate`). A resource denied under R2 because of an unknown value, under R11, under R23, or under ADR-0099
+  R10 because a target is an unknown target through a failed value, gets the denial reason `PIP resolution failed`, with
+  the names of the sources that failed, of the policies and policy sets of item 5 or 7 whose decision it depends on, of
+  the operator and the operand of item 8, or of the source or the operand `subject.permissions` that gave a value of
   item 9.
 - **R12** (`translate`). These departures can allow a resource that legacy denies, and they are departures that allow
   more under ADR-0097 R5:
@@ -127,7 +132,10 @@ it, answer 200, and read each value from its source at most once per request and
   3. a PIP value read afresh for each request can allow where legacy denies from a value it kept from an earlier
      request (R10);
   4. a request that legacy refuses with 400 because a loaded policy set reads a PIP that the domain does not declare,
-     gets 200, and each resource whose conditions do not read that PIP gets its decision (R8).
+     gets 200, and each resource whose conditions do not read that PIP gets its decision (R8);
+  5. a target such as `subject.permissionScope.region IS EMPTY OR resource.a == 'y'`, outside an `iterate`, holds for a
+     resource with `a` equal to `y`, so an ALLOW rule under it can allow, where legacy stops at the first operand and
+     does not apply the node (R21).
 
 #### Telemetry
 
@@ -216,6 +224,18 @@ it, answer 200, and read each value from its source at most once per request and
   of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
   `/health` of the public listener returns.
 
+#### What a request reads
+
+- **R22** (`translate`). The agent decides from targets alone that a node cannot apply to a request because of its
+  resource type or its operation: the target of the node and the targets of the nodes above it. A condition does not
+  count: a rule with the target `true` and the condition `resourceType == 'doc' AND resource.b == 'z'` can apply to a
+  request for the type `user`, so the agent may check `resource.b` against its limits, and may call the sources that
+  the condition reads, for that request.
+- **R23** (`translate`). A request reads the permission scope where the target of a set with `iterate` over it and the
+  targets of the sets above it are not false. The targets of the nodes below that set do not count. Where the read
+  fails, `check/resource` denies the resource and `check/filter` answers `DENY`, whatever the nodes below that set and
+  the sets beside it give, also where every node below excludes the request.
+
 #### Calls per request
 
 - **R9** (`client`). Within one decision request, the agent sends each key at most once. The items of a bulk request
@@ -263,6 +283,18 @@ value (item 8), and R11 denies through it. A number that a GENERAL PIP returned 
 `>`, and `>=`, and a DENY rule whose condition is that comparison alone then does not apply. ADR-0083 R12 makes the
 comparison false, which gives the same answer, where a failed value would make that DENY rule deny, so item 8 leaves
 the comparison out.
+
+Legacy throws on a read of the permission scope before any `iterate` has loaded it, and in a target the exception makes
+the node not applicable, as the golden `r14-scope-outside-iterate-in-a-rule-target-deny` and its neighbors record.
+Because `OR` stops at its first true operand, swapping the operands changes the legacy answer for `resource.a == 'y' OR
+subject.permissionScope.region IS EMPTY`, a defect of meaning of ADR-0097. Reading the whole target as false wherever it
+is not true would drop a DENY rule when another source of the target fails, and would let `check/filter` admit rows that
+`check/resource` denies. The owner decided on 2026-12-22 that only the comparison over the scope is false (R21).
+
+Legacy selects nodes by their targets and reads a condition only after them. It loads the permission scope once the
+target of the set holds, before it looks at any node below, and answers 500 to the whole request when that load fails.
+The owner decided on 2026-12-22 to keep the selection by targets (R22) and the point at which the scope is read (R23). A
+policy author who wants a rule to cost nothing for other resource types writes the type in the target.
 
 The agent changes how it reacts to a failure, not what a response means, so a source's answers keep the meaning legacy
 gave them (R5). The permission scope service never returns 404 by its contract: its release of 2026-10-12, called with a
@@ -327,6 +359,10 @@ request, and no source offers a way to invalidate it (R10).
   (`failed-allow-beside-allow`).
 - **A6. Write a `WARN` line for each denied resource.** Rejected by R13: a bulk request of 1000 items during an outage
   would write 1000 lines, at the rate of the traffic.
+- **A7. Read the whole target as false wherever it is not true, when one of its comparisons reads the permission scope
+  outside an `iterate`.** Rejected by R21: a failed PIP beside it then turns a denial into an allow.
+- **A8. Percent-encode `subject.id` in the path of the permission scope and entitlements calls instead of refusing it.**
+  Rejected by R18: legacy writes the value as it is, so an encoded value does not reproduce its call either.
 
 ## Consequences
 
@@ -353,6 +389,12 @@ Negative:
   the scope. The goldens do not record the legacy answer to either.
 - When the answers of one decision request pass 128 MiB, which source fails, and with it the answer, can depend on when
   each call finishes reading its body and when each item of a bulk request derives its records (R19 item 2).
+- A request for one resource type can check a value or call a source that only a rule for another type needs, where that
+  rule names its type in the condition. An attribute of the resource over a limit then refuses the request (R22).
+- A failed permission scope service can deny a request that every node below the `iterate` excludes (R23).
+- A `subject.id` with a character outside the set of R16, such as the `:` of an id that an identity provider builds from
+  several parts, makes the permission scope, the entitlements, and each PIP whose URL holds `${subject.id}` fail (R16,
+  R18). The owner expects no such id.
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 

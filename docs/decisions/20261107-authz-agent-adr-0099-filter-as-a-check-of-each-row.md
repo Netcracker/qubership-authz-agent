@@ -71,8 +71,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
 #### The set of rows
 
 - **R1** (`translate`). The rows that a `check/filter` answer admits are the rows that `check/resource` would allow for
-  the same subject and operation, where the predicate of each rule is its condition on the row. R5, R6, R9, and R12 are
-  the exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed value.
+  the same subject and operation, where the predicate of each rule is its condition on the row. R5, R6, R9, R12, and
+  ADR-0098 R23 are the exceptions. ADR-0098 R11 gives the rows of a rule whose condition stays unknown through a failed
+  value.
 - **R2** (`translate`). With A the allowed rows and D the denied rows of the children of a node, the node gets these
   sets:
 
@@ -136,9 +137,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   2. Size: the text of any dialect, the text of a predicate after the substitution of R13, or the compact JSON of
      `customFilterCondition`, is longer than 1 MiB, that is, 1 048 576 bytes in UTF-8. Each text is measured on its own
      and in bytes, so a text in Cyrillic can pass the bound with fewer characters than that, and one dialect, such as
-     mongodb, can pass it alone. Compact JSON has no space after `,` or `:`, and escaping that the JSON encoder adds to
-     `<`, `>`, and `&` is not counted. A text of exactly 1 MiB is returned; one byte more gives `DENY`. The agent stops
-     building a text, and stops the substitution, as soon as the part it has written passes the bound.
+     mongodb, can pass it alone. Compact JSON has no space after `,` or `:`, and `<`, `>`, and `&` count
+     as one byte each, as ADR-0097 R7 writes them. A text of exactly 1 MiB is returned; one byte more gives `DENY`. The
+     agent stops building a text, and stops the substitution, as soon as the part it has written passes the bound.
 
 #### The text of a predicate
 
