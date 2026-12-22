@@ -251,6 +251,10 @@ text of a DNS or connection error names the host and the port. A redirect whose 
 an error such as `answered 302 with a Location that does not parse`, which quotes none of the `Location`. A pull that
 fetches both documents and fails to load them reports `load snapshots:` and the cause.
 
+An `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` with an `@` in its path is shown as `<hidden: may hold a password>` too, in the
+lines the agent logs at the start and in the warning of a failed token fetch. That warning then names only the kind of a
+connection failure, and gives the status of an answer without its body, since a server can repeat the URL there.
+
 `authz_agent_pip_calls_total` on `/prometheus` counts the calls of a PIP, the entitlements service, and the permission
 scope by `tenant`, `pip`, and `outcome`. Equal calls of one decision request count once, and a call whose decision
 request ended first, cancelled or past its deadline, is not counted. The outcomes are `ok` (status 200 with an empty

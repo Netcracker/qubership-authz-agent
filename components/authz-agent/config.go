@@ -32,6 +32,7 @@ import (
 	"authz-agent/components/authz-agent/internal/authn"
 	"authz-agent/components/authz-agent/internal/m2m"
 	"authz-agent/components/authz-agent/internal/pull"
+	"authz-agent/components/authz-agent/internal/urltext"
 	"authz-agent/internal/regobuiltins"
 )
 
@@ -471,7 +472,7 @@ func (c config) tokenChoice() string {
 		return fmt.Sprintf("M2M_AUTH_MODE is hybrid and a file is present at %s, so the agent sends the token in that file", c.M2M.TokenFile)
 	}
 	return fmt.Sprintf("M2M_AUTH_MODE is hybrid and no file is present at %s, so the agent sends its client credentials token from %s",
-		c.M2M.TokenFile, c.M2M.TokenURL)
+		c.M2M.TokenFile, urltext.Text(c.M2M.TokenURL))
 }
 
 func (s *settings) refuse(name, raw, accepted string) {

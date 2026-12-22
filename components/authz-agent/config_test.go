@@ -667,6 +667,10 @@ func TestTokenChoice_NamesTheTokenThatHybridSends(t *testing.T) {
 			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}},
 			"M2M_AUTH_MODE is hybrid and no file is present at /run/token, so the agent sends its client credentials token " +
 				"from http://idp:8080/token"},
+		{"hybrid with the token file absent and a password in the token endpoint", config{Mode: "hybrid",
+			M2M: m2m.Config{Origin: m2m.FromClientCredentials, TokenURL: "http://reader:/s3cret@idp:8080/token", TokenFile: "/run/token"}},
+			"M2M_AUTH_MODE is hybrid and no file is present at /run/token, so the agent sends its client credentials token " +
+				"from <hidden: may hold a password>"},
 		{"legacy", config{Mode: "legacy", M2M: m2m.Config{Origin: m2m.FromClientCredentials,
 			TokenURL: "http://idp:8080/token", TokenFile: "/run/token"}}, ""},
 		{"k8s", config{Mode: "k8s", M2M: m2m.Config{Origin: m2m.FromFile,

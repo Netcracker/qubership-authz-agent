@@ -37,6 +37,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"authz-agent/components/authz-agent/internal/urltext"
+	"authz-agent/internal/httpclient"
 )
 
 // Defaults of Config.
@@ -176,7 +179,7 @@ func (s *Source) Run(ctx context.Context) {
 		return
 	}
 	s.log.Infof("m2m token: client credentials from %s, refreshed %s or a tenth of its lifetime before expiry, whichever is earlier",
-		s.cfg.TokenURL, s.cfg.RenewBefore)
+		urltext.Text(s.cfg.TokenURL), s.cfg.RenewBefore)
 	s.runClientCredentials(ctx)
 }
 
@@ -318,7 +321,10 @@ func (s *Source) publish(token string, expires time.Time) {
 
 // fetchToken posts a client_credentials grant and returns the access token
 // with its lifetime: expires_in when the response carries it, otherwise
-// the time left until the token's exp claim.
+// the time left until the token's exp claim. Its errors show tokenURL as
+// [urltext.Text] does. Where that is [urltext.Hidden], they quote neither the
+// url of a redirect nor the body of an answer, since a server can repeat the
+// password in them, and name a transport failure by its kind alone.
 func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, clientSecret string) (string, time.Duration, error) {
 	form := url.Values{
 		"grant_type":    {"client_credentials"},
@@ -327,19 +333,28 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, err
+		return "", 0, urltext.Error(err)
 	}
+	at := httpclient.At{URL: req.URL}
+	hidden := urltext.AtText(at) == urltext.Hidden
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := client.Do(req)
-	if err != nil {
-		return "", 0, fmt.Errorf("POST %s: %w", tokenURL, err)
+	switch {
+	case err != nil && hidden:
+		return "", 0, urltext.ErrorAt(err, at)
+	case err != nil:
+		return "", 0, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", 0, fmt.Errorf("read response: %w", err)
+		return "", 0, fmt.Errorf("read response: %w", urltext.CauseAt(err, at))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if hidden {
+			return "", 0, fmt.Errorf("HTTP %d with a body left out, since it can repeat the URL of the token endpoint, "+
+				"which may hold a password", resp.StatusCode)
+		}
 		return "", 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var tr struct {

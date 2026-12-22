@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -431,6 +433,84 @@ func TestFetchToken_Refuses(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Fatalf("fetchToken() error = %v, want it to contain %q", err, tc.err)
 			}
+		})
+	}
+}
+
+// roundTrip is an [http.RoundTripper] that answers each request itself.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// answer is a transport that answers every request with status, location in
+// the Location header, and body.
+func answer(status int, location string, body io.Reader) roundTrip {
+	return func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{"Location": {location}}, Body: io.NopCloser(body), Request: r}, nil
+	}
+}
+
+func TestRun_LogsNoPasswordOfTheTokenEndpoint(t *testing.T) {
+	const hidden = "<hidden: may hold a password>"
+	failing := func(err error) roundTrip {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}, Err: syscall.ECONNREFUSED}
+	redirectThatFails := roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/next" {
+			return nil, refused
+		}
+		return answer(http.StatusTemporaryRedirect, "/next", http.NoBody)(r)
+	})
+	for _, tt := range []struct {
+		name, tokenURL string
+		transport      roundTrip
+		shown          string // the token endpoint in the line logged at the start
+		failure        string // the error in the warning of the first fetch
+	}{
+		{"no password", "http://idp:123/token", failing(refused), "http://idp:123/token",
+			"Post http://idp:123/token: dial tcp 127.0.0.1:123: connection refused"},
+		{"a password before the host", "http://reader:s3cret@idp:123/token", failing(refused), "http://xxxxx:xxxxx@idp:123/token",
+			"Post http://xxxxx:xxxxx@idp:123/token: dial tcp 127.0.0.1:123: connection refused"},
+		{"a password that starts with a slash", "http://reader:/s3cret@idp/token", failing(refused), hidden,
+			"Post " + hidden + ": connection refused"},
+		{"a password whose digits before a slash are read as a port", "http://reader:123/x@idp/token", failing(refused), hidden,
+			"Post " + hidden + ": connection refused"},
+		{"a password in a URL that does not parse", "http://reader:s3cret@idp:port/token", failing(refused), hidden,
+			"parse " + hidden + ": the url does not parse"},
+		{"a redirect to the port that is part of a password", "http://reader:123/x@idp/token",
+			redirectThatFails, hidden, "Post " + hidden + ": connection refused"},
+		{"a redirect of a URL with no password", "http://idp:123/token", redirectThatFails, "http://idp:123/token",
+			"Post http://idp:123/next: dial tcp 127.0.0.1:123: connection refused"},
+		{"a redirect that repeats a password and does not parse", "http://reader:/s3cret@idp/token",
+			answer(http.StatusTemporaryRedirect, "http://h:port/s3cret@idp/token", http.NoBody), hidden,
+			"Post " + hidden + ": the request failed (*errors.errorString)"},
+		{"an answer that repeats a password", "http://reader:/s3cret@idp/token",
+			answer(http.StatusNotFound, "", strings.NewReader("no /s3cret@idp/token here")), hidden,
+			"HTTP 404 with a body left out, since it can repeat the URL of the token endpoint, which may hold a password"},
+		{"an answer that is cut short after a password was sent", "http://reader:123/x@idp/token",
+			answer(http.StatusOK, "", iotest.ErrReader(refused)), hidden, "read response: connection refused"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			id, secret := writeFile(t, "id", "a"), writeFile(t, "secret", "b")
+			synctest.Test(t, func(t *testing.T) {
+				log := &lines{}
+				src := New(Config{TokenURL: tt.tokenURL, ClientIDFile: id, ClientSecretFile: secret, RenewBefore: time.Minute}, log)
+				src.client.Transport = tt.transport
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go src.Run(ctx)
+				synctest.Wait()
+
+				want := []string{
+					"info: m2m token: client credentials from " + tt.shown +
+						", refreshed 1m0s or a tenth of its lifetime before expiry, whichever is earlier",
+					"warn: m2m token: fetch failed: " + tt.failure + "; retrying in 2s",
+				}
+				if got := log.all(); !slices.Equal(got, want) {
+					t.Errorf("Run with the token endpoint %s logged\n%q\nwant\n%q", tt.tokenURL, got, want)
+				}
+			})
 		})
 	}
 }
