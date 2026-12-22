@@ -198,9 +198,9 @@ acquire_user_tokens() {
 }
 
 seed_via_authz_policy_admin() {
-  # Seed simplified policies or PIPs into the authz-policy-admin, which serves
-  # access-control's own per-domain paths (authz-agent-ADR-0073); the OPA pull
-  # loop then reads them back through the v3 export.
+  # Seed simplified policies or PIPs into the authz-policy-admin, which keeps
+  # them per domain; the OPA pull loop then reads them back through the v3
+  # export.
   # $1 = kind — "domainPolicies" or "domainPIPs"
   # $2 = local payload file
   local kind=$1

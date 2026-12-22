@@ -20,7 +20,8 @@ kichasov
 - [authz-agent-ADR-0080: Replace Envoy, the Lua filters, and the OPA container with one Go service that embeds OPA](20260907-authz-agent-adr-0080-single-go-service-with-embedded-opa.md):
   this record supersedes its statement that the check family keeps its legacy error bodies, for a 401 and a 403 (R6).
 - [authz-agent-ADR-0091: Verify tokens before policy evaluation against the keys of trusted issuers](20261029-authz-agent-adr-0091-verify-tokens-before-policy-evaluation.md):
-  the checks of a token, each with its reason code, and ADR-0091 R38, keys that could not be loaded.
+  the checks of a token, each with its reason code, and ADR-0091 R23 and R38, the code of a token whose key is not
+  found.
 - [authz-agent-ADR-0092: Accept any verified token in Authorization and limit a caller that is not M2M to its tenant](20261029-authz-agent-adr-0092-tokens-in-authorization.md):
   ADR-0092 R1 and R2, the refusals of a missing or wrong token, and ADR-0092 R4, a caller outside its tenant.
 - [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
@@ -35,12 +36,15 @@ kichasov
   define, which a target over the roles of a token that R19 refuses would be.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
   ADR-0103 R1, the denial of every resource on each check route, which R18 uses.
+- [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
+  ADR-0104 R21 and R26, the refusals of a token by its issuer and of an identity-provider token by its audience, and
+  ADR-0104 R30, the `iss` that the log line of a refusal with `TOKEN_ISSUER_UNKNOWN` names.
 
 ## Context
 
-A check request carries a caller's token, optionally a user's token, and a tenant. ADR-0091 to ADR-0094 decide how each
-is verified and what each may reach, and each of them can refuse the request. The tenant depends on the verified
-`Incoming-Token`, and the check of a caller depends on the tenant, so the steps need one order.
+A check request carries a caller's token, optionally a user's token, and a tenant. ADR-0091 to ADR-0094 and ADR-0104
+decide how each is verified and what each may reach, and each of them can refuse the request. The tenant depends on the
+verified `Incoming-Token`, and the check of a caller depends on the tenant, so the steps need one order.
 
 Policies read the roles of the subject from the claim `realm_access.roles`, which Keycloak writes as a list of strings.
 Legacy refuses an `Incoming-Token` whose claim is a string and allows nothing for it on any check route
@@ -66,8 +70,8 @@ and the reason code in the audit and a metric.
 #### The steps before policy evaluation
 
 - **R1** (`handler`). The agent runs these steps in this order:
-  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091 and ADR-0094, and R19.
-  2. Verify the token in `Incoming-Token`, R19 included.
+  1. Read and verify the token in `Authorization`: ADR-0092 R1, the checks of ADR-0091, ADR-0094, and ADR-0104, and R19.
+  2. Verify the token in `Incoming-Token`: the checks of ADR-0091, ADR-0094, and ADR-0104, and R19.
   3. Take the tenant of the decision (ADR-0093 R1) and log a mismatch (ADR-0093 R8).
   4. Compare a caller that is not M2M with that tenant (ADR-0092 R4, R5).
   5. Choose the policies of that tenant and evaluate them.
@@ -121,19 +125,19 @@ and the reason code in the audit and a metric.
   | --- | --- | --- |
   | 401 | `TOKEN_MISSING`, `TOKEN_SCHEME_INVALID` | ADR-0092 R1 |
   | 401 | `TOKEN_FORMAT_INVALID` | ADR-0091 R40 |
-  | 401 | `TOKEN_ALG_NOT_ALLOWED` | ADR-0091 R41 |
-  | 401 | `TOKEN_ISSUER_UNKNOWN` | ADR-0091 R5, R11 |
+  | 401 | `TOKEN_ALG_NOT_ALLOWED` | ADR-0091 R41, R79 |
+  | 401 | `TOKEN_ISSUER_UNKNOWN` | ADR-0104 R21 |
   | 401 | `TOKEN_KID_MISSING` | ADR-0091 R22 |
   | 401 | `TOKEN_KID_UNKNOWN` | ADR-0091 R23, R39 |
   | 401 | `TOKEN_SIGNATURE_INVALID` | ADR-0091 R43 |
-  | 401 | `TOKEN_AUDIENCE_MISSING`, `TOKEN_AUDIENCE_INVALID` | ADR-0091 R50; ADR-0094 R14 |
+  | 401 | `TOKEN_AUDIENCE_MISSING`, `TOKEN_AUDIENCE_INVALID` | ADR-0094 R14; ADR-0104 R26 |
   | 401 | `TOKEN_EXP_MISSING`, `TOKEN_EXPIRED`, `TOKEN_NOT_YET_VALID` | ADR-0091 R44, R45 |
   | 401 | `TOKEN_IAT_MISSING`, `TOKEN_IAT_INVALID` | ADR-0091 R46, R47, R48 |
   | 401 | `TOKEN_NAMESPACE_NOT_ALLOWED` | ADR-0094 R25 |
   | 401 | `TOKEN_SUBJECT_INVALID` | ADR-0094 R16 |
   | 401 | `TOKEN_ROLES_INVALID` | R19 |
   | 403 | `CALLER_TENANT_MISMATCH` | ADR-0092 R4 |
-  | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R37, R38, for either header |
+  | 503 | `TOKEN_KEYS_UNAVAILABLE` | ADR-0091 R23, R37, R38, for either header |
   | 503 | `DEFAULT_TENANT_NOT_TRANSLATED` | ADR-0093 R22 |
 
 ### Implementation notes
@@ -151,11 +155,12 @@ caller depends on the tenant (R1).
 An empty body gives a caller nothing to build on and nothing to format twice (R6). The reason stays where an operator
 looks, under the `X-Request-Id` (R9, R10).
 
-A code of its own for keys that could not be loaded keeps an outage of Keycloak from reading like an invented token. The
-503 says that the fault is not the caller's token, and `Retry-After` keeps a client from adding traffic during the
-outage (R2, R7). Its 60 seconds is the minute in which a source of keys is not asked again. A user token whose keys
-cannot be loaded ends the request, because otherwise the same request would move to another tenant for as long as the
-outage lasts (R3).
+A code of its own for keys that could not be loaded keeps an outage of Keycloak from reading like an invented token. A
+404 does not count as such an outage: a token whose `kid` matches no loaded key then gets `TOKEN_KID_UNKNOWN` (ADR-0091
+R23, R39). The 503 says that the fault is not the caller's token, and `Retry-After` keeps a client from adding traffic
+during the outage (R2, R7). Its 60 seconds is the minute in which a source of keys is not asked again. A user token
+whose keys cannot be loaded ends the request, because otherwise the same request would move to another tenant for as
+long as the outage lasts (R3).
 
 A user token that fails a check names no user the agent can trust, so no route may answer as if it named someone (R18).
 One denial on every check route keeps `check/filter` from admitting a row that `check/resource` denies for the same
@@ -164,8 +169,8 @@ already handle.
 
 A string, a number, a boolean, or an object in `realm_access.roles`, or a `null`, a list, or an object among its
 elements, comes from a token that Keycloak did not issue in that form, such as one built by hand or by a broken protocol
-mapper, so no project can rely on how legacy evaluates it (R19). A file token of ADR-0092 is checked the same way: the
-translator can drop these forms only if no kind of token brings them into policy evaluation.
+mapper, so no project can rely on how legacy evaluates it (R19). R19 covers both kinds of ADR-0104 R22: the translator
+can drop these forms only if no kind of token brings them into policy evaluation.
 
 Keeping these forms makes the translator build, for each target over the roles, a branch where that target is unknown,
 and more branches for a node with two or more such targets. On 1113 real policy sets, a translation that leaves out the
@@ -180,8 +185,8 @@ reach policy evaluation only as a flat list, as Keycloak issues them.
 
 - **A1. Carry `reasonCode` in the response body.** Rejected by R6: a caller gains nothing it can act on, and the error
   would be formatted in two places.
-- **A2. Report missing keys as `TOKEN_KID_UNKNOWN`.** Rejected by ADR-0091 R38: an outage of Keycloak would look like a
-  token with an invented `kid`.
+- **A2. Report keys that could not be loaded as `TOKEN_KID_UNKNOWN`.** Rejected by ADR-0091 R23: an outage of Keycloak
+  would look like a token with an invented `kid`.
 - **A3. Answer 401 for keys that cannot be loaded.** Rejected by R2: that is the status of a bad token. With an empty
   body a caller cannot tell the two apart, and a client that reacts to a 401 by fetching a new token and retrying adds
   traffic at the worst moment.

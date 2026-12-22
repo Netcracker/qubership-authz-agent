@@ -3,7 +3,7 @@ module authz-agent/test/integration/testify
 go 1.26.8
 
 require (
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/stretchr/testify v1.12.1
 )
 
@@ -16,3 +16,7 @@ require (
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
+
+require authz-agent/test/suitecheck v0.0.0
+
+replace authz-agent/test/suitecheck => ../../suitecheck
