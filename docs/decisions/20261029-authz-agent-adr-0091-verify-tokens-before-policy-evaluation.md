@@ -175,6 +175,8 @@ The word Keycloak names the server.
 - **R81** (`keys`). A load of a source that is not required, whose result is not an answer, logs one warning that names
   the source, the result, and the request that decided it: its address, and the HTTP status of its response or the
   error.
+- **R82** (`keys`). When R33 or R37 refuses an on-demand load, the agent logs a warning that names the source and the
+  limit that refused it, at most once a minute across all refused loads.
 
 #### Checks
 
@@ -212,10 +214,10 @@ The word Keycloak names the server.
 - **R75** (`keys`, `handler`). Only these lines of the application log name the `iss` of an unverified token, or the
   realm in it:
   1. The line of ADR-0104 R30, within the limits of that rule.
-  2. For a source that is not required, the warning of R81 and any log line of a load that reports an answer without a
-     usable key, a change of published signing keys, or a change of skipped keys. The limits of loads bound their count
-     (R25, R31, R33, R34).
-  3. The warning when R33 or R37 refuses an on-demand load, logged at most once a minute across all refused loads.
+  2. The log lines about a load of a source, the warning of R81 among them. One load writes at most a fixed number of
+     them, whatever the number of keys in its answer, and the limits of loads bound the number of loads (R25, R31, R33,
+     R34).
+  3. The warning of R82, within the limit of that rule.
   4. The warning of ADR-0104 R29, which the agent logs at most once, at start.
 - **R56** (`verify`). The verification result holds no token in its compact form.
 - **R76** (`handler`). The input of policy evaluation holds no token in its compact form.
@@ -266,10 +268,10 @@ look again (R29). That is how OpenID Connect Core 1.0, section 10.1.1, and the c
 load is per source, so one unknown `kid` costs one realm rather than every realm. The limits bound what invented tokens
 cost Keycloak, because a load happens before any signature is checked (R31, R33 to R35). Counting the limit of R33 per
 provider keeps a stream of tokens naming invented realms for the provider `identity-provider` from blocking an on-demand
-load of a rotated key for the provider `kubernetes` (R33). Limiting the warning of a refused on-demand load to at most
-one a minute across all refused loads shows that a limit fired without writing a line per invented token (R75). When a
-load ends in an answer (R39), the hourly reload drops a key that the source withdrew (R25, R28). A source that is down
-keeps its keys, so an outage does not change which tokens the keys already loaded verify (R28).
+load of a rotated key for the provider `kubernetes` (R33). Logging a warning when R33 or R37 refuses an on-demand load,
+at most once a minute across all refused loads, shows that a limit fired without writing a line per invented token
+(R82, R75). When a load ends in an answer (R39), the hourly reload drops a key that the source withdrew (R25, R28). A
+source that is down keeps its keys, so an outage does not change which tokens the keys already loaded verify (R28).
 
 A token that waited for a load counts only a result stored after the load started. In an older answer, an invented `kid`
 and a key that the source added since look the same, so a 401 would refuse a valid token. A token that R31 keeps from
@@ -368,8 +370,9 @@ Negative:
 - Every realm of the Keycloak is trusted, so an installation that listed a few realms in `AUTHZ_IDP_REALMS` accepts more
   tokens than before.
 - Tokens reach Keycloak before any signature is checked. The limits bound the requests, but a stream of invented realms
-  can hold all 10 loads of the provider `identity-provider`, and a realm not loaded yet or a rotated key of that
-  provider then waits up to a minute with its tokens refused (R33).
+  can hold all 10 loads of the provider `identity-provider` for as long as it lasts, and the tokens of a realm not
+  loaded yet or of a rotated key of that provider can then be refused (R33). An hourly reload that loads the rotated key
+  ends its refusals even while the stream lasts (R25, R27).
 - A Pod that cannot reach Keycloak stays not ready rather than failing, so the signal is the readiness probe and the
   warnings.
 - Two requests with the same token at about the same time can get different codes, `TOKEN_KID_UNKNOWN` (401) and
