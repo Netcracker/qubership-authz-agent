@@ -535,7 +535,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Wait for one response of the policy source | 30 s | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
 | Time a stopping agent waits for the requests in flight, on both ports together | 10 s | The connection of a request still running is closed without an answer: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent.shutdownTimeout` |
 | Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
-| Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
+| 200 answer of tenant-manager to the lookup of `AUTHZ_DEFAULT_TENANT` | 4096 bytes | A longer 200 answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
 | Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |
 
 **Text the agent cuts, and warnings it limits.** These limits bound what a response, a reason, or the log quotes, and

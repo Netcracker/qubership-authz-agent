@@ -205,3 +205,61 @@ func TestLookup_FollowsARedirectOnlyOnItsOriginAndNamesTheURLThatAnswered(t *tes
 		})
 	}
 }
+
+// A 200 answer over 4096 bytes is no ID, also where its first 4096 bytes
+// hold one once the white space around it is gone.
+func TestLookup_RefusesAnAnswerOver4096Bytes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		id     string
+	}{
+		{"an ID after spaces at 4096 bytes", strings.Repeat(" ", 4096-len("tenant-1")) + "tenant-1", "tenant-1"},
+		{"an ID after spaces at 4097 bytes", strings.Repeat(" ", 4097-len("tenant-1")) + "tenant-1", ""},
+		{"an ID before line feeds and a text", "tenant-1" + strings.Repeat("\n", 4090) + "<html>", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := New("http://tenant-manager:8080", 2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.answer)), Request: r}, nil
+			}))
+
+			id, err := client.Lookup(context.Background(), "acme")
+
+			ae, refused := errors.AsType[*AnswerError](err)
+			if id != tc.id || refused != (tc.id == "") || refused && ae.State != NotAnID {
+				t.Errorf("Lookup = %q, %v; want %q, and an AnswerError of state %q where that is empty",
+					id, err, tc.id, NotAnID)
+			}
+		})
+	}
+}
+
+// The status of an answer says how the lookup failed, whatever becomes of its
+// body; the body of a 200 answer that breaks off is a read failure.
+func TestLookup_NamesTheStatusOfAnAnswerWhoseBodyBreaksOff(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   string
+	}{
+		{http.StatusServiceUnavailable, "HTTP 503"},
+		{http.StatusOK, ""},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			client := New("http://tenant-manager:8080", 2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(failingReader{io.ErrUnexpectedEOF}), Request: r}, nil
+			}))
+
+			_, err := client.Lookup(context.Background(), "acme")
+
+			ae, answered := errors.AsType[*AnswerError](err)
+			state := ""
+			if answered {
+				state = ae.State
+			}
+			if state != tc.want || err == nil {
+				t.Errorf("Lookup answered %d with a body that breaks off = %v, want an AnswerError of state %q, "+
+					"none where that is empty", tc.status, err, tc.want)
+			}
+		})
+	}
+}

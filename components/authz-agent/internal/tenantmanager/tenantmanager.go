@@ -47,8 +47,8 @@ var id = regexp.MustCompile(`^[A-Za-z0-9._-]{1,` + strconv.Itoa(maxIDLength) + `
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxIDLength = 128
 
-// maxAnswer is the most bytes of tenant-manager's answer that [Lookup]
-// reads; a longer answer is cut there and is then no ID.
+// maxAnswer is the most bytes a 200 answer of tenant-manager may have; a
+// longer one is no ID, whatever its first bytes hold.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxAnswer = 4096
@@ -92,7 +92,9 @@ func New(baseURL string, timeout time.Duration, transport http.RoundTripper) *Cl
 // Lookup returns the ID tenant-manager gives the display name name. Its
 // errors name the url of the request that failed or answered, a redirect
 // target included: a transport error is the error of [httpclient.Do] with
-// that url, and an answer without an ID is an [*AnswerError]. A redirect it
+// that url, and an answer without an ID is an [*AnswerError]: a status other
+// than 200, whose body Lookup does not read, or a 200 body over [maxAnswer]
+// bytes or of another shape than an ID. A redirect it
 // does not follow fails with an error that wraps the
 // [*httpclient.RedirectError], which names the url that redirected, and
 // adds AUTHZ_TENANT_MANAGER_URL, where the base url of every Client is set,
@@ -112,13 +114,18 @@ func (c *Client) Lookup(ctx context.Context, name string) (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	shown := urltext.AtText(at)
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
-	if err != nil {
-		return "", fmt.Errorf("%s: read the answer: %w", shown, urltext.CauseAt(err, at))
-	}
 	if resp.StatusCode != http.StatusOK {
 		return "", &AnswerError{State: fmt.Sprintf("HTTP %d", resp.StatusCode),
 			err: fmt.Errorf("%s: HTTP %d", shown, resp.StatusCode)}
+	}
+	// one byte past the limit tells a longer answer from one of that length
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	if err != nil {
+		return "", fmt.Errorf("%s: read the answer: %w", shown, urltext.CauseAt(err, at))
+	}
+	if len(body) > maxAnswer {
+		return "", &AnswerError{State: NotAnID,
+			err: fmt.Errorf("%s: the answer is longer than %d bytes, so it is not a tenant ID", shown, maxAnswer)}
 	}
 	answer := strings.TrimSpace(string(body))
 	if !ValidID(answer) {
