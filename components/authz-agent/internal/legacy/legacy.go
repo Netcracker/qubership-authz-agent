@@ -177,6 +177,21 @@ var errTooManyItems = &RequestError{Message: "The request asks for more than " +
 	"entry of a bulk/operations body. The limit bounds the memory and the time one request takes; split the " +
 	"request into requests of at most " + strconv.Itoa(maxItems) + " decisions."}
 
+// maxOperationIDBytes is the most bytes of ids one bulk/operations request
+// may have, with the id of an item counted in UTF-8 once for each of its
+// operations. The answer repeats the id for every operation it allows, so the
+// length of the answer grows with this sum and not with the length of the
+// body.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxOperationIDBytes = 1 << 20
+
+// errTooManyIDBytes refuses a bulk/operations request over
+// [maxOperationIDBytes].
+var errTooManyIDBytes = &RequestError{Message: "The ids of the request take more than " +
+	strconv.Itoa(maxOperationIDBytes) + " bytes when each id is counted once for each operation of its item or " +
+	"entry, and the answer repeats an id for each operation it allows. Shorten the ids, or split the request."}
+
 // decode reads a request body, or a part of one, into v. A field takes
 // the value of the key spelled exactly as its tag, so "Type" and "TYPE" are
 // not the type, and keys no field names are ignored, as legacy does. A key
@@ -363,13 +378,7 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, it.ID)
 	}
-	if err := uniqueIDs(rawIDs); err != nil {
-		return nil, nil, err
-	}
-	if nullOperation {
-		return nil, nil, errBadRequest
-	}
-	return resources, entries, nil
+	return finishOperations(resources, entries, rawIDs, nullOperation)
 }
 
 // CheckResourceBulkOperationsV2 parses the body of the v2 bulk/operations
@@ -423,8 +432,21 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, e.ID)
 	}
+	return finishOperations(resources, entries, rawIDs, nullOperation)
+}
+
+// finishOperations applies to a whole bulk/operations request the refusals
+// that both versions of the route make after they read every item: a repeated
+// id, [errTooManyIDBytes], and an operation that is null, in this order.
+func finishOperations(resources []Resource, entries []Entry, rawIDs []json.RawMessage, nullOperation bool) ([]Resource, []Entry, *RequestError) {
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
+	}
+	size := 0
+	for _, e := range entries {
+		if size += len(e.ID); size > maxOperationIDBytes {
+			return nil, nil, errTooManyIDBytes
+		}
 	}
 	if nullOperation {
 		return nil, nil, errBadRequest

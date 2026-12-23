@@ -861,3 +861,40 @@ func errorOf(err *RequestError) error {
 	}
 	return err
 }
+
+// The answer repeats the id of an item for each operation it allows, so the
+// ids are limited by their bytes times their operations, summed over the
+// items, to 1048576. "é" takes two bytes in UTF-8.
+func TestCheckResourceBulkOperations_LimitsTheBytesOfTheIDsTimesTheOperations(t *testing.T) {
+	half := strings.Repeat("é", 262144) // 524288 bytes
+	cases := []struct {
+		name    string
+		first   string
+		second  string
+		refused bool
+	}{
+		{"two operations of one id at the limit", half, "", false},
+		{"one byte over in two operations", half + "x", "", true},
+		{"one byte over with a second item", half, "y", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items := `{"id":"` + tc.first + `","operations":["READ","WRITE"]}`
+			if tc.second != "" {
+				items += `,{"id":"` + tc.second + `","operations":["READ"]}`
+			}
+			want := ""
+			if tc.refused {
+				want = errTooManyIDBytes.Message
+			}
+			v1 := "[" + strings.ReplaceAll(items, `{"id"`, `{"type":"ORDER","id"`) + "]"
+			if _, _, err := CheckResourceBulkOperations([]byte(v1)); reason(err) != want {
+				t.Errorf("v1 error = %q, want %q", message(err), want)
+			}
+			v2 := `{"type":"ORDER","entries":[` + items + `]}`
+			if _, _, err := CheckResourceBulkOperationsV2([]byte(v2)); reason(err) != want {
+				t.Errorf("v2 error = %q, want %q", message(err), want)
+			}
+		})
+	}
+}

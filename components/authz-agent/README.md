@@ -491,6 +491,7 @@ It builds the records for those decisions a few items at a time.
 | Body of a request to either port, on the wire and after each decompression step | 4 MiB | 413 before JSON parsing | `components/authz-agent.maxRequestBody` |
 | UTF-8 bytes of each substituted predicate, each dialect of a filter, and the compact JSON of `customFilterCondition` without HTML escaping | 1 MiB | `check/filter` answers `DENY` for the whole filter | `internal/regogen.maxFilterBytes` |
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
+| Bytes of the ids of a `bulk/operations` request, each id in UTF-8 counted once for each operation of its item or entry | 1 MiB | 400 before any item is decided: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxOperationIDBytes` |
 | Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
 
 **A value a condition reads.** The three limits bound the record the agent builds of each value it compares, wherever
@@ -703,6 +704,14 @@ it decides any item, and its `message` reads:
 
 ```text
 The request asks for more than 1000 decisions: one for each element of a check/resource/bulk body, or one for each operation of every item or entry of a bulk/operations body. The limit bounds the memory and the time one request takes; split the request into requests of at most 1000 decisions.
+```
+
+A `bulk/operations` answer repeats the `id` of an item for each of its operations that is allowed. The agent therefore
+counts the UTF-8 bytes of each `id` once for each operation of its item or entry, and answers a request whose sum is over
+1 MiB (1048576 bytes) with 400 before it decides any item. Its `message` reads:
+
+```text
+The ids of the request take more than 1048576 bytes when each id is counted once for each operation of its item or entry, and the answer repeats an id for each operation it allows. Shorten the ids, or split the request.
 ```
 
 ## Running it

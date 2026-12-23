@@ -182,7 +182,10 @@ paths:
         lexicographically sorted in the emitted JSON. An empty array
         produces `{}`. An operation that is `null` refuses the whole
         request with 400, and so do more than 1000 operations in all
-        entries together.
+        entries together. So do ids that take more than 1 MiB
+        (1048576 bytes) in UTF-8, each counted once for each operation
+        of its entry, since the response repeats an id for each
+        operation it allows.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
@@ -436,6 +439,9 @@ paths:
         wraps the per-operation map in `{ "decision": { ... } }`.
         An operation that is `null` refuses the whole request with 400,
         and so do more than 1000 operations in all entries together.
+        So do ids that take more than 1 MiB (1048576 bytes) in UTF-8,
+        each counted once for each operation of its entry, since the
+        response repeats an id for each operation it allows.
       parameters:
         - $ref: '#/components/parameters/IncomingTokenHeader'
         - $ref: '#/components/parameters/AuthorizationTypeHeader'
