@@ -360,29 +360,58 @@ func mayBeOr(d policyir.Dialect, s string) bool {
 // rsqlMayBeOr reports whether the RSQL text s may be an OR at its top
 // level, which an AND around it has to put in parentheses, as ; binds
 // tighter than ,: the negation of an AND, or a predicate written as an OR.
-// A text the tokenizer refuses, or whose parentheses do not balance, may be
-// one. The text holds the values of placeholders, so it is scanned once, in
-// time linear in its length, rather than parsed.
+// A text that [rsqlTokens] refuses, or whose parentheses do not balance, may
+// be one. The text holds the values of placeholders, so rsqlMayBeOr reads it
+// once and allocates nothing, where rsqlTokens keeps every token.
 func rsqlMayBeOr(s string) bool {
-	tokens, err := rsqlTokens(s)
-	if err != nil {
-		return true
-	}
 	depth := 0
-	for _, t := range tokens {
-		switch t.kind {
-		case "LP":
-			depth++
-		case "RP":
-			depth--
-			if depth < 0 {
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '\'', '"':
+			if i = rsqlQuoted(s, i); i < 0 {
 				return true
 			}
-		case "OR":
+			continue
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth < 0 {
+				return true
+			}
+		case ',':
 			if depth == 0 {
 				return true
 			}
+		case ' ':
+			switch {
+			case strings.HasPrefix(s[i:], " and "):
+				i += len(" and ")
+				continue
+			case strings.HasPrefix(s[i:], " or "):
+				if depth == 0 {
+					return true
+				}
+				i += len(" or ")
+				continue
+			}
+		case '<', '>':
+			if strings.HasPrefix(s[i+1:], "=") {
+				i++
+			}
+		case '=', '!':
+			// the operator !=, or = and letters up to the next =
+			end := i + 1
+			for s[i] == '=' && end < len(s) && asciiLetter(s[end]) {
+				end++
+			}
+			if !strings.HasPrefix(s[end:], "=") {
+				return true
+			}
+			i = end
+		case '~':
+			return true
 		}
+		i++
 	}
 	return depth != 0
 }
@@ -456,8 +485,10 @@ const sqlOperatorBytes = "=<>!+-*/%,.:&^~@"
 // sqlWordByte reports whether b may start an SQL word: an ASCII letter or an
 // underscore.
 func sqlWordByte(b byte) bool {
-	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+	return b == '_' || asciiLetter(b)
 }
+
+func asciiLetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
 // mongoNegate maps each MongoDB comparison operator to its opposite.
 var mongoNegate = map[string]string{"$eq": "$ne", "$ne": "$eq", "$in": "$nin", "$nin": "$in", "$lt": "$gte",

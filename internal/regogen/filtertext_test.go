@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -203,5 +204,60 @@ func TestTheBracesOfAMongoDBPredicateFollowThePlaceholdersOfItsTemplate(t *testi
 				t.Errorf("the braces of %s around %s = %s, want %s", tc.template, `"a": "q"`, got, tc.want)
 			}
 		})
+	}
+}
+
+// orByTokens is what [rsqlMayBeOr] reports, read from the tokens of
+// [rsqlTokens].
+func orByTokens(s string) bool {
+	tokens, err := rsqlTokens(s)
+	if err != nil {
+		return true
+	}
+	depth := 0
+	for _, t := range tokens {
+		switch t.kind {
+		case "LP":
+			depth++
+		case "RP":
+			if depth--; depth < 0 {
+				return true
+			}
+		case "OR":
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return depth != 0
+}
+
+func TestRSQLMayBeOrReadsATextAsTheTokenizerDoes(t *testing.T) {
+	pieces := []string{"a", "or", "and", " ", " or ", " and ", "\t", "\n", ",", ";", "(", ")", "(a==1)", "'", `"`, `'x,y'`, `"(,"`,
+		`\`, "=", "==", "!=", "!", "~", "<", ">", "<=", "=in=", "=_=", "=9=", "é", "\xff"}
+	seed := rand.Uint64()
+	rnd := rand.New(rand.NewPCG(seed, 0))
+	either := map[bool]int{}
+	for range 200000 {
+		var b strings.Builder
+		for range 1 + rnd.IntN(8) {
+			b.WriteString(pieces[rnd.IntN(len(pieces))])
+		}
+		s := b.String()
+		want := orByTokens(s)
+		either[want]++
+		if got := rsqlMayBeOr(s); got != want {
+			t.Fatalf("rsqlMayBeOr(%q) = %v, the tokens give %v; seed %d", s, got, want, seed)
+		}
+	}
+	if either[false] < 1000 || either[true] < 1000 {
+		t.Errorf("the texts drawn give %d false and %d true, want at least 1000 of each; seed %d", either[false], either[true], seed)
+	}
+}
+
+func TestRSQLMayBeOrAllocatesNothing(t *testing.T) {
+	s := "o=out=(" + strings.Repeat(`"x",`, 1000) + `"y");` + strings.Repeat("(a==x;", 1000) + "a==1" + strings.Repeat(")", 1000)
+	if allocs := testing.AllocsPerRun(10, func() { _ = rsqlMayBeOr(s) }); allocs != 0 {
+		t.Errorf("rsqlMayBeOr over a list and a nest of groups made %v allocations, want none", allocs)
 	}
 }
