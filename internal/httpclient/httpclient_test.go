@@ -1057,10 +1057,10 @@ func (e oddError) Error() string { return "odd failure at " + e.host }
 func TestSourceTransport_KeepsTheConnectionsOfCallsMadeSideBySide(t *testing.T) {
 	const calls = 8
 	var opened atomic.Int32
-	var arrived sync.WaitGroup
+	arrived := make(chan struct{}, calls)
 	release := make(chan struct{})
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		arrived.Done()
+		arrived <- struct{}{}
 		<-release
 	}))
 	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
@@ -1069,32 +1069,46 @@ func TestSourceTransport_KeepsTheConnectionsOfCallsMadeSideBySide(t *testing.T) 
 		}
 	}
 	srv.Start()
+	// Close waits for the handlers, so release them first
 	defer srv.Close()
+	defer close(release)
 	client := New(0, SourceTransport(time.Minute), nil)
 
 	for range 2 {
-		arrived.Add(calls)
+		failed := make(chan error, calls)
 		var done sync.WaitGroup
 		for range calls {
 			done.Go(func() {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 				if err != nil {
-					t.Error(err)
+					failed <- err
 					return
 				}
 				resp, _, err := Do(client, req)
 				if err != nil {
-					t.Error(err)
+					failed <- err
 					return
 				}
 				_ = resp.Body.Close()
 			})
 		}
-		arrived.Wait()
+		deadline := time.After(10 * time.Second)
+		for i := range calls {
+			select {
+			case <-arrived:
+			case err := <-failed:
+				t.Fatalf("a call failed with %d of %d at the server: %v", i, calls, err)
+			case <-deadline:
+				t.Fatalf("%d of %d calls reached the server side by side", i, calls)
+			}
+		}
 		for range calls {
 			release <- struct{}{}
 		}
 		done.Wait()
+		if len(failed) > 0 {
+			t.Fatal(<-failed)
+		}
 	}
 
 	if got := opened.Load(); got != calls {
