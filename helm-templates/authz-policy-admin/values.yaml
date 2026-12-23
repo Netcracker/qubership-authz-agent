@@ -89,7 +89,9 @@ AUTHZ_POLICY_ADMIN_DATA_DIR: /var/lib/authz-policy-admin
 #   default tenant: AUTHZ_DEFAULT_TENANT "default" resolved to "<ID>" via tenant-manager
 # Set this key to that <ID>. When the two differ, the agent denies every check
 # request that names no tenant, while the same request naming the tenant
-# `default` is decided by the uploaded policies.
+# `default` is decided by the uploaded policies. Changing this key moves nothing
+# already stored: policies and PIPs uploaded without a tenant stay under the
+# previous ID, so upload them again after the upgrade.
 AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID: default
 # Refuse a policy upload whose condition reads a PIP the tenant has not
 # declared, as access-control does. Off by default, so policies can be

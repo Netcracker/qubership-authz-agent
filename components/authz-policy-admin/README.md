@@ -165,7 +165,8 @@ disk so that a restart reloads the last uploaded state.  Data is stored as
 JSON files under that directory, one file per tenant, domain, and collection:
 `policies-<tenant>@<domain>.json`, and the same with the `pips-` prefix. The
 default tenant's files are named for the ID that
-`AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` gives it.
+`AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID` gives it. A change of that setting moves no file: policies and PIPs uploaded
+without a tenant before the change stay under the previous ID, so upload them again after the restart.
 
 Files written by v0.1.0 of the stub, named `policies-<domain>.json` and
 `pips-<domain>.json`, are not read: upload their collections again. The start
