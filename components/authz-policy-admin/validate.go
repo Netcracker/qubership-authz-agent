@@ -128,7 +128,8 @@ func bindPolicies(raw []byte) ([]simplifiedPolicy, error) {
 }
 
 // bindPIPs is [bindPolicies] for PIPs. A PIP that holds a field of
-// [refusedPIPFields] with a value other than null is an error too.
+// [refusedPIPFields], in any letter case, with a value other than null is an
+// error too.
 func bindPIPs(raw []byte) ([]simplifiedPIP, error) {
 	return bindItems[simplifiedPIP](raw, pipTexts, "PIP", refusedPIPFields)
 }
@@ -157,10 +158,15 @@ func bindItems[T any](raw []byte, texts []string, kind string, refused []refused
 		return nil, errors.New(why.reason)
 	}
 	for i, item := range objects {
+		// T has no field for a refused name, so the check above does not
+		// see another spelling of it.
+		keys := slices.Sorted(maps.Keys(item))
 		for _, f := range refused {
-			if item[f.name] != nil {
-				return nil, fmt.Errorf("%s %d (%s): field %s is not supported, the agent refuses a %s that has it: %s",
-					kind, i, jsonText(item["name"]), f.name, kind, f.instead)
+			for _, key := range keys {
+				if strings.EqualFold(key, f.name) && item[key] != nil {
+					return nil, fmt.Errorf("%s %d (%s): field %s is not supported, the agent refuses a %s that has it: %s",
+						kind, i, jsonText(item["name"]), key, kind, f.instead)
+				}
 			}
 		}
 		coerceItem(item, texts)

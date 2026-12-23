@@ -155,12 +155,24 @@ func TestPIPFieldTheAgentRefusesIsRefused(t *testing.T) {
 		{"body", `[{` + url + `,"body":{"id":"${subject.id}"}}]`, "field body is not supported"},
 		{"timeoutSeconds", `[{` + url + `,"timeoutSeconds":3}]`, "field timeoutSeconds is not supported"},
 		{"response", `[{` + url + `,"response":{"extract":"$.x"}}]`, "field response is not supported"},
+		{"Query", `[{` + url + `,"Query":{"q":"1"}}]`, "field Query is not supported"},
+		{"BODY", `[{` + url + `,"BODY":{"id":"${subject.id}"}}]`, "field BODY is not supported"},
+		{"TimeoutSeconds", `[{` + url + `,"TimeoutSeconds":3}]`, "field TimeoutSeconds is not supported"},
+		{"Response", `[{` + url + `,"Response":{"extract":"$.x"}}]`, "field Response is not supported"},
+		{"TimeoutSeconds beside a null timeoutSeconds", `[{` + url + `,"timeoutSeconds":null,"TimeoutSeconds":3}]`,
+			"field TimeoutSeconds is not supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertRefused(t, pipsPath+"billing", tc) })
 	}
 	t.Run("requestAttributes, jsonPath, and the four fields as null", func(t *testing.T) {
 		assertAccepted(t, pipsPath+"billing", uploadCase{body: `[{` + url + `,"type":"JSON","jsonPath":"$.ids",` +
 			`"requestAttributes":{"id":"${subject.id}"},"query":null,"body":null,"timeoutSeconds":null,"response":null}]`})
+	})
+	t.Run("a refused field in another letter case as null", func(t *testing.T) {
+		assertAccepted(t, pipsPath+"billing", uploadCase{body: `[{` + url + `,"Query":null,"TimeoutSeconds":null}]`})
+	})
+	t.Run("a key that only begins like a refused field", func(t *testing.T) {
+		assertAccepted(t, pipsPath+"billing", uploadCase{body: `[{` + url + `,"queryString":"q=1","timeout":3}]`})
 	})
 }
 
