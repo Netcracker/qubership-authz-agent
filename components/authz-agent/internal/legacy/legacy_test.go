@@ -767,6 +767,10 @@ func TestTheJSONRefusalLocatesTheFirstFaultInTheDecodedBody(t *testing.T) {
 		{"an unpaired surrogate in an entry", entriesError, `{"entries":[{},{"id":"`, `\ud800"}]}`, 1},
 		{"a numeric key in an object", entriesError, `{"entries":{"2":{"a":1,`, `"a":2}}}`, noItem},
 		{"an unrelated entries field", singleError, `{"entries":[{"a":1,`, `"a":2}]}`, noItem},
+		{"an unpaired surrogate in an entry after the type", entriesError,
+			`{"type":"T","entries":[{},{"id":"`, `\ud800"}]}`, 1},
+		{"an object for entries after another entries array", entriesError,
+			`{"x":{"entries":[0]},"entries":{"1":{"id":"`, `\ud800"}}}`, noItem},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
