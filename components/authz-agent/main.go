@@ -45,6 +45,7 @@ import (
 	"authz-agent/components/authz-agent/internal/pull"
 	"authz-agent/components/authz-agent/internal/server"
 	"authz-agent/components/authz-agent/internal/snapshot"
+	"authz-agent/internal/httpclient"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 	"authz-agent/policies"
@@ -129,7 +130,7 @@ func main() {
 	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
 		HTTP: &regobuiltins.HTTP{Token: tokens.Bearer, Timeout: cfg.PIPTimeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
-			Log: pipLog},
+			Transport: httpclient.SourceTransport(cfg.PIPTimeout), Log: pipLog},
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)
 	cfg.Pull.Snapshots = snapshots

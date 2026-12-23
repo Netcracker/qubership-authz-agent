@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -1050,3 +1051,61 @@ func TestCause_NamesTheKindOfFailureAloneBesideAHiddenURL(t *testing.T) {
 type oddError struct{ host string }
 
 func (e oddError) Error() string { return "odd failure at " + e.host }
+
+// Calls of one host made side by side leave their connections to the calls
+// that follow, so a second wave of 8 calls opens none.
+func TestSourceTransport_KeepsTheConnectionsOfCallsMadeSideBySide(t *testing.T) {
+	const calls = 8
+	var opened atomic.Int32
+	var arrived sync.WaitGroup
+	release := make(chan struct{})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived.Done()
+		<-release
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	client := New(0, SourceTransport(time.Minute), nil)
+
+	for range 2 {
+		arrived.Add(calls)
+		var done sync.WaitGroup
+		for range calls {
+			done.Go(func() {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				resp, _, err := Do(client, req)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = resp.Body.Close()
+			})
+		}
+		arrived.Wait()
+		for range calls {
+			release <- struct{}{}
+		}
+		done.Wait()
+	}
+
+	if got := opened.Load(); got != calls {
+		t.Errorf("two waves of %d calls opened %d connections, want %d", calls, got, calls)
+	}
+}
+
+// The handshake of a call has the whole time of the call, not the 10 seconds
+// of the default transport.
+func TestSourceTransport_GivesTheTLSHandshakeTheTimeOfTheCall(t *testing.T) {
+	if got := SourceTransport(time.Minute).TLSHandshakeTimeout; got != time.Minute {
+		t.Errorf("TLSHandshakeTimeout = %s, want %s", got, time.Minute)
+	}
+}

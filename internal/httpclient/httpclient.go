@@ -380,6 +380,25 @@ func Clip(s string) string {
 	return strings.ToValidUTF8(s[:MaxURLText], "") + "..."
 }
 
+// SourceTransport returns a transport for calls that a timer of timeout
+// bounds from the connection attempt to the end of the response, such as the
+// calls of the sources of a decision request. It is [http.DefaultTransport]
+// without the limits that would end such a call sooner or make it pay again
+// for a connection: the connection attempt and the TLS handshake take up to
+// timeout, and every idle connection may be to one host, so that calls made
+// side by side find the connections the last ones left.
+//
+// The attempt and the handshake outlive the call that started them, so they
+// have timeout as their own bound.
+func SourceTransport(timeout time.Duration) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	// the keep-alive is the one of the default transport
+	t.DialContext = (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = timeout
+	t.MaxIdleConnsPerHost = t.MaxIdleConns
+	return t
+}
+
 // New returns a client that sends through transport, the default transport
 // where it is nil, gives up on a request after timeout, none where it is
 // zero, and follows the redirects [Check] admits. A request a redirect
