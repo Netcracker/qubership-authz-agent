@@ -21,6 +21,10 @@
 # `helm install` points the agent at the platform IdP is to render it and look.
 set -euo pipefail
 
+# A command that fails outside a check, such as a render assigned to a variable,
+# ends the run. Without this line the run ends with no FAIL line and no summary.
+trap 'echo "FAIL: line ${LINENO} exited with status $?, so no check after it ran: ${BASH_COMMAND}" >&2' ERR
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHART_DIR="${ROOT_DIR}/helm-templates/authz-agent"
 STUB_CHART_DIR="${ROOT_DIR}/helm-templates/authz-policy-admin"
@@ -415,8 +419,9 @@ fi
 # provider reload off.
 for name in AUTHZ_PIP_TIMEOUT AUTHZ_JWKS_HTTP_TIMEOUT AUTHZ_JWKS_HTTP_RETRIES \
   AUTHZ_TRUSTED_PROVIDERS_RELOAD_INTERVAL AUTHZ_PAP_CLIENT_PULL_INTERVAL; do
-  rendered="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${name}=null" --show-only templates/deployment.yaml)"
-  if grep -q "name: ${name}$" <<<"${rendered}"; then
+  if ! rendered="$(helm template t "${CHART_DIR}" -f "${SIZING}" --set-json "${name}=null" --show-only templates/deployment.yaml 2>&1)"; then
+    fail "${name}=null should leave the variable unset, and the render fails: $(head -3 <<<"${rendered}")"
+  elif grep -q "name: ${name}$" <<<"${rendered}"; then
     fail "${name}=null should leave the variable unset"
   else
     pass "${name}=null leaves the variable unset"
