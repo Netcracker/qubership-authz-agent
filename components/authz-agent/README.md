@@ -103,9 +103,11 @@ which the warnings of a partial load report. A pull also fails when a document i
 allows ([Limits](#limits)).
 
 `authz_agent_policy_last_successful_pull_timestamp_seconds` on `/prometheus` is the Unix time of the last pull in which
-the source answered and both documents were loaded, for every tenant or for a part of them. It has no series until the
-first such pull, and while the pull is disabled. An alert on `time()` minus this value, at a threshold you choose, shows
-how long a replica has gone without reading the source, during which it allows what newer policies revoke.
+the source answered and both documents parsed, whether the agent accepted the policies of every tenant, of some, or of
+none. It has no series until the first such pull, and while the pull is disabled. An alert on `time()` minus this value,
+at a threshold you choose, shows how long a replica has gone without reading the source, during which it allows what
+newer policies revoke. It does not show that the pulled policies are in use: `authz_agent_policy_tenants` counts a tenant
+whose candidate is rejected as `stale` where it keeps its previous snapshot, and as `none` where it has no snapshot.
 
 At the default level the service reports what it could not do: a policy that failed to evaluate or a document it
 could not store. `debug` adds a line per decision, per rejected legacy request, per unmatched route and per policy

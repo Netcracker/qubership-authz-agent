@@ -18,11 +18,13 @@ import "github.com/prometheus/client_golang/prometheus"
 
 // lastPulledDesc answers how long a replica has gone without reading the
 // policy source, during which it allows what newer policies revoke. The
-// threshold belongs to the alert.
+// threshold belongs to the alert. It is not the age of the policies that a
+// tenant is answered from: this time advances while a tenant whose candidate is
+// rejected keeps an older snapshot, or has none.
 var lastPulledDesc = prometheus.NewDesc("authz_agent_policy_last_successful_pull_timestamp_seconds",
-	"Unix time of the last pull that fetched both documents from the policy source and loaded them, for every "+
-		"tenant or for a part of them (authz_agent_policy_tenants). Absent until the first such pull, and while "+
-		"the pull is disabled.",
+	"Unix time of the last pull that fetched both documents from the policy source and parsed them, whether the "+
+		"agent accepted the policies of every tenant, of some, or of none (authz_agent_policy_tenants). Absent "+
+		"until the first such pull, and while the pull is disabled.",
 	nil, nil)
 
 // Describe implements [prometheus.Collector].
