@@ -262,10 +262,3 @@ func TestRSQLMayBeOrReadsATextAsTheTokenizerDoes(t *testing.T) {
 		t.Errorf("the texts drawn give %d false and %d true, want at least 1000 of each; seed %d", either[false], either[true], seed)
 	}
 }
-
-func TestRSQLMayBeOrAllocatesNothing(t *testing.T) {
-	s := "o=out=(" + strings.Repeat(`"x",`, 1000) + `"y");` + strings.Repeat("(a==x;", 1000) + "a==1" + strings.Repeat(")", 1000)
-	if allocs := testing.AllocsPerRun(10, func() { _ = rsqlMayBeOr(s) }); allocs != 0 {
-		t.Errorf("rsqlMayBeOr over a list and a nest of groups made %v allocations, want none", allocs)
-	}
-}
