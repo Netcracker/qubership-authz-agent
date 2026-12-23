@@ -432,9 +432,10 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url
 	if r.log == nil || !r.first(warnedKey{src, "redirect", httpclient.Origin(to.URL)}) {
 		return
 	}
+	shown := httpclient.ShownURL(from)
 	r.log.Warnf("%s: %s redirects to a url on %s, and the agent follows it; set the url of the PIP to the "+
-		"final Location the agent receives with the PIP's configured HTTP method, the agent's token and the "+
-		"same query and body", src, httpclient.ShownURL(from), to.Text(httpclient.ShownURL))
+		"final Location that a call of %s gets with the PIP's configured HTTP method, the agent's token and the "+
+		"same query and body", src, shown, to.Text(httpclient.ShownURL), shown)
 }
 
 // status records a call of src answered with code by at, a

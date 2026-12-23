@@ -309,7 +309,7 @@ A redirect the agent follows writes a warning too, once for each PIP and origin 
 that origin, it says where to read the address:
 
 ```text
-PIP "subject.g" of tenant "default": http://pip:8080/groups redirects to a url on http://pip:8080, and the agent follows it; set the url of the PIP to the final Location the agent receives with the PIP's configured HTTP method, the agent's token and the same query and body
+PIP "subject.g" of tenant "default": http://pip:8080/groups redirects to a url on http://pip:8080, and the agent follows it; set the url of the PIP to the final Location that a call of http://pip:8080/groups gets with the PIP's configured HTTP method, the agent's token and the same query and body
 ```
 
 A call of that PIP that counts as `ok` after a failure warning writes an informational record. A way of failing is

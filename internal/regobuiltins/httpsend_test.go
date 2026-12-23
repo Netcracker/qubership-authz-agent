@@ -1656,7 +1656,7 @@ func TestPIPLog_WarnsAboutAtMostMaxWarnedOrigins(t *testing.T) {
 // subject.a from the url from to a url on the origin to.
 func followed(from, to string) string {
 	return `warn: PIP "subject.a": ` + from + ` redirects to a url on ` + to + `, and the agent follows it; set the ` +
-		`url of the PIP to the final Location the agent receives with the PIP's configured HTTP method, ` +
+		`url of the PIP to the final Location that a call of ` + from + ` gets with the PIP's configured HTTP method, ` +
 		`the agent's token and the same query and body`
 }
 
