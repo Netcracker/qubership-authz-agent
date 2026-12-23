@@ -55,10 +55,10 @@ const (
 	outcomeURL = "url"
 )
 
-// Reasons the agent refuses what it derives from an answer of a source after
-// the call counted under the outcome ok, the reason label of the refusals
-// counter of [PIPLog] ([NoteRefusedAnswer]). Each fails the source for the
-// decision request.
+// Reasons the agent refuses a value of a source, after a call that counted
+// under the outcome ok or after a lookup in the mapping tables, which makes no
+// call: the reason label of the refusals counter of [PIPLog]
+// ([NoteRefusedAnswer]). Each fails the source for the decision request.
 const (
 	// RefusedTooBigRecord is a record that would take what the decision
 	// request keeps past [maxRequestDecoded] ([Charge]).
@@ -400,11 +400,11 @@ func (r *PIPLog) warn(src source, way string, report bool, log func()) {
 	write()
 }
 
-// refused counts what the agent refused of an answer of src for reason,
-// and warns of why at most once per recordInterval for each reason
-// ([PIPLog.warn]). The call stays counted ok, and what the last record of src
-// reported stays as it is: the next ok call is not a recovery, since the
-// call that brought the refused answer was ok too.
+// refused counts a value of src that the agent refused for reason, and warns
+// of why at most once per recordInterval for each reason ([PIPLog.warn]). The
+// count of the call that brought the value, where one did, stays ok, and what
+// the last record of src reported stays as it is: the next ok call is not a
+// recovery, since the call that brought a refused value was ok too.
 func (r *PIPLog) refused(src source, reason, why string) {
 	if r == nil {
 		return
@@ -456,8 +456,9 @@ func (r *PIPLog) unread(src source, at httpclient.At, u Unread) {
 // read from pip, so the caller fails pip for the decision request: the
 // [PIPLog] of the [HTTP] in ctx counts it and warns, at most once per recordInterval for each pip
 // and reason. why is the warning after the name of the source, with what the
-// operator can change. The call that brought the value stays counted under
-// the outcome ok, as [Send] counted it.
+// operator can change. A call that brought the value stays counted under the
+// outcome ok, as [Send] counted it; a value of the mapping tables has no
+// call.
 func NoteRefusedAnswer(ctx context.Context, pip, reason, why string) {
 	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
 		h.Log.refused(sourceOf(ctx, pip), reason, why)
