@@ -32,13 +32,13 @@ import (
 	"authz-agent/internal/httpclient"
 )
 
-// A lookup takes a name of dots only as no ID: as a segment of a url path,
-// "." and ".." name the path itself and its parent.
-func TestLookup_TakesAnAnswerOfDotsOnlyAsNoID(t *testing.T) {
+// A lookup takes an answer as an ID only where it can be one segment of a url
+// path: "." and ".." name the path itself and its parent.
+func TestLookup_TakesAnAnswerAsAnIDOnlyWhereItCanBeAPathSegment(t *testing.T) {
 	for _, tc := range []struct {
 		answer, id string
 	}{
-		{".", ""}, {"..", ""}, {"...", ""}, {"a.b", "a.b"}, {".a", ".a"}, {"a..", "a.."},
+		{".", ""}, {"..", ""}, {"...", ""}, {"a/b", ""}, {"a.b", "a.b"}, {".a", ".a"}, {"a..", "a.."},
 	} {
 		t.Run(tc.answer, func(t *testing.T) {
 			client := New("http://tenant-manager:8080", 2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
