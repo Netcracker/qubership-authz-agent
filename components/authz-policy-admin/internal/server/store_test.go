@@ -36,6 +36,9 @@ import (
 const (
 	policiesPath = "/access/v1/simplifiedPolicies/domainPolicies/"
 	pipsPath     = "/access/v1/simplifiedPolicies/domainPIPs/"
+	// defaultTenantPath is the path of the default tenant, which the test
+	// servers serve as acme.
+	defaultTenantPath = "/access/v1/technical/defaultTenant"
 )
 
 const bssPolicies = `[
@@ -306,7 +309,7 @@ func TestHash_ReportsOneCommittedState(t *testing.T) {
 	if rec := do(t, writer, http.MethodPut, policiesPath+"SALES", bssPolicies); rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
 	}
-	srv := New(poolOn(t, config), discardLog{})
+	srv := New(poolOn(t, config), discardLog{}, "acme")
 	reader := Mux(srv.PublicRoutes())
 	before := statusOf(t, reader)
 
@@ -444,7 +447,7 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	for name, failure := range failures {
 		t.Run(name, func(t *testing.T) {
 			log := &recordLog{}
-			answer500(t, Mux(New(failure.open(t), log).PublicRoutes()), log, routes, failure.logHas, failure.deadline)
+			answer500(t, Mux(New(failure.open(t), log, "acme").PublicRoutes()), log, routes, failure.logHas, failure.deadline)
 		})
 	}
 }

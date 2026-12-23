@@ -25,24 +25,32 @@ func TestReadSettings_Accepts(t *testing.T) {
 		env  []string
 		want settings
 	}{
-		{"nothing set", []string{"PATH=/bin"}, settings{publicPort: "18090"}},
-		{"empty values", []string{"AUTHZ_POLICY_ADMIN_PORT=", "LOG_LEVEL="}, settings{publicPort: "18090"}},
-		{"a port", []string{"AUTHZ_POLICY_ADMIN_PORT=19000"}, settings{publicPort: "19000"}},
-		{"the lowest port", []string{"AUTHZ_POLICY_ADMIN_PORT=1"}, settings{publicPort: "1"}},
-		{"the highest port", []string{"AUTHZ_POLICY_ADMIN_PORT=65535"}, settings{publicPort: "65535"}},
-		{"the port below the internal port", []string{"AUTHZ_POLICY_ADMIN_PORT=8180"}, settings{publicPort: "8180"}},
-		{"the port above the internal port", []string{"AUTHZ_POLICY_ADMIN_PORT=8182"}, settings{publicPort: "8182"}},
-		{"a port with a plus sign and leading zeros", []string{"AUTHZ_POLICY_ADMIN_PORT=+019000"}, settings{publicPort: "19000"}},
-		{"a log level in upper case", []string{"LOG_LEVEL=FATAL"}, settings{publicPort: "18090"}},
+		{"nothing set", []string{"PATH=/bin"}, settings{publicPort: "18090", defaultTenant: "default"}},
+		{"empty values", []string{"AUTHZ_POLICY_ADMIN_PORT=", "LOG_LEVEL="}, settings{publicPort: "18090", defaultTenant: "default"}},
+		{"a port", []string{"AUTHZ_POLICY_ADMIN_PORT=19000"}, settings{publicPort: "19000", defaultTenant: "default"}},
+		{"the lowest port", []string{"AUTHZ_POLICY_ADMIN_PORT=1"}, settings{publicPort: "1", defaultTenant: "default"}},
+		{"the highest port", []string{"AUTHZ_POLICY_ADMIN_PORT=65535"}, settings{publicPort: "65535", defaultTenant: "default"}},
+		{"the port below the internal port", []string{"AUTHZ_POLICY_ADMIN_PORT=8180"}, settings{publicPort: "8180", defaultTenant: "default"}},
+		{"the port above the internal port", []string{"AUTHZ_POLICY_ADMIN_PORT=8182"}, settings{publicPort: "8182", defaultTenant: "default"}},
+		{"a port with a plus sign and leading zeros", []string{"AUTHZ_POLICY_ADMIN_PORT=+019000"}, settings{publicPort: "19000", defaultTenant: "default"}},
+		{"a log level in upper case", []string{"LOG_LEVEL=FATAL"}, settings{publicPort: "18090", defaultTenant: "default"}},
 		{"the variables of the Service authz-policy-admin", []string{
 			"AUTHZ_POLICY_ADMIN_SERVICE_HOST=10.0.0.1",
 			"AUTHZ_POLICY_ADMIN_SERVICE_PORT_WEB=18090",
 			"AUTHZ_POLICY_ADMIN_PORT_18090_TCP=tcp://10.0.0.1:18090",
 			"AUTHZ_POLICY_ADMIN_PORT_18090_TCP_PROTO=tcp",
-		}, settings{publicPort: "18090"}},
+		}, settings{publicPort: "18090", defaultTenant: "default"}},
 		{"the address variable of a Service named authz-policy-admin-db", []string{"AUTHZ_POLICY_ADMIN_DB_PORT=tcp://10.0.0.2:5432"},
-			settings{publicPort: "18090"}},
-		{"a variable of the agent", []string{"AUTHZ_PUBLIC_ADDR=0.0.0.0:8080"}, settings{publicPort: "18090"}},
+			settings{publicPort: "18090", defaultTenant: "default"}},
+		{"a variable of the agent", []string{"AUTHZ_PUBLIC_ADDR=0.0.0.0:8080"}, settings{publicPort: "18090", defaultTenant: "default"}},
+		{"an empty default tenant", []string{"AUTHZ_DEFAULT_TENANT="}, settings{publicPort: "18090", defaultTenant: "default"}},
+		{"a default tenant", []string{"AUTHZ_DEFAULT_TENANT=acme"}, settings{publicPort: "18090", defaultTenant: "acme"}},
+		{"a default tenant outside ASCII", []string{"AUTHZ_DEFAULT_TENANT=\u0442\u0435\u043d\u0430\u043d\u0442"}, settings{publicPort: "18090", defaultTenant: "\u0442\u0435\u043d\u0430\u043d\u0442"}},
+		{"a default tenant of 128 bytes", []string{"AUTHZ_DEFAULT_TENANT=" + strings.Repeat("a", 128)},
+			settings{publicPort: "18090", defaultTenant: strings.Repeat("a", 128)}},
+		{"a default tenant with a space at each end", []string{"AUTHZ_DEFAULT_TENANT= acme "},
+			settings{publicPort: "18090", defaultTenant: " acme "}},
+		{"a blank tenant-manager URL", []string{"AUTHZ_TENANT_MANAGER_URL=  "}, settings{publicPort: "18090", defaultTenant: "default"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := readSettings(append(tt.env, identity...))
@@ -91,6 +99,16 @@ func TestReadSettings_Refuses(t *testing.T) {
 			[]string{"AUTHZ_POLICY_ADMIN_PORT accepts", "AUTHZ_POLICY_ADMIN_DATADIR is not a variable"}},
 		{"the data directory of the file store", []string{"AUTHZ_POLICY_ADMIN_DATA_DIR=/data"},
 			[]string{"AUTHZ_POLICY_ADMIN_DATA_DIR is not a variable of authz-policy-admin"}},
+		{"a default tenant of 129 bytes", []string{"AUTHZ_DEFAULT_TENANT=" + strings.Repeat("a", 129)},
+			[]string{"AUTHZ_DEFAULT_TENANT: default tenant", "1 to 128 bytes of UTF-8 text without control characters"}},
+		{"a default tenant with a line break", []string{"AUTHZ_DEFAULT_TENANT=ac\nme"},
+			[]string{"AUTHZ_DEFAULT_TENANT: default tenant", "1 to 128 bytes of UTF-8 text without control characters"}},
+		{"a tenant-manager URL", []string{"AUTHZ_TENANT_MANAGER_URL=http://admin:s3cr3t@tenant-manager:8080"},
+			[]string{"AUTHZ_TENANT_MANAGER_URL is set, and authz-policy-admin does not translate the default tenant " +
+				"through tenant-manager yet; leave it empty, and set AUTHZ_DEFAULT_TENANT"}},
+		{"a default tenant, a tenant-manager URL, and a port", []string{
+			"AUTHZ_DEFAULT_TENANT=ac\nme", "AUTHZ_TENANT_MANAGER_URL=http://tenant-manager:8080", "AUTHZ_POLICY_ADMIN_PORT=web",
+		}, []string{"AUTHZ_DEFAULT_TENANT: default tenant", "AUTHZ_TENANT_MANAGER_URL is set", "AUTHZ_POLICY_ADMIN_PORT accepts"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := readSettings(append(tt.env, identity...))

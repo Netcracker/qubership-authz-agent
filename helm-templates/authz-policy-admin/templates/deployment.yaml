@@ -89,6 +89,12 @@ spec:
               value: '{{ .Values.LOG_LEVEL }}'
             - name: AUTHZ_POLICY_ADMIN_PORT
               value: {{ .Values.AUTHZ_POLICY_ADMIN_PORT | int64 | quote }}
+            # null leaves the variable out, and the stub takes the tenant
+            # named default.
+            {{- if not (kindIs "invalid" .Values.AUTHZ_DEFAULT_TENANT) }}
+            - name: AUTHZ_DEFAULT_TENANT
+              value: {{ .Values.AUTHZ_DEFAULT_TENANT | quote }}
+            {{- end }}
             # The service whose database the DBaaS client looks up: the
             # microserviceName and the namespace of its classifier. The
             # client refuses to start without either.

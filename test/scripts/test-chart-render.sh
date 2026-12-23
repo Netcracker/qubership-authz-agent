@@ -977,6 +977,69 @@ else
   fail "the stub Pod must set automountServiceAccountToken: false"
 fi
 
+# ── The default tenant of authz-policy-admin (authz-agent-ADR-0111 R5) ───
+#
+# The chart passes AUTHZ_DEFAULT_TENANT as it is set, empty by default, and the
+# stub then takes the tenant named default; null leaves the variable out. The
+# schema refuses at install a name that the stub would refuse at start for a
+# control character or for more than 128 characters. A name of at most 128
+# characters and more than 128 bytes, such as 65 Cyrillic letters, passes the
+# schema and stops the stub at start: a schema counts characters, not bytes.
+
+# The number of entries named AUTHZ_DEFAULT_TENANT in the env of the stub's
+# Deployment rendered with the values files and flags given, or Helm's error
+# where the render fails, so that a refused render never counts as none.
+stub_tenant_entries() {
+  local rendered
+  if ! rendered="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" "$@" \
+    --show-only templates/deployment.yaml 2>&1)"; then
+    echo "Helm refused the render: $(head -3 <<<"${rendered}" | paste -sd ' ' -)"
+    return
+  fi
+  grep -c -- '- name: AUTHZ_DEFAULT_TENANT$' <<<"${rendered}" || true
+}
+tenant_values="$(mktemp)"
+entries="$(stub_tenant_entries)"
+if [[ "${entries}" == "1" && "$(env_value_of "${STUB_CHART_DIR}" AUTHZ_DEFAULT_TENANT)" == "" ]]; then
+  pass "the stub chart passes AUTHZ_DEFAULT_TENANT empty by default"
+else
+  fail "by default the stub chart must render one AUTHZ_DEFAULT_TENANT entry, empty; entries: ${entries}, value: '$(env_value_of "${STUB_CHART_DIR}" AUTHZ_DEFAULT_TENANT)'"
+fi
+# The second name is the Cyrillic word for tenant, written as its UTF-8 bytes.
+for name in acme "$(printf '\321\202\320\265\320\275\320\260\320\275\321\202')" "$(printf 'a%.0s' {1..128})"; do
+  got="$(env_value_of "${STUB_CHART_DIR}" AUTHZ_DEFAULT_TENANT --set-string "AUTHZ_DEFAULT_TENANT=${name}")"
+  if [[ "${got}" == "${name}" ]]; then
+    pass "the stub chart passes AUTHZ_DEFAULT_TENANT=${name:0:16} as it is set"
+  else
+    fail "the stub chart renders AUTHZ_DEFAULT_TENANT=${name:0:16} as '${got}'"
+  fi
+done
+printf 'AUTHZ_DEFAULT_TENANT: null\n' >"${tenant_values}"
+entries="$(stub_tenant_entries -f "${tenant_values}")"
+if [[ "${entries}" == "0" ]]; then
+  pass "the stub chart leaves AUTHZ_DEFAULT_TENANT out when it is null"
+else
+  fail "with AUTHZ_DEFAULT_TENANT null the stub chart must render no entry for it, or the stub would take the string null as the tenant; entries: ${entries}"
+fi
+# Each row: a YAML value of AUTHZ_DEFAULT_TENANT, a label, and the part of
+# Helm's error that names the failed keyword of the schema.
+while IFS='|' read -r value label keyword; do
+  printf 'AUTHZ_DEFAULT_TENANT: %s\n' "${value}" >"${tenant_values}"
+  if refused="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" -f "${tenant_values}" 2>&1)"; then
+    fail "the stub chart must refuse AUTHZ_DEFAULT_TENANT ${label}, and it rendered"
+  elif [[ "${refused}" == *"/AUTHZ_DEFAULT_TENANT'"*"${keyword}"* ]]; then
+    pass "the stub chart refuses AUTHZ_DEFAULT_TENANT ${label}"
+  else
+    fail "the stub chart refuses AUTHZ_DEFAULT_TENANT ${label} for another reason: $(head -3 <<<"${refused}")"
+  fi
+done <<EOF
+"ac\nme"|with a line break|does not match pattern
+"ac\u0085me"|with the control character U+0085|does not match pattern
+5|that is a number|want string
+"$(printf 'a%.0s' {1..129})"|of 129 characters|maxLength
+EOF
+rm -f "${tenant_values}"
+
 # ── The database of authz-policy-admin (authz-agent-ADR-0109 R2, R3) ─────
 #
 # The stub keeps its state in the PostgreSQL database that the DBaaS client

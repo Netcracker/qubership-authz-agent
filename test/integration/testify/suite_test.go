@@ -114,6 +114,19 @@ func (s *RuntimeSuite) SetupSuite() {
 		return WaitForACStub(s.cfg.ACStubURL, 30*time.Second, s.currentRequestID())
 	})
 
+	// The kind install sets no AUTHZ_DEFAULT_TENANT, so the stub serves the
+	// tenant named default.
+	s.SetupStep("setup.default_tenant", func() error {
+		key, err := DefaultTenantOfPolicyAdmin(s.cfg.ACStubURL, s.currentRequestID())
+		if err != nil {
+			return err
+		}
+		if key != "default" {
+			return fmt.Errorf("GET /access/v1/technical/defaultTenant = %q, want %q", key, "default")
+		}
+		return nil
+	})
+
 	s.SetupStep("setup.policy_upload", func() error {
 		policies, err := os.ReadFile("testdata/runtime-simplified-policies.json")
 		if err != nil {

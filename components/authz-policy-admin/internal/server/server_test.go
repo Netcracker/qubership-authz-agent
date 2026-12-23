@@ -50,3 +50,14 @@ func TestInternalRoutes_ServeTheMetricsOfTheProcess(t *testing.T) {
 		t.Errorf("GET /prometheus = %d, want 200 with the metric go_goroutines; body:\n%.500s", rec.Code, rec.Body.String())
 	}
 }
+
+// The key is sent as plain text whatever it looks like, so a client reads a
+// key that begins like an HTML document as text.
+func TestPublicRoutes_ServeTheDefaultTenantAsPlainText(t *testing.T) {
+	const key = "<!DOCTYPE html>"
+	rec := do(t, Mux(New(nil, discardLog{}, key).PublicRoutes()), http.MethodGet, defaultTenantPath, "")
+	if got := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || got != "text/plain; charset=utf-8" || rec.Body.String() != key {
+		t.Errorf("GET %s = %d, Content-Type %q, body %q, want 200, %q, %q",
+			defaultTenantPath, rec.Code, got, rec.Body.String(), "text/plain; charset=utf-8", key)
+	}
+}
