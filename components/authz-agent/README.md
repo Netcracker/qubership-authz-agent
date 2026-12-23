@@ -488,7 +488,8 @@ It builds the records for those decisions a few items at a time.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
-| Body of a request to either port, on the wire and after each decompression step | 4 MiB | 413 before JSON parsing | `components/authz-agent.maxRequestBody` |
+| Body of a request to either port on the wire, and the body of a public check route after each decompression step | 4 MiB | 413 before JSON parsing | `components/authz-agent.maxRequestBody` |
+| Codings `Content-Encoding` lists for a public check route that reads the body. The agent decodes `gzip`, `deflate` and `br`, listed in the order they were applied | 2 | 400, also for a coding the agent does not decode. Other routes ignore the header | `components/authz-agent/internal/server.maxContentCodings` |
 | UTF-8 bytes of each substituted predicate, each dialect of a filter, and the compact JSON of `customFilterCondition` without HTML escaping | 1 MiB | `check/filter` answers `DENY` for the whole filter | `internal/regogen.maxFilterBytes` |
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
 | Bytes of the ids of a `bulk/operations` request, each id in UTF-8 counted once for each operation of its item or entry | 1 MiB | 400 before any item is decided: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxOperationIDBytes` |

@@ -772,16 +772,11 @@ func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
 	}
 }
 
-func TestBothPortsLimitTheBodyAfterEachDecoding(t *testing.T) {
-	internal, public := fiber.New(internalConfig()), fiber.New(publicConfig())
-	srv := server.Register(internal, nil, server.Options{})
-	srv.RegisterPublic(public)
-	internal.Post("/echo", func(c *fiber.Ctx) error {
-		if len(c.BodyRaw()) != maxRequestBody {
-			return c.SendStatus(http.StatusBadRequest)
-		}
-		return c.SendStatus(http.StatusOK)
-	})
+// The limit of the port bounds the body after each coding the public port
+// undoes.
+func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
+	public := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), nil, server.Options{}).RegisterPublic(public)
 	for _, tc := range []struct {
 		encoding string
 		encode   func([]byte, []byte) []byte
@@ -791,7 +786,7 @@ func TestBothPortsLimitTheBodyAfterEachDecoding(t *testing.T) {
 		{"br", fasthttp.AppendBrotliBytes},
 		{"brotli", fasthttp.AppendBrotliBytes},
 		{"gzip, deflate", func(dst, src []byte) []byte {
-			return fasthttp.AppendGzipBytes(dst, fasthttp.AppendDeflateBytes(nil, src))
+			return fasthttp.AppendDeflateBytes(dst, fasthttp.AppendGzipBytes(nil, src))
 		}},
 		{"gzip, gzip", func(dst, src []byte) []byte {
 			return fasthttp.AppendGzipBytes(dst, fasthttp.AppendGzipBytes(nil, src))
@@ -799,31 +794,22 @@ func TestBothPortsLimitTheBodyAfterEachDecoding(t *testing.T) {
 	} {
 		for _, size := range []int{maxRequestBody, maxRequestBody + 1} {
 			payload := tc.encode(nil, []byte("[]"+strings.Repeat(" ", size-2)))
-			for _, endpoint := range []struct {
-				port string
-				app  *fiber.App
-				path string
-			}{
-				{"internal", internal, "/echo"},
-				{"public", public, "/access/v1/check/resource/bulk/operations"},
-			} {
-				t.Run(fmt.Sprintf("%s %s %d bytes", endpoint.port, tc.encoding, size), func(t *testing.T) {
-					req := httptest.NewRequest(http.MethodPost, endpoint.path, bytes.NewReader(payload))
-					req.Header.Set("Content-Encoding", tc.encoding)
-					resp, err := endpoint.app.Test(req, 5000)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer func() { _ = resp.Body.Close() }()
-					want := http.StatusOK
-					if size > maxRequestBody {
-						want = http.StatusRequestEntityTooLarge
-					}
-					if resp.StatusCode != want {
-						t.Errorf("POST %s = %d, want %d", endpoint.path, resp.StatusCode, want)
-					}
-				})
-			}
+			t.Run(fmt.Sprintf("%s %d bytes", tc.encoding, size), func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource/bulk/operations", bytes.NewReader(payload))
+				req.Header.Set("Content-Encoding", tc.encoding)
+				resp, err := public.Test(req, 5000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				want := http.StatusOK
+				if size > maxRequestBody {
+					want = http.StatusRequestEntityTooLarge
+				}
+				if resp.StatusCode != want {
+					t.Errorf("POST = %d, want %d", resp.StatusCode, want)
+				}
+			})
 		}
 	}
 }

@@ -33,19 +33,19 @@ import (
 // /health, and 404 {"message":"not found"} for every other path. Each
 // answers as the Envoy container answered it. A route accepts any method, as
 // the Envoy path matches did; the check routes then read the body, and the
-// filter routes the query, whatever the method.
+// filter routes the query, whatever the method. The check routes alone
+// decode the body ([Server.withBody]).
 func (s *Server) RegisterPublic(app *fiber.App) {
 	app.Use(s.recoverPanic("public"))
 	app.Use(s.requestID)
-	app.Use(s.decodeBody)
-	app.All("/access/v1/check/resource/bulk/operations", s.checkResourceBulkOperations(false))
-	app.All("/preview/v1/check/resource/bulk/operations", s.checkResourceBulkOperations(false))
-	app.All("/access/v1/check/resource/bulk", s.checkResourceBulk)
-	app.All("/access/v1/check/resource", s.checkResource(false))
+	app.All("/access/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
+	app.All("/preview/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
+	app.All("/access/v1/check/resource/bulk", s.withBody(s.checkResourceBulk))
+	app.All("/access/v1/check/resource", s.withBody(s.checkResource(false)))
 	app.All("/access/v1/check/filter", s.checkFilter)
-	app.All("/access/v2/check/resource/bulk/operations", s.checkResourceBulkOperations(true))
-	app.All("/preview/v2/check/resource/bulk/operations", s.checkResourceBulkOperations(true))
-	app.All("/access/v2/check/resource", s.checkResource(true))
+	app.All("/access/v2/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(true)))
+	app.All("/preview/v2/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(true)))
+	app.All("/access/v2/check/resource", s.withBody(s.checkResource(true)))
 	app.All("/access/v2/check/filter", s.checkFilter)
 	app.All("/api-version", apiVersion)
 	app.All("/health", s.publicHealth)
@@ -141,9 +141,9 @@ func countTenants(h *snapshot.Health) *TenantCounts {
 	return n
 }
 
-func (s *Server) checkResource(v2 bool) fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		resources, err := legacy.CheckResource(c.BodyRaw())
+func (s *Server) checkResource(v2 bool) func(*fiber.Ctx, []byte) error {
+	return func(c *fiber.Ctx, body []byte) error {
+		resources, err := legacy.CheckResource(body)
 		if err != nil {
 			return s.refuse(c, err)
 		}
@@ -153,8 +153,8 @@ func (s *Server) checkResource(v2 bool) fiber.Handler {
 	}
 }
 
-func (s *Server) checkResourceBulk(c *fiber.Ctx) error {
-	resources, ids, err := legacy.CheckResourceBulk(c.BodyRaw())
+func (s *Server) checkResourceBulk(c *fiber.Ctx, body []byte) error {
+	resources, ids, err := legacy.CheckResourceBulk(body)
 	if err != nil {
 		return s.refuse(c, err)
 	}
@@ -164,13 +164,13 @@ func (s *Server) checkResourceBulk(c *fiber.Ctx) error {
 }
 
 // checkResourceBulkOperations serves the v1 or v2 bulk/operations routes.
-func (s *Server) checkResourceBulkOperations(v2 bool) fiber.Handler {
+func (s *Server) checkResourceBulkOperations(v2 bool) func(*fiber.Ctx, []byte) error {
 	parse := legacy.CheckResourceBulkOperations
 	if v2 {
 		parse = legacy.CheckResourceBulkOperationsV2
 	}
-	return func(c *fiber.Ctx) error {
-		resources, entries, err := parse(c.BodyRaw())
+	return func(c *fiber.Ctx, body []byte) error {
+		resources, entries, err := parse(body)
 		if err != nil {
 			return s.refuse(c, err)
 		}

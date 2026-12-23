@@ -114,7 +114,6 @@ func Register(app *fiber.App, eng *engine.Engine, opts Options) *Server {
 			"and the route pattern the request matched.",
 	}, []string{"surface", "route"})}
 	app.Use(s.recoverPanic("internal"))
-	app.Use(s.decodeBody)
 	app.Get("/health", s.health)
 	app.Get("/ready", s.ready)
 	app.Get("/api-version", apiVersion)

@@ -700,8 +700,9 @@ components:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field.
-        The agent cannot read the verified token payload as claims or decode
-        the request with the specified `Content-Encoding`.
+        The agent cannot read the verified token payload as claims, or decode
+        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -737,8 +738,9 @@ components:
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID or more than 1000 items also fails the whole request.
-        The agent cannot read the verified token payload as claims or decode
-        the request with the specified `Content-Encoding`.
+        The agent cannot read the verified token payload as claims, or decode
+        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -775,8 +777,9 @@ components:
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID, a null operation, or more than 1000 operations across
         all entries also fails the whole request.
-        The agent cannot read the verified token payload as claims or decode
-        the request with the specified `Content-Encoding`.
+        The agent cannot read the verified token payload as claims, or decode
+        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -809,8 +812,7 @@ components:
               $ref: '#/components/examples/MissingType'
     InvalidFilter:
       description: |
-        The agent cannot read the verified token payload as claims or decode
-        the request with the specified `Content-Encoding`.
+        The agent cannot read the verified token payload as claims.
 
         Filter requests supply `resourceType` and `operation` in the query.
         Values can also come from token claims and headers.
@@ -841,8 +843,9 @@ components:
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID, a null operation, or more than 1000 operations across
         all entries also fails the whole request.
-        The agent cannot read the verified token payload as claims or decode
-        the request with the specified `Content-Encoding`.
+        The agent cannot read the verified token payload as claims, or decode
+        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
         The agent checks values that a policy target or condition compares.
@@ -875,8 +878,8 @@ components:
               $ref: '#/components/examples/MissingType'
     RequestBodyTooLarge:
       description: |
-        The request body exceeds 4194304 bytes (4 MiB) on the wire or after
-        a decompression step. The agent answers before it reads the token or
+        The request body exceeds 4194304 bytes (4 MiB) on the wire, or, on a
+        route that reads the body, after a decompression step. The agent answers before it reads the token or
         parses the JSON. Send a smaller resource or fewer items in one bulk request.
       content:
         text/plain:
