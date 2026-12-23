@@ -25,6 +25,28 @@ import (
 	"authz-agent/internal/jsonvalue"
 )
 
+// filterOverPasses filters doc for read by a set that iterates over n passes of
+// the permission scope, in each of which k has a value of its own, and holds
+// kids. The GENERAL PIPs give answers.
+func filterOverPasses(t *testing.T, kids string, answers map[string]fixedAnswer, n int) func() {
+	set := `{"policySetId": "s", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_OVERRIDES",
+		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, ` + kids + `}`
+	scope := &Scope{}
+	for i := range n {
+		scope.Passes = append(scope.Passes, map[string]Resolved{})
+		scope.grants = append(scope.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
+	}
+	pips := pipsAtHosts(sortedKeys(answers)...)
+	return func() { filterCallsIn(t, set, pips, "doc", "read", answers, scope) }
+}
+
+// nestedSet is a set that holds policies.
+func nestedSet(policies string) string {
+	return `"policySets": [{"policySetId": "n", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+		"combiningAlgorithm": "DENY_OVERRIDES", ` + policies + `}]`
+}
+
 // The passes of an iterate over a nested set give a rule one key, and telling
 // their predicates apart reads each value of a source once: doubling both the
 // passes and the values of a PIP doubles the bytes, where reading the values in
@@ -37,31 +59,21 @@ func TestThePassesOfANestedSetCompareAPredicateWithoutReadingItsValuesAgain(t *t
 		return `"policies": [{"policyId": "p", "target": "true", "tenantId": "t1",
 			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [` + rules + `]}]`
 	}
-	nested := func(rules string) string {
-		return `"policySets": [{"policySetId": "n", "status": "ACTIVE", "tenantId": "t1", "target": "true",
-			"combiningAlgorithm": "DENY_OVERRIDES", ` + policies(rules) + `}]`
-	}
 	filter := func(kids string, n int) func() {
-		set := `{"policySetId": "s", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'",
-			"combiningAlgorithm": "DENY_OVERRIDES",
-			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, ` + kids + `}`
-		ids, scope := make([]string, n), &Scope{}
+		ids := make([]string, n)
 		for i := range ids {
 			ids[i] = fmt.Sprintf(`"%08d-0000-0000-0000-000000000000"`, i)
-			scope.Passes = append(scope.Passes, map[string]Resolved{})
-			scope.grants = append(scope.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
 		}
-		answers := map[string]fixedAnswer{"p": {http.StatusOK, "[" + strings.Join(ids, ",") + "]"}}
-		return func() { filterCallsIn(t, set, pipsAtHosts("p"), "doc", "read", answers, scope) }
+		return filterOverPasses(t, kids, map[string]fixedAnswer{"p": {http.StatusOK, "[" + strings.Join(ids, ",") + "]"}}, n)
 	}
 	text := rule("ALLOW", `"rsqlPredicate": "o=in=(${subject.p})"`)
 	textAndKey := rule("ALLOW", `"rsqlPredicate": "t==${subject.permissionScope.k};o=in=(${subject.p})"`)
 	custom := rule("ALLOW", `"customPredicate": {"predicate": "q", "params": {"k": "subject.permissionScope.k"}}`) + ", " +
 		rule("DENY", `"customPredicate": {"predicate": "w", "params": {"k": "subject.p"}}`)
 	for _, tc := range []struct{ name, kids string }{
-		{"a text over the PIP in a nested set", nested(text)},
-		{"a text over the PIP and a scope key in a nested set", nested(textAndKey)},
-		{"a custom predicate over the PIP in a nested set", nested(custom)},
+		{"a text over the PIP in a nested set", nestedSet(policies(text))},
+		{"a text over the PIP and a scope key in a nested set", nestedSet(policies(textAndKey))},
+		{"a custom predicate over the PIP in a nested set", nestedSet(policies(custom))},
 		{"a text over the PIP in the iterate itself", policies(text)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,5 +151,44 @@ func TestEachDialectOfAPassReadsTheListOfAScopeKeyOnce(t *testing.T) {
 	a, b := measure(filter(one), 1, false), measure(filter(four), 1, false)
 	if per := (b.bytes - a.bytes) / (3 * passes * grants); per > bound {
 		t.Errorf("each further dialect allocates %d bytes per grant of a pass, want at most %d", per, bound)
+	}
+}
+
+// The first leaf of each part fits in what remains of the 1 MiB until the second
+// one passes it. The bound lies well under the 600 KiB of a leaf and above what
+// a part takes without its text.
+func TestAFilterCopiesNoValueAfterItsTextPassesOneMiB(t *testing.T) {
+	const small, large, bound = 32, 128, 60 << 10
+	value := fixedAnswer{http.StatusOK, `["` + strings.Repeat("x", 600<<10) + `"]`}
+	answers := map[string]fixedAnswer{"p": value, "q": value}
+	policies := func(n int, predicate string) string {
+		rules := make([]string, n)
+		for i := range rules {
+			rules[i] = fmt.Sprintf(`{"ruleId": "r%d", "target": "true", "effect": "ALLOW", "tenantId": "t1", %s}`, i, predicate)
+		}
+		return `"policies": [` + onePolicy("p", "DENY_OVERRIDES", rules...) + `]`
+	}
+	parts := []struct {
+		name   string
+		filter func(predicate string, n int) func()
+	}{
+		{"passes", func(predicate string, n int) func() { return filterOverPasses(t, policies(1, predicate), answers, n) }},
+		{"rules", func(predicate string, n int) func() { return filterOverPasses(t, policies(n, predicate), answers, 1) }},
+	}
+	for _, field := range []string{"predicate", "mongodbPredicate", "rsqlPredicate", "sqlPredicate"} {
+		for _, second := range []string{"p", "q"} {
+			predicate := fmt.Sprintf(`"%s": "a: [${subject.p}], b: [${subject.%s}]"`, field, second)
+			for _, part := range parts {
+				t.Run(fmt.Sprintf("%s over p and %s in many %s", field, second, part.name), func(t *testing.T) {
+					part.filter(predicate, 1)()
+					a, b := measure(part.filter(predicate, small), 1, false), measure(part.filter(predicate, large), 1, false)
+					per := (b.bytes - a.bytes) / (large - small)
+					t.Logf("%d bytes for each further one of the %s", per, part.name)
+					if per > bound {
+						t.Errorf("each further one of the %s allocates %d bytes, want at most %d", part.name, per, bound)
+					}
+				})
+			}
+		}
 	}
 }

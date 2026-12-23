@@ -235,7 +235,7 @@ func (w *dialectText) expr(x *fexpr) {
 	}
 	switch {
 	case x.kind == "leaf" || x.kind == "not":
-		w.text(w.leaf(x))
+		w.leaf(x, "")
 		return
 	case len(parts) == 1:
 		w.expr(parts[0])
@@ -277,28 +277,38 @@ func (w *dialectText) expr(x *fexpr) {
 		if i > 0 {
 			w.syntax(sep)
 		}
-		if p.kind == "leaf" || p.kind == "not" {
-			t := w.leaf(p)
-			if x.kind == "grp" || x.kind == "and" && mayBeOr(w.d, t) {
-				w.group("(", t, ")")
-			} else {
-				w.text(t)
-			}
-			continue
-		}
-		if x.kind == "grp" || p.kind != x.kind {
+		switch {
+		case p.kind == "leaf" || p.kind == "not":
+			w.leaf(p, x.kind)
+		case x.kind == "grp" || p.kind != x.kind:
 			w.syntax("(")
 			w.expr(p)
 			w.syntax(")")
-		} else {
+		default:
 			w.expr(p)
 		}
 	}
 }
 
-// leaf is the text of the predicate x or, where x is a negation, of the
-// negation of its predicate. A text that would pass the limit marks w.
-func (w *dialectText) leaf(x *fexpr) string {
+// leaf writes the predicate x or, where x is a negation, the negation of its
+// predicate. In RSQL and SQL a predicate that is a part of a node of kind in
+// gets the parentheses that kind asks for. Every predicate is written here, and
+// none is filled in once w has passed its limit.
+func (w *dialectText) leaf(x *fexpr, in string) {
+	if w.overflow {
+		return
+	}
+	text := w.leafText(x)
+	if in == "grp" || in == "and" && mayBeOr(w.d, text) {
+		w.group("(", text, ")")
+	} else {
+		w.text(text)
+	}
+}
+
+// leafText is the text [dialectText.leaf] writes, which marks w where it would
+// pass the limit.
+func (w *dialectText) leafText(x *fexpr) string {
 	neg := x.kind == "not"
 	t := x.term
 	if neg {
