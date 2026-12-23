@@ -129,8 +129,7 @@ func main() {
 	}
 	pipLog := regobuiltins.NewPIPLog(logger)
 	snapshots := snapshot.New(snapshot.Config{
-		HTTP: &regobuiltins.HTTP{Token: tokens.Bearer, Timeout: cfg.PIPTimeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
-			Transport: httpclient.SourceTransport(cfg.PIPTimeout), Log: pipLog},
+		HTTP:         sourceHTTP(tokens.Bearer, cfg.PIPTimeout, pipLog),
 		Entitlements: cfg.EntitlementsURL,
 	}, table, logger)
 	cfg.Pull.Snapshots = snapshots
@@ -168,6 +167,14 @@ func main() {
 	if serve(ctx, stop, cfg, len(modules), public, internal) {
 		os.Exit(1)
 	}
+}
+
+// sourceHTTP returns what makes the calls of the sources of a decision
+// request: each presents token and takes up to timeout, and so does the
+// connection attempt and the TLS handshake of the transport they share.
+func sourceHTTP(token func() (string, error), timeout time.Duration, log *regobuiltins.PIPLog) *regobuiltins.HTTP {
+	return &regobuiltins.HTTP{Token: token, Timeout: timeout, TimeoutSetting: "AUTHZ_PIP_TIMEOUT",
+		Transport: httpclient.SourceTransport(timeout), Log: log}
 }
 
 // newPuller starts the token source shared by the puller and the PIPs.

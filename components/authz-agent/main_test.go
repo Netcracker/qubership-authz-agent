@@ -873,3 +873,26 @@ func TestBothPortsSetTheRequestLimitsAndBufferOwnership(t *testing.T) {
 		}
 	}
 }
+
+// The calls of the sources get the timeout of AUTHZ_PIP_TIMEOUT, not the
+// limits of the default transport, which ends a TLS handshake after 10
+// seconds and keeps 2 idle connections per host.
+func TestSourceHTTP_GivesTheTransportTheTimeoutOfTheCalls(t *testing.T) {
+	log := regobuiltins.NewPIPLog(nil)
+
+	h := sourceHTTP(nil, 61*time.Second, log)
+
+	tr, ok := h.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", h.Transport)
+	}
+	if h.Timeout != 61*time.Second || tr.TLSHandshakeTimeout != 61*time.Second {
+		t.Errorf("Timeout = %s and TLSHandshakeTimeout = %s, want 61s for both", h.Timeout, tr.TLSHandshakeTimeout)
+	}
+	if tr.MaxIdleConnsPerHost != tr.MaxIdleConns {
+		t.Errorf("MaxIdleConnsPerHost = %d, want MaxIdleConns = %d", tr.MaxIdleConnsPerHost, tr.MaxIdleConns)
+	}
+	if h.Log != log || h.TimeoutSetting != "AUTHZ_PIP_TIMEOUT" {
+		t.Errorf("Log = %p and TimeoutSetting = %q, want %p and AUTHZ_PIP_TIMEOUT", h.Log, h.TimeoutSetting, log)
+	}
+}
