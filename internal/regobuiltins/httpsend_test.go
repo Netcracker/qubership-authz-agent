@@ -2593,8 +2593,8 @@ func TestCallKey_UsesTheSameBodyForBothRepresentations(t *testing.T) {
 	ctx := WithCalls(t.Context())
 	q := ast.MustParseTerm(`{"url":"http://g","body":{"roles":["a","b"]}}`)
 	compact := ast.MustParseTerm(`{"url":"http://g","_pip_body":"{\"roles\":[\"a\",\"b\"]}"}`)
-	if CallKey(ctx, q) != CallKey(ctx, compact) {
-		t.Error("equivalent body representations have different keys")
+	if got, want := CallKey(ctx, compact), CallKey(ctx, q); got != want {
+		t.Errorf("CallKey with _pip_body = %x, want the key with body, %x", got, want)
 	}
 	for _, bad := range []string{
 		`{"_pip_body":"[]","body":null}`, `{"_pip_body":42}`, `{"_pip_body":"["}`,
