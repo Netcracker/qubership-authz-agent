@@ -14,6 +14,8 @@
 # the ruleguard rules under tools/ruleguard (rules.go and redirect/rules.go).
 # golangci-lint does not invalidate its cache when only a rule file changes:
 # run `golangci-lint cache clean` after editing a rule.
+# A bare make runs all of lint, not lint-go, the first rule below.
+.DEFAULT_GOAL := lint
 GOLANGCI_LINT := golangci-lint run -c $(CURDIR)/.github/linters/.golangci.yml
 
 lint-go:
