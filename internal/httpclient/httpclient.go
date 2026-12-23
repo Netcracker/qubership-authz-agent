@@ -129,8 +129,9 @@ func (e *RedirectError) Error() string {
 	return e.Text(ShownURL)
 }
 
-// Text names From and Location as [At.Text] shows them, with sent for a url
-// the caller sent, the status, and why the redirect is not followed. A
+// Text names From as [At.RequestText] shows it and Location as [At.Text]
+// shows it, with sent for a url the caller sent, then the status and why the
+// redirect is not followed. A
 // caller that shows the urls it is configured with by a rule of its own
 // passes that rule, so that a refused redirect names its url as the
 // caller's other errors do.

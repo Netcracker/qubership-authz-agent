@@ -89,10 +89,9 @@ func CauseAt(err error, at httpclient.At) error {
 // with at, for a log line or an error that wraps it: a [*url.Error] names
 // at as [AtText] shows it, in place of the url it holds, which may be one
 // a server wrote, and its cause as [CauseAt] shows it. A
-// [*httpclient.RedirectError] names the url that redirected and the
-// Location as [httpclient.At.Text] shows it. A refused redirect names the url the
-// agent sent as the other errors of the call do; the error wraps it. Any
-// other error is returned as it is.
+// [*httpclient.RedirectError] gives [httpclient.RedirectError.Text], so that
+// it shows a url the agent sent as the other errors of the call do, and the
+// returned error wraps it. Any other error is returned as it is.
 func ErrorAt(err error, at httpclient.At) error {
 	if re, ok := err.(*httpclient.RedirectError); ok {
 		return &redirectError{re: re, text: re.Text(sentText)}
