@@ -157,3 +157,31 @@ func (g *gen) boundOf(d dnf, upper bool) dnf {
 	}
 	return union(out)
 }
+
+// childrenApply returns where, as far as the request alone tells, the node n
+// may have a decision once its target holds: everywhere for a node that has
+// one by itself, and otherwise where a child of n may have one. It is not
+// limited by what a child reads of a pass, so n has one status in all passes
+// where its own target has.
+func (g *gen) childrenApply(n *node) dnf {
+	if n.kind != kindSet && n.kind != kindPolicy || g.decidesAlone(n) {
+		return dnfTrue
+	}
+	if d, ok := g.applies[n]; ok {
+		return d
+	}
+	var out dnf
+	for _, kid := range n.kids {
+		var target dnf
+		for _, c := range g.boundOf(kid.tgt.notF(), true) {
+			target = append(target, slices.DeleteFunc(slices.Clone(c), g.passReader(c)))
+		}
+		out = append(out, g.product(union(target), g.childrenApply(kid))...)
+	}
+	out = union(out)
+	if len(out) > g.opt.SharedClauses {
+		out = g.factor(out)
+	}
+	g.applies[n] = out
+	return out
+}

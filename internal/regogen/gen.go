@@ -201,6 +201,8 @@ type node struct {
 	cond   *cond
 	effect string // ALLOW, DENY, NA
 	simp   []simpKid
+	// pred names the rule as the custom predicates of a filter name it.
+	pred predicateID
 	// own is where the node's decision is unknown by itself: [unknownAlways]
 	// or [failsWithTheScope], nil for a node whose decision its children give.
 	own *ownFailure
@@ -251,6 +253,9 @@ type simpKid struct {
 	match clause
 	roles dnf
 	c     *cond
+	// keys are the resource type and the operation that match compares.
+	keys readKey
+	pred predicateID
 }
 
 type groupOwner struct {
@@ -281,7 +286,8 @@ type gen struct {
 	rules map[string]dnf
 	// classes memoizes [gen.ruleClass].
 	classes map[string]int
-	// bounds memoizes [gen.ruleBound] while [gen.finish] runs.
+	// bounds memoizes [gen.ruleBound]; [gen.finish], which rewrites the rules,
+	// starts it anew.
 	bounds map[boundKey]ruleBound
 	// factors names the rules that hold a factor of [gen.product] over
 	// SharedClauses.
@@ -295,7 +301,12 @@ type gen struct {
 	anyBodies map[string]dnf
 	condMemo  map[string]*cond
 	// outsides holds [gen.outside] of each reference, in a pass and out of one.
-	outsides map[outsideKey]dnf
+	outsides map[outsideKey]outsideRead
+	// applies holds [gen.childrenApply] of each node.
+	applies map[*node]dnf
+	// read holds the conditions of which the generator took a rail; the module
+	// reads no operand of another one.
+	read map[*policyir.Condition]bool
 
 	fixedOp    *string
 	fixedDepth int
@@ -465,7 +476,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 	if g.collision != nil {
 		return &Module{Stats: g.stats}, g.collision
 	}
-	m := g.newModule()
+	m := g.newModule(tops)
 	if g.opt.Decision {
 		m.DecisionText, g.stats.DecisionClauses = g.module(g.opt.Package+"_decision", allow, maybe, true)
 	}
@@ -488,9 +499,9 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
 	g := &gen{targets: map[*policyir.Condition][][]leafRails{},
-		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, factors: map[string]bool{}, elements: map[string][]string{},
+		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, factors: map[string]bool{}, elements: map[string][]string{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
-		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
+		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
 		params: map[string]bool{}, uncertainMemo: map[*node]bool{}, failsMemo: map[*node]bool{},
 		unknownMemo: map[*node]bool{}, failedDenialMemo: map[*node]bool{},
@@ -626,8 +637,8 @@ func (g *gen) decisions() error {
 }
 
 // newModule returns the module of the references the generator assigned,
-// without its text.
-func (g *gen) newModule() *Module {
+// without its text. tops are the top-level nodes of the tree.
+func (g *gen) newModule(tops []*node) *Module {
 	tree := g.tree
 	// Keep the first declaration of each name, as Tree.PIP does. A method
 	// value of tree.PIP would keep every policy alive after compilation.
@@ -670,7 +681,7 @@ func (g *gen) newModule() *Module {
 			m.replyPaths[plan.jp] = plan.reply
 		}
 	}
-	m.index = g.readIndex(m)
+	m.index = g.readIndex(m, tops)
 	return m
 }
 
@@ -849,7 +860,11 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 				return nil, err
 			}
 		}
-		n.simp = append(n.simp, simpKid{match: m, roles: roles, c: c})
+		keys := readKey{typ: exact(sg.ResourceType)}
+		if op != "ALL" {
+			keys.op = exact(op)
+		}
+		n.simp = append(n.simp, simpKid{match: m, roles: roles, c: c, keys: keys, pred: predicateID{sg.ID, p.ID, ""}})
 	}
 	if len(n.simp) == 0 && g.fixedOp != nil {
 		return nil, nil
@@ -1050,7 +1065,7 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 			return nil, err
 		}
 		n.kids = append(n.kids, &node{kind: kindRule, id: g.nodeID(rl), tgt: rt, cond: rc, effect: eff,
-			underFailed: g.underFailed || rt.fails})
+			underFailed: g.underFailed || rt.fails, pred: predicateID{set, p.ID, r.ID}})
 	}
 	return n, nil
 }
@@ -1217,22 +1232,32 @@ func (g *gen) leafRefs(a policyir.Atom) ([]*Ref, bool) {
 // at each point, so a request evaluates it once. It is false for an operand
 // of the request body, whose record outside its domain fails the request
 // ([record]), unless knownOutsideDomain keeps a state of its kind.
-func (g *gen) outside(r *Ref) dnf {
+func (g *gen) outside(c *cond, r *Ref) dnf {
 	if resourceOperand(r) && !keepsOutsideState(r.Kind) {
 		return dnfFalse
 	}
 	k := outsideKey{r.ID, g.pass}
-	if d, ok := g.outsides[k]; ok {
-		return d
+	o, ok := g.outsides[k]
+	if !ok {
+		o.side = &side{kind: r.Kind, ref: r}
+		var at dnf
+		for _, p := range o.side.points() {
+			at = union(at, dnf{o.side.at(p)})
+		}
+		o.at = g.refRule(at, prefixAnd, true)
+		g.outsides[k] = o
 	}
-	s := &side{kind: r.Kind, ref: r}
-	var at dnf
-	for _, p := range s.points() {
-		at = union(at, dnf{s.at(p)})
+	if r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType {
+		g.operands[c.owner.condition] = append(g.operands[c.owner.condition], o.side)
 	}
-	d := g.refRule(at, prefixAnd, true)
-	g.outsides[k] = d
-	return d
+	return o.at
+}
+
+// outsideRead is what [gen.outside] returns for a reference, and the side
+// whose fields its rule reads.
+type outsideRead struct {
+	at   dnf
+	side *side
 }
 
 // outsideKey is the key of [gen.outside]: a reference, and whether the rule
@@ -1834,6 +1859,7 @@ func (c *cond) F() dnf {
 }
 
 func (c *cond) build() {
+	c.g.read[c.owner.condition] = true
 	c.done = true
 	g := c.g
 	ts := make([]dnf, len(c.groups))
@@ -1955,7 +1981,7 @@ func (c *cond) decidedWithoutFailure() dnf {
 			}
 			u := union(l.t, l.f, l.undecidedAt(g, false))
 			for _, r := range c.refs[i][j] {
-				u = union(u, g.outside(r))
+				u = union(u, g.outside(c, r))
 			}
 			off = append(off, g.refRule(u, prefixAnd, false))
 		}
@@ -1980,6 +2006,7 @@ func (c *cond) decidedWithoutFailure() dnf {
 // share one group of their true rails, as [cond.groupedT] does.
 func (c *cond) notFRails(failed bool) dnf {
 	g := c.g
+	g.read[c.owner.condition] = true
 	ds := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
 		var sub, fs []dnf
@@ -1989,7 +2016,7 @@ func (c *cond) notFRails(failed bool) dnf {
 				u = union(u, l.failed)
 			}
 			for _, r := range c.refs[i][j] {
-				u = union(u, g.outside(r))
+				u = union(u, g.outside(c, r))
 			}
 			if len(u) > 1 {
 				// a rule, so that the leaf adds one clause to the product of
@@ -2059,6 +2086,7 @@ func (c *cond) failedU() dnf {
 		return dnfFalse
 	}
 	g := c.g
+	g.read[c.owner.condition] = true
 	// a factor of more than one clause is read through a rule, so the product
 	// grows with the number of factors, not with their clauses
 	one := func(d dnf) dnf {

@@ -207,9 +207,19 @@ func (idx readIndex) at(k readSiteKey) *reads {
 	return idx[k.readKey][k.guard]
 }
 
-// readIndex files each condition's operands under its ancestors' targets.
-// It keeps no pointer to a condition or to the policy tree.
-func (g *gen) readIndex(m *Module) readIndex {
+// decidesAlone reports whether the set or the policy n has a decision where
+// none of its children applies.
+func (g *gen) decidesAlone(n *node) bool {
+	return g.nodes.Algorithms[string(n.alg)].None != spectables.NodeNotApplicable
+}
+
+// readIndex files the operands that the module reads of each condition at or
+// below tops under the requests in which the node of the condition may apply.
+// The target of a node that has no decision where none of its children applies
+// goes under the requests of the children: without one of them, no value of
+// the target changes the decision. It keeps no pointer to a condition or to
+// the policy tree.
+func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 	idx := readIndex{}
 	all := idx.at(readSiteKey{})
 	for _, r := range m.Refs {
@@ -230,7 +240,7 @@ func (g *gen) readIndex(m *Module) readIndex {
 		}
 	}
 	add := func(k readSiteKey, c *policyir.Condition) {
-		if c == nil {
+		if !g.read[c] {
 			return
 		}
 		dst := idx.at(k)
@@ -263,48 +273,55 @@ func (g *gen) readIndex(m *Module) readIndex {
 			dst.placeholders = append(dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips)...)
 		}
 	}
-	var visit func([]readSiteKey, *policyir.PolicySet)
-	visit = func(parents []readSiteKey, s *policyir.PolicySet) {
-		keys := g.under(parents, s.Target)
-		for _, k := range keys {
-			add(k, s.Target)
-			if s.Iterate != nil && s.AlwaysFails == "" && s.Isolated == "" {
+	// visit files what n and the nodes below it read, and returns the keys
+	// of the requests in which n may be applicable.
+	var visit func([]readSiteKey, *node) []readSiteKey
+	visit = func(parents []readSiteKey, n *node) []readSiteKey {
+		if n.kind == kindSimplified {
+			for _, s := range n.simp {
+				k := readSiteKey{readKey: s.keys}
+				if len(s.roles) > 0 {
+					idx.at(k).roles = true
+					addGroups(idx.at(k), groupOwner{roles: s.c.owner.roles})
+				}
+				add(k, s.c.owner.condition)
+				predicate(k, s.pred)
+			}
+			return parents
+		}
+		keys := g.under(parents, n.tgt.owner.condition)
+		applies := keys
+		if n.kind == kindSet || n.kind == kindPolicy {
+			applies = nil
+			for _, kid := range n.kids {
+				applies = append(applies, visit(keys, kid)...)
+			}
+			if g.decidesAlone(n) {
+				applies = keys
+			}
+		}
+		seen := map[readSiteKey]bool{}
+		applies = slices.DeleteFunc(slices.Clone(applies), func(k readSiteKey) bool {
+			defer func() { seen[k] = true }()
+			return seen[k]
+		})
+		for _, k := range applies {
+			add(k, n.tgt.owner.condition)
+			switch n.kind {
+			case kindRule:
+				add(k, n.cond.owner.condition)
+				predicate(k, n.pred)
+			case kindIterate:
 				idx.at(k).iterate = true
 			}
 		}
-		for _, p := range s.Policies {
-			pk := g.under(keys, p.Target)
-			for _, k := range pk {
-				add(k, p.Target)
-			}
-			for _, r := range p.Rules {
-				for _, k := range g.under(pk, r.Target) {
-					add(k, r.Target)
-					add(k, r.Condition)
-					predicate(k, predicateID{s.ID, p.ID, r.ID})
-				}
-			}
+		if n.kind == kindIterate {
+			visit(keys, n.kids[0])
 		}
-		for _, child := range s.Sets {
-			visit(keys, child)
-		}
+		return applies
 	}
-	for _, s := range g.tree.Sets {
-		visit([]readSiteKey{{}}, s)
-	}
-	for _, sg := range g.tree.Simplified {
-		for _, p := range sg.Policies {
-			k := readSiteKey{readKey: readKey{typ: exact(sg.ResourceType)}}
-			if p.Operation != "ALL" {
-				k.op = exact(p.Operation)
-			}
-			if len(p.Roles) > 0 {
-				idx.at(k).roles = true
-				addGroups(idx.at(k), groupOwner{roles: p})
-			}
-			add(k, p.Condition)
-			predicate(k, predicateID{sg.ID, p.ID, ""})
-		}
+	for _, n := range tops {
+		visit([]readSiteKey{{}}, n)
 	}
 	for _, bucket := range idx {
 		for _, d := range bucket {
@@ -407,7 +424,7 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 		}
 		item := *r
 		item.read, item.Segments = use.read, use.segments
-		item.emit &= use.read | fieldsKnown | fieldBit(fieldClass) | fieldBit(fieldState)
+		item.emit &= use.read | fieldsKnown
 		view.Refs[i] = &item
 		if r.Network {
 			if view.narrowed == nil {

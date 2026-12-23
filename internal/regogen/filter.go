@@ -121,11 +121,13 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	fg.templates = templates{}
 	plan := &filterPlan{approx: opt.FirstApproximation}
 	labels := newSetLabels(tree)
+	var tops []*node
 	for _, sg := range tree.Simplified {
 		n, err := g.simplified(sg, labels.label(sg.ID))
 		if err != nil {
 			return &Module{Stats: g.stats}, err
 		}
+		tops = append(tops, n)
 		plan.tops = append(plan.tops, fg.simplified(n, sg)...)
 	}
 	for _, s := range tree.Sets {
@@ -133,6 +135,7 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 		if err != nil {
 			return &Module{Stats: g.stats}, err
 		}
+		tops = append(tops, n)
 		plan.tops = append(plan.tops, fg.set(n, s, dnfTrue))
 	}
 	if err := g.decisions(); err != nil {
@@ -145,7 +148,7 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	for _, n := range plan.tops {
 		readsPassBelow(n, plan.perPass)
 	}
-	m := g.newModule()
+	m := g.newModule(tops)
 	m.Text = fg.module(opt.Package, plan.perPass)
 	markEmitted(g.refList, m.Text)
 	g.stats.Bytes = len(m.Text)
@@ -241,7 +244,7 @@ func (fg *filterGen) simplified(n *node, sg *policyir.SimplifiedGroup) []*fnode 
 // targets prefix.
 func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 	g := fg.g
-	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", prefix, n.tgt),
+	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", g.product(prefix, g.childrenApply(n)), n.tgt),
 		own: n.own, vetoes: n.own != nil && n.own.failed}
 	switch n.kind {
 	case kindUnknown:
@@ -296,7 +299,7 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 	if n.kind == kindUnknown {
 		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", prefix, n.tgt), own: n.own}
 	}
-	f := &fnode{kind: kindPolicy, alg: n.alg, tgt: fg.status(n.id+".t", prefix, n.tgt)}
+	f := &fnode{kind: kindPolicy, alg: n.alg, tgt: fg.status(n.id+".t", fg.g.product(prefix, fg.g.childrenApply(n)), n.tgt)}
 	inner := fg.g.product(prefix, n.tgt.notF())
 	for j, k := range n.kids {
 		r := p.Rules[j]
