@@ -16,6 +16,7 @@ package tenantmanager
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -30,6 +31,30 @@ import (
 	"authz-agent/components/authz-agent/internal/urltext"
 	"authz-agent/internal/httpclient"
 )
+
+// A lookup takes a name of dots only as no ID: as a segment of a url path,
+// "." and ".." name the path itself and its parent.
+func TestLookup_TakesAnAnswerOfDotsOnlyAsNoID(t *testing.T) {
+	for _, tc := range []struct {
+		answer, id string
+	}{
+		{".", ""}, {"..", ""}, {"...", ""}, {"a.b", "a.b"}, {".a", ".a"}, {"a..", "a.."},
+	} {
+		t.Run(tc.answer, func(t *testing.T) {
+			client := New("http://tenant-manager:8080", 2*time.Second, roundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.answer)), Request: r}, nil
+			}))
+
+			id, err := client.Lookup(context.Background(), "acme")
+
+			ae, refused := errors.AsType[*AnswerError](err)
+			if id != tc.id || refused != (tc.id == "") || refused && ae.State != NotAnID {
+				t.Errorf("Lookup answered %q = %q, %v; want %q, and an AnswerError of state %q where that is empty",
+					tc.answer, id, err, tc.id, NotAnID)
+			}
+		})
+	}
+}
 
 // A lookup that fails names the URL of tenant-manager as the log does,
 // without a password.

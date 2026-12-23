@@ -48,6 +48,7 @@ func TestRealmResolverResolvesOnlyAnIDAnsweredWith200(t *testing.T) {
 		{"an ID", http.StatusOK, "a\n", "a", 0, 1},
 		{"an empty body", http.StatusOK, "", "", 1, 0},
 		{"a body that is not an ID", http.StatusOK, "no such tenant", "", 1, 0},
+		{"dots only", http.StatusOK, "..", "", 1, 0},
 		{"the name itself", http.StatusOK, "default", "", 0, 0},
 		{"an empty 204", http.StatusNoContent, "", "", 0, 1},
 		{"206 with an ID", http.StatusPartialContent, "a", "", 0, 1},

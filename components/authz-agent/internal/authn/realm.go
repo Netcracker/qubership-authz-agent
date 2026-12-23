@@ -79,7 +79,7 @@ func issuerRealm(issuer string) (prefix, segment string, ok bool) {
 		return "", "", false
 	}
 	prefix, segment = trimmed[:idx], trimmed[idx+1:]
-	if !tenantmanager.ValidID(segment) || strings.Trim(segment, ".") == "" {
+	if !tenantmanager.ValidID(segment) {
 		return "", "", false
 	}
 	return prefix, segment, true
@@ -113,10 +113,6 @@ func (r *realmResolver) lookup(displayName string) (string, bool) {
 	}
 	if err != nil {
 		r.log.Infof("trusted providers: realm %q not resolved via tenant-manager (%v); using it as the realm name", displayName, err)
-		return "", false
-	}
-	if strings.Trim(resolved, ".") == "" {
-		r.log.Warnf("trusted providers: tenant-manager answered %q for realm %q, which is not a usable realm name; ignoring", resolved, displayName)
 		return "", false
 	}
 	if resolved == displayName {

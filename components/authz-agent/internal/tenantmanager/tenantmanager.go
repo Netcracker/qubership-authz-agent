@@ -53,8 +53,10 @@ const maxIDLength = 128
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxAnswer = 4096
 
-// ValidID reports whether s has the shape [Lookup] accepts for an ID.
-func ValidID(s string) bool { return id.MatchString(s) }
+// ValidID reports whether s has the shape [Lookup] accepts for an ID: 1 to
+// [maxIDLength] letters, digits, dots, underscores, and hyphens, not dots
+// only, since "." and ".." name a url path itself and its parent.
+func ValidID(s string) bool { return id.MatchString(s) && strings.Trim(s, ".") != "" }
 
 // NotAnID is the [AnswerError.State] of a 200 answer whose body is not an
 // ID.
