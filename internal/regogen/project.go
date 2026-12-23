@@ -100,7 +100,8 @@ type Scope struct {
 	// passes is left to read.
 	Passes []map[string]Resolved
 	// grants holds each pass's values by scope key, which a placeholder of
-	// a filter predicate reads.
+	// a filter predicate reads. A module of [Generate] has no predicate, so
+	// [Module.ReadScope] of one leaves it nil.
 	grants []map[string][]jsonvalue.Value
 	// charge counts n bytes of the records of the pass values against the
 	// memory of the answers of the decision request ([regobuiltins.Charge])

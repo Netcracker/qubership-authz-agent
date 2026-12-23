@@ -124,23 +124,30 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		return failed
 	}
 	grants := read.grants
-	// Besides the decoded body, each pass keeps a grant map with slices of
-	// references to the IDs, and a map with a resolved value for each key the
-	// module reads. Reserve both before expanding the passes. They are
-	// counted apart because Project gives the second back pass by pass.
+	// Besides the decoded body, each pass keeps a map with a resolved value
+	// for each key the module reads, which Project gives back pass by pass.
+	// The module of GenerateFilter also keeps the grant map of each pass,
+	// with its slices of references to the IDs, to render the predicates.
+	// A module of Generate keeps no grants: the slices live only in the pass
+	// maps, and what they take, 16 bytes an ID, is small beside the estimate
+	// of the decoded body. Reserve before expanding the passes.
 	passCost := recordObject + len(refs)*(recordScalar+recordElement)
 	grantCost := 0
-	for _, g := range grants {
-		grantCost += recordObject
-		for _, ids := range g {
-			grantCost += recordElement + recordScalar + 16*len(ids)
+	var kept []map[string][]jsonvalue.Value
+	if m.filter != nil {
+		kept = grants
+		for _, g := range grants {
+			grantCost += recordObject
+			for _, ids := range g {
+				grantCost += recordElement + recordScalar + 16*len(ids)
+			}
 		}
 	}
 	if !regobuiltins.Charge(ctx, len(grants)*passCost+grantCost) {
 		regobuiltins.NoteTooBigRecord(ctx, ScopePIP)
 		return failed
 	}
-	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants,
+	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: kept,
 		passCost: passCost, grantCost: grantCost,
 		charge:  func(n int) bool { return regobuiltins.Charge(ctx, n) },
 		release: func(n int) { regobuiltins.Uncharge(ctx, n) }}

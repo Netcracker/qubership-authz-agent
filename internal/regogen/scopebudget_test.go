@@ -23,6 +23,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // The records of the passes of the permission scope count against the memory
@@ -76,11 +77,11 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 			// each pass after the first is built from the memory the pass
 			// before it gave back
 			need := cost - (passes.Len()-1)*req.Scope.passCost
-			// read, the scope keeps the grants and returns the map of the
-			// last pass; failed, it returns all that ReadScope reserved
+			// read, the input returns the map of the last pass; failed,
+			// the scope returns all that ReadScope reserved
 			left := req.Scope.passCost
 			if tc.wantFails != "" {
-				left = need - tc.short + 3*req.Scope.passCost + req.Scope.grantCost
+				left = need - tc.short + 3*req.Scope.passCost
 			}
 			budgetTest(t, m, req, ctx, pipLog, need, tc.short, tc.bulk, tc.wantFails, left)
 		})
@@ -168,6 +169,42 @@ func drain(ctx context.Context) int {
 		}
 	}
 	return n
+}
+
+// ReadScope reserves the grants of the passes for the module of
+// GenerateFilter alone, whose placeholders read them: for one pass with one
+// key of one ID, a grant map of 256 bytes and 64, 64, and 16 bytes for the
+// key, its list, and the ID.
+func TestReadScope_ReservesTheGrantsForTheFilterAlone(t *testing.T) {
+	h := &regobuiltins.HTTP{Token: own}
+	m, req, _ := scopeRequest(t, nil, h)
+	tree := iterateTree(t, "DENY_UNLESS_PERMIT", "resource.a CONTAINS ANY subject.permissionScope.domain")
+	scope, ok := m.pips(ScopePIP)
+	if !ok {
+		t.Fatalf("the module of scopeRequest declares no %s", ScopePIP)
+	}
+	tree.PIPs = append(tree.PIPs, scope)
+	filter, err := GenerateFilter(tree, table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("GenerateFilter: %v", err)
+	}
+	held := func(m *Module) (int, Resolved) {
+		total := drain(requestContext(h))
+		ctx := requestContext(h)
+		s := m.ReadScope(ctx, &req)
+		return total - drain(ctx), s.key(0, "domain")
+	}
+
+	decision, unread := held(m)
+	withGrants, kept := held(filter)
+
+	if got := withGrants - decision; got != 256+64+64+16 {
+		t.Errorf("ReadScope holds %d bytes more for the filter than for a decision, want %d", got, 256+64+64+16)
+	}
+	if kept.State != spectables.StateValue || unread.State != spectables.StateError {
+		t.Errorf("the key domain of pass 0 = %s for the filter and %s for a decision, want VALUE and ERROR",
+			kept.State, unread.State)
+	}
 }
 
 // ReadScope reserves the maps of the passes before it builds them. Where the

@@ -508,12 +508,19 @@ func TestReadScope_ReusesTheDecodedIDOfACachedCall(t *testing.T) {
 	req := Request{Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
 	read := func() *jsonvalue.Object {
 		s := m.ReadScope(ctx, &req)
-		if len(s.grants) != 1 || len(s.grants[0]["domain"]) != 1 {
-			t.Fatalf("grants = %v, want one domain ID", s.grants)
+		if len(s.Passes) != 1 || len(s.Passes[0]) != 1 {
+			t.Fatalf("Passes = %v, want one pass of one key", s.Passes)
 		}
-		id, ok := s.grants[0]["domain"][0].(*jsonvalue.Object)
+		var ids []jsonvalue.Value
+		for _, v := range s.Passes[0] {
+			ids, _ = v.Value.([]jsonvalue.Value)
+		}
+		if len(ids) != 1 {
+			t.Fatalf("Passes = %v, want one domain ID", s.Passes)
+		}
+		id, ok := ids[0].(*jsonvalue.Object)
 		if !ok {
-			t.Fatalf("domain ID = %T, want a JSON object", s.grants[0]["domain"][0])
+			t.Fatalf("domain ID = %T, want a JSON object", ids[0])
 		}
 		return id
 	}
