@@ -32,7 +32,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -138,12 +137,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	f, err := os.Open(*bundles)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	defer func() { _ = f.Close() }()
 	w := io.Discard
 	if *out != "" {
 		of, err := os.Create(*out)
@@ -168,11 +161,8 @@ func main() {
 	opts := options{tab: tab, known: known, approx: *approx, check: *check}
 	counts := map[string]int{}
 	var total timings
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<30)
-	for sc.Scan() {
-		var b bundle
-		if err := json.Unmarshal(sc.Bytes(), &b); err != nil {
+	for b, err := range corpus.Lines[bundle](*bundles) {
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -182,10 +172,6 @@ func main() {
 			counts[rec.Verdict]++
 			_ = enc.Encode(rec)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
 	}
 	fmt.Printf("%v\n", counts)
 	if total.answered > 0 {
@@ -341,17 +327,9 @@ func toRequest(q request, tenant string) (snapshot.FilterRequest, error) {
 // knownPaths returns the first answer the bundles in file recorded for each
 // path.
 func knownPaths(file string) (map[string][2]any, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
 	out := map[string][2]any{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<30)
-	for sc.Scan() {
-		var b bundle
-		if err := json.Unmarshal(sc.Bytes(), &b); err != nil {
+	for b, err := range corpus.Lines[bundle](file) {
+		if err != nil {
 			return nil, err
 		}
 		for _, q := range b.Requests {
@@ -362,5 +340,5 @@ func knownPaths(file string) (map[string][2]any, error) {
 			}
 		}
 	}
-	return out, sc.Err()
+	return out, nil
 }

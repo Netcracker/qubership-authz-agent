@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -34,6 +36,23 @@ const (
 	denyAll = `{"calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null,
 		"rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null}`
 )
+
+func TestKnownPaths_KeepsTheFirstAnswerOfEachPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundles.jsonl")
+	text := `{"requests": [{"http": {"/a": [200, "first"]}}]}
+{"requests": [{"http": {"/a": [500, "second"], "/b": [200, "b"]}}]}
+`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := knownPaths(path)
+	if want := "map[/a:[200 first] /b:[200 b]]"; err != nil || fmt.Sprint(got) != want {
+		t.Errorf("knownPaths = %v, %v, want %s", got, err, want)
+	}
+	if got, err := knownPaths(t.TempDir()); err == nil {
+		t.Errorf("knownPaths of a directory = %v, <nil>, want an error", got)
+	}
+}
 
 func TestVerdict_ComparesTheAnswerOfTheAgentProfile(t *testing.T) {
 	ok := func(result string) answer { return answer{Status: 200, Result: json.RawMessage(result)} }

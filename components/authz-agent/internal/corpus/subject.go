@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package corpus reads a request of the specification's corpus bundles as
-// the service reads the HTTP request it stands for.
+// Package corpus reads the specification's corpus bundles: the lines of a
+// bundle file, and each recorded request as the service reads the HTTP request
+// it stands for.
 package corpus
 
 import (
