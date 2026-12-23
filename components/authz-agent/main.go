@@ -219,9 +219,16 @@ type surface struct {
 	socket net.Listener
 }
 
-// serveUntilShutdown runs the surfaces until ctx ends and shuts them down,
-// giving each five seconds to finish the requests still in its handlers. It
-// reports whether a surface ended on its own, which is a failed start rather
+// shutdownTimeout is how long a stopping agent waits for the requests still in
+// flight on all surfaces together. ADR-0101 R31 has the agent finish each
+// request that ends within it, and exit within it.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const shutdownTimeout = 10 * time.Second
+
+// serveUntilShutdown runs the surfaces until ctx ends and shuts them down
+// together, so that each stops accepting connections at once and the requests
+// still in the handlers of all of them share [shutdownTimeout]. It reports whether a surface ended on its own, which is a failed start rather
 // than a shutdown; stop ends ctx for the rest of the process when one does.
 func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bool {
 	// A surface that ends on its own cancels the signal context, and the
@@ -241,11 +248,17 @@ func serveUntilShutdown(ctx context.Context, stop func(), surfaces []surface) bo
 		}()
 	}
 	<-ctx.Done()
+	drain, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	var shutdowns sync.WaitGroup
 	for _, s := range surfaces {
-		if err := s.app.ShutdownWithTimeout(5 * time.Second); err != nil {
-			logger.Warnf("shutdown: %v", err)
-		}
+		shutdowns.Go(func() {
+			if err := s.app.ShutdownWithContext(drain); err != nil {
+				logger.Warnf("shutdown: %v", err)
+			}
+		})
 	}
+	shutdowns.Wait()
 	// The shutdown above does nothing for a server still on its way to
 	// Serve, so the sockets are closed as well; one already closed by its
 	// own shutdown returns the error this ignores.

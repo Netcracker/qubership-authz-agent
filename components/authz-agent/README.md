@@ -174,6 +174,10 @@ A bulk request of 50 items, each reading one FILTERED PIP with a request of its 
 caller that gives up and retries adds the calls of its new request to those still waiting. A deadline for the whole
 request is tracked in [issue #372](https://github.com/Netcracker/qubership-authz-agent/issues/372).
 
+An agent that receives `SIGTERM` or `SIGINT` accepts no new connection and exits after at most 10 seconds. It answers
+a request in flight that ends within that time. A request that waits longer, such as the bulk request above, gets no
+answer.
+
 ### The url of a PIP
 
 The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its value
@@ -513,12 +517,13 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Levels of nested lists and objects in a JSON value: the entire body of a check request, the answer of a source, or the groups of the `rsqlPredicate` or `mongodbPredicate` of a rule | 10000 | 400 with the message that lists the rules of a readable body, for a request; the source fails, with the outcome `body`, for an answer; a predicate is refused as one that does not parse | `internal/jsonvalue.MaxDepth` |
 | Levels of nested policy sets, a top-level set being at level 1 | 8 | The tenant is rejected whole: [The depth of policy sets](#the-depth-of-policy-sets) | `internal/policyir.MaxSetDepth` |
 
-**The pull and the default tenant.** These limits bound the work outside a decision request.
+**The pull, the default tenant, and the stop.** These limits bound the work outside a decision request.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Body of one response of the policy source, `policySets` or `pips` | 32 MiB | The pull fails, and every tenant keeps its snapshot: [The size of a policy source response](#the-size-of-a-policy-source-response) | `components/authz-agent/internal/pull.maxSourceBody` |
 | Wait for one response of the policy source | 30 s | The pull fails, and every tenant keeps its snapshot | `components/authz-agent/internal/pull.DefaultHTTPTimeout` |
+| Time a stopping agent waits for the requests in flight, on both ports together | 10 s | The connection of a request still running is closed without an answer: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent.shutdownTimeout` |
 | Wait for one lookup of `AUTHZ_DEFAULT_TENANT` in tenant-manager | 10 s | The lookup fails and is retried, and `/ready` answers 503 until one succeeds | `components/authz-agent.defaultTenantLookupTimeout` |
 | Answer of tenant-manager that the lookup of `AUTHZ_DEFAULT_TENANT` reads | 4096 bytes | The rest is not read, so the answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxAnswer` |
 | Tenant ID that tenant-manager answers to the lookup of `AUTHZ_DEFAULT_TENANT` | 128 bytes | The answer is not a tenant ID, and `/ready` answers 503 until a lookup succeeds | `components/authz-agent/internal/tenantmanager.maxIDLength` |

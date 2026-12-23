@@ -30,6 +30,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -422,17 +423,18 @@ func TestLogStop_RaisesOnlyTheLevelFatal(t *testing.T) {
 }
 
 // TestServeUntilShutdown_WaitsForARequestInItsHandler: the shutdown gives a
-// handler still running five seconds to return, so a rolling restart does not
-// cut off a check that finishes within them.
+// handler still running ten seconds to return, the time ADR-0101 R31 sets, so
+// a rolling restart does not cut off a check that waits for slow PIPs.
 func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
+	t.Parallel()
 	var finished atomic.Bool
 	handling := make(chan struct{})
 	app := fiber.New()
 	app.Get("/slow", func(c *fiber.Ctx) error {
 		close(handling)
-		// Still in the handler when the shutdown starts, as a bulk check of
-		// 1000 resources or one waiting on a PIP would be.
-		time.Sleep(200 * time.Millisecond)
+		// Still in the handler when the shutdown starts, as a check that
+		// waits for four PIP calls in turn would be.
+		time.Sleep(7 * time.Second)
 		finished.Store(true)
 		return c.SendString("ok")
 	})
@@ -448,9 +450,11 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 	go func() {
 		defer close(requested)
 		resp, err := http.Get("http://" + socket.Addr().String() + "/slow")
-		if err == nil {
-			_ = resp.Body.Close()
+		if err != nil {
+			t.Errorf("GET /slow: %v", err)
+			return
 		}
+		_ = resp.Body.Close()
 	}()
 
 	<-handling
@@ -463,10 +467,58 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 		if !finished.Load() {
 			t.Error("serveUntilShutdown returned with the request still in its handler")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serveUntilShutdown has not returned ten seconds after the shutdown")
+	case <-time.After(13 * time.Second):
+		t.Fatal("serveUntilShutdown has not returned thirteen seconds after the shutdown")
 	}
 	<-requested
+}
+
+// The surfaces share the ten seconds: one that waits for its own ten after the
+// other's would keep the process for twenty.
+func TestServeUntilShutdown_ReturnsAfterTenSecondsWithARequestHangingOnEachSurface(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var handling sync.WaitGroup
+	var surfaces []surface
+	var urls []string
+	for _, name := range []string{"public", "internal"} {
+		app := fiber.New()
+		handling.Add(1)
+		app.Get("/stuck", func(c *fiber.Ctx) error {
+			handling.Done()
+			<-release
+			return nil
+		})
+		socket, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		surfaces = append(surfaces, surface{name, app, socket})
+		urls = append(urls, "http://"+socket.Addr().String()+"/stuck")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() { done <- serveUntilShutdown(ctx, cancel, surfaces) }()
+	var requests sync.WaitGroup
+	for _, url := range urls {
+		requests.Go(func() {
+			if resp, err := http.Get(url); err == nil {
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	// runs after the check: the handlers return and the clients finish
+	defer requests.Wait()
+	defer close(release)
+
+	handling.Wait()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(13 * time.Second):
+		t.Fatal("serveUntilShutdown has not returned thirteen seconds after the shutdown")
+	}
 }
 
 // freeAddress returns a loopback address that no socket holds when it
