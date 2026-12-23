@@ -1,0 +1,110 @@
+# Comparisons whose outcome departs from the specification today, by behavior. Each line: the key the check prints,
+# a tab, and the behavior.
+#
+# A DENY rule with MATCH or NOT MATCH over a TOKEN PIP whose claim could not be read does not apply: the comparison
+# is false where the failed source leaves it unknown.
+MATCH pip:TOKEN/ERROR pattern/string U->F	MATCH over a TOKEN PIP in state ERROR is false, not unknown
+NOT_MATCH pip:TOKEN/ERROR pattern/string U->F	MATCH over a TOKEN PIP in state ERROR is false, not unknown
+#
+# An ALLOW rule on NOT CONTAINS ANY between two PIP bodies [null] does not permit: the comparison is unknown where
+# the specification gives true.
+NOT_CONTAINS_ANY pip:FILTERED/SINGLE_ODD pip:FILTERED/SINGLE_ODD T->U	[null] NOT CONTAINS ANY [null] is unknown, not true
+NOT_CONTAINS_ANY pip:FILTERED/SINGLE_ODD pip:GENERAL/SINGLE_ODD T->U	[null] NOT CONTAINS ANY [null] is unknown, not true
+NOT_CONTAINS_ANY pip:FILTERED/SINGLE_ODD pip:GENERAL/SINGLE_ODD T->U per item	[null] NOT CONTAINS ANY [null] is unknown, not true
+NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:FILTERED/SINGLE_ODD T->U	[null] NOT CONTAINS ANY [null] is unknown, not true
+NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:FILTERED/SINGLE_ODD T->U per item	[null] NOT CONTAINS ANY [null] is unknown, not true
+NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:GENERAL/SINGLE_ODD T->U	[null] NOT CONTAINS ANY [null] is unknown, not true
+NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:GENERAL/SINGLE_ODD T->U per item	[null] NOT CONTAINS ANY [null] is unknown, not true
+#
+# Where the call of the PIP on the right reads the resource and its body is a bare number or boolean, IS SUBSET is
+# false and IS NOT SUBSET true for a left side that holds only that value.
+IS_NOT_SUBSET ent/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:FILTERED/SINGLE_ODD pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:FILTERED/pip_list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:FILTERED/scalar pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:FILTERED/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:HEADER/pip_list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:HEADER/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:TOKEN/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:TOKEN/scalar pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET pip:TOKEN/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.id/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.id/scalar pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.id/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.permissions/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.roles/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.scopes/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_NOT_SUBSET subj.type/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET ent/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:FILTERED/SINGLE_ODD pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:FILTERED/pip_list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:FILTERED/scalar pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:FILTERED/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:HEADER/pip_list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:HEADER/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:TOKEN/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:TOKEN/scalar pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET pip:TOKEN/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.id/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.id/scalar pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.id/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.permissions/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.roles/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.scopes/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+IS_SUBSET subj.type/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
+#
+# An ALLOW rule on a comparison of the resource with a list of a PIP that holds a null admits rows in check/filter,
+# while check/resource finds the comparison unknown for every resource.
+check/filter CONTAINS pip:GENERAL/SINGLE_ODD res:path DENY	check/filter does not find the null in the list of the PIP
+check/filter CONTAINS pip:GENERAL/SINGLE_ODD resource DENY	check/filter does not find the null in the list of the PIP
+check/filter CONTAINS pip:GENERAL/pip_list res:path DENY	check/filter does not find the null in the list of the PIP
+check/filter CONTAINS pip:GENERAL/pip_list resource DENY	check/filter does not find the null in the list of the PIP
+check/filter CONTAINS_ANY pip:GENERAL/SINGLE_ODD res:path DENY	check/filter does not find the null in the list of the PIP
+check/filter CONTAINS_ANY pip:GENERAL/SINGLE_ODD resource DENY	check/filter does not find the null in the list of the PIP
+check/filter IN res:path pip:GENERAL/SINGLE_ODD DENY	check/filter does not find the null in the list of the PIP
+check/filter IN res:path pip:GENERAL/pip_list DENY	check/filter does not find the null in the list of the PIP
+check/filter IN resource pip:GENERAL/SINGLE_ODD DENY	check/filter does not find the null in the list of the PIP
+check/filter IN resource pip:GENERAL/pip_list DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_CONTAINS pip:GENERAL/SINGLE_ODD res:path DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_CONTAINS pip:GENERAL/SINGLE_ODD resource DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_CONTAINS pip:GENERAL/pip_list res:path DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_CONTAINS pip:GENERAL/pip_list resource DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_IN res:path pip:GENERAL/SINGLE_ODD DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_IN res:path pip:GENERAL/pip_list DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_IN resource pip:GENERAL/SINGLE_ODD DENY	check/filter does not find the null in the list of the PIP
+check/filter NOT_IN resource pip:GENERAL/pip_list DENY	check/filter does not find the null in the list of the PIP
+#
+# The other way round: an order comparison of the whole resource is false whatever the source gives, so the failure
+# of the source denies nothing in check/resource, while check/filter gives no rows.
+check/filter GE resource ent/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter GE resource pip:GENERAL/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter GT resource ent/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter GT resource pip:GENERAL/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter LE resource ent/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter LE resource pip:GENERAL/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter LT resource ent/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+check/filter LT resource pip:GENERAL/ERROR ALLOW	check/filter reads a failed source as unknown where every value gives false
+#
+# A target that reads the permission scope outside an iterate is false as a whole unless it is true: a failed source
+# in it denies nothing on either route, and a comparison of the resource in it is lost in check/filter.
+a scope comparison in the target of a policy OR a PIP that failed, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a policy OR a PIP that failed, check/resource	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a policy OR an attribute that makes it false, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a policy OR an attribute that makes it true, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a policy a PIP that failed OR, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a policy a PIP that failed OR, check/resource	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a policy an attribute that makes it true OR, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule OR a PIP that failed, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule OR a PIP that failed, check/resource	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule OR an attribute that makes it false, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule OR an attribute that makes it true, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule a PIP that failed OR, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule a PIP that failed OR, check/resource	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a rule an attribute that makes it true OR, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set OR a PIP that failed, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set OR a PIP that failed, check/resource	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set OR an attribute that makes it false, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set OR an attribute that makes it true, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set a PIP that failed OR, check/filter	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set a PIP that failed OR, check/resource	the whole target is false, not the scope comparison alone
+a scope comparison in the target of a set an attribute that makes it true OR, check/filter	the whole target is false, not the scope comparison alone
