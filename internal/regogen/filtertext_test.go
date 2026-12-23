@@ -142,7 +142,7 @@ func TestAMongoDBTextNestedTooDeeplyIsWrappedInNorWhole(t *testing.T) {
 }
 
 func sqlLeaf(text string) *fexpr {
-	return &fexpr{kind: "leaf", term: &fterm{key: text, text: map[policyir.Dialect][]string{policyir.DialectSQL: {text}}}}
+	return textLeaf(text, policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{policyir.DialectSQL: text})})
 }
 
 // An SQL line comment, -- or the # of MySQL, runs to the end of its line, so
@@ -198,9 +198,9 @@ func TestTheBracesOfAMongoDBPredicateFollowThePlaceholdersOfItsTemplate(t *testi
 		{"an unclosed placeholder", `"a": "${subject.id"`, `{"a": "q"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			term := &fterm{template: map[policyir.Dialect]string{policyir.DialectMongoDB: tc.template}}
-			if got := braceMongo(term, `"a": "q"`); got != tc.want {
-				t.Errorf("braceMongo(template %s, %s) = %s, want %s", tc.template, `"a": "q"`, got, tc.want)
+			open, closing := mongoBraces(policyir.NewPredicateTemplate(tc.template))
+			if got := open + `"a": "q"` + closing; got != tc.want {
+				t.Errorf("the braces of %s around %s = %s, want %s", tc.template, `"a": "q"`, got, tc.want)
 			}
 		})
 	}

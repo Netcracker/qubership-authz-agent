@@ -70,7 +70,7 @@ type fnode struct {
 	// a rule
 	cond   status
 	effect string
-	preds  policyir.Predicates
+	tmpl   *predTemplate // nil where the rule has no predicate
 	ruleID string
 
 	// a simplified group: one part per operation, each a top-level node
@@ -86,10 +86,6 @@ type fnode struct {
 	// passKids are the children not marked passFree, the only ones whose result
 	// differs from one pass to the next.
 	passKids []*fnode
-	// predReadsPass, of a rule with a predicate, is set where a placeholder
-	// of the predicate reads the pass; where it is not, the predicate renders
-	// alike in every pass but for the custom key of the rule.
-	predReadsPass bool
 }
 
 // fsimp is a simplified policy: match is its resource type, operation, and
@@ -98,7 +94,7 @@ type fsimp struct {
 	match, cond status
 	op          string
 	id          string
-	preds       policyir.Predicates
+	tmpl        *predTemplate
 }
 
 // filterPlan is the tree of the filter in the order of the export.
@@ -122,6 +118,7 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	}
 	g.filter = true
 	fg := &filterGen{g: g, t: map[string]dnf{}, f: map[string]dnf{}}
+	fg.templates = templates{}
 	plan := &filterPlan{approx: opt.FirstApproximation}
 	labels := newSetLabels(tree)
 	for _, sg := range tree.Simplified {
@@ -164,6 +161,7 @@ type filterGen struct {
 	order []string
 	// inIterate marks the keys recorded inside an iterate.
 	inIterate map[string]bool
+	templates templates
 }
 
 // status records the clauses where condition c, under the ancestors' targets
@@ -225,7 +223,7 @@ func (fg *filterGen) simplified(n *node, sg *policyir.SimplifiedGroup) []*fnode 
 			alts = append(alts, conj(k.match, r))
 		}
 		alts = union(alts)
-		fs := fsimp{op: p.Operation, id: p.ID, preds: p.Predicates,
+		fs := fsimp{op: p.Operation, id: p.ID, tmpl: fg.templates.of(p.Predicates),
 			match: fg.dnfStatus(fmt.Sprintf("%s.m%d", n.id, i), alts),
 			cond:  fg.condStatus(fmt.Sprintf("%s.c%d", n.id, i), alts, k.c)}
 		part, ok := parts[p.Operation]
@@ -304,7 +302,7 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 		r := p.Rules[j]
 		// the filter reads a rule's condition only where its target is not
 		// false
-		rule := &fnode{kind: kindRule, effect: k.effect, preds: r.Predicates, ruleID: r.ID,
+		rule := &fnode{kind: kindRule, effect: k.effect, tmpl: fg.templates.of(r.Predicates), ruleID: r.ID,
 			tgt:  fg.status(k.id+".t", inner, k.tgt),
 			cond: fg.condStatus(k.id+".c", fg.g.product(inner, k.tgt.notF()), k.cond)}
 		rule.vetoes = k.cond.fails
@@ -316,13 +314,9 @@ func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 
 // readsPassBelow reports whether the pass of an iterate above n may change
 // what n gives. It sets [fnode.passFree] of n and of every node below it to
-// the opposite, [fnode.passKids] to the children for which it reports true, and
-// [fnode.predReadsPass] of each rule with a predicate.
+// the opposite, and [fnode.passKids] to the children for which it reports true.
 func readsPassBelow(n *fnode, perPass map[string]bool) bool {
-	own := n.kind == kindRule && hasPredicate(n.preds)
-	if own {
-		n.predReadsPass = predicateReadsPass(n.preds)
-	}
+	own := n.tmpl != nil
 	for _, s := range []status{n.tgt, n.cond} {
 		own = own || perPass[s.key]
 		for _, grp := range s.leaves {
@@ -590,23 +584,3 @@ func (fg *filterGen) passKeys() map[string]bool {
 // readsScopeKey reports whether the placeholder name reads a key of the
 // permission scope, whose value differs from one pass to the next.
 func readsScopeKey(name string) bool { return strings.HasPrefix(name, "subject.permissionScope.") }
-
-// predicateReadsPass reports whether a placeholder of preds, in a text or a
-// parameter of the custom predicate, reads a key of the permission scope.
-func predicateReadsPass(preds policyir.Predicates) bool {
-	reads := false
-	for _, text := range preds.Text {
-		_, _ = fillTemplate(text, func(name string) (string, error) {
-			reads = reads || readsScopeKey(name)
-			return "", nil
-		})
-	}
-	if c := preds.Custom; c != nil {
-		for _, raw := range c.Params {
-			if word, _, err := paramWord(raw); err == nil && readsScopeKey(word) {
-				reads = true
-			}
-		}
-	}
-	return reads
-}

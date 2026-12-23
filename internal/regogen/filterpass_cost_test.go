@@ -97,19 +97,6 @@ func filterActOf(t *testing.T, sets string, goOnly bool) func(passes int) func()
 	}
 }
 
-// docSet is a set of resource type doc with algorithm alg, the fields of
-// fields, and the policies policies.
-func docSet(id, alg, fields string, policies []string) string {
-	return fmt.Sprintf(`{"policySetId": %q, "status": "ACTIVE", "target": "resourceType == 'doc'",
-		"combiningAlgorithm": %q, "tenantId": "t1", %s "policies": [%s]}`, id, alg, fields, strings.Join(policies, ","))
-}
-
-// onePolicy is policy id with algorithm alg and the rules rules.
-func onePolicy(id, alg string, rules ...string) string {
-	return fmt.Sprintf(`{"policyId": %q, "target": "true", "combiningAlgorithm": %q, "tenantId": "t1", "rules": [%s]}`,
-		id, alg, strings.Join(rules, ","))
-}
-
 // The groups of the answer are united once each, so a filter over an iterate
 // whose rule writes its predicate in every pass costs in proportion to the
 // passes, whether the passes allow the rows of the predicate or deny them.

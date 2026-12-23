@@ -54,7 +54,7 @@ func validParts() parts {
 					ID: "r1", Effect: EffectAllow,
 					Target:     one(PlaceRuleTarget, readOp),
 					Condition:  one(PlaceRuleCondition, Compare{Op: OpEQ, Left: PassValue{Var: "v", Key: "region"}, Right: String{Value: "eu"}}),
-					Predicates: Predicates{Text: map[Dialect]string{DialectRSQL: "region==eu"}},
+					Predicates: Predicates{Text: map[Dialect]PredicateTemplate{DialectRSQL: NewPredicateTemplate("region==eu")}},
 				}},
 			}},
 			Sets: []*PolicySet{{ID: "s2", Target: one(PlaceSetTarget, Compare{Op: OpIsNotNull, Left: PassValue{Var: "v", Key: "k"}})}},
@@ -123,7 +123,7 @@ func TestNewTreeRejects(t *testing.T) {
 		{"an unknown policy algorithm", func(p *parts) { p.sets[0].Policies[0].Algorithm = "FIRST_APPLICABLE" },
 			`policy "p1"`},
 		{"an unknown effect", func(p *parts) { p.rule().Effect = "PERMIT" }, `rule "r1"`},
-		{"an unknown dialect", func(p *parts) { p.rule().Predicates.Text["clang"] = "x" }, `rule "r1"`},
+		{"an unknown dialect", func(p *parts) { p.rule().Predicates.Text["clang"] = NewPredicateTemplate("x") }, `rule "r1"`},
 		{"a set that always fails with a policy", func(p *parts) {
 			p.sets[0].Sets[0].AlwaysFails = "foreach"
 			p.sets[0].Sets[0].Policies = []*Policy{{ID: "p9"}}
@@ -150,7 +150,7 @@ func TestNewTreeRejects(t *testing.T) {
 		}, `simplified "d"/"c"/"uri" > policy "sp1" > condition`},
 		{"an iterate with an unknown algorithm", func(p *parts) { p.sets[0].Iterate.Algorithm = "FIRST_APPLICABLE" }, `set "s1"`},
 		{"an unknown dialect on a simplified policy", func(p *parts) {
-			p.simplified[0].Policies[0].Predicates.Text = map[Dialect]string{"clang": "x"}
+			p.simplified[0].Policies[0].Predicates.Text = map[Dialect]PredicateTemplate{"clang": NewPredicateTemplate("x")}
 		}, `simplified "d"/"c"/"uri" > policy "sp1"`},
 		{"a nil top-level set", func(p *parts) { p.sets = append(p.sets, nil) }, `set 1: nil`},
 		{"a nil simplified group", func(p *parts) { p.simplified = append(p.simplified, nil) }, `simplified group 1`},
@@ -176,9 +176,9 @@ func TestNewTreeRejects(t *testing.T) {
 		{"a request attribute that is not JSON", func(p *parts) {
 			p.pips[0].RequestAttributes = map[string]string{"id": "${subject.id}"}
 		}, `pip "subject.region": requestAttributes "id"`},
-		{"a customPredicate param that is not JSON", func(p *parts) {
-			p.rule().Predicates.Custom = &CustomPredicate{Predicate: "own", Params: map[string]string{"a": "1, \"b\": 2"}}
-		}, `rule "r1": customPredicate param "a": "1, \"b\": 2" is not JSON: `},
+		{"a customPredicate param without a value", func(p *parts) {
+			p.rule().Predicates.Custom = &CustomPredicate{Predicate: "own", Params: map[string]Param{"a": {}}}
+		}, `rule "r1": customPredicate param "a" has no value`},
 		{"a cacheable that is not JSON", func(p *parts) { p.pips[0].Cacheable = "yes" },
 			`pip "subject.region": cacheable: "yes" is not JSON: `},
 		{"a cachePeriod that is not compact JSON", func(p *parts) { p.pips[0].CachePeriod = " 5" },
@@ -252,7 +252,7 @@ func TestNewTreeCutsTheTextsItQuotes(t *testing.T) {
 		{"a long unknown set algorithm", func(p *parts) { p.sets[0].Algorithm = Algorithm(long) }},
 		{"a long unknown effect", func(p *parts) { p.rule().Effect = Effect(long) }},
 		{"a long customPredicate param", func(p *parts) {
-			p.rule().Predicates.Custom = &CustomPredicate{Predicate: "own", Params: map[string]string{long: long}}
+			p.rule().Predicates.Custom = &CustomPredicate{Predicate: "own", Params: map[string]Param{long: {}}}
 		}},
 	}
 	for _, tc := range cases {

@@ -50,7 +50,7 @@ func TestV3RoundTripThroughTheServiceReader(t *testing.T) {
 	for _, g := range tree.Simplified {
 		for _, p := range g.Policies {
 			got = append(got, g.Component+" "+g.ResourceType+" "+p.Operation+" "+strings.Join(p.Roles, ",")+
-				" | "+format(p.Condition)+" | rsql="+p.Predicates.Text[policyir.DialectRSQL])
+				" | "+format(p.Condition)+" | rsql="+p.Predicates.Text[policyir.DialectRSQL].Text())
 		}
 	}
 	slices.Sort(got)

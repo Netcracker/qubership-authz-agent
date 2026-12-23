@@ -38,8 +38,8 @@ func everyKindTree(t *testing.T) *Tree {
 			ID: "sp1", Frontend: true, Operation: "ALL", Roles: []string{"admin", "viewer"},
 			Condition: one(PlaceSimplified, IsM2M{}, Const{Value: false}),
 			Predicates: Predicates{
-				Text:   map[Dialect]string{DialectQueryDSL: "q", DialectRSQL: "r"},
-				Custom: &CustomPredicate{Predicate: "byOwner", Params: map[string]string{"y": "null", "x": `"subject.id"`}},
+				Text:   map[Dialect]PredicateTemplate{DialectQueryDSL: NewPredicateTemplate("q"), DialectRSQL: NewPredicateTemplate("r")},
+				Custom: &CustomPredicate{Predicate: "byOwner", Params: map[string]Param{"y": param("null"), "x": param(`"subject.id"`)}},
 			},
 		}},
 	}}
@@ -73,8 +73,8 @@ func everyKindTree(t *testing.T) *Tree {
 								Unsupported{Form: FormJSONPath, Text: "x.y"},
 							},
 						}},
-						Predicates: Predicates{Text: map[Dialect]string{
-							DialectMongoDB: `{"r": 1}`, DialectSQL: "r = 1", DialectRSQL: "r==1",
+						Predicates: Predicates{Text: map[Dialect]PredicateTemplate{
+							DialectMongoDB: NewPredicateTemplate(`{"r": 1}`), DialectSQL: NewPredicateTemplate("r = 1"), DialectRSQL: NewPredicateTemplate("r==1"),
 						}},
 					},
 					{ID: "r2", Effect: EffectAbsent, Frontend: true},
@@ -182,4 +182,12 @@ func TestFormatConditionBriefKeepsOnlyARawTokenThatDiffersFromTheItems(t *testin
 			}
 		})
 	}
+}
+
+func param(text string) Param {
+	p, err := NewParam(text)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }

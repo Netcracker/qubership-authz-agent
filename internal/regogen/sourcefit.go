@@ -17,7 +17,6 @@ package regogen
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -545,7 +544,7 @@ func (g *gen) readScope(set string) {
 // predicateSources checks the sources that the filter predicates of the tree
 // read, by a placeholder of a template or by the first word of a parameter of
 // a customPredicate, as [substituter] reads them ([gen.readPlaceholder]), and
-// each parameter of a customPredicate as [paramWord] reads it: a parameter
+// each parameter of a customPredicate as [policyir.NewParam] reads it: a parameter
 // that fails the filter wherever its rule is reached is a [Failure] of the
 // policy, which names the rule and the parameter. Its failures go under the
 // innermost set of the predicate, a simplified group's for a simplified
@@ -563,10 +562,11 @@ func (g *gen) predicateSources() []Rejection {
 			}
 		}
 		for _, d := range slices.Sorted(maps.Keys(p.Text)) {
-			_, _ = fillTemplate(p.Text[d], func(name string) (string, error) {
-				read(name)
-				return "", nil
-			})
+			for _, x := range p.Text[d].Parts() {
+				if x.Placeholder != "" {
+					read(x.Placeholder)
+				}
+			}
 		}
 		if p.Custom == nil {
 			return
@@ -576,14 +576,13 @@ func (g *gen) predicateSources() []Rejection {
 			of = policyir.Textf(" of rule %s", at.Rule)
 		}
 		for _, k := range slices.Sorted(maps.Keys(p.Custom.Params)) {
-			word, _, err := paramWord(p.Custom.Params[k])
-			var pf paramFault
+			x := p.Custom.Params[k]
 			switch {
-			case errors.As(err, &pf):
+			case x.Fault() != "":
 				g.fail(Failure{Set: policyir.Clip(at.Set), Policy: policyir.Clip(at.Policy), Filter: true,
-					Reason: policyir.Textf("the customPredicate parameter %s%s %s", k, of, string(pf))})
-			case word != "":
-				read(word)
+					Reason: policyir.Textf("the customPredicate parameter %s%s %s", k, of, x.Fault())})
+			case x.Placeholder() != "":
+				read(x.Placeholder())
 			}
 		}
 	})

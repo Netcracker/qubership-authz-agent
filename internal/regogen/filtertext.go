@@ -17,7 +17,6 @@ package regogen
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -36,30 +35,24 @@ type fexpr struct {
 	kind  string
 	term  *fterm
 	parts []*fexpr
-	// k caches [fexpr.key]; the parts of a node never change once it is
-	// built.
-	k string
+	// k caches [fexpr.key] and can [fexpr.canWrite], for each output 0 where
+	// it is not known, 1 where it holds, and -1 where it does not; the parts of
+	// a node never change once it is built.
+	k   string
+	can [len(outputs)]int8
 }
 
-// fterm is the predicate of one rule with its placeholders substituted.
+// fterm is the predicate of one rule on one request: its template and the
+// values the template reads, which sub gives. Its text is written only into the
+// answer ([filterAnswer]).
 type fterm struct {
 	// key names the rule in customFilterCondition.
-	key string
-	// text holds the pieces of each substituted predicate. Negation of an
-	// RSQL or MongoDB predicate uses its original template and the text
-	// each placeholder became.
-	text     map[policyir.Dialect][]string
-	template map[policyir.Dialect]string
-	subst    map[policyir.Dialect]map[string]string
-	custom   *customTerm
-	variant  int
-}
-
-// customTerm is a customPredicate with its parameters resolved.
-type customTerm struct {
-	Predicate string
-	// Params holds each parameter's JSON value by name.
-	Params map[string]jsonvalue.Value
+	key  string
+	tmpl *predTemplate
+	// pass is the first pass of an iterate that gives the scope keys of tmpl
+	// the values this one does, -1 where tmpl reads none.
+	pass int
+	sub  *substituter
 }
 
 func hasPredicate(p policyir.Predicates) bool { return len(p.Text) > 0 || p.Custom != nil }
@@ -74,84 +67,26 @@ func orOf(terms []*fexpr) *fexpr {
 
 // key identifies x by its structure and its predicates: two expressions have
 // the same key where they have the same kind and their parts, in order, the
-// same keys. It is a digest of fixed length, computed once per node, so the
+// same keys. A leaf is its template, its pass, and its rule. The key of any other
+// node is a digest of fixed length, computed once per node, so the
 // cost of the keys follows the nodes of an expression rather than the tree
 // its shared parts unfold to.
 func (x *fexpr) key() string {
 	if x.k != "" {
 		return x.k
 	}
+	if x.kind == "leaf" {
+		x.k = fmt.Sprintf("%x %d %s", x.term.tmpl.key, x.term.pass, x.term.key)
+		return x.k
+	}
 	h := sha256.New()
 	h.Write([]byte(x.kind))
-	if x.kind == "leaf" {
-		h.Write([]byte(strconv.Itoa(x.term.variant)))
-		h.Write([]byte{0})
-		h.Write([]byte(x.term.key))
-	}
 	for _, p := range x.parts {
-		h.Write([]byte(p.key()))
+		k := p.key()
+		h.Write([]byte(strconv.Itoa(len(k)) + ":" + k))
 	}
 	x.k = string(h.Sum(nil))
 	return x.k
-}
-
-// Rule IDs are unique only within a policy. Compare the substituted texts
-// only when two rules use the same key. The keys of separate passes already
-// distinguish them, even if they share a large substitution.
-type termVariants struct {
-	first *fterm
-	ids   map[[sha256.Size]byte]int
-}
-
-func (s *substituter) leaf(t *fterm) *fexpr {
-	if s.terms == nil {
-		s.terms = map[string]*termVariants{}
-	}
-	v := s.terms[t.key]
-	if v == nil {
-		t.variant = 0
-		s.terms[t.key] = &termVariants{first: t}
-	} else {
-		if v.ids == nil {
-			v.ids = map[[sha256.Size]byte]int{v.first.digest(): 0}
-		}
-		key := t.digest()
-		id, ok := v.ids[key]
-		if !ok {
-			id = len(v.ids)
-			v.ids[key] = id
-		}
-		t.variant = id
-	}
-	return &fexpr{kind: "leaf", term: t}
-}
-
-func (t *fterm) digest() [sha256.Size]byte {
-	h := sha256.New()
-	for _, d := range sortedKeys(t.text) {
-		sum := sha256.Sum256([]byte(strings.Join(t.text[d], "")))
-		h.Write([]byte(d))
-		h.Write([]byte{0})
-		h.Write(sum[:])
-	}
-	if c := t.custom; c != nil {
-		// Hash each parameter on its own. Several parameters can refer to
-		// the same value, so the whole object can be much larger than it.
-		writeField := func(s string) {
-			h.Write([]byte(strconv.Itoa(len(s))))
-			h.Write([]byte{':'})
-			h.Write([]byte(s))
-		}
-		writeField(c.Predicate)
-		for _, name := range sortedKeys(c.Params) {
-			sum := sha256.Sum256([]byte(jsonvalue.Encode(c.Params[name])))
-			writeField(name)
-			h.Write(sum[:])
-		}
-	}
-	var sum [sha256.Size]byte
-	h.Sum(sum[:0])
-	return sum
 }
 
 // distinct returns xs without the repeats of an expression.
@@ -237,111 +172,174 @@ var filterFields = []struct {
 	{policyir.DialectSQL, "sqlFilterCondition"},
 }
 
-// render returns the text of x in dialect d, and false where x has none: an
-// OR keeps the parts that have the dialect, which only drops rows, and an AND
-// needs every part, since an operand left out would add rows the others
-// exclude.
-func render(x *fexpr, d policyir.Dialect) (string, bool, error) {
+// outputs are what a predicate may be written in: the dialects of
+// [filterFields], and "" for customFilterCondition.
+var outputs = [...]policyir.Dialect{policyir.DialectQueryDSL, policyir.DialectMongoDB, policyir.DialectRSQL,
+	policyir.DialectSQL, ""}
+
+// canWrite reports whether x can be written in d, "" for
+// customFilterCondition, without writing it: an OR keeps the parts that can,
+// which only drops rows, and an AND needs every part, since an operand left out
+// would add rows the others exclude.
+func (x *fexpr) canWrite(d policyir.Dialect) bool {
+	at := &x.can[slices.Index(outputs[:], d)]
+	if *at == 0 {
+		*at = -1
+		if x.canWriteParts(d) {
+			*at = 1
+		}
+	}
+	return *at > 0
+}
+
+func (x *fexpr) canWriteParts(d policyir.Dialect) bool {
 	switch x.kind {
-	case "grp":
-		return renderGroups(x.parts, d)
 	case "leaf":
-		parts, ok := x.term.text[d]
-		if !ok {
-			return "", false, nil
-		}
-		t := strings.Join(parts, "")
-		if d == policyir.DialectMongoDB {
-			open, close := mongoBraces(x.term)
-			return filterTextWriter(d).group(open, t, close).result()
-		}
-		return t, true, nil
+		return x.term.canWrite(d, false)
 	case "not":
-		leaf := x.parts[0].term
-		parts, ok := leaf.text[d]
-		if !ok {
-			return "", false, nil
-		}
-		switch d {
-		case policyir.DialectRSQL:
-			return negateRSQLTerm(leaf)
-		case policyir.DialectSQL:
-			return filterTextWriter(d).group("NOT (", strings.Join(parts, ""), ")").result()
-		case policyir.DialectQueryDSL:
-			return filterTextWriter(d).group("(", strings.Join(parts, ""), ").not()").result()
-		}
-		return negateMongoLeaf(leaf)
+		return x.parts[0].term.canWrite(d, true)
+	case "and":
+		return !slices.ContainsFunc(x.parts, func(p *fexpr) bool { return !p.canWrite(d) })
 	}
-	type part struct {
-		x    *fexpr
-		text string
+	return slices.ContainsFunc(x.parts, func(p *fexpr) bool { return p.canWrite(d) })
+}
+
+func (t *fterm) canWrite(d policyir.Dialect, neg bool) bool {
+	if d == "" {
+		return t.tmpl.custom != nil
 	}
-	var parts []part
-	left := maxFilterBytes
-	for i, p := range x.parts {
-		t, ok, err := render(p, d)
-		if err != nil || ok && len(t) > left {
-			// A later operand may leave this AND without the dialect.
-			// Check that without writing any more text.
-			if x.kind == "and" {
-				for _, rest := range x.parts[i+1:] {
-					if !rest.canWrite(func(t *fterm, neg bool) bool { return t.hasDialect(d, neg) }) {
-						return "", false, nil
-					}
-				}
-			}
-			return "", false, errFilterTooLong
-		}
-		if !ok {
-			if x.kind == "and" {
-				return "", false, nil
-			}
-			continue
-		}
-		left -= len(t)
-		parts = append(parts, part{p, t})
-	}
-	switch len(parts) {
-	case 0:
+	return t.tmpl.hasDialect(d, neg)
+}
+
+// render returns the text of x in dialect d, and false where x has none.
+func render(x *fexpr, d policyir.Dialect) (string, bool, error) {
+	if !x.canWrite(d) {
 		return "", false, nil
-	case 1:
-		return parts[0].text, true, nil
 	}
 	w := filterTextWriter(d)
-	switch d {
-	case policyir.DialectRSQL, policyir.DialectSQL:
-		sep := map[bool]string{true: ",", false: ";"}[x.kind == "or"]
-		if d == policyir.DialectSQL {
-			sep = map[bool]string{true: " OR ", false: " AND "}[x.kind == "or"]
+	w.expr(x)
+	return w.result()
+}
+
+// expr writes x, which can be written in the dialect. It stops where the text
+// passes its limit.
+func (w *dialectText) expr(x *fexpr) {
+	if w.overflow {
+		return
+	}
+	var parts []*fexpr
+	for _, p := range x.parts {
+		if p.canWrite(w.d) {
+			parts = append(parts, p)
 		}
+	}
+	switch {
+	case x.kind == "leaf" || x.kind == "not":
+		w.text(w.leaf(x))
+		return
+	case len(parts) == 1:
+		w.expr(parts[0])
+		return
+	case w.d == policyir.DialectMongoDB:
+		op, sep := x.kind, ", "
+		if op == "grp" {
+			op, sep = "or", ","
+		}
+		w.syntax(`{ "$` + op + `": [ `)
 		for i, p := range parts {
 			if i > 0 {
 				w.syntax(sep)
 			}
-			if (p.x.kind == "or" || p.x.kind == "and" || p.x.kind == "grp") && p.x.kind != x.kind ||
-				x.kind == "and" && mayBeOr(d, p.text) {
-				w.group("(", p.text, ")")
-			} else {
-				w.text(p.text)
-			}
-		}
-	case policyir.DialectQueryDSL:
-		m := map[bool]string{true: ".or(", false: ".and("}[x.kind == "or"]
-		w.group("(", parts[0].text, ")")
-		for _, p := range parts[1:] {
-			w.group(m, p.text, ")")
-		}
-	default:
-		w.syntax(`{ "$` + x.kind + `": [ `)
-		for i, p := range parts {
-			if i > 0 {
-				w.syntax(", ")
-			}
-			w.text(p.text)
+			w.expr(p)
 		}
 		w.syntax(" ] }")
+		return
+	case w.d == policyir.DialectQueryDSL:
+		for i, p := range parts {
+			switch {
+			case i == 0:
+				w.syntax("(")
+			case x.kind == "and":
+				w.syntax(".and(")
+			default:
+				w.syntax(".or(")
+			}
+			w.expr(p)
+			w.syntax(")")
+		}
+		return
 	}
-	return w.result()
+	sep := map[string]string{"or": ",", "and": ";", "grp": ","}[x.kind]
+	if w.d == policyir.DialectSQL {
+		sep = map[string]string{"or": " OR ", "and": " AND ", "grp": " or "}[x.kind]
+	}
+	for i, p := range parts {
+		if i > 0 {
+			w.syntax(sep)
+		}
+		if p.kind == "leaf" || p.kind == "not" {
+			t := w.leaf(p)
+			if x.kind == "grp" || x.kind == "and" && mayBeOr(w.d, t) {
+				w.group("(", t, ")")
+			} else {
+				w.text(t)
+			}
+			continue
+		}
+		if x.kind == "grp" || p.kind != x.kind {
+			w.syntax("(")
+			w.expr(p)
+			w.syntax(")")
+		} else {
+			w.expr(p)
+		}
+	}
+}
+
+// leaf is the text of the predicate x or, where x is a negation, of the
+// negation of its predicate. A text that would pass the limit marks w.
+func (w *dialectText) leaf(x *fexpr) string {
+	neg := x.kind == "not"
+	t := x.term
+	if neg {
+		t = x.parts[0].term
+	}
+	dt := t.tmpl.text[w.d]
+	if neg && dt.neg != nil {
+		return w.fill(t, dt.neg)
+	}
+	text := w.fill(t, dt.pieces)
+	switch {
+	case neg && w.d == policyir.DialectSQL:
+		return w.bracketed("NOT (", text, ")")
+	case neg:
+		return w.bracketed("(", text, ").not()")
+	case w.d == policyir.DialectMongoDB:
+		return w.bracketed(dt.open, text, dt.closing)
+	}
+	return text
+}
+
+func (w *dialectText) bracketed(open, text, closing string) string {
+	return newDialectText(w.d).group(open, text, closing).String()
+}
+
+// fill is the text of pieces with the values t reads.
+func (w *dialectText) fill(t *fterm, pieces []policyir.PredicatePart) string {
+	var b strings.Builder
+	left := maxFilterBytes - w.b.Len()
+	for _, p := range pieces {
+		v, err := p.Literal, error(nil)
+		if p.Placeholder != "" {
+			v, err = t.sub.text(p.Placeholder, w.d, t.pass, left)
+		}
+		if left -= len(v); err != nil || left < 0 {
+			w.overflow = true
+			return ""
+		}
+		b.WriteString(v)
+	}
+	return b.String()
 }
 
 // mayBeOr reports whether the text s of dialect d may be an OR at its top
@@ -461,92 +459,6 @@ func sqlWordByte(b byte) bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
-// renderGroups joins the groups that have a text in d. Each group keeps
-// its parentheses when more than one group contributes to the answer.
-func renderGroups(groups []*fexpr, d policyir.Dialect) (string, bool, error) {
-	var texts []string
-	left := maxFilterBytes
-	for _, g := range groups {
-		t, ok, err := render(g, d)
-		if err != nil || len(t) > left {
-			return "", false, errFilterTooLong
-		}
-		if ok {
-			left -= len(t)
-			texts = append(texts, t)
-		}
-	}
-	switch len(texts) {
-	case 0:
-		return "", false, nil
-	case 1:
-		return texts[0], true, nil
-	}
-	w := filterTextWriter(d)
-	if d == policyir.DialectMongoDB {
-		w.syntax(`{ "$or": [ `)
-		for i, t := range texts {
-			if i > 0 {
-				w.syntax(",")
-			}
-			w.text(t)
-		}
-		return w.syntax(" ] }").result()
-	}
-	open := map[policyir.Dialect]string{policyir.DialectRSQL: ",(", policyir.DialectSQL: " or (",
-		policyir.DialectQueryDSL: ".or("}[d]
-	w.group("(", texts[0], ")")
-	for _, t := range texts[1:] {
-		w.group(open, t, ")")
-	}
-	return w.result()
-}
-
-// negateRSQLTerm is the RSQL text of the negation of t: its template
-// negated, and then filled by [fterm.fillNegation] with the text each placeholder
-// became in the predicate, so that a value and an escaped $${x} go into the
-// negation as they went into the predicate. It returns false where the
-// template has no negation, or where the negation holds a placeholder the
-// predicate did not substitute.
-func negateRSQLTerm(t *fterm) (string, bool, error) {
-	neg, ok := negateRSQL(t.template[policyir.DialectRSQL])
-	if !ok {
-		return "", false, nil
-	}
-	return t.fillNegation(neg, policyir.DialectRSQL)
-}
-
-func (t *fterm) fillNegation(tmpl string, d policyir.Dialect) (string, bool, error) {
-	w := filterTextWriter(d)
-	err := walkTemplate(tmpl, t.substituted(d), func(s string) error {
-		w.write(s)
-		if w.overflow {
-			return errFilterTooLong
-		}
-		return nil
-	})
-	if errors.Is(err, errNoSubstitution) {
-		return "", false, nil
-	}
-	return w.result()
-}
-
-// substituted returns the text each placeholder of the template of dialect d
-// became in the predicate of t, and errNoSubstitution for a placeholder the
-// predicate did not substitute.
-func (t *fterm) substituted(d policyir.Dialect) func(name string) (string, error) {
-	return func(name string) (string, error) {
-		if v, ok := t.subst[d][name]; ok {
-			return v, nil
-		}
-		return "", errNoSubstitution
-	}
-}
-
-// errNoSubstitution reports a placeholder in the negation of a template that
-// the predicate of the template did not substitute.
-var errNoSubstitution = errors.New("the negation of a template holds a placeholder its predicate does not")
-
 // mongoNegate maps each MongoDB comparison operator to its opposite.
 var mongoNegate = map[string]string{"$eq": "$ne", "$ne": "$eq", "$in": "$nin", "$nin": "$in", "$lt": "$gte",
 	"$gte": "$lt", "$gt": "$lte", "$lte": "$gt"}
@@ -556,37 +468,6 @@ var mongoNegate = map[string]string{"$eq": "$ne", "$ne": "$eq", "$in": "$nin", "
 // as in the specification the negation follows.
 var mongoTokenRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\$\{[^}]*\}|[{}\[\],:]|` +
 	`[^\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}{}\[\],:"]+|[\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}]+`)
-
-// braceMongo wraps the MongoDB text t of a predicate of term, or of its
-// negation, in the braces legacy puts around a predicate: "{ " and " }" where
-// the template of the predicate holds ${ and a name before the next }, the
-// ${x} of an escaped $${x} included, and "{" and "}" otherwise. The
-// specification reads the template so, and no golden shows another rule.
-func braceMongo(term *fterm, t string) string {
-	open, close := mongoBraces(term)
-	return open + t + close
-}
-
-func mongoBraces(term *fterm) (string, string) {
-	if placeholderRE.MatchString(term.template[policyir.DialectMongoDB]) {
-		return "{ ", " }"
-	}
-	return "{", "}"
-}
-
-// negateMongoLeaf is the MongoDB text of the negation of the predicate of
-// term, braces included: its template in the legacy braces, negated by
-// negateMongoText, and then filled as negateRSQLTerm fills it. It returns
-// false where the negation holds a placeholder the predicate did not
-// substitute. A term without a MongoDB template negates its text.
-func negateMongoLeaf(term *fterm) (string, bool, error) {
-	tmpl, ok := term.template[policyir.DialectMongoDB]
-	if !ok {
-		text := strings.Join(term.text[policyir.DialectMongoDB], "")
-		return filterTextWriter(policyir.DialectMongoDB).text(negateMongoText(braceMongo(term, text))).result()
-	}
-	return term.fillNegation(negateMongoText(braceMongo(term, tmpl)), policyir.DialectMongoDB)
-}
 
 // mongoNode is a node of the tolerant tree of a MongoDB text: an object, an
 // array, or a scalar, with the byte span [start, end) of its text. Legacy's
@@ -822,9 +703,10 @@ func filterAnswer(a rows) FilterAnswer {
 	default:
 		return FilterAnswer{Result: FilterDeny}
 	}
+	root := &fexpr{kind: "grp", parts: a.groups}
 	out := FilterAnswer{Result: FilterCondition, Text: map[policyir.Dialect]string{}}
 	for _, f := range filterFields {
-		t, ok, err := renderGroups(a.groups, f.d)
+		t, ok, err := render(root, f.d)
 		if err != nil {
 			return FilterAnswer{Result: FilterDeny}
 		}
@@ -832,7 +714,7 @@ func filterAnswer(a rows) FilterAnswer {
 			out.Text[f.d] = t
 		}
 	}
-	custom, err := customCondition(a.groups)
+	custom, err := customCondition(root)
 	if err != nil {
 		return FilterAnswer{Result: FilterDeny}
 	}
@@ -858,12 +740,12 @@ func opObject(op string, apply []jsonvalue.Value) *jsonvalue.Object {
 	return o
 }
 
-// customCondition accounts for the compact JSON as each path enters data
-// and each use of a path enters logic. The same path may occur many times
-// in logic and only once in data.
-func customCondition(groups []*fexpr) (*jsonvalue.Object, error) {
-	root := &fexpr{kind: "grp", parts: groups}
-	if !root.canWrite(hasCustom) {
+// customCondition is the customFilterCondition of root, nil where root has no
+// custom predicate, and [errFilterTooLong] where its compact JSON is longer
+// than [maxFilterBytes]. The same path may occur many times in logic and only
+// once in data.
+func customCondition(root *fexpr) (*jsonvalue.Object, error) {
+	if !root.canWrite("") {
 		return nil, nil
 	}
 	c := &customBuilder{
@@ -872,9 +754,6 @@ func customCondition(groups []*fexpr) (*jsonvalue.Object, error) {
 		data:  jsonvalue.NewObject(),
 		paths: map[*fterm]string{},
 	}
-	if !c.collect(root) {
-		return nil, errFilterTooLong
-	}
 	logic := c.logic(root)
 	if c.left < 0 {
 		return nil, errFilterTooLong
@@ -882,55 +761,9 @@ func customCondition(groups []*fexpr) (*jsonvalue.Object, error) {
 	return customObject(logic, c.data), nil
 }
 
-// canWrite checks whether a dialect can express x without building its
-// text. An AND needs all operands, an OR only one.
-func (x *fexpr) canWrite(leaf func(*fterm, bool) bool) bool {
-	switch x.kind {
-	case "leaf":
-		return leaf(x.term, false)
-	case "not":
-		return leaf(x.parts[0].term, true)
-	case "and":
-		for _, p := range x.parts {
-			if !p.canWrite(leaf) {
-				return false
-			}
-		}
-		return len(x.parts) > 0
-	}
-	for _, p := range x.parts {
-		if p.canWrite(leaf) {
-			return true
-		}
-	}
-	return false
-}
-
-func (t *fterm) hasDialect(d policyir.Dialect, neg bool) bool {
-	_, ok := t.text[d]
-	if !ok || !neg {
-		return ok
-	}
-	var tmpl string
-	switch d {
-	case policyir.DialectRSQL:
-		tmpl, ok = negateRSQL(t.template[d])
-		if !ok {
-			return false
-		}
-	case policyir.DialectMongoDB:
-		if _, ok := t.template[d]; !ok {
-			return true
-		}
-		tmpl = negateMongoText(braceMongo(t, t.template[d]))
-	default:
-		return true
-	}
-	return walkTemplate(tmpl, t.substituted(d), func(string) error { return nil }) == nil
-}
-
-func hasCustom(t *fterm, _ bool) bool { return t.custom != nil }
-
+// customBuilder writes logic and, for each predicate as it first enters logic,
+// the entry of data. left is how many bytes of compact JSON remain, negative
+// once the limit is passed.
 type customBuilder struct {
 	left  int
 	names pathNames
@@ -938,22 +771,18 @@ type customBuilder struct {
 	paths map[*fterm]string
 }
 
-// collect gives each custom predicate a path. Rule IDs are unique within
-// one policy, so different predicates with the same ID get #2, #3, etc.
-func (c *customBuilder) collect(x *fexpr) bool {
-	if x.kind != "leaf" {
-		for _, p := range x.parts {
-			if !c.collect(p) {
-				return false
-			}
-		}
-		return true
+// path is the path of t in data, which gets the entry of t where it does not
+// hold it. Rule IDs are unique within one policy, so different predicates with
+// the same ID get #2, #3, etc.
+func (c *customBuilder) path(t *fterm) string {
+	if path, ok := c.paths[t]; ok {
+		return path
 	}
-	t := x.term
-	if _, ok := c.paths[t]; ok || t.custom == nil {
-		return true
+	entry, err := t.customObject()
+	if err != nil {
+		c.left = -1
+		return ""
 	}
-	entry := t.custom.object()
 	limit := c.left
 	if _, taken := c.names.paths[t.key]; taken {
 		// An existing path may already hold this entry.
@@ -961,12 +790,13 @@ func (c *customBuilder) collect(x *fexpr) bool {
 	}
 	body, ok := jsonvalue.EncodeLimit(entry, limit)
 	if !ok {
-		return false
+		c.left = -1
+		return ""
 	}
 	path := c.names.name(t.key, body)
 	c.paths[t] = path
 	if _, ok := c.data.Get(path); ok {
-		return true
+		return path
 	}
 	if c.data.Len() > 0 {
 		c.left-- // comma
@@ -974,17 +804,22 @@ func (c *customBuilder) collect(x *fexpr) bool {
 	c.left -= len(body) + len(":")
 	key, ok := jsonvalue.EncodeLimit(path, c.left)
 	if !ok {
-		return false
+		c.left = -1
+		return ""
 	}
 	c.left -= len(key)
 	c.data.Set(path, entry)
-	return true
+	return path
 }
 
 func (c *customBuilder) logic(x *fexpr) jsonvalue.Value {
 	if x.kind == "leaf" {
+		path := c.path(x.term)
+		if c.left < 0 {
+			return nil
+		}
 		o := jsonvalue.NewObject()
-		o.Set("path", c.paths[x.term])
+		o.Set("path", path)
 		text, ok := jsonvalue.EncodeLimit(o, c.left)
 		if !ok {
 			c.left = -1
@@ -995,7 +830,7 @@ func (c *customBuilder) logic(x *fexpr) jsonvalue.Value {
 	}
 	var parts []jsonvalue.Value
 	for _, p := range x.parts {
-		if !p.canWrite(hasCustom) {
+		if !p.canWrite("") {
 			continue
 		}
 		if len(parts) > 0 {
@@ -1021,16 +856,23 @@ func (c *customBuilder) logic(x *fexpr) jsonvalue.Value {
 	return opObject(op, parts)
 }
 
-// object is c as an entry of the data of customFilterCondition.
-func (c *customTerm) object() *jsonvalue.Object {
-	o := jsonvalue.NewObject()
-	o.Set("predicate", c.Predicate)
-	params := jsonvalue.NewObject()
-	for _, k := range sortedKeys(c.Params) {
-		params.Set(k, c.Params[k])
+// customObject is the customPredicate of t as an entry of the data of
+// customFilterCondition.
+func (t *fterm) customObject() (*jsonvalue.Object, error) {
+	o, params := jsonvalue.NewObject(), jsonvalue.NewObject()
+	o.Set("predicate", t.tmpl.custom.predicate)
+	for _, p := range t.tmpl.custom.params {
+		v := p.v
+		if p.word != "" {
+			var err error
+			if v, err = t.sub.param(p.word, t.pass); err != nil {
+				return nil, err
+			}
+		}
+		params.Set(p.name, v)
 	}
 	o.Set("params", params)
-	return o
+	return o, nil
 }
 
 // pathNames are the paths of the customPredicates of one answer in the data

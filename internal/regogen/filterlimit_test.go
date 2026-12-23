@@ -42,10 +42,9 @@ func TestAFilterAllowsOneMiBPerDialect(t *testing.T) {
 				if tc.d == other {
 					other = policyir.DialectRSQL
 				}
-				left := &fterm{text: map[policyir.Dialect][]string{tc.d: {s}, other: {strings.Repeat("a", 1<<20)}}}
-				right := &fterm{text: map[policyir.Dialect][]string{tc.d: {"x"}}}
 				return filterAnswer(rows{kind: rowsSome, groups: []*fexpr{
-					{kind: "leaf", term: left}, {kind: "leaf", term: right},
+					textLeaf("", policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{tc.d: s, other: strings.Repeat("a", 1<<20)})}),
+					textLeaf("", policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{tc.d: "x"})}),
 				}})
 			}
 			if got := answer(text); got.Result != FilterCondition || len(got.Text) != 2 || got.Text[tc.d] != fmt.Sprintf(tc.pattern, text) {
@@ -63,8 +62,13 @@ func TestAFilterCountsTheCompactJSONOfTheCustomCondition(t *testing.T) {
 	const escaped = "<&>\\n\\\""
 	pad := strings.Repeat("a", (1<<20)-len(empty)-len(escaped))
 	answer := func(s string) FilterAnswer {
-		c := &customTerm{Predicate: "p", Params: map[string]jsonvalue.Value{"v": "<&>\n\"" + s}}
-		leaf := &fexpr{kind: "leaf", term: &fterm{key: "r", text: map[policyir.Dialect][]string{policyir.DialectSQL: {"x"}}, custom: c}}
+		param, err := policyir.NewParam(`"subject.v"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := textLeaf("r", policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{policyir.DialectSQL: "x"}),
+			Custom: &policyir.CustomPredicate{Predicate: "p", Params: map[string]policyir.Param{"v": param}}})
+		leaf.term.sub.params = map[string]jsonvalue.Value{"subject.v": "<&>\n\"" + s}
 		return filterAnswer(rows{kind: rowsSome, groups: []*fexpr{leaf}})
 	}
 	if got := answer(pad); got.Result != FilterCondition || got.Custom == nil || len(jsonvalue.Encode(got.Custom)) != 1<<20 {
@@ -75,27 +79,20 @@ func TestAFilterCountsTheCompactJSONOfTheCustomCondition(t *testing.T) {
 	}
 }
 
-func TestTheFilterStopsSubstitutionWhenAPredicateExceedsOneMiB(t *testing.T) {
+func TestAFilterReadsTheSourcesOfAPredicateItDoesNotWrite(t *testing.T) {
 	const set = `{"policySetId":"s","status":"ACTIVE","tenantId":"t1","target":"resourceType == 'doc'",
 		"combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"p","target":"true","tenantId":"t1",
 		"combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[
 		{"ruleId":"r","target":"true","effect":"ALLOW","tenantId":"t1","rsqlPredicate":"${subject.p}${subject.q}"},
 		{"ruleId":"all","target":"true","effect":"ALLOW","tenantId":"t1"}]}]}`
-	for _, tc := range []struct {
-		bytes int
-		want  string
-		q     int
-	}{
-		{1 << 20, FilterAllow, 1},
-		{1<<20 + 1, FilterDeny, 0},
-	} {
+	for _, bytes := range []int{1 << 20, 1<<20 + 1} {
 		answers := map[string]fixedAnswer{
-			"p": {200, `["` + strings.Repeat("x", tc.bytes-2) + `"]`},
+			"p": {200, `["` + strings.Repeat("x", bytes-2) + `"]`},
 			"q": {200, `[]`},
 		}
 		got, calls := filterCalls(t, set, pipsAtHosts("p", "q"), "doc", "read", answers)
-		if got.Result != tc.want || calls["p"] != 1 || calls["q"] != tc.q {
-			t.Errorf("filter with %d bytes from p = %s, calls %v, want %s, p once and q %d times", tc.bytes, got.Result, calls, tc.want, tc.q)
+		if got.Result != FilterAllow || calls["p"] != 1 || calls["q"] != 1 {
+			t.Errorf("filter with %d bytes from p = %s, calls %v, want ALLOW, p and q once each", bytes, got.Result, calls)
 		}
 	}
 }
@@ -137,11 +134,11 @@ func TestAFilterLimitsTheTextOfAllPassesTogether(t *testing.T) {
 func TestAFilterLimitsOnlyTheDialectsTheAnswerCanExpress(t *testing.T) {
 	large := strings.Repeat("a", 1<<19+1)
 	leaf := func(text string, rsql bool) *fexpr {
-		parts := map[policyir.Dialect][]string{policyir.DialectSQL: {text}}
+		parts := map[policyir.Dialect]string{policyir.DialectSQL: text}
 		if rsql {
-			parts[policyir.DialectRSQL] = []string{large}
+			parts[policyir.DialectRSQL] = large
 		}
-		return &fexpr{kind: "leaf", term: &fterm{text: parts}}
+		return textLeaf("", policyir.Predicates{Text: templatesOf(parts)})
 	}
 	for _, tc := range []struct {
 		last bool
@@ -159,19 +156,66 @@ func TestAFilterLimitsOnlyTheDialectsTheAnswerCanExpress(t *testing.T) {
 	}
 }
 
-func TestAFilterCombinesEqualTextsUnderOneRuleIDOnce(t *testing.T) {
+func TestAFilterWritesEachPredicateOfOneRuleIDEvenWhereTheTextsAreEqual(t *testing.T) {
 	s := &substituter{req: &Request{Body: Body{ResourceType: "doc"}}, m: &Module{}}
+	ts := templates{}
 	var groups []*fexpr
 	for _, tmpl := range []string{"a==${resourceType}", "a==doc", "a==other", "a==other"} {
-		x, err := s.term(policyir.Predicates{Text: map[policyir.Dialect]string{policyir.DialectRSQL: tmpl}}, "r", -1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		groups = append(groups, x)
+		groups = append(groups, s.term(ts.of(policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{policyir.DialectRSQL: tmpl})}), "r", -1))
 	}
 	got := filterAnswer(unionRows(rows{kind: rowsSome, groups: groups}))
-	const want = "(a==doc),(a==other)"
+	const want = "(a==doc),(a==doc),(a==other)"
 	if text := got.Text[policyir.DialectRSQL]; text != want {
 		t.Errorf("RSQL for two copies each of two predicates under r = %q, want %q", text, want)
+	}
+}
+
+func TestAFilterDoesNotLimitADialectANegationCannotBeWrittenIn(t *testing.T) {
+	large := strings.Repeat("a", 1<<19+1)
+	leaf := func(sql, rsql string) *fexpr {
+		return textLeaf("", policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{
+			policyir.DialectSQL: sql, policyir.DialectRSQL: rsql})})
+	}
+	for _, tc := range []struct{ name, rsql, want string }{
+		{"an RSQL text with no negation", "c=like=x", FilterCondition},
+		{"an RSQL text with a negation", "c==x", FilterDeny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := &fexpr{kind: "and", parts: []*fexpr{leaf("a", large), leaf("b", large),
+				{kind: "not", parts: []*fexpr{leaf("c", tc.rsql)}}}}
+			if got := filterAnswer(rows{kind: rowsSome, groups: []*fexpr{x}}); got.Result != tc.want {
+				t.Errorf("filter = %s, SQL %q, want %s", got.Result, got.Text[policyir.DialectSQL], tc.want)
+			}
+		})
+	}
+}
+
+func TestTheDataOfACustomConditionHoldsAnEqualEntryOnce(t *testing.T) {
+	big := strings.Repeat("a", 600<<10)
+	for _, tc := range []struct{ name, a, b, want, custom string }{
+		{"equal values", big, big, FilterCondition, `{"logic":{"op":"OR","apply":[{"path":"r"},{"path":"r"}]},` +
+			`"data":{"r":{"predicate":"p","params":{"v":"` + big + `"}}}}`},
+		{"different values", "x", "y", FilterCondition, `{"logic":{"op":"OR","apply":[{"path":"r"},{"path":"r#2"}]},` +
+			`"data":{"r":{"predicate":"p","params":{"v":"x"}},"r#2":{"predicate":"p","params":{"v":"y"}}}}`},
+		{"different values over 1 MiB together", big + "x", big + "y", FilterDeny, "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &substituter{req: &Request{}, m: &Module{}, params: map[string]jsonvalue.Value{"subject.a": tc.a, "subject.b": tc.b}}
+			var groups []*fexpr
+			for _, source := range []string{"subject.a", "subject.b"} {
+				param, err := policyir.NewParam(`"` + source + `"`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				groups = append(groups, s.term(templates{}.of(policyir.Predicates{
+					Text:   templatesOf(map[policyir.Dialect]string{policyir.DialectSQL: source}),
+					Custom: &policyir.CustomPredicate{Predicate: "p", Params: map[string]policyir.Param{"v": param}}}), "r", -1))
+			}
+			got := filterAnswer(rows{kind: rowsSome, groups: groups})
+			if text := customText(got); got.Result != tc.want || text != tc.custom {
+				t.Errorf("filter = %s, custom condition of %d bytes %.150s, want %s, %d bytes %.150s",
+					got.Result, len(text), text, tc.want, len(tc.custom), tc.custom)
+			}
+		})
 	}
 }

@@ -77,19 +77,16 @@ func Dialects() []Dialect { return slices.Clone(dialects) }
 
 // Predicates are the filter predicates of a rule or a simplified policy.
 type Predicates struct {
-	// Text maps a dialect to its template as written, placeholders unexpanded.
-	// A dialect without a template is not a key.
-	Text map[Dialect]string
+	// Text maps a dialect to its template. A dialect without one is not a key.
+	Text map[Dialect]PredicateTemplate
 	// Custom is the customPredicate, or nil.
 	Custom *CustomPredicate
 }
 
 // CustomPredicate is a customPredicate: the predicate name and its parameters.
-// Each parameter value is the JSON value as written, compacted, which the PAP
-// accepts as any JSON type.
 type CustomPredicate struct {
 	Predicate string
-	Params    map[string]string
+	Params    map[string]Param
 }
 
 // Tree is the effective policy configuration of one tenant. [NewTree] builds
@@ -596,8 +593,8 @@ func checkPredicates(where *node, p Predicates) error {
 	}
 	if p.Custom != nil {
 		for k, v := range p.Custom.Params {
-			if err := checkJSON(v); err != nil {
-				return fmt.Errorf("%s: customPredicate param %s: %w", where, Quote(k), err)
+			if v.text == "" {
+				return fmt.Errorf("%s: customPredicate param %s has no value", where, Quote(k))
 			}
 		}
 	}

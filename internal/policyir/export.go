@@ -1078,18 +1078,19 @@ func predicates(r *exportRule) Predicates {
 	} {
 		if text != "" {
 			if p.Text == nil {
-				p.Text = map[Dialect]string{}
+				p.Text = map[Dialect]PredicateTemplate{}
 			}
-			p.Text[d] = text
+			p.Text[d] = NewPredicateTemplate(text)
 		}
 	}
 	if c := r.CustomPredicate; c != nil {
 		cp := &CustomPredicate{Predicate: c.Predicate}
 		for k, v := range c.Params {
 			if cp.Params == nil {
-				cp.Params = map[string]string{}
+				cp.Params = map[string]Param{}
 			}
-			cp.Params[k] = compact(v)
+			// the decoder of the export has read v as JSON
+			cp.Params[k], _ = NewParam(string(v))
 		}
 		p.Custom = cp
 	}

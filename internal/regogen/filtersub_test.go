@@ -441,14 +441,12 @@ func TestFillTemplateReplacesOnlyThePlaceholdersOfTheTemplate(t *testing.T) {
 		{"empty braces", "a==${}", "a==${}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := fillTemplate(tc.tmpl, func(name string) (string, error) {
-				if v, ok := values[name]; ok {
-					return v, nil
-				}
-				return "", fmt.Errorf("no value of %q", name)
-			})
-			if err != nil || got != tc.want {
-				t.Errorf("fillTemplate(%q) = %q, %v, want %q", tc.tmpl, got, err, tc.want)
+			got := ""
+			for _, p := range policyir.PredicateParts(tc.tmpl) {
+				got += p.Literal + values[p.Placeholder]
+			}
+			if got != tc.want {
+				t.Errorf("PredicateParts(%q), filled = %q, want %q", tc.tmpl, got, tc.want)
 			}
 		})
 	}
@@ -578,7 +576,7 @@ func TestACustomParameterFailsTheFilterWhereItsSourceIsInError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &substituter{m: &Module{}, req: &Request{Values: map[string]Resolved{specKey("subj", "roles"): tc.roles}}}
-			got, err := s.param(`"subject.roles"`, -1)
+			got, err := s.param("subject.roles", -1)
 			if !errors.Is(err, tc.wantErr) || !reflect.DeepEqual(got, tc.want) {
 				t.Errorf(`param("subject.roles") = %v, %v, want %v, %v`, got, err, tc.want, tc.wantErr)
 			}

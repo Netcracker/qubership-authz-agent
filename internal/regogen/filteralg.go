@@ -134,8 +134,8 @@ type filterEval struct {
 	st  *Statuses
 	// vetoAll is set where a failed condition denies some row.
 	vetoAll bool
-	// approx is [Options.FirstApproximation]: a node's a loses every row once
-	// any of its children denies a row it can name.
+	// approx is [Options.FirstApproximation]: a child that denies rows the
+	// filter can name counts as denying every row ([filterEval.combine]).
 	approx bool
 	sub    *substituter
 	// belowUnknown is set while a node whose target is unknown is evaluated.
@@ -388,10 +388,10 @@ func (e *filterEval) failsAt(own *ownFailure) bool {
 
 // simplified returns the rows that the policies of one operation of a
 // simplified group allow.
-// The predicate of every policy whose resource type, operation, and roles
-// match is substituted before its condition is read and before a policy that
-// allows every row decides the answer, so a placeholder no source renders
-// denies whatever the order of the policies and their conditions.
+// The sources of the predicate of every policy whose resource type, operation,
+// and roles match are read before its condition and before a policy that allows
+// every row decides the answer, so a placeholder no source renders denies
+// whatever the order of the policies and their conditions.
 func (e *filterEval) simplified(n *fnode) (rows, error) {
 	var terms []*fexpr
 	all := false
@@ -399,10 +399,8 @@ func (e *filterEval) simplified(n *fnode) (rows, error) {
 		if e.status(s.match, -1).v != 1 {
 			continue
 		}
-		var term *fexpr
-		if hasPredicate(s.preds) {
-			var err error
-			if term, err = e.sub.term(s.preds, s.id, -1); err != nil {
+		if s.tmpl != nil {
+			if err := e.sub.check(s.tmpl, -1); err != nil {
 				return none, err
 			}
 		}
@@ -411,9 +409,9 @@ func (e *filterEval) simplified(n *fnode) (rows, error) {
 		case c.unknown != rowsFalse:
 			// the filter cannot write the rows apart from those where the
 			// condition is unknown, so the policy allows no row
-		case term != nil:
+		case s.tmpl != nil:
 			if c.v != 0 {
-				terms = append(terms, term)
+				terms = append(terms, e.sub.term(s.tmpl, s.id, -1))
 			}
 		case c.v == 1:
 			all = true
@@ -643,11 +641,11 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		if r.effect != "DENY" || c.v == 0 && c.unknown == rowsFalse {
 			return nil
 		}
-		if c.unknown != rowsFalse || !hasPredicate(r.preds) {
+		if c.unknown != rowsFalse || r.tmpl == nil {
 			acc.denyAll = true
 			return nil
 		}
-		term, err := e.sub.ruleTerm(r, prefix+r.ruleID, pass)
+		err := e.sub.check(r.tmpl, pass)
 		switch {
 		case errors.Is(err, errDenyAll):
 			// the rule's own target is unknown (ADR-0099 R6)
@@ -655,7 +653,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		case err != nil:
 			return err
 		default:
-			acc.deny = append(acc.deny, term)
+			acc.deny = append(acc.deny, e.sub.term(r.tmpl, prefix+r.ruleID, pass))
 		}
 		return nil
 	}
@@ -663,17 +661,10 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		return nil
 	}
 	// the sources of the predicate of a rule whose target holds are
-	// read before its condition decides whether the rule gives rows, and
-	// the predicate is written only where it does
-	var term *fexpr
+	// read before its condition decides whether the rule gives rows
 	unwritten := false
-	if hasPredicate(r.preds) {
-		var err error
-		if c.unknown == rowsFalse && c.v != 0 {
-			term, err = e.sub.ruleTerm(r, prefix+r.ruleID, pass)
-		} else {
-			err = e.sub.ruleCheck(r, pass)
-		}
+	if r.tmpl != nil {
+		err := e.sub.check(r.tmpl, pass)
 		switch {
 		case errors.Is(err, errDenyAll) && e.belowUnknown:
 			// a target above the rule is unknown (ADR-0099 R6)
@@ -699,10 +690,11 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		}
 		return nil
 	}
-	if term != nil {
+	if r.tmpl != nil {
 		if c.v == 0 {
 			return nil
 		}
+		term := e.sub.term(r.tmpl, prefix+r.ruleID, pass)
 		if r.effect == "ALLOW" {
 			acc.allow = append(acc.allow, term)
 		} else {

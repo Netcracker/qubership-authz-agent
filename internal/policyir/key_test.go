@@ -129,10 +129,8 @@ func twinEdits(v reflect.Value, impls map[reflect.Type][]reflect.Type) map[strin
 		edits["add a key"] = editedMap(func(m reflect.Value) { m.SetMapIndex(added, reflect.Zero(m.Type().Elem())) })
 		for _, k := range v.MapKeys() {
 			edits[fmt.Sprintf("drop key %v", k)] = editedMap(func(m reflect.Value) { m.SetMapIndex(k, reflect.Value{}) })
-			if v.Type().Elem().Kind() == reflect.String {
-				edits[fmt.Sprintf("key %v + \"x\"", k)] = editedMap(func(m reflect.Value) {
-					m.SetMapIndex(k, reflect.ValueOf(m.MapIndex(k).String()+"x").Convert(m.Type().Elem()))
-				})
+			if another, ok := anotherText(v.MapIndex(k)); ok {
+				edits[fmt.Sprintf("another text at key %v", k)] = editedMap(func(m reflect.Value) { m.SetMapIndex(k, another) })
 			}
 		}
 	case reflect.String:
@@ -150,6 +148,26 @@ func twinEdits(v reflect.Value, impls map[reflect.Type][]reflect.Type) map[strin
 		edits["+1"] = func(x reflect.Value) { x.SetUint(x.Uint() + 1) }
 	}
 	return edits
+}
+
+// anotherText returns a value like v, a string or a field parsed from one, read
+// from another text, and false where v is neither.
+func anotherText(v reflect.Value) (reflect.Value, bool) {
+	switch x := v.Interface().(type) {
+	case PredicateTemplate:
+		return reflect.ValueOf(NewPredicateTemplate(x.Text() + "x")), true
+	case Param:
+		return reflect.ValueOf(param(fmt.Sprintf("%q", x.Text()+"x"))), true
+	}
+	if v.Kind() != reflect.String {
+		return reflect.Value{}, false
+	}
+	return reflect.ValueOf(v.String() + "x").Convert(v.Type()), true
+}
+
+func textual(t reflect.Type) bool {
+	_, ok := anotherText(reflect.Zero(t))
+	return ok
 }
 
 // editedMap returns an edit that replaces a map with a copy that edit
@@ -210,7 +228,7 @@ func TestTreeKeyTellsEveryOneValueTwinFromItsSeed(t *testing.T) {
 		for _, s := range twinSites(t, reflect.ValueOf(base).Elem(), nil, "tree") {
 			edits := twinEdits(s.value, impls)
 			switch k := s.value.Kind(); {
-			case k == reflect.Map && s.value.Type().Elem().Kind() != reflect.String:
+			case k == reflect.Map && !textual(s.value.Type().Elem()):
 				t.Errorf("%s: %s is a map of %s, whose values no edit changes", name, s.label, s.value.Type().Elem())
 			case len(edits) == 0 && k != reflect.Struct && (k != reflect.Interface || !s.value.IsNil()):
 				t.Errorf("%s: %s is a %s, for which there is no edit", name, s.label, s.value.Type())
@@ -234,6 +252,12 @@ func TestTreeKeyTellsEveryOneValueTwinFromItsSeed(t *testing.T) {
 // deepCopy returns a copy of v that shares no pointer, slice, or map with
 // it, and whose maps are filled in reverse key order.
 func deepCopy(v reflect.Value) reflect.Value {
+	switch x := v.Interface().(type) {
+	case PredicateTemplate:
+		return reflect.ValueOf(NewPredicateTemplate(strings.Clone(x.Text())))
+	case Param:
+		return reflect.ValueOf(param(x.Text()))
+	}
 	c := reflect.New(v.Type()).Elem()
 	switch v.Kind() {
 	case reflect.Pointer:

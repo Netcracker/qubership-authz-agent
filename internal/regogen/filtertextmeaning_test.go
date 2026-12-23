@@ -328,14 +328,15 @@ func templateLeaves(t *testing.T) []*fexpr {
 		specKey("subj", "roles"): resolved(t, "VALUE", `["x", "q"]`),
 	}}}
 	leaves := make([]*fexpr, len(textTemplates))
+	ts := templates{}
 	for i, tp := range textTemplates {
-		x, err := sub.term(policyir.Predicates{Text: map[policyir.Dialect]string{
+		tmpl := ts.of(policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{
 			policyir.DialectRSQL: tp.rsql, policyir.DialectSQL: tp.sql, policyir.DialectMongoDB: tp.mongo,
-			policyir.DialectQueryDSL: tp.querydsl}}, tp.name, -1)
-		if err != nil {
-			t.Fatalf("term(%s): %v", tp.name, err)
+			policyir.DialectQueryDSL: tp.querydsl})})
+		if err := sub.check(tmpl, -1); err != nil {
+			t.Fatalf("check(%s): %v", tp.name, err)
 		}
-		leaves[i] = x
+		leaves[i] = sub.term(tmpl, tp.name, -1)
 	}
 	return leaves
 }

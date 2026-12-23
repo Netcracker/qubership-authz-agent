@@ -17,4 +17,3 @@ operators/subject.g CONTAINS ANY resource.a/wider	a list from a PIP with a null 
 operators/subject.g CONTAINS ANY resource.a/failure-deny	a list from a PIP with a null beside a value fails the comparison of every row in the check, and the filter reads the condition as unknown through the resource
 operators/subject.g NOT CONTAINS ANY resource.a/wider	a list from a PIP with a null beside a value fails the comparison of every row in the check, and the filter reads the condition as unknown through the resource
 operators/subject.g NOT CONTAINS ANY resource.a/failure-deny	a list from a PIP with a null beside a value fails the comparison of every row in the check, and the filter reads the condition as unknown through the resource
-predicates of one text/one ruleId/wider	two DENY rules with one ruleId whose predicates have one text after substitution share one negation, and the denial of the second is lost

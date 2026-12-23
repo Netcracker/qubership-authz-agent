@@ -30,9 +30,20 @@ const unionAtoms = 3
 // atomLeaf is the predicate that holds on the rows that hold atom i.
 func atomLeaf(i int) *fexpr {
 	name := fmt.Sprintf("a%d", i)
-	return &fexpr{kind: "leaf", term: &fterm{key: name,
-		text:     map[policyir.Dialect][]string{policyir.DialectRSQL: {name + "==1"}},
-		template: map[policyir.Dialect]string{policyir.DialectRSQL: name + "==1"}}}
+	return textLeaf(name, policyir.Predicates{Text: templatesOf(map[policyir.Dialect]string{policyir.DialectRSQL: name + "==1"})})
+}
+
+// textLeaf is the predicate p of the rule key.
+func textLeaf(key string, p policyir.Predicates) *fexpr {
+	return (&substituter{m: &Module{}, req: &Request{}}).term(templates{}.of(p), key, -1)
+}
+
+func templatesOf(texts map[policyir.Dialect]string) map[policyir.Dialect]policyir.PredicateTemplate {
+	out := map[policyir.Dialect]policyir.PredicateTemplate{}
+	for d, text := range texts {
+		out[d] = policyir.NewPredicateTemplate(text)
+	}
+	return out
 }
 
 // holds evaluates x on row r.

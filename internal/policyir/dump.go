@@ -150,12 +150,16 @@ func pipFields(p *PIP) string {
 
 func dumpPredicates(line func(int, string, ...any), depth int, p Predicates) {
 	for _, d := range dialects {
-		if text, ok := p.Text[d]; ok {
-			line(depth, "predicate %s %q", d, text)
+		if t, ok := p.Text[d]; ok {
+			line(depth, "predicate %s %q", d, t.Text())
 		}
 	}
 	if p.Custom != nil {
-		line(depth, "customPredicate %q params=%s", p.Custom.Predicate, sortedMap(p.Custom.Params))
+		params := make(map[string]string, len(p.Custom.Params))
+		for k, v := range p.Custom.Params {
+			params[k] = v.Text()
+		}
+		line(depth, "customPredicate %q params=%s", p.Custom.Predicate, sortedMap(params))
 	}
 }
 

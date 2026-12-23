@@ -16,10 +16,10 @@ package regogen
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"maps"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,15 +63,14 @@ import (
 // the order a java.util.HashSet of them iterates, which depends on how Java
 // hashes each value; the agent does not reproduce it.
 
-// maxFilterBytes allows 1 MiB (1048576 bytes) for each substituted
-// predicate, each dialect of the answer and the compact JSON of
-// customFilterCondition, measured separately in UTF-8 (ADR-0099 R12).
+// maxFilterBytes allows 1 MiB (1048576 bytes) for each dialect of the answer
+// and for the compact JSON of customFilterCondition, measured separately in
+// UTF-8 (ADR-0099 R12). A predicate that the answer leaves out is not measured.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxFilterBytes = 1 << 20
 
-// An oversized predicate denies the whole filter even under an unknown
-// target, where a missing source would deny only some rows.
+// errFilterTooLong denies the whole filter.
 var errFilterTooLong = errors.New("filter text exceeds 1 MiB")
 
 // valueKind is how a source's value renders.
@@ -110,14 +109,20 @@ type substituter struct {
 	// also reads a permission scope key.
 	texts  map[placeholderKey]string
 	params map[string]jsonvalue.Value
-	terms  map[string]*termVariants
-	// rendered holds the term or the error of each rule whose predicate
-	// reads no pass ([fnode.predReadsPass]), from the first pass that
-	// rendered it. The other passes reuse it.
-	rendered map[*fnode]renderedTerm
-	// checked holds the result of [substituter.check] for each such rule,
-	// from the first pass that checked it. The other passes reuse it.
-	checked map[*fnode]error
+	terms  map[fterm]*fexpr
+	// checked holds the result of [substituter.check] for each template that
+	// reads no pass.
+	checked map[*predTemplate]error
+	// passes holds, for each template that reads the pass and the values its
+	// scope keys have there, the first pass that gives them.
+	passes map[passValues]int
+}
+
+// passValues are the values of the scope keys of a template in a pass, as a
+// digest.
+type passValues struct {
+	tmpl   *predTemplate
+	digest [sha256.Size]byte
 }
 
 type placeholderKey struct {
@@ -125,201 +130,97 @@ type placeholderKey struct {
 	name string
 }
 
-type renderedTerm struct {
-	x   *fexpr
-	err error
-}
-
-// ruleTerm is [substituter.term] of the predicate of rule r under key. A
-// predicate that reads no pass renders alike in every pass, so in an iterate
-// it is rendered once and each pass gets a copy under its own key.
-func (s *substituter) ruleTerm(r *fnode, key string, pass int) (*fexpr, error) {
-	if pass < 0 || r.predReadsPass {
-		return s.term(r.preds, key, pass)
-	}
-	rt, ok := s.rendered[r]
+// term is the predicate t of the rule key in pass (-1 outside an iterate),
+// once [substituter.check] has read its sources: one expression for one
+// template, key, and values.
+func (s *substituter) term(t *predTemplate, key string, pass int) *fexpr {
+	k := fterm{key: key, tmpl: t, pass: s.passOf(t, pass), sub: s}
+	x, ok := s.terms[k]
 	if !ok {
-		rt.x, rt.err = s.term(r.preds, key, pass)
-		if s.rendered == nil {
-			s.rendered = map[*fnode]renderedTerm{}
+		if s.terms == nil {
+			s.terms = map[fterm]*fexpr{}
 		}
-		s.rendered[r] = rt
+		x = &fexpr{kind: "leaf", term: &k}
+		s.terms[k] = x
 	}
-	if !ok || rt.err != nil {
-		return rt.x, rt.err
-	}
-	t := *rt.x.term
-	t.key = key
-	return s.leaf(&t), nil
+	return x
 }
 
-// ruleCheck is [substituter.check] of the predicate of rule r, done once in
-// an iterate where the predicate reads no pass, as ruleTerm renders it.
-func (s *substituter) ruleCheck(r *fnode, pass int) error {
-	if pass < 0 || r.predReadsPass {
-		return s.check(r.preds, pass)
+// passOf is the first pass that gives the scope keys of t the values pass
+// does, or -1 where t reads none. It reads the values of those keys alone, so
+// its cost follows the grants and not the values every pass shares.
+func (s *substituter) passOf(t *predTemplate, pass int) int {
+	if len(t.scopeKeys) == 0 {
+		return -1
 	}
-	err, ok := s.checked[r]
+	h := sha256.New()
+	for _, name := range t.scopeKeys {
+		v, err := s.source(name, pass)
+		if err != nil {
+			return pass
+		}
+		text := jsonvalue.Encode([]jsonvalue.Value{strconv.Itoa(int(v.kind)), v.text, v.items})
+		h.Write([]byte(text))
+	}
+	k := passValues{tmpl: t}
+	h.Sum(k.digest[:0])
+	first, ok := s.passes[k]
 	if !ok {
-		err = s.check(r.preds, pass)
+		if s.passes == nil {
+			s.passes = map[passValues]int{}
+		}
+		first, s.passes[k] = pass, pass
+	}
+	return first
+}
+
+// check resolves the sources that the predicate t reads in pass and writes
+// none of them: a source that fails denies the filter, whether the rule gives
+// rows or not, except at or below a target whose status is unknown, where the
+// rule gets the rows of ADR-0099 R9 ([filterEval.policy]).
+func (s *substituter) check(t *predTemplate, pass int) error {
+	if len(t.scopeKeys) > 0 {
+		return s.checkSources(t, pass)
+	}
+	err, ok := s.checked[t]
+	if !ok {
+		err = s.checkSources(t, pass)
 		if s.checked == nil {
-			s.checked = map[*fnode]error{}
+			s.checked = map[*predTemplate]error{}
 		}
-		s.checked[r] = err
+		s.checked[t] = err
 	}
 	return err
 }
 
-// term returns the predicates preds of the rule key with their
-// placeholders substituted, in pass (-1 outside an iterate).
-func (s *substituter) term(preds policyir.Predicates, key string, pass int) (*fexpr, error) {
-	t := &fterm{key: key, text: map[policyir.Dialect][]string{}, template: preds.Text,
-		subst: map[policyir.Dialect]map[string]string{}}
-	for _, d := range slices.Sorted(maps.Keys(preds.Text)) {
-		text := preds.Text[d]
-		t.subst[d] = map[string]string{}
-		out, err := s.substitute(text, d, pass, t.subst[d])
-		if err != nil {
-			return nil, err
-		}
-		t.text[d] = out
-	}
-	if c := preds.Custom; c != nil {
-		ct := &customTerm{Predicate: c.Predicate, Params: map[string]jsonvalue.Value{}}
-		for name, raw := range c.Params {
-			v, err := s.param(raw, pass)
-			if err != nil {
-				return nil, err
-			}
-			ct.Params[name] = v
-		}
-		t.custom = ct
-	}
-	return s.leaf(t), nil
-}
-
-// check resolves the sources that the predicates preds read in pass, as
-// [substituter.term] does, and renders none of them: a rule whose condition
-// is false gives no rows, and a source of its predicate that fails still
-// denies the filter, except at or below a target whose status is unknown,
-// where the rule gets the rows of ADR-0099 R9 ([filterEval.policy]).
-func (s *substituter) check(preds policyir.Predicates, pass int) error {
-	for _, text := range preds.Text {
-		if _, err := fillTemplate(text, func(name string) (string, error) {
-			_, err := s.source(name, pass)
-			return "", err
-		}); err != nil {
+func (s *substituter) checkSources(t *predTemplate, pass int) error {
+	for _, name := range t.sources {
+		if _, err := s.source(name, pass); err != nil {
 			return err
 		}
 	}
-	if c := preds.Custom; c != nil {
-		for _, raw := range c.Params {
-			word, _, err := paramWord(raw)
-			if err != nil {
-				return err
-			}
-			if word != "" {
-				if _, err := s.source(word, pass); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	return t.fault
 }
 
-// substitute keeps the pieces of a predicate separate until the row
-// algebra decides which ones the answer needs. A large value shared by
-// every pass then costs one string for the whole filter.
-func (s *substituter) substitute(text string, d policyir.Dialect, pass int, seen map[string]string) ([]string, error) {
-	var parts []string
-	left := maxFilterBytes
-	err := walkTemplate(text, func(name string) (string, error) {
-		if v, ok := seen[name]; ok {
-			return v, nil
-		}
-		k := placeholderKey{d, name}
-		out, ok := s.texts[k]
-		if !ok {
-			v, err := s.source(name, pass)
-			if err != nil {
-				return "", err
-			}
-			out, err = renderValue(v, d, left)
-			if err != nil {
-				return "", err
-			}
-			if !readsScopeKey(name) {
-				if s.texts == nil {
-					s.texts = map[placeholderKey]string{}
-				}
-				s.texts[k] = out
-			}
-		}
-		seen[name] = out
+// text is the value of the placeholder name in dialect d, at most left bytes. A
+// value no pass changes is rendered once, so every pass shares one string.
+func (s *substituter) text(name string, d policyir.Dialect, pass, left int) (string, error) {
+	k := placeholderKey{d, name}
+	if out, ok := s.texts[k]; ok {
 		return out, nil
-	}, func(part string) error {
-		if len(part) > left {
-			return errFilterTooLong
-		}
-		left -= len(part)
-		if part != "" {
-			parts = append(parts, part)
-		}
-		return nil
-	})
-	return parts, err
-}
-
-// templateRE matches, in a predicate template, the escape $${ or a
-// placeholder ${name}; the escape comes first, so the ${x} of $${x} is not a
-// placeholder.
-var templateRE = regexp.MustCompile(`\$\$\{|\$\{([^}]+)\}`)
-
-// fillTemplate returns tmpl with each placeholder ${name} replaced by
-// value(name) and each $${ by the text ${. It reads tmpl once, left to right,
-// and never scans what value returns for placeholders, so the result is at
-// most the length of tmpl plus the lengths of the values. If value fails,
-// fillTemplate stops and returns its error.
-//
-// The declaration checks and the substitution of a predicate both
-// follow [walkTemplate], including its treatment of escapes.
-func fillTemplate(tmpl string, value func(name string) (string, error)) (string, error) {
-	var b strings.Builder
-	err := walkTemplate(tmpl, value, func(s string) error {
-		b.WriteString(s)
-		return nil
-	})
+	}
+	v, err := s.source(name, pass)
 	if err != nil {
 		return "", err
 	}
-	return b.String(), nil
-}
-
-// walkTemplate emits the literal pieces of tmpl and the substituted values
-// in order. An error stops the walk before it reads the next placeholder.
-func walkTemplate(tmpl string, value func(string) (string, error), emit func(string) error) error {
-	for {
-		m := templateRE.FindStringSubmatchIndex(tmpl)
-		if m == nil {
-			return emit(tmpl)
+	out, err := renderValue(v, d, left)
+	if err == nil && !readsScopeKey(name) {
+		if s.texts == nil {
+			s.texts = map[placeholderKey]string{}
 		}
-		if err := emit(tmpl[:m[0]]); err != nil {
-			return err
-		}
-		part := "${"
-		if m[2] >= 0 {
-			var err error
-			part, err = value(tmpl[m[2]:m[3]])
-			if err != nil {
-				return err
-			}
-		}
-		if err := emit(part); err != nil {
-			return err
-		}
-		tmpl = tmpl[m[1]:]
+		s.texts[k] = out
 	}
+	return out, err
 }
 
 // source returns the value of the placeholder expr.
@@ -480,17 +381,9 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 	return sourceValue{kind: kind, items: []jsonvalue.Value{r.Value}}, nil
 }
 
-// param returns the value of a customPredicate parameter written as raw: the
-// placeholder its first word names when that word starts with subject. or
-// is resourceType, the text resource for the bare word resource, and null
-// for any other word. A boolean or null goes in as it is. A parameter that
-// is not JSON, is a list or an object, or has an empty first word, such as
-// "" or a text with a leading space, fails the filter.
-func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
-	word, v, err := paramWord(raw)
-	if err != nil || word == "" {
-		return v, err
-	}
+// param is the value of a customPredicate parameter that reads the placeholder
+// word.
+func (s *substituter) param(word string, pass int) (jsonvalue.Value, error) {
 	if got, ok := s.params[word]; ok {
 		return got, nil
 	}
@@ -498,7 +391,7 @@ func (s *substituter) param(raw string, pass int) (jsonvalue.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	v = paramValue(sv)
+	v := paramValue(sv)
 	if !readsScopeKey(word) {
 		if s.params == nil {
 			s.params = map[string]jsonvalue.Value{}
@@ -528,50 +421,6 @@ func paramValue(sv sourceValue) jsonvalue.Value {
 	}
 	return items
 }
-
-// paramWord returns the placeholder that the customPredicate parameter
-// written as raw reads, as [substituter.param] reads it, or, where it reads
-// none, an empty word and the value it goes in as. A parameter that fails
-// the filter wherever its rule is reached gives a [paramFault].
-func paramWord(raw string) (word string, v jsonvalue.Value, err error) {
-	v, err = jsonvalue.Decode([]byte(raw))
-	if err != nil {
-		return "", nil, paramFault("is not JSON")
-	}
-	var src string
-	switch x := v.(type) {
-	case nil, bool:
-		return "", x, nil
-	case jsonvalue.Number:
-		src = string(x)
-	case string:
-		src = x
-	case []jsonvalue.Value:
-		return "", nil, paramFault("is a list")
-	default:
-		return "", nil, paramFault("is an object")
-	}
-	word, _, _ = strings.Cut(src, " ")
-	switch {
-	case word == "":
-		return "", nil, paramFault("has an empty first word, which names no source")
-	case word == "resource":
-		return "", word, nil
-	case !strings.HasPrefix(word, "subject.") && word != "resourceType":
-		return "", nil, nil
-	}
-	return word, nil, nil
-}
-
-// paramFault says why a customPredicate parameter fails the filter wherever
-// its rule is reached, as the end of a sentence that names the parameter. It
-// matches [errDenyAll] under [errors.Is].
-type paramFault string
-
-func (f paramFault) Error() string { return string(f) }
-
-// Is reports whether target is errDenyAll.
-func (f paramFault) Is(target error) bool { return target == errDenyAll }
 
 // renderValue is the text of v in dialect d.
 func renderValue(v sourceValue, d policyir.Dialect, left int) (string, error) {
