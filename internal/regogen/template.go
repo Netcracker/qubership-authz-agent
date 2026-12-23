@@ -301,7 +301,6 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		return tpl{t: t, f: f, fields: b.fields, rules: map[spectables.ValueRule]bool{rule: true}}, true
 	}
 	lref, rref := L.ref != nil, R.ref != nil
-	net := lref && L.ref.Network || rref && R.ref.Network
 	if op == spectables.OpContains && rref && isRes(R.kind) && isListClass(cr) {
 		// a resource attribute on the right is one value, and no element
 		// equals a list (right_attribute_one_value,
@@ -327,10 +326,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		}
 		b.use(structure, fieldTextKey)
 		bind := conj(L.bind(), R.bind())
-		c := clsCheck
-		if net {
-			c = clsAfterBuilt
-		}
+		c := pairCls(L, R)
 		t := conj(bind, clause{{cls: c, text: structure.field(fieldTextKey) + " == " + b.key(text), fact: vfact(structure)}})
 		f := conj(bind, clause{{cls: c, text: structure.field(fieldTextKey) + " != " + b.key(text), fact: vfact(structure)}})
 		tp, _ := out(spectables.RuleEq, dnf{t}, dnf{f})
@@ -341,10 +337,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		// an object on the left of CONTAINS equals a string by its structure text
 		b.use(L, fieldTextKey)
 		bind := conj(L.bind(), R.bind())
-		c := L.cls(clsCheck)
-		if net {
-			c = clsAfterBuilt
-		}
+		c := pairCls(L, R)
 		t := conj(bind, clause{{cls: c, text: L.field(fieldTextKey) + " == " + b.key(R), fact: vfact(L)}})
 		f := conj(bind, clause{{cls: c, text: L.field(fieldTextKey) + " != " + b.key(R), fact: vfact(L)}})
 		return out(spectables.RuleStructureTextLeft, dnf{t}, dnf{f})
@@ -369,7 +362,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		cl == spectables.ClassObject && cr == spectables.ClassObject && lref && rref {
 		// two objects are equal exactly: the same names, each value equal
 		// exactly, a list inside in order (ADR-0083 R6)
-		t, f := b.eqStructures(L, R, net)
+		t, f := b.eqStructures(L, R)
 		// IN and CONTAINS reach the comparison through object_eq, == through
 		// eq
 		tp, _ := out(spectables.RuleObjectEq, t, f)
@@ -415,7 +408,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		if isListClass(cl) && isListClass(cr) && lref && rref {
 			// two lists are equal as sets of elements, each compared
 			// exactly (ADR-0083 R6)
-			t, f := b.eqStructures(L, R, net)
+			t, f := b.eqStructures(L, R)
 			return out(spectables.RuleListEq, t, f)
 		}
 		if (cl == spectables.ClassScalar || cl == spectables.ClassObject || cl == spectables.ClassNull) &&
@@ -428,10 +421,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			return tpl{}, false
 		}
 		if lref && rref {
-			c := clsCheck
-			if net {
-				c = clsAfterBuilt
-			}
+			c := pairCls(L, R)
 			t, f := b.eqRefs(L, R, cl, cr, c)
 			return out(spectables.RuleEq, t, dnf{f})
 		}
@@ -447,10 +437,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			// there equals its structure text; an element of the right that is
 			// a list or an object does not match it, whatever its text
 			b.use(L, fieldTextKey)
-			c := clsCheck
-			if net {
-				c = clsAfterBuilt
-			}
+			c := pairCls(L, R)
 			bind := conj(L.bind(), R.bind())
 			holds, fails, _, _ := lookupText(lookupTextKeyInStringKeys, lookupItem{text: L.field(fieldTextKey)}, b.stringKeys(R))
 			t := conj(bind, clause{{cls: c, text: holds, fact: vfact(L)}})
@@ -484,10 +471,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			t, f := b.eqLiteral(L, R.lit.keys, cl)
 			return out(spectables.RuleInAny, t, dnf{f})
 		}
-		c := clsCheck
-		if net {
-			c = clsAfterBuilt
-		}
+		c := pairCls(L, R)
 		bind := conj(L.bind(), R.bind())
 		var t dnf
 		var f clause
@@ -531,10 +515,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		if structured(cl) || structured(cr) || bothPIPLists {
 			// a list or an object takes part, so elements are equal as eq
 			// says, which their deeps give (Record.ElementAlts)
-			c := clsCheck
-			if net {
-				c = clsAfterBuilt
-			}
+			c := pairCls(L, R)
 			if !lref || !rref {
 				// a literal is a scalar or a list of scalars, equal to an
 				// element exactly where one of its deeps is in that
@@ -591,10 +572,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			}
 			return out(spectables.RuleContainsAny, union(ts), dnf{conj(ref.bind(), f)})
 		}
-		c := clsCheck
-		if net {
-			c = clsAfterBuilt
-		}
+		c := pairCls(L, R)
 		v := "x_" + L.ref.Var + "_" + R.ref.Var
 		bind := conj(L.bind(), R.bind())
 		it, other := walkedSide(L, R)
@@ -610,9 +588,9 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		}
 		holds, fails, holdsOnce, failsOnce := lookupText(lookupOwnKeyInElementKeys, lookupItem{text: v, walks: own}, keys)
 		anyOnce, noneOnce := onceText(it, other, holdsOnce), onceText(it, other, failsOnce)
-		t := conj(bind, clause{{cls: c, text: fmt.Sprintf("some %s in %s", v, own), fact: vfact(it),
+		t := conj(bind, clause{{cls: c, element: v, text: fmt.Sprintf("some %s in %s", v, own), fact: vfact(it),
 			test: pair("overlap"), once: anyOnce},
-			{cls: c, text: holds, fact: vfact(other), test: pairTest("noop", it, other), once: anyOnce}})
+			{cls: c, element: v, text: holds, fact: vfact(other), test: pairTest("noop", it, other), once: anyOnce}})
 		f := conj(bind, clause{{cls: c, fact: vfact(it), test: pair("disjoint"),
 			text: fmt.Sprintf("every %s in %s { %s }", v, own, fails), once: noneOnce}})
 		return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
@@ -663,7 +641,7 @@ func segmentGuards(pattern string, s *side) clause {
 	}
 	var out clause
 	guard := func(text string) {
-		out = append(out, expr{cls: clsIndexEq, text: text, test: refTest(s, &test{kind: "noop"})})
+		out = append(out, expr{cls: s.cls(clsIndexEq), text: text, test: refTest(s, &test{kind: "noop"})})
 	}
 	if first < 0 {
 		guard(fmt.Sprintf("%s == %d", s.field(fieldSegmentCount), len(segs)))
@@ -786,12 +764,9 @@ func scalarField(f string) string {
 
 // eqStructures returns the rows where two references are equal as == compares
 // two lists or two objects, each element of one equal to some element of the
-// other, and the rows where they are not; net marks a side from the network.
-func (b *tb) eqStructures(L, R *side, net bool) (dnf, dnf) {
-	c := clsCheck
-	if net {
-		c = clsAfterBuilt
-	}
+// other, and the rows where they are not.
+func (b *tb) eqStructures(L, R *side) (dnf, dnf) {
+	c := pairCls(L, R)
 	bind := conj(L.bind(), R.bind())
 	lt, lf, ltOnce, lfOnce := b.eqAll(L, R)
 	rt, rf, rtOnce, rfOnce := b.eqAll(R, L)

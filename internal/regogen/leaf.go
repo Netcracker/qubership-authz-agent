@@ -113,7 +113,7 @@ func (s *side) bind() clause {
 		return nil
 	}
 	if s.ref.Path != "" {
-		return clause{{cls: clsBuiltin, text: fmt.Sprintf("p_%s := path_%s", s.ref.Var, s.ref.Var)}}
+		return clause{{cls: clsPath, text: fmt.Sprintf("p_%s := path_%s", s.ref.Var, s.ref.Var)}}
 	}
 	if s.ref.pip != nil {
 		return clause{{cls: clsBuiltin, text: fmt.Sprintf("p_%s := pip_%s", s.ref.Var, s.ref.Var)}}
@@ -124,12 +124,32 @@ func (s *side) bind() clause {
 	panic(fmt.Sprintf("regogen: network reference %s has no path, PIP, or entitlements source", s.ref.ID))
 }
 
-// cls is the class of a check of the side: after the binding for a network PIP.
+// cls is the class of a check of the side that has the class c, clsCheck or
+// lower, over any operand: before the other checks for the type and the
+// operation, and after the binding for a resource path or a source.
 func (s *side) cls(c int) int {
-	if s.ref != nil && s.ref.Network {
-		return clsAfterBuilt
+	switch {
+	case s.ref == nil:
+		return c
+	case s.kind == spectables.KindOperation || s.kind == spectables.KindResourceType:
+		return c - clsIndexEq + clsTargetEq
+	case !s.ref.Network:
+		return c
+	case s.ref.Path != "":
+		return clsAfterPath
 	}
-	return c
+	return clsAfterBuilt
+}
+
+// pairCls is the class of a check that reads both sides.
+func pairCls(L, R *side) int {
+	switch {
+	case L.ref == nil:
+		return R.cls(clsCheck)
+	case R.ref == nil:
+		return L.cls(clsCheck)
+	}
+	return max(L.cls(clsCheck), R.cls(clsCheck))
 }
 
 // at is the clause that holds exactly when the side is at the point; empty

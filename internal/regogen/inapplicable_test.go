@@ -672,21 +672,15 @@ var inappKnown = map[string]string{
 	"bulk | input | a target of its own":                     "the fields of an operand two policies compare come from the comparisons of both",
 	"bulk | input | a target with AND or OR":                 "the fields of an operand two policies compare come from the comparisons of both",
 	"bulk | input | the target of each policy of a set":      "the target of the set is read although no policy under it applies",
-	"bulk | calls of three | a target with AND or OR":        "the rule over the other operands of the target calls the source before the test of the type",
-	"bulk | memory of three | a target with AND or OR":       "the call takes memory for its answer",
-	"bulk | reads | a target with AND or OR":                 "the rule over the other operands of the target is evaluated before the test of the type",
-	"check | reads | the target of each policy of a set":     "the target of the set is evaluated although no policy under it applies",
-	"bulk | reads | the target of each policy of a set":      "the target of the set is evaluated although no policy under it applies",
+	"check | reads | a target with AND or OR":                "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
+	"bulk | reads | a target with AND or OR":                 "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
 	"filter | answer | the target of each policy of a set":   "the source in the target of the set is prepared, and its missing ${resource.id} counts as a failure",
 	"filter | input | a target of its own":                   "the fields of an operand two policies compare come from the comparisons of both",
-	"filter | input | a target with AND or OR":               "the fields of an operand two policies compare come from the comparisons of both",
 	"filter | input | the target of an iterate":              "the fields of a value of a pass come from the comparisons of every iterate",
 	"filter | input | the target of each policy of a set":    "the target of the set is read although no policy under it applies",
 	"filter | memory | a target of its own":                  "the fields of a value of a pass come from the comparisons of both policies",
 	"filter | memory | the target of an iterate":             "the fields of a value of a pass come from the comparisons of every iterate",
-	"filter | reads | a target of its own":                   "the state of each excluded part of an iterate is evaluated once per pass",
 	"filter | reads | a target with AND or OR":               "the status of the excluded set is evaluated",
-	"filter | reads | the target of an iterate":              "the status of the excluded iterate tests the passes before the type",
 	"filter | reads | the target of each policy of a set":    "the status of each excluded policy is evaluated",
 	"filter | statuses | a target with AND or OR":            "the filter answers a status for the excluded set",
 	"filter | statuses | the target of each policy of a set": "the filter answers a status for each excluded policy",
@@ -792,15 +786,7 @@ func inappBeside(condition string) []string {
 // TestAnExcludedSetLeavesARequestUnchanged change today, by the row, the
 // request, and what changes.
 var inappReportedKnown = map[string]string{
-	"the type on a policy, a source in the target of its set | check | calls":            "the target of the set calls the source",
-	"the type on a policy, a source in the target of its set | check | memory":           "the call takes memory for its answer",
-	"the type on a policy, a source in the target of its set | bulk | calls":             "the target of the set calls the source",
-	"the type on a policy, a source in the target of its set | bulk | memory":            "the call takes memory for its answer",
 	"the type on a policy, a source in the target of its set | filter | statuses":        "the filter answers a status for the set and the policy",
-	"a list of types on a policy, a source in the target of its set | check | calls":     "the target of the set calls the source",
-	"a list of types on a policy, a source in the target of its set | check | memory":    "the call takes memory for its answer",
-	"a list of types on a policy, a source in the target of its set | bulk | calls":      "the target of the set calls the source",
-	"a list of types on a policy, a source in the target of its set | bulk | memory":     "the call takes memory for its answer",
 	"a list of types on a policy, a source in the target of its set | filter | statuses": "the filter answers a status for the set and the policy",
 	"a target that never holds on an iterate | check | calls":                            "the scope is called for a set the generator leaves out",
 	"a target that never holds on an iterate | check | input":                            "the passes are prepared for a set the generator leaves out",
@@ -822,15 +808,7 @@ var inappReportedKnown = map[string]string{
 	"the type, a subset the decision does not depend on | bulk | input":                  "the index of the subset is built for a comparison no rule makes",
 	"the type, a list the decision does not depend on | check | input":                   "the key is built for a comparison no rule makes",
 	"the type, a list the decision does not depend on | bulk | input":                    "the key is built for a comparison no rule makes",
-	"the type beside two attributes, a source in the rule | check | calls":               "the rule of the policy calls the source before the target tests the type",
-	"the type beside two attributes, a source in the rule | check | memory":              "the call takes memory for its answer",
-	"the type beside two attributes, a source in the rule | bulk | calls":                "the rule of the policy calls the source before the target tests the type",
-	"the type beside two attributes, a source in the rule | bulk | memory":               "the call takes memory for its answer",
 	"the type beside two attributes, a source in the rule | filter | statuses":           "the filter answers a status for the set",
-	"the operation beside two attributes, a source in the rule | check | calls":          "the rule of the policy calls the source before the target tests the operation",
-	"the operation beside two attributes, a source in the rule | check | memory":         "the call takes memory for its answer",
-	"the operation beside two attributes, a source in the rule | bulk | calls":           "the rule of the policy calls the source before the target tests the operation",
-	"the operation beside two attributes, a source in the rule | bulk | memory":          "the call takes memory for its answer",
 	"the operation beside two attributes, a source in the rule | filter | statuses":      "the filter answers a status for the set",
 	"the type beside an attribute | filter | statuses":                                   "the filter answers a status for the set",
 	"an access check over an attribute, beside a pattern with an error | check | answer": "the attribute is read for a policy the generator replaces by a denial",
@@ -935,25 +913,10 @@ func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 	checkKnown(t, "inappReportedKnown", inappReportedKnown, seen)
 }
 
-// inappGrowthKnown lists the rows of
-// TestPoliciesThatDoNotApplyAddNoEvaluatedExpressions that fail today, by the
-// row and the request.
-var inappGrowthKnown = map[string]string{
-	"sets of other types over a source | check":                            "a denial goes through the targets of the sets before its own, whatever their type",
-	"sets of other types over a source | bulk":                             "a denial goes through the targets of the sets before its own, whatever their type",
-	"iterates with a false target of nine branches | check":                "the rule of the iterate goes over the passes before its target",
-	"iterates with a false target of nine branches | bulk":                 "the rule of the iterate goes over the passes before its target",
-	"iterates with a false target of nine branches | filter":               "the rules of the filter go over the passes before the target of the iterate",
-	"iterates with a false target of one attribute | filter":               "the rules of the filter go over the passes before the target of the iterate",
-	"iterates with a false target over the subject | filter":               "the rules of the filter go over the passes before the target of the iterate",
-	"policies of other types in an iterate | filter":                       "the target of each policy is tested in every pass",
-	"policies with a false target of one attribute in an iterate | filter": "the target of each policy is tested in every pass",
-	"policies with a false target over the subject in an iterate | filter": "the target of each policy is tested in every pass",
-}
-
 // The rows over an iterate count only the expressions that go over its
 // passes, since a target over an attribute or the subject has to be tested
-// once.
+// once. A filter knows no attribute of its rows, so a target over one excludes
+// nothing from it.
 func TestPoliciesThatDoNotApplyAddNoEvaluatedExpressions(t *testing.T) {
 	const n = 20
 	all := func(w inappWork) int { return w.all }
@@ -988,37 +951,37 @@ func TestPoliciesThatDoNotApplyAddNoEvaluatedExpressions(t *testing.T) {
 	for i := range branches {
 		branches[i] = fmt.Sprintf("resource.b == 'k%d'", i)
 	}
-	seen := map[string][]string{}
+	known, ofRows := inappModes, []string{inappCheck, inappBulk}
 	for _, tc := range []struct {
 		name  string
+		modes []string
 		count func(inappWork) int
 		sets  func(n int) []string
 	}{
-		{"sets of other types over a source", all, denied("subject.g == 'x'")},
-		{"sets of other types over a failed source", all, denied("subject.bad == 'x'")},
-		{"sets of other types over an attribute", all, denied("resource.b == 'y'")},
-		{"iterates of other types", passes, iterates("resourceType == 'zzz'")},
-		{"iterates with a false target of nine branches", passes, iterates(strings.Join(branches, " OR "))},
-		{"iterates with a false target of one attribute", passes, iterates("resource.b == 'k0'")},
-		{"iterates with a false target over the subject", passes, iterates("subject.id != 'u1'")},
-		{"policies of other types in an iterate", passes, policies("resourceType == 'zzz'")},
-		{"policies with a false target of one attribute in an iterate", passes, policies("resource.b == 'k0'")},
-		{"policies with a false target over the subject in an iterate", passes, policies("subject.id != 'u1'")},
+		{"sets of other types over a source", known, all, denied("subject.g == 'x'")},
+		{"sets of other types over a failed source", known, all, denied("subject.bad == 'x'")},
+		{"sets of other types over an attribute", known, all, denied("resource.b == 'y'")},
+		{"iterates of other types", known, passes, iterates("resourceType == 'zzz'")},
+		{"iterates with a false target of nine branches", ofRows, passes, iterates(strings.Join(branches, " OR "))},
+		{"iterates with a false target of one attribute", ofRows, passes, iterates("resource.b == 'k0'")},
+		{"iterates with a false target over the subject", known, passes, iterates("subject.id != 'u1'")},
+		{"policies of other types in an iterate", known, passes, policies("resourceType == 'zzz'")},
+		{"policies with a false target of one attribute in an iterate", ofRows, passes, policies("resource.b == 'k0'")},
+		{"policies with a false target over the subject in an iterate", known, passes, policies("subject.id != 'u1'")},
 	} {
 		one, two := inappLoad(t, tc.sets(n)), inappLoad(t, tc.sets(2*n))
 		r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"id": "i", "a": "n", "b": "y"}`),
 			inappItem(t, "read", `{"id": "j", "a": "n", "b": "y"}`)}}
-		for _, mode := range inappModes {
+		for _, mode := range tc.modes {
 			want, got := tc.count(one.answer(t, mode, r).work), tc.count(two.answer(t, mode, r).work)
 			if want == 0 {
 				t.Errorf("%s | %s: no expression counted", tc.name, mode)
 			}
 			if got > want {
-				seen[tc.name+" | "+mode] = []string{fmt.Sprintf("%d expressions with %d of them, want %d as with %d", got, 2*n, want, n)}
+				t.Errorf("%s | %s: %d expressions with %d of them, want %d as with %d", tc.name, mode, got, 2*n, want, n)
 			}
 		}
 	}
-	checkKnown(t, "inappGrowthKnown", inappGrowthKnown, seen)
 }
 
 func TestAPolicyForAServiceAppliesByTheTokenAndTheOperation(t *testing.T) {

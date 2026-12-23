@@ -355,9 +355,12 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 # unknown under targets that are not false, or one target below an iterate
 # is unknown in two or more passes. Whether the decision permits is unknown
 # where this rule holds and dec_<operation>_<depth>_surePermit does not.
-# <node>_failed_one_<i> holds where one or more of the first i+1 targets at or
-# below the node that read a failed source, in tree order, are unknown through
-# it under targets that are not false; below an iterate,
+# <node>_failed_target(i) holds where one of the targets at or below the node
+# that read a failed source is unknown through it under targets that are not
+# false; targets unknown under the same clauses share the number i.
+# <node>_failed_candidates holds the numbers of the targets that the request
+# alone does not rule out, and <node>_failed_two_<suffix> holds where two of
+# them are unknown. Below an iterate,
 # <node>_failed_<i>_pass(p) holds where the i-th such target is unknown in
 # pass p, <node>_failed_<i>_deny_pass(p) where it is unknown in pass p and its
 # node may deny in p, <node>_failed_<i> where it is unknown in some pass,

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -49,6 +50,10 @@ type Options struct {
 	// RefFanout is the most clauses a reference to a node's rule is copied
 	// into; a larger product moves the other factor into a helper rule.
 	RefFanout int
+	// SharedClauses is the most clauses a product copies into each clause of
+	// the other factor; a factor of more is a rule that every product of the
+	// module over the same clauses reads.
+	SharedClauses int
 	// AliasClauses is the most clauses of a rule that other clauses reference
 	// directly; a larger rule gets a one-clause alias.
 	AliasClauses int
@@ -90,7 +95,7 @@ type Options struct {
 // groups, the first approximation of the filter, the report, and the decision
 // module are off.
 func DefaultOptions() Options {
-	return Options{Package: "gen", Flat: true, ProductLimit: 16, RefFanout: 8, AliasClauses: 8, AccessDepth: 5}
+	return Options{Package: "gen", Flat: true, ProductLimit: 16, SharedClauses: 4, RefFanout: 8, AliasClauses: 8, AccessDepth: 5}
 }
 
 // Module holds generated Rego and the data Go needs to evaluate it.
@@ -273,7 +278,17 @@ type gen struct {
 	// vars maps the [Ref.Var] of each reference to its ID.
 	vars map[string]string
 
-	rules     map[string]dnf
+	rules map[string]dnf
+	// classes memoizes [gen.ruleClass].
+	classes map[string]int
+	// bounds memoizes [gen.ruleBound] while [gen.finish] runs.
+	bounds map[boundKey]ruleBound
+	// factors names the rules that hold a factor of [gen.product] over
+	// SharedClauses.
+	factors map[string]bool
+	// elements holds, for a set or a function of a number, what follows the
+	// name in the head of each clause.
+	elements  map[string][]string
 	order     []string
 	memo      map[string]string
 	counters  map[string]int
@@ -473,7 +488,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
 	g := &gen{targets: map[*policyir.Condition][][]leafRails{},
-		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{},
+		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, factors: map[string]bool{}, elements: map[string][]string{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]dnf{}, decNames: map[string]string{}, decRoots: map[string]*node{},
 		groups: map[string]Group{}, groupIDs: map[string]string{}, factorIDs: map[string]int{},
@@ -800,7 +815,7 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 			return nil, err
 		}
 		r.read |= fieldBit(fieldKey)
-		m := clause{{cls: clsIndexEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(sg.ResourceType)),
+		m := clause{{cls: clsTargetEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(sg.ResourceType)),
 			src: simpSrc("resourceType == " + lit(sg.ResourceType))}}
 		op := p.Operation
 		if g.fixedOp != nil {
@@ -813,7 +828,7 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 				return nil, err
 			}
 			r.read |= fieldBit(fieldKey)
-			m = conj(m, clause{{cls: clsIndexEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(op)),
+			m = conj(m, clause{{cls: clsTargetEq, text: "input." + fieldKey + refIndex(r.ID) + " == " + lit(g.fold(op)),
 				src: simpSrc("operation == " + lit(op))}})
 		}
 		var roles dnf
@@ -1133,10 +1148,13 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			if !constRails(l.t, l.f, l.failed) {
 				cc.item = cc.item || g.atomReadsItem(a)
 			}
-			cc.split = cc.split && splits(a, l)
-			if cc.split {
-				// leafRefs reads the operands again, which in check/filter
-				// would register a reference to a resource path the rows read
+			switch {
+			case !cc.split:
+			case l.row:
+				// unknown on every row, whatever its operands hold; leafRefs
+				// would register a resource path the rows read
+				refs = append(refs, nil)
+			default:
 				rs, ok := g.leafRefs(a)
 				cc.split = ok
 				refs = append(refs, rs)
@@ -1168,18 +1186,6 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	g.condMemo[k] = cc
 	return cc, nil
-}
-
-// splits reports whether the true, false, failed, and unknown rails of the
-// leaf l of the atom a together cover every request except those whose
-// records lie outside their domain. A comparison over the resource in
-// check/filter has neither a true nor a false rail.
-func splits(a policyir.Atom, l leafRails) bool {
-	switch a.(type) {
-	case policyir.Compare:
-		return !l.row
-	}
-	return true
 }
 
 // leafRefs returns the references the operands of a comparison read, and
@@ -1412,36 +1418,73 @@ func (g *gen) unknownBelow(n *node) bool {
 // cases, so where no such target of a node that may deny is unknown, the two
 // cases are one. A caller reads it only where [gen.failedDenialBelow] holds.
 //
-// The region is built target by target, as the union of the region before a
-// target and the product of the target's region with where one or more
-// targets before it are unknown, each step a rule that reads the one before
-// it, so the rules grow with the number of targets, not with their pairs.
+// The region searches the candidates: the targets that the indexed expressions
+// of their clauses leave, a set that asks no source and that a target of
+// another resource type is not in. Each target is a clause of a function of
+// its number, so the search reads it by the rule index and stops at the second
+// target that is unknown. Targets unknown on the same requests share a number.
 func (g *gen) manyFailedTargets(n *node) dnf {
 	targets, twice := g.failedTargets(n, dnfTrue, false)
-	one, two := dnfFalse, union(twice...)
 	var denials []dnf
-	for i, u := range targets {
+	var body, candidates dnf
+	var elements, of []string
+	groups := map[string]int{}
+	for _, u := range targets {
 		if !u.deny.isFalse() {
 			denials = append(denials, g.product(u.at, u.deny))
 		}
-		if !one.isFalse() {
-			two = union(two, g.product(one, u.at))
+		if u.at.isFalse() {
+			continue
 		}
-		one = union(one, u.at)
-		if len(one) > 1 {
-			name := g.rule(fmt.Sprintf("%s_failed_one_%d", n.id, i), one)
-			one = dnf{{{cls: clsCheck, text: g.call(name), rule: name}}}
+		k := u.at.key()
+		groups[k]++
+		if groups[k] == 2 {
+			twice = append(twice, u.at)
+		}
+		if groups[k] > 1 {
+			continue
+		}
+		id := strconv.Itoa(len(groups))
+		var guards dnf
+		for _, c := range u.at {
+			body, elements = append(body, c), append(elements, id)
+			guards = append(guards, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return !e.indexed() }))
+		}
+		for _, c := range union(guards) {
+			candidates, of = append(candidates, c), append(of, id)
 		}
 	}
-	if two.isFalse() || len(denials) == 0 {
+	if len(denials) == 0 || len(groups) < 2 && len(twice) == 0 {
 		return dnfFalse
 	}
-	if len(two) > 1 {
-		two = g.refRule(two, prefixAnd, false)
+	deny := g.refRule(union(denials...), prefixAnd, false)
+	two := g.product(union(twice...), deny)
+	if len(groups) < 2 {
+		return two
 	}
-	// two first: the denials are read only where two or more targets are
-	// unknown
-	return g.product(two, g.refRule(union(denials...), prefixAnd, false))
+	among, target := n.id+"_failed_candidates", n.id+"_failed_target"
+	for _, s := range []struct {
+		name, head string
+		body       dnf
+		elements   []string
+	}{{among, " contains %s", candidates, of}, {target, "(%s)", body, elements}} {
+		if _, ok := g.rules[s.name]; ok {
+			continue
+		}
+		g.rules[s.name] = s.body
+		g.order = append(g.order, s.name)
+		for _, e := range s.elements {
+			g.elements[s.name] = append(g.elements[s.name], fmt.Sprintf(s.head, e))
+		}
+	}
+	search := g.refRule(dnf{{
+		{cls: clsWalk, text: "some i in " + among, rule: among},
+		{cls: clsWalk, text: target + "(i)", rule: target},
+		{cls: clsWalk, text: "some j in " + among, rule: among},
+		{cls: clsWalk, text: "i < j"},
+		{cls: clsWalk, text: target + "(j)", rule: target}}}, n.id+"_failed_two", false)
+	some := dnf{{{cls: clsCheck, text: "count(" + among + ") >= 2", rule: among}}}
+	return union(two, g.productAll([]dnf{some, deny, search}))
 }
 
 // failedTarget is a target of a node that reads a failed source. at is where
@@ -1493,13 +1536,13 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 		for i, fn := range fns {
 			u := inner[i]
 			some := g.passRule(fmt.Sprintf("%s_failed_%d", n.id, i), clause{
-				{cls: clsCheck, text: "some p in input." + memberScopePasses},
-				{cls: clsCheck, text: g.call(fn), rule: fn}}, !u.item)
+				{cls: clsWalk, text: "some p in input." + memberScopePasses},
+				{cls: clsWalk, text: g.call(fn), rule: fn}}, !u.item)
 			deny := dnfFalse
 			if denyFns[i] != "" {
 				deny = g.passRule(fmt.Sprintf("%s_failed_%d_deny", n.id, i), clause{
-					{cls: clsCheck, text: "some p in input." + memberScopePasses},
-					{cls: clsCheck, text: g.call(denyFns[i]), rule: denyFns[i]}}, !u.denyItem)
+					{cls: clsWalk, text: "some p in input." + memberScopePasses},
+					{cls: clsWalk, text: g.call(denyFns[i]), rule: denyFns[i]}}, !u.denyItem)
 			}
 			out = append(out, failedTarget{at: g.product(reach, some), own: some, deny: deny,
 				item: item || u.item, denyItem: item || u.denyItem})
@@ -1511,11 +1554,11 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 			// a rule stops at its first solution: at the second pass where
 			// the target is unknown, without reading the rest
 			twice = append(twice, g.product(reach, g.passRule(fmt.Sprintf("%s_failed_%d_twice", n.id, i), clause{
-				{cls: clsCheck, text: "some i, p in input." + memberScopePasses},
-				{cls: clsCheck, text: g.call(fn), rule: fn},
-				{cls: clsCheck, text: "some j, q in input." + memberScopePasses},
-				{cls: clsCheck, text: "i < j"},
-				{cls: clsCheck, text: fn + "(q)", rule: fn}}, !u.item)))
+				{cls: clsWalk, text: "some i, p in input." + memberScopePasses},
+				{cls: clsWalk, text: g.call(fn), rule: fn},
+				{cls: clsWalk, text: "some j, q in input." + memberScopePasses},
+				{cls: clsWalk, text: "i < j"},
+				{cls: clsWalk, text: fn + "(q)", rule: fn}}, !u.item)))
 		}
 		return out, twice
 	}
@@ -1910,7 +1953,7 @@ func (c *cond) decidedWithoutFailure() dnf {
 			if l.failed.isFalse() {
 				continue
 			}
-			u := union(l.t, l.f, l.unknown)
+			u := union(l.t, l.f, l.undecidedAt(g, false))
 			for _, r := range c.refs[i][j] {
 				u = union(u, g.outside(r))
 			}
@@ -1941,7 +1984,7 @@ func (c *cond) notFRails(failed bool) dnf {
 	for i, grp := range c.groups {
 		var sub, fs []dnf
 		for j, l := range grp {
-			u := l.unknown
+			u := l.undecidedAt(g, failed)
 			if failed {
 				u = union(u, l.failed)
 			}
@@ -1970,6 +2013,19 @@ func (c *cond) notFRails(failed bool) dnf {
 		ds[i] = g.productAll(fs)
 	}
 	return union(ds...)
+}
+
+// undecidedAt is where the leaf is unknown without a failure. A leaf over the
+// resource of check/filter is unknown on every row; where failed is not set,
+// except at its failed rail.
+func (l leafRails) undecidedAt(g *gen, failed bool) dnf {
+	switch {
+	case !l.row:
+		return l.unknown
+	case failed || l.failed.isFalse():
+		return dnfTrue
+	}
+	return g.refRule(l.failed, prefixRailF, true)
 }
 
 // railRule returns the negation of a rule that holds the rail d of the
@@ -2137,6 +2193,18 @@ func (g *gen) refRule(d dnf, prefix string, negate bool) dnf {
 // walks the dependency graph from every clause anew, so a reference repeated
 // in N clauses costs N walks of the node's subtree.
 func (g *gen) product(a, b dnf) dnf {
+	if a.isTrue() {
+		return union(b)
+	}
+	if b.isTrue() {
+		return union(a)
+	}
+	for _, p := range [][2]dnf{{b, a}, {a, b}} {
+		x, y := p[0], p[1]
+		if len(y) > g.opt.SharedClauses && (guarded(x) || !guarded(y)) {
+			return prod(x, g.factor(y))
+		}
+	}
 	for _, p := range [][2]dnf{{a, b}, {b, a}} {
 		x, y := p[0], p[1]
 		if len(y) > g.opt.RefFanout && g.refsNodeRule(x) {
@@ -2154,6 +2222,26 @@ func (g *gen) product(a, b dnf) dnf {
 		}
 	}
 	return prod(a, b)
+}
+
+// factor returns d as a reference to a rule that every product over the same
+// clauses reads ([Options.SharedClauses]); [gen.once] writes the clauses in
+// place of the reference where few read it.
+func (g *gen) factor(d dnf) dnf {
+	g.stats.Materialized++
+	ref := g.refRule(d, prefixAnd, false)
+	g.factors[ref[0][0].rule] = true
+	return ref
+}
+
+// ruleRail is the product of the rails target and condition of a policy rule.
+// The condition of a rule without a target is a factor as well: the rules of
+// many policies may hold the same one.
+func (g *gen) ruleRail(target, condition dnf) dnf {
+	if target.isTrue() && len(condition) > g.opt.SharedClauses {
+		return g.factor(condition)
+	}
+	return g.product(target, condition)
 }
 
 // productAll is the product of the factors. A list longer than
@@ -2255,7 +2343,7 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 		case "ALLOW":
 			switch f {
 			case surePermit:
-				return g.product(t.T(), c.T()), nil
+				return g.ruleRail(t.T(), c.T()), nil
 			case mayPermit:
 				// as for a set, mayPermit includes the permit
 				// through an unknown decision under a target over a failed
@@ -2264,15 +2352,15 @@ func (g *gen) flagBody(n *node, f nodeFlag) (dnf, error) {
 				if err != nil {
 					return nil, err
 				}
-				return union(g.product(g.targetRail(t, f), c.notF()), q), nil
+				return union(g.ruleRail(g.targetRail(t, f), c.notF()), q), nil
 			}
 			return dnfFalse, nil
 		case "DENY":
 			switch {
 			case f.out == outDeny && !f.hi:
-				return g.product(g.targetRail(t, f), c.notF()), nil
+				return g.ruleRail(g.targetRail(t, f), c.notF()), nil
 			case f.out == outDeny:
-				return g.product(g.targetRail(t, f), c.T()), nil
+				return g.ruleRail(g.targetRail(t, f), c.T()), nil
 			}
 		}
 		return dnfFalse, nil
@@ -2579,30 +2667,107 @@ func minimize(want map[combo]bool) [][]literalVar {
 
 // -- text ---------------------------------------------------------------------
 
-func (g *gen) used(allow dnf) map[string]bool {
-	seen := map[string]bool{}
+// once returns d with each factor that at most two clauses of the module
+// read, one for the decision and one for its unknown rail, written in place
+// of its reference, where the clauses stay within ProductLimit. A rule saves
+// memory only where many products read it, and costs a request an evaluation
+// that the rule index would skip.
+func (g *gen) once(d dnf, used map[string]int) dnf {
+	out := make(dnf, 0, len(d))
+	for _, c := range d {
+		rest, body := c, dnfTrue
+		for _, e := range c {
+			f := g.rules[e.rule]
+			if !g.factors[e.rule] || used[e.rule] > 2 || e.text != g.call(e.rule) ||
+				len(body)*len(f) > g.opt.ProductLimit {
+				continue
+			}
+			without := slices.DeleteFunc(slices.Clone(rest), func(x expr) bool { return x.rule == e.rule })
+			if len(f) > g.opt.RefFanout && g.refsNodeRule(dnf{without}) {
+				continue
+			}
+			rest, body = without, prod(body, f)
+		}
+		out = append(out, prod(dnf{rest}, body)...)
+	}
+	return out
+}
+
+// finish replaces the rules that the clauses d of the module reach, and the
+// clauses of heads, with the ones the module writes: each shared factor of few
+// readers in place ([gen.once]), and each clause with what its sources require
+// of the request ([gen.requestFirst]). The function it returns restores the
+// rules, which another module of the same policies reads.
+func (g *gen) finish(d dnf, heads ...*dnf) func() {
+	used, all := g.used(d), g.rules
+	written := maps.Clone(all)
+	for n := range used {
+		if g.elements[n] == nil {
+			written[n] = g.once(all[n], used)
+		}
+	}
+	for _, h := range heads {
+		*h = g.once(*h, used)
+	}
+	g.rules, g.classes, g.bounds = written, map[string]int{}, map[boundKey]ruleBound{}
+	first := func(d dnf) dnf {
+		out := make(dnf, len(d))
+		for i, c := range d {
+			out[i] = g.requestFirst(c)
+		}
+		return out
+	}
+	bounded := make(map[string]dnf, len(used))
+	for _, n := range slices.Sorted(maps.Keys(used)) {
+		bounded[n] = first(written[n])
+	}
+	for _, h := range heads {
+		*h = first(*h)
+	}
+	maps.Copy(written, bounded)
+	return func() {
+		for n, d := range written {
+			if _, ok := all[n]; !ok {
+				all[n] = d // a bound, which refRule returns to the next module as well
+			}
+		}
+		g.rules, g.classes = all, map[string]int{}
+	}
+}
+
+// used returns the rules the clauses of allow reach, each with the number of
+// clauses that read it; a negated read counts as two.
+func (g *gen) used(allow dnf) map[string]int {
+	seen := map[string]int{}
 	var todo []string
 	add := func(d dnf) {
 		for _, c := range d {
 			for _, e := range c {
 				if e.rule != "" {
 					todo = append(todo, e.rule)
+					if e.text != g.call(e.rule) {
+						seen[e.rule]++
+					}
 				}
 			}
 		}
 	}
+	done := map[string]bool{}
 	add(allow)
 	for len(todo) > 0 {
 		n := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
-		if seen[n] {
+		seen[n]++
+		if done[n] {
 			continue
 		}
-		if _, ok := g.rules[n]; !ok {
-			continue
-		}
-		seen[n] = true
+		done[n] = true
 		add(g.rules[n])
+	}
+	for n := range seen {
+		if _, ok := g.rules[n]; !ok {
+			delete(seen, n)
+		}
 	}
 	return seen
 }
@@ -2667,6 +2832,19 @@ func (g *gen) ruleReadsPass(name string) bool {
 	return r
 }
 
+// passReader returns whether an expression of c reads the pass: itself, or
+// through the element of a list of the pass that another expression of c
+// binds.
+func (g *gen) passReader(c clause) func(expr) bool {
+	elements := map[string]bool{}
+	for _, e := range c {
+		if e.element != "" && g.exprReadsPass(e.text) {
+			elements[e.element] = true
+		}
+	}
+	return func(e expr) bool { return elements[e.element] || g.exprReadsPass(e.text) }
+}
+
 // exprReadsPass reports whether the expression text reads the variable p.
 func (g *gen) exprReadsPass(text string) bool {
 	if r, ok := g.passReads[text]; ok {
@@ -2694,15 +2872,16 @@ func (g *gen) exprReadsPass(text string) bool {
 // reads it.
 const passVar = ast.Var("p")
 
-func clauseText(name string, c clause) string {
+func (g *gen) clauseText(name string, c clause) string {
+	if len(c) == 0 && strings.Contains(name, " contains ") {
+		return name + " if true\n"
+	}
 	if len(c) == 0 {
 		return name + " := true\n"
 	}
-	es := slices.Clone(c)
-	slices.SortStableFunc(es, func(a, b expr) int { return a.cls - b.cls })
 	var b strings.Builder
 	b.WriteString(name + " if {\n")
-	for _, e := range es {
+	for _, e := range g.ordered(c) {
 		b.WriteString("\t" + e.text)
 		if e.cell != "" {
 			b.WriteString(" # " + commentLine(e.cell))
@@ -2722,9 +2901,11 @@ func (g *gen) module(pkg string, allow, maybe dnf, decision bool) (string, int) 
 		"allow if {\n\t" + rulePermit + "\n\tnot " + ruleFailed + "\n}\n\ndefault " + rulePermit + " := false\n\n" +
 		"default " + ruleFailed + " := false\n\n")
 	cm := &commenter{g: g, b: &b, printed: map[string]bool{}}
+	defer g.finish(union(allow, maybe, failedRef), &allow, &maybe)()
+	used := g.used(union(allow, maybe, failedRef))
 	for _, c := range allow {
 		cm.clause(c)
-		b.WriteString(clauseText(rulePermit, c))
+		b.WriteString(g.clauseText(rulePermit, c))
 	}
 	clauses := len(allow)
 	if decision {
@@ -2733,11 +2914,10 @@ func (g *gen) module(pkg string, allow, maybe dnf, decision bool) (string, int) 
 		cm.last = ""
 		for _, c := range maybe {
 			cm.clause(c)
-			b.WriteString(clauseText("maybe", c))
+			b.WriteString(g.clauseText("maybe", c))
 		}
 		clauses += len(maybe)
 	}
-	used := g.used(union(allow, maybe, failedRef))
 	if !decision {
 		g.stats.Rules = len(used)
 	}
@@ -2748,7 +2928,7 @@ func (g *gen) module(pkg string, allow, maybe dnf, decision bool) (string, int) 
 // writeRules writes to b the rules in used and the functions of the PIPs and
 // of subject.entitledResources the module calls, and returns the number of
 // clauses of the rules.
-func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool) int {
+func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]int) int {
 	clauses := 0
 	// the rules stand in the order of their names, which depend on a node's
 	// label or on a body's content, not on the order the generator met
@@ -2756,7 +2936,7 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 	names := slices.Clone(g.order)
 	slices.SortFunc(names, naturalCompare)
 	for _, name := range names {
-		if !used[name] {
+		if used[name] == 0 {
 			continue
 		}
 		body := g.rules[name]
@@ -2792,15 +2972,19 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 		// target heads the clauses of the body; base is its name without
 		// the parameter
 		target, base := head, name
-		if len(body) > g.opt.AliasClauses {
+		elements := g.elements[name]
+		if elements == nil && len(body) > g.opt.AliasClauses && used[name] > 2 {
 			// A reference to a rule adds an edge per clause to the compiler's
 			// dependency graph, so a rule of many clauses referenced from many
 			// clauses costs their product: the references go to an alias.
-			b.WriteString(clauseText(head, clause{{text: of(name + "__body")}}))
+			b.WriteString(g.clauseText(head, clause{{text: of(name + "__body")}}))
 			target, base = of(name+"__body"), name+"__body"
 			clauses++
 		}
-		for _, c := range body {
+		for i, c := range body {
+			if elements != nil {
+				target = name + elements[i]
+			}
 			switch {
 			case !g.shared[name]:
 				cm.clause(c)
@@ -2812,10 +2996,10 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]bool
 				}
 			}
 			if len(c) == 0 && g.params[name] {
-				b.WriteString(clauseText(base+"(_)", c))
+				b.WriteString(g.clauseText(base+"(_)", c))
 				continue
 			}
-			b.WriteString(clauseText(target, c))
+			b.WriteString(g.clauseText(target, c))
 		}
 		clauses += len(body)
 	}

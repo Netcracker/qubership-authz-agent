@@ -60,7 +60,7 @@ func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
 		}
 		fn := g.rule(n.id+"_pass_"+f.String(), d)
 		g.pass = saved
-		body := dnf{{{cls: clsCheck, text: "some p in input." + memberScopePasses}, {cls: clsCheck, text: g.call(fn), rule: fn}}}
+		body := dnf{{{cls: clsWalk, text: "some p in input." + memberScopePasses}, {cls: clsWalk, text: g.call(fn), rule: fn}}}
 		switch {
 		case d.isFalse():
 			body = dnfFalse

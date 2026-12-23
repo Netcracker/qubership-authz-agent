@@ -1270,7 +1270,7 @@ func (in *Input) subjectMembers() [][2]*ast.Term {
 	return [][2]*ast.Term{
 		{strTerm(memberFoldedRoles), ast.SetTerm(stringTerms(in.FoldedRoles)...)},
 		{strTerm(memberM2M), ast.BooleanTerm(in.M2M)},
-		{strTerm(memberSubjectGroups), ast.ArrayTerm(stringTerms(in.SubjectGroups)...)},
+		{strTerm(memberSubjectGroups), ast.SetTerm(stringTerms(in.SubjectGroups)...)},
 		{strTerm(memberScopePasses), ast.ArrayTerm(in.Passes...)},
 		{strTerm(memberScopeFailed), ast.BooleanTerm(in.ScopeFailed)},
 	}

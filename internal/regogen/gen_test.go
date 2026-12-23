@@ -2211,10 +2211,13 @@ func TestInWithLiteralsDoesNotGrowWithTheirNumber(t *testing.T) {
 // CONTAINS ANY with literals takes one clause per literal for the attribute
 // classes whose keys it reads and one clause for all literals for those whose
 // element index it reads: the classes that read one field share a clause,
-// which checks that the class is one of them.
+// which checks that the class is one of them. SharedClauses is over their
+// number, so that they stay in the decision.
 func TestContainsAnyWithLiteralsTakesAClausePerLiteralAndOneForStructures(t *testing.T) {
 	const condition = "resource.a CONTAINS ANY 'a', 'b', 'c', 'd', 'e'"
-	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", condition), table(t), DefaultOptions())
+	opt := DefaultOptions()
+	opt.SharedClauses = 16
+	m, err := Generate(tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", condition), table(t), opt)
 	if err != nil {
 		t.Fatalf("Generate(%s): %v", condition, err)
 	}
@@ -2736,7 +2739,8 @@ func TestAnEditOfOneSetChangesNoLineOfTheOthers(t *testing.T) {
 // A product with a factor that reads a node's rule is materialized past
 // RefFanout clauses; a decision for another operation is not a node's rule,
 // so a rule whose target reads one and whose condition has 9 disjuncts keeps
-// its product inline.
+// its product inline. SharedClauses is over their number, so that it does not
+// materialize the product either.
 func TestADecisionForAnotherOperationDoesNotMaterializeAProduct(t *testing.T) {
 	var ors []string
 	for i := range 9 {
@@ -2745,7 +2749,9 @@ func TestADecisionForAnotherOperationDoesNotMaterializeAProduct(t *testing.T) {
 	tree := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", strings.Join(ors, " OR "))
 	allowed := tenantWithSet(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject allowed 'w' on resource")
 	tree.Sets[0].Policies[0].Rules[0].Target = allowed.Sets[0].Policies[0].Rules[0].Condition
-	m, err := Generate(tree, table(t), DefaultOptions())
+	opt := DefaultOptions()
+	opt.SharedClauses = 1000
+	m, err := Generate(tree, table(t), opt)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}

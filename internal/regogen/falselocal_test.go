@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -56,6 +57,10 @@ func falseLocalConditions(t *testing.T) (local map[string][]string, sources []st
 	return local, sources
 }
 
+// falseLocalOther is a condition over a source that takes more clauses than a
+// product copies, so the clause that reads it reads a rule.
+const falseLocalOther = "subject.g NOT IN 'x', 'y'"
+
 // falseLocalPlaces are the places of a condition l the request answers and a
 // condition s over a source, joined so that a false l settles both.
 var falseLocalPlaces = []struct {
@@ -66,6 +71,13 @@ var falseLocalPlaces = []struct {
 	{"a rule, l last", func(l, s string) []string { return []string{inappAllow("s1", "true", s+" AND "+l)} }},
 	{"a rule, l in each branch of an OR", func(l, s string) []string {
 		return []string{inappAllow("s1", "true", l+" AND "+s+" OR "+s+" AND "+l)}
+	}},
+	{"a rule, l between two sources", func(l, s string) []string {
+		return []string{inappAllow("s1", "true", s+" AND "+l+" AND "+falseLocalOther)}
+	}},
+	{"a rule of an iterate, l between two sources", func(l, s string) []string {
+		return []string{inappIterate(inappAllow("s1", "true",
+			"subject.permissionScope.k != 'z' AND "+s+" AND "+l+" AND "+falseLocalOther))}
 	}},
 	{"a rule that denies", func(l, s string) []string {
 		return []string{inappSet("s1", "true", inappDO, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", s+" AND "+l, "DENY")))}
@@ -79,45 +91,26 @@ var falseLocalPlaces = []struct {
 	{"the target of a set", func(l, s string) []string { return []string{inappAllow("s1", s+" AND "+l, "true")} }},
 }
 
-// falseLocalKnown lists the places whose sources a false local condition calls
-// today, by the request, the query that calls, and the place.
-var falseLocalKnown = map[string]string{
-	"check | allow | a rule, l first":                   "a clause calls the source before it tests the other condition",
-	"check | allow | a rule, l last":                    "a clause calls the source before it tests the other condition",
-	"check | allow | a rule, l in each branch of an OR": "a clause calls the source before it tests the other condition",
-	"check | allow | a rule that denies":                "a clause tests the failure of the source before the other condition",
-	"check | allow | the rules of three sets":           "a clause calls the source before it tests the other condition",
-	"check | allow | the target of a policy":            "a clause calls the source before it tests the other condition",
-	"check | allow | the target of a set":               "a clause calls the source before it tests the other condition",
-	"check | maybe | a rule, l first":                   "a clause tests the failure of the source before the other condition",
-	"check | maybe | a rule, l last":                    "a clause tests the failure of the source before the other condition",
-	"check | maybe | a rule, l in each branch of an OR": "a clause tests the failure of the source before the other condition",
-	"check | maybe | the rules of three sets":           "a clause tests the failure of the source before the other condition",
-	"check | maybe | the target of a policy":            "a clause tests the failure of the source before the other condition",
-	"check | maybe | the target of a set":               "a clause tests the failure of the source before the other condition",
-	"bulk | a rule, l first":                            "an item calls the source as a check does",
-	"bulk | a rule, l last":                             "an item calls the source as a check does",
-	"bulk | a rule, l in each branch of an OR":          "an item calls the source as a check does",
-	"bulk | a rule that denies":                         "an item calls the source as a check does",
-	"bulk | the rules of three sets":                    "an item calls the source as a check does",
-	"bulk | the target of a policy":                     "an item calls the source as a check does",
-	"bulk | the target of a set":                        "an item calls the source as a check does",
-}
-
 // falseLocalCalls answers r over sets as a check and as a bulk request, and
-// returns the requests that call a source, with the calls.
+// returns the requests that call a source, with the calls. The call of the
+// scope is left out: an iterate needs its passes to answer.
 func falseLocalCalls(t *testing.T, sets []string, r inappRequest) map[string]string {
 	t.Helper()
 	m := inappLoad(t, sets)
 	out := map[string]string{}
-	if check := m.answer(t, inappCheck, r); len(check.calls) > 0 {
+	answer := func(mode string) inappSeen {
+		seen := m.answer(t, mode, r)
+		maps.DeleteFunc(seen.calls, func(path string, _ int) bool { return strings.HasPrefix(path, "/api/v1/permission-scope/") })
+		return seen
+	}
+	if check := answer(inappCheck); len(check.calls) > 0 {
 		query := "maybe"
 		if check.inAllow > 0 {
 			query = "allow"
 		}
 		out["check | "+query] = fmt.Sprint(check.calls)
 	}
-	if bulk := m.answer(t, inappBulk, r); len(bulk.calls) > 0 {
+	if bulk := answer(inappBulk); len(bulk.calls) > 0 {
 		out["bulk"] = fmt.Sprint(bulk.calls)
 	}
 	return out
@@ -186,33 +179,15 @@ func TestAFalseConditionOverTheRequestCallsNoSource(t *testing.T) {
 			t.Errorf("%s: no source is called for a true condition either", falseLocalPlaces[i].name)
 		}
 	}
-	seen := map[string][]string{}
-	for key, e := range found {
-		seen[key] = []string{fmt.Sprintf("%d cases, such as %s", e.cases, e.change), e.policies}
+	for _, key := range slices.Sorted(mapKeys(found)) {
+		t.Errorf("%s: %d cases, such as %s\n%s", key, found[key].cases, found[key].change, found[key].policies)
 	}
-	checkKnown(t, "falseLocalKnown", falseLocalKnown, seen)
-}
-
-// falseLocalRowsKnown lists the rows of TestAFalseComparisonCallsNoSource that
-// fail today.
-var falseLocalRowsKnown = map[string]string{
-	"an attribute, last":                             "maybe tests the failure of the source before the attributes",
-	"an attribute, first":                            "maybe tests the failure of the source before the attributes",
-	"two attributes, last":                           "maybe tests the failure of the source before the attributes",
-	"two attributes, first":                          "maybe tests the failure of the source before the attributes",
-	"a path, last":                                   "allow calls the source before the path is compared",
-	"a path, first":                                  "allow calls the source before the path is compared",
-	"a path in each branch of an OR":                 "allow calls the source before the path is compared",
-	"a path compared with the source, beside a path": "allow calls the source before the path is compared",
-	"a path in the target, the source in the rule":   "allow calls the source before the path is compared",
-	"a path in the rules of nine sets":               "allow calls the source before the path is compared",
 }
 
 // Each condition is false for the first resource, and for the second one the
 // source decides.
 func TestAFalseComparisonCallsNoSource(t *testing.T) {
 	const no, yes = `{"a": ["n"], "b": "n", "c": "y"}`, `{"a": ["x"], "b": "y", "c": "y"}`
-	seen := map[string][]string{}
 	for _, tc := range []struct {
 		name string
 		sets []string
@@ -239,10 +214,8 @@ func TestAFalseComparisonCallsNoSource(t *testing.T) {
 		if got := falseLocalCalls(t, tc.sets, request(yes)); len(got) != 2 {
 			t.Errorf("%s: the requests that call the source for %s = %v, want a check and a bulk", tc.name, yes, got)
 		}
-		calls := falseLocalCalls(t, tc.sets, request(no))
-		for _, k := range slices.Sorted(mapKeys(calls)) {
-			seen[tc.name] = append(seen[tc.name], k+": "+calls[k])
+		if calls := falseLocalCalls(t, tc.sets, request(no)); len(calls) > 0 {
+			t.Errorf("%s: calls for %s = %v, want none", tc.name, no, calls)
 		}
 	}
-	checkKnown(t, "falseLocalRowsKnown", falseLocalRowsKnown, seen)
 }

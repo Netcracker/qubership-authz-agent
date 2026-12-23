@@ -19,15 +19,25 @@ import (
 	"strings"
 )
 
-// Expression classes. A clause writes its expressions in this order, because
-// OPA evaluates a body in the order written: the equalities and memberships
-// the rule index uses first, the network last.
+// Expression classes. A clause writes its expressions in this order
+// ([gen.ordered]), because OPA evaluates a body in the order written: what the
+// type and the operation alone decide first, so that a policy they exclude
+// reads nothing else, and the network last. The rule index of OPA does not
+// depend on the order.
 const (
-	clsIndexEq    = 0 // an equality the rule index of OPA uses
-	clsIndexIn    = 1 // a membership the rule index of OPA uses
-	clsCheck      = 2 // a check after the index, or a reference to a rule
-	clsBuiltin    = 3 // a call of a built-in function
-	clsAfterBuilt = 4 // a check of a value a built-in function returned
+	clsTargetEq    = iota // clsIndexEq of the type or the operation
+	clsTargetIn           // clsIndexIn of the type or the operation
+	clsTargetCheck        // clsCheck of the type or the operation
+	clsIndexEq            // an equality the rule index of OPA uses
+	clsIndexIn            // a membership the rule index of OPA uses
+	clsCheck              // a check after the index; a reference to a rule has the class its body gives it
+	clsRule               // a reference to a rule that walks nothing and reads no path or source
+	clsPath               // the binding of a path of the resource
+	clsAfterPath          // a check of such a value, or a reference to a rule that reads one and no source
+	clsWalk               // the variable of a walk over the passes or the candidates, and what reads it
+	clsBuiltin            // the binding of a source
+	clsAfterBuilt         // a check of the value of a source
+	clsSourceRule         // a reference to a rule that reads a source
 )
 
 // expr is one expression of a clause body.
@@ -48,6 +58,9 @@ type expr struct {
 	once string
 	// rule names the rule the expression references, or is empty.
 	rule string
+	// element is the variable of a walk over a list that the expression binds
+	// or reads, or is empty.
+	element string
 	// src is the leaf the expression came from, for the comments of the
 	// module; nil for an expression no leaf wrote.
 	src *exprSrc
@@ -206,10 +219,13 @@ func consistent(c clause) bool {
 	return true
 }
 
+// indexed reports whether the rule index of OPA uses e.
+func (e expr) indexed() bool { return e.cls <= clsIndexIn && e.cls != clsTargetCheck }
+
 // guarded reports whether every clause has an expression the index uses.
 func guarded(d dnf) bool {
 	for _, c := range d {
-		if !slices.ContainsFunc(c, func(e expr) bool { return e.cls <= clsIndexIn }) {
+		if !slices.ContainsFunc(c, expr.indexed) {
 			return false
 		}
 	}

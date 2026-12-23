@@ -30,10 +30,7 @@ import (
 
 // subsetTemplate is the template of IS SUBSET over any two values.
 func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
-	c := clsCheck
-	if L.ref != nil && L.ref.Network || R.ref != nil && R.ref.Network {
-		c = clsAfterBuilt
-	}
+	c := pairCls(L, R)
 	if sharedLeft(L, R) {
 		return subsetByIDs(L, R, b, c, conj(L.bind(), R.bind())), true
 	}

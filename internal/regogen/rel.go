@@ -105,10 +105,7 @@ func relTemplate(op spectables.Operator, L, R *side, b *tb) (tpl, bool) {
 		out.t, out.f = dnfFalse, dnf{bind}
 		return out, true
 	}
-	c := clsCheck
-	if L.ref != nil && L.ref.Network || R.ref != nil && R.ref.Network {
-		c = clsAfterBuilt
-	}
+	c := pairCls(L, R)
 	ref := L
 	if L.ref == nil {
 		ref = R

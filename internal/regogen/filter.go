@@ -353,50 +353,72 @@ func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 	for _, set := range []string{"t", "f", "tp", "fp"} {
 		b.WriteString(set + " contains \"\" if false\n")
 	}
-	var clauses dnf
-	write := func(set, key string, d dnf, pass bool) {
-		head := fmt.Sprintf("%s contains %q", set, key)
-		if pass {
-			head = fmt.Sprintf("%sp contains [%q, i]", set, key)
+	type head struct {
+		set, key string
+		clauses  dnf
+	}
+	var heads []*head
+	var all dnf
+	var clauses []*dnf
+	for _, key := range fg.order {
+		hs := []*head{{set: "t", key: key, clauses: fg.t[key]}}
+		if d, ok := fg.f[key]; ok {
+			hs = append(hs, &head{set: "f", key: key, clauses: d})
 		}
-		for _, c := range d {
-			clauses = append(clauses, c)
-			b.WriteString("\n" + head + " if {\n")
-			switch {
-			case pass:
-				v := "_"
-				if g.readsPass(dnf{c}) {
-					v = "p"
-				}
-				b.WriteString("\tsome i, " + v + " in input." + memberScopePasses + "\n")
-			case fg.inIterate[key]:
-				// answered once for every pass, and only where there is one,
-				// so that a subject with no pass reads no source of the iterate
-				b.WriteString("\tcount(input." + memberScopePasses + ") > 0\n")
+		for _, h := range hs {
+			heads, all, clauses = append(heads, h), append(all, h.clauses...), append(clauses, &h.clauses)
+		}
+	}
+	defer g.finish(all, clauses...)()
+	all = nil
+	for _, h := range heads {
+		text := fmt.Sprintf("%s contains %q", h.set, h.key)
+		if perPass[h.key] {
+			text = fmt.Sprintf("%sp contains [%q, i]", h.set, h.key)
+		}
+		for _, c := range h.clauses {
+			all = append(all, c)
+			if fg.inIterate[h.key] {
+				c = g.inPasses(c, perPass[h.key])
 			}
-			es := slices.Clone(c)
-			slices.SortStableFunc(es, func(a, b expr) int { return a.cls - b.cls })
-			for _, e := range es {
+			b.WriteString("\n" + text + " if {\n")
+			for _, e := range g.ordered(c) {
 				b.WriteString("\t" + e.text + "\n")
 			}
-			if len(es) == 0 && !pass && !fg.inIterate[key] {
+			if len(c) == 0 {
 				b.WriteString("\ttrue\n")
 			}
 			b.WriteString("}\n")
 		}
 	}
-	for _, key := range fg.order {
-		write("t", key, fg.t[key], perPass[key])
-		if d, ok := fg.f[key]; ok {
-			write("f", key, d, perPass[key])
-		}
-	}
-	all := union(clauses)
-	cm := &commenter{g: g, b: &b, printed: map[string]bool{}}
+	all = union(all)
 	used := g.used(all)
+	cm := &commenter{g: g, b: &b, printed: map[string]bool{}}
 	g.stats.Rules = len(used)
 	g.stats.Clauses = len(all) + g.writeRules(&b, cm, used)
 	return b.String()
+}
+
+// inPasses returns the clause c of a status inside an iterate with the walk
+// over the passes: each of them, i, where each is set, and otherwise only
+// whether there is one, so that a subject with no pass reads no source of the
+// iterate. An expression that reads the pass follows the walk.
+func (g *gen) inPasses(c clause, each bool) clause {
+	if !each {
+		return append(clause{{cls: clsWalk, text: "count(input." + memberScopePasses + ") > 0"}}, c...)
+	}
+	pass := "_"
+	c = g.ordered(c)
+	inPass := g.passReader(c)
+	for i, e := range c {
+		if inPass(e) {
+			pass = string(passVar)
+			if g.class(e) < clsWalk {
+				c[i].cls = clsWalk
+			}
+		}
+	}
+	return append(clause{{cls: clsWalk, text: "some i, " + pass + " in input." + memberScopePasses}}, c...)
 }
 
 // FilterQuery is the query of the module of the filter in package pkg,

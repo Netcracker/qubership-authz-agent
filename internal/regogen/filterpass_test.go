@@ -29,8 +29,8 @@ import (
 
 // iterateStatuses answers check/filter for read of doc over an iterate of
 // subject.permissionScope whose one ALLOW rule has the condition condition,
-// for subject u whose passes give k the values v0, v1, and so on, one per
-// pass.
+// for subject u with the role v1 whose passes give k the values v0, v1, and so
+// on, one per pass.
 func iterateStatuses(t *testing.T, condition string, passes int) (*Statuses, FilterAnswer) {
 	t.Helper()
 	return iterateAnswer(t, iteratePolicy("p", "true", fmt.Sprintf(`{"ruleId": "r", "target": "subject.id == 'u'",
@@ -70,7 +70,8 @@ func iterateAnswer(t *testing.T, policies string, passes int) (*Statuses, Filter
 		sc.grants = append(sc.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
 	}
 	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Scope: sc,
-		Values: map[string]Resolved{keySubjID: {State: "VALUE", Value: "u"}}}
+		Values: map[string]Resolved{keySubjID: {State: "VALUE", Value: "u"},
+			`["subj","roles"]`: resolved(t, "VALUE", `["v1"]`)}}
 	in, err := Project(m, req)
 	if err != nil {
 		t.Fatalf("Project: %v", err)
@@ -113,6 +114,29 @@ func TestTheModuleAnswersAStatusPerPassOnlyWhereItReadsThePass(t *testing.T) {
 				t.Errorf("statuses answered per pass: tp %v, fp %v; want some: %v", st.tp, st.fp, tt.perPass)
 			}
 		})
+	}
+}
+
+func TestAComparisonOfAListOfThePassWithAListOfTheSubjectHoldsInThePassWithACommonElement(t *testing.T) {
+	for _, comparison := range []string{
+		"subject.permissionScope.k CONTAINS ANY subject.roles",
+		"subject.roles CONTAINS ANY subject.permissionScope.k",
+	} {
+		for place, policy := range map[string]string{
+			"condition": iteratePolicy("p", "true", fmt.Sprintf(`{"ruleId": "r", "target": "true",
+				"condition": %q, "effect": "ALLOW", "tenantId": "t1"}`, comparison)),
+			"target of the one rule of a DENY_OVERRIDES policy": fmt.Sprintf(`{"policyId": "p",
+				"target": "subject.id == 'u'", "combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "rules": [
+				{"ruleId": "r", "target": %q, "effect": "ALLOW", "tenantId": "t1"}]}`, comparison),
+		} {
+			for passes, want := range map[int]string{1: FilterDeny, 2: FilterAllow} {
+				t.Run(fmt.Sprintf("%s/%s/%d passes", comparison, place, passes), func(t *testing.T) {
+					if _, fa := iterateAnswer(t, policy, passes); fa.Result != want {
+						t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), want)
+					}
+				})
+			}
+		}
 	}
 }
 
