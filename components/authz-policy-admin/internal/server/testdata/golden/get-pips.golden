@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id"},{"name":"tenant","pipType":"HTTP","url":"http://tenant-manager:8080/api/v4/tenants/{tenant}","httpMethod":"GET","jsonPath":"$.id"}]

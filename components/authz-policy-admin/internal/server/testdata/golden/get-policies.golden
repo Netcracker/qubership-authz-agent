@@ -1,0 +1,4 @@
+HTTP 200
+Content-Type: application/json
+
+[{"component":"BSS","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN","ROLE_BILLING"]},{"component":"BSS","resourceType":"Invoice","operation":"UPDATE","condition":"subject.tenant == resource.tenant","rsqlPredicate":"tenant==${subject.tenant}","roles":["ROLE_ADMIN"]}]
