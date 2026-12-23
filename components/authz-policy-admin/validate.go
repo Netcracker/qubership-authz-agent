@@ -124,15 +124,29 @@ func coerceTexts(raw []byte, items []map[string]any, texts []string, changed boo
 // by its text as [coerceTexts] replaces it. An item with a key that differs
 // from a field only in case is an error.
 func bindPolicies(raw []byte) ([]simplifiedPolicy, error) {
-	return bindItems[simplifiedPolicy](raw, policyTexts, "policy")
+	return bindItems[simplifiedPolicy](raw, policyTexts, "policy", nil)
 }
 
-// bindPIPs is [bindPolicies] for PIPs.
+// bindPIPs is [bindPolicies] for PIPs. A PIP that holds a field of
+// [refusedPIPFields] with a value other than null is an error too.
 func bindPIPs(raw []byte) ([]simplifiedPIP, error) {
-	return bindItems[simplifiedPIP](raw, pipTexts, "PIP")
+	return bindItems[simplifiedPIP](raw, pipTexts, "PIP", refusedPIPFields)
 }
 
-func bindItems[T any](raw []byte, texts []string, kind string) ([]T, error) {
+// refusedField is a field of an item that the upload refuses, and what to
+// write instead of it.
+type refusedField struct{ name, instead string }
+
+// refusedPIPFields are the PIP fields that access-control does not have and the
+// agent refuses, each with what to write instead.
+var refusedPIPFields = []refusedField{
+	{"query", "write the parameters into url"},
+	{"body", "use requestAttributes"},
+	{"timeoutSeconds", "set AUTHZ_PIP_TIMEOUT on the agent"},
+	{"response", `use "type": "JSON" with a jsonPath`},
+}
+
+func bindItems[T any](raw []byte, texts []string, kind string, refused []refusedField) ([]T, error) {
 	objects, err := decodeUpload(raw)
 	if err != nil {
 		return nil, err
@@ -142,7 +156,13 @@ func bindItems[T any](raw []byte, texts []string, kind string) ([]T, error) {
 	if why := caseVariantRefusal(objects, reflect.TypeFor[T](), kind); why != nil {
 		return nil, errors.New(why.reason)
 	}
-	for _, item := range objects {
+	for i, item := range objects {
+		for _, f := range refused {
+			if item[f.name] != nil {
+				return nil, fmt.Errorf("%s %d (%s): field %s is not supported, the agent refuses a %s that has it: %s",
+					kind, i, jsonText(item["name"]), f.name, kind, f.instead)
+			}
+		}
 		coerceItem(item, texts)
 	}
 	// Decoding raw itself into T would keep the first of two values of a

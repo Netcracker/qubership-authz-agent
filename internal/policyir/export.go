@@ -1336,8 +1336,8 @@ type exportPIP struct {
 	Cacheable         json.RawMessage            `json:"cacheable"`
 	CachePeriod       json.RawMessage            `json:"cachePeriod"`
 
-	// The fields of the agent's own PIP extension, which the legacy service
-	// does not have.
+	// Fields the legacy service does not have. A declaration that holds one is
+	// an unsupported form.
 	Query          json.RawMessage `json:"query"`
 	Body           json.RawMessage `json:"body"`
 	TimeoutSeconds json.RawMessage `json:"timeoutSeconds"`

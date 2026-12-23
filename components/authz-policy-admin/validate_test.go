@@ -146,6 +146,24 @@ func TestPIPFieldOfTheWrongJSONShapeIsRefused(t *testing.T) {
 	}
 }
 
+// query, body, timeoutSeconds, and response are fields the agent refuses a PIP
+// for, and a null one binds as absent.
+func TestPIPFieldTheAgentRefusesIsRefused(t *testing.T) {
+	const url = `"name":"subject.ids","url":"http://pip/allowed"`
+	for _, tc := range []uploadCase{
+		{"query", `[{` + url + `,"query":{"q":"1"}}]`, "field query is not supported"},
+		{"body", `[{` + url + `,"body":{"id":"${subject.id}"}}]`, "field body is not supported"},
+		{"timeoutSeconds", `[{` + url + `,"timeoutSeconds":3}]`, "field timeoutSeconds is not supported"},
+		{"response", `[{` + url + `,"response":{"extract":"$.x"}}]`, "field response is not supported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertRefused(t, pipsPath+"billing", tc) })
+	}
+	t.Run("requestAttributes, jsonPath, and the four fields as null", func(t *testing.T) {
+		assertAccepted(t, pipsPath+"billing", uploadCase{body: `[{` + url + `,"type":"JSON","jsonPath":"$.ids",` +
+			`"requestAttributes":{"id":"${subject.id}"},"query":null,"body":null,"timeoutSeconds":null,"response":null}]`})
+	})
+}
+
 // A simplified policy's condition is a text the condition parser accepts, a
 // boolean, or absent.
 func TestPolicyConditionIsRefusedUnlessItParses(t *testing.T) {
@@ -478,6 +496,21 @@ func TestAFileWithACaseVariantKeyIsSkippedAtARestart(t *testing.T) {
 	decode(t, do(t, newTestServer(t, dir), http.MethodGet, "/access/v3/config/policySets", "", http.StatusOK).Bytes(), &exp)
 	if len(exp.PolicySets) != 0 {
 		t.Errorf("the export holds %+v, want nothing from a file with both condition and Condition", exp.PolicySets)
+	}
+}
+
+// A file that holds a PIP with a field the agent refuses, which an earlier
+// build could store, is skipped at a restart like an upload of it is refused.
+func TestAFileWithAPIPFieldTheAgentRefusesIsSkippedAtARestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, scopeFileName(pipsFilePrefix, defaultTenant, "PARITY")),
+		[]byte(`[{"name":"subject.ids","url":"http://pip/allowed","timeoutSeconds":3}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var exp v3PIPsResponse
+	decode(t, do(t, newTestServer(t, dir), http.MethodGet, "/access/v3/config/pips", "", http.StatusOK).Bytes(), &exp)
+	if len(exp.PIPs) != 0 {
+		t.Errorf("the export holds %+v, want nothing from a file with timeoutSeconds", exp.PIPs)
 	}
 }
 

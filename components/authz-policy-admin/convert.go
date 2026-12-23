@@ -86,29 +86,6 @@ type simplifiedPIP struct {
 	CustomMapping     json.RawMessage            `json:"customMapping,omitempty"`
 	Cacheable         json.RawMessage            `json:"cacheable,omitempty"`
 	CachePeriod       json.RawMessage            `json:"cachePeriod,omitempty"`
-
-	// ── PDP contract extension (authz-agent-ADR-0066..0069) ──────────────
-	// These four fields do NOT exist in access-control: its authoritative
-	// PolicyInformationPointJson has no query/body/timeoutSeconds/response, and
-	// its thick client sends requestAttributes as the body, extracts with
-	// jsonPath and applies one global timeout. They are authz-agent's
-	// generalisation of PIP invocation.
-	//
-	// The stub carries them anyway, deliberately: it is the only policy source a
-	// test can drive end to end, and without them the extension has no delivery
-	// path to be tested over. That makes the stub a SUPERSET of access-control
-	// here — an intentional divergence, and the one place in this repo where the
-	// stub is knowingly not a faithful double. Anything asserted through these
-	// fields proves the agent works, not that access-control would agree.
-	//
-	// Kept as JSON where the shape is polymorphic, so the stub does not
-	// validate them: it is a pipe, and the agent owns the contract. The stub
-	// keeps their JSON value, not their bytes: binding an upload re-encodes
-	// them, with keys sorted and <, >, and & escaped.
-	Query          map[string]string `json:"query,omitempty"`
-	Body           json.RawMessage   `json:"body,omitempty"`
-	TimeoutSeconds *int              `json:"timeoutSeconds,omitempty"`
-	Response       json.RawMessage   `json:"response,omitempty"`
 }
 
 // ── V3 export shapes ──────────────────────────────────────────────────────────
@@ -177,13 +154,6 @@ type v3PIP struct {
 	CustomMapping     json.RawMessage            `json:"customMapping,omitempty"`
 	Cacheable         json.RawMessage            `json:"cacheable,omitempty"`
 	CachePeriod       json.RawMessage            `json:"cachePeriod,omitempty"`
-
-	// Extension fields, mirrored from the northbound shape — see the note on
-	// simplifiedPIP. Real access-control never emits these.
-	Query          map[string]string `json:"query,omitempty"`
-	Body           json.RawMessage   `json:"body,omitempty"`
-	TimeoutSeconds *int              `json:"timeoutSeconds,omitempty"`
-	Response       json.RawMessage   `json:"response,omitempty"`
 }
 
 // ── Conversion: simplified → v3 ──────────────────────────────────────────────
@@ -297,10 +267,6 @@ func toV3PIPs(items []simplifiedPIP) []v3PIP {
 			CustomMapping:     p.CustomMapping,
 			Cacheable:         p.Cacheable,
 			CachePeriod:       p.CachePeriod,
-			Query:             p.Query,
-			Body:              p.Body,
-			TimeoutSeconds:    p.TimeoutSeconds,
-			Response:          p.Response,
 		})
 	}
 	return result
