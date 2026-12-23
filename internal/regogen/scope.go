@@ -31,7 +31,7 @@ import (
 
 // ScopePIP is the name a call of the permission scope service goes by in
 // the reason of a denial.
-const ScopePIP = "subject.permissionScope"
+const ScopePIP = regobuiltins.ScopePIP
 
 // ReadScope reads the permission scope the iterates of m run over for the
 // subject of req: the [subjectCall] of the url of the tenant's first

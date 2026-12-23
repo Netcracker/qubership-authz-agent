@@ -71,6 +71,16 @@ const (
 	RefusedTooBigValue = "too_big_value"
 )
 
+// Names of the sources that are not a PIP a policy names: a call of one goes
+// by its name in the records and counters of [PIPLog] and in the reason of a
+// denial.
+const (
+	// EntitlementsPIP is the entitlements service.
+	EntitlementsPIP = "subject.entitledResources"
+	// ScopePIP is the permission scope service.
+	ScopePIP = "subject.permissionScope"
+)
+
 // Logger writes the records of [PIPLog] to the log of the service.
 type Logger interface {
 	Infof(format string, args ...any)
@@ -109,6 +119,51 @@ func (s source) String() string {
 		return "PIP " + strconv.Quote(s.pip)
 	}
 	return "PIP " + strconv.Quote(s.pip) + " of tenant " + strconv.Quote(s.tenant)
+}
+
+// addressSetting returns the setting the url of a call of s comes from, and
+// whether the agent appends a path of its own to it, so that the setting
+// takes a base url rather than the url of the call.
+func (s source) addressSetting() (setting string, base bool) {
+	switch s.pip {
+	case EntitlementsPIP:
+		return "AUTHZ_ENTITLEMENTS_URL", true
+	case ScopePIP:
+		return "the url of the PERMISSION_SCOPE PIP", true
+	}
+	return "the url of the PIP", false
+}
+
+// serveElsewhere is the remedy for a source whose answer the agent cannot
+// use: to point it at a service that answers as the agent reads.
+func (s source) serveElsewhere() string {
+	setting, base := s.addressSetting()
+	if base {
+		return "set " + setting + " to the base URL of a service that does"
+	}
+	return "set " + setting + " to an address that does"
+}
+
+// withoutRedirect is the remedy for a redirect the agent does not follow.
+func (s source) withoutRedirect() string {
+	setting, base := s.addressSetting()
+	if base {
+		return "set " + setting + " to a base URL whose routes answer without a redirect"
+	}
+	return "set " + setting + " to the address that answers"
+}
+
+// afterRedirect is the remedy for a redirect of a call of from that the
+// agent follows. The warning names only the origin of the Location, so the
+// remedy also says how to read the whole of it.
+func (s source) afterRedirect(from string) string {
+	setting, base := s.addressSetting()
+	if base {
+		return s.withoutRedirect() + "; the final Location that a call of " + from +
+			" gets with the agent's token shows where the service answers"
+	}
+	return "set " + setting + " to the final Location that a call of " + from +
+		" gets with the PIP's configured HTTP method, the agent's token and the same query and body"
 }
 
 // sourceOf returns the PIP pip of the tenant ctx carries ([WithTenant]).
@@ -209,7 +264,9 @@ func NewPIPLog(log Logger) *PIPLog {
 				"tenant, PIP, and outcome: followed, or refused because the Location names another host " +
 				"(another_host), another port (another_port), or another scheme (another_scheme), is not a 303 of a " +
 				"request other than GET (method), or exceeds the redirect limit of the call (too_many). " +
-				"A PIP with any such redirect has a url the operator should replace with the address that answers.",
+				"A source with any such redirect has a url the operator should replace: the url of the PIP, or, for " +
+				"the entitlements service and the permission scope service, a base url, AUTHZ_ENTITLEMENTS_URL " +
+				"and the url of the PERMISSION_SCOPE PIP, whose routes answer without a redirect.",
 		}, []string{"tenant", "pip", "outcome"}),
 		log:     log,
 		now:     time.Now,
@@ -423,8 +480,8 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url
 		r.failed(src, codeRedirect, "redirect "+httpclient.Origin(to.URL)+" "+refused.Why, func() string {
 			return src.String() + ": " + refused.From.RequestText(httpclient.ShownURL) + " answered " +
 				strconv.Itoa(refused.Status) + " with a redirect to " + to.Text(httpclient.ShownURL) +
-				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; set the url " +
-				"of the PIP to the address that answers"
+				", and the agent does not follow it (" + refused.Why + "), so the PIP fails; " +
+				src.withoutRedirect()
 		})
 		return
 	}
@@ -433,9 +490,8 @@ func (r *PIPLog) record(src source, refused *httpclient.RedirectError, from *url
 		return
 	}
 	shown := httpclient.ShownURL(from)
-	r.log.Warnf("%s: %s redirects to a url on %s, and the agent follows it; set the url of the PIP to the "+
-		"final Location that a call of %s gets with the PIP's configured HTTP method, the agent's token and the "+
-		"same query and body", src, shown, to.Text(httpclient.ShownURL), shown)
+	r.log.Warnf("%s: %s redirects to a url on %s, and the agent follows it; %s", src, shown,
+		to.Text(httpclient.ShownURL), src.afterRedirect(shown))
 }
 
 // status records a call of src answered with code by at, a
@@ -446,8 +502,7 @@ func (r *PIPLog) status(src source, code int, at httpclient.At) {
 	}
 	r.failed(src, outcomeStatus, "status "+strconv.Itoa(code)+" "+httpclient.Origin(at.URL), func() string {
 		return src.String() + ": " + at.RequestText(httpclient.ShownURL) + " answered " + strconv.Itoa(code) +
-			", and the agent reads only 200, so the PIP fails; make the service answer 200, or set the url of " +
-			"the PIP to an address that does"
+			", and the agent reads only 200, so the PIP fails; make the service answer 200, or " + src.serveElsewhere()
 	})
 }
 
@@ -459,7 +514,7 @@ func (r *PIPLog) body(src source, at httpclient.At) {
 	}
 	r.failed(src, outcomeBody, "body "+httpclient.Origin(at.URL), func() string {
 		return src.String() + ": " + at.RequestText(httpclient.ShownURL) + " answered 200 with a body that is not JSON, so the PIP " +
-			"fails; make the service answer JSON, or set the url of the PIP to an address that does"
+			"fails; make the service answer JSON, or " + src.serveElsewhere()
 	})
 }
 

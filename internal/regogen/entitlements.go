@@ -52,7 +52,7 @@ func entText(r *Ref) string {
 
 // entitlementsPIP is the name a failed call of the entitlements service
 // goes by in the reason of a denial.
-const entitlementsPIP = "subject.entitledResources"
+const entitlementsPIP = regobuiltins.EntitlementsPIP
 
 // entCall returns the q of an entitlements operand on req: the
 // [subjectCall] of <req.Entitlements>/api/v3/user-entitlements/user/<subject.id>.

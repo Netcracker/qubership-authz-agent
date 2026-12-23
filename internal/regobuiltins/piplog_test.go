@@ -380,3 +380,54 @@ func TestPIPLog_AnUnreadAnswerNamesItsOriginAndRedirect(t *testing.T) {
 		})
 	}
 }
+
+// Each warning that tells the operator to move a source names the setting
+// that source takes its address from. The entitlements service and the
+// permission scope service take a base url there, so their warnings ask for
+// one rather than for the address that answered.
+func TestPIPLog_NamesTheSettingTheAddressOfASourceComesFrom(t *testing.T) {
+	for _, tc := range []struct{ pip, unusable, refused, followed string }{
+		{"subject.a",
+			"set the url of the PIP to an address that does",
+			"set the url of the PIP to the address that answers",
+			"set the url of the PIP to the final Location that a call of http://pip.example/a gets with the PIP's " +
+				"configured HTTP method, the agent's token and the same query and body"},
+		{EntitlementsPIP,
+			"set AUTHZ_ENTITLEMENTS_URL to the base URL of a service that does",
+			"set AUTHZ_ENTITLEMENTS_URL to a base URL whose routes answer without a redirect",
+			"set AUTHZ_ENTITLEMENTS_URL to a base URL whose routes answer without a redirect; the final Location " +
+				"that a call of http://pip.example/a gets with the agent's token shows where the service answers"},
+		{ScopePIP,
+			"set the url of the PERMISSION_SCOPE PIP to the base URL of a service that does",
+			"set the url of the PERMISSION_SCOPE PIP to a base URL whose routes answer without a redirect",
+			"set the url of the PERMISSION_SCOPE PIP to a base URL whose routes answer without a redirect; the " +
+				"final Location that a call of http://pip.example/a gets with the agent's token shows where the " +
+				"service answers"},
+	} {
+		t.Run(tc.pip, func(t *testing.T) {
+			var log records
+			r := NewPIPLog(&log)
+			src := source{pip: tc.pip}
+			from := mustURL(t, "http://pip.example/a")
+			at := httpclient.At{URL: from}
+			to := httpclient.At{URL: mustURL(t, "http://pip.example/b"), Redirected: true, OriginShown: true}
+			refused := &httpclient.RedirectError{Refusal: httpclient.Refusal{Why: "another port", Outcome: "another_port"},
+				From: at, Status: http.StatusFound, Location: to}
+
+			r.status(src, http.StatusNotFound, at)
+			r.body(src, at)
+			r.record(src, refused, from, to)
+			r.record(src, nil, from, to)
+
+			want := []string{tc.unusable, tc.unusable, tc.refused, tc.followed}
+			if len(log) != len(want) {
+				t.Fatalf("warnings of 4 failures and redirects =\n%s\nwant %d", strings.Join(log, "\n"), len(want))
+			}
+			for i, remedy := range want {
+				if !strings.HasSuffix(log[i], remedy) {
+					t.Errorf("warning %d = %q, want one that ends %q", i+1, log[i], remedy)
+				}
+			}
+		})
+	}
+}

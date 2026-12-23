@@ -1035,7 +1035,7 @@ func NoteTooBigRecord(ctx context.Context, pip string) {
 }
 
 func smallerAnswer(pip string) string {
-	if pip == "subject.permissionScope" {
+	if pip == ScopePIP {
 		return "make the permission scope service return fewer policies or fewer IDs for one subject"
 	}
 	return "make the PIP return a smaller body, such as only the attributes the policies read"

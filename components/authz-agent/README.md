@@ -326,7 +326,9 @@ and port) that the call follows writes a warning with the original URL stripped 
 fragment. For the target it shows only the origin. The agent limits how many followed redirects, refused URLs and
 failing PIPs it remembers. Once a limit is reached, it stops warning about new ones in that category. [Limits](#limits)
 gives the interval and both bounds. A PIP that redirects at all should have its url set to the final address, the one
-that answers 200.
+that answers 200. The entitlements service and the permission scope service take a base URL, to which the agent appends
+its own path: `AUTHZ_ENTITLEMENTS_URL`, and the url of the `PERMISSION_SCOPE` PIP. Their warnings name that setting and
+ask for a base URL.
 
 ### Parts the agent cannot evaluate
 
