@@ -285,8 +285,10 @@ func (s *substituter) checkSources(t *predTemplate, pass int) error {
 	return t.fault
 }
 
-// text is the value of the placeholder name in dialect d, at most left bytes. A
-// value no pass changes is rendered once, so every pass shares one string.
+// text is the value of the placeholder name in dialect d. A list that would
+// take more than left bytes fails before it is written whole; any other value
+// may be longer than left, so the caller checks the length. A value no pass
+// changes is rendered once, so every pass shares one string.
 func (s *substituter) text(name string, d policyir.Dialect, pass, left int) (string, error) {
 	k := placeholderKey{d, name}
 	if out, ok := s.texts[k]; ok {

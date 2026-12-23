@@ -23,8 +23,9 @@ import (
 	"slices"
 )
 
-// Key identifies the content of a [Tree]. [Tree.Key] is the only way to
-// build one; the zero Key identifies no tree. Keys are comparable with ==.
+// Key identifies the content of a [Tree] or of its [Predicates]: [Tree.Key] and
+// [Predicates.Key] build one, and the zero Key identifies neither. Keys are
+// comparable with ==.
 type Key struct {
 	sum [sha256.Size]byte
 }

@@ -672,10 +672,11 @@ declaration to restore the fallback.
 
 ### The size of a filter
 
-`check/filter` allows up to 1 MiB of UTF-8 text for each predicate after substitution and for each dialect of the
-combined filter. Two dialects can each use the full 1 MiB. The same limit applies separately to the compact JSON of
-`customFilterCondition`, before HTML escaping. If any one limit is exceeded, the result is `DENY` for the whole
-filter. The agent never returns a truncated condition.
+`check/filter` allows up to 1 MiB of UTF-8 text for each dialect of the combined filter, with the values of its
+placeholders in place. Two dialects can each use the full 1 MiB. The same limit applies separately to the compact JSON
+of `customFilterCondition`, before HTML escaping. If any one limit is exceeded, the result is `DENY` for the whole
+filter. The agent never returns a truncated condition. A predicate that the answer leaves out, such as one beside a
+rule that allows every row, does not count.
 
 ### The memory of the answers of a request
 
