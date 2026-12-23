@@ -1,0 +1,6 @@
+HTTP 307
+Content-Type: text/html; charset=utf-8
+Location: /access/v3/config/pips
+
+<a href="/access/v3/config/pips">Temporary Redirect</a>.
+

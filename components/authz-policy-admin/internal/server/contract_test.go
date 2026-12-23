@@ -1,0 +1,355 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
+	"github.com/uptrace/bun"
+)
+
+// contractDocument is the OpenAPI document of the public port.
+const contractDocument = "../../api/openapi.yaml"
+
+// contract is how a request stands against the document.
+type contract string
+
+const (
+	// matches: an operation of the document takes the request as it is. The
+	// stub may still refuse it, as it refuses a body over its limit.
+	matches contract = "matches its operation"
+	// breaksSecurity: the request has no Authorization header.
+	breaksSecurity contract = "breaks the security requirement"
+	// breaksDomainName: the domain name is outside the DomainName parameter.
+	breaksDomainName contract = "breaks the domainName parameter"
+	// breaksBody: the body is outside the request body of the operation.
+	breaksBody contract = "breaks the request body"
+	// redirected: the path has a dot or an empty segment, and the stub
+	// answers 307 with the cleaned path before any operation runs.
+	redirected contract = "is redirected"
+	// unrouted: the document has no operation for the method and path.
+	unrouted contract = "has no operation"
+)
+
+// contractChecker validates requests and responses against the document.
+type contractChecker struct {
+	doc    *openapi3.T
+	router routers.Router
+}
+
+func newContractChecker(t *testing.T) *contractChecker {
+	t.Helper()
+	doc, err := openapi3.NewLoader().LoadFromFile(contractDocument)
+	if err != nil {
+		t.Fatalf("load %s: %v", contractDocument, err)
+	}
+	if err := doc.Validate(context.Background()); err != nil {
+		t.Fatalf("%s is not a valid OpenAPI document: %v", contractDocument, err)
+	}
+	router, err := gorillamux.NewRouter(doc)
+	if err != nil {
+		t.Fatalf("route %s: %v", contractDocument, err)
+	}
+	return &contractChecker{doc: doc, router: router}
+}
+
+// validationOptions turns on the check that the status is one the operation
+// lists, and admits any non-empty Authorization header, the only check the
+// stub makes of it.
+var validationOptions = &openapi3filter.Options{
+	IncludeResponseStatus: true,
+	AuthenticationFunc: func(_ context.Context, in *openapi3filter.AuthenticationInput) error {
+		if in.RequestValidationInput.Request.Header.Get("Authorization") == "" {
+			return errors.New("no Authorization header")
+		}
+		return nil
+	},
+}
+
+// check returns how r stands against the document and the ID of the
+// operation that takes r, or "" when none does. rec is the stub's answer to
+// r; a 307 with a Location makes r redirected. Wherever an operation takes
+// r, check also validates rec against it, whether or not r breaks the
+// operation, and fails t when the operation does not describe rec.
+func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.ResponseRecorder) (contract, string) {
+	t.Helper()
+	if rec.Code == http.StatusTemporaryRedirect && rec.Header().Get("Location") != "" {
+		return redirected, ""
+	}
+	// The router matches the scheme and host of servers, so the request is
+	// built on the first of them.
+	req, err := http.NewRequest(r.method, c.doc.Servers[0].URL+r.path, strings.NewReader(r.body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", r.method, r.path, err)
+	}
+	if !r.noAuth {
+		req.Header.Set("Authorization", "Bearer test")
+	}
+	if r.body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	route, params, err := c.router.FindRoute(req)
+	if err != nil {
+		return unrouted, ""
+	}
+	// The router returns a path parameter as it was sent, percent escapes
+	// included; the stub reads it decoded.
+	for name, value := range params {
+		decoded, err := url.PathUnescape(value)
+		if err != nil {
+			t.Fatalf("%s %s: decode %s %q: %v", r.method, r.path, name, value, err)
+		}
+		params[name] = decoded
+	}
+	in := &openapi3filter.RequestValidationInput{Request: req, PathParams: params, Route: route, Options: validationOptions}
+	got := classify(openapi3filter.ValidateRequest(context.Background(), in))
+
+	err = openapi3filter.ValidateResponse(context.Background(), &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: in,
+		Status:                 rec.Code,
+		Header:                 rec.Header(),
+		Body:                   io.NopCloser(strings.NewReader(rec.Body.String())),
+		Options:                validationOptions,
+	})
+	if err != nil {
+		t.Errorf("%s %s answered %d outside %s: %v", r.method, r.path, rec.Code, route.Operation.OperationID, err)
+	}
+	return got, route.Operation.OperationID
+}
+
+// classify names the place of the document that err from ValidateRequest
+// reports.
+func classify(err error) contract {
+	var security *openapi3filter.SecurityRequirementsError
+	var request *openapi3filter.RequestError
+	switch {
+	case err == nil:
+		return matches
+	case errors.As(err, &security):
+		return breaksSecurity
+	case errors.As(err, &request) && request.Parameter != nil && request.Parameter.Name == "domainName":
+		return breaksDomainName
+	case errors.As(err, &request) && request.RequestBody != nil:
+		return breaksBody
+	}
+	return contract("breaks the document: " + err.Error())
+}
+
+// Every public route takes and answers what api/openapi.yaml states. The
+// golden sequence runs on a server of its own, and each response is checked
+// as the stub sent it: the golden files replace the timestamps. Each request
+// stands against the document as its contract says, and every status the
+// document lists for an operation is answered by some request, the store
+// failure included.
+func TestRoutesAnswerAsTheContractStates(t *testing.T) {
+	c := newContractChecker(t)
+	answered := map[string]bool{}
+
+	mux := newTestServer(t)
+	for _, r := range goldenRequests() {
+		t.Run(r.name, func(t *testing.T) {
+			if r.contract == "" {
+				t.Fatalf("%s %s sets no contract; set how it stands against %s", r.method, r.path, contractDocument)
+			}
+			rec := send(mux, r)
+			got, operation := c.check(t, r, rec)
+			if got != r.contract {
+				t.Errorf("%s %s %s, want it to be one that %s", r.method, r.path, got, r.contract)
+			}
+			if operation != "" {
+				answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+			}
+		})
+	}
+
+	t.Run("store-failure", func(t *testing.T) {
+		answerFromAFailingStore(t, c, answered)
+	})
+
+	for _, pair := range listedResponses(c.doc) {
+		if !answered[pair] {
+			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)
+		}
+	}
+}
+
+// answerFromAFailingStore sends a request to each operation of a server whose
+// store cannot be opened, checks that each answers a 500 the document states,
+// and records each operation and status in answered.
+func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[string]bool) {
+	failing := Mux(New(func(context.Context) (*bun.DB, error) {
+		return nil, errors.New("the database is unreachable")
+	}, discardLog{}).PublicRoutes())
+	for _, r := range []goldenRequest{
+		{method: http.MethodGet, path: policiesPath + "SALES"},
+		{method: http.MethodPut, path: policiesPath + "SALES", body: `[]`},
+		{method: http.MethodGet, path: pipsPath + "SALES"},
+		{method: http.MethodPut, path: pipsPath + "SALES", body: `[]`},
+		{method: http.MethodGet, path: "/access/v3/config/policySets"},
+		{method: http.MethodGet, path: "/access/v3/config/pips"},
+		{method: http.MethodGet, path: "/authz-policy-admin/hash"},
+	} {
+		rec := send(failing, r)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s %s on a failing store answered %d, want 500", r.method, r.path, rec.Code)
+		}
+		if got, operation := c.check(t, r, rec); got != matches {
+			t.Errorf("%s %s %s, want it to be one that %s", r.method, r.path, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+		}
+	}
+}
+
+// listedResponses returns each operation of doc with each status it lists,
+// as "operationId status", sorted.
+func listedResponses(doc *openapi3.T) []string {
+	var listed []string
+	for _, item := range doc.Paths.Map() {
+		for _, operation := range item.Operations() {
+			for status := range operation.Responses.Map() {
+				listed = append(listed, operation.OperationID+" "+status)
+			}
+		}
+	}
+	slices.Sort(listed)
+	return listed
+}
+
+// The DomainName parameter takes exactly the names the stub stores: 1 to 64
+// letters, digits, dots, underscores, and dashes, other than "." and "..".
+// A literal dot segment is redirected before any operation runs, and the
+// golden sequence refuses ".." only as %2e%2e, so this test checks "." and
+// the empty name on the schema directly.
+func TestContractDomainNameIsWhatTheStubStores(t *testing.T) {
+	c := newContractChecker(t)
+	schema := c.doc.Components.Parameters["DomainName"].Value.Schema.Value
+	for _, name := range []string{"A", "a.b", ".a", "...", "A_b-9", strings.Repeat("d", 64)} {
+		if err := schema.VisitJSON(name); err != nil {
+			t.Errorf("DomainName refuses %q, which the stub stores: %v", name, err)
+		}
+		if !validDomain(name) {
+			t.Errorf("validDomain(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "bad!name", "a/b", strings.Repeat("d", 65)} {
+		if err := schema.VisitJSON(name); err == nil {
+			t.Errorf("DomainName takes %q, which the stub refuses", name)
+		}
+		if validDomain(name) {
+			t.Errorf("validDomain(%q) = true, want false", name)
+		}
+	}
+}
+
+// The method patterns of the public routes are the operations of the
+// document, so a route is added to both or to neither. Every pattern without
+// a method is a fallback: the 405 of a simplified-policy path of the
+// document, or the 404 of "/".
+func TestContractListsThePublicRoutes(t *testing.T) {
+	c := newContractChecker(t)
+	var operations, paths []string
+	for path, item := range c.doc.Paths.Map() {
+		paths = append(paths, path)
+		for method := range item.Operations() {
+			operations = append(operations, method+" "+path)
+		}
+	}
+	var patterns []string
+	for _, route := range New(nil, discardLog{}).PublicRoutes() {
+		method, path, found := strings.Cut(route.Pattern, " ")
+		if !found {
+			if route.Pattern != "/" && !slices.Contains(paths, route.Pattern) {
+				t.Errorf("the fallback %q is not a path of %s", route.Pattern, contractDocument)
+			}
+			continue
+		}
+		patterns = append(patterns, method+" "+path)
+	}
+	slices.Sort(operations)
+	slices.Sort(patterns)
+	if !slices.Equal(patterns, operations) {
+		t.Errorf("PublicRoutes() serves\n  %s\nwant the operations of %s\n  %s",
+			strings.Join(patterns, "\n  "), contractDocument, strings.Join(operations, "\n  "))
+	}
+}
+
+// HEAD on a path that has a GET operation answers with the status,
+// Content-Type, and Content-Length of that GET, a refusal included. The
+// server sends no body for HEAD whatever the handler writes, so
+// Content-Length shows that the handler wrote the same body as for GET.
+func TestHeadAnswersAsGet(t *testing.T) {
+	server := httptest.NewServer(newTestServer(t))
+	t.Cleanup(server.Close)
+	for _, r := range []goldenRequest{
+		{path: policiesPath + "SALES"},
+		{path: "/access/v3/config/pips"},
+		{path: "/authz-policy-admin/hash"},
+		{path: policiesPath + "bad!name"},
+		{path: pipsPath + "%2e%2e"},
+		{path: "/access/v3/config/policySets", noAuth: true},
+	} {
+		path := r.path
+		get := overTheWire(t, server, http.MethodGet, r)
+		head := overTheWire(t, server, http.MethodHead, r)
+		if get.Header.Get("Content-Length") == "" {
+			t.Fatalf("GET %s answered without Content-Length, so HEAD cannot be compared with it", path)
+		}
+		for _, header := range []string{"Content-Type", "Content-Length"} {
+			if head.Header.Get(header) != get.Header.Get(header) {
+				t.Errorf("HEAD %s answered %s %q, want %q as GET", path, header, head.Header.Get(header), get.Header.Get(header))
+			}
+		}
+		if head.StatusCode != get.StatusCode {
+			t.Errorf("HEAD %s answered %d, want %d as GET", path, head.StatusCode, get.StatusCode)
+		}
+	}
+}
+
+// overTheWire sends method on the path of r to server, with an
+// Authorization header unless r.noAuth, and returns the response with its
+// body read and closed.
+func overTheWire(t *testing.T, server *httptest.Server, method string, r goldenRequest) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, server.URL+r.path, nil)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, r.path, err)
+	}
+	if !r.noAuth {
+		req.Header.Set("Authorization", "Bearer test")
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, r.path, err)
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatalf("%s %s: read the body: %v", method, r.path, err)
+	}
+	_ = resp.Body.Close()
+	return resp
+}
