@@ -776,7 +776,9 @@ components:
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID, a null operation, or more than 1000 operations across
-        all entries also fails the whole request.
+        all entries also fails the whole request. So do ids that take more
+        than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
+        operation of its entry.
         The agent cannot read the verified token payload as claims, or decode
         the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
@@ -842,7 +844,9 @@ components:
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID, a null operation, or more than 1000 operations across
-        all entries also fails the whole request.
+        all entries also fails the whole request. So do ids that take more
+        than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
+        operation of its entry.
         The agent cannot read the verified token payload as claims, or decode
         the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
