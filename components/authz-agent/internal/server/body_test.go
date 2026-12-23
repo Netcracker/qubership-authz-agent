@@ -20,7 +20,8 @@ func TestThePublicPortDecodesTheBodyAsContentEncodingSays(t *testing.T) {
 	gz := fasthttp.AppendGzipBytes(nil, empty)
 	gzTwice := fasthttp.AppendGzipBytes(nil, gz)
 	brOverDeflate := fasthttp.AppendBrotliBytes(nil, fasthttp.AppendDeflateBytes(nil, empty))
-	undecodable := "The request body cannot be decoded as "
+	// the message alone, without the text of the decoder
+	undecodable := `{"message":"The request body cannot be decoded as `
 	unknown := `Content-Encoding names \"zstd\", a coding the agent does not decode`
 	app := newPublicApp(t)
 	for _, tc := range []struct {
