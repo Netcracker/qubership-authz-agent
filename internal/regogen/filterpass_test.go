@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -210,5 +211,41 @@ func TestThePassesThatGiveACustomPredicateEqualValuesShareItsEntry(t *testing.T)
 		`"r":{"predicate":"x","params":{"v":["k0"]}},"r#2":{"predicate":"x","params":{"v":["k1"]}}}}`
 	if text := customText(got); got.Result != FilterCondition || text != want {
 		t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
+	}
+}
+
+func TestACustomParameterOverASourceWithoutValuesIsAnEmptyArray(t *testing.T) {
+	for _, source := range []string{"subject.p", "subject.permissionScope.k"} {
+		t.Run(source, func(t *testing.T) {
+			kids := `"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+				"tenantId": "t1", "customPredicate": {"predicate": "x", "params": {"v": "`+source+`"}}}`) + `]`
+			got := filterOverGrants(t, kids, map[string]fixedAnswer{"p": {http.StatusOK, `[]`}},
+				map[string][]jsonvalue.Value{"k": {}})
+			const want = `{"logic":{"path":"s_0_r"},"data":{"s_0_r":{"predicate":"x","params":{"v":[]}}}}`
+			if text := customText(got); got.Result != FilterCondition || text != want {
+				t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
+			}
+		})
+	}
+}
+
+func TestAPassWithoutTheScopeKeyOfAPredicateDeniesAFilterThatDoesNotWriteIt(t *testing.T) {
+	kids := `"policies": [` + onePolicy("p", "DENY_UNLESS_PERMIT",
+		`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", "sqlPredicate": "a IN (${subject.permissionScope.k})"}`,
+		`{"ruleId": "all", "target": "true", "effect": "ALLOW", "tenantId": "t1"}`) + `]`
+	for _, tc := range []struct {
+		name   string
+		second map[string][]jsonvalue.Value
+		want   string
+	}{
+		{"no key", map[string][]jsonvalue.Value{}, FilterDeny},
+		{"a key without values", map[string][]jsonvalue.Value{"k": {}}, FilterAllow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterOverGrants(t, kids, nil, map[string][]jsonvalue.Value{"k": {"v"}}, tc.second)
+			if got.Result != tc.want {
+				t.Errorf("filter whose second pass has %s = %s, want %s", tc.name, got.Result, tc.want)
+			}
+		})
 	}
 }
