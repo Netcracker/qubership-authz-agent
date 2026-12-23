@@ -435,8 +435,8 @@ func (p *Path) Keys() ([]string, bool) {
 // Select applies the path to doc. The selected values are parts of doc, not
 // copies. Select gives [KindTooLarge] once its work exceeds a fixed multiple
 // of the size of doc: each value a step visits, each member a filter reads,
-// and the size of the final selection, counting a value as often as a step
-// reaches it.
+// and the size of a selection of many values, counting a value as often as
+// the selection holds it.
 func (p *Path) Select(doc jsonvalue.Value) Result {
 	if p.refused {
 		return Result{Kind: KindMissing}
@@ -446,9 +446,25 @@ func (p *Path) Select(doc jsonvalue.Value) Result {
 		// never reaches Jayway, so its kind does not depend on the document.
 		return Result{Kind: KindMissing}
 	}
+	b := budget{doc: doc}
+	res := p.run(doc, &b)
+	// A single value is one part of doc or a number or a string that a
+	// function builds once, and a list of many can repeat one part.
+	if res.Kind == KindMany {
+		for _, v := range res.Value.([]jsonvalue.Value) {
+			if !b.chargeWeight(v) {
+				return Result{Kind: KindTooLarge}
+			}
+		}
+	}
+	return res
+}
+
+// run runs the steps of p over doc and charges their work to b. It does not
+// charge the weight of the selection, which [Path.Select] does.
+func (p *Path) run(doc jsonvalue.Value, b *budget) Result {
 	many := false
 	cur := []jsonvalue.Value{doc}
-	b := budget{doc: doc}
 	tooLarge := Result{Kind: KindTooLarge}
 	for pos, s := range p.steps {
 		var next []jsonvalue.Value
@@ -466,7 +482,7 @@ func (p *Path) Select(doc jsonvalue.Value) Result {
 			many = true
 			for _, v := range cur {
 				var ok bool
-				if next, ok = walk(v, s.key, next, &b); !ok {
+				if next, ok = walk(v, s.key, next, b); !ok {
 					return tooLarge
 				}
 			}
@@ -581,11 +597,6 @@ func (p *Path) Select(doc jsonvalue.Value) Result {
 		cur = next
 	}
 	if many {
-		for _, v := range cur {
-			if !b.chargeWeight(v) {
-				return tooLarge
-			}
-		}
 		if cur == nil {
 			cur = []jsonvalue.Value{}
 		}
