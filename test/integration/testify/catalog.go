@@ -47,11 +47,20 @@ var Catalog = []StepEntry{
 	{"setup.token_acquire_expired", "order-reader, admin", "POST (Keycloak /token)", "-", "-", "ROLE_ORDER_MANAGEMENT_RO_USER, ROLE_ADMINISTRATOR"},
 	{"setup.token_expiry_wait", "n/a", "-", "-", "-", "none"},
 	{"setup.token_acquire_valid", "order-reader, admin", "POST (Keycloak /token)", "-", "-", "ROLE_ORDER_MANAGEMENT_RO_USER, ROLE_ADMINISTRATOR"},
-	{"setup.wait_for_authz_policy_admin", "n/a", "GET /authz-policy-admin/hash", "-", "-", "none"},
+	{"setup.wait_for_authz_policy_admin", "n/a", "GET /access/v3/config/policySets", "-", "-", "none"},
 	{"setup.default_tenant", "n/a", "GET /access/v1/technical/defaultTenant", "-", "-", "none"},
 	{"setup.policy_upload", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 	{"setup.pip_upload", "n/a", epUploadPIPs, "-", "-", "none"},
 	{"setup.wait_for_agent", "admin", epCheckResource, "-", "-", "ROLE_ADMINISTRATOR"},
+
+	// ── policy_admin_subjects ─────────────────────────────────────────────
+	{"policy_admin_subjects.token_acquire", "m2m-e2e, svc-e2e", "POST (Keycloak /token)", "-", "-", "ROLE_M2M, ROLE_svc-e2e"},
+	{"policy_admin_subjects.upload", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "E2E_Q3", "M2M_ONLY, SERVICE_ACCOUNT_ONLY", "none"},
+	{"policy_admin_subjects.m2m_allowed", "m2m-e2e", epCheckResource, "E2E_Q3", "M2M_ONLY", "ROLE_M2M"},
+	{"policy_admin_subjects.m2m_denied_the_service_account_operation", "m2m-e2e", epCheckResource, "E2E_Q3", "SERVICE_ACCOUNT_ONLY", "ROLE_M2M"},
+	{"policy_admin_subjects.service_account_allowed", "svc-e2e", epCheckResource, "E2E_Q3", "SERVICE_ACCOUNT_ONLY", "ROLE_svc-e2e"},
+	{"policy_admin_subjects.service_account_denied_the_m2m_operation", "svc-e2e", epCheckResource, "E2E_Q3", "M2M_ONLY", "ROLE_svc-e2e"},
+	{"policy_admin_subjects.empty_domain", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "E2E_Q3", "-", "none"},
 
 	// ── check_resource ───────────────────────────────────────────────────
 	{"check_resource.order_read.rls_deny", userOrderReader, epCheckResource, "ORDER", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
@@ -154,13 +163,11 @@ var Catalog = []StepEntry{
 	{"wildcard_access.upload_wildcard_policies", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 	{"wildcard_access.all_all.no_predicates", "admin", epCheckFilter, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 	{"wildcard_access.all_all.exact_type_allowed", "admin", epCheckResource, "WC_EXACT_ONLY", "READ", "ROLE_ADMINISTRATOR"},
-	{"wildcard_access.all_op.reader_delete_denied", userOrderReader, epCheckResource, "UNKNOWN_TYPE", "DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.rt_all.reader_any_op", userOrderReader, epCheckFilter, "WC_RT_TARGET", "DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.rt_all.reader_other_rt_denied", userOrderReader, epCheckResource, "OTHER_TYPE", "DELETE", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.mixed.partial_wildcard", userOrderReader, epCheckResourceBulk, "WC_RT_TARGET,INVOICE", "DELETE,READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.legacy.check_resource_all_all", "admin", epCheckResource, "UNKNOWN_TYPE", "DELETE", "ROLE_ADMINISTRATOR"},
 	{"wildcard_access.legacy.check_resource_bulk_all_all", "admin", epCheckResourceBulk, "UNKNOWN_TYPE", "DELETE", "ROLE_ADMINISTRATOR"},
-	{"wildcard_access.legacy.check_filter_all_op", userOrderReader, epCheckFilter, "UNKNOWN_TYPE", "READ", "ROLE_ORDER_MANAGEMENT_RO_USER"},
 	{"wildcard_access.restore_original_policies", "n/a", "PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}", "-", "-", "none"},
 
 	// ── m2m_keycloak ────────────────────────────────────────────────────

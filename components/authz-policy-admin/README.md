@@ -17,12 +17,11 @@ a dev install, passed with `-f`.
 ## HTTP API
 
 [`api/openapi.yaml`](api/openapi.yaml) states the request and response formats of every route on the public port, and
-the contract test of `internal/server` checks the stub's answers against it. The sections below summarize the routes.
+the contract test of `internal/server` checks the service's answers against it. The sections below summarize the routes.
 
 ### Simplified-policy API (northbound, for seeding policies)
 
-These paths mirror the access-control v1 simplified-policy surface, so callers
-that already load policies into access-control work unchanged.
+These paths are those of the existing service, so callers that already load policies there work unchanged.
 
 ```text
 GET  /access/v1/simplifiedPolicies/domainPolicies/{domainName}
@@ -32,12 +31,52 @@ GET  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 ```
 
-PUT body for policies: a JSON array of simplified-policy objects.
-PUT body for PIPs:     a JSON array of simplified-PIP objects.
+Each request reads and writes one tenant: the query parameter `tenant_id` where it is not empty, else the header
+`Tenant` where it is not empty, else the default tenant (see [Default tenant](#default-tenant)). A tenant or
+`domainName` longer than 128 bytes, not valid UTF-8, or holding a control character (or `/` on `domainName`) answers
+400.
 
-A PUT body is at most 10 MiB and is read as sent, with no `Content-Encoding`.
-Every error answers a JSON object with a `message` and an `errors` array, with
-the exceptions that [`api/openapi.yaml`](api/openapi.yaml) names.
+- `PUT .../domainPolicies/{domainName}` takes a JSON array of simplified policies. Each needs non-blank `resourceType`
+  and `operation`, and a subject: a role in `roles`, a service account in `serviceAccounts`, or `allowM2MAccess: true`.
+  `component` is optional; when present, it cannot be `null` or blank. `resourceType` `"ALL"` is allowed only when
+  `component` is `"ALL"`, and when `component` is `"ALL"`, `resourceType` and `operation` must both be `"ALL"` with no
+  `condition`, `rsqlPredicate`, `predicates`, or `mongodbPredicate` (exact case, no surrounding white space; ADR-0112
+  R7). The service builds policy sets from them, one for each `component` (or none) and `resourceType`, one policy for
+  each operation in it, and one rule for each record, and stores the sets in place of the ACTIVE simplified policy sets
+  of the domain. It answers 200 with no body.
+- `GET .../domainPolicies/{domainName}` returns one record for each rule of the domain's simplified policy sets that
+  a `PUT` of that record would store as the same rule, in the order of the IDs of the policy sets, then of their
+  policies and rules. The order of the `PUT` is not kept. A rule that no record gives back is left out, and the
+  service logs a warning that counts such rules and names the first ten. `?applicableForFrontend=true` returns only
+  the rules of type `APPLICABLE_FOR_FRONTEND`.
+- `PUT .../domainPIPs/{domainName}` takes a JSON array of PIP declarations, normalizes defaults (`pipType`, `type`,
+  `cacheable`, `cachePeriod`, `httpMethod`) as specified in [`api/openapi.yaml`](api/openapi.yaml), stores each in the
+  domain of the path, and answers 201 with the declarations of the domain as the next `GET` returns them.
+- `GET .../domainPIPs/{domainName}` returns the declarations of the domain in the byte order of their names, or 404
+  with no body when the domain has none.
+
+Before storing, both `PUT` routes replace non-space whitespace (`\n`, `\r`, `\t`, and other Unicode whitespace) with an
+ASCII space in string values, and validate every member's JSON type strictly without converting between types. A `PUT`
+keeps the members it does not know that the stored policy set, policy, rule, or declaration of the same ID or name
+held; it drops the unknown members the body sends. A `PUT` that leaves the stored values as they are changes nothing
+that v3 serves, its time included.
+
+A `PUT` that breaks a rule of the body answers 400 and stores nothing. The `errors` of the answer hold one error for
+each refused record, member, or ID, with the code `FORMAT_INVALID` or `DUPLICATE_ELEMENT`, and the ID of the policy or
+the name of the declaration in `element` where the error concerns one. An error without `element` names the record by
+its index in the body, as in `record 0: reason: the object has two members of this name`. The body is refused when:
+
+- a record lacks a required member, holds a member of the wrong type, or has an `id` that is not a UUID;
+- two records build one ID, or two declarations share a name;
+- a policy set, policy, or rule the `PUT` writes has the ID of one of the same kind that another policy set of the
+  tenant holds, or a declaration's name is declared in another domain of the tenant. A `PUT` that only removes
+  elements is not refused for such an ID;
+- a string holds `\u0000` or a `\u` escape of a lone surrogate, an object holds two members of one name, or a number
+  is one PostgreSQL `numeric` refuses or takes more than 64 characters in the form PostgreSQL stores.
+
+A `PUT` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
+`application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
+array, with the exceptions that [`api/openapi.yaml`](api/openapi.yaml) names.
 
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
@@ -54,8 +93,15 @@ GET  /access/v3/config/pips
 ```
 
 Both require an `Authorization` header (the bearer token that the agent holds;
-the value is not validated, only presence-checked).  They return the union of
-all domains.
+the value is not validated, only presence-checked). They return the ACTIVE policy sets and the PIP declarations of
+every tenant, each with its tenant in `tenantId`. For each tenant, `GET /access/v3/config/pips` merges all `MAPPING`
+declarations that carry a non-empty `productMapping` or a `customMapping` into one `subject.permissions` entry with no
+`domain` (and omits `MAPPING` declarations with neither). `hash` is computed from the bytes of the list the answer
+holds, and `lastModificationTimestamp` is the time of the last write that changed the list, so every replica answers
+the same.
+
+The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
+send no `tenant_id` and no `Tenant`.
 
 ### Default tenant
 
@@ -65,27 +111,6 @@ GET  /access/v1/technical/defaultTenant
 
 Returns the key of the policy data of the default tenant, the tenant of a request that names none, as `text/plain`:
 the value of `AUTHZ_DEFAULT_TENANT`, or `default`. It checks no token.
-
-### Store status
-
-```text
-GET  /authz-policy-admin/hash
-```
-
-Returns a JSON object with:
-
-```json
-{
-  "hash":         "<sha256 of policies>",
-  "policiesHash": "<sha256 of policies>",
-  "pipsHash":     "<sha256 of PIPs>",
-  "revision":     <integer, incremented on each upload>,
-  "domains":      ["<domain1>", "<domain2>"]
-}
-```
-
-`hash` and `policiesHash` are the same value; `hash` is kept for callers
-written against an earlier version of the stub.
 
 ### Internal port
 
@@ -185,7 +210,8 @@ claim in place. The database does not take the policies over:
    and save each domain with `GET` on its
    `/access/v1/simplifiedPolicies/domainPolicies/{domainName}` and
    `/access/v1/simplifiedPolicies/domainPIPs/{domainName}`.
-2. After it, `PUT` each saved body back to the same path.
+2. After it, `PUT` each saved body back to the same path. The service checks each body, and v0.1.0 took any array:
+   a refused `PUT` names what it refused in `errors`. Fix the body and send it again.
 3. Delete the claim:
 
    ```bash
@@ -226,17 +252,23 @@ millicores, such as `500m`. The install fails on:
 
 ## Limits
 
-HTTP server, `internal/model` body-reading, and startup database limits are defined as named constants in code:
+Operational HTTP server, request-body, and startup database limits whose numbers no ADR rule fixes are defined as named
+constants in code (limits fixed by ADR rules, such as the write body size of ADR-0112 R9 and stored number length of
+ADR-0112 R18, are defined in their owning ADRs):
 
 | Limit | Value | Constant | Scope and behavior |
 | --- | --- | --- | --- |
 | Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
-| Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects accepted by `internal/model` (`ReadPolicies`, `ReadPIPs`; the outer array is level 1); deeper bodies fail with `FORMAT_INVALID` (not yet wired to HTTP write routes) |
-| PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name` accepted by `internal/model` (`ReadPIPs`); longer names fail with `FORMAT_INVALID` (not yet wired to HTTP write routes) |
+| Tenant selector length | `128 bytes` | `maxTenantBytes` (`internal/server/tenant.go`) | Maximum UTF-8 byte length of a selected `tenant_id` query parameter or `Tenant` header; longer selectors answer 400 `FORMAT_INVALID` |
+| Domain name length | `128 bytes` | `maxDomainBytes` (`internal/server/model_store.go`) | Maximum UTF-8 byte length of a percent-decoded `{domainName}` path parameter; longer names answer 400 with an empty `errors` array |
+| Write body JSON nesting depth | `64 levels` | `maxDepth` (`internal/model/body.go`) | Maximum nesting depth of JSON arrays and objects in a write body (the outer array is level 1); deeper bodies answer 400 `FORMAT_INVALID` |
+| PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
+| Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID record `id` echoed in error `element`; longer invalid IDs omit `element` and prefix error text with `record <i>:` |
+| Error JSON path text length | `200 characters` | `maxPathText` (`internal/model/storable.go`) | Maximum character length of a JSON path echoed in `CheckStorable` error text; longer paths are truncated with `...` |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |
-| Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check or one migration advisory-lock attempt |
+| Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check, one encoding check, or one migration advisory-lock attempt |
 | Database retry initial delay | `1s` | `retryFirst` (`database.go`) | Initial pause before retrying after the database is unreachable at startup; doubles on each retry up to `retryMax` |
 | Database retry maximum delay | `30s` | `retryMax` (`database.go`) | Maximum pause between consecutive startup database retries |
 | Database unreachable warning interval | `30s` | `warnEvery` (`database.go`) | Minimum interval between warning log records while the database is unreachable at startup |

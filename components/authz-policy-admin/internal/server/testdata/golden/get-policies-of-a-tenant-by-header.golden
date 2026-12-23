@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 338
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_B"],"serviceAccounts":null,"allowM2MAccess":null,"condition":null,"rsqlPredicate":null,"predicates":null,"reason":null,"applicableForFrontend":false,"id":"d1821460-0971-af56-56d6-853ffcd9c69c","predicate":null,"sqlPredicate":null,"mongodbPredicate":null}]

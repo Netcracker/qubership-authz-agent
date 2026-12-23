@@ -1,0 +1,6 @@
+HTTP 400
+Content-Length: 231
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"message":"the body of the request is refused","errors":[{"code":"DUPLICATE_ELEMENT","text":"a rule with this id is stored in the policy set a6d0ae97-4fb1-68f9-63d2-64d719904795","element":"5f0c3a8e-6d0b-4c63-9b9e-0b7d1c2a4e11"}]}

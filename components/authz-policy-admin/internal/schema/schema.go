@@ -43,8 +43,50 @@ var stubTables = migration{
 	},
 }
 
+// modelTables creates the tables of the stored model (ADR-0109 R4, R5, R7):
+// policy_sets holds each top-level policy set of a tenant as one jsonb
+// document, with its status, type, and domain beside it for the queries;
+// pips holds each PIP declaration of a tenant; the one row of admin_state is
+// the lock that orders the writes; and collection_state holds, for policySets
+// and pips, a revision and the time of the last write that changed the
+// collection. The tables of the stub store stay until a later migration
+// removes them (ADR-0109 R16).
+var modelTables = migration{
+	name: "20261208000001_policy_admin_model",
+	statements: []string{
+		`CREATE TABLE IF NOT EXISTS policy_sets (
+			tenant text NOT NULL,
+			id uuid NOT NULL,
+			status text NOT NULL,
+			type text NOT NULL,
+			domain text NULL,
+			document jsonb NOT NULL,
+			PRIMARY KEY (tenant, id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS policy_sets_by_status ON policy_sets (tenant, status, id)`,
+		`CREATE INDEX IF NOT EXISTS policy_sets_by_domain ON policy_sets (tenant, domain, type, status, id)`,
+		`CREATE TABLE IF NOT EXISTS pips (
+			tenant text NOT NULL,
+			name text NOT NULL,
+			domain text NULL,
+			document jsonb NOT NULL,
+			PRIMARY KEY (tenant, name)
+		)`,
+		`CREATE INDEX IF NOT EXISTS pips_by_domain ON pips (tenant, domain, name)`,
+		`CREATE TABLE IF NOT EXISTS admin_state (id integer PRIMARY KEY CHECK (id = 1))`,
+		`INSERT INTO admin_state (id) VALUES (1) ON CONFLICT DO NOTHING`,
+		`CREATE TABLE IF NOT EXISTS collection_state (
+			collection text PRIMARY KEY,
+			revision bigint NOT NULL,
+			last_modified timestamptz NOT NULL
+		)`,
+		`INSERT INTO collection_state (collection, revision, last_modified)
+			VALUES ('policySets', 0, now()), ('pips', 0, now()) ON CONFLICT DO NOTHING`,
+	},
+}
+
 // all lists the migrations in the order they apply.
-var all = []migration{stubTables}
+var all = []migration{stubTables, modelTables}
 
 // migration is one migration: its name, which the migrator records once the
 // migration has committed, and its statements. Each statement can run again

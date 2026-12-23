@@ -1,6 +1,6 @@
 HTTP 200
-Content-Length: 360
+Content-Length: 423
 Content-Type: application/json; charset=utf-8
 X-Request-Id: <id>
 
-{"hash":"c138f115c0c5d44e","lastModificationTimestamp":"<timestamp>","pips":[{"name":"tenant","pipType":"TOKEN","claim":"tenant_id","domain":"default","tenantId":"default"},{"name":"tenant","pipType":"HTTP","url":"http://tenant-manager:8080/api/v4/tenants/{tenant}","httpMethod":"GET","domain":"default","tenantId":"default","jsonPath":"$.id"}]}
+{"hash":"c88fbd15946b9888","lastModificationTimestamp":"<timestamp>","pips":[{"name":"subject.department","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip:8080/api/v1/department","httpMethod":"GET","jsonPath":"$.id","cacheable":true,"tenantId":"acme"},{"name":"subject.tenant","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"tenant_id","cacheable":false,"tenantId":"acme"}]}
