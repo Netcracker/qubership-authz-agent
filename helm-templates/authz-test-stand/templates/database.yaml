@@ -1,0 +1,124 @@
+{{- if .Values.database.enabled }}
+{{- $name := .Values.database.name }}
+{{- $db := required "database.database is required" .Values.database.database }}
+{{- $username := required "database.username is required" .Values.database.username }}
+{{- $password := required "database.password is required" .Values.database.password }}
+{{- $classifier := dict "microserviceName" (required "database.microserviceName is required" .Values.database.microserviceName) "namespace" .Release.Namespace "scope" "service" }}
+# The password PostgreSQL sets for its user when it creates the database.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "authz-test-stand.labels" (dict "root" $ "name" $name "component" "database") | nindent 4 }}
+type: Opaque
+stringData:
+  password: {{ $password | quote }}
+---
+# The connection properties of the database, in the layout the DBaaS Operator
+# writes: the DBaaS client of authz-policy-admin finds them where metadata.json
+# names the classifier it asks for, of type postgresql, with no user role.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ required "database.secretName is required" .Values.database.secretName }}
+  labels:
+    {{- include "authz-test-stand.labels" (dict "root" $ "name" $name "component" "database") | nindent 4 }}
+type: Opaque
+stringData:
+  metadata.json: {{ dict "classifier" $classifier "type" "postgresql" | toJson | quote }}
+  connectionProperties.json: {{ dict "url" (printf "jdbc:postgresql://%s:5432/%s" $name $db) "name" $db "username" $username "password" $password "role" "admin" | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "authz-test-stand.labels" (dict "root" $ "name" $name "component" "database") | nindent 4 }}
+spec:
+  replicas: 1
+  # The data lives in an emptyDir, so two Pods would hold two databases.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "authz-test-stand.labels" (dict "root" $ "name" $name "component" "database") | nindent 8 }}
+      annotations:
+        # PostgreSQL takes the password only when it creates the database, so a
+        # new password needs a new Pod, which starts with an empty database.
+        checksum/password: {{ $password | sha256sum }}
+    spec:
+      # PostgreSQL calls no Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "authz-test-stand.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: postgres
+          image: {{ .Values.database.image }}
+          imagePullPolicy: {{ .Values.database.imagePullPolicy }}
+          env:
+            - name: POSTGRES_DB
+              value: {{ $db | quote }}
+            - name: POSTGRES_USER
+              value: {{ $username | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}
+                  key: password
+            # A directory the entrypoint creates, so it belongs to the
+            # postgres user: initdb refuses a data directory whose mode it
+            # cannot change, and the emptyDir mount point belongs to root.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              # Over TCP: while the entrypoint creates the database, the
+              # server it runs listens on the socket only.
+              command: [pg_isready, -h, 127.0.0.1, -U, {{ $username | quote }}, -d, {{ $db | quote }}]
+            periodSeconds: 2
+          securityContext:
+            {{- include "authz-test-stand.containerSecurityContext" true | nindent 12 }}
+            # The image names root and drops to its postgres user, uid 70,
+            # in the entrypoint; the restricted standard refuses root, so the
+            # container starts as that user.
+            runAsUser: 70
+            runAsGroup: 70
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.database.resources | nindent 12 }}
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "authz-test-stand.labels" (dict "root" $ "name" $name "component" "database") | nindent 4 }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+{{- end }}

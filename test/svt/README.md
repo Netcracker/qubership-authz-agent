@@ -28,7 +28,8 @@ tests/svt/
 ├── README.md
 ├── common/                            # shared assets used by all tests
 │   ├── compose/
-│   │   ├── docker-compose.yml         # SVT stack (authz-agent, authz-policy-admin, keycloak, cadvisor, prometheus, grafana, jmeter)
+│   │   ├── docker-compose.yml         # SVT stack (authz-agent, authz-policy-admin and its PostgreSQL, keycloak, cadvisor, prometheus, grafana, jmeter)
+│   │   ├── dbaas-secrets/             # connection properties of the database of authz-policy-admin
 │   │   ├── keycloak/
 │   │   │   ├── svt-realm.json
 │   │   │   └── trusted-providers.json
@@ -462,15 +463,16 @@ nothing from it may be promoted into a baseline.
 
 ## Environment Services
 
-| Service                  | Internal Port | Default Host Port | Purpose                                                                                                                        |
-| ------------------------ | ------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `authz-agent`            | 8080 / 8181   | 28080 / —         | Service under test: public surface `8080`, internal listener `8181`, which the `opa-direct` profile targets from Compose only  |
-| `authz-policy-admin`     | 18090         | 28093             | Policy source the agent pulls from, and what the seeds are uploaded to                                                         |
-| `keycloak`               | 8080          | 25556             | Identity provider (svt-test realm)                                                                                             |
-| `cadvisor`               | 8080          | 28888             | Container resource metrics                                                                                                     |
-| `prometheus`             | 9090          | 29090             | Metrics scraping and storage                                                                                                   |
-| `grafana`                | 3000          | 23000             | Metrics visualization (admin/admin)                                                                                            |
-| `jmeter`                 | —             | —                 | Load generator (run via `docker compose run`)                                                                                  |
+| Service                       | Internal Port | Default Host Port | Purpose                                                                                                                        |
+| ----------------------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `authz-agent`                 | 8080 / 8181   | 28080 / —         | Service under test: public surface `8080`, internal listener `8181`, which the `opa-direct` profile targets from Compose only  |
+| `authz-policy-admin`          | 18090         | 28093             | Policy source the agent pulls from, and what the seeds are uploaded to                                                         |
+| `authz-policy-admin-postgres` | 5432          | —                 | Database of `authz-policy-admin`, in memory; `scripts/up` seeds it at every start                                              |
+| `keycloak`                    | 8080          | 25556             | Identity provider (svt-test realm)                                                                                             |
+| `cadvisor`                    | 8080          | 28888             | Container resource metrics                                                                                                     |
+| `prometheus`                  | 9090          | 29090             | Metrics scraping and storage                                                                                                   |
+| `grafana`                     | 3000          | 23000             | Metrics visualization (admin/admin)                                                                                            |
+| `jmeter`                      | —             | —                 | Load generator (run via `docker compose run`)                                                                                  |
 
 ## Host Baseline (First Stage)
 

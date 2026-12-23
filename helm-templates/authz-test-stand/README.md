@@ -1,14 +1,17 @@
 # authz-test-stand
 
 The test stand of the authz-agent suites, as a Helm chart: Keycloak with the test realms, instances of the pip-stub
-image for the PIP, entitlements, and other stubs, the tenant-manager emulator, the M2M client-credentials Secret, and a
-suite Job that `helm test` runs. It is a test fixture, not a production chart. Every part is off by default; the [values
-file](values.yaml) describes each one.
+image for the PIP, entitlements, and other stubs, the tenant-manager emulator, the M2M client-credentials Secret,
+PostgreSQL with the database Secret of authz-policy-admin, and a suite Job that `helm test` runs. It is a test fixture,
+not a production chart. Every part is off by default; the [values file](values.yaml) describes each one.
 
-Every Pod runs as the non-root user its image names, with the runtime's default seccomp profile, no privilege
-escalation, and every capability dropped, so the stand starts in a namespace that enforces the `restricted` Pod Security
-Standard. Each container except Keycloak has a read-only root filesystem: Keycloak writes its dev-mode database and its
-Quarkus build under `/opt/keycloak` at start.
+Every Pod runs as a non-root user, with the runtime's default seccomp profile, no privilege escalation, and every
+capability dropped, so the stand starts in a namespace that enforces the `restricted` Pod Security Standard. The user is
+the one each image names, except in PostgreSQL: its image names root and switches to its postgres user in the
+entrypoint, so the container starts as that user, uid 70. The restricted SCC of OpenShift refuses a fixed uid, so on
+OpenShift leave `database.enabled` off and give authz-policy-admin a database from DBaaS. Each container except
+Keycloak has a read-only root filesystem: Keycloak writes its dev-mode database and its Quarkus build under
+`/opt/keycloak` at start.
 
 The kind harnesses install it with [`test/k8s/test-stand-values.yaml`](../../test/k8s/test-stand-values.yaml) (the
 runtime suite) and [`test/k8s/parity/test-stand-values.yaml`](../../test/k8s/parity/test-stand-values.yaml) (the parity
@@ -53,7 +56,8 @@ emulator is not published.
      the published images and `--set TAG` picks their version;
    - change the addresses in `suite.env` to the services of your stand;
    - turn `idp.enabled` off where the stand has its own Keycloak with the parity realms, and `clientCredentials.enabled`
-     off where the platform provisions the client-credentials Secret.
+     off where the platform provisions the client-credentials Secret;
+   - turn `database.enabled` off where authz-policy-admin gets its database from DBaaS, as on a platform stand.
 
    ```bash
    helm upgrade --install authz-test-stand ./charts/authz-test-stand --set TAG=<version> -f my-test-stand-values.yaml

@@ -4,3 +4,11 @@ description: A Helm chart for the authz-policy-admin service
 name: authz-policy-admin
 # The effective version is computed during Helm generation by the build pipeline (GitLab Builder).
 version: 0.0.1
+dependencies:
+  # The platform's template library: coretpl.dbaasNamespace names the
+  # namespace of the DBaaS Operator for the chart's DBaaS objects. The archive
+  # is kept in charts/ with Chart.lock, so helm needs no fetch; Renovate
+  # replaces both when it updates this version.
+  - name: coretpl
+    version: "0.2.6"
+    repository: "https://netcracker.github.io/qubership-core-bootstrap/"

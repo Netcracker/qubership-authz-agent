@@ -1,6 +1,6 @@
-# Prod-nonHA resource profile for authz-policy-admin: the prod sizing. The stub
-# runs one Pod on a ReadWriteOnce volume, so prod and prod-nonha are the same
-# numbers; see prod.yaml for what they are for.
+# Prod-nonHA resource profile for authz-policy-admin: the prod sizing on one
+# Pod; see prod.yaml for what the numbers are for.
+REPLICAS: 1
 CPU_REQUEST: 100m
 CPU_LIMIT: 500m
 MEMORY_REQUEST: 128Mi
