@@ -1305,10 +1305,12 @@ func (g *gen) access(a policyir.Access) (leafRails, error) {
 		// for another node
 		return leafRails{}, nil
 	}
-	key := fmt.Sprintf("%s/%d", g.fold(a.Operation), depth)
+	// MATCH compares the operation with case, so two spellings of an
+	// operation may get two decisions and each has a copy of its own.
+	key := fmt.Sprintf("%s/%d", a.Operation, depth)
 	name, ok := g.decNames[key]
 	if !ok {
-		name = fmt.Sprintf("dec_%s_%d", escapeID(g.fold(a.Operation)), depth)
+		name = fmt.Sprintf("dec_%s_%d", escapeID(a.Operation), depth)
 		g.decNames[key] = name
 		for _, f := range decisionFlags {
 			g.light[name+"_"+f.String()] = true

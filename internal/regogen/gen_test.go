@@ -2343,6 +2343,52 @@ func TestTheRulesOfANodeAreNamedByItsSetAndPosition(t *testing.T) {
 	}
 }
 
+// MATCH compares the operation with case, unlike ==, so 'READ' and 'read' name
+// two decisions of one tenant.
+func TestADelegatedCheckReadsTheOperationAsItIsSpelled(t *testing.T) {
+	tenant := func(first, second string) *policyir.Tree {
+		t.Helper()
+		rule := func(id, target, condition string) string {
+			return fmt.Sprintf(`{"ruleId": %q, "target": %q, "condition": %q, "effect": "ALLOW", "tenantId": "t1"}`,
+				id, target, condition)
+		}
+		exp, err := policyir.FromRegular([]byte(`{"policySets": [{"policySetId": "s", "status": "ACTIVE", "tenantId": "t1",
+			"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+			"rules": [`+rule("r1", "operation == 'q1'", first)+", "+rule("r2", "operation == 'q2'", second)+", "+
+			rule("r3", "true", "operation MATCH READ")+`]}]}]}`), []byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		return exp.Trees["t1"]
+	}
+	const allowedUpper, allowedLower = "subject allowed 'READ' on resource", "subject allowed 'read' on resource"
+	const deniedUpper, deniedLower = "subject denied 'READ' on resource", "subject denied 'read' on resource"
+	for _, tc := range []struct {
+		first, second string
+		q1, q2        bool
+	}{
+		{allowedUpper, allowedLower, true, false},
+		{allowedLower, allowedUpper, false, true},
+		{deniedUpper, deniedLower, false, true},
+		{deniedLower, deniedUpper, true, false},
+		{allowedLower, allowedLower, false, false},
+		{allowedUpper, allowedUpper, true, true},
+	} {
+		t.Run(tc.first+" then "+tc.second, func(t *testing.T) {
+			m, err := Generate(tenant(tc.first, tc.second), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			for op, want := range map[string]bool{"q1": tc.q1, "q2": tc.q2} {
+				if got := evalModule(t, m, Request{Body: Body{Operation: op, ResourceType: "doc"}}); got != want {
+					t.Errorf("allow of %s = %t, want %t", op, got, want)
+				}
+			}
+		})
+	}
+}
+
 // Two UUIDs whose short labels clash get their full labels, so neither reads
 // the other's rules, whether they name sets or simplified groups. IDs that
 // share the first 8 hex digits alone keep their short labels.
