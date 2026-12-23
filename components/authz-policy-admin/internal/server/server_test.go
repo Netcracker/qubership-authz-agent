@@ -105,6 +105,8 @@ func TestApp_AnUnlistedMethodAnswers405OnAServedPathAnd404Elsewhere(t *testing.T
 			`{"message":"method not allowed, supported: GET, HEAD","errors":[]}`},
 		{"the permissions assign path", public, permissionsAssignPath, http.StatusMethodNotAllowed, "POST",
 			`{"message":"method not allowed, supported: POST","errors":[]}`},
+		{"the v3 polling path", public, "/access/v3/config/polling", http.StatusMethodNotAllowed, "GET, HEAD",
+			`{"message":"method not allowed, supported: GET, HEAD","errors":[]}`},
 		{"a path under access that no route serves", public, "/access/v1/unknown", http.StatusNotFound, "",
 			`{"message":"no route for this method and path","errors":[]}`},
 		{"the health probe", internal, "/health", http.StatusMethodNotAllowed, "GET, HEAD",

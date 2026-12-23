@@ -101,6 +101,7 @@ func goldenRequests() []goldenRequest {
 		{name: "v3-pips-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/pips", contract: matches},
 		{name: "v1-pip-export-all-of-an-empty-store", method: http.MethodGet, path: "/access/v1/pip/export/all", contract: matches},
 		{name: "v3-obligations-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/obligations", contract: matches},
+		{name: "v3-polling-of-an-empty-store", method: http.MethodGet, path: "/access/v3/config/polling", contract: matches},
 		{name: "api-version", method: http.MethodGet, path: "/api-version", noAuth: true, contract: matches},
 		{name: "post-api-version", method: http.MethodPost, path: "/api-version", noAuth: true, contract: unrouted},
 		{name: "export-policy-sets-empty", method: http.MethodGet, path: exportPath, contract: matches},
@@ -112,6 +113,10 @@ func goldenRequests() []goldenRequest {
 		{name: "v3-pips-without-authorization", method: http.MethodGet, path: "/access/v3/config/pips", noAuth: true, contract: breaksSecurity},
 		{name: "v1-pip-export-all-without-authorization", method: http.MethodGet, path: "/access/v1/pip/export/all", noAuth: true, contract: breaksSecurity},
 		{name: "v3-obligations-without-authorization", method: http.MethodGet, path: "/access/v3/config/obligations", noAuth: true, contract: breaksSecurity},
+		{name: "v3-polling-without-authorization", method: http.MethodGet, path: "/access/v3/config/polling", noAuth: true, contract: breaksSecurity},
+		{name: "v3-polling-with-invalid-timeout", method: http.MethodGet, path: "/access/v3/config/polling?timeout=bad", contract: breaksTimeout},
+		{name: "v3-polling-with-repeated-invalid-timeout", method: http.MethodGet, path: "/access/v3/config/polling?timeout=1&timeout=bad", contract: breaksTimeout},
+		{name: "post-v3-polling", method: http.MethodPost, path: "/access/v3/config/polling", contract: unrouted},
 
 		{name: "put-pips-with-a-repeated-name", method: http.MethodPut, path: pipsPath + "billing",
 			body: "[" + tokenPIP + "," + strings.Replace(tokenPIP, "TOKEN", "HEADER", 1) + "]", contract: matches},

@@ -54,6 +54,7 @@
 //	GET    /access/v4/config/policySets                               - the ACTIVE policy sets of every tenant (stored expressions)
 //	GET    /access/v3/config/pips                                     - the PIP declarations of every tenant
 //	GET    /access/v3/config/obligations                              - the merged obligations of every tenant
+//	GET    /access/v3/config/polling                                  - long-poll for collection hash changes
 //	GET    /access/v1/config/export/all/active                        - bare JSON array of ACTIVE policy sets (v3 role form)
 //	GET    /access/v1/pip/export/all                                  - bare JSON array of PIP declarations
 //	GET    /api-version                                               - supported API major versions
@@ -64,8 +65,9 @@
 // parameter tenant_id or the header Tenant selects, or the default tenant,
 // AUTHZ_DEFAULT_TENANT, where neither does. The collection distribution routes
 // (v1/v3/v4 policy-set exports, v1/v3 PIP exports, and v3 obligations export)
-// ignore tenant selectors and serve every tenant (ADR-0109 R6, ADR-0114 R5).
-// Nothing is authenticated: the collection distribution routes check only that
+// and GET /access/v3/config/polling ignore tenant selectors and serve every
+// tenant (ADR-0109 R6, ADR-0114 R5). Nothing is authenticated: the collection
+// distribution routes and GET /access/v3/config/polling check only that
 // Authorization is not empty, and /api-version checks no token.
 //
 // The internal port, 8181, serves the probes and the metrics:
@@ -84,11 +86,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -130,6 +135,12 @@ func loadConfig() {
 }
 
 func main() {
+	os.Exit(runWithSignals(openDatabase, "0.0.0.0:"+internalPort, nil))
+}
+
+// runWithSignals runs authz-policy-admin until SIGINT, SIGTERM, or a fatal
+// error ends it, returning 0 on a signal-driven shutdown and 1 otherwise.
+func runWithSignals(openDB func() (database, error), internalAddr string, onPublicServer func(*server.Server)) int {
 	// Stated on every start, whatever else the start does, because whoever
 	// reads these logs should know it: the upload API accepts policies from
 	// anyone who can reach it.
@@ -137,17 +148,25 @@ func main() {
 	cfg, err := readSettings(os.Environ())
 	if err != nil {
 		logStop("%v", err)
-		os.Exit(1)
+		return 1
 	}
 	logger.Infof("default tenant: %q, used as given", cfg.defaultTenant)
-	db, err := openDatabase()
+	db, err := openDB()
 	if err != nil {
 		logStop("%v", err)
-		os.Exit(1)
+		return 1
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	ready := &atomic.Bool{}
-	logStop("%v", start(context.Background(), build(db.store, cfg, ready.Load), db.migrate, ready))
-	os.Exit(1)
+	ports := buildWithServer(db.store, db.poll, cfg, ready.Load, internalAddr, onPublicServer)
+	err = start(ctx, ports, db.migrate, ready)
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		logger.Infof("authz-policy-admin stopped")
+		return 0
+	}
+	logStop("%v", err)
+	return 1
 }
 
 // internalPort is the port of the probes and the metrics. It is fixed, as the
@@ -167,9 +186,20 @@ type port struct {
 // the default tenant of cfg, then the internal port, whose /ready answers what
 // ready returns.
 func build(open server.Open, cfg settings, ready func() bool) []port {
+	return buildWithServer(open, nil, cfg, ready, "0.0.0.0:"+internalPort, nil)
+}
+
+func buildWithServer(open, pollOpen server.Open, cfg settings, ready func() bool, internalAddr string, onPublicServer func(*server.Server)) []port {
+	srv := server.New(open, logger, cfg.defaultTenant)
+	if pollOpen != nil {
+		srv.SetPollOpen(pollOpen)
+	}
+	if onPublicServer != nil {
+		onPublicServer(srv)
+	}
 	return []port{
-		{name: "public", addr: "0.0.0.0:" + cfg.publicPort, spec: server.New(open, logger, cfg.defaultTenant).PublicPort()},
-		{name: "internal", addr: "0.0.0.0:" + internalPort, spec: server.Port{Routes: server.InternalRoutes(ready), Metrics: true}},
+		{name: "public", addr: "0.0.0.0:" + cfg.publicPort, spec: srv.PublicPort()},
+		{name: "internal", addr: internalAddr, spec: server.Port{Routes: server.InternalRoutes(ready), Metrics: true}},
 	}
 }
 
@@ -206,6 +236,7 @@ func start(ctx context.Context, ports []port, migrate func(context.Context) erro
 	}
 	defer publicServed.stop()
 	ready.Store(true)
+	defer ready.Store(false)
 	logger.Infof("authz-policy-admin is ready")
 	select {
 	case err := <-failed:

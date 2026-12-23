@@ -72,6 +72,10 @@ type store struct {
 	log    Logger
 	limits validate.Limits
 
+	// onCommit, when set, runs after a write transaction commits with at least
+	// one collection_state revision increment.
+	onCommit func()
+
 	// afterRead, when set, runs in a write right after the read of the
 	// tenant's stored state; tests use it.
 	afterRead func()
@@ -100,6 +104,10 @@ type conflictRefusal struct {
 
 func (r *conflictRefusal) Error() string { return fmt.Sprintf("%d conflict errors", len(r.errs)) }
 
+// revisionBumpedKey is the context key carrying a per-transaction *bool flag
+// set by [bumpRevision] when a write increments collection_state.
+type revisionBumpedKey struct{}
+
 // write runs fn in a transaction that holds the lock of the writes and passes
 // the committed installation counters from admin_state. It returns the errors
 // of a [refusal] that fn returns, with the transaction rolled back.
@@ -108,7 +116,9 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 	if err != nil {
 		return nil, err
 	}
-	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
+	var bumped bool
+	txCtx := context.WithValue(ctx, revisionBumpedKey{}, &bumped)
+	err = db.RunInTx(txCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
 		var total validate.Usage
 		if err := tx.Tx.QueryRowContext(ctx,
 			`SELECT source_bytes, source_elements FROM admin_state WHERE id = 1 FOR UPDATE`,
@@ -126,6 +136,9 @@ func (s *store) write(ctx context.Context, fn func(ctx context.Context, tx *sql.
 	var r *refusal
 	if errors.As(err, &r) {
 		return r.errs, nil
+	}
+	if err == nil && bumped && s.onCommit != nil {
+		s.onCommit()
 	}
 	return nil, err
 }
@@ -295,9 +308,20 @@ func readAllPIPsRaw(ctx context.Context, tx *sql.Tx, tenant string) ([]rawPIPRow
 // transaction, and a write that waited longer for the lock would record a time
 // before the write it waited for.
 func bumpRevision(ctx context.Context, tx *sql.Tx, collection string) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE collection_state SET revision = revision + 1,
-		last_modified = clock_timestamp() WHERE collection = $1`, collection); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE collection_state SET revision = revision + 1,
+		last_modified = clock_timestamp() WHERE collection = $1`, collection)
+	if err != nil {
 		return fmt.Errorf("raising the revision of %s: %w", collection, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking revision update of %s: %w", collection, err)
+	}
+	if n != 1 {
+		return fmt.Errorf("raising the revision of %s: updated %d rows, want 1", collection, n)
+	}
+	if flag, ok := ctx.Value(revisionBumpedKey{}).(*bool); ok && flag != nil {
+		*flag = true
 	}
 	return nil
 }
@@ -2704,6 +2728,35 @@ type tenantDocument struct {
 	doc    []byte
 }
 
+const (
+	queryExportedPolicySets = `SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets
+		WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`
+	queryExportedPIPs = `SELECT tenant, name, ''::text, ''::text, domain, document::text FROM pips
+		ORDER BY tenant COLLATE "C", name COLLATE "C"`
+	queryExportedObligations = `SELECT tenant, domain, ''::text, ''::text, NULL::text, document::text FROM obligations
+		ORDER BY tenant COLLATE "C", domain COLLATE "C"`
+)
+
+// collectionRevisions holds the committed revision numbers of all three
+// distribution collections read together from collection_state.
+type collectionRevisions struct {
+	policySets  int64
+	pips        int64
+	obligations int64
+}
+
+// allExportedCollections holds one REPEATABLE READ READ ONLY snapshot of all
+// three distribution collections from PostgreSQL.
+type allExportedCollections struct {
+	revs            collectionRevisions
+	policySetsLast  time.Time
+	pipsLast        time.Time
+	obligationsLast time.Time
+	policySetsDocs  []tenantDocument
+	pipsDocs        []tenantDocument
+	obligationsDocs []tenantDocument
+}
+
 // collectionRevision reads the current committed revision of collection from
 // collection_state.
 func (s *store) collectionRevision(ctx context.Context, collection string) (int64, error) {
@@ -2720,6 +2773,58 @@ func (s *store) collectionRevision(ctx context.Context, collection string) (int6
 	return rev, nil
 }
 
+// collectionRevisionsOnDB reads all three collection revisions from db in one
+// query and returns an error if any collection_state row is missing.
+func collectionRevisionsOnDB(ctx context.Context, db *bun.DB) (collectionRevisions, error) {
+	rows, err := db.DB.QueryContext(ctx,
+		`SELECT collection, revision FROM collection_state WHERE collection IN ($1, $2, $3)`,
+		collectionPolicySets, collectionPIPs, collectionObligations,
+	)
+	if err != nil {
+		return collectionRevisions{}, fmt.Errorf("reading collection revisions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var (
+		revs                      collectionRevisions
+		seenPS, seenPIPs, seenObl bool
+		found                     int
+	)
+	for rows.Next() {
+		var name string
+		var rev int64
+		if err := rows.Scan(&name, &rev); err != nil {
+			return collectionRevisions{}, fmt.Errorf("scanning collection revisions: %w", err)
+		}
+		switch name {
+		case collectionPolicySets:
+			if !seenPS {
+				seenPS = true
+				found++
+			}
+			revs.policySets = rev
+		case collectionPIPs:
+			if !seenPIPs {
+				seenPIPs = true
+				found++
+			}
+			revs.pips = rev
+		case collectionObligations:
+			if !seenObl {
+				seenObl = true
+				found++
+			}
+			revs.obligations = rev
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return collectionRevisions{}, fmt.Errorf("reading collection revisions: %w", err)
+	}
+	if !seenPS || !seenPIPs || !seenObl {
+		return collectionRevisions{}, fmt.Errorf("incomplete collection_state: found %d of 3 collections", found)
+	}
+	return revs, nil
+}
+
 // exported reads, in one REPEATABLE READ READ ONLY transaction, the revision
 // and last modification time of collection and the documents query returns, so
 // that the revision, time, and documents describe one committed state
@@ -2730,10 +2835,14 @@ func (s *store) exported(ctx context.Context, collection, query string) (int64, 
 	if err != nil {
 		return 0, time.Time{}, nil, err
 	}
+	return s.exportedOnDB(ctx, db, collection, query)
+}
+
+func (s *store) exportedOnDB(ctx context.Context, db *bun.DB, collection, query string) (int64, time.Time, []tenantDocument, error) {
 	var rev int64
 	var last time.Time
 	var docs []tenantDocument
-	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
+	err := db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
 		func(ctx context.Context, tx bun.Tx) error {
 			if err := tx.Tx.QueryRowContext(ctx,
 				`SELECT revision, last_modified FROM collection_state WHERE collection = $1`,
@@ -2743,42 +2852,136 @@ func (s *store) exported(ctx context.Context, collection, query string) (int64, 
 			if s.afterRevision != nil {
 				s.afterRevision()
 			}
-			rows, err := tx.Tx.QueryContext(ctx, query)
-			if err != nil {
-				return fmt.Errorf("reading %s: %w", collection, err)
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var d tenantDocument
-				if err := rows.Scan(&d.tenant, &d.name, &d.status, &d.typ, &d.domain, &d.doc); err != nil {
-					return fmt.Errorf("reading %s: %w", collection, err)
-				}
-				docs = append(docs, d)
-			}
-			return rows.Err()
+			var err error
+			docs, err = scanTenantDocuments(ctx, tx.Tx, collection, query)
+			return err
 		})
 	return rev, last, docs, err
+}
+
+func scanTenantDocuments(ctx context.Context, tx *sql.Tx, collection, query string) ([]tenantDocument, error) {
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", collection, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var docs []tenantDocument
+	for rows.Next() {
+		var d tenantDocument
+		if err := rows.Scan(&d.tenant, &d.name, &d.status, &d.typ, &d.domain, &d.doc); err != nil {
+			return nil, fmt.Errorf("reading %s: %w", collection, err)
+		}
+		docs = append(docs, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", collection, err)
+	}
+	return docs, nil
+}
+
+// exportedAllCollectionsOnDB reads all three collection_state rows and all
+// three collections' documents from db in one REPEATABLE READ READ ONLY
+// transaction, returning an error if any collection_state row is missing.
+func (s *store) exportedAllCollectionsOnDB(ctx context.Context, db *bun.DB) (allExportedCollections, error) {
+	var out allExportedCollections
+	err := db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
+		func(ctx context.Context, tx bun.Tx) error {
+			rows, err := tx.Tx.QueryContext(ctx,
+				`SELECT collection, revision, last_modified FROM collection_state WHERE collection IN ($1, $2, $3)`,
+				collectionPolicySets, collectionPIPs, collectionObligations,
+			)
+			if err != nil {
+				return fmt.Errorf("reading collection states: %w", err)
+			}
+			var seenPS, seenPIPs, seenObl bool
+			found := 0
+			for rows.Next() {
+				var name string
+				var rev int64
+				var last time.Time
+				if err := rows.Scan(&name, &rev, &last); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("scanning collection states: %w", err)
+				}
+				switch name {
+				case collectionPolicySets:
+					if !seenPS {
+						seenPS = true
+						found++
+					}
+					out.revs.policySets = rev
+					out.policySetsLast = last
+				case collectionPIPs:
+					if !seenPIPs {
+						seenPIPs = true
+						found++
+					}
+					out.revs.pips = rev
+					out.pipsLast = last
+				case collectionObligations:
+					if !seenObl {
+						seenObl = true
+						found++
+					}
+					out.revs.obligations = rev
+					out.obligationsLast = last
+				}
+			}
+			closeErr := rows.Close()
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("reading collection states: %w", err)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("closing collection states: %w", closeErr)
+			}
+			if !seenPS || !seenPIPs || !seenObl {
+				return fmt.Errorf("incomplete collection_state: found %d of 3 collections", found)
+			}
+			if s.afterRevision != nil {
+				s.afterRevision()
+			}
+			if out.policySetsDocs, err = scanTenantDocuments(ctx, tx.Tx, collectionPolicySets, queryExportedPolicySets); err != nil {
+				return err
+			}
+			if out.pipsDocs, err = scanTenantDocuments(ctx, tx.Tx, collectionPIPs, queryExportedPIPs); err != nil {
+				return err
+			}
+			if out.obligationsDocs, err = scanTenantDocuments(ctx, tx.Tx, collectionObligations, queryExportedObligations); err != nil {
+				return err
+			}
+			return nil
+		})
+	return out, err
 }
 
 // exportedPolicySets reads the ACTIVE top-level policy sets of every tenant, in
 // the byte order of the tenants and then the order of the IDs.
 func (s *store) exportedPolicySets(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionPolicySets, `SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets
-		WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
+	return s.exported(ctx, collectionPolicySets, queryExportedPolicySets)
+}
+
+func (s *store) exportedPolicySetsOnDB(ctx context.Context, db *bun.DB) (int64, time.Time, []tenantDocument, error) {
+	return s.exportedOnDB(ctx, db, collectionPolicySets, queryExportedPolicySets)
 }
 
 // exportedPIPs reads the PIP declarations of every tenant, in the byte order
 // of the tenants and then of the names.
 func (s *store) exportedPIPs(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionPIPs, `SELECT tenant, name, ''::text, ''::text, domain, document::text FROM pips
-		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
+	return s.exported(ctx, collectionPIPs, queryExportedPIPs)
+}
+
+func (s *store) exportedPIPsOnDB(ctx context.Context, db *bun.DB) (int64, time.Time, []tenantDocument, error) {
+	return s.exportedOnDB(ctx, db, collectionPIPs, queryExportedPIPs)
 }
 
 // exportedObligations reads the domain obligation arrays of every tenant, in
 // the byte order of the tenants and then of the domains.
 func (s *store) exportedObligations(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
-	return s.exported(ctx, collectionObligations, `SELECT tenant, domain, ''::text, ''::text, NULL::text, document::text FROM obligations
-		ORDER BY tenant COLLATE "C", domain COLLATE "C"`)
+	return s.exported(ctx, collectionObligations, queryExportedObligations)
+}
+
+func (s *store) exportedObligationsOnDB(ctx context.Context, db *bun.DB) (int64, time.Time, []tenantDocument, error) {
+	return s.exportedOnDB(ctx, db, collectionObligations, queryExportedObligations)
 }
 
 func computeUsageDelta(other, oldKind, newKind, beforeTotal validate.Usage) (beforeTenant, afterTenant, afterTotal validate.Usage) {

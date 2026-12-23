@@ -261,14 +261,15 @@ GET  /access/v3/config/policySets
 GET  /access/v4/config/policySets
 GET  /access/v3/config/pips
 GET  /access/v3/config/obligations
+GET  /access/v3/config/polling
 GET  /access/v1/config/export/all/active
 GET  /access/v1/pip/export/all
 GET  /api-version
 ```
 
-All six collection routes under `/access/` require a non-empty `Authorization` header (the value is not validated, only
-presence-checked). `GET /api-version` checks no token, reads no database, and returns the supported `/access` API major
-versions (`1`, `2`, `3`, and `4`).
+All seven distribution routes under `/access/` (the six collection routes and `GET /access/v3/config/polling`) require a
+non-empty `Authorization` header (the value is not validated, only presence-checked). `GET /api-version` checks no
+token, reads no database, and returns the supported `/access` API major versions (`1`, `2`, `3`, and `4`).
 
 - `GET /access/v3/config/policySets` and `GET /access/v4/config/policySets` return the `ACTIVE` top-level policy sets of
   every tenant (each with `tenantId` at every depth and non-nil `policySets` arrays) wrapped in `{hash,
@@ -286,6 +287,16 @@ versions (`1`, `2`, `3`, and `4`).
   roles of each tenant using the lexicographically smallest UTF-8 stored spelling; operation `ALL` expands to both
   `READ` and `WRITE`; `FULL_ACCESS` dominates `WHITELIST`; wildcard (`all`) obligations expand into every concrete
   resource type of the tenant when concrete types exist, or emit `"all"` when the tenant has none.
+- `GET /access/v3/config/polling` compares `policy_sets_hash`, `pips_hash`, and `obligations_hash` query parameters
+  against one coherent committed revision across all three collections. It answers `400` (`FORMAT_INVALID`) before
+  reading PostgreSQL when any `timeout` occurrence is non-empty and not a base-10 integer, `200` with
+  `{"policySetsUpdated":bool,"pipsUpdated":bool,"obligationsUpdated":bool}` at once when any hash is missing or differs,
+  or holds the request for up to the shorter of `timeout` seconds and `25s` (`maxPollHold`, measured from receipt) when
+  `timeout` is a positive integer, defaulting to `25s` when `timeout` is missing, empty, zero, or negative. Held
+  requests wake early on local revision-bumping commits and verify committed state when the hold ends (bounded by
+  `500ms`) before answering `204` with no body. It answers `503` when PostgreSQL cannot be read or when the replica has
+  reached `128` (`maxConcurrentPolls`) concurrently held polls for a matching poll, and wakes every held poll with `204`
+  and `Connection: close` on replica shutdown.
 
 Each v3/v4 collection envelope carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's
 distributed content (independent of route version and `resource_types`) and `lastModificationTimestamp`, the time of the
@@ -543,7 +554,11 @@ ADR-0112 R18, are defined in their owning ADRs):
 | PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
 | Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID ID that an error echoes in `element`: a simplified-policy `id` as sent, or a `policySetId`, `policyId`, or `ruleId` after trimming. A format error on a `config/import` element whose ID is longer, blank, or not a string names the nearest enclosing policy set or policy whose ID it can echo; a stored-value error (ADR-0112 R18) names only the top-level `policySetId`. An error with no ID to echo omits `element` and prefixes its text with `record <i>:` on array routes, `domainPolicies[<i>]:` or `domainPIPs[<i>]:` on `allDomains`, or no index prefix on single-object routes |
 | Error JSON path text length | `200 characters` | `maxPathText` (`internal/model/storable.go`) | Maximum character length of a JSON path echoed in `CheckStorable` error text; longer paths are truncated with `...` |
-| Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
+| Poll maximum hold duration | `25s` | `maxPollHold` (`internal/server/polling.go`) | Maximum duration a replica holds an unchanged `GET /access/v3/config/polling` request (measured from receipt) before running its answer-time comparison (ADR-0110 R10) |
+| Poll initial check timeout | `5s` | `maxPollInitialCheck` (`internal/server/polling.go`) | Maximum duration of the initial committed-state comparison or a local wakeup recheck on `GET /access/v3/config/polling` before answering 503 |
+| Poll final check timeout | `500ms` | `maxPollFinalCheck` (`internal/server/polling.go`) | Maximum duration of the answer-time committed-state comparison run when a held `GET /access/v3/config/polling` hold ends, and maximum cache warm-up lead before expiry (ADR-0110 R10) |
+| Concurrent held polls per replica | `128` | `maxConcurrentPolls` (`internal/server/polling.go`) | Maximum number of concurrently held `GET /access/v3/config/polling` requests per replica; further matching polls answer 503 at once (ADR-0110 R11) |
+| Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance (held polls wake immediately with 204 and `Connection: close` before draining); logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |
 | Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check, one encoding check, or one migration advisory-lock attempt |

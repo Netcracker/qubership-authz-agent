@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -53,6 +55,8 @@ const (
 	breaksLevel contract = "breaks the level parameter"
 	// breaksRole: the role path parameter is outside the RoleName pattern.
 	breaksRole contract = "breaks the role parameter"
+	// breaksTimeout: at least one timeout query parameter is outside the base-10 integer pattern.
+	breaksTimeout contract = "breaks the timeout parameter"
 	// breaksBody: the body is outside the request body of the operation.
 	breaksBody contract = "breaks the request body"
 	// normalized: the path has a "." or ".." segment, as sent or
@@ -142,6 +146,16 @@ func (c *contractChecker) check(t *testing.T, r goldenRequest, rec *httptest.Res
 	}
 	in := &openapi3filter.RequestValidationInput{Request: req, PathParams: params, Route: route, Options: validationOptions}
 	got := classify(openapi3filter.ValidateRequest(context.Background(), in))
+	if got == matches && route.Operation.OperationID == "pollV3Config" {
+		if timeoutParam := route.Operation.Parameters.GetByInAndName("query", "timeout"); timeoutParam != nil && timeoutParam.Schema != nil {
+			for _, rawTimeout := range req.URL.Query()["timeout"] {
+				if err := timeoutParam.Schema.Value.VisitJSON(rawTimeout); err != nil {
+					got = breaksTimeout
+					break
+				}
+			}
+		}
+	}
 
 	err = openapi3filter.ValidateResponse(context.Background(), &openapi3filter.ResponseValidationInput{
 		RequestValidationInput: in,
@@ -184,6 +198,8 @@ func classify(err error) contract {
 		return breaksLevel
 	case errors.As(err, &request) && request.Parameter != nil && request.Parameter.Name == "role":
 		return breaksRole
+	case errors.As(err, &request) && request.Parameter != nil && request.Parameter.Name == "timeout":
+		return breaksTimeout
 	case errors.As(err, &request) && request.RequestBody != nil:
 		return breaksBody
 	}
@@ -216,6 +232,10 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("poll-no-content", func(t *testing.T) {
+		answerPollNoContent(t, c, answered)
+	})
 
 	t.Run("store-failure", func(t *testing.T) {
 		answerFromAFailingStore(t, c, answered)
@@ -276,6 +296,7 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		{goldenRequest{method: http.MethodGet, path: "/access/v4/config/policySets"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/pips"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/obligations"}, http.StatusServiceUnavailable},
+		{goldenRequest{method: http.MethodGet, path: "/access/v3/config/polling"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v1/config/export/all/active"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/access/v1/pip/export/all"}, http.StatusServiceUnavailable},
 		{goldenRequest{method: http.MethodGet, path: "/api-version", noAuth: true}, http.StatusOK},
@@ -309,6 +330,7 @@ func answerV3FromCorruptStore(t *testing.T, c *contractChecker, answered map[str
 		{method: http.MethodGet, path: "/access/v4/config/policySets"},
 		{method: http.MethodGet, path: "/access/v3/config/pips"},
 		{method: http.MethodGet, path: "/access/v3/config/obligations"},
+		{method: http.MethodGet, path: "/access/v3/config/polling"},
 		{method: http.MethodGet, path: "/access/v1/config/export/all/active"},
 		{method: http.MethodGet, path: "/access/v1/pip/export/all"},
 	} {
@@ -321,6 +343,47 @@ func answerV3FromCorruptStore(t *testing.T, c *contractChecker, answered map[str
 		} else {
 			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
 		}
+	}
+}
+
+// answerPollNoContent verifies the 204 No Content response of pollV3Config
+// against api/openapi.yaml with a short hold duration.
+func answerPollNoContent(t *testing.T, c *contractChecker, answered map[string]bool) {
+	t.Helper()
+	config := migratedDatabase(t)
+	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv.pollMaxHold = 100 * time.Millisecond
+	mux := handlerFor(t, srv.PublicPort())
+
+	hashOf := func(path string) string {
+		rec := send(mux, goldenRequest{method: http.MethodGet, path: path})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", path, rec.Code, rec.Body)
+		}
+		var env struct {
+			Hash string `json:"hash"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || len(env.Hash) != v3HashHexLen {
+			t.Fatalf("GET %s invalid hash %q: %v", path, env.Hash, err)
+		}
+		return env.Hash
+	}
+
+	req := goldenRequest{
+		method: http.MethodGet,
+		path: fmt.Sprintf("/access/v3/config/polling?policy_sets_hash=%s&pips_hash=%s&obligations_hash=%s&timeout=1",
+			hashOf("/access/v3/config/policySets"),
+			hashOf("/access/v3/config/pips"),
+			hashOf("/access/v3/config/obligations")),
+	}
+	rec := send(mux, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("GET %s = %d %q, want 204", req.path, rec.Code, rec.Body.String())
+	}
+	if got, operation := c.check(t, req, rec); got != matches {
+		t.Errorf("GET %s %s, want it to be one that %s", req.path, got, matches)
+	} else {
+		answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
 	}
 }
 
@@ -521,6 +584,9 @@ func TestHeadAnswersAsGet(t *testing.T) {
 		{path: "/access/v3/config/policySets"},
 		{path: "/access/v4/config/policySets"},
 		{path: "/access/v3/config/obligations"},
+		{path: "/access/v3/config/polling"},
+		{path: "/access/v3/config/polling?timeout=bad"},
+		{path: "/access/v3/config/polling", noAuth: true},
 		{path: "/access/v1/config/export/all/active"},
 		{path: "/access/v1/pip/export/all"},
 		{path: "/api-version", noAuth: true},

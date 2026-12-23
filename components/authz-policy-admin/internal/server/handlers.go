@@ -16,6 +16,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,11 +24,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/uptrace/bun"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
 	"authz-agent/components/authz-policy-admin/internal/roleform"
@@ -70,8 +74,9 @@ var apiVersionBody = []byte(`{"specs":[{"specRootUrl":"/access","major":4,"minor
 //
 // The paths are those of the existing service, prefix included, so that its
 // callers reach this service at the URLs they use. Nothing here is
-// authenticated: the collection routes only check that Authorization is not
-// empty, and GET /api-version checks no token.
+// authenticated: the collection distribution routes and
+// GET /access/v3/config/polling only check that Authorization is not empty, and
+// GET /api-version checks no token.
 type Server struct {
 	st *store
 	// defaultTenant is the tenant of a request that selects none.
@@ -87,21 +92,77 @@ type Server struct {
 	policySetsCache  collectionCache[policySetsSnapshot]
 	pipsCache        collectionCache[pipsSnapshot]
 	obligationsCache collectionCache[obligationsSnapshot]
+
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+
+	pollMaxHold              time.Duration
+	pollInitialCheckTimeout  time.Duration
+	pollFinalCheckTimeout    time.Duration
+	pollDetachedQueryTimeout time.Duration
+	pollMaxConcurrent        int64
+	heldPolls                atomic.Int64
+
+	pollWakeMu sync.Mutex
+	pollWakeCh chan struct{}
+
+	pollDBMu       sync.Mutex
+	pollOpen       Open
+	pollDB         *bun.DB
+	pollOpenFlight *openFlight
+	pollOpenActive int
+
+	revBatcher           pollRevBatcher
+	allCollectionsFlight pollAllCollectionsFlight
+
+	// Test hooks for deterministic poll synchronization.
+	pollNow               func() time.Time
+	onPollHold            func()
+	onPollHoldBody        func(bodyLen, bodyCap int)
+	onPollReCheck         func(pollCheckReason)
+	onPollWarmDone        func()
+	onPollOpenResult      func()
+	onPollAfterPolicySets func()
+	onPollAfterHashes     func()
 }
 
 // New returns the server whose store runs its queries on the pool that open
 // returns, and which takes defaultTenant as the tenant of a request that
 // selects none.
 func New(open Open, log Logger, defaultTenant string) *Server {
-	return &Server{
-		st:                            &store{open: open, log: log, limits: validate.DefaultLimits},
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	s := &Server{
 		defaultTenant:                 defaultTenant,
 		allDomainsRestoreWorkBudget:   maxAllDomainsRestoreWorkBytes,
 		allDomainsExportBudget:        maxAllDomainsExportBytes,
 		permissionsExportBudget:       maxPermissionsExportBytes,
 		obligationsPolicyPoolCap:      maxObligationsPolicyPoolBytes,
 		obligationsStreamWriteTimeout: defaultWriteTimeout,
+		stopCtx:                       stopCtx,
+		stopCancel:                    stopCancel,
+		pollMaxHold:                   maxPollHold,
+		pollInitialCheckTimeout:       maxPollInitialCheck,
+		pollFinalCheckTimeout:         maxPollFinalCheck,
+		pollMaxConcurrent:             maxConcurrentPolls,
+		pollWakeCh:                    make(chan struct{}),
 	}
+	storeOpen := open
+	if open != nil {
+		storeOpen = func(ctx context.Context) (*bun.DB, error) {
+			db, err := open(ctx)
+			if err == nil && db != nil {
+				s.recordStoreDB(db)
+			}
+			return db, err
+		}
+	}
+	s.st = &store{
+		open:     storeOpen,
+		log:      log,
+		limits:   validate.DefaultLimits,
+		onCommit: s.notifyPollers,
+	}
+	return s
 }
 
 // Paths of the public routes.
@@ -122,10 +183,10 @@ const (
 	permissionsAssignPath = "/access/v1/permissions/assign"
 )
 
-// PublicPort returns the public port: its routes, and a body of at most
-// [maxBodyBytes].
+// PublicPort returns the public port: its routes, a body of at most
+// [maxBodyBytes], and its pre-shutdown hook that wakes held polls with 204.
 func (s *Server) PublicPort() Port {
-	return Port{Routes: s.PublicRoutes(), BodyLimit: maxBodyBytes}
+	return Port{Routes: s.PublicRoutes(), BodyLimit: maxBodyBytes, OnShutdown: s.Stop}
 }
 
 // PublicRoutes returns the routes of the public port.
@@ -163,6 +224,7 @@ func (s *Server) PublicRoutes() []Route {
 		{http.MethodGet, "/access/v4/config/policySets", s.handleV4PolicySets},
 		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
 		{http.MethodGet, "/access/v3/config/obligations", s.handleV3Obligations},
+		{http.MethodGet, "/access/v3/config/polling", s.handleV3Polling},
 		{http.MethodGet, "/access/v1/config/export/all/active", s.handleV1ExportAllActivePolicySets},
 		{http.MethodGet, "/access/v1/pip/export/all", s.handleV1ExportAllPIPs},
 		{http.MethodGet, "/api-version", s.handleApiVersion},

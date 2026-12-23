@@ -67,6 +67,9 @@ type Port struct {
 	// WriteTimeout is the maximum duration allowed for writing one response
 	// after its handler returns. Zero applies [defaultWriteTimeout].
 	WriteTimeout time.Duration
+	// OnShutdown, when non-nil, runs synchronously before the HTTP server stops
+	// accepting and drains in-flight requests.
+	OnShutdown func()
 }
 
 // metricsPath is the path of the metrics of a port whose [Port.Metrics] is set.
@@ -110,13 +113,14 @@ func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
 		// No route keeps a string of the request past its answer, so this
 		// is a defensive setting: a string the request context returns does
 		// not alias the buffer that the server reuses for the next request.
-		Immutable:      true,
-		StrictRouting:  true,
-		CaseSensitive:  true,
-		BodyLimit:      p.BodyLimit,
-		ReadBufferSize: headerLimit,
-		WriteTimeout:   writeTimeout,
-		ErrorHandler:   errorHandler(log, bodyLimit(p)),
+		Immutable:         true,
+		StrictRouting:     true,
+		CaseSensitive:     true,
+		ReduceMemoryUsage: true,
+		BodyLimit:         p.BodyLimit,
+		ReadBufferSize:    headerLimit,
+		WriteTimeout:      writeTimeout,
+		ErrorHandler:      errorHandler(log, bodyLimit(p)),
 	})
 	if p.Metrics {
 		builder = builder.WithPrometheus(metricsPath)
@@ -147,6 +151,14 @@ func App(ctx context.Context, p Port, log Logger) (*fiber.App, error) {
 	app.Use(func(c fiber.Ctx) error {
 		return refuse(c, http.StatusNotFound, "no route for this method and path")
 	})
+	app.Server().CloseOnShutdown = true
+	if p.OnShutdown != nil {
+		onShutdown := p.OnShutdown
+		app.Hooks().OnPreShutdown(func() error {
+			onShutdown()
+			return nil
+		})
+	}
 	app.Server().Handler = chunkedOnly(app.Server().Handler)
 	return app, nil
 }
