@@ -16,7 +16,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -96,7 +95,9 @@ func (s *Server) filter(c *fiber.Ctx, r legacy.Resource) error {
 			return s.failed(c, "filter", tenant, err)
 		}
 	}
-	body, err := json.Marshal(answer)
+	// json.Marshal would escape <, >, and & in what MarshalJSON writes, and
+	// the answer writes them as they are
+	body, err := answer.MarshalJSON()
 	if err != nil {
 		return opaError(c, http.StatusInternalServerError, "internal_error", err.Error())
 	}

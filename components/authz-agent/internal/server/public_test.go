@@ -462,6 +462,24 @@ func TestPublic_Filter(t *testing.T) {
 	}
 }
 
+func TestPublicFilter_WritesMarkupCharactersAsTheyAre(t *testing.T) {
+	const sets = `{"policySets": [{"policySetId": "s", "name": "s", "status": "ACTIVE", "tenantId": "default",
+		"target": "resourceType == 'ORDER'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "default", "rules": [{"ruleId": "r", "target": "operation == 'READ'", "effect": "ALLOW",
+				"tenantId": "default", "rsqlPredicate": "n<5", "sqlPredicate": "n>5 & m",
+				"mongodbPredicate": "{n: '<&>'}"}]}]}]}`
+	app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
+		Options{Snapshots: registry(t, sets), DefaultTenant: func() string { return "default" }})
+	const want = `{"calculationResult":"USE_FILTER_CONDITION","filterCondition":null,` +
+		`"mongodbFilterCondition":"{{n: '<&>'}}","rsqlFilterCondition":"n<5","sqlFilterCondition":"n>5 & m",` +
+		`"customFilterCondition":null}`
+	code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/filter?resourceType=ORDER&operation=READ", "", admin)
+	if code != 200 || got != want {
+		t.Errorf("check/filter = %d %s, want 200 %s", code, got, want)
+	}
+}
+
 // TestPublic_Surface: the check routes, /api-version, and /health answer as
 // Envoy answered them, and every other path, /access/v1/authorize and
 // /internal/v1/decision-logs included, is 404 {"message":"not found"}.
