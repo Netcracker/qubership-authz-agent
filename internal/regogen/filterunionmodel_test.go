@@ -17,7 +17,7 @@ package regogen
 import (
 	"fmt"
 	"math/rand/v2"
-	"strings"
+	"slices"
 	"testing"
 
 	"authz-agent/internal/policyir"
@@ -31,7 +31,8 @@ const unionAtoms = 3
 func atomLeaf(i int) *fexpr {
 	name := fmt.Sprintf("a%d", i)
 	return &fexpr{kind: "leaf", term: &fterm{key: name,
-		text: map[policyir.Dialect][]string{policyir.DialectRSQL: {name + "==1"}}}}
+		text:     map[policyir.Dialect][]string{policyir.DialectRSQL: {name + "==1"}},
+		template: map[policyir.Dialect]string{policyir.DialectRSQL: name + "==1"}}}
 }
 
 // holds evaluates x on row r.
@@ -64,145 +65,98 @@ func holds(t *testing.T, x *fexpr, r int) bool {
 	return false
 }
 
-// kleene is a value of Kleene's logic: false, unknown, or true, in that
-// order.
-type kleene int
-
-const (
-	kFalse kleene = iota
-	kUnknown
-	kTrue
-)
-
-func (k kleene) String() string { return [...]string{"false", "unknown", "true"}[k] }
-
-// anyHolds reports whether a predicate of gs holds on row r.
-func anyHolds(t *testing.T, gs []*fexpr, r int) bool {
-	for _, g := range gs {
-		if holds(t, g, r) {
-			return true
-		}
-	}
-	return false
+// member reports whether row r is in x.
+func member(t *testing.T, x rows, r int) bool {
+	return x.kind == rowsAll || slices.ContainsFunc(x.groups, func(g *fexpr) bool { return holds(t, g, r) })
 }
 
-// member is whether row r is in x: true or false where x names it, and
-// unknown on the rows of rowsUnknown outside its exception.
-func member(t *testing.T, x rows, r int) kleene {
-	switch x.kind {
-	case rowsNone:
-		return kFalse
-	case rowsAll:
-		return kTrue
-	case rowsSome:
-		if anyHolds(t, x.groups, r) {
-			return kTrue
-		}
-		return kFalse
-	case rowsNot:
-		if anyHolds(t, x.groups, r) {
-			return kFalse
-		}
-		return kTrue
-	}
-	if anyHolds(t, x.except, r) {
-		return kFalse
-	}
-	return kUnknown
-}
-
-func describeRows(x rows) string {
-	keys := func(gs []*fexpr) string {
-		var out []string
-		for _, g := range gs {
-			out = append(out, describeExpr(g))
-		}
-		return strings.Join(out, " | ")
-	}
-	switch x.kind {
-	case rowsNone:
-		return "none"
-	case rowsAll:
-		return "all"
-	case rowsSome:
-		return "some(" + keys(x.groups) + ")"
-	case rowsNot:
-		return "not(" + keys(x.groups) + ")"
-	}
-	return "unknown except(" + keys(x.except) + ")"
-}
-
-func describeExpr(x *fexpr) string {
-	if x.kind == "leaf" {
-		return x.term.key
-	}
-	var parts []string
-	for _, p := range x.parts {
-		parts = append(parts, describeExpr(p))
-	}
-	return x.kind + "(" + strings.Join(parts, ", ") + ")"
-}
-
-// randomGroups is one or two predicates over the atoms: an atom, its
-// negation, or the AND of two atoms. A pool of a few predicates makes
-// operands repeat one another.
-func randomGroups(rng *rand.Rand, pool []*fexpr) []*fexpr {
-	gs := []*fexpr{pool[rng.IntN(len(pool))]}
-	if rng.IntN(2) == 0 {
-		gs = append(gs, pool[rng.IntN(len(pool))])
-	}
-	return gs
-}
-
-func randomRows(rng *rand.Rand, pool []*fexpr) rows {
-	switch rng.IntN(6) {
-	case 0:
-		return none
-	case 1:
-		if rng.IntN(4) == 0 {
+// combine gives, row by row, the allowed rows of ADR-0099 R2 and the rows out
+// of its denied ones, where the pairs of the children are exact.
+func TestCombineMatchesTheTableOfTheAlgorithmsOnEveryRow(t *testing.T) {
+	pool := []*fexpr{atomLeaf(0), atomLeaf(1), atomLeaf(2)}
+	pool = append(pool, negations(pool)...)
+	pool = append(pool, andOf([]*fexpr{pool[0], pool[1]}), anyOf([]*fexpr{pool[1], pool[5]}))
+	set := func(rng *rand.Rand) rows {
+		switch rng.IntN(5) {
+		case 0:
+			return none
+		case 1:
 			return allRows
 		}
-		return none
-	case 2:
-		return rows{kind: rowsSome, groups: randomGroups(rng, pool)}
-	case 3:
-		return rows{kind: rowsNot, groups: randomGroups(rng, pool)}
-	case 4:
-		return rows{kind: rowsUnknown}
+		return unionRows(rows{kind: rowsSome, groups: []*fexpr{pool[rng.IntN(len(pool))], pool[rng.IntN(len(pool))]}})
 	}
-	return rows{kind: rowsUnknown, except: randomGroups(rng, pool)}
+	for seed := range uint64(20000) {
+		rng := rand.New(rand.NewPCG(seed, 1))
+		kids := make([]pair, 1+rng.IntN(4))
+		for i := range kids {
+			kids[i] = pair{set(rng), set(rng)}
+		}
+		for alg, want := range map[policyir.Algorithm]func(a, d bool) (bool, bool){
+			policyir.AlgorithmDenyOverrides:    func(a, d bool) (bool, bool) { return a && !d, d },
+			policyir.AlgorithmPermitOverrides:  func(a, d bool) (bool, bool) { return a, d && !a },
+			policyir.AlgorithmDenyUnlessPermit: func(a, _ bool) (bool, bool) { return a, !a },
+			policyir.AlgorithmPermitUnlessDeny: func(_, d bool) (bool, bool) { return !d, d },
+		} {
+			got := (&filterEval{}).combine(alg, kids)
+			for r := range 1 << unionAtoms {
+				a, d := false, false
+				for _, k := range kids {
+					a, d = a || member(t, k.a, r), d || !member(t, k.n, r)
+				}
+				wantA, wantD := want(a, d)
+				if gotA, gotD := member(t, got.a, r), !member(t, got.n, r); gotA != wantA || gotD != wantD {
+					t.Fatalf("seed %d, %s, row %03b: allowed %t, denied %t, want %t, %t", seed, alg, r, gotA, gotD, wantA, wantD)
+				}
+			}
+		}
+	}
 }
 
-// unionRows matches the union of Kleene's logic row by row: a row is in the
-// union where it is in an operand, out of it where it is out of every
-// operand, and unknown otherwise. A union of kind rowsUnknown may also hold
-// as unknown a row that is in it, since rowsUnknown names only the rows it
-// excludes; it still excludes exactly the rows out of every operand.
-func TestUnionRowsMatchesTheUnionOfKleenesLogicOnEveryRow(t *testing.T) {
-	pool := []*fexpr{atomLeaf(0), atomLeaf(1), atomLeaf(2), negate(atomLeaf(0)), negate(atomLeaf(2)),
-		andOf([]*fexpr{atomLeaf(0), atomLeaf(1)}), andOf([]*fexpr{atomLeaf(1), negate(atomLeaf(2))})}
-	for seed := range uint64(5000) {
-		rng := rand.New(rand.NewPCG(seed, 1))
-		xs := make([]rows, 1+rng.IntN(5))
-		for i := range xs {
-			xs[i] = randomRows(rng, pool)
-		}
-		got := unionRows(xs...)
-		for r := range 1 << unionAtoms {
-			want := kFalse
-			for _, x := range xs {
-				want = max(want, member(t, x, r))
+func TestAnANDWritesTheAllowedRowsBeforeTheNegationsOfTheSiblings(t *testing.T) {
+	x, y, z := atomLeaf(0), atomLeaf(1), atomLeaf(2)
+	allows := func(g *fexpr) pair {
+		a := rows{kind: rowsSome, groups: []*fexpr{g}}
+		return pair{a: a, n: allRows}
+	}
+	denies := func(g *fexpr) pair { return pair{n: rows{kind: rowsSome, groups: negations([]*fexpr{g})}} }
+	e := &filterEval{}
+	for _, tc := range []struct {
+		name   string
+		nested pair
+		want   string
+	}{
+		{"a nested set that allows rows",
+			e.combine(policyir.AlgorithmDenyOverrides, []pair{denies(y),
+				e.combine(policyir.AlgorithmDenyUnlessPermit, []pair{allows(x)})}), "(a0==1);a1!=1;a2!=1"},
+		{"a nested set that only denies rows",
+			e.combine(policyir.AlgorithmDenyOverrides, []pair{denies(x), denies(y)}), "a2!=1;a0!=1;a1!=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.combine(policyir.AlgorithmPermitUnlessDeny, []pair{denies(z), tc.nested}).a
+			if text := filterAnswer(got).Text[policyir.DialectRSQL]; text != tc.want {
+				t.Errorf("rsql = %q, want %q", text, tc.want)
 			}
-			g := member(t, got, r)
-			if g == want || got.kind == rowsUnknown && g == kUnknown && want == kTrue {
-				continue
+		})
+	}
+}
+
+func TestAnOperandThatAnotherOperandAbsorbsIsNotWritten(t *testing.T) {
+	x, y, z := atomLeaf(0), atomLeaf(1), atomLeaf(2)
+	for _, tc := range []struct {
+		name string
+		expr *fexpr
+		want string
+	}{
+		{"x and (x or y)", andOf([]*fexpr{x, anyOf([]*fexpr{x, y})}), "a0==1"},
+		{"x and (y or z)", andOf([]*fexpr{x, anyOf([]*fexpr{y, z})}), "a0==1;(a1==1,a2==1)"},
+		{"x or (x and y)", anyOf([]*fexpr{x, andOf([]*fexpr{x, y})}), "a0==1"},
+		{"x or (y and z)", anyOf([]*fexpr{x, andOf([]*fexpr{y, z})}), "a0==1,(a1==1;a2==1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterAnswer(rows{kind: rowsSome, groups: []*fexpr{tc.expr}}).Text[policyir.DialectRSQL]
+			if got != tc.want {
+				t.Errorf("rsql = %q, want %q", got, tc.want)
 			}
-			var ops []string
-			for _, x := range xs {
-				ops = append(ops, describeRows(x))
-			}
-			t.Fatalf("seed %d: row %03b of unionRows(%s) = %s is %s, want %s", seed, r,
-				strings.Join(ops, ", "), describeRows(got), g, want)
-		}
+		})
 	}
 }

@@ -125,6 +125,25 @@ func (e *exprTree) build(leaves []*fexpr) *fexpr {
 	return orOf(parts)
 }
 
+// negate is the negation of x by De Morgan, down to its predicates. The filter
+// itself negates only the predicate of a DENY rule.
+func negate(x *fexpr) *fexpr {
+	switch x.kind {
+	case "leaf":
+		return negations([]*fexpr{x})[0]
+	case "not":
+		return x.parts[0]
+	}
+	parts := make([]*fexpr, len(x.parts))
+	for i, p := range x.parts {
+		parts[i] = negate(p)
+	}
+	if x.kind == "and" {
+		return orOf(parts)
+	}
+	return andOf(parts)
+}
+
 func randomExprTree(rnd *rand.Rand, depth int) *exprTree {
 	if depth == 0 || rnd.IntN(3) == 0 {
 		leaf := &exprTree{op: "leaf", leaf: rnd.IntN(len(textTemplates))}

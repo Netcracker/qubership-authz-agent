@@ -170,10 +170,17 @@ func distinct(xs []*fexpr) []*fexpr {
 // andOf is the AND of parts, an AND among them spliced into it, a part that
 // repeats another dropped, and an OR dropped where one of its operands is
 // another part: x AND (x OR y) is x.
-func andOf(parts []*fexpr) *fexpr {
+func andOf(parts []*fexpr) *fexpr { return joined("and", parts) }
+
+// anyOf is the OR of parts, an OR or a group of groups among them spliced into
+// it, a part that repeats another dropped, and an AND dropped where one of its
+// operands is another part: x OR (x AND y) is x.
+func anyOf(parts []*fexpr) *fexpr { return joined("or", parts) }
+
+func joined(kind string, parts []*fexpr) *fexpr {
 	var flat []*fexpr
 	for _, p := range parts {
-		if p.kind == "and" {
+		if (p.kind == "and") == (kind == "and") && p.kind != "leaf" && p.kind != "not" {
 			flat = append(flat, p.parts...)
 		} else {
 			flat = append(flat, p)
@@ -186,14 +193,14 @@ func andOf(parts []*fexpr) *fexpr {
 	}
 	var kept []*fexpr
 	for _, p := range flat {
-		if !absorbed(bare(p), keys) {
+		if !absorbed(kind, bare(p), keys) {
 			kept = append(kept, p)
 		}
 	}
 	if len(kept) == 1 {
 		return kept[0]
 	}
-	return &fexpr{kind: "and", parts: kept}
+	return &fexpr{kind: kind, parts: kept}
 }
 
 // bare is x without the OR of one operand that keeps a predicate in its
@@ -205,10 +212,10 @@ func bare(x *fexpr) *fexpr {
 	return x
 }
 
-// absorbed reports whether x is an OR or a group with an operand whose key is
-// in keys.
-func absorbed(x *fexpr, keys map[string]bool) bool {
-	if x.kind != "or" && x.kind != "grp" {
+// absorbed reports whether x, an operand of a kind node, joins operands of its
+// own the other way, one of whose keys is in keys.
+func absorbed(kind string, x *fexpr, keys map[string]bool) bool {
+	if x.kind == "leaf" || x.kind == "not" || (x.kind == "and") == (kind == "and") {
 		return false
 	}
 	for _, p := range x.parts {
@@ -217,28 +224,6 @@ func absorbed(x *fexpr, keys map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-// negate is the negation of x by De Morgan, down to its predicates.
-func negate(x *fexpr) *fexpr {
-	switch x.kind {
-	case "leaf":
-		return &fexpr{kind: "not", parts: []*fexpr{x}}
-	case "not":
-		return x.parts[0]
-	case "and":
-		parts := make([]*fexpr, len(x.parts))
-		for i, p := range x.parts {
-			parts[i] = negate(p)
-		}
-		return &fexpr{kind: "or", parts: parts}
-	}
-	// or, grp
-	parts := make([]*fexpr, len(x.parts))
-	for i, p := range x.parts {
-		parts[i] = negate(p)
-	}
-	return andOf(parts)
 }
 
 // The fields of the answer per dialect.

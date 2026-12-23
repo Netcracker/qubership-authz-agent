@@ -28,8 +28,8 @@ import (
 )
 
 // alternatingChain is a chain of depth nested sets whose algorithms
-// alternate, starting from first: PERMIT_OVERRIDES puts the allowed rows
-// into the denied ones, and a DENY_OVERRIDES parent subtracts them again, so
+// alternate, starting from first: a PERMIT_OVERRIDES set does not deny the
+// rows it allows, and its DENY_OVERRIDES parent intersects those two sets, so
 // the expressions of each level hold those of the level below twice. Each
 // level has an ALLOW and a DENY rule whose predicates end in pad.
 func alternatingChain(depth int, first int, pad string) string {

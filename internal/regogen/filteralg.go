@@ -18,23 +18,28 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"authz-agent/internal/policyir"
 )
 
 // The filter returns the rows that a check of each row would allow, where a
-// rule's predicate stands for its condition on the row. A node on a row
-// permits, denies, or does not apply, so it is described by two sets of rows:
-// those it allows (A) and those it denies (D). An algorithm combines the pairs
-// of its children:
+// rule's predicate stands for its condition on the row. A node is described by
+// two sets of rows, each a guarantee: a, rows it allows for certain, and n, rows
+// it does not deny for certain. n holds every row but those of the denied set D
+// of ADR-0099 R2, and an algorithm combines the pairs of its children:
 //
-//	DENY_OVERRIDES      A = ∪A ∖ ∪D   D = ∪D
-//	PERMIT_OVERRIDES    A = ∪A        D = ∪D ∖ ∪A
-//	DENY_UNLESS_PERMIT  A = ∪A        D = all rows ∖ ∪A
-//	PERMIT_UNLESS_DENY  A = all ∖ ∪D  D = ∪D
+//	DENY_OVERRIDES      a = ∪a ∩ ∩n  n = ∩n
+//	PERMIT_OVERRIDES    a = ∪a       n = ∩n ∪ ∪a
+//	DENY_UNLESS_PERMIT  a = ∪a       n = ∪a
+//	PERMIT_UNLESS_DENY  a = ∩n       n = ∩n
 //
-// The answer is A of the root, the union of the top-level nodes' A: empty is
+// Both operations are monotone: a set that holds fewer rows than it could,
+// because the agent cannot name or write them, only shrinks the answer, so the
+// filter never returns a row the check would deny. A denial the agent cannot
+// name is n without rows. The only negation is that of the predicate of a DENY
+// rule.
+//
+// The answer is a of the root, the union of the top-level nodes' a: empty is
 // DENY, all rows ALLOW, anything else USE_FILTER_CONDITION with its text.
 // Where the condition of a rule that applies is unknown on some row because a
 // value it reads failed, the check denies that resource whole, whatever the
@@ -45,41 +50,35 @@ import (
 // agent writes no text derived from a condition or a target (ADR-0099 R14),
 // so a veto that denies any row ([rowsVal]) makes the answer DENY; one that
 // the subject part leaves without rows denies nothing.
-//
-// A set the agent cannot write as a predicate shrinks A and never grows it,
-// so the filter never returns a row the check would deny. D may grow for the
-// same reason: a D the agent cannot write is unknown. Subtracting an unknown
-// D from A leaves only the rows of A that the exception of D names ([rows]),
-// and leaves no row where D has no exception.
 
 // rowKind is what a set of rows is.
 type rowKind int
 
 const (
-	rowsNone    rowKind = iota
-	rowsAll             // every row
-	rowsSome            // the rows of any of groups
-	rowsNot             // every row but those of any of groups
-	rowsUnknown         // rows the agent cannot name, none of them in except
+	rowsNone rowKind = iota
+	rowsAll          // every row
+	rowsSome         // the rows of any of groups
 )
 
-// rows is a set of rows. groups are the predicates of rowsSome and rowsNot,
-// joined by OR, each rendered as one group of the answer. except, of
-// rowsUnknown, are predicates joined by OR whose rows the set does not hold:
-// the rows a sibling allows under PERMIT_OVERRIDES, which an unknown denial
-// cannot reach.
+// rows is a set of rows. groups are the predicates of rowsSome, joined by OR,
+// each rendered as one group of the answer.
 type rows struct {
 	kind   rowKind
 	groups []*fexpr
-	except []*fexpr
+	// allowed marks the rows a node does not deny because it allows them. An AND
+	// writes them before the negations of its siblings.
+	allowed bool
 }
 
-// pair is what a node gives on the rows: those it allows and those it denies.
-type pair struct{ a, d rows }
+// pair is what a node guarantees on the rows: a, those it allows, and n, those
+// it does not deny. The zero pair guarantees nothing: a node that denies rows
+// the filter cannot name.
+type pair struct{ a, n rows }
 
 var (
-	none    = rows{}
-	allRows = rows{kind: rowsAll}
+	none          = rows{}
+	allRows       = rows{kind: rowsAll}
+	notApplicable = pair{n: allRows}
 )
 
 // errDenyAll ends the evaluation: the whole filter is DENY, as where a
@@ -88,166 +87,44 @@ var (
 // whose predicate it cannot write gets the rows of ADR-0099 R9 instead.
 var errDenyAll = errors.New("filter: deny all")
 
-// unionRows is the union of xs. Every row but those of g, joined with the
-// rows of h or with every row but those of h, stays every row but some:
-// (all ∖ g) ∪ h = all ∖ (g ∖ h) and (all ∖ g) ∪ (all ∖ h) = all ∖ (g ∩ h).
-// Rows that are unknown but for those of an exception E, joined with the rows
-// of G, with every row but those of G, or with rows unknown but for those of
-// F, are unknown but for E ∖ G, E ∩ G, or E ∩ F; where E or F is empty, the
-// union has no exception. Its cost follows the groups of xs: each group is
-// added once, and the AND of a result is built once.
+// unionRows is the union of xs, without the repeats of a group. Its cost
+// follows the groups of xs.
 func unionRows(xs ...rows) rows {
-	var u rowsUnion
+	var gs []*fexpr
 	for _, x := range xs {
 		if x.kind == rowsAll {
 			return allRows
 		}
-		u.add(x)
+		gs = append(gs, x.groups...)
 	}
-	return u.rows()
+	if len(gs) == 0 {
+		return none
+	}
+	return rows{kind: rowsSome, groups: distinct(gs)}
 }
 
-// rowsUnion is the union [unionRows] builds. Its kind is rowsNone, rowsSome,
-// rowsNot, or rowsUnknown; a union of every row returns from [unionRows]
-// before it reaches the builder.
-//
-// For rowsSome, groups holds the distinct groups of the operands.
-//
-// For rowsNot or rowsUnknown, first holds the operand that gave the union
-// this kind, while it is the only such operand. Once another operand joins,
-// parts holds the operands of an AND: for rowsNot, the sets of rows that
-// each operand leaves out; for rowsUnknown, the exception of each operand.
-//
-// noExcept marks a union of kind rowsUnknown that has no exception. No
-// operand added after it changes the union.
-type rowsUnion struct {
-	kind     rowKind
-	groups   []*fexpr
-	seen     map[string]bool
-	first    *rows
-	firstKey string
-	parts    []*fexpr
-	noExcept bool
-}
-
-func (u *rowsUnion) add(x rows) {
-	switch x.kind {
-	case rowsNone:
-	case rowsSome:
-		switch u.kind {
-		case rowsNone, rowsSome:
-			u.kind = rowsSome
-			for _, g := range x.groups {
-				if u.seen == nil {
-					u.seen = map[string]bool{}
-				}
-				if k := g.key(); !u.seen[k] {
-					u.seen[k] = true
-					u.groups = append(u.groups, g)
-				}
-			}
+// intersectRows is the intersection of xs, as one AND. Its cost follows the
+// groups of xs.
+func intersectRows(xs ...rows) rows {
+	var first, parts []*fexpr
+	last := allRows
+	for _, x := range xs {
+		switch {
+		case x.kind == rowsNone:
+			return none
+		case x.kind == rowsAll:
+			continue
+		case x.allowed:
+			first = append(first, groupOf(x.groups))
 		default:
-			u.addParts(negations(x.groups)...)
+			parts = append(parts, groupOf(x.groups))
 		}
-	case rowsNot:
-		switch u.kind {
-		case rowsNone:
-			u.kind, u.first = rowsNot, &x
-		case rowsSome:
-			u.kind, u.parts = rowsNot, append([]*fexpr{groupOf(x.groups)}, negations(u.groups)...)
-			u.groups, u.seen = nil, nil
-		case rowsNot:
-			if !u.sameAsFirst(x.groups) {
-				u.addParts(groupOf(x.groups))
-			}
-		default:
-			u.addParts(groupOf(x.groups))
-		}
-	case rowsUnknown:
-		if len(x.except) == 0 {
-			*u = rowsUnion{kind: rowsUnknown, noExcept: true}
-			return
-		}
-		switch u.kind {
-		case rowsNone:
-			u.kind, u.first = rowsUnknown, &x
-		case rowsSome:
-			u.kind, u.parts = rowsUnknown, append([]*fexpr{groupOf(x.except)}, negations(u.groups)...)
-			u.groups, u.seen = nil, nil
-		case rowsNot:
-			// the rows the union of every row but some leaves out, which
-			// [rowsUnion.rows] would write as one AND, are its parts
-			u.toParts()
-			u.kind, u.parts = rowsUnknown, append([]*fexpr{groupOf(x.except)}, u.parts...)
-		default:
-			if !u.sameAsFirst(x.except) {
-				u.addParts(groupOf(x.except))
-			}
-		}
+		last = x
 	}
-}
-
-// addParts adds ps to the AND of a union of rowsNot or rowsUnknown.
-func (u *rowsUnion) addParts(ps ...*fexpr) {
-	if u.noExcept {
-		return
+	if parts = append(first, parts...); len(parts) < 2 {
+		return last
 	}
-	u.toParts()
-	u.parts = append(u.parts, ps...)
-}
-
-// toParts turns the first operand of a union of rowsNot or rowsUnknown into
-// the first part of its AND.
-func (u *rowsUnion) toParts() {
-	if u.first == nil {
-		return
-	}
-	gs := u.first.groups
-	if u.kind == rowsUnknown {
-		gs = u.first.except
-	}
-	u.parts, u.first = []*fexpr{groupOf(gs)}, nil
-}
-
-// sameAsFirst reports whether gs are the groups of the first operand, or of
-// its exception, while that operand is still the whole union.
-func (u *rowsUnion) sameAsFirst(gs []*fexpr) bool {
-	if u.first == nil {
-		return false
-	}
-	if u.firstKey == "" {
-		own := u.first.groups
-		if u.kind == rowsUnknown {
-			own = u.first.except
-		}
-		u.firstKey = groupsKey(own)
-	}
-	return u.firstKey == groupsKey(gs)
-}
-
-func (u *rowsUnion) rows() rows {
-	switch {
-	case u.kind == rowsSome:
-		return rows{kind: rowsSome, groups: u.groups}
-	case u.noExcept:
-		return rows{kind: rowsUnknown}
-	case u.first != nil:
-		return rows{kind: u.first.kind, groups: slices.Clone(u.first.groups), except: u.first.except}
-	case u.kind == rowsNot:
-		return rows{kind: rowsNot, groups: []*fexpr{andOf(u.parts)}}
-	case u.kind == rowsUnknown:
-		return rows{kind: rowsUnknown, except: []*fexpr{andOf(u.parts)}}
-	}
-	return none
-}
-
-// negations are the negations of gs.
-func negations(gs []*fexpr) []*fexpr {
-	out := make([]*fexpr, len(gs))
-	for i, g := range gs {
-		out[i] = negate(g)
-	}
-	return out
+	return rows{kind: rowsSome, groups: []*fexpr{andOf(parts)}, allowed: len(first) > 0}
 }
 
 // filterEval holds what one evaluation of the filter reads.
@@ -257,7 +134,7 @@ type filterEval struct {
 	st  *Statuses
 	// vetoAll is set where a failed condition denies some row.
 	vetoAll bool
-	// approx is [Options.FirstApproximation]: a node's A loses every row once
+	// approx is [Options.FirstApproximation]: a node's a loses every row once
 	// any of its children denies a row it can name.
 	approx bool
 	sub    *substituter
@@ -404,7 +281,7 @@ func (e *filterEval) veto(u rowsF) {
 	}
 }
 
-// top returns A of the root.
+// top returns a of the root.
 func (e *filterEval) top(plan *filterPlan) (rows, error) {
 	for _, n := range plan.tops {
 		e.collectVetoes(n, -1)
@@ -419,7 +296,7 @@ func (e *filterEval) top(plan *filterPlan) (rows, error) {
 		var p pair
 		var err error
 		if n.kind == kindSimplified {
-			p, err = e.simplified(n)
+			p.a, err = e.simplified(n)
 		} else {
 			p, err = e.node(n, -1, "")
 		}
@@ -509,12 +386,13 @@ func (e *filterEval) failsAt(own *ownFailure) bool {
 	return true
 }
 
-// simplified evaluates the policies of one operation of a simplified group.
+// simplified returns the rows that the policies of one operation of a
+// simplified group allow.
 // The predicate of every policy whose resource type, operation, and roles
 // match is substituted before its condition is read and before a policy that
 // allows every row decides the answer, so a placeholder no source renders
 // denies whatever the order of the policies and their conditions.
-func (e *filterEval) simplified(n *fnode) (pair, error) {
+func (e *filterEval) simplified(n *fnode) (rows, error) {
 	var terms []*fexpr
 	all := false
 	for _, s := range n.simp {
@@ -525,7 +403,7 @@ func (e *filterEval) simplified(n *fnode) (pair, error) {
 		if hasPredicate(s.preds) {
 			var err error
 			if term, err = e.sub.term(s.preds, s.id, -1); err != nil {
-				return pair{}, err
+				return none, err
 			}
 		}
 		c := e.cond(s.cond, -1)
@@ -543,11 +421,11 @@ func (e *filterEval) simplified(n *fnode) (pair, error) {
 	}
 	switch {
 	case all:
-		return pair{a: allRows}, nil
+		return allRows, nil
 	case len(terms) == 0:
-		return pair{}, nil
+		return none, nil
 	}
-	return pair{a: rows{kind: rowsSome, groups: []*fexpr{orOf(terms)}}}, nil
+	return rows{kind: rowsSome, groups: []*fexpr{orOf(terms)}}, nil
 }
 
 // node evaluates a set, an iterate, or a policy in pass (-1 outside an
@@ -582,7 +460,7 @@ func (e *filterEval) node(n *fnode, pass int, prefix string) (pair, error) {
 func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
 	t := e.status(n.tgt, pass)
 	if t.v == 0 {
-		return pair{}, nil
+		return notApplicable, nil
 	}
 	if t.v == 1 {
 		return e.body(n, pass, prefix)
@@ -591,13 +469,10 @@ func (e *filterEval) nodeIn(n *fnode, pass int, prefix string) (pair, error) {
 	e.belowUnknown = true
 	p, err := e.body(n, pass, prefix)
 	e.belowUnknown = saved
-	switch {
-	case err != nil:
-		return pair{}, err
-	case p.d.kind == rowsNone:
-		return pair{}, nil
+	if err == nil && p.n.kind == rowsAll {
+		return notApplicable, nil
 	}
-	return pair{d: rows{kind: rowsUnknown}}, nil
+	return pair{}, err
 }
 
 // body evaluates node n as node does where its target holds.
@@ -607,7 +482,7 @@ func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 		// are unknown and its parent's algorithm combines them as such
 		// (ADR-0099 R9); a node whose unknown value is a failed one also
 		// vetoes every row ([filterEval.collectVetoes])
-		return pair{d: rows{kind: rowsUnknown}}, nil
+		return pair{}, nil
 	}
 	switch n.kind {
 	case kindPolicy:
@@ -706,25 +581,23 @@ func (e *filterEval) policy(n *fnode, pass int, prefix string) (pair, error) {
 	case len(acc.allow) > 0:
 		a = rows{kind: rowsSome, groups: []*fexpr{orOf(acc.allow)}}
 	}
-	d := none
+	kept := allRows
 	switch {
 	case acc.denyAll:
-		d = allRows
-	case acc.denyUnknown:
-		d = rows{kind: rowsUnknown}
+		kept = none
 	case len(acc.deny) > 0:
-		d = rows{kind: rowsSome, groups: acc.deny}
+		kept = rows{kind: rowsSome, groups: []*fexpr{andOf(negations(acc.deny))}}
 	}
-	return e.combine(n.alg, []pair{{a: a}, {d: d}}), nil
+	return e.combine(n.alg, []pair{{a: a, n: kept}}), nil
 }
 
-// passFreeKids is the union of the pairs that the children of n marked
-// [fnode.passFree] give, computed in the first pass that asks for it.
+// passFreeKids is what the children of n marked [fnode.passFree] guarantee
+// together, computed in the first pass that asks for it.
 func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, error) {
 	if p, ok := e.fixedKids[n]; ok {
 		return p, nil
 	}
-	var as, ds []rows
+	var as, ns []rows
 	for _, k := range n.kids {
 		if !k.passFree {
 			continue
@@ -737,9 +610,9 @@ func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, erro
 		if err != nil {
 			return pair{}, err
 		}
-		as, ds = append(as, p.a), append(ds, p.d)
+		as, ns = append(as, p.a), append(ns, p.n)
 	}
-	p := pair{a: unionRows(as...), d: unionRows(ds...)}
+	p := pair{a: unionRows(as...), n: intersectRows(ns...)}
 	if e.fixedKids == nil {
 		e.fixedKids = map[*fnode]pair{}
 	}
@@ -748,11 +621,11 @@ func (e *filterEval) passFreeKids(n *fnode, pass int, prefix string) (pair, erro
 }
 
 // ruleRows gathers what the rules of a policy give: the predicates of the
-// rows they allow and deny, and whether they allow every row, deny every
-// row, or deny rows the filter cannot name.
+// rows they allow and deny, and whether they allow every row, or deny every
+// row or rows the filter cannot name.
 type ruleRows struct {
-	allow, deny                    []*fexpr
-	allowAll, denyAll, denyUnknown bool
+	allow, deny       []*fexpr
+	allowAll, denyAll bool
 }
 
 // rule adds to acc what rule r gives in pass.
@@ -770,19 +643,15 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		if r.effect != "DENY" || c.v == 0 && c.unknown == rowsFalse {
 			return nil
 		}
-		if c.unknown != rowsFalse {
-			acc.denyUnknown = true
-			return nil
-		}
-		if !hasPredicate(r.preds) {
-			acc.denyUnknown = true
+		if c.unknown != rowsFalse || !hasPredicate(r.preds) {
+			acc.denyAll = true
 			return nil
 		}
 		term, err := e.sub.ruleTerm(r, prefix+r.ruleID, pass)
 		switch {
 		case errors.Is(err, errDenyAll):
 			// the rule's own target is unknown (ADR-0099 R6)
-			acc.denyUnknown = true
+			acc.denyAll = true
 		case err != nil:
 			return err
 		default:
@@ -817,12 +686,8 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		// the filter cannot write the rows apart from those where the
 		// condition is unknown whatever the resource: an ALLOW rule allows
 		// no row, and a DENY rule denies every row where it may hold
-		switch {
-		case r.effect == "ALLOW":
-		case c.unknown == rowsTrue:
+		if r.effect == "DENY" {
 			acc.denyAll = true
-		default:
-			acc.denyUnknown = true
 		}
 		return nil
 	}
@@ -830,7 +695,7 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 		// the rule's rows are unknown: a DENY rule denies them, an ALLOW
 		// rule allows none
 		if r.effect == "DENY" && c.v != 0 {
-			acc.denyUnknown = true
+			acc.denyAll = true
 		}
 		return nil
 	}
@@ -848,96 +713,47 @@ func (e *filterEval) rule(r *fnode, pass int, prefix string, acc *ruleRows) erro
 	switch {
 	case c.v == 1 && r.effect == "ALLOW":
 		acc.allowAll = true
-	case c.v == 1:
+	case c.v != 0 && r.effect == "DENY":
 		acc.denyAll = true
-	case c.v == -1 && r.effect == "DENY":
-		acc.denyUnknown = true
 	}
 	return nil
 }
 
 // combine applies algorithm alg to the pairs of the children.
 func (e *filterEval) combine(alg policyir.Algorithm, kids []pair) pair {
-	as, ds := make([]rows, len(kids)), make([]rows, len(kids))
+	as, ns := make([]rows, len(kids)), make([]rows, len(kids))
 	for i, k := range kids {
-		as[i], ds[i] = k.a, k.d
-	}
-	A, D := unionRows(as...), unionRows(ds...)
-	switch alg {
-	case policyir.AlgorithmDenyOverrides:
-		return pair{a: e.subtract(A, D), d: D}
-	case policyir.AlgorithmPermitOverrides:
-		return pair{a: A, d: e.denied(D, A)}
-	case policyir.AlgorithmDenyUnlessPermit:
-		return pair{a: A, d: complement(A)}
-	case policyir.AlgorithmPermitUnlessDeny:
-		return pair{a: e.subtract(allRows, D), d: D}
-	}
-	return pair{a: A, d: D}
-}
-
-// denied is d ∖ a, the rows d denies that a does not allow. An unknown d
-// stays unknown, but not on the rows of a. Where the predicates cannot write
-// d ∖ a, it is d whole: a d that grows only shrinks the allowed rows of an
-// ancestor.
-func (e *filterEval) denied(d, a rows) rows {
-	switch {
-	case a.kind == rowsAll:
-		return none
-	case a.kind == rowsNone || d.kind == rowsNone:
-		return d
-	case d.kind == rowsUnknown && a.kind == rowsSome && !e.approx:
-		return rows{kind: rowsUnknown, except: distinct(append(slices.Clone(d.except), a.groups...))}
-	case a.kind == rowsUnknown || d.kind == rowsUnknown || d.kind == rowsNot || e.approx:
-		return d
-	}
-	return e.subtract(d, a)
-}
-
-// complement is every row but those of x.
-func complement(x rows) rows {
-	switch x.kind {
-	case rowsNone:
-		return allRows
-	case rowsAll:
-		return none
-	case rowsSome:
-		return rows{kind: rowsNot, groups: x.groups}
-	case rowsNot:
-		return rows{kind: rowsSome, groups: x.groups}
-	}
-	return rows{kind: rowsUnknown}
-}
-
-// subtract is a ∖ d, or what of it the predicates can write: an unknown d
-// leaves the rows of a it does not hold, those of its exception, and any d
-// under the first approximation leaves nothing.
-func (e *filterEval) subtract(a, d rows) rows {
-	switch {
-	case d.kind == rowsNone || a.kind == rowsNone:
-		return a
-	case d.kind == rowsUnknown && len(d.except) > 0 && !e.approx:
-		// a ∖ d holds a ∩ except, as d ⊆ all ∖ except
-		return e.subtract(a, rows{kind: rowsNot, groups: d.except})
-	case d.kind == rowsAll || d.kind == rowsUnknown || e.approx:
-		return none
-	}
-	var parts []*fexpr
-	if a.kind == rowsSome {
-		parts = append(parts, groupOf(a.groups))
-	}
-	if d.kind == rowsNot {
-		// a ∖ (all ∖ g) = a ∩ g
-		parts = append(parts, groupOf(d.groups))
-	} else {
-		for _, g := range d.groups {
-			parts = append(parts, negate(g))
+		as[i], ns[i] = k.a, k.n
+		if e.approx && k.n.kind == rowsSome {
+			ns[i] = none
 		}
 	}
-	if len(parts) == 1 {
-		return rows{kind: rowsSome, groups: parts}
+	a, n := unionRows(as...), intersectRows(ns...)
+	a.allowed = a.kind == rowsSome
+	switch alg {
+	case policyir.AlgorithmDenyOverrides:
+		return pair{a: intersectRows(a, n), n: n}
+	case policyir.AlgorithmPermitOverrides:
+		return pair{a: a, n: eitherRows(n, a)}
+	case policyir.AlgorithmDenyUnlessPermit:
+		return pair{a: a, n: a}
+	case policyir.AlgorithmPermitUnlessDeny:
+		return pair{a: n, n: n}
 	}
-	return rows{kind: rowsSome, groups: []*fexpr{andOf(parts)}}
+	return pair{}
+}
+
+// eitherRows is the union of n and a as one OR rather than as groups.
+func eitherRows(n, a rows) rows {
+	switch {
+	case n.kind == rowsAll || a.kind == rowsAll:
+		return allRows
+	case n.kind == rowsNone:
+		return a
+	case a.kind == rowsNone:
+		return n
+	}
+	return rows{kind: rowsSome, groups: []*fexpr{anyOf(append(slices.Clone(n.groups), a.groups...))}}
 }
 
 // groupOf is the groups gs as one operand of an AND: the group alone, a
@@ -953,10 +769,11 @@ func groupOf(gs []*fexpr) *fexpr {
 	return gs[0]
 }
 
-func groupsKey(gs []*fexpr) string {
-	keys := make([]string, len(gs))
+// negations are the negations of the predicates gs of DENY rules.
+func negations(gs []*fexpr) []*fexpr {
+	out := make([]*fexpr, len(gs))
 	for i, g := range gs {
-		keys[i] = g.key()
+		out[i] = &fexpr{kind: "not", parts: []*fexpr{g}}
 	}
-	return strings.Join(keys, "\x02")
+	return out
 }

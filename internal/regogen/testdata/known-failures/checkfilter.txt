@@ -3,12 +3,6 @@
 # then the relation; the trees of one key share its line. The note after the
 # tab says how the filter departs. The change that fixes the departure deletes
 # its lines.
-pairs/DENY_OVERRIDES over PERMIT_OVERRIDES/narrower	a PERMIT_OVERRIDES node loses the rows one child allows and another denies when its parent subtracts its denied rows
-pairs/PERMIT_UNLESS_DENY over PERMIT_OVERRIDES/narrower	a PERMIT_OVERRIDES node loses the rows one child allows and another denies when its parent subtracts its denied rows
-iterate/DENY_OVERRIDES over PERMIT_OVERRIDES/narrower	a PERMIT_OVERRIDES node loses the rows one child allows and another denies when its parent subtracts its denied rows
-iterate/PERMIT_UNLESS_DENY over PERMIT_OVERRIDES/narrower	a PERMIT_OVERRIDES node loses the rows one child allows and another denies when its parent subtracts its denied rows
-layered/166/narrower	a PERMIT_OVERRIDES node loses the rows one child allows and another denies when its parent subtracts its denied rows
-layered/208/narrower	a PERMIT_OVERRIDES node loses the rows one child allows and another denies when its parent subtracts its denied rows
 scope outside iterate/a DENY rule with the target resource.a == 'y' OR subject.permissionScope.k CONTAINS 'y' and no predicate/wider	a comparison of the permission scope outside an iterate is false in a target, and the filter does not apply a rule whose target is the OR of such a comparison and one of the resource
 scope outside iterate/a DENY rule with the target resource.a == 'y' OR subject.permissionScope.k CONTAINS 'y' and the predicate a==y/wider	a comparison of the permission scope outside an iterate is false in a target, and the filter does not apply a rule whose target is the OR of such a comparison and one of the resource
 operators/resource.a IN subject.g/wider	a list from a PIP with a null beside a value fails the comparison of every row in the check, and the filter reads the condition as unknown through the resource

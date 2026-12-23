@@ -529,15 +529,15 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 }
 
 // checkFilterRandomTrees is how many trees a run of
-// [TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed] draws: a
-// few seconds of work.
+// [TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed] draws of each
+// kind, those of [treeGen.tree] and those of [layered]: a few seconds of work.
 const checkFilterRandomTrees = 48
 
 // The relation of [TestTheFilterAdmitsTheRowsTheCheckAllows] holds on the
 // trees of a seed that each run draws anew, so that the runs together search
 // trees the corpus of seed 1 does not hold. REGOGEN_CHECKFILTER_SEED repeats
-// the trees of a seed, and REGOGEN_CHECKFILTER_TREES sets how many are drawn.
-// A difference fails the run, with its seed and its shrunk tree.
+// the trees of a seed, and REGOGEN_CHECKFILTER_TREES sets how many of each kind
+// are drawn. A difference fails the run, with its seed and its shrunk tree.
 func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("draws trees for seconds")
@@ -559,7 +559,8 @@ func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed(t *testing.T) 
 		trees = v
 	}
 	t.Logf("REGOGEN_CHECKFILTER_SEED=%d repeats this run", seed)
-	found, _ := checkFilterCases(t, generatedCheckFilterCases(seed, trees), diffSubjects(t), &ruleCounts{},
+	cases := append(generatedCheckFilterCases(seed, trees), layeredCheckFilterCases(seed, trees)...)
+	found, _ := checkFilterCases(t, cases, diffSubjects(t), &ruleCounts{},
 		func(checkFilterCase, string) bool { return true })
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("REGOGEN_CHECKFILTER_SEED=%d %s: %s", seed, key, found[key])

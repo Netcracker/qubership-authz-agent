@@ -205,6 +205,12 @@ func TestTheFirstApproximationDeniesWhereADenyPredicateIsSubtracted(t *testing.T
 	}
 }
 
+func TestTheFirstApproximationAllowsWhereNoDenyRuleApplies(t *testing.T) {
+	if got := filter(t, true, "write", denySet("s", `"rsqlPredicate": "a<5"`)); got != allow {
+		t.Errorf("Filter(doc, write) with the first approximation = %s, want %s", got, allow)
+	}
+}
+
 // Two DENY predicates of one set are both subtracted, so the rows are where
 // neither holds: in MongoDB the negations join by $and (LI-5).
 func TestTheDenyPredicatesOfOneSetJoinByAnd(t *testing.T) {
@@ -887,6 +893,49 @@ func TestAFailedConditionDeniesEveryRowUnlessAKnownOperandSettlesIt(t *testing.T
 				"tenantId": "a", "target": "resourceType == 'doc'", "combiningAlgorithm": %q,
 				"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": %q, "tenantId": "a",
 					"rules": [%s]}]}`, tc.setAlg, tc.setAlg, rules))
+			if got := filterOf(t, r, "a", "read"); got != tc.want {
+				t.Errorf("Filter(doc, read) = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// A DENY rule with a predicate whose condition reads a failed PIP denies in the
+// check a row its predicate does not name, such as a = y under the predicate
+// a==n. The filter denies every row there, whichever targets of the rule are
+// unknown; where the PIP answers, the predicate names the denied rows.
+func TestADENYRuleWithAPredicateUnderAnUnknownTargetDeniesEveryRowOnceItsConditionFails(t *testing.T) {
+	const allowRule = `{"ruleId": "allow", "target": "true", "effect": "ALLOW", "tenantId": "a"}, `
+	for _, tc := range []struct {
+		name, policyTarget, alg, beside, ruleTarget, condition string
+		status                                                 int
+		want                                                   string
+	}{
+		{"a rule target over the resource", "true", "PERMIT_UNLESS_DENY", "", "resource.a == 'y'", "subject.g == 'v'",
+			http.StatusInternalServerError, deny},
+		{"a rule target over the resource and a predicate for the other operand of OR", "true", "PERMIT_UNLESS_DENY", "",
+			"resource.a == 'y'", "subject.g == 'v' OR resource.a == 'n'", http.StatusInternalServerError, deny},
+		{"a rule target over a failed source", "true", "PERMIT_UNLESS_DENY", "", "subject.h == 'y'", "subject.g == 'v'",
+			http.StatusInternalServerError, deny},
+		{"a policy target over the resource beside an ALLOW rule", "resource.a == 'y'", "PERMIT_OVERRIDES", allowRule,
+			"true", "subject.g == 'v'", http.StatusInternalServerError, deny},
+		{"a policy target over a failed source and a rule target over the resource beside an ALLOW rule",
+			"subject.h == 'y'", "PERMIT_OVERRIDES", allowRule, "resource.a == 'y'", "subject.g == 'v'",
+			http.StatusInternalServerError, deny},
+		{"a rule target over the resource and a PIP that answers", "true", "PERMIT_UNLESS_DENY", "", "resource.a == 'y'",
+			"subject.g == 'v'", http.StatusOK, answerOf("", "", "a!=n", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := pipServer(t, tc.status, `["v"]`)
+			r := pipRegistry(t)
+			load(t, r, generalPIP(srv.URL, ""), fmt.Sprintf(`{"policySetId": "s", "name": "s", "status": "ACTIVE",
+				"tenantId": "a", "target": "resourceType == 'doc'", "combiningAlgorithm": "PERMIT_UNLESS_DENY",
+				"policies": [{"policyId": "p", "target": %q, "combiningAlgorithm": %q, "tenantId": "a", "rules": [%s
+					{"ruleId": "deny", "target": %q, "condition": %q, "effect": "DENY", "tenantId": "a",
+					"rsqlPredicate": "a==n"}]}]}`, tc.policyTarget, tc.alg, tc.beside, tc.ruleTarget, tc.condition))
+			if decide(t, r, readDoc(t, "a", "y", 1))[0].Allowed {
+				t.Error("check(read) of the doc with a = y allows it, want a denial")
+			}
 			if got := filterOf(t, r, "a", "read"); got != tc.want {
 				t.Errorf("Filter(doc, read) = %s, want %s", got, tc.want)
 			}
