@@ -40,10 +40,10 @@ func javaURIRefuses(r rune) bool {
 	return r < 0x20 || r >= 0x7f && r <= 0x9f || r > 0x7f && unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp)
 }
 
-// openEscapes reports whether s holds a % that two hex digits do not follow.
-func openEscapes(s string) bool {
+// OpenEscapes reports whether s holds a % that two hex digits do not follow.
+func OpenEscapes(s string) bool {
 	for i := strings.IndexByte(s, '%'); i >= 0; i = strings.IndexByte(s, '%') {
-		if len(s) < i+3 || !IsHex(s[i+1]) || !IsHex(s[i+2]) {
+		if len(s) < i+3 || !isHex(s[i+1]) || !isHex(s[i+2]) {
 			return true
 		}
 		s = s[i+3:]
@@ -51,8 +51,8 @@ func openEscapes(s string) bool {
 	return false
 }
 
-// IsHex reports whether c is a hex digit.
-func IsHex(c byte) bool {
+// isHex reports whether c is a hex digit.
+func isHex(c byte) bool {
 	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
@@ -72,14 +72,12 @@ func bracketError(s string) error {
 	if i := strings.IndexAny(path, "[]"); i >= 0 {
 		return fmt.Errorf("the url holds %q in its path, where a url may not hold it", path[i:i+1])
 	}
-	user, host := "", authority
-	if i := strings.LastIndexByte(authority, '@'); i >= 0 {
-		user, host = authority[:i], authority[i+1:]
-	}
+	// url.Parse refuses [ and ] in the user information before the @
+	host := authority[strings.LastIndexByte(authority, '@')+1:]
 	address, port, closed := strings.Cut(host, "]")
 	whole := closed && strings.HasPrefix(address, "[") && strings.Count(address, "[") == 1 &&
 		(port == "" || strings.HasPrefix(port, ":") && !strings.ContainsAny(port, "[]"))
-	if strings.ContainsAny(user, "[]") || strings.ContainsAny(host, "[]") && !whole {
+	if strings.ContainsAny(host, "[]") && !whole {
 		return errors.New("the url holds [ or ] before its path, other than around the whole host")
 	}
 	return nil
@@ -113,7 +111,7 @@ func CheckURL(s string) error {
 	if strings.Count(s, "#") > 1 {
 		return errors.New("the url holds a second #")
 	}
-	if openEscapes(s) {
+	if OpenEscapes(s) {
 		return errors.New("the url holds a % that two hex digits do not follow")
 	}
 	u, err := url.Parse(s)

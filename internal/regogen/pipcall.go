@@ -138,8 +138,8 @@ var (
 //   - A url that [regobuiltins.CheckURL] refuses, such as one with a % that
 //     starts no escape in its path, fails the PIP, where the profile calls
 //     it. So does a url that puts ${subject.id} right after a %, or after a %
-//     and one hex digit ([openEscape]), which [callURL] refuses before it
-//     puts the value in.
+//     and one hex digit, which [callURL] refuses before it puts the value
+//     in.
 //   - A declaration that names Accept-Encoding or TE does not forward the
 //     caller's: the agent reads the answer, so it asks for the codings it
 //     decodes.
@@ -411,9 +411,9 @@ const urlPlaceholder = "subject.id"
 //     name the host the agent's token goes to;
 //   - the url holds ${subject.id} in its fragment, which the request does
 //     not carry;
-//   - the url holds ${subject.id} right after a %, or after a % and one hex
-//     digit, where a value put in could complete an escape; the position
-//     alone refuses the url, whatever the value ([openEscape]);
+//   - the url before ${subject.id} holds a % that two hex digits do not
+//     follow ([regobuiltins.OpenEscapes]): right before the placeholder, a
+//     value put in would complete the escape;
 //   - ${subject.id} has no value, or a value [urlValueError] refuses;
 //   - [regobuiltins.CheckURL] refuses the url built.
 //
@@ -440,8 +440,10 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		if loc[0] > fragment {
 			return "", fmt.Errorf("the url holds %s in its fragment, where no value is put", m)
 		}
-		if openEscape(url[:loc[0]]) {
-			return "", fmt.Errorf("the url holds %s right after a %% that starts an escape, which the value would complete", m)
+		// a value put right after % or % and one hex digit would complete
+		// the escape, so the url up to here has to pass as it stands
+		if regobuiltins.OpenEscapes(url[:loc[0]]) {
+			return "", fmt.Errorf("the url holds a %% that two hex digits do not follow before %s", m)
 		}
 		v := value(urlPlaceholder)
 		if v == nil {
@@ -459,15 +461,6 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		return "", err
 	}
 	return s, nil
-}
-
-// openEscape reports whether s, the text of a url up to a placeholder, ends
-// in a percent escape that is not complete: % alone, or % and one hex digit.
-// A value put in there would complete it, and an escape such as %2E or %2F
-// can name another segment or path than the one the url writes.
-func openEscape(s string) bool {
-	n := len(s)
-	return n >= 1 && s[n-1] == '%' || n >= 2 && s[n-2] == '%' && regobuiltins.IsHex(s[n-1])
 }
 
 // urlValueError returns why the text s of a value does not go into a url,

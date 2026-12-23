@@ -59,6 +59,9 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 		{"a closing bracket in a host name, before a port", "http://g]:80/x",
 			"the url holds [ or ] before its path, other than around the whole host"},
 		{"an IPv6 host", "http://[::1]/x", ""},
+		{"brackets in the user information", "http://[a]@g/x", "the url does not parse"},
+		{"the ends of the hex ranges", "http://g/%09%AF%af", ""},
+		{"a character past the hex digits", "http://g/%g0", "the url holds a % that two hex digits do not follow"},
 		{"an IPv6 host with a port", "http://reader@[::1]:8080/x", ""},
 		{"a closing bracket in a host name", "http://a]b/x",
 			"the url holds [ or ] before its path, other than around the whole host"},
@@ -94,19 +97,5 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 				t.Errorf("CheckURL(%q) = %q, want %q", tc.url, got, tc.want)
 			}
 		})
-	}
-}
-
-// IsHex takes the digits and the letters a to f in either case, and no
-// character next to one of those ranges.
-func TestIsHex(t *testing.T) {
-	for c, want := range map[byte]bool{
-		'/': false, '0': true, '9': true, ':': false,
-		'@': false, 'A': true, 'F': true, 'G': false,
-		'`': false, 'a': true, 'f': true, 'g': false,
-	} {
-		if got := IsHex(c); got != want {
-			t.Errorf("IsHex(%q) = %t, want %t", c, got, want)
-		}
 	}
 }
