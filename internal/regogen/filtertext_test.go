@@ -80,6 +80,14 @@ func TestSQLMayBeOr(t *testing.T) {
 		{"(a = 1", true},
 		{"a = 1)", true},
 		{"a = 'x", true},
+		{"b = q'!it's!' OR c = q'!it's!'", true},
+		{"b = 1'it's' OR c = 1'it's'", true},
+		{`a = "x"'y OR z'`, true},
+		{"b = '''it's''' OR c = '''it's'''", true},
+		{`b = """it"s""" OR c = """it"s"""`, true},
+		{"a = ''", false},
+		{"a = 'it''s'", false},
+		{`(a)='x' AND s."t" = 'y'`, false},
 	} {
 		if got := sqlMayBeOr(tc.text); got != tc.want {
 			t.Errorf("sqlMayBeOr(%q) = %v, want %v", tc.text, got, tc.want)

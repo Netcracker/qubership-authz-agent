@@ -423,13 +423,19 @@ func rsqlMayBeOr(s string) bool {
 // outside parentheses. Anything else may be one, since SQL servers lex it
 // differently: a backslash inside a quote, a comment, a $, a |, a bracket,
 // which quotes a name on some servers, a number followed by a letter (1OR is
-// 1 OR on some servers), or any other byte, a non-ASCII one included. Like
+// 1 OR on some servers), a quote right after a word, a number, or another
+// quoted text (q'!it's!' is one string on some servers), three quotes that open
+// a string, or any other byte, a non-ASCII one included. Like
 // rsqlMayBeOr, it scans the text once rather than parsing it.
 func sqlMayBeOr(s string) bool {
 	depth := 0
+	end := -1 // where the last word, number, or quoted text ends
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == '\'' || c == '"' || c == '`':
+			if i == end || i+2 < len(s) && s[i+1] == c && s[i+2] == c {
+				return true
+			}
 			j := i + 1
 			for ; j < len(s); j++ {
 				if s[j] == '\\' {
@@ -447,6 +453,7 @@ func sqlMayBeOr(s string) bool {
 				return true
 			}
 			i = j
+			end = i + 1
 		case c == '(':
 			depth++
 		case c == ')':
@@ -462,6 +469,7 @@ func sqlMayBeOr(s string) bool {
 			if i+1 < len(s) && sqlWordByte(s[i+1]) {
 				return true
 			}
+			end = i + 1
 		case sqlWordByte(c):
 			start := i
 			for i+1 < len(s) && (sqlWordByte(s[i+1]) || s[i+1] >= '0' && s[i+1] <= '9') {
@@ -470,6 +478,7 @@ func sqlMayBeOr(s string) bool {
 			if depth == 0 && (strings.EqualFold(s[start:i+1], "or") || strings.EqualFold(s[start:i+1], "xor")) {
 				return true
 			}
+			end = i + 1
 		case strings.HasPrefix(s[i:], "--"), strings.HasPrefix(s[i:], "/*"),
 			!strings.ContainsRune(sqlOperatorBytes, rune(c)):
 			return true
