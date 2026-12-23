@@ -137,6 +137,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	// read before -out is created, so that a wrong -bundles keeps the report
+	// of an earlier run
+	known, err := knownPaths(*bundles)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	w := io.Discard
 	if *out != "" {
 		of, err := os.Create(*out)
@@ -151,11 +158,6 @@ func main() {
 			}
 		}()
 		w = of
-	}
-	known, err := knownPaths(*bundles)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
 	}
 	enc := json.NewEncoder(w)
 	opts := options{tab: tab, known: known, approx: *approx, check: *check}

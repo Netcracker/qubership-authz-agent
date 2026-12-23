@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,6 +37,77 @@ const (
 	denyAll = `{"calculationResult": "DENY", "filterCondition": null, "mongodbFilterCondition": null,
 		"rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": null}`
 )
+
+// TestMain runs main in place of the tests in the child process that
+// [runFilterCorpus] starts.
+func TestMain(m *testing.M) {
+	if os.Getenv("TEST_RUN_FILTER_CORPUS_MAIN") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// runFilterCorpus runs filter-corpus with -bundles and -out, and returns what
+// it wrote to stderr and its error, which is nil for the exit status 0.
+func runFilterCorpus(bundles, out string) (string, error) {
+	cmd := exec.Command(os.Args[0], "-bundles="+bundles, "-out="+out)
+	cmd.Env = append(os.Environ(), "TEST_RUN_FILTER_CORPUS_MAIN=1")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stderr.String(), err
+}
+
+func TestMain_KeepsThePreviousReportWhenTheBundlesCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.jsonl")
+	if err := os.WriteFile(broken, []byte("{}\nnot JSON\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, bundles, wantStderr string }{
+		{"no such file", filepath.Join(dir, "absent.jsonl"), "absent.jsonl"},
+		{"a later line that does not parse", broken, "invalid character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := previousReport(t)
+			stderr, err := runFilterCorpus(tc.bundles, out)
+			if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != 2 {
+				t.Errorf("filter-corpus = %v, want exit status 2", err)
+			}
+			if !strings.Contains(stderr, tc.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.wantStderr)
+			}
+			if got, err := os.ReadFile(out); err != nil || string(got) != "previous report\n" {
+				t.Errorf("-out after the run = %q, %v, want the previous report", got, err)
+			}
+		})
+	}
+}
+
+func TestMain_ReplacesThePreviousReportWhenTheBundlesAreRead(t *testing.T) {
+	bundles := filepath.Join(t.TempDir(), "bundles.jsonl")
+	if err := os.WriteFile(bundles, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := previousReport(t)
+	if _, err := runFilterCorpus(bundles, out); err != nil {
+		t.Fatalf("filter-corpus = %v, want exit status 0", err)
+	}
+	if got, err := os.ReadFile(out); err != nil || len(got) != 0 {
+		t.Errorf("-out after a run over no bundles = %q, %v, want it empty", got, err)
+	}
+}
+
+// previousReport returns a file that holds the report of an earlier run.
+func previousReport(t *testing.T) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "answers.jsonl")
+	if err := os.WriteFile(out, []byte("previous report\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
 
 func TestKnownPaths_KeepsTheFirstAnswerOfEachPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bundles.jsonl")
