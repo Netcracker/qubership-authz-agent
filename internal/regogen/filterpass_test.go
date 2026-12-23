@@ -178,3 +178,37 @@ func TestACustomPredicateParameterOverAScopeKeyIsReadInEachPass(t *testing.T) {
 			fa.Result, customText(fa), FilterCondition, want)
 	}
 }
+
+// filterOverGrants filters doc for read by a set that holds kids and iterates
+// over the permission scope: grants give the values of its keys in each pass,
+// and answers those of the GENERAL PIPs.
+func filterOverGrants(t *testing.T, kids string, answers map[string]fixedAnswer, grants ...map[string][]jsonvalue.Value) FilterAnswer {
+	t.Helper()
+	set := `{"policySetId": "s", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_OVERRIDES",
+		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, ` + kids + `}`
+	scope := &Scope{Passes: make([]map[string]Resolved, len(grants)), grants: grants}
+	fa, _ := filterCallsIn(t, set, pipsAtHosts(sortedKeys(answers)...), "doc", "read", answers, scope)
+	return fa
+}
+
+// nestedSet is a set that holds policies.
+func nestedSet(policies string) string {
+	return `"policySets": [{"policySetId": "n", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+		"combiningAlgorithm": "DENY_OVERRIDES", ` + policies + `}]`
+}
+
+func TestThePassesThatGiveACustomPredicateEqualValuesShareItsEntry(t *testing.T) {
+	kids := nestedSet(`"policies": [` + onePolicy("p", "DENY_OVERRIDES", `{"ruleId": "r", "target": "true", "effect": "ALLOW",
+		"tenantId": "t1", "sqlPredicate": "a IN (${subject.permissionScope.j})",
+		"customPredicate": {"predicate": "x", "params": {"v": "subject.permissionScope.k"}}}`) + `]`)
+	pass := func(j, k string) map[string][]jsonvalue.Value {
+		return map[string][]jsonvalue.Value{"j": {j}, "k": {k}}
+	}
+	got := filterOverGrants(t, kids, nil, pass("j0", "k0"), pass("j1", "k1"), pass("j2", "k0"))
+	const want = `{"logic":{"op":"OR","apply":[{"path":"r"},{"path":"r#2"},{"path":"r"}]},"data":{` +
+		`"r":{"predicate":"x","params":{"v":["k0"]}},"r#2":{"predicate":"x","params":{"v":["k1"]}}}}`
+	if text := customText(got); got.Result != FilterCondition || text != want {
+		t.Errorf("filter = %s %s, want %s %s", got.Result, text, FilterCondition, want)
+	}
+}

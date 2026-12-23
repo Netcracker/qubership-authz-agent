@@ -168,8 +168,8 @@ type scopedDigest struct {
 	digest [sha256.Size]byte
 }
 
-// passValues are the values of the scope keys of a template in a pass: for each
-// key, the first pass that gives it the same value.
+// passValues are the values of the scope keys of a template in a pass, as
+// [substituter.firstPasses] gives them.
 type passValues struct {
 	tmpl   *predTemplate
 	firsts string
@@ -203,15 +203,11 @@ func (s *substituter) passOf(t *predTemplate, pass int) int {
 	if len(t.scopeKeys) == 0 {
 		return -1
 	}
-	var firsts []byte
-	for _, name := range t.scopeKeys {
-		n, err := s.firstPass(name, pass)
-		if err != nil {
-			return pass
-		}
-		firsts = append(strconv.AppendInt(firsts, int64(n), 10), ' ')
+	firsts, err := s.firstPasses(t.scopeKeys, pass)
+	if err != nil {
+		return pass
 	}
-	k := passValues{t, string(firsts)}
+	k := passValues{t, firsts}
 	first, ok := s.passes[k]
 	if !ok {
 		if s.passes == nil {
@@ -220,6 +216,20 @@ func (s *substituter) passOf(t *predTemplate, pass int) int {
 		first, s.passes[k] = pass, pass
 	}
 	return first
+}
+
+// firstPasses identifies the values pass gives the placeholders names: for each
+// name, the first pass that gives it the same value.
+func (s *substituter) firstPasses(names []string, pass int) (string, error) {
+	var firsts []byte
+	for _, name := range names {
+		n, err := s.firstPass(name, pass)
+		if err != nil {
+			return "", err
+		}
+		firsts = append(strconv.AppendInt(firsts, int64(n), 10), ' ')
+	}
+	return string(firsts), nil
 }
 
 // firstPass is the first pass that gives the placeholder name, which reads a

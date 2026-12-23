@@ -25,26 +25,14 @@ import (
 	"authz-agent/internal/jsonvalue"
 )
 
-// filterOverPasses filters doc for read by a set that iterates over n passes of
-// the permission scope, in each of which k has a value of its own, and holds
-// kids. The GENERAL PIPs give answers.
+// filterOverPasses is [filterOverGrants] over n passes, in each of which k has a
+// value of its own.
 func filterOverPasses(t *testing.T, kids string, answers map[string]fixedAnswer, n int) func() {
-	set := `{"policySetId": "s", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'",
-		"combiningAlgorithm": "DENY_OVERRIDES",
-		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, ` + kids + `}`
-	scope := &Scope{}
-	for i := range n {
-		scope.Passes = append(scope.Passes, map[string]Resolved{})
-		scope.grants = append(scope.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
+	grants := make([]map[string][]jsonvalue.Value, n)
+	for i := range grants {
+		grants[i] = map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}}
 	}
-	pips := pipsAtHosts(sortedKeys(answers)...)
-	return func() { filterCallsIn(t, set, pips, "doc", "read", answers, scope) }
-}
-
-// nestedSet is a set that holds policies.
-func nestedSet(policies string) string {
-	return `"policySets": [{"policySetId": "n", "status": "ACTIVE", "tenantId": "t1", "target": "true",
-		"combiningAlgorithm": "DENY_OVERRIDES", ` + policies + `}]`
+	return func() { filterOverGrants(t, kids, answers, grants...) }
 }
 
 // The passes of an iterate over a nested set give a rule one key, and telling
@@ -190,5 +178,22 @@ func TestAFilterCopiesNoValueAfterItsTextPassesOneMiB(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestTheCustomPredicateOfPassesThatGiveItEqualValuesIsEncodedOnce(t *testing.T) {
+	filter := func(n int) func() {
+		return filterOverPasses(t, nestedSet(`"policies": [`+onePolicy("p", "DENY_OVERRIDES",
+			`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1",
+			"sqlPredicate": "a IN (${subject.permissionScope.k})",
+			"customPredicate": {"predicate": "x", "params": {"v": "subject.p"}}}`)+`]`),
+			map[string]fixedAnswer{"p": {http.StatusOK, `["` + strings.Repeat("x", n<<10) + `"]`}}, n)
+	}
+	filter(1)()
+	small, large := measure(filter(128), 1, false), measure(filter(256), 1, false)
+	t.Logf("128 passes and KiB: %d bytes; 256: %d bytes", small.bytes, large.bytes)
+	if large.bytes > 3*small.bytes {
+		t.Errorf("twice the passes and the value allocate %d bytes after %d, more than three times as many",
+			large.bytes, small.bytes)
 	}
 }

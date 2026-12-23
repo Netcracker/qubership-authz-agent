@@ -802,7 +802,7 @@ func customCondition(root *fexpr) (*jsonvalue.Object, error) {
 		left:  maxFilterBytes - len(`{"logic":`) - len(`,"data":{}}`),
 		names: pathNames{paths: map[string]string{}},
 		data:  jsonvalue.NewObject(),
-		paths: map[*fterm]string{},
+		paths: map[customEntry]string{},
 	}
 	logic := c.logic(root)
 	if c.left < 0 {
@@ -818,14 +818,32 @@ type customBuilder struct {
 	left  int
 	names pathNames
 	data  *jsonvalue.Object
-	paths map[*fterm]string
+	paths map[customEntry]string
+}
+
+// customEntry identifies an entry of data by what its rule and its parameters
+// read, before the entry is built. The scope keys that only the text of the
+// predicate reads do not count, so the passes that differ in those alone share
+// the entry.
+type customEntry struct {
+	key    string
+	custom *customTemplate
+	// firsts are the values of the scope keys of custom, as
+	// [substituter.firstPasses] gives them.
+	firsts string
 }
 
 // path is the path of t in data, which gets the entry of t where it does not
 // hold it. Rule IDs are unique within one policy, so different predicates with
 // the same ID get #2, #3, etc.
 func (c *customBuilder) path(t *fterm) string {
-	if path, ok := c.paths[t]; ok {
+	firsts, err := t.sub.firstPasses(t.tmpl.custom.scopeKeys, t.pass)
+	if err != nil {
+		c.left = -1
+		return ""
+	}
+	id := customEntry{t.key, t.tmpl.custom, firsts}
+	if path, ok := c.paths[id]; ok {
 		return path
 	}
 	entry, err := t.customObject()
@@ -844,7 +862,7 @@ func (c *customBuilder) path(t *fterm) string {
 		return ""
 	}
 	path := c.names.name(t.key, body)
-	c.paths[t] = path
+	c.paths[id] = path
 	if _, ok := c.data.Get(path); ok {
 		return path
 	}
