@@ -226,7 +226,8 @@ func TestLookup_RefusesAnAnswerOver4096Bytes(t *testing.T) {
 			id, err := client.Lookup(context.Background(), "acme")
 
 			ae, refused := errors.AsType[*AnswerError](err)
-			if id != tc.id || refused != (tc.id == "") || refused && ae.State != NotAnID {
+			if id != tc.id || refused != (tc.id == "") || refused && ae.State != NotAnID ||
+				refused && !strings.Contains(err.Error(), "the answer is longer than 4096 bytes") {
 				t.Errorf("Lookup = %q, %v; want %q, and an AnswerError of state %q where that is empty",
 					id, err, tc.id, NotAnID)
 			}

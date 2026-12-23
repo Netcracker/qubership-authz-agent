@@ -49,7 +49,15 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 		{"escapes in the path and the query", "http://g/%5B0%5D?q=%41", ""},
 		{"brackets in the path", "http://g/a[0]", `the url holds "[" in its path, where a url may not hold it`},
 		{"a closing bracket in the path", "http://g/a]", `the url holds "]" in its path, where a url may not hold it`},
+		{"a second escape with no hex digits, right after an escape", "http://g/%41%zz", "the url holds a % that two hex digits do not follow"},
+		{"a % whose first digit alone is not hex", "http://g/%z1", "the url holds a % that two hex digits do not follow"},
 		{"brackets in the query and the fragment", "http://g/x?q=a[0]#[1]", ""},
+		{"brackets in the query of a url with no path", "http://g?q=a[0]", ""},
+		{"an @ with no user before an IPv6 host", "http://@[::1]/x", ""},
+		{"a closing bracket at the end of a host name", "http://a]/x",
+			"the url holds [ or ] before its path, other than around the whole host"},
+		{"a closing bracket in a host name, before a port", "http://g]:80/x",
+			"the url holds [ or ] before its path, other than around the whole host"},
 		{"an IPv6 host", "http://[::1]/x", ""},
 		{"an IPv6 host with a port", "http://reader@[::1]:8080/x", ""},
 		{"a closing bracket in a host name", "http://a]b/x",
@@ -86,5 +94,19 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 				t.Errorf("CheckURL(%q) = %q, want %q", tc.url, got, tc.want)
 			}
 		})
+	}
+}
+
+// IsHex takes the digits and the letters a to f in either case, and no
+// character next to one of those ranges.
+func TestIsHex(t *testing.T) {
+	for c, want := range map[byte]bool{
+		'/': false, '0': true, '9': true, ':': false,
+		'@': false, 'A': true, 'F': true, 'G': false,
+		'`': false, 'a': true, 'f': true, 'g': false,
+	} {
+		if got := IsHex(c); got != want {
+			t.Errorf("IsHex(%q) = %t, want %t", c, got, want)
+		}
 	}
 }

@@ -885,14 +885,14 @@ func TestCheckResourceBulkOperations_LimitsTheBytesOfTheIDsTimesTheOperations(t 
 			}
 			want := ""
 			if tc.refused {
-				want = errTooManyIDBytes.Message
+				want = "The ids of the request take more than 1048576 bytes when each id is counted once for each operation"
 			}
 			v1 := "[" + strings.ReplaceAll(items, `{"id"`, `{"type":"ORDER","id"`) + "]"
-			if _, _, err := CheckResourceBulkOperations([]byte(v1)); reason(err) != want {
+			if _, _, err := CheckResourceBulkOperations([]byte(v1)); !strings.HasPrefix(reason(err), want) || tc.refused != (err != nil) {
 				t.Errorf("v1 error = %q, want %q", message(err), want)
 			}
 			v2 := `{"type":"ORDER","entries":[` + items + `]}`
-			if _, _, err := CheckResourceBulkOperationsV2([]byte(v2)); reason(err) != want {
+			if _, _, err := CheckResourceBulkOperationsV2([]byte(v2)); !strings.HasPrefix(reason(err), want) || tc.refused != (err != nil) {
 				t.Errorf("v2 error = %q, want %q", message(err), want)
 			}
 		})
