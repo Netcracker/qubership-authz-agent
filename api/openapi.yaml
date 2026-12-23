@@ -663,13 +663,13 @@ components:
   examples:
     UnreadableBody:
       summary: A body that is not one JSON value nested at most 10000 levels deep, or that holds a repeated key and invalid text together.
-      value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5." }
+      value: { "message": "The request body cannot be read. Send one JSON value, nested at most 10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \\u escape of an unpaired surrogate. The JSON reader stopped at byte offset 5 from the start of the decoded request body." }
     RepeatedKey:
       summary: A body whose only fault is a key that appears twice in one object.
-      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7." }
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 7 from the start of the decoded request body." }
     InvalidText:
       summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6." }
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 6 from the start of the decoded request body." }
     BadRequest:
       value: { "message": "bad request" }
     MissingType:
@@ -677,18 +677,18 @@ components:
       value: { "message": "The request 'type' cannot be empty" }
     RepeatedKeyInBulk:
       summary: A body whose only fault is a key that appears twice in one object.
-      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 8 in bulk item 0." }
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped in bulk item 0, at byte offset 8 from the start of the decoded request body." }
     InvalidTextInBulk:
       summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 7 in bulk item 0." }
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped in bulk item 0, at byte offset 7 from the start of the decoded request body." }
     DuplicateID:
       value: { "message": "Duplicate resource id in bulk request: resource ids must be unique" }
     RepeatedKeyInEntries:
       summary: A body whose only fault is a key that appears twice in one object.
-      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped at byte offset 19 in bulk item 0." }
+      value: { "message": "The request body repeats a key within one JSON object. Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent and the agent could decide about different resources. The JSON reader stopped in bulk item 0, at byte offset 19 from the start of the decoded request body." }
     InvalidTextInEntries:
       summary: A body whose only fault is invalid UTF-8 or a \u escape of an unpaired surrogate.
-      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped at byte offset 18 in bulk item 0." }
+      value: { "message": "The request body is not valid UTF-8, or it holds a \\u escape of an unpaired surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \\u escapes. The JSON reader stopped in bulk item 0, at byte offset 18 from the start of the decoded request body." }
   responses:
     InvalidResource:
       description: |

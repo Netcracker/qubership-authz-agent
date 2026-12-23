@@ -86,7 +86,7 @@ func malformedBody(raw []byte, items string) *RequestError {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw))
 	_, err := dec.ReadValue()
 	var offset int64
-	var index string
+	var item string
 	if err == nil {
 		rest := bytes.TrimLeft(raw[dec.InputOffset():], " \t\n\r")
 		if len(rest) == 0 {
@@ -97,7 +97,7 @@ func malformedBody(raw []byte, items string) *RequestError {
 		offset = fault.ByteOffset
 		if path, found := strings.CutPrefix(string(fault.JSONPointer), items); found && items != "" {
 			if name, _, _ := strings.Cut(path, "/"); name != "" && hasItemArray(raw, items) {
-				index = " in bulk item " + name
+				item = " in bulk item " + name + ","
 			}
 		}
 	}
@@ -109,8 +109,9 @@ func malformedBody(raw []byte, items string) *RequestError {
 		reason = errInvalidText
 	}
 	return &RequestError{
-		Message: reason.Message + " The JSON reader stopped at byte offset " + strconv.FormatInt(offset, 10) + index + ".",
-		Err:     reason,
+		Message: reason.Message + " The JSON reader stopped" + item + " at byte offset " +
+			strconv.FormatInt(offset, 10) + " from the start of the decoded request body.",
+		Err: reason,
 	}
 }
 

@@ -750,26 +750,32 @@ func TestArrayRefusesATextThatIsNotOneArray(t *testing.T) {
 }
 
 func TestTheJSONRefusalLocatesTheFirstFaultInTheDecodedBody(t *testing.T) {
+	// noItem is the item of a fault outside every bulk item
+	const noItem = -1
 	cases := []struct {
 		name          string
 		parse         func([]byte) *RequestError
 		before, after string
-		item          string
+		item          int
 	}{
-		{"a repeated key after a multibyte character", singleError, ` {"k":"☃",`, `"k":2}`, ""},
-		{"a repeated key in the second item", bulkError, ` [ {},{"k":1,`, `"k":2}]`, " in bulk item 1"},
-		{"a repeated key after two operations", operationsError, `[{"operations":["x","y"]},{"k":1,`, `"k":2}]`, " in bulk item 1"},
-		{"invalid text in the second item", bulkError, "[{}, \"", "\xff\"]", " in bulk item 1"},
-		{"an incomplete item", bulkError, `[{"k":1`, "", " in bulk item 0"},
-		{"a second value", singleError, `{}  `, `{}`, ""},
-		{"an unpaired surrogate in an entry", entriesError, `{"entries":[{},{"id":"`, `\ud800"}]}`, " in bulk item 1"},
-		{"a numeric key in an object", entriesError, `{"entries":{"2":{"a":1,`, `"a":2}}}`, ""},
-		{"an unrelated entries field", singleError, `{"entries":[{"a":1,`, `"a":2}]}`, ""},
+		{"a repeated key after a multibyte character", singleError, ` {"k":"☃",`, `"k":2}`, noItem},
+		{"a repeated key in the second item", bulkError, ` [ {},{"k":1,`, `"k":2}]`, 1},
+		{"a repeated key after two operations", operationsError, `[{"operations":["x","y"]},{"k":1,`, `"k":2}]`, 1},
+		{"invalid text in the second item", bulkError, "[{}, \"", "\xff\"]", 1},
+		{"an incomplete item", bulkError, `[{"k":1`, "", 0},
+		{"a second value", singleError, `{}  `, `{}`, noItem},
+		{"an unpaired surrogate in an entry", entriesError, `{"entries":[{},{"id":"`, `\ud800"}]}`, 1},
+		{"a numeric key in an object", entriesError, `{"entries":{"2":{"a":1,`, `"a":2}}}`, noItem},
+		{"an unrelated entries field", singleError, `{"entries":[{"a":1,`, `"a":2}]}`, noItem},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.parse([]byte(tc.before + tc.after))
-			suffix := fmt.Sprintf(" The JSON reader stopped at byte offset %d%s.", len(tc.before), tc.item)
+			at := fmt.Sprintf("at byte offset %d from the start of the decoded request body.", len(tc.before))
+			suffix := " The JSON reader stopped " + at
+			if tc.item != noItem {
+				suffix = fmt.Sprintf(" The JSON reader stopped in bulk item %d, %s", tc.item, at)
+			}
 			if err == nil || !strings.HasSuffix(err.Message, suffix) {
 				t.Errorf("refusal = %q, want suffix %q", message(err), suffix)
 			}
