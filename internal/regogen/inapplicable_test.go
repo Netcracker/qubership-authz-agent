@@ -329,22 +329,38 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 }
 
 // inappChanges names what differs from base, the request without the added
-// policies, in one, the request with one of them, and in three, with three.
-// The answer, the calls, the input, and the memory have to stay as they are
-// without the policy. The reads and the statuses have to be the same for one
-// policy as for three, since one more set may change how the rules over the
-// others are combined.
+// policies, in one, the request with one of them, and what differs from one in
+// three, with three of them. The answer, the calls, the input, and the memory
+// have to stay as they are without the policy. The reads and the statuses have
+// to be the same for one policy as for three, since one more set may change how
+// the rules over the others are combined.
 func inappChanges(base, one, three inappSeen) map[string]string {
-	out := map[string]string{}
-	if !slices.Equal(base.answers, one.answers) {
-		out["answer"] = fmt.Sprintf("%.300q, want %.300q", one.answers, base.answers)
+	out := inappDiffer(base, one)
+	for k, v := range inappDiffer(one, three) {
+		out[k+" of three"] = v
 	}
-	if !maps.Equal(base.calls, one.calls) {
-		out["calls"] = fmt.Sprintf("%v, want %v", one.calls, base.calls)
+	if three.work.reads > one.work.reads {
+		out["reads"] = fmt.Sprintf("%d with three added policies, want %d as with one", three.work.reads, one.work.reads)
+	}
+	if three.statuses > one.statuses {
+		out["statuses"] = fmt.Sprintf("%d with three added policies, want %d as with one", three.statuses, one.statuses)
+	}
+	return out
+}
+
+// inappDiffer names what an added policy may not change and is not the same in
+// got as in want.
+func inappDiffer(want, got inappSeen) map[string]string {
+	out := map[string]string{}
+	if !slices.Equal(want.answers, got.answers) {
+		out["answer"] = fmt.Sprintf("%.300q, want %.300q", got.answers, want.answers)
+	}
+	if !maps.Equal(want.calls, got.calls) {
+		out["calls"] = fmt.Sprintf("%v, want %v", got.calls, want.calls)
 	}
 	var fields []string
-	for i := range min(len(base.prepared), len(one.prepared)) {
-		was, is := base.prepared[i], one.prepared[i]
+	for i := range min(len(want.prepared), len(got.prepared)) {
+		was, is := want.prepared[i], got.prepared[i]
 		for _, k := range slices.Sorted(mapKeys(is)) {
 			if w, ok := was[k]; !ok || w != is[k] {
 				fields = append(fields, fmt.Sprintf("item %d: %s = %.120s, want %.120q", i, k, is[k], w))
@@ -356,17 +372,14 @@ func inappChanges(base, one, three inappSeen) map[string]string {
 			}
 		}
 	}
+	if len(want.prepared) != len(got.prepared) {
+		fields = append(fields, fmt.Sprintf("%d inputs, want %d", len(got.prepared), len(want.prepared)))
+	}
 	if len(fields) > 0 {
 		out["input"] = strings.Join(fields, "; ")
 	}
-	if base.budget != one.budget && len(out) == 0 {
-		out["memory"] = fmt.Sprintf("%d bytes left, want %d", one.budget, base.budget)
-	}
-	if three.work.reads > one.work.reads {
-		out["reads"] = fmt.Sprintf("%d with three added policies, want %d as with one", three.work.reads, one.work.reads)
-	}
-	if three.statuses > one.statuses {
-		out["statuses"] = fmt.Sprintf("%d with three added policies, want %d as with one", three.statuses, one.statuses)
+	if want.budget != got.budget {
+		out["memory"] = fmt.Sprintf("%d bytes left, want %d", got.budget, want.budget)
 	}
 	return out
 }
@@ -656,13 +669,21 @@ var inappKnown = map[string]string{
 	"check | input | a target of its own":                    "the fields of an operand two policies compare come from the comparisons of both",
 	"check | input | a target with AND or OR":                "the fields of an operand two policies compare come from the comparisons of both",
 	"check | input | the target of each policy of a set":     "the target of the set is read although no policy under it applies",
-	"check | reads | a target with AND or OR":                "the rule over the other operands of the target is evaluated before the test of the type",
+	"bulk | input | a target of its own":                     "the fields of an operand two policies compare come from the comparisons of both",
+	"bulk | input | a target with AND or OR":                 "the fields of an operand two policies compare come from the comparisons of both",
+	"bulk | input | the target of each policy of a set":      "the target of the set is read although no policy under it applies",
+	"bulk | calls of three | a target with AND or OR":        "the rule over the other operands of the target calls the source before the test of the type",
+	"bulk | memory of three | a target with AND or OR":       "the call takes memory for its answer",
+	"bulk | reads | a target with AND or OR":                 "the rule over the other operands of the target is evaluated before the test of the type",
 	"check | reads | the target of each policy of a set":     "the target of the set is evaluated although no policy under it applies",
+	"bulk | reads | the target of each policy of a set":      "the target of the set is evaluated although no policy under it applies",
 	"filter | answer | the target of each policy of a set":   "the source in the target of the set is prepared, and its missing ${resource.id} counts as a failure",
 	"filter | input | a target of its own":                   "the fields of an operand two policies compare come from the comparisons of both",
 	"filter | input | a target with AND or OR":               "the fields of an operand two policies compare come from the comparisons of both",
 	"filter | input | the target of an iterate":              "the fields of a value of a pass come from the comparisons of every iterate",
 	"filter | input | the target of each policy of a set":    "the target of the set is read although no policy under it applies",
+	"filter | memory | a target of its own":                  "the fields of a value of a pass come from the comparisons of both policies",
+	"filter | memory | the target of an iterate":             "the fields of a value of a pass come from the comparisons of every iterate",
 	"filter | reads | a target of its own":                   "the state of each excluded part of an iterate is evaluated once per pass",
 	"filter | reads | a target with AND or OR":               "the status of the excluded set is evaluated",
 	"filter | reads | the target of an iterate":              "the status of the excluded iterate tests the passes before the type",
@@ -722,7 +743,7 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 				for i := w; i < len(cases); i += workers {
 					c := cases[i]
 					for change, detail := range inappCompare(t, c.base, c.one, c.three, c.request) {
-						key := strings.Replace(change, inappBulk, inappCheck, 1) + " | " + c.group
+						key := change + " | " + c.group
 						text := "without:\n" + strings.Join(c.base, "\n") + "\nwith:\n" + strings.Join(c.one, "\n")
 						mu.Lock()
 						was, ok := found[key]
@@ -767,20 +788,59 @@ func inappBeside(condition string) []string {
 		inappSet("s2", inappDoc, inappDO, inappPolicy("p2", "resource.a == 'q'", inappDUP, inappRule("r2", "true", condition, "ALLOW")))}
 }
 
-// inappReportedKnown lists the rows of
-// TestAnExcludedSetLeavesARequestUnchanged that fail today.
+// inappReportedKnown lists what the rows of
+// TestAnExcludedSetLeavesARequestUnchanged change today, by the row, the
+// request, and what changes.
 var inappReportedKnown = map[string]string{
-	"the type on a policy, a source in the target of its set":           "the target of the set calls the source, and the filter answers a status for the set and the policy",
-	"a list of types on a policy, a source in the target of its set":    "the target of the set calls the source, and the filter answers a status for the set and the policy",
-	"a target that never holds on an iterate":                           "the scope is called for a set the generator leaves out",
-	"a target that never holds on a set, a source in its rule":          "the source is prepared for a set the generator leaves out",
-	"a target that never holds on a policy, a source in its rule":       "the source is prepared for a policy the generator leaves out",
-	"the type, a subset the decision does not depend on":                "the index of the subset is built for a comparison no rule makes",
-	"the type, a list the decision does not depend on":                  "the key is built for a comparison no rule makes",
-	"the type beside two attributes, a source in the rule":              "the rule of the policy calls the source before the target tests the type",
-	"the operation beside two attributes, a source in the rule":         "the rule of the policy calls the source before the target tests the operation",
-	"the type beside an attribute":                                      "the filter answers a status for the set",
-	"an access check over an attribute, beside a pattern with an error": "the attribute is read for a policy the generator replaces by a denial",
+	"the type on a policy, a source in the target of its set | check | calls":            "the target of the set calls the source",
+	"the type on a policy, a source in the target of its set | check | memory":           "the call takes memory for its answer",
+	"the type on a policy, a source in the target of its set | bulk | calls":             "the target of the set calls the source",
+	"the type on a policy, a source in the target of its set | bulk | memory":            "the call takes memory for its answer",
+	"the type on a policy, a source in the target of its set | filter | statuses":        "the filter answers a status for the set and the policy",
+	"a list of types on a policy, a source in the target of its set | check | calls":     "the target of the set calls the source",
+	"a list of types on a policy, a source in the target of its set | check | memory":    "the call takes memory for its answer",
+	"a list of types on a policy, a source in the target of its set | bulk | calls":      "the target of the set calls the source",
+	"a list of types on a policy, a source in the target of its set | bulk | memory":     "the call takes memory for its answer",
+	"a list of types on a policy, a source in the target of its set | filter | statuses": "the filter answers a status for the set and the policy",
+	"a target that never holds on an iterate | check | calls":                            "the scope is called for a set the generator leaves out",
+	"a target that never holds on an iterate | check | input":                            "the passes are prepared for a set the generator leaves out",
+	"a target that never holds on an iterate | check | memory":                           "the call takes memory for its answer",
+	"a target that never holds on an iterate | bulk | calls":                             "the scope is called for a set the generator leaves out",
+	"a target that never holds on an iterate | bulk | input":                             "the passes are prepared for a set the generator leaves out",
+	"a target that never holds on an iterate | bulk | memory":                            "the call takes memory for its answer",
+	"a target that never holds on an iterate | filter | calls":                           "the scope is called for a set the generator leaves out",
+	"a target that never holds on an iterate | filter | input":                           "the passes are prepared for a set the generator leaves out",
+	"a target that never holds on an iterate | filter | memory":                          "the call takes memory for its answer",
+	"a target that never holds on a set, a source in its rule | check | input":           "the source is prepared for a set the generator leaves out",
+	"a target that never holds on a set, a source in its rule | bulk | input":            "the source is prepared for a set the generator leaves out",
+	"a target that never holds on a set, a source in its rule | filter | input":          "the source is prepared for a set the generator leaves out",
+	"a target that never holds on a policy, a source in its rule | check | input":        "the source is prepared for a policy the generator leaves out",
+	"a target that never holds on a policy, a source in its rule | bulk | input":         "the source is prepared for a policy the generator leaves out",
+	"a target that never holds on a policy, a source in its rule | filter | input":       "the source is prepared for a policy the generator leaves out",
+	"a target that never holds on a policy, a source in its rule | filter | statuses":    "the filter answers a status for each policy the generator leaves out",
+	"the type, a subset the decision does not depend on | check | input":                 "the index of the subset is built for a comparison no rule makes",
+	"the type, a subset the decision does not depend on | bulk | input":                  "the index of the subset is built for a comparison no rule makes",
+	"the type, a list the decision does not depend on | check | input":                   "the key is built for a comparison no rule makes",
+	"the type, a list the decision does not depend on | bulk | input":                    "the key is built for a comparison no rule makes",
+	"the type beside two attributes, a source in the rule | check | calls":               "the rule of the policy calls the source before the target tests the type",
+	"the type beside two attributes, a source in the rule | check | memory":              "the call takes memory for its answer",
+	"the type beside two attributes, a source in the rule | bulk | calls":                "the rule of the policy calls the source before the target tests the type",
+	"the type beside two attributes, a source in the rule | bulk | memory":               "the call takes memory for its answer",
+	"the type beside two attributes, a source in the rule | filter | statuses":           "the filter answers a status for the set",
+	"the operation beside two attributes, a source in the rule | check | calls":          "the rule of the policy calls the source before the target tests the operation",
+	"the operation beside two attributes, a source in the rule | check | memory":         "the call takes memory for its answer",
+	"the operation beside two attributes, a source in the rule | bulk | calls":           "the rule of the policy calls the source before the target tests the operation",
+	"the operation beside two attributes, a source in the rule | bulk | memory":          "the call takes memory for its answer",
+	"the operation beside two attributes, a source in the rule | filter | statuses":      "the filter answers a status for the set",
+	"the type beside an attribute | filter | statuses":                                   "the filter answers a status for the set",
+	"an access check over an attribute, beside a pattern with an error | check | answer": "the attribute is read for a policy the generator replaces by a denial",
+	"an access check over an attribute, beside a pattern with an error | check | calls":  "the attribute fails the request before the scope is read",
+	"an access check over an attribute, beside a pattern with an error | check | input":  "the attribute fails the request before an input is ready",
+	"an access check over an attribute, beside a pattern with an error | check | memory": "the attribute fails the request before the scope is read",
+	"an access check over an attribute, beside a pattern with an error | bulk | answer":  "the attribute is read for a policy the generator replaces by a denial",
+	"an access check over an attribute, beside a pattern with an error | bulk | calls":   "the attribute fails the request before the scope is read",
+	"an access check over an attribute, beside a pattern with an error | bulk | input":   "the attribute fails the request before an input is ready",
+	"an access check over an attribute, beside a pattern with an error | bulk | memory":  "the attribute fails the request before the scope is read",
 }
 
 func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
@@ -869,7 +929,7 @@ func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 			maps.Copy(changes, inappCompare(t, tc.sets(0), tc.sets(1), tc.sets(3), inappRequest{claims: inappClaims, items: items}))
 		}
 		for _, k := range slices.Sorted(mapKeys(changes)) {
-			seen[tc.name] = append(seen[tc.name], k+": "+changes[k])
+			seen[tc.name+" | "+k] = []string{changes[k]}
 		}
 	}
 	checkKnown(t, "inappReportedKnown", inappReportedKnown, seen)
