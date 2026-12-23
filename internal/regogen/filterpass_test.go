@@ -93,7 +93,8 @@ func iterateAnswer(t *testing.T, policies string, passes int) (*Statuses, Filter
 
 // The module answers a target or a condition under an iterate once per pass
 // only where its clauses read the pass; one that reads only the subject has
-// the same status in every pass and is answered once.
+// the same status in every pass and is answered once. A condition false in
+// every pass gets no status.
 func TestTheModuleAnswersAStatusPerPassOnlyWhereItReadsThePass(t *testing.T) {
 	for _, tt := range []struct {
 		condition string
@@ -103,15 +104,15 @@ func TestTheModuleAnswersAStatusPerPassOnlyWhereItReadsThePass(t *testing.T) {
 		{"subject.id != 'x'", false, FilterAllow},
 		{"subject.id == 'x'", false, FilterDeny},
 		{"subject.permissionScope.k == 'v1'", true, FilterAllow},
-		{"subject.permissionScope.k == 'v9'", true, FilterDeny},
+		{"subject.permissionScope.k == 'v9'", false, FilterDeny},
 	} {
 		t.Run(tt.condition, func(t *testing.T) {
 			st, fa := iterateStatuses(t, tt.condition, 3)
 			if fa.Result != tt.want {
 				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tt.want)
 			}
-			if got := len(st.tp)+len(st.fp) > 0; got != tt.perPass {
-				t.Errorf("statuses answered per pass: tp %v, fp %v; want some: %v", st.tp, st.fp, tt.perPass)
+			if got := len(st.tp)+len(st.nfp) > 0; got != tt.perPass {
+				t.Errorf("statuses answered per pass: tp %v, nfp %v; want some: %v", st.tp, st.nfp, tt.perPass)
 			}
 		})
 	}
@@ -151,8 +152,8 @@ func TestTheModuleAnswersNoStatusUnderAnIterateForASubjectWithNoPass(t *testing.
 			if passes > 0 {
 				want = map[string]bool{"set_s.t": true, "set_s_p1.t": true, "set_s_p1_r1.t": true, "set_s_p1_r1.c": true}
 			}
-			if !maps.Equal(st.t, want) || len(st.f) > 0 {
-				t.Errorf("statuses: t %v, f %v; want t %v, f empty", st.t, st.f, want)
+			if !maps.Equal(st.t, want) || len(st.nf) > 0 {
+				t.Errorf("statuses: t %v, nf %v; want t %v, nf empty", st.t, st.nf, want)
 			}
 		})
 	}

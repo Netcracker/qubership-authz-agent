@@ -682,7 +682,6 @@ var inappKnown = map[string]string{
 	"filter | memory | the target of an iterate":             "the fields of a value of a pass come from the comparisons of every iterate",
 	"filter | reads | a target with AND or OR":               "the status of the excluded set is evaluated",
 	"filter | reads | the target of each policy of a set":    "the status of each excluded policy is evaluated",
-	"filter | statuses | a target with AND or OR":            "the filter answers a status for the excluded set",
 	"filter | statuses | the target of each policy of a set": "the filter answers a status for each excluded policy",
 }
 
@@ -808,9 +807,6 @@ var inappReportedKnown = map[string]string{
 	"the type, a subset the decision does not depend on | bulk | input":                  "the index of the subset is built for a comparison no rule makes",
 	"the type, a list the decision does not depend on | check | input":                   "the key is built for a comparison no rule makes",
 	"the type, a list the decision does not depend on | bulk | input":                    "the key is built for a comparison no rule makes",
-	"the type beside two attributes, a source in the rule | filter | statuses":           "the filter answers a status for the set",
-	"the operation beside two attributes, a source in the rule | filter | statuses":      "the filter answers a status for the set",
-	"the type beside an attribute | filter | statuses":                                   "the filter answers a status for the set",
 	"an access check over an attribute, beside a pattern with an error | check | answer": "the attribute is read for a policy the generator replaces by a denial",
 	"an access check over an attribute, beside a pattern with an error | check | calls":  "the attribute fails the request before the scope is read",
 	"an access check over an attribute, beside a pattern with an error | check | input":  "the attribute fails the request before an input is ready",

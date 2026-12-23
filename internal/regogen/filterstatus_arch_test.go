@@ -24,17 +24,17 @@ import (
 	"testing"
 )
 
-// The module answers a key in t and f or, where its clauses read the pass, in
-// tp and fp, so only filterEval.inT and filterEval.inF, which ask
+// The module answers a key in t and nf or, where its clauses read the pass, in
+// tp and nfp, so only filterEval.inT and filterEval.inNF, which ask
 // Module.filter.perPass which of the two holds it, read the sets of
 // [Statuses] once ReadStatuses has filled them. A read elsewhere would look
-// in the set the key is not in. A new reader calls inT or inF.
-func TestOnlyInTAndInFReadTheSetsOfTheStatuses(t *testing.T) {
+// in the set the key is not in. A new reader calls inT or inNF.
+func TestOnlyInTAndInNFReadTheSetsOfTheStatuses(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	readers := []string{"inT", "inF", "ReadStatuses"}
+	readers := []string{"inT", "inNF", "ReadStatuses"}
 	fset := gotoken.NewFileSet()
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
@@ -51,10 +51,10 @@ func TestOnlyInTAndInFReadTheSetsOfTheStatuses(t *testing.T) {
 			}
 			ast.Inspect(fn, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
-				if !ok || !slices.Contains([]string{"t", "f", "tp", "fp"}, sel.Sel.Name) || !isStatuses(sel.X) {
+				if !ok || !slices.Contains([]string{"t", "nf", "tp", "nfp"}, sel.Sel.Name) || !isStatuses(sel.X) {
 					return true
 				}
-				t.Errorf("%s: %s reads st.%s; read a status with filterEval.inT or filterEval.inF",
+				t.Errorf("%s: %s reads st.%s; read a status with filterEval.inT or filterEval.inNF",
 					fset.Position(sel.Pos()), fn.Name.Name, sel.Sel.Name)
 				return true
 			})

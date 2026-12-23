@@ -117,7 +117,7 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 		return &Module{Stats: g.stats}, err
 	}
 	g.filter = true
-	fg := &filterGen{g: g, t: map[string]dnf{}, f: map[string]dnf{}}
+	fg := &filterGen{g: g, t: map[string]dnf{}, nf: map[string]dnf{}}
 	fg.templates = templates{}
 	plan := &filterPlan{approx: opt.FirstApproximation}
 	labels := newSetLabels(tree)
@@ -154,10 +154,10 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	return m, nil
 }
 
-// filterGen collects the clauses of each status: t and f by key, in order.
+// filterGen collects the clauses of each status: t and nf by key, in order.
 type filterGen struct {
 	g     *gen
-	t, f  map[string]dnf
+	t, nf map[string]dnf
 	order []string
 	// inIterate marks the keys recorded inside an iterate.
 	inIterate map[string]bool
@@ -165,7 +165,7 @@ type filterGen struct {
 }
 
 // status records the clauses where condition c, under the ancestors' targets
-// prefix, is true and, for a three-valued one, false.
+// prefix, is true and, for a three-valued one, not false.
 func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 	if c.isTrue != nil {
 		return status{konst: *c.isTrue && !prefix.isFalse()}
@@ -174,7 +174,7 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 	s := status{key: key, three: c.three, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
 	fg.record(key, g.product(prefix, c.T()))
 	if c.three {
-		fg.f[key] = g.product(prefix, c.F())
+		fg.nf[key] = g.product(prefix, c.notF())
 	}
 	return s
 }
@@ -349,8 +349,8 @@ func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 	g := fg.g
 	var b strings.Builder
 	b.WriteString("package " + pkg + "\n\n")
-	b.WriteString("st := {\"t\": t, \"f\": f, \"tp\": tp, \"fp\": fp}\n\n")
-	for _, set := range []string{"t", "f", "tp", "fp"} {
+	b.WriteString("st := {\"t\": t, \"nf\": nf, \"tp\": tp, \"nfp\": nfp}\n\n")
+	for _, set := range []string{"t", "nf", "tp", "nfp"} {
 		b.WriteString(set + " contains \"\" if false\n")
 	}
 	type head struct {
@@ -362,8 +362,8 @@ func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 	var clauses []*dnf
 	for _, key := range fg.order {
 		hs := []*head{{set: "t", key: key, clauses: fg.t[key]}}
-		if d, ok := fg.f[key]; ok {
-			hs = append(hs, &head{set: "f", key: key, clauses: d})
+		if d, ok := fg.nf[key]; ok {
+			hs = append(hs, &head{set: "nf", key: key, clauses: d})
 		}
 		for _, h := range hs {
 			heads, all, clauses = append(heads, h), append(all, h.clauses...), append(clauses, &h.clauses)
@@ -429,21 +429,21 @@ func FilterQuery(pkg string) string { return "data." + pkg + ".st" }
 // one of four sets:
 //
 //	t    the keys of the targets and conditions that are true
-//	f    the keys of the three-valued ones that are false
+//	nf   the keys of the three-valued ones that are true or unknown
 //	tp   [key, i]: true in pass i of an iterate
-//	fp   [key, i]: false in pass i
+//	nfp  [key, i]: true or unknown in pass i
 //
-// tp and fp hold only the keys whose clauses read the pass; a key inside an
-// iterate that reads none has one value in every pass and is in t or f. A
+// tp and nfp hold only the keys whose clauses read the pass; a key inside an
+// iterate that reads none has one value in every pass and is in t or nf. A
 // key is in t only where no target of its ancestors is false, which lets the
 // rule index of OPA skip the subtrees of other resource types. Below a target
 // that is unknown the keys are still answered, so Go can tell whether the
 // node denies some row where its target holds. Go reads a status only below
-// ancestors whose targets are not false. A two-valued status that is not in t
-// is false; a three-valued one in neither set is unknown.
+// ancestors whose targets are not false. A status in neither set is false, so
+// a node the request excludes writes nothing.
 type Statuses struct {
-	t, f   map[string]bool
-	tp, fp map[passKey]bool
+	t, nf   map[string]bool
+	tp, nfp map[passKey]bool
 }
 
 type passKey struct {
@@ -458,8 +458,8 @@ func ReadStatuses(v any) (*Statuses, error) {
 	if !ok {
 		return nil, fmt.Errorf("filter statuses: %T is not an object", v)
 	}
-	st := &Statuses{t: map[string]bool{}, f: map[string]bool{}, tp: map[passKey]bool{}, fp: map[passKey]bool{}}
-	for name, set := range map[string]map[string]bool{"t": st.t, "f": st.f} {
+	st := &Statuses{t: map[string]bool{}, nf: map[string]bool{}, tp: map[passKey]bool{}, nfp: map[passKey]bool{}}
+	for name, set := range map[string]map[string]bool{"t": st.t, "nf": st.nf} {
 		l, ok := o[name].([]any)
 		if !ok {
 			return nil, fmt.Errorf("filter statuses: %s is not a set", name)
@@ -472,7 +472,7 @@ func ReadStatuses(v any) (*Statuses, error) {
 			set[key] = true
 		}
 	}
-	for name, set := range map[string]map[passKey]bool{"tp": st.tp, "fp": st.fp} {
+	for name, set := range map[string]map[passKey]bool{"tp": st.tp, "nfp": st.nfp} {
 		l, ok := o[name].([]any)
 		if !ok {
 			return nil, fmt.Errorf("filter statuses: %s is not a set", name)
@@ -567,7 +567,7 @@ func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 			ls := leafStatus{row: l.row, key: k, three: l.threeValued, fails: !l.failed.isFalse()}
 			fg.record(k, fg.g.product(prefix, l.t))
 			if l.threeValued {
-				fg.f[k] = fg.g.product(prefix, l.f)
+				fg.nf[k] = fg.g.product(prefix, fg.g.refRule(l.f, prefixRailF, true))
 			}
 			if ls.fails {
 				fg.record(k+"e", fg.g.product(prefix, l.failed))
@@ -596,7 +596,7 @@ func (fg *filterGen) record(key string, d dnf) {
 func (fg *filterGen) passKeys() map[string]bool {
 	out := map[string]bool{}
 	for key := range fg.inIterate {
-		if fg.g.readsPass(fg.t[key]) || fg.g.readsPass(fg.f[key]) {
+		if fg.g.readsPass(fg.t[key]) || fg.g.readsPass(fg.nf[key]) {
 			out[key] = true
 		}
 	}

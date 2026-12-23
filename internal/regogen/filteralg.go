@@ -177,11 +177,10 @@ func (e *filterEval) status(s status, pass int) tri {
 		}
 		return tri{}
 	}
-	t, f := e.inT(s.key, pass), e.inF(s.key, pass)
 	switch {
-	case t:
+	case e.inT(s.key, pass):
 		return tri{v: 1}
-	case f || !s.three:
+	case !s.three || !e.inNF(s.key, pass):
 		return tri{}
 	}
 	return tri{v: -1}
@@ -228,12 +227,13 @@ func (e *filterEval) inT(key string, pass int) bool {
 	return e.st.t[key]
 }
 
-// inF reports whether key is false in pass, as inT does for true.
-func (e *filterEval) inF(key string, pass int) bool {
+// inNF reports whether the three-valued key is not false in pass, as inT does
+// for true.
+func (e *filterEval) inNF(key string, pass int) bool {
 	if e.m.filter.perPass[key] {
-		return e.st.fp[passKey{key, pass}]
+		return e.st.nfp[passKey{key, pass}]
 	}
-	return e.st.f[key]
+	return e.st.nf[key]
 }
 
 // rows is the condition s on the rows by Kleene's logic: a leaf over the
@@ -254,7 +254,7 @@ func (e *filterEval) rows(s status, pass int) (acc rowsVal, opaque bool) {
 				v.t = rowsDepend
 			case e.inT(l.key, pass):
 				v.t = rowsTrue
-			case l.three && !e.inF(l.key, pass):
+			case l.three && e.inNF(l.key, pass):
 				v.u, opaque = rowsTrue, true
 			}
 			if j == 0 {
