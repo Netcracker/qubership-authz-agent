@@ -613,20 +613,26 @@ func text(raw json.RawMessage) string {
 	return s
 }
 
-// uniqueIDs refuses a bulk request whose entries share an id. Ids compare
-// as written, so 1 and "1" are different ids; absent and null ids are not
-// compared.
+// uniqueIDs refuses a bulk request whose entries share an id. Two ids are
+// the same when the response would name them with the same [text] and both
+// are strings or both are not: "a" and "\u0061" are one id, and 1 and "1"
+// are two. Absent and null ids are not compared.
 func uniqueIDs(ids []json.RawMessage) *RequestError {
-	seen := map[string]bool{}
+	type id struct {
+		text   string
+		quoted bool
+	}
+	seen := map[id]bool{}
 	for _, raw := range ids {
 		s := string(bytes.TrimSpace(raw))
 		if s == "" || s == "null" {
 			continue
 		}
-		if seen[s] {
+		k := id{text(raw), strings.HasPrefix(s, `"`)}
+		if seen[k] {
 			return errDuplicateID
 		}
-		seen[s] = true
+		seen[k] = true
 	}
 	return nil
 }

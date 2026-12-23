@@ -796,3 +796,58 @@ func entriesError(raw []byte) *RequestError {
 	_, _, err := CheckResourceBulkOperationsV2(raw)
 	return err
 }
+
+func TestBulkRefusesIDsThatNameTheSameString(t *testing.T) {
+	routes := []struct {
+		name string
+		body func(a, b string) error
+	}{
+		{"bulk", func(a, b string) error {
+			_, _, err := CheckResourceBulk([]byte(`[{"id":` + a + `,"type":"T","operation":"R"},{"id":` + b +
+				`,"type":"T","operation":"R"}]`))
+			return errorOf(err)
+		}},
+		{"v1 bulk/operations", func(a, b string) error {
+			_, _, err := CheckResourceBulkOperations([]byte(`[{"id":` + a + `,"type":"T","operations":["R"]},{"id":` + b +
+				`,"type":"T","operations":["R"]}]`))
+			return errorOf(err)
+		}},
+		{"v2 bulk/operations", func(a, b string) error {
+			_, _, err := CheckResourceBulkOperationsV2([]byte(`{"type":"T","entries":[{"id":` + a +
+				`,"operations":["R"]},{"id":` + b + `,"operations":["R"]}]}`))
+			return errorOf(err)
+		}},
+	}
+	for _, tc := range []struct {
+		name, a, b string
+		duplicate  bool
+	}{
+		{"a unicode escape", `"a"`, `"\u0061"`, true},
+		{"an escaped solidus", `"a/b"`, `"a\/b"`, true},
+		{"an empty string twice", `""`, `""`, true},
+		{"a number and the string of its digits", `1`, `"1"`, false},
+		{"an object and the string of its text", `{}`, `"{}"`, false},
+		{"two null ids", `null`, `null`, false},
+	} {
+		for _, route := range routes {
+			t.Run(tc.name+" on "+route.name, func(t *testing.T) {
+				err := route.body(tc.a, tc.b)
+				var want error
+				if tc.duplicate {
+					want = errDuplicateID
+				}
+				if !errors.Is(err, want) || (want == nil && err != nil) {
+					t.Errorf("ids %s and %s: error = %v, want %v", tc.a, tc.b, err, want)
+				}
+			})
+		}
+	}
+}
+
+// errorOf is err as an error, nil for a nil err.
+func errorOf(err *RequestError) error {
+	if err == nil {
+		return nil
+	}
+	return err
+}
