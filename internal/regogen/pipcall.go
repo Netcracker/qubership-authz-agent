@@ -29,7 +29,6 @@ import (
 
 	"authz-agent/internal/jsonpath"
 	"authz-agent/internal/jsonvalue"
-	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
@@ -414,7 +413,7 @@ const urlPlaceholder = "subject.id"
 //   - the url before ${subject.id} holds a % that two hex digits do not
 //     follow ([regobuiltins.OpenEscapes]): right before the placeholder, a
 //     value put in would complete the escape;
-//   - ${subject.id} has no value, or a value [urlValueError] refuses;
+//   - ${subject.id} has no value, or a value [subjectIDText] refuses;
 //   - [regobuiltins.CheckURL] refuses the url built.
 //
 // The error names the placeholder, or the first character of the value it
@@ -449,8 +448,8 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		if v == nil {
 			return "", fmt.Errorf("%s has no value to put in the url", m)
 		}
-		s := valueText(v)
-		if err := urlValueError(s); err != nil {
+		s, err := subjectIDText(v)
+		if err != nil {
 			return "", fmt.Errorf("the value of %s %w", m, err)
 		}
 		b.WriteString(s)
@@ -461,6 +460,18 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 		return "", err
 	}
 	return s, nil
+}
+
+// subjectIDText returns the text that the value v of subject.id puts into a
+// url, or why none does: v is not a string, or [urlValueError] refuses it.
+// ADR-0098 R16 and R18 ask for a string, so the number 7 is refused where
+// the string "7" is not.
+func subjectIDText(v jsonvalue.Value) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", errors.New("is not a string")
+	}
+	return s, urlValueError(s)
 }
 
 // urlValueError returns why the text s of a value does not go into a url,
@@ -512,14 +523,6 @@ func urlPathStart(url string) int {
 var ownHeaders = map[string]bool{"authorization": true, "tenant": true, "x-request-id": true,
 	"accept-encoding": true, "te": true}
 
-// valueText is the text a value of a placeholder puts into a url.
-func valueText(v jsonvalue.Value) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return legacyvalue.Text(v)
-}
-
 func mapsKeys(m map[string]string) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		for k := range m {
@@ -545,7 +548,7 @@ func tenantHeaders(req *Request) ast.Object {
 // with [tenantHeaders], of the url that joins base, before, the subject.id
 // of req, as written, and after. Without base or a subject.id
 // value ([noValue] gives formFail for every state without one, ADR-0098 R18),
-// it returns a [stateCall] of state ERROR. An id that [urlValueError] refuses,
+// it returns a [stateCall] of state ERROR. An id that [subjectIDText] refuses,
 // as it does for a placeholder in the url of a PIP, gives a [refusedCall], so
 // the refusal counts under the outcome url.
 func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
@@ -553,8 +556,8 @@ func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 	if base == "" || noValue(nvSubjectScalar, id.State, inPath) != formValue {
 		return stateCall(pip, spectables.StateError)
 	}
-	seg := valueText(id.Value)
-	if err := urlValueError(seg); err != nil {
+	seg, err := subjectIDText(id.Value)
+	if err != nil {
 		return refusedCall(pip, "subject.id "+err.Error(), regobuiltins.CallDigest(base, jsonvalue.Encode(id.Value)))
 	}
 	url, err := subjectURL(base, before, seg, after)

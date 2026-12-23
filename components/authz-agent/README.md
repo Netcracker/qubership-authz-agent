@@ -188,16 +188,16 @@ answer.
 ### The url of a PIP
 
 The `url` of a GENERAL or FILTERED PIP may hold one placeholder, `${subject.id}`, in its path or its query. Its value
-goes into the url as written, and it may hold only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and `~`, and
-may not be empty, `.`, or `..`. For any other value the agent makes no call and the source fails. A warning names the
-PIP, its tenant by ID and, for an invalid character, the first character it refused.
+goes into the url as written. It has to be a string of the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, and `~`
+that is not empty, `.`, or `..`; a number or a boolean is refused. For any other value the agent makes no call and the
+source fails. A warning names the PIP, its tenant by ID and, for an invalid character, the first character it refused.
 
 ```text
 PIP "subject.g" of tenant "default": call not made (the value of ${subject.id} holds "?", which a value in a url may not hold), so the PIP fails
 ```
 
 The agent warns once for each PIP and kind of reason, whatever character it names. The permission scope and
-entitlements services hold the subject ID in their path to the same characters, and count a URL refusal for a supplied
+entitlements services hold the subject ID in their path to the same rule, and count a URL refusal for a supplied
 ID the agent refuses. An absent or null ID makes no call and counts no URL refusal.
 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,

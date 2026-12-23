@@ -687,6 +687,32 @@ func TestCallURL_NamesThePlaceholderOrTheCharacterItRefuses(t *testing.T) {
 	}
 }
 
+// A value of subject.id that is not a string gets no call, though its text
+// would pass.
+func TestCallURL_TakesAStringAlone(t *testing.T) {
+	const notString = "the value of ${subject.id} is not a string"
+	for _, tc := range []struct {
+		name string
+		id   string
+		want string
+	}{
+		{"the number 7", `7`, notString},
+		{"the boolean true", `true`, notString},
+		{"the string 7", `"7"`, "http://g/u/7"},
+		{"the string true", `"true"`, "http://g/u/true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := callURL("http://g/u/${subject.id}", func(string) jsonvalue.Value { return mustDecode(t, tc.id) })
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tc.want {
+				t.Errorf("callURL with ${subject.id} = %s: %q, want %q", tc.id, got, tc.want)
+			}
+		})
+	}
+}
+
 // A placeholder in the path or the query of a url whose fragment follows it
 // gets its value: the fragment refuses only a placeholder inside it.
 func TestCallURL_PutsTheValueBeforeTheFragment(t *testing.T) {

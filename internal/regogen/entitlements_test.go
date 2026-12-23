@@ -113,8 +113,14 @@ func TestEntCall_GetsForTheSubjectOrMakesNoCall(t *testing.T) {
 			}
 		})
 	}
+	for _, v := range []string{`"7"`, `"true"`} {
+		req := Request{Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", v)}}
+		if _, noCall, err := callState(entCall(&req)); err != nil || noCall {
+			t.Errorf("entCall of subject.id %s makes no call (%v), want one", v, err)
+		}
+	}
 	noCall := []Request{{Values: id}, {Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: {State: "NULL"}}}}
-	for _, v := range []string{`""`, `".."`, `"."`, `[]`, `"a/b"`, `"a?b"`, `"a#b"`, `"a b"`, `"a:b"`} {
+	for _, v := range []string{`7`, `true`, `""`, `".."`, `"."`, `[]`, `"a/b"`, `"a?b"`, `"a#b"`, `"a b"`, `"a:b"`} {
 		noCall = append(noCall, Request{Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", v)}})
 	}
 	for _, req := range noCall {
