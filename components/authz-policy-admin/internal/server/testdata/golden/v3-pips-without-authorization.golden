@@ -1,5 +1,6 @@
 HTTP 401
-Content-Type: text/plain; charset=utf-8
-X-Content-Type-Options: nosniff
+Content-Length: 54
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-{"error":"missing Authorization header"}
+{"message":"missing Authorization header","errors":[]}

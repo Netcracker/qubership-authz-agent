@@ -1,4 +1,6 @@
 HTTP 200
+Content-Length: 4
 Content-Type: text/plain; charset=utf-8
+X-Request-Id: <id>
 
 acme

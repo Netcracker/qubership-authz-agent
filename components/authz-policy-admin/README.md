@@ -35,6 +35,10 @@ PUT  /access/v1/simplifiedPolicies/domainPIPs/{domainName}
 PUT body for policies: a JSON array of simplified-policy objects.
 PUT body for PIPs:     a JSON array of simplified-PIP objects.
 
+A PUT body is at most 10 MiB and is read as sent, with no `Content-Encoding`.
+Every error answers a JSON object with a `message` and an `errors` array, with
+the exceptions that [`api/openapi.yaml`](api/openapi.yaml) names.
+
 The API is **unauthenticated**.  Deploy `authz-policy-admin` only in
 development and test namespaces, never in a namespace that is reachable by
 untrusted callers.
@@ -96,8 +100,9 @@ GET  /prometheus   metrics in the Prometheus text format
 
 The Helm chart probes `/health` for startup and liveness and `/ready` for
 readiness, and the Docker Compose health check of the SVT stack reads `/ready`.
-On both ports, a method and a path under `/access/` or `/template/` that no
-route lists answer 404 or 405.
+On both ports, a supported method and a path under `/access/` or `/template/`
+that no route lists answer 404 or 405; an unsupported HTTP method answers 501
+before routing.
 
 ## Environment variables
 
@@ -221,10 +226,12 @@ millicores, such as `500m`. The install fails on:
 
 ## Limits
 
-Startup and database timing limits are defined as named constants in code:
+HTTP server and startup database limits are defined as named constants in code:
 
 | Limit | Value | Constant | Scope and behavior |
 | --- | --- | --- | --- |
+| Request header size | `10240 bytes` | `headerLimit` (`internal/server/server.go`) | Maximum size of the request line and headers, including the trailing blank line; larger requests answer 431 |
+| Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |
 | Database connection check timeout | `10s` | `connectTimeout` (`database.go`) | Maximum duration of one startup database connection check or one migration advisory-lock attempt |

@@ -1,4 +1,6 @@
-HTTP 200
-Content-Type: application/json
+HTTP 413
+Content-Length: 144
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-{"count":1,"domain":"LARGE","hash":"58105e105e4a662c","revision":8,"status":"updated"}
+{"message":"the body of the request is too large","errors":[{"code":"LIMIT_EXCEEDED","text":"the body of a request is at most 10485760 bytes"}]}

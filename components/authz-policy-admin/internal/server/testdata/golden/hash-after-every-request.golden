@@ -1,4 +1,6 @@
 HTTP 200
-Content-Type: application/json
+Content-Length: 198
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
 {"domains":["BSS","EMPTY","LARGE","NULL","NULL-ITEM","NULL-PROPERTIES","NULLS","OSS","SALES"],"hash":"445fef1e0518b1be","pipsHash":"a7e311fc338fb105","policiesHash":"445fef1e0518b1be","revision":14}

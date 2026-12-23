@@ -1,5 +1,6 @@
-HTTP 400
-Content-Type: text/plain; charset=utf-8
-X-Content-Type-Options: nosniff
+HTTP 404
+Content-Length: 59
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-{"error":"invalid domain name: allowed characters are letters, digits, dot, underscore and dash"}
+{"message":"no route for this method and path","errors":[]}

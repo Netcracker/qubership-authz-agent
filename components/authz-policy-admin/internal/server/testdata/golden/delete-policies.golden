@@ -1,6 +1,7 @@
 HTTP 405
-Allow: GET, PUT
-Content-Type: text/plain; charset=utf-8
-X-Content-Type-Options: nosniff
+Allow: GET, PUT, HEAD
+Content-Length: 71
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-{"error":"method not allowed, supported: GET, PUT"}
+{"message":"method not allowed, supported: GET, PUT, HEAD","errors":[]}

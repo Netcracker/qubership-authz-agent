@@ -1,4 +1,5 @@
 HTTP 200
-Content-Type: application/json
+Content-Length: 56
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
 
-[{"component":"SALES","resourceType":"","operation":""}]
