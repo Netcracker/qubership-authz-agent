@@ -375,8 +375,8 @@ See `rejected.forms` for the full list.
 ## The tenant of a request
 
 A check request is decided by the policies of one tenant: the tenant whose ID the `tenant_id` query parameter names,
-else the one the `Tenant` header names, else the default tenant, `AUTHZ_DEFAULT_TENANT` resolved to its ID. An empty
-parameter or header counts as absent.
+else the one the `Tenant` header names, else the default tenant, `AUTHZ_DEFAULT_TENANT` resolved to its ID. A repeated
+parameter or header has its last value, and an empty one counts as absent.
 
 The token in `Authorization` limits the tenants a caller may name. An M2M token, as
 [ADR-0092](../../docs/decisions/20261029-authz-agent-adr-0092-tokens-in-authorization.md) defines it, may name any

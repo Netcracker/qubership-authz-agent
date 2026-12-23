@@ -103,6 +103,41 @@ func TestDecide_TheTenantComesFromTheQueryThenTheHeaderThenTheDefault(t *testing
 	}
 }
 
+func TestDecide_ARepeatedTenantHeaderHasItsLastValue(t *testing.T) {
+	app := newDecideApp(t)
+	// tenant a allows every read, and tenant b, the default, none
+	for _, tc := range []struct {
+		name    string
+		tenants []string
+		want    string
+	}{
+		{"a then b", []string{"a", "b"}, "false"},
+		{"b then a", []string{"b", "a"}, "true"},
+		{"empty then a", []string{"", "a"}, "true"},
+		{"a then empty", []string{"a", ""}, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource",
+				strings.NewReader(`{"type":"doc","operation":"read","resource":{}}`))
+			for k, v := range admin {
+				req.Header.Set(k, v)
+			}
+			req.Header[http.CanonicalHeaderKey("Tenant")] = tc.tenants
+			res, err := app.Test(req, -1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(res.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != 200 || string(got) != tc.want {
+				t.Errorf("Tenant %q = %d %s, want 200 %s", tc.tenants, res.StatusCode, got, tc.want)
+			}
+		})
+	}
+}
+
 // callerStub admits every request and gives as callerClaims the claims of
 // the token in Authorization, by the token's text; a request without
 // Authorization has no callerClaims, as one without an admission token.

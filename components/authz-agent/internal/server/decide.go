@@ -264,8 +264,9 @@ func (s *Server) admission(ctx context.Context, input map[string]any) (map[strin
 }
 
 // tenant is the tenant a request is decided in: the query parameter
-// tenant_id, else the header Tenant, else the default tenant. An empty
-// source is skipped; any other value is the tenant as received, so a query
+// tenant_id, else the header Tenant, else the default tenant. A repeated
+// parameter or header has its last value, as the header has in a HEADER PIP.
+// An empty source is skipped; any other value is the tenant as received, so a query
 // parameter with a space around the name is another tenant than the name.
 // HTTP strips the spaces around a header value before it gets here. named
 // reports that the request named the tenant rather than leaving it to the
@@ -274,7 +275,7 @@ func (s *Server) tenant(c *fiber.Ctx) (tenant string, named bool) {
 	if t := lastQuery(c, "tenant_id"); t != "" {
 		return t, true
 	}
-	if t := c.Get(tenantHeader); t != "" {
+	if t := legacy.Header(c.GetReqHeaders(), tenantHeader); t != "" {
 		return t, true
 	}
 	return s.defaultTenant(), false
