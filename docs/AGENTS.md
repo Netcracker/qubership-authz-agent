@@ -2,40 +2,46 @@
 
 ## Numeric limits and timeouts
 
-Apply these rules to numeric limits and timeouts in ADR rules and open points under `docs/decisions/`, in production
-code or Helm charts (outside tests), and in `## Limits` tables or configuration sections of
-`components/<service>/README.md`. For ADRs, these rules apply to new rules, existing rules whose requirements change,
-and any open point that is added, edited, resolved, or tied to a changed rule. In an ADR already merged on the default
-branch, leave rules whose requirements do not change and unrelated open points as they are. Do not rewrite a merged ADR
-solely to move numbers out.
+These rules cover the limits, timeouts, and intervals that a service applies in its own code, such as a cap on a request
+body, an outgoing HTTP timeout, or the interval between two reloads. Limits, timeouts, and intervals in tests are out of
+scope. So are the values that Kubernetes applies, such as probe timeouts, CPU and memory resources, and autoscaler
+periods. They stay in the chart.
 
-When an ADR rule defines a numeric limit or timeout, include its number only when an external contract, a security or
-compatibility requirement, or a cross-component invariant requires that specific value (not merely that a bound exists).
-Examples include an externally contracted `Retry-After` delay on HTTP `503`, JWT clock-skew leeway, and a policy-set
-nesting depth shared between `authz-policy-admin` and `authz-agent`.
+### In ADRs
 
-For any other limit or timeout in an ADR rule or open point, omit the number from the rule and neither add nor retain
-an open point for that number. That rule applies to operational, resource, and timing limits that maintainers can adjust
-in production code or Helm charts. Examples include a timeout on an outgoing HTTP request, a memory cap on decoded
-responses, and a concurrency cap on background workers. When an ADR rule omits the number of a limit or timeout, state
-the behavioral requirement in the rule instead. Specify that a bound exists and what it covers, any outer deadline or
-budget it must stay within (if one applies), and the behavior when the limit is exceeded or not met, or the timeout
-expires. When an ADR rule references a production-installation scale limit or request budget from `AGENTS.md` as an
-outer constraint, cite `AGENTS.md` without repeating its numbers.
+An ADR rule states the number of a limit, timeout, or interval only when one of these holds:
 
-When implementing or documenting an operational, resource, or timing limit or timeout whose number no ADR rule fixes,
-keep its value in production code or a Helm chart, as a named constant where the language allows one. Record that value
-in a row of a `## Limits` table in `components/<service>/README.md` for each service it governs, and name the code
-constant when one exists. When implementing or documenting such a limit or timeout exposed by a startup setting or chart
-value, keep or add its configuration entry in addition to the `## Limits` row. Document a startup setting in the
-service's configuration section (such as `## Configuration` in `components/authz-agent/README.md` or
-`## Environment variables` in `components/authz-policy-admin/README.md`), and document a chart value in
-`helm-templates/<service>/values.yaml` and its `values.schema.json`. When adding or updating a `## Limits` table in
-`components/<service>/README.md`, back every row naming a code constant with a test checking that the constant exists
-and matches the table value.
+- A client, another component, or an external specification relies on that exact value, so that changing it in one
+  place alone breaks callers or violates the specification. An example is a policy-set nesting depth that
+  `authz-policy-admin` and `authz-agent` share.
+- The number itself determines whether a credential is valid, as the JWT clock-skew leeway does.
+- The number equals or is computed from another limit, timeout, or interval, or another one is computed from it, and
+  at least one of them is externally observable or fixed by an ADR rule. `Retry-After` on a 503 (ADR-0095 R7) equals
+  the interval between two loads of keys (ADR-0091 R31), so each of those two rules states its number.
 
-Where an ADR rule fixes the number of a limit or timeout, state that number in one owning rule only. Other ADR rules
-cite the owning rule (such as `ADR-0095 R7`, per `docs/decisions/README.md`) without repeating the number. A limit or
-timeout whose number an ADR rule fixes needs no `## Limits` entry. If an entry under `## Limits` in
-`components/<service>/README.md` refers to such a limit or timeout, cite the owning ADR rule instead of repeating the
-number, and do not name a code constant in that entry.
+A cap that only bounds work or memory, such as the size of a response or of a bulk request, does not qualify, even when
+security requires the cap. When in doubt, leave the number out. An ADR rule that only refers to a number fixed by
+another ADR rule cites the owning rule without repeating the number.
+
+For any other limit, timeout, or interval, the rule states that a bound exists, what it covers, the outer deadline or
+budget it stays within, if any, and, for a limit or timeout, what happens when it is exceeded. The missing number is not
+an open point. When a rule refers to the scale or the request budget of `AGENTS.md`, cite `AGENTS.md` without repeating
+their numbers.
+
+Apply these ADR rules to new rules, to rules whose requirements change, and to the open points of both. Do not rewrite
+a merged ADR only to move numbers.
+
+### In code and READMEs
+
+In code, keep the number of a limit, timeout, or interval in a named constant. A change that implements, alters, or
+documents one in code or service documentation also records its number for each service that uses it:
+
+- If a startup setting or a chart value controls the limit, timeout, or interval, state its default where that setting
+  is documented. Document a startup setting's default in the configuration section of `components/<service>/README.md`.
+  Where a chart value sets a default, document it in the chart's `values.yaml` and `values.schema.json`.
+- Otherwise, state the number in the `## Limits` table of `components/<service>/README.md`, and add the table if it is
+  missing. If an ADR rule fixes the number, name the rule in an HTML comment in the row: `<!-- ADR-0095 R7 -->`.
+
+The table may be incomplete. Add rows only for the limits, timeouts, and intervals that the change touches. No test has
+to compare the table with the code. A change that touches only ADRs or other documents under `docs/` leaves code, chart
+files, and service READMEs as they are.

@@ -16,8 +16,8 @@ installation with 100 tenants. This covers cost only: a correctness defect, such
 another, stays in scope. A count that a caller or a PIP controls, such as the items of a bulk request, the bytes of a
 PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound at any size.
 
-When adding, changing, documenting, or reviewing a numeric limit or timeout outside tests, read
-[Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
+When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
+read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
 
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the
