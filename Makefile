@@ -9,13 +9,14 @@
 #           python3, zizmor, helm, docker (for test-stand-files), hadolint,
 #           kubeconform, trivy.  Install zizmor/yamllint: pip install yamllint zizmor
 #           Install hadolint/kubeconform/trivy: mise install (versions in mise.toml)
-# Every Go module is linted with the configuration super-linter reads, which
-# also runs the ruleguard rules under tools/ruleguard (rules.go and
-# redirect/rules.go). golangci-lint does not invalidate its cache when only
-# a rule file changes: run `golangci-lint cache clean` after editing a rule.
+# lint-go is the Go part of lint, and the pre-commit hook runs it too. It lints
+# every Go module with the configuration super-linter reads, which also runs
+# the ruleguard rules under tools/ruleguard (rules.go and redirect/rules.go).
+# golangci-lint does not invalidate its cache when only a rule file changes:
+# run `golangci-lint cache clean` after editing a rule.
 GOLANGCI_LINT := golangci-lint run -c $(CURDIR)/.github/linters/.golangci.yml
 
-lint: test-stand-files
+lint-go:
 	@echo "[lint] Go — root module"
 	$(GOLANGCI_LINT) ./...
 	$(GOLANGCI_LINT) --build-tags paritytest,charttest ./components/authz-agent/...
@@ -31,6 +32,8 @@ lint: test-stand-files
 	cd test/integration/tenantmanager && $(GOLANGCI_LINT) ./...
 	@echo "[lint] Go — tools/mutationreport"
 	cd tools/mutationreport && $(GOLANGCI_LINT) ./...
+
+lint: test-stand-files lint-go
 	@echo "[lint] Shell"
 	find . -name '*.sh' -not -path './.git/*' | xargs shellcheck --severity=error
 	@echo "[lint] YAML"
@@ -412,4 +415,4 @@ parity-logs:
 	kind export logs --name $(KIND_CLUSTER) $(E2E_ARTIFACTS)/parity/cluster
 	$(PARITY_KUBECTL) get events --sort-by=.lastTimestamp > $(E2E_ARTIFACTS)/parity/events.txt
 
-.PHONY: lint install-hooks test-jayway complexity-tests fuzz-checkfilter jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs
+.PHONY: lint install-hooks test-jayway complexity-tests fuzz-checkfilter jayway-suite-calls mutation-diff e2e e2e-cluster e2e-images test-stand-files e2e-harness e2e-install e2e-suite e2e-restart e2e-logs e2e-down parity parity-harness parity-install parity-suite parity-restart parity-logs lint-go
