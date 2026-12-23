@@ -341,8 +341,9 @@ func (s *settings) httpURL(name string) string {
 	return raw
 }
 
-// urlProblem names the first rule of [urlForm] that raw breaks, or returns ""
-// for a URL that keeps them all. The result quotes no part of a value that
+// urlProblem names the first rule of [urlForm] that raw breaks, or else why
+// [regobuiltins.CheckURL] refuses a call of raw, and returns "" for a URL
+// that passes both. The result quotes no part of a value that
 // holds an @, since the part before the @ can be a password. For a character
 // outside RFC 3986 it gives the 1-based position, and the character itself
 // where raw holds no @; for a value that does not parse, it adds the reason
@@ -378,6 +379,14 @@ func urlProblem(raw string) string {
 		return "has a user"
 	case !urlPort(u.Port()):
 		return "has a port outside 1 to 65535"
+	}
+	// The form above is that of a base url. A call of a url built on it also
+	// has to pass the check of every call.
+	if err := regobuiltins.CheckURL(raw); err != nil {
+		if secret {
+			return "does not parse as a URL"
+		}
+		return "is not a URL the agent calls: " + err.Error()
 	}
 	return ""
 }

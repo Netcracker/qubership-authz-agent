@@ -204,10 +204,15 @@ Any other placeholder in a url, such as another attribute of the subject, a HEAD
 gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under
 `failures` at load and never calls it, so every condition that reads it finds the source failed. The same holds for a
 URL with a scheme other than `http` or `https`, no host, a port above 65535, or invalid syntax. After substitution the
-URL must contain none of the following characters. The agent refuses a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`,
-`|`, `}`, a Unicode space such as U+00A0 or U+3000, a control character from U+0080 to U+009F, and a second `#`. The
-reason under `failures` names the character, as in `the url holds "\u00a0", which a url may not hold`.
+URL must also pass the check the agent makes before every call. It refuses a space, `"`, `<`, `>`, `\`, `^`,
+`` ` ``, `{`, `|`, `}`, a control character, a Unicode space such as U+00A0 or U+3000, a second `#`, and a `%` that two
+hex digits do not follow. It refuses `[` and `]` in the path, and before the path anywhere but around an IP address that
+is the whole host. The reason under `failures` says what it refused, as in
+`the url holds "\u00a0", which a url may not hold`.
 `requestAttributes` are not limited this way: their values go into the JSON body of the request.
+
+The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
+A URL it refuses fails the permission scope of every request.
 
 ### Status codes and redirects of a PIP
 

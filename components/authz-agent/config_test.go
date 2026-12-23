@@ -268,6 +268,8 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 			`AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL has no host` + eachURL},
 		{"a URL of another scheme", "AUTHZ_PAP_CLIENT_SOURCE_URL", "ftp://authz-policy-admin",
 			`AUTHZ_PAP_CLIENT_SOURCE_URL has no http or https scheme` + eachURL},
+		{"a bracket in a URL path", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080/a[0]",
+			`AUTHZ_ENTITLEMENTS_URL is not a URL the agent calls: the url holds "[" in its path, where a url may not hold it` + eachURL},
 		{"a URL with a query", "AUTHZ_ENTITLEMENTS_URL", "http://entitlements:8080?x=1",
 			`AUTHZ_ENTITLEMENTS_URL has a query` + eachURL},
 		{"a URL that ends in a fragment mark", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:8080#",

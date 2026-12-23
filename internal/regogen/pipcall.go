@@ -468,12 +468,7 @@ func callURL(url string, value func(expr string) jsonvalue.Value) (string, error
 // can name another segment or path than the one the url writes.
 func openEscape(s string) bool {
 	n := len(s)
-	return n >= 1 && s[n-1] == '%' || n >= 2 && s[n-2] == '%' && isHex(s[n-1])
-}
-
-// isHex reports whether c is a hex digit.
-func isHex(c byte) bool {
-	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+	return n >= 1 && s[n-1] == '%' || n >= 2 && s[n-2] == '%' && regobuiltins.IsHex(s[n-1])
 }
 
 // urlValueError returns why the text s of a value does not go into a url,
@@ -585,18 +580,33 @@ func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 		return refusedCall(pip, "subject.id is empty or names a dot segment of the path",
 			regobuiltins.CallDigest(base, jsonvalue.Encode(id.Value)))
 	}
+	url, err := subjectURL(base, before, seg, after)
+	if err != nil {
+		return refusedCall(pip, err.Error(), regobuiltins.CallDigest(base, jsonvalue.Encode(id.Value)))
+	}
 	return ast.ObjectTerm(
 		ast.Item(ast.StringTerm("method"), ast.StringTerm("GET")),
-		ast.Item(ast.StringTerm("url"), ast.StringTerm(subjectURL(base, before, seg, after))),
+		ast.Item(ast.StringTerm("url"), ast.StringTerm(url)),
 		ast.Item(ast.StringTerm("headers"), ast.NewTerm(tenantHeaders(req))),
 		ast.Item(ast.StringTerm("raise_error"), ast.BooleanTerm(false)),
 		ast.Item(ast.StringTerm("pip"), ast.StringTerm(pip)))
 }
 
 // subjectURL joins the url of a [subjectCall]: base without its trailing
-// slashes, before, the path segment seg of the subject, and after.
-func subjectURL(base, before, seg, after string) string {
-	return strings.TrimRight(base, "/") + before + seg + after
+// slashes, before, the path segment seg of the subject, and after. It returns
+// an error, and the agent makes no call, where base holds a query or a
+// fragment, which would take in the appended path, or where
+// [regobuiltins.CheckURL] refuses the url built.
+func subjectURL(base, before, seg, after string) (string, error) {
+	if i := strings.IndexAny(base, "?#"); i >= 0 {
+		return "", fmt.Errorf("the url holds %q, and the agent appends the path of the call to it: "+
+			"declare the url without a query and a fragment", base[i:i+1])
+	}
+	url := strings.TrimRight(base, "/") + before + seg + after
+	if err := regobuiltins.CheckURL(url); err != nil {
+		return "", err
+	}
+	return url, nil
 }
 
 // queryState names the member of the q of a call the agent does not make that

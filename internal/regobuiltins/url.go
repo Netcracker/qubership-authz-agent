@@ -25,29 +25,75 @@ import (
 	"authz-agent/internal/httpclient"
 )
 
-// urlRefused holds the ASCII characters java.net.URI refuses in a url that
-// package net/url accepts, so the legacy service fails a call of such a url
-// before it is made; [javaURIRefuses] adds the characters above U+007F, and
-// [CheckURL] a second #.
+// urlRefused holds the printable ASCII characters java.net.URI refuses
+// anywhere in a url, so the legacy service fails a call of such a url before
+// it is made; [javaURIRefuses] adds the other characters, and [CheckURL] the
+// characters it refuses in one part of a url alone.
 const urlRefused = " \"<>\\^`{|}"
 
-// javaURIRefuses reports whether r is a character above U+007F that
-// java.net.URI of JDK 21 refuses in a url: a Unicode space (categories Zs, Zl, and
-// Zp, as Character.isSpaceChar reads them) or a control from U+0080 to
-// U+009F (Character.isISOControl). Every other character above U+007F it
-// takes as written.
+// javaURIRefuses reports whether java.net.URI of JDK 21 refuses the
+// character r, apart from those of [urlRefused]: a control below U+0020 or
+// from U+007F to U+009F (Character.isISOControl), or a Unicode space above
+// U+007F (categories Zs, Zl, and Zp, as Character.isSpaceChar reads them).
+// Every other character above U+007F it takes as written.
 func javaURIRefuses(r rune) bool {
-	return r > 0x7f && (r <= 0x9f || unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp))
+	return r < 0x20 || r >= 0x7f && r <= 0x9f || r > 0x7f && unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp)
+}
+
+// openEscapes reports whether s holds a % that two hex digits do not follow.
+func openEscapes(s string) bool {
+	for i := strings.IndexByte(s, '%'); i >= 0; i = strings.IndexByte(s, '%') {
+		if len(s) < i+3 || !IsHex(s[i+1]) || !IsHex(s[i+2]) {
+			return true
+		}
+		s = s[i+3:]
+	}
+	return false
+}
+
+// IsHex reports whether c is a hex digit.
+func IsHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+// bracketError returns why a [ or ] of the url s, which names a host, stands
+// where java.net.URI does not take it, nil where none does. It takes them in
+// the query, in the fragment, and around an IP address that is the whole
+// host.
+func bracketError(s string) error {
+	_, rest, _ := strings.Cut(s, "//")
+	authority, path := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority, path = rest[:i], rest[i:]
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	if i := strings.IndexAny(path, "[]"); i >= 0 {
+		return fmt.Errorf("the url holds %q in its path, where a url may not hold it", path[i:i+1])
+	}
+	user, host := "", authority
+	if i := strings.LastIndexByte(authority, '@'); i >= 0 {
+		user, host = authority[:i], authority[i+1:]
+	}
+	address, port, closed := strings.Cut(host, "]")
+	whole := closed && strings.HasPrefix(address, "[") && strings.Count(address, "[") == 1 &&
+		(port == "" || strings.HasPrefix(port, ":") && !strings.ContainsAny(port, "[]"))
+	if strings.ContainsAny(user, "[]") || strings.ContainsAny(host, "[]") && !whole {
+		return errors.New("the url holds [ or ] before its path, other than around the whole host")
+	}
+	return nil
 }
 
 // CheckURL returns why nc.http.send does not call the url s, nil for a url it
-// calls: s holds a space, ", <, >, \, ^, `, {, |, or }, a Unicode space or
-// a control from U+0080 to U+009F, or a second #; package net/url does not
-// parse it; its scheme is other than http and https; it names no host; or
-// its port exceeds 65535. The load checks the same rules, so such a url fails at
-// load. The error names no more of s than its scheme, the character it
-// refuses, or the part package net/url quotes where it does not parse s,
-// such as an escape. Where s holds an @ and does not parse, the error
+// calls: s holds a space, ", <, >, \, ^, `, {, |, or }, a control, a Unicode
+// space, a second #, or a % that two hex digits do not follow; package
+// net/url does not parse it; its scheme is other than http and https; it
+// names no host; its port exceeds 65535; or it holds [ or ] in its path, or
+// before its path other than around the whole host. The load checks the same
+// rules, so such a url fails at load. The error names no more of s than its
+// scheme, the character it refuses, or the part package net/url quotes where
+// it does not parse s. Where s holds an @ and does not parse, the error
 // names the kind of failure alone, as [httpclient.HiddenCause] does: the
 // part quoted, such as the port in http://reader:s3cret/x@host, may be part
 // of a password. Where s parses and [httpclient.Hidden] hides it, the error
@@ -66,6 +112,9 @@ func CheckURL(s string) error {
 	}
 	if strings.Count(s, "#") > 1 {
 		return errors.New("the url holds a second #")
+	}
+	if openEscapes(s) {
+		return errors.New("the url holds a % that two hex digits do not follow")
 	}
 	u, err := url.Parse(s)
 	if err != nil && strings.Contains(s, "@") {
@@ -92,5 +141,5 @@ func CheckURL(s string) error {
 			return errors.New("the url names a port above 65535")
 		}
 	}
-	return nil
+	return bracketError(s)
 }

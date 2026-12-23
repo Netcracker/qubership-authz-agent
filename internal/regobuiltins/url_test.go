@@ -17,8 +17,8 @@ package regobuiltins
 import "testing"
 
 // CheckURL refuses what java.net.URI of JDK 21 refuses in a url, among it
-// every Unicode space and every control from U+0080 to U+009F, and takes any
-// other character above U+007F as written.
+// every control, every Unicode space, a % without two hex digits, and a [ or ]
+// in the path, and takes any other character above U+007F as written.
 func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 	for _, tc := range []struct{ name, url, want string }{
 		{"an http url", "http://g/x", ""},
@@ -43,10 +43,22 @@ func TestCheckURL_RefusesAURLNoCallCanReach(t *testing.T) {
 		{"a backtick", "http://g/a`b", "the url holds \"`\", which a url may not hold"},
 		{"a pipe", "http://g/a|b", `the url holds "|", which a url may not hold`},
 		{"a second #", "http://g/x#a#b", "the url holds a second #"},
-		{"a % that starts no escape", "http://g/50%", `the url does not parse: invalid URL escape "%"`},
+		{"a % that starts no escape", "http://g/50%", "the url holds a % that two hex digits do not follow"},
+		{"a % that starts no escape in the query", "http://g/x?q=50%", "the url holds a % that two hex digits do not follow"},
+		{"a % with one hex digit in the query", "http://g/x?q=%4z", "the url holds a % that two hex digits do not follow"},
+		{"escapes in the path and the query", "http://g/%5B0%5D?q=%41", ""},
+		{"brackets in the path", "http://g/a[0]", `the url holds "[" in its path, where a url may not hold it`},
+		{"a closing bracket in the path", "http://g/a]", `the url holds "]" in its path, where a url may not hold it`},
+		{"brackets in the query and the fragment", "http://g/x?q=a[0]#[1]", ""},
+		{"an IPv6 host", "http://[::1]/x", ""},
+		{"an IPv6 host with a port", "http://reader@[::1]:8080/x", ""},
+		{"a closing bracket in a host name", "http://a]b/x",
+			"the url holds [ or ] before its path, other than around the whole host"},
+		{"a control in the fragment", "http://g/x#a\x01", `the url holds "\x01", which a url may not hold`},
+		{"the DEL control in the fragment", "http://g/x#\x7f", `the url holds "\x7f", which a url may not hold`},
 		{"a port that does not parse", "http://g:port/x", `the url does not parse: invalid port ":port" after host`},
 		{"a password read as a port, which does not parse", "http://reader:s3cret/x@host", "the url does not parse"},
-		{"an @ and a % that starts no escape", "http://reader@g/50%", "the url does not parse"},
+		{"an @ and a % that starts no escape", "http://reader@g/50%", "the url holds a % that two hex digits do not follow"},
 		{"a user and a password with no scheme, read as the scheme and an opaque part", "reader:s3cret@host/x",
 			"the url has a scheme other than http and https"},
 		{"a scheme other than http with user information", "ftp://reader@g/x",

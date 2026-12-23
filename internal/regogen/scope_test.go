@@ -320,6 +320,8 @@ func TestReadScope_CountsARefusedURL(t *testing.T) {
 	}{
 		{"a url with the scheme ftp", "ftp://scope", `"u1"`, true, 1},
 		{"a url with the scheme ftp, without a subject.id", "ftp://scope", "", true, 0},
+		{"a url with a fragment", srv.URL + "/#f", `"u1"`, true, 1},
+		{"a url with a query", srv.URL + "/?q=1", `"u1"`, true, 1},
 		{"a refused url and a refused id", "ftp://scope", `".."`, true, 1},
 		{"no url", "", `"u1"`, true, 0},
 		{"a url the agent takes", srv.URL, `"u1"`, false, 0},

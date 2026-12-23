@@ -397,7 +397,7 @@
       "examples": [
         "http://tenant-manager:8080"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "AUTHZ_JWKS_BOOTSTRAP_REQUIRED": {
       "$id": "#/properties/AUTHZ_JWKS_BOOTSTRAP_REQUIRED",
@@ -456,7 +456,7 @@
       "examples": [
         "http://authz-policy-admin:18090"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "AUTHZ_PAP_CLIENT_PULL_INTERVAL": {
       "$id": "#/properties/AUTHZ_PAP_CLIENT_PULL_INTERVAL",
@@ -503,7 +503,7 @@
       "examples": [
         "http://entitlements-aggregator:8080"
       ],
-      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/\\[\\]]*)?$"
+      "pattern": "^$|^[Hh][Tt][Tt][Pp][Ss]?://[-A-Za-z0-9._~!$&'()*+,;=%:\\[\\]]+(/[-A-Za-z0-9._~!$&'()*+,;=%:@/]*)?$"
     },
     "HPA_ENABLED": {
       "$id": "#/properties/HPA_ENABLED",

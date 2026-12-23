@@ -247,9 +247,9 @@ const maxScopePasses = 10000
 // tenant's first PERMISSION_SCOPE PIP that is not isolated ([scopePIPOf]).
 // [Module.ReadScope] fails the scope of a request for the reason, and the
 // load names it for an iterate. The scope fails without such a PIP, without
-// its url, and where [regobuiltins.CheckURL] refuses the url of the call,
+// its url, and where [subjectURL] refuses the url of the call,
 // whose error is urlErr. A subject's id goes in as one escaped path segment,
-// which decides no part of the url that CheckURL checks, so a url refused for
+// which decides no part of the url that subjectURL checks, so a url refused for
 // one id is refused for every id.
 func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	switch {
@@ -258,7 +258,7 @@ func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	case decl.URL == "":
 		return "the PERMISSION_SCOPE PIP " + decl.Name + " has no url", nil
 	}
-	if err := regobuiltins.CheckURL(subjectURL(decl.URL, scopeBefore, "v", scopeAfter)); err != nil {
+	if _, err := subjectURL(decl.URL, scopeBefore, "v", scopeAfter); err != nil {
 		return "the url of the PERMISSION_SCOPE PIP " + decl.Name + ": " + err.Error(), err
 	}
 	return "", nil
