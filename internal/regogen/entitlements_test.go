@@ -95,15 +95,15 @@ func TestEntResolve_ReadsTheIDsOfTheNamedReferences(t *testing.T) {
 }
 
 func TestEntCall_GetsForTheSubjectOrMakesNoCall(t *testing.T) {
-	id := map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u 1"`)}
+	id := map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u-1.x_~"`)}
 	for _, tc := range []struct {
 		name   string
 		tenant string
 		want   string
 	}{
-		{"with the tenant of the request", "t1", `{"method": "GET", "url": "http://ent/api/v3/user-entitlements/user/u%201",
+		{"with the tenant of the request", "t1", `{"method": "GET", "url": "http://ent/api/v3/user-entitlements/user/u-1.x_~",
 			"headers": {"Tenant": "t1"}, "raise_error": false, "pip": "subject.entitledResources"}`},
-		{"without a tenant", "", `{"method": "GET", "url": "http://ent/api/v3/user-entitlements/user/u%201",
+		{"without a tenant", "", `{"method": "GET", "url": "http://ent/api/v3/user-entitlements/user/u-1.x_~",
 			"headers": {}, "raise_error": false, "pip": "subject.entitledResources"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -114,7 +114,7 @@ func TestEntCall_GetsForTheSubjectOrMakesNoCall(t *testing.T) {
 		})
 	}
 	noCall := []Request{{Values: id}, {Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: {State: "NULL"}}}}
-	for _, v := range []string{`""`, `".."`, `"."`, `[]`} {
+	for _, v := range []string{`""`, `".."`, `"."`, `[]`, `"a/b"`, `"a?b"`, `"a#b"`, `"a b"`, `"a:b"`} {
 		noCall = append(noCall, Request{Entitlements: "http://ent", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", v)}})
 	}
 	for _, req := range noCall {

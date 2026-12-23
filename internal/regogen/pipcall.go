@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	neturl "net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -528,21 +527,6 @@ func valueText(v jsonvalue.Value) string {
 	return legacyvalue.Text(v)
 }
 
-// pathSegment returns v percent-encoded as one segment of the path of a url
-// the agent builds for a service it calls for the subject, and false where v
-// cannot stand as one, so the call is not made and its source fails: "" and
-// an empty list, as well as . and .., which name another resource.
-func pathSegment(v jsonvalue.Value) (string, bool) {
-	if l, ok := v.([]jsonvalue.Value); ok && len(l) == 0 {
-		return "", false
-	}
-	s := valueText(v)
-	if s == "" || s == "." || s == ".." {
-		return "", false
-	}
-	return neturl.PathEscape(s), true
-}
-
 func mapsKeys(m map[string]string) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		for k := range m {
@@ -566,19 +550,19 @@ func tenantHeaders(req *Request) ast.Object {
 // subjectCall returns the q of the call the agent makes to the service at
 // base for the subject of req, for the source pip: a GET with no body and
 // with [tenantHeaders], of the url that joins base, before, the subject.id
-// of req as one path segment, and after. Without base or a subject.id
+// of req, as written, and after. Without base or a subject.id
 // value ([noValue] gives formFail for every state without one, ADR-0098 R18),
-// it returns a [stateCall] of state ERROR. An id that [pathSegment] refuses
-// gives a [refusedCall], so the refusal counts under the outcome url.
+// it returns a [stateCall] of state ERROR. An id that [urlValueError] refuses,
+// as it does for a placeholder in the url of a PIP, gives a [refusedCall], so
+// the refusal counts under the outcome url.
 func subjectCall(req *Request, pip, base, before, after string) *ast.Term {
 	id := req.Values[keySubjID]
 	if base == "" || noValue(nvSubjectScalar, id.State, inPath) != formValue {
 		return stateCall(pip, spectables.StateError)
 	}
-	seg, ok := pathSegment(id.Value)
-	if !ok {
-		return refusedCall(pip, "subject.id is empty or names a dot segment of the path",
-			regobuiltins.CallDigest(base, jsonvalue.Encode(id.Value)))
+	seg := valueText(id.Value)
+	if err := urlValueError(seg); err != nil {
+		return refusedCall(pip, "subject.id "+err.Error(), regobuiltins.CallDigest(base, jsonvalue.Encode(id.Value)))
 	}
 	url, err := subjectURL(base, before, seg, after)
 	if err != nil {

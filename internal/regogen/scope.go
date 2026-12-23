@@ -248,9 +248,9 @@ const maxScopePasses = 10000
 // [Module.ReadScope] fails the scope of a request for the reason, and the
 // load names it for an iterate. The scope fails without such a PIP, without
 // its url, and where [subjectURL] refuses the url of the call,
-// whose error is urlErr. A subject's id goes in as one escaped path segment,
-// which decides no part of the url that subjectURL checks, so a url refused for
-// one id is refused for every id.
+// whose error is urlErr. A subject's id that [urlValueError] takes decides no
+// part of the url that subjectURL checks, so a url refused for one id is
+// refused for every id.
 func scopeFault(decl *policyir.PIP) (why string, urlErr error) {
 	switch {
 	case decl == nil:

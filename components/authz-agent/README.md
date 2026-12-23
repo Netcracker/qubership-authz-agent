@@ -197,8 +197,8 @@ PIP "subject.g" of tenant "default": call not made (the value of ${subject.id} h
 ```
 
 The agent warns once for each PIP and kind of reason, whatever character it names. The permission scope and
-entitlements services also count a URL refusal when a supplied subject ID is empty or names a dot segment.
-An absent or null ID makes no call and counts no URL refusal.
+entitlements services hold the subject ID in their path to the same characters, and count a URL refusal for a supplied
+ID the agent refuses. An absent or null ID makes no call and counts no URL refusal.
 
 Any other placeholder in a url, such as another attribute of the subject, a HEADER or TOKEN PIP, or `${resource.id}`,
 gets no value, and neither does `${subject.id}` in the host or in the fragment. The agent lists such a PIP under

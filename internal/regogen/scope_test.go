@@ -289,9 +289,9 @@ func TestReadScope_FailsWithoutAPIPOrAToken(t *testing.T) {
 	if s := readScope(t, scopeModule(t, srv.URL), noToken); !s.Failed {
 		t.Errorf("without the agent's token: %+v, want failed", s)
 	}
-	for _, id := range []string{`""`, `".."`, `[]`} {
+	for _, id := range []string{`""`, `".."`, `[]`, `"a/b"`, `"a?b"`, `"a b"`} {
 		if s := readScopeOf(t, scopeModule(t, srv.URL), own, id); !s.Failed {
-			t.Errorf("for subject.id %s, which cannot stand as a segment of the path: %+v, want failed", id, s)
+			t.Errorf("for subject.id %s, which a url may not hold: %+v, want failed", id, s)
 		}
 	}
 	if calls != 0 {
