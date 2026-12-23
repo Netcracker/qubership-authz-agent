@@ -477,10 +477,58 @@ func TestServeUntilShutdown_WaitsForARequestInItsHandler(t *testing.T) {
 // other's would keep the process for twenty.
 func TestServeUntilShutdown_ReturnsAfterTenSecondsWithARequestHangingOnEachSurface(t *testing.T) {
 	t.Parallel()
+	hanging := serveHanging(t)
+	hanging.shutdown()
+	select {
+	case <-hanging.done:
+	case <-time.After(13 * time.Second):
+		t.Fatal("serveUntilShutdown has not returned thirteen seconds after the shutdown")
+	}
+}
+
+// Each surface stops accepting connections while the requests of both are
+// still in their handlers: one that closes only after the other has drained
+// keeps accepting requests for as long as the other's last one takes.
+func TestServeUntilShutdown_ClosesBothSurfacesWithARequestHangingOnEach(t *testing.T) {
+	t.Parallel()
+	hanging := serveHanging(t)
+	hanging.shutdown()
+	// well inside shutdownTimeout, which ends the drain of the hanging requests
+	deadline := time.Now().Add(5 * time.Second)
+	for _, address := range hanging.addresses {
+		for {
+			conn, err := net.DialTimeout("tcp", address, time.Second)
+			if err != nil {
+				break
+			}
+			_ = conn.Close()
+			if time.Now().After(deadline) {
+				t.Fatalf("%s still accepts connections five seconds after the shutdown", address)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// hangingServer is serveUntilShutdown over a public and an internal surface,
+// each with a request held in its handler until the test ends.
+type hangingServer struct {
+	// addresses are those of the public and the internal surface.
+	addresses []string
+	// shutdown ends the context serveUntilShutdown runs under.
+	shutdown context.CancelFunc
+	// done receives what serveUntilShutdown returns.
+	done <-chan bool
+}
+
+// serveHanging starts a [hangingServer] and returns once both requests are in
+// their handlers.
+func serveHanging(t *testing.T) hangingServer {
+	t.Helper()
 	release := make(chan struct{})
 	var handling sync.WaitGroup
 	var surfaces []surface
-	var urls []string
+	var addresses []string
 	for _, name := range []string{"public", "internal"} {
 		app := fiber.New()
 		handling.Add(1)
@@ -494,31 +542,28 @@ func TestServeUntilShutdown_ReturnsAfterTenSecondsWithARequestHangingOnEachSurfa
 			t.Fatal(err)
 		}
 		surfaces = append(surfaces, surface{name, app, socket})
-		urls = append(urls, "http://"+socket.Addr().String()+"/stuck")
+		addresses = append(addresses, socket.Addr().String())
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan bool, 1)
 	go func() { done <- serveUntilShutdown(ctx, cancel, surfaces) }()
 	var requests sync.WaitGroup
-	for _, url := range urls {
+	for _, address := range addresses {
 		requests.Go(func() {
-			if resp, err := http.Get(url); err == nil {
+			if resp, err := http.Get("http://" + address + "/stuck"); err == nil {
 				_ = resp.Body.Close()
 			}
 		})
 	}
-	// runs after the check: the handlers return and the clients finish
-	defer requests.Wait()
-	defer close(release)
+	// the handlers return and the clients finish
+	t.Cleanup(func() {
+		close(release)
+		requests.Wait()
+	})
 
 	handling.Wait()
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(13 * time.Second):
-		t.Fatal("serveUntilShutdown has not returned thirteen seconds after the shutdown")
-	}
+	return hangingServer{addresses: addresses, shutdown: cancel, done: done}
 }
 
 // freeAddress returns a loopback address that no socket holds when it
