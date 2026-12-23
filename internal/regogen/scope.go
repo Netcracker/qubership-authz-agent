@@ -154,15 +154,7 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 	for _, g := range grants {
 		pass := make(map[string]Resolved, len(refs))
 		for _, r := range refs {
-			vals, ok := g[r.scopeKey]
-			switch {
-			case !ok:
-				pass[r.key] = Resolved{State: spectables.StateAbsent}
-			case len(vals) == 0:
-				pass[r.key] = Resolved{State: spectables.StateEmptyColl}
-			default:
-				pass[r.key] = Resolved{State: spectables.StateValue, Value: vals}
-			}
+			pass[r.key] = grantValue(g, r.scopeKey)
 		}
 		s.Passes = append(s.Passes, pass)
 	}
@@ -220,7 +212,12 @@ func (s *Scope) key(pass int, key string) Resolved {
 	case s == nil || pass >= len(s.grants):
 		return Resolved{State: spectables.StateError}
 	}
-	vals, ok := s.grants[pass][key]
+	return grantValue(s.grants[pass], key)
+}
+
+// grantValue returns the values that the grant g gives key.
+func grantValue(g map[string][]jsonvalue.Value, key string) Resolved {
+	vals, ok := g[key]
 	switch {
 	case !ok:
 		return Resolved{State: spectables.StateAbsent}
