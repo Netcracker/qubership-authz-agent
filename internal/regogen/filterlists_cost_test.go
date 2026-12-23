@@ -1,0 +1,143 @@
+// Copyright 2024-2026 Netcracker Technology Corporation
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix && complexity
+
+package regogen
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"authz-agent/internal/jsonvalue"
+)
+
+// The passes of an iterate over a nested set give a rule one key, and telling
+// their predicates apart reads each value of a source once: doubling both the
+// passes and the values of a PIP doubles the bytes, where reading the values in
+// each pass would allocate four times as many.
+func TestThePassesOfANestedSetCompareAPredicateWithoutReadingItsValuesAgain(t *testing.T) {
+	rule := func(effect, predicate string) string {
+		return fmt.Sprintf(`{"ruleId": %q, "target": "true", "effect": %[1]q, "tenantId": "t1", %s}`, effect, predicate)
+	}
+	policies := func(rules string) string {
+		return `"policies": [{"policyId": "p", "target": "true", "tenantId": "t1",
+			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [` + rules + `]}]`
+	}
+	nested := func(rules string) string {
+		return `"policySets": [{"policySetId": "n", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+			"combiningAlgorithm": "DENY_OVERRIDES", ` + policies(rules) + `}]`
+	}
+	filter := func(kids string, n int) func() {
+		set := `{"policySetId": "s", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'",
+			"combiningAlgorithm": "DENY_OVERRIDES",
+			"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, ` + kids + `}`
+		ids, scope := make([]string, n), &Scope{}
+		for i := range ids {
+			ids[i] = fmt.Sprintf(`"%08d-0000-0000-0000-000000000000"`, i)
+			scope.Passes = append(scope.Passes, map[string]Resolved{})
+			scope.grants = append(scope.grants, map[string][]jsonvalue.Value{"k": {fmt.Sprintf("v%d", i)}})
+		}
+		answers := map[string]fixedAnswer{"p": {http.StatusOK, "[" + strings.Join(ids, ",") + "]"}}
+		return func() { filterCallsIn(t, set, pipsAtHosts("p"), "doc", "read", answers, scope) }
+	}
+	text := rule("ALLOW", `"rsqlPredicate": "o=in=(${subject.p})"`)
+	textAndKey := rule("ALLOW", `"rsqlPredicate": "t==${subject.permissionScope.k};o=in=(${subject.p})"`)
+	custom := rule("ALLOW", `"customPredicate": {"predicate": "q", "params": {"k": "subject.permissionScope.k"}}`) + ", " +
+		rule("DENY", `"customPredicate": {"predicate": "w", "params": {"k": "subject.p"}}`)
+	for _, tc := range []struct{ name, kids string }{
+		{"a text over the PIP in a nested set", nested(text)},
+		{"a text over the PIP and a scope key in a nested set", nested(textAndKey)},
+		{"a custom predicate over the PIP in a nested set", nested(custom)},
+		{"a text over the PIP in the iterate itself", policies(text)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// the first run fills the caches of OPA and of the tables
+			filter(tc.kids, 1)()
+			small, large := measure(filter(tc.kids, 1200), 1, false), measure(filter(tc.kids, 2400), 1, false)
+			t.Logf("1200 passes and values: %d bytes; 2400: %d bytes", small.bytes, large.bytes)
+			if large.bytes > 3*small.bytes {
+				t.Errorf("twice the passes and values allocate %d bytes after %d, more than three times as many",
+					large.bytes, small.bytes)
+			}
+		})
+	}
+}
+
+// The bound lies between the bytes that reading an element takes, about 340, and
+// those that ordering it by its text adds, about 250.
+func TestAPIPListThatIsNotInTheAnswerIsReadWithoutOrderingIt(t *testing.T) {
+	const n, bound = 200_000, 450
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf(`"%06d"`, (i*7919)%n)
+	}
+	answers := map[string]fixedAnswer{"p": {http.StatusOK, "[" + strings.Join(ids, ",") + "]"}}
+	filter := func(rules ...string) func() {
+		set := docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT", rules...)})
+		return func() { filterCalls(t, set, pipsAtHosts("p"), "doc", "read", answers) }
+	}
+	const (
+		all  = `{"ruleId": "all", "target": "true", "effect": "ALLOW", "tenantId": "t1"}`
+		list = `{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "o=in=(${subject.p})"}`
+	)
+	filter(all)()
+	base := measure(filter(all), 1, false)
+	for _, tc := range []struct {
+		name  string
+		rules []string
+	}{
+		{"a predicate beside a rule that allows every row", []string{all, list}},
+		{"a predicate longer than an answer may be", []string{list}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := measure(filter(tc.rules...), 1, false)
+			if per := (got.bytes - base.bytes) / n; per > bound {
+				t.Errorf("the filter allocates %d bytes per element of the list, want at most %d", per, bound)
+			}
+		})
+	}
+}
+
+// The bound lies between the bytes that writing a grant takes, about 100, and
+// those that reading it again adds, about 180.
+func TestEachDialectOfAPassReadsTheListOfAScopeKeyOnce(t *testing.T) {
+	const passes, grants, bound = 32, 1200, 180
+	filter := func(predicates string) func() {
+		scope := &Scope{}
+		for range passes {
+			ids := make([]jsonvalue.Value, grants)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("%06d", i)
+			}
+			scope.Passes = append(scope.Passes, map[string]Resolved{})
+			scope.grants = append(scope.grants, map[string][]jsonvalue.Value{"k": ids})
+		}
+		set := docSet("s", "DENY_UNLESS_PERMIT",
+			`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},`,
+			[]string{onePolicy("p", "DENY_UNLESS_PERMIT",
+				`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", `+predicates+`}`)})
+		return func() { filterCallsIn(t, set, `{"pips": []}`, "doc", "read", nil, scope) }
+	}
+	one := `"rsqlPredicate": "o=in=(${subject.permissionScope.k})"`
+	four := one + `, "sqlPredicate": "o in (${subject.permissionScope.k})", "mongodbPredicate": "{o: [${subject.permissionScope.k}]}",
+		"predicate": "o.in(${subject.permissionScope.k})"`
+	filter(four)()
+	a, b := measure(filter(one), 1, false), measure(filter(four), 1, false)
+	if per := (b.bytes - a.bytes) / (3 * passes * grants); per > bound {
+		t.Errorf("each further dialect allocates %d bytes per grant of a pass, want at most %d", per, bound)
+	}
+}

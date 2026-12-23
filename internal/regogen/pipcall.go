@@ -1077,7 +1077,8 @@ func pipResolve(bctx rego.BuiltinContext, resp *ast.Term, jp string) (Resolved, 
 
 // readPIPResponse keeps at most stop distinct elements for a record.
 // One past the limit is enough for sourceRecord to refuse the value.
-// A filter passes zero to read all elements.
+// A filter passes zero to read all distinct elements, those of a list that the
+// answer repeats included.
 func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Path, stop int) (Resolved, error) {
 	ans, err := regobuiltins.ReadAnswer(bctx, resp)
 	if err != nil {
@@ -1127,6 +1128,9 @@ func readPIPResponse(bctx rego.BuiltinContext, resp *ast.Term, path *jsonpath.Pa
 			if inner, ok := l[0].([]jsonvalue.Value); ok {
 				// an answer that repeats one list, such as [["a"], ["a"]], is
 				// the PIP list of that list's elements, however many
+				if stop == 0 {
+					inner = dedupe(inner)
+				}
 				return Resolved{State: spectables.StateValue, Value: inner, PIPList: true}, nil
 			}
 			return Resolved{State: spectables.StateValue, Value: l[0]}, nil

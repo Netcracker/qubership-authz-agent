@@ -85,9 +85,36 @@ const (
 )
 
 type sourceValue struct {
-	kind  valueKind
-	text  string // valScalar, valKeep
-	items []jsonvalue.Value
+	kind valueKind
+	text string    // valScalar, valKeep
+	list *itemList // valList, valUUID
+}
+
+// itemList is the items of a list, without repeats.
+type itemList struct {
+	vals []jsonvalue.Value
+	// unsorted marks a list that [itemList.items] has yet to order by text.
+	unsorted bool
+}
+
+// items returns the items in the order they are written in, or errFilterTooLong
+// for an unsorted list too long for an answer, which it does not sort. The
+// caller must not modify them.
+func (l *itemList) items() ([]jsonvalue.Value, error) {
+	if !l.unsorted {
+		return l.vals, nil
+	}
+	size := len(l.vals) - 1 // a separator takes a byte or more
+	for _, v := range l.vals {
+		if s, ok := v.(string); ok {
+			size += len(s)
+		}
+	}
+	if size > maxFilterBytes {
+		return nil, errFilterTooLong
+	}
+	l.vals, l.unsorted = sortedItems(l.vals), false
+	return l.vals, nil
 }
 
 // substituter renders the predicates of one filter request.
@@ -102,9 +129,13 @@ type substituter struct {
 	general     map[string]sourceValue
 	permissions *Resolved
 	// values caches the value of each placeholder that reads no permission
-	// scope key, which every pass gives alike: [substituter.source] reads
-	// the pass only for such a key.
+	// scope key, which every pass gives alike, and scoped that of each other
+	// one.
 	values map[string]sourceValue
+	scoped map[scopedSource]*scopedValue
+	// firsts holds, for each placeholder and digest of its value, the first
+	// pass that gives it.
+	firsts map[scopedDigest]int
 	// Substitutions that read no pass are shared even in a predicate that
 	// also reads a permission scope key.
 	texts  map[placeholderKey]string
@@ -118,11 +149,30 @@ type substituter struct {
 	passes map[passValues]int
 }
 
-// passValues are the values of the scope keys of a template in a pass, as a
-// digest.
+// scopedSource is the placeholder name, which reads a permission scope key, in
+// a pass.
+type scopedSource struct {
+	name string
+	pass int
+}
+
+type scopedValue struct {
+	sourceValue
+	// first is the first pass that gives name this value, -1 where
+	// [substituter.firstPass] has not looked for it.
+	first int
+}
+
+type scopedDigest struct {
+	name   string
+	digest [sha256.Size]byte
+}
+
+// passValues are the values of the scope keys of a template in a pass: for each
+// key, the first pass that gives it the same value.
 type passValues struct {
 	tmpl   *predTemplate
-	digest [sha256.Size]byte
+	firsts string
 }
 
 type placeholderKey struct {
@@ -153,17 +203,15 @@ func (s *substituter) passOf(t *predTemplate, pass int) int {
 	if len(t.scopeKeys) == 0 {
 		return -1
 	}
-	h := sha256.New()
+	var firsts []byte
 	for _, name := range t.scopeKeys {
-		v, err := s.source(name, pass)
+		n, err := s.firstPass(name, pass)
 		if err != nil {
 			return pass
 		}
-		text := jsonvalue.Encode([]jsonvalue.Value{strconv.Itoa(int(v.kind)), v.text, v.items})
-		h.Write([]byte(text))
+		firsts = append(strconv.AppendInt(firsts, int64(n), 10), ' ')
 	}
-	k := passValues{tmpl: t}
-	h.Sum(k.digest[:0])
+	k := passValues{t, string(firsts)}
 	first, ok := s.passes[k]
 	if !ok {
 		if s.passes == nil {
@@ -172,6 +220,31 @@ func (s *substituter) passOf(t *predTemplate, pass int) int {
 		first, s.passes[k] = pass, pass
 	}
 	return first
+}
+
+// firstPass is the first pass that gives the placeholder name, which reads a
+// scope key, the value pass does.
+func (s *substituter) firstPass(name string, pass int) (int, error) {
+	if _, err := s.source(name, pass); err != nil {
+		return 0, err
+	}
+	v := s.scoped[scopedSource{name, pass}]
+	if v.first < 0 {
+		parts := []jsonvalue.Value{strconv.Itoa(int(v.kind)), v.text}
+		if v.list != nil {
+			parts = append(parts, v.list.vals)
+		}
+		k := scopedDigest{name, sha256.Sum256([]byte(jsonvalue.Encode(parts)))}
+		first, ok := s.firsts[k]
+		if !ok {
+			if s.firsts == nil {
+				s.firsts = map[scopedDigest]int{}
+			}
+			first, s.firsts[k] = pass, pass
+		}
+		v.first = first
+	}
+	return v.first, nil
 }
 
 // check resolves the sources that the predicate t reads in pass and writes
@@ -228,8 +301,19 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	if v, ok := s.values[expr]; ok {
 		return v, nil
 	}
+	k := scopedSource{expr, pass}
+	if v, ok := s.scoped[k]; ok {
+		return v.sourceValue, nil
+	}
 	v, err := s.resolve(expr, pass)
-	if err == nil && !readsScopeKey(expr) {
+	switch {
+	case err != nil:
+	case readsScopeKey(expr):
+		if s.scoped == nil {
+			s.scoped = map[scopedSource]*scopedValue{}
+		}
+		s.scoped[k] = &scopedValue{v, -1}
+	default:
 		if s.values == nil {
 			s.values = map[string]sourceValue{}
 		}
@@ -254,14 +338,10 @@ func (s *substituter) resolve(expr string, pass int) (sourceValue, error) {
 			v := s.m.permissions(s.req)
 			s.permissions = &v
 		}
-		sv, err := filterValue(nvPermissions, *s.permissions, kind, expr)
-		sv.items = dedupe(sv.items)
-		return sv, err
+		return filterValue(nvPermissions, *s.permissions, kind, expr)
 	case nvScopeKey:
-		sv, err := filterValue(nvScopeKey, s.req.Scope.key(pass, strings.TrimPrefix(expr, "subject.permissionScope.")),
+		return filterValue(nvScopeKey, s.req.Scope.key(pass, strings.TrimPrefix(expr, "subject.permissionScope.")),
 			kind, expr)
-		sv.items = dedupe(sv.items)
-		return sv, err
 	case nvHeader, nvToken:
 		return filterValue(fit.src, s.m.locals.read(fit.decl, s.req), kind, expr)
 	case nvRemote:
@@ -289,7 +369,12 @@ func filterValue(src nvSource, v Resolved, kind valueKind, expr string) (sourceV
 	if !ok {
 		l = []jsonvalue.Value{v.Value}
 	}
-	return sourceValue{kind: kind, items: l}, nil
+	if src == nvPermissions || src == nvScopeKey {
+		if d := dedupe(l); len(d) < len(l) {
+			l = d
+		}
+	}
+	return sourceValue{kind: kind, list: &itemList{vals: l}}, nil
 }
 
 // filterForm is the value of the placeholder expr in the form f that
@@ -366,19 +451,15 @@ func (s *substituter) callGeneral(decl *policyir.PIP, expr string) (sourceValue,
 			// placeholder stays (scalar_body_placeholder=KEEP)
 			return sourceValue{kind: valKeep, text: expr}, nil
 		}
-		return sourceValue{kind: kind, items: []jsonvalue.Value{r.Value}}, nil
+		return sourceValue{kind: kind, list: &itemList{vals: []jsonvalue.Value{r.Value}}}, nil
 	}
 	switch x := r.Value.(type) {
 	case *jsonvalue.Object:
 		return sourceValue{kind: valEmpty}, nil
 	case []jsonvalue.Value:
-		items := sortedItems(x)
-		if len(items) == 0 {
-			return sourceValue{kind: valEmpty}, nil
-		}
-		return sourceValue{kind: kind, items: items}, nil
+		return sourceValue{kind: kind, list: &itemList{vals: x, unsorted: true}}, nil
 	}
-	return sourceValue{kind: kind, items: []jsonvalue.Value{r.Value}}, nil
+	return sourceValue{kind: kind, list: &itemList{vals: []jsonvalue.Value{r.Value}}}, nil
 }
 
 // param is the value of a customPredicate parameter that reads the placeholder
@@ -391,7 +472,10 @@ func (s *substituter) param(word string, pass int) (jsonvalue.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := paramValue(sv)
+	v, err := paramValue(sv)
+	if err != nil {
+		return nil, err
+	}
 	if !readsScopeKey(word) {
 		if s.params == nil {
 			s.params = map[string]jsonvalue.Value{}
@@ -401,14 +485,18 @@ func (s *substituter) param(word string, pass int) (jsonvalue.Value, error) {
 	return v, nil
 }
 
-func paramValue(sv sourceValue) jsonvalue.Value {
+func paramValue(sv sourceValue) (jsonvalue.Value, error) {
 	switch sv.kind {
 	case valScalar, valKeep:
-		return sv.text
+		return sv.text, nil
 	case valEmpty:
-		return []jsonvalue.Value{}
+		return []jsonvalue.Value{}, nil
 	}
-	items := slices.Clone(sv.items)
+	items, err := sv.list.items()
+	if err != nil {
+		return nil, err
+	}
+	items = slices.Clone(items)
 	for i, x := range items {
 		// a number beyond the range of a double goes in as the text Java's
 		// Double gives it (custom_param_infinite=TEXT); an integer is read
@@ -419,12 +507,12 @@ func paramValue(sv sourceValue) jsonvalue.Value {
 			}
 		}
 	}
-	return items
+	return items, nil
 }
 
 // renderValue is the text of v in dialect d.
 func renderValue(v sourceValue, d policyir.Dialect, left int) (string, error) {
-	if (v.kind == valList || v.kind == valUUID) && len(v.items) == 0 {
+	if v.list != nil && len(v.list.vals) == 0 {
 		v.kind = valEmpty
 	}
 	switch v.kind {
@@ -446,6 +534,10 @@ func renderValue(v sourceValue, d policyir.Dialect, left int) (string, error) {
 		}
 		return "", nil
 	}
+	items, err := v.list.items()
+	if err != nil {
+		return "", err
+	}
 	start, sep, end := `"`, `", "`, `"`
 	switch d {
 	case policyir.DialectSQL:
@@ -463,7 +555,7 @@ func renderValue(v sourceValue, d policyir.Dialect, left int) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(start)
-	for i, x := range v.items {
+	for i, x := range items {
 		if i > 0 {
 			if len(sep) > left {
 				return "", errFilterTooLong
@@ -482,14 +574,14 @@ func renderValue(v sourceValue, d policyir.Dialect, left int) (string, error) {
 	return b.String(), nil
 }
 
-// sortedItems returns vals without repeats, ordered by their text.
+// sortedItems returns vals ordered by their text.
 func sortedItems(vals []jsonvalue.Value) []jsonvalue.Value {
 	type item struct {
 		v    jsonvalue.Value
 		text string
 	}
 	items := make([]item, 0, len(vals))
-	for _, v := range dedupe(vals) {
+	for _, v := range vals {
 		items = append(items, item{v, legacyvalue.FilterText(v)})
 	}
 	slices.SortStableFunc(items, func(a, b item) int { return strings.Compare(a.text, b.text) })

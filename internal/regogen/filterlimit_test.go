@@ -219,3 +219,26 @@ func TestTheDataOfACustomConditionHoldsAnEqualEntryOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestAFilterDeniesAPredicateOverAPIPListLongerThanOneMiB(t *testing.T) {
+	for _, tc := range []struct{ name, predicate string }{
+		{"a text", `"rsqlPredicate": "o=in=(${subject.p})"`},
+		{"a custom parameter", `"customPredicate": {"predicate": "q", "params": {"v": "subject.p"}}`},
+	} {
+		for _, list := range []struct {
+			bytes int
+			want  string
+		}{{500 << 10, FilterCondition}, {600 << 10, FilterDeny}} {
+			t.Run(fmt.Sprintf("%s over two items of %d bytes", tc.name, list.bytes), func(t *testing.T) {
+				set := docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT",
+					`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", `+tc.predicate+`}`)})
+				answers := map[string]fixedAnswer{"p": {200, `["` + strings.Repeat("b", list.bytes) + `", "` + strings.Repeat("a", list.bytes) + `"]`}}
+				got, _ := filterCalls(t, set, pipsAtHosts("p"), "doc", "read", answers)
+				if got.Result != list.want {
+					t.Errorf("filter = %s, RSQL %.60q, custom condition %.100s, want %s",
+						got.Result, got.Text[policyir.DialectRSQL], customText(got), list.want)
+				}
+			})
+		}
+	}
+}
