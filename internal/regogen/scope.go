@@ -52,9 +52,11 @@ const ScopePIP = regobuiltins.ScopePIP
 //     permissionScope;
 //   - on an answer of more than [maxScopePasses] policies.
 //
-// The records of the pass values count against the memory of the answers of
-// the decision request ([regobuiltins.Charge]) where [Project] builds them,
-// and a scope whose records do not fit fails there.
+// The maps ReadScope builds for the passes, and the records [Project] builds
+// of their values, count against the memory of the answers of the decision
+// request ([regobuiltins.Charge]). Where either does not fit, the scope fails
+// and [regobuiltins.NoteTooBigRecord] counts the refusal; the call, which the
+// service answered well, stays counted as ok.
 //
 // The call of an answer of status 200 that fails the scope counts under the
 // outcome too_big where the answer is over a limit and under body where its
@@ -122,21 +124,24 @@ func (m *Module) ReadScope(ctx context.Context, req *Request) *Scope {
 		return failed
 	}
 	grants := read.grants
-	// Besides the decoded body, each pass keeps a grant map, slices of
-	// references to the IDs and a resolved value for each key the module
-	// reads. Reserve those maps before expanding the passes.
-	cost := 0
+	// Besides the decoded body, each pass keeps a grant map with slices of
+	// references to the IDs, and a map with a resolved value for each key the
+	// module reads. Reserve both before expanding the passes. They are
+	// counted apart because Project gives the second back pass by pass.
+	passCost := recordObject + len(refs)*(recordScalar+recordElement)
+	grantCost := 0
 	for _, g := range grants {
-		cost += 2*recordObject + len(refs)*(recordScalar+recordElement)
+		grantCost += recordObject
 		for _, ids := range g {
-			cost += recordElement + recordScalar + 16*len(ids)
+			grantCost += recordElement + recordScalar + 16*len(ids)
 		}
 	}
-	if !regobuiltins.Charge(ctx, cost) {
+	if !regobuiltins.Charge(ctx, len(grants)*passCost+grantCost) {
 		regobuiltins.NoteTooBigRecord(ctx, ScopePIP)
 		return failed
 	}
 	s := &Scope{Passes: make([]map[string]Resolved, 0, len(grants)), grants: grants,
+		passCost: passCost, grantCost: grantCost,
 		charge:  func(n int) bool { return regobuiltins.Charge(ctx, n) },
 		release: func(n int) { regobuiltins.Uncharge(ctx, n) }}
 	for _, g := range grants {

@@ -95,7 +95,9 @@ type Scope struct {
 	Failed bool
 	// Passes holds, for each assignment of the scope in order, the resolved
 	// value of each subject.permissionScope.<key> operand in that pass, by
-	// [Ref.Key].
+	// [Ref.Key]. In a scope [Module.ReadScope] returns, [Project] sets a pass
+	// to nil once it has built the record of the pass, so only the number of
+	// passes is left to read.
 	Passes []map[string]Resolved
 	// grants holds each pass's values by scope key, which a placeholder of
 	// a filter predicate reads.
@@ -106,6 +108,9 @@ type Scope struct {
 	// without them, one not read from a call, admits every record.
 	charge  func(n int) bool
 	release func(n int)
+	// passCost is what ReadScope reserved for the map of each pass, and
+	// grantCost for grants; both are 0 in a scope not read from a call.
+	passCost, grantCost int
 }
 
 // admit counts the n bytes of a record of a pass value against the memory of
@@ -118,6 +123,31 @@ func (s *Scope) giveBack(n int) {
 	if s.release != nil {
 		s.release(n)
 	}
+}
+
+// dropPass lets go of the values of pass i, whose record [Project] has built,
+// and gives back what [Module.ReadScope] reserved for their map. A scope with
+// no reservation keeps them.
+func (s *Scope) dropPass(i int) {
+	if s.passCost == 0 {
+		return
+	}
+	s.Passes[i] = nil
+	s.giveBack(s.passCost)
+}
+
+// drop gives back all that [Module.ReadScope] reserved and [Scope.dropPass]
+// has not, for a scope that fails at pass i: the maps of that pass and the
+// later ones, and the grants.
+func (s *Scope) drop(i int) {
+	if s.passCost == 0 {
+		return
+	}
+	for ; i < len(s.Passes); i++ {
+		s.dropPass(i)
+	}
+	s.grants = nil
+	s.giveBack(s.grantCost)
 }
 
 // Record is the value record of a reference, as the module reads it.
@@ -1115,11 +1145,13 @@ func Project(m *Module, req Request) (*Input, error) {
 				if req.Scope.admit(cost) {
 					charged += cost
 					in.Passes = append(in.Passes, pass)
+					req.Scope.dropPass(i)
 					continue
 				}
 				refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
 			}
 			req.Scope.giveBack(charged)
+			req.Scope.drop(i)
 			in.ScopeFailed, in.Passes = true, nil
 			in.failSource(ScopePIP)
 			in.refused.add(ScopePIP, *refused)

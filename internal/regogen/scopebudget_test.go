@@ -27,7 +27,8 @@ import (
 
 // The records of the passes of the permission scope count against the memory
 // of the answers of the decision request once, as a record of a PIP answer
-// does. Where the rest of that memory holds them all, the passes are read;
+// does, and each gives back what ReadScope reserved for the values it was
+// built from. Where the rest of that memory holds them all, the passes are read;
 // where it is one byte short, the scope fails, counts one refusal under
 // too_big_record, and gives back what it counted of the passes before it.
 // A last pass over the element limit fails the scope with too_big_value and
@@ -59,7 +60,7 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 				t.Fatalf("the scope has %d passes, want 3", len(req.Scope.Passes))
 			}
 			probe := *req.Scope
-			probe.charge, probe.release = nil, nil
+			probe.charge, probe.release, probe.passCost = nil, nil, 0
 			projected := req
 			projected.Scope = &probe
 			if tc.wantFails == regobuiltins.RefusedTooBigValue {
@@ -72,7 +73,16 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 			cost := 0
 			passes := input.Value().(ast.Object).Get(strTerm(memberScopePasses)).Value.(*ast.Array)
 			passes.Foreach(func(p *ast.Term) { cost += 64 + termCost(p) })
-			budgetTest(t, m, req, ctx, pipLog, cost, tc.short, tc.bulk, tc.wantFails)
+			// each pass after the first is built from the memory the pass
+			// before it gave back
+			need := cost - (passes.Len()-1)*req.Scope.passCost
+			// read, the scope keeps the grants and returns the map of the
+			// last pass; failed, it returns all that ReadScope reserved
+			left := req.Scope.passCost
+			if tc.wantFails != "" {
+				left = need - tc.short + 3*req.Scope.passCost + req.Scope.grantCost
+			}
+			budgetTest(t, m, req, ctx, pipLog, need, tc.short, tc.bulk, tc.wantFails, left)
 		})
 	}
 }
@@ -95,25 +105,18 @@ func passesOf(item func(list string) string, counts ...int) string {
 }
 
 // budgetTest projects req for m under ctx, as one item or as two items of a
-// bulk request, with cost - short bytes left of the memory of the request,
-// cost being what the records of the passes take, and checks that the scope
-// fails with the refusal reason, or is read where reason is empty.
+// bulk request, with need - short bytes left of the memory of the request,
+// need being what the records of the passes take, and checks that the scope
+// fails with the refusal reason, or is read where reason is empty, and that
+// left bytes of the memory are free afterwards.
 func budgetTest(t *testing.T, m *Module, req Request, ctx context.Context, pipLog *regobuiltins.PIPLog,
-	cost, short int, bulk bool, reason string) {
+	need, short int, bulk bool, reason string, left int) {
 	t.Helper()
-	// the limit of internal/regobuiltins.maxRequestDecoded
-	const limit = 128 << 20
 	wantFails := reason != ""
 	// the answer of the scope is charged already; leave cost - short bytes
 	// of the rest
-	used := 0
-	for regobuiltins.Charge(ctx, 1<<20) {
-		used += 1 << 20
-	}
-	for regobuiltins.Charge(ctx, 1) {
-		used++
-	}
-	regobuiltins.Uncharge(ctx, cost-short)
+	used := drain(ctx)
+	regobuiltins.Uncharge(ctx, need-short)
 	var in *Input
 	if bulk {
 		req.Body = Body{}
@@ -139,7 +142,7 @@ func budgetTest(t *testing.T, m *Module, req Request, ctx context.Context, pipLo
 	if in.ScopeFailed != wantFails || failed != wantFails || (len(in.Passes) == 0) != wantFails {
 		t.Fatalf("ScopeFailed = %t, %s among the failed sources = %t, %d passes; want the scope failed = %t "+
 			"with %d bytes for %d of passes", in.ScopeFailed, ScopePIP, failed, len(in.Passes), wantFails,
-			cost-short, cost)
+			need-short, need)
 	}
 	for _, r := range []string{regobuiltins.RefusedTooBigRecord, regobuiltins.RefusedTooBigValue} {
 		want := 0.0
@@ -150,15 +153,53 @@ func budgetTest(t *testing.T, m *Module, req Request, ctx context.Context, pipLo
 			t.Errorf("authz_agent_pip_answers_refused_total{pip=%q, reason=%q} = %v, want %v", ScopePIP, r, got, want)
 		}
 	}
-	// what is left: nothing where the passes took the rest, the rest where
-	// the scope failed and gave its passes back
-	left := 0
-	if wantFails {
-		left = cost - short
+	if got := drain(ctx); got != left {
+		t.Errorf("%d bytes are left after the passes, want %d (%d charged before)", got, left, used)
 	}
-	if !regobuiltins.Charge(ctx, left) || regobuiltins.Charge(ctx, 1) {
-		t.Errorf("the request has other than %d bytes left after the passes (limit %d, %d used before)",
-			left, limit, used)
+}
+
+// drain charges what is left of the memory of the decision request of ctx,
+// and returns how much that was.
+func drain(ctx context.Context) int {
+	n := 0
+	for step := 1 << 20; step > 0; step /= 2 {
+		for regobuiltins.Charge(ctx, step) {
+			n += step
+		}
+	}
+	return n
+}
+
+// ReadScope reserves the maps of the passes before it builds them. Where the
+// memory of the decision request is one byte short of the answer and those
+// maps, the scope fails with one refusal under too_big_record.
+func TestReadScope_FailsWhereTheMapsOfThePassesDoNotFit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		short   int
+		failed  bool
+		refused float64
+	}{
+		{"the memory holds the maps", 0, false, 0},
+		{"the memory is one byte short", 1, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pipLog := regobuiltins.NewPIPLog(nil)
+			h := &regobuiltins.HTTP{Token: own, Log: pipLog}
+			m, req, ctx := scopeRequest(t, nil, h)
+			total := drain(requestContext(h))
+			need := total - drain(ctx)
+			ctx = requestContext(h)
+			regobuiltins.Charge(ctx, total-need+tc.short)
+			if s := m.ReadScope(ctx, &req); s.Failed != tc.failed {
+				t.Errorf("ReadScope failed = %t, want %t, with %d bytes free for %d", s.Failed, tc.failed, need-tc.short, need)
+			}
+			got := refusedCount(t, pipLog, "t1", ScopePIP, regobuiltins.RefusedTooBigRecord)
+			if got != tc.refused {
+				t.Errorf("authz_agent_pip_answers_refused_total{pip=%q, reason=%q} = %v, want %v",
+					ScopePIP, regobuiltins.RefusedTooBigRecord, got, tc.refused)
+			}
+		})
 	}
 }
 
