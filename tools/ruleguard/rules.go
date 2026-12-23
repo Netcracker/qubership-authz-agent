@@ -24,20 +24,23 @@ package gorules
 
 import "github.com/quasilyte/go-ruleguard/dsl"
 
-// recordOutsideItsConstructor flags a regogen.Record built, or a field of one
-// assigned, anywhere but in project.go, where record checks the state of an operand against the domain
-// of its kind. A Record built elsewhere would reach the module with a state
-// the generated leaves have no answer for.
+// recordOutsideItsConstructor flags a regogen.Record built by a literal that
+// names the type, or a field of one assigned with =, in any package, except in
+// project.go and the tests of regogen itself. In project.go, record checks the
+// state of an operand against the domain of its kind, and a Record built
+// elsewhere would reach the module with a state the generated leaves have no
+// answer for.
 func recordOutsideItsConstructor(m dsl.Matcher) {
 	m.Import("authz-agent/internal/regogen")
-	m.Match(`Record{$*_}`).
-		Where(m.File().PkgPath.Matches(`(^|/)internal/regogen$`) &&
-			!m.File().Name.Matches(`^project\.go$`) && !m.File().Name.Matches(`_test\.go$`)).
+	m.Match(`Record{$*_}`, `$_.Record{$*_}`).
+		Where(m["$$"].Type.Is(`regogen.Record`) &&
+			!(m.File().PkgPath.Matches(`(^|/)internal/regogen(_test)?$`) &&
+				m.File().Name.Matches(`^project\.go$|_test\.go$`))).
 		Report(`a Record is built only by record in project.go, which checks the state against the domain of the operand's kind`)
 	m.Match(`$x.$f = $_`).
 		Where((m["x"].Type.Is(`regogen.Record`) || m["x"].Type.Is(`*regogen.Record`)) &&
-			m.File().PkgPath.Matches(`(^|/)internal/regogen$`) &&
-			!m.File().Name.Matches(`^project\.go$`) && !m.File().Name.Matches(`_test\.go$`)).
+			!(m.File().PkgPath.Matches(`(^|/)internal/regogen(_test)?$`) &&
+				m.File().Name.Matches(`^project\.go$|_test\.go$`))).
 		Report(`a Record is built only by record in project.go, which checks the state against the domain of the operand's kind`)
 }
 
