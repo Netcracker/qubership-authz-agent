@@ -169,13 +169,16 @@ R13 state.
   is missing or differs from the current hash of that collection gets `200` at once, with a body that marks each
   collection whose hash is missing or differs.
 - **R10** (`policy-admin`). A poll whose `timeout` parameter is present, non-empty, and not a base-10 integer gets
-  `400` at once, before reading the database or comparing hashes. Otherwise, except as R11 and R12 state, a replica
-  holds a poll in which every hash equals the current hash, bounded by a server-side maximum hold duration that stays
+  `400` at once, before reading the database or comparing hashes. Otherwise, except as R11 and R12 state, a poll in
+  which every hash equals the current hash has a hold duration measured from receipt of the poll: the shorter of its
+  `timeout` parameter (in seconds) and a server-side maximum hold duration when `timeout` is positive, or that maximum
+  hold duration when `timeout` is missing, empty, or non-positive. The replica holds the poll for up to that hold
+  duration. When that hold duration ends without an earlier answer, the replica starts the answer-time committed-state
+  comparison of R8 under a bounded final-check timeout so that the maximum hold duration plus that timeout stays
   strictly below the read timeout of Spring-based clients and any gateway or ingress timeout on the path. The replica
-  answers the held poll no later than when its `timeout` parameter (in seconds) or that maximum hold duration ends,
-  whichever is first; for a poll with a missing, empty, or non-positive `timeout`, that time ends when the maximum hold
-  duration ends. The replica answers `200` as R9 states where a hash differs at the time it answers, and `204` only
-  when that time ends.
+  answers `200` as R9 states where a hash differs during the hold or at that comparison, answers `204` only once that
+  hold duration has ended and that comparison matches (or when the replica stops under R12), and, unless the replica
+  stops under R12, answers `503` under R12 when that comparison fails or exceeds its timeout.
 - **R11** (`policy-admin`). Each replica enforces an upper bound on the number of polls it holds concurrently; once
   that bound is reached, the replica answers any further poll that R10 would hold with `503` at once.
 - **R12** (`policy-admin`). A replica that stops answers every poll it holds with `204` before it exits, whether or not
@@ -201,8 +204,9 @@ merge and wildcard expansion rules keeps independent implementations in agreemen
 contain ` OR ` inside quoted literals, JSONPath brackets, or compound operators (R4, R13). A hash of the distributed
 content makes a client fetch only when what it receives has changed, and answers from the committed state keep replicas
 in agreement (R7, R8). Clients poll again at once on `204` and wait 10 seconds after any other answer, so holding polls
-for a duration bounded below client and gateway read timeouts and capping concurrent held polls per replica prevent
-tight polling loops, read timeouts, and unbounded connection growth (R10, R11).
+and bounding the hold duration plus the final-check timeout below client and gateway read timeouts, together with
+capping concurrent held polls per replica, prevent tight polling loops, read timeouts, and unbounded connection growth
+(R10, R11).
 
 ### Alternatives considered
 
@@ -241,8 +245,10 @@ Negative:
   between them.
 - Conservative `resource_types` filtering may return policy sets whose `target` uses an unsupported predicate (such as
   `MATCH`), does not parse, or is `true`, alongside sets restricted to the requested types (R2).
-- Until held polls are woken on a change, a client learns of a change up to the server's maximum poll hold duration
-  late (R10).
+- Until held polls are woken on a change, while the database answers, a client learns of a change up to the server's
+  maximum poll hold duration plus the bounded final-check timeout late (R8, R10).
+- The answer-time comparison runs when the hold ends, so a held poll answers after its hold duration by up to the
+  bounded final-check timeout (R8, R10).
 - A client over the concurrent held-poll bound of a replica waits 10 seconds before it polls again (R11).
 - A change to the stored form that does not change the role form makes v3 clients fetch an unchanged payload (R7).
 - The way the hash is computed cannot change between adjacent releases without a step that keeps both ways (R7).
