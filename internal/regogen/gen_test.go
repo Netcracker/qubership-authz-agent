@@ -767,6 +767,37 @@ func TestANullElementDoesNotMakeContainsTrue(t *testing.T) {
 	}
 }
 
+func TestAnElementEqualsAScalarBesideANestedListAnObjectOrANull(t *testing.T) {
+	const b = `["res",".b"]`
+	for _, tc := range []struct{ name, condition, a, b, want string }{
+		{"a number beside a list", "resource.a CONTAINS 5", `[5, [1]]`, `null`, "T"},
+		{"a number beside an empty list", "resource.a CONTAINS 5", `[5, []]`, `null`, "T"},
+		{"a number beside an object", "resource.a CONTAINS 5", `[5, {}]`, `null`, "T"},
+		{"an absent number beside a list", "resource.a CONTAINS 6", `[5, [1]]`, `null`, "F"},
+		{"the text of a number beside a list", "resource.a CONTAINS '5'", `[5, [1]]`, `null`, "T"},
+		{"a boolean beside an object", "resource.a CONTAINS true", `[true, {}]`, `null`, "T"},
+		{"NOT CONTAINS of a number beside a list", "resource.a NOT CONTAINS 5", `[5, [1]]`, `null`, "F"},
+		{"NOT CONTAINS of a number beside an object", "resource.a NOT CONTAINS 5", `[5, {}]`, `null`, "F"},
+		{"a literal in a list with a list", "5 IN resource.a", `[5, [1]]`, `null`, "T"},
+		{"an attribute in a list with a list", "resource.b IN resource.a", `[5, [1]]`, `5`, "T"},
+		{"NOT IN a list with a list", "resource.b NOT IN resource.a", `[5, [1]]`, `5`, "F"},
+		{"the text of a list in a list with a list", "resource.b IN resource.a", `["[x]", [1]]`, `["X"]`, "T"},
+		{"a string subset of a list with a null", "resource.b IS SUBSET resource.a", `["x", null]`, `"x"`, "T"},
+		{"a number subset of a list with a null", "resource.b IS SUBSET resource.a", `[5, null]`, `5`, "T"},
+		{"a boolean literal subset of a list with a null", "true IS SUBSET resource.a", `[true, null]`, `null`, "T"},
+		{"CONTAINS ANY of literals beside a list", "resource.a CONTAINS ANY 5, 6", `[5, [1]]`, `null`, "T"},
+		{"CONTAINS ANY of a number and a list with a null", "resource.b CONTAINS ANY resource.a", `[5, null]`, `5`, "T"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]Resolved{keyA: resolved(t, "VALUE", tc.a), b: resolved(t, "VALUE", tc.b)}
+			if got := leafOutcome(t, tc.condition, DefaultOptions(), values); got != tc.want {
+				t.Errorf("%s with resource.a = %s and resource.b = %s is %s, want %s", tc.condition, tc.a, tc.b, got,
+					tc.want)
+			}
+		})
+	}
+}
+
 // NOT IN with literals is the negation of IN on a string value, under
 // equalsIgnoreCase.
 func TestNotInALiteralList(t *testing.T) {
@@ -1157,6 +1188,34 @@ func TestASingleOddListOnTheLeftOfNotContainsAny(t *testing.T) {
 				`["subj","h"]`: resolved(t, "PIP_EMPTY", "")}
 			if got := decideValues(t, tree, DefaultOptions(), values); !got {
 				t.Errorf("allow(subject.g = SINGLE_ODD %s, subject.h = PIP_EMPTY) = false, want true", g)
+			}
+		})
+	}
+}
+
+// On the left, a one-element GENERAL list (SINGLE_ODD) of null fails CONTAINS
+// ANY against a list that holds a null, and NOT CONTAINS ANY is true there
+// unless that list is SINGLE_ODD too. The outcomes are the specification's.
+func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testing.T) {
+	const g, h, b = `["subj","g"]`, `["subj","h"]`, `["res",".b"]`
+	for _, tc := range []struct{ condition, g, rightKey, rightState, right, want string }{
+		{"subject.g CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "U"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "U"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "U"},
+		{"subject.g CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "F"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `["x", null]`, "T"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[5]`, b, "VALUE", `[5, null]`, "F"},
+		{"subject.g NOT CONTAINS ANY resource.b", `[{"k":"v"}]`, b, "VALUE", `["{k=v}", null]`, "F"},
+	} {
+		t.Run(tc.condition+" "+tc.g+" "+tc.right, func(t *testing.T) {
+			values := map[string]Resolved{g: resolved(t, "SINGLE_ODD", tc.g),
+				tc.rightKey: resolved(t, tc.rightState, tc.right)}
+			if got := leafOutcomeWithPIPs(t, tc.condition, generalPIPs, DefaultOptions(), values); got != tc.want {
+				t.Errorf("%s with subject.g = SINGLE_ODD %s and the right %s %s is %s, want %s", tc.condition, tc.g,
+					tc.rightState, tc.right, got, tc.want)
 			}
 		})
 	}

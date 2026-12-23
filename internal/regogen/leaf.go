@@ -868,16 +868,25 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 			markHasNull(tp, L)
 		}
 	}
-	if (op == spectables.OpContainsAny || op == spectables.OpNotContainsAny) && (oddL || oddR) &&
-		(lp.cl == spectables.ClassNullElement || lp.cl == spectables.ClassPIPList && pipNulls) &&
+	// A null element on the left fails the PIP in these cells, where a side is
+	// SINGLE_ODD and the right is in class list_with_null:
+	//   - a SINGLE_ODD list of null on the left fails CONTAINS ANY. It fails
+	//     NOT CONTAINS ANY only when the right is SINGLE_ODD too: against any
+	//     other list the values are compared, and the condition is true;
+	//   - a list that holds a null on the left fails both operators against a
+	//     SINGLE_ODD value other than null on the right. Such a value holds no
+	//     null, so the left's null fails the comparison as it does against any
+	//     list without one. A SINGLE_ODD null on the right lets the values
+	//     decide.
+	var guarded bool
+	switch op {
+	case spectables.OpContainsAny:
+		guarded = oddL || oddR
+	case spectables.OpNotContainsAny:
+		guarded = oddR
+	}
+	if guarded && (lp.cl == spectables.ClassNullElement || lp.cl == spectables.ClassPIPList && pipNulls) &&
 		rp.cl == spectables.ClassNullElement {
-		// A SINGLE_ODD list of null on the left of CONTAINS ANY fails the
-		// PIP. So does a list of several values that holds a null, against a
-		// SINGLE_ODD body on the right. A SINGLE_ODD body on the right is one
-		// value, and a list of a boolean or an object holds no null, so a
-		// null element on the left fails the comparison there as it does
-		// against any list without one. NOT CONTAINS ANY fails where CONTAINS
-		// ANY does, and the guard applies to both rails.
 		g := dnf{conj(L.bind(), clause{{cls: L.cls(clsCheck), text: "not " + L.field(fieldHasNull), fact: vfact(L)}})}
 		ends := hasNull(L)
 		if oddR && !oddL {
