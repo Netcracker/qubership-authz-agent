@@ -215,8 +215,8 @@ The word Keycloak names the server.
   realm in it:
   1. The line of ADR-0104 R30, within the limits of that rule.
   2. The log lines about a load of a source, the warning of R81 among them. One load writes at most a fixed number of
-     them, whatever the number of keys in its answer, and the limits of loads bound the number of loads (R25, R31, R33,
-     R34).
+     them, whatever the number of keys in its answer, and the limits of loads bound the number of loads (R19, R25, R31,
+     R33, R34).
   3. The warning of R82, within the limit of that rule.
   4. The warning of ADR-0104 R29, which the agent logs at most once, at start.
 - **R56** (`verify`). The verification result holds no token in its compact form.
