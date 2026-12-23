@@ -96,9 +96,8 @@ complexity-tests:
 	exit $$status
 
 # fuzz-checkfilter: fuzz FuzzCheckFilter for FUZZTIME, which draws a tree from
-# the fuzzer's bytes and fails where check/filter and check/resource differ,
-# but for the narrowings over a failed source that await an owner decision
-# (relNarrowerPending in internal/regogen/checkfilter_test.go). A failing input lands
+# the fuzzer's bytes and fails where check/filter admits a row check/resource
+# denies, or leaves out one that no rule of ADR-0099 leaves out. A failing input lands
 # in internal/regogen/testdata/fuzz/FuzzCheckFilter, where go test runs it
 # from then on. CI does not run it.
 FUZZTIME ?= 1m
