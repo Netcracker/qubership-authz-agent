@@ -242,7 +242,7 @@ func methodNotAllowed(allow string) http.HandlerFunc {
 func pathDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
 	domain := r.PathValue("domainName")
 	if !validDomain(domain) {
-		http.Error(w, `{"error":"invalid domain name: allowed characters are letters, digits, dot, underscore and dash"}`, http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid domain name: expected " + idRule})
 		return "", false
 	}
 	return domain, true
@@ -266,7 +266,7 @@ func (s *server) requestScope(w http.ResponseWriter, r *http.Request) (tenant, d
 		tenant = s.st.defaultTenant
 	}
 	if !validDomain(tenant) {
-		http.Error(w, `{"error":"invalid tenant: allowed characters are letters, digits, dot, underscore and dash"}`, http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid tenant: expected " + idRule})
 		return "", "", false
 	}
 	return tenant, domain, true

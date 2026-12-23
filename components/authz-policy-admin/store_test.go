@@ -461,8 +461,13 @@ func TestInvalidDomainIsRejected(t *testing.T) {
 	// Reach the handler and fail validation.
 	for _, domain := range []string{"has%20space", "sub%2Fdir", "quote%27", strings.Repeat("x", 65)} {
 		rec := serve(mux, http.MethodPut, policiesPath+domain, parityAPolicies, "")
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("domain %q: got %d, want 400", domain, rec.Code)
+		const rule = `1 to 64 ASCII letters, digits, dots, underscores, and dashes`
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), rule) {
+			t.Errorf("domain %q: got %d %s, want 400 and %q", domain, rec.Code, rec.Body, rule)
+		}
+		rec = serve(mux, http.MethodPut, policiesPath+"PARITY?tenant_id="+domain, parityAPolicies, "")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), rule) {
+			t.Errorf("tenant %q: got %d %s, want 400 and %q", domain, rec.Code, rec.Body, rule)
 		}
 	}
 

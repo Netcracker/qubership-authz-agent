@@ -158,8 +158,7 @@ func build(dataDir, port, defaultTenantID, requireDeclaredPIPs string) (*http.Se
 			"expected one of true, false, yes, no, on, off, 1, 0", requireDeclaredPIPs)
 	}
 	if !validDomain(defaultTenantID) {
-		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID %q: "+
-			"allowed characters are letters, digits, dot, underscore and dash", defaultTenantID)
+		return nil, "", fmt.Errorf("AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID %q: expected %s", defaultTenantID, idRule)
 	}
 	st, err := newStore(dataDir, defaultTenantID)
 	if err != nil {

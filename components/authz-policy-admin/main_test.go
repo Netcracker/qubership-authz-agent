@@ -378,8 +378,15 @@ func TestBuild_RequiresDeclaredPIPsWhenAsked(t *testing.T) {
 // stops the start.
 func TestBuild_RefusesADefaultTenantIDThatIsNotATenant(t *testing.T) {
 	records(t)
-	if _, _, err := build("", "18090", "a/b", "false"); err == nil ||
-		!strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID") {
-		t.Errorf(`build with the default tenant ID "a/b" = %v, want an error naming AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID`, err)
+	for _, id := range []string{"a/b", ".", "..", strings.Repeat("a", 65)} {
+		_, _, err := build("", "18090", id, "false")
+		const rule = `expected 1 to 64 ASCII letters, digits, dots, underscores, and dashes, other than "." and ".."`
+		if err == nil || !strings.Contains(err.Error(), "AUTHZ_POLICY_ADMIN_DEFAULT_TENANT_ID") ||
+			!strings.Contains(err.Error(), rule) {
+			t.Errorf("build with the default tenant ID %q = %v, want an error naming the variable and %q", id, err, rule)
+		}
+	}
+	if _, _, err := build("", "18090", strings.Repeat("a", 64), "false"); err != nil {
+		t.Errorf("build with a default tenant ID of 64 letters = %v, want no error", err)
 	}
 }

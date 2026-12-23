@@ -66,6 +66,9 @@ const (
 // rejected rather than sanitised into something the caller did not ask for.
 var domainPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
+// idRule states what [validDomain] accepts, for the message of a refusal.
+const idRule = `1 to 64 ASCII letters, digits, dots, underscores, and dashes, other than "." and ".."`
+
 func validDomain(domain string) bool {
 	return domainPattern.MatchString(domain) && domain != "." && domain != ".."
 }
