@@ -102,6 +102,11 @@ http://policy-admin:8080 again after 3 failed pulls over 1m30s`; it does not say
 which the warnings of a partial load report. A pull also fails when a document is larger than the policy source response
 allows ([Limits](#limits)).
 
+`authz_agent_policy_last_successful_pull_timestamp_seconds` on `/prometheus` is the Unix time of the last pull in which
+the source answered and both documents were loaded, for every tenant or for a part of them. It has no series until the
+first such pull, and while the pull is disabled. An alert on `time()` minus this value, at a threshold you choose, shows
+how long a replica has gone without reading the source, during which it allows what newer policies revoke.
+
 At the default level the service reports what it could not do: a policy that failed to evaluate or a document it
 could not store. `debug` adds a line per decision, per rejected legacy request, per unmatched route and per policy
 load. A decision that denies its caller is not reported at either level: it is the answer the policy gave. A request

@@ -156,7 +156,7 @@ func main() {
 	}
 	srv := server.Register(internal, eng, opts)
 	// /prometheus serves the default registry
-	registerMetrics(prometheus.DefaultRegisterer, snapshots, pipLog, srv)
+	registerMetrics(prometheus.DefaultRegisterer, snapshots, puller, pipLog, srv)
 	srv.RegisterPublic(public)
 
 	go puller.Run(ctx)
@@ -176,11 +176,11 @@ func newPuller(ctx context.Context, cfg pull.Config, tokens *m2m.Source) *pull.P
 	return pull.New(cfg, tokens, logger)
 }
 
-// registerMetrics registers on reg the metrics of the snapshots, the PIP
-// calls, and the handler panics of srv.
-func registerMetrics(reg prometheus.Registerer, snapshots *snapshot.Registry, pipLog *regobuiltins.PIPLog,
-	srv *server.Server) {
-	reg.MustRegister(snapshot.NewCollector(snapshots), pipLog, srv.Collector())
+// registerMetrics registers on reg the metrics of the snapshots, the policy
+// pull, the PIP calls, and the handler panics of srv.
+func registerMetrics(reg prometheus.Registerer, snapshots *snapshot.Registry, puller *pull.Puller,
+	pipLog *regobuiltins.PIPLog, srv *server.Server) {
+	reg.MustRegister(snapshot.NewCollector(snapshots), puller, pipLog, srv.Collector())
 }
 
 // serve binds the sockets of the public and the internal surface, logs the

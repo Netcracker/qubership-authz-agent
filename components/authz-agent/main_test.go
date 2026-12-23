@@ -656,7 +656,8 @@ func (r *recordingRegisterer) Unregister(prometheus.Collector) bool { return fal
 func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
 	reg := &recordingRegisterer{}
 	srv := server.Register(fiber.New(), newEngine(t), server.Options{Log: logger})
-	registerMetrics(reg, snapshot.New(snapshot.Config{}, nil, quiet{}), regobuiltins.NewPIPLog(quiet{}), srv)
+	registerMetrics(reg, snapshot.New(snapshot.Config{}, nil, quiet{}), pull.New(pull.Config{}, nil, quiet{}),
+		regobuiltins.NewPIPLog(quiet{}), srv)
 
 	descs := make(chan *prometheus.Desc, 64)
 	for _, c := range reg.collectors {
@@ -676,6 +677,7 @@ func TestRegisterMetrics_RegistersEveryFamilyTheREADMENames(t *testing.T) {
 		"authz_agent_pip_answers_refused_total",
 		"authz_agent_pip_calls_total",
 		"authz_agent_pip_redirects_total",
+		"authz_agent_policy_last_successful_pull_timestamp_seconds",
 		"authz_agent_policy_tenants",
 		"authz_agent_policy_tenants_failing",
 	}

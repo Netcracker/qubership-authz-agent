@@ -144,6 +144,9 @@ type Puller struct {
 	mu           sync.Mutex
 	status       Status
 	firstSuccess time.Time
+	// lastPulled is when [Puller.PullNow] last loaded the documents, a
+	// partial load included; zero until it has.
+	lastPulled time.Time
 	// partial is the number of rejected tenants and the unserved tenants of
 	// the last pull that loaded, the zero value when that pull published
 	// every tenant. A failed pull leaves it unchanged.
@@ -343,6 +346,7 @@ func (p *Puller) PullNow(ctx context.Context) error {
 		now = partialState{rejected: len(partial.Rejected()), unserved: strings.Join(unserved, ", ")}
 	}
 	p.mu.Lock()
+	p.lastPulled = time.Now()
 	previous := p.partial
 	p.partial = now
 	waiting := !p.status.PoliciesLoaded && len(unserved) > 0
