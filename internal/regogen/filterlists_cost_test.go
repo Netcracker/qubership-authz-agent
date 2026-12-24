@@ -77,10 +77,10 @@ func TestThePassesOfANestedSetCompareAPredicateWithoutReadingItsValuesAgain(t *t
 	}
 }
 
-// The bound lies between the bytes that reading an element takes, about 340, and
-// those that ordering it by its text adds, about 250.
+// The bound lies between the bytes that reading an element takes, about 344, and
+// what reading and sorting it takes, 400 to 430.
 func TestAPIPListThatIsNotInTheAnswerIsReadWithoutOrderingIt(t *testing.T) {
-	const n, bound = 200_000, 450
+	const n, bound = 200_000, 370
 	ids := make([]string, n)
 	for i := range ids {
 		ids[i] = fmt.Sprintf(`"%06d"`, (i*7919)%n)
@@ -105,7 +105,9 @@ func TestAPIPListThatIsNotInTheAnswerIsReadWithoutOrderingIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := measure(filter(tc.rules...), 1, false)
-			if per := (got.bytes - base.bytes) / n; per > bound {
+			per := (got.bytes - base.bytes) / n
+			t.Logf("%d bytes per element", per)
+			if per > bound {
 				t.Errorf("the filter allocates %d bytes per element of the list, want at most %d", per, bound)
 			}
 		})
