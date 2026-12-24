@@ -590,7 +590,7 @@ const (
 // policy with DENY_UNLESS_PERMIT, applies to the request although its rules
 // do not, so a way puts e above every such part it adds.
 //
-// group merges the ways that inappKnown does not tell apart.
+// group merges the ways that the key of a failure does not tell apart.
 var inappWays = []struct {
 	name, group string
 	build       func(id, e, r, alg string) inappAdded
@@ -678,10 +678,6 @@ func inappBase(a inappAdded, target, alg, policyTarget, policyAlg, rule string, 
 	return slices.Concat(a.before, []string{set}, others, a.after)
 }
 
-// inappKnown lists the changes an inapplicable policy makes today, by the
-// request, what changes, and the place of the excluding target.
-var inappKnown = map[string]string{}
-
 // inappExample is a case that shows a change: the policies of the base, the
 // added ones, and what changed.
 type inappExample struct {
@@ -756,7 +752,15 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 	for key, e := range found {
 		seen[key] = []string{fmt.Sprintf("%d cases, such as %s", e.cases, e.change), e.policies}
 	}
-	checkKnown(t, "inappKnown", inappKnown, seen)
+	reportChanges(t, seen)
+}
+
+// reportChanges fails t for each key of seen with the lines of its change.
+func reportChanges(t *testing.T, seen map[string][]string) {
+	t.Helper()
+	for _, k := range slices.Sorted(mapKeys(seen)) {
+		t.Errorf("%s:\n\t%s", k, strings.Join(seen[k], "\n\t"))
+	}
 }
 
 // inappMany returns n sets that build builds, each with an id of its own.
@@ -780,11 +784,6 @@ func inappBeside(condition string) []string {
 	return []string{inappAllow("s1", inappDoc, "resource.a == 'x'"),
 		inappSet("s2", inappDoc, inappDO, inappPolicy("p2", "resource.a == 'q'", inappDUP, inappRule("r2", "true", condition, "ALLOW")))}
 }
-
-// inappReportedKnown lists what the rows of
-// TestAnExcludedSetLeavesARequestUnchanged change today, by the row, the
-// request, and what changes.
-var inappReportedKnown = map[string]string{}
 
 func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 	const never = "subject.permissionScope.k CONTAINS 'x'"
@@ -878,7 +877,7 @@ func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 			seen[tc.name+" | "+k] = []string{changes[k]}
 		}
 	}
-	checkKnown(t, "inappReportedKnown", inappReportedKnown, seen)
+	reportChanges(t, seen)
 }
 
 // The rows over an iterate count only the expressions that go over its

@@ -113,7 +113,6 @@ var absentAlgorithmTables = []struct {
 // children by the table's absent_algorithm, wherever it stands, so the node
 // denies under DENY_UNLESS_PERMIT and permits under PERMIT_UNLESS_DENY.
 func TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	want := map[string]bool{"DENY_UNLESS_PERMIT": false, "PERMIT_UNLESS_DENY": true}
 	for _, tr := range absentAlgorithmTrees("") {
 		for _, tb := range absentAlgorithmTables {
@@ -129,11 +128,10 @@ func TestANodeWithoutAnAlgorithmTakesTheTablesAbsentAlgorithm(t *testing.T) {
 						failure = fmt.Sprintf("allow(read) = %v with absent_algorithm %s, want %v", got, tb.name, want[tb.name])
 					}
 				}
-				known.report(t, t.Name(), failure)
+				reportFailure(t, t.Name(), failure)
 			})
 		}
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // A set or policy whose combiningAlgorithm is blank is isolated, so it
@@ -164,7 +162,6 @@ func TestANodeWithABlankAlgorithmDeniesWhateverTheTablesAbsentAlgorithm(t *testi
 // edited entry is permit. The set above the policy passes permit and deny on
 // and has another algorithm, so the edit changes the policy alone.
 func TestEachAlgorithmEntryDecidesItsNode(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	rules := map[string]string{
 		"permit": `{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1"}`,
 		"deny":   `{"ruleId": "r1", "target": "true", "effect": "DENY", "tenantId": "t1"}`,
@@ -207,12 +204,11 @@ func TestEachAlgorithmEntryDecidesItsNode(t *testing.T) {
 						failure = fmt.Sprintf("allow(read) = %v with %s %s edited to %s, want %v", got, alg, children,
 							outcome, want)
 					}
-					known.report(t, t.Name(), failure)
+					reportFailure(t, t.Name(), failure)
 				})
 			}
 		}
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // entryOf returns the value of key in the one-line JSON object row.
@@ -229,7 +225,6 @@ func entryOf(t *testing.T, row, key string) string {
 // A rule whose effect is not ALLOW or DENY counts as the table's effects say,
 // and a rule without an effect counts as the table's absent_effect says.
 func TestAnEffectCountsAsTheTablesEffects(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	rule := func(effect string) string {
 		if effect != "" {
 			effect = `"effect": "` + effect + `", `
@@ -263,10 +258,9 @@ func TestAnEffectCountsAsTheTablesEffects(t *testing.T) {
 			} else if got := evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"}}); got != tc.want {
 				failure = fmt.Sprintf("allow(read) of a rule with effect %q = %v, want %v", tc.effect, got, tc.want)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // The setting right_list_scalar_ops is the outcome of a comparison with a
@@ -275,7 +269,6 @@ func TestAnEffectCountsAsTheTablesEffects(t *testing.T) {
 // text. ERR comes with the cells that name the rule listing ERR among their
 // outcomes, as a table exported with that setting has them.
 func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	const setting = `"right_list_scalar_ops": "ABORT"`
 	tables := map[string]func(t *testing.T) *spectables.Table{
 		"ABORT": embeddedTable,
@@ -320,10 +313,9 @@ func TestRightListScalarOpsIsTheOutcomeOfALongListOnTheRight(t *testing.T) {
 				failure = fmt.Sprintf("resource.a == subject.roles with a = %s, roles = %s under %s: %s, want %s",
 					tc.a, tc.roles, tc.setting, got, tc.want)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // outcomesWithErr returns the replacements that add ERR to the outcomes of
@@ -360,7 +352,6 @@ func outcomesWithErr(t *testing.T, rule spectables.ValueRule) []string {
 // between the commas, spaces kept, while SPLIT_TRIM trims each; so with
 // resource.a = "y", "resource.a IN 'x', 'y'" holds under SPLIT_TRIM only.
 func TestStringListSplitDecidesTheItemsOfALiteralList(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	for _, tc := range []struct {
 		setting string
 		want    bool
@@ -372,17 +363,15 @@ func TestStringListSplitDecidesTheItemsOfALiteralList(t *testing.T) {
 				DefaultOptions(), map[string]Resolved{keyA: resolved(t, "VALUE", `"y"`)}); got != tc.want {
 				failure = fmt.Sprintf("allow(resource.a = y IN 'x', 'y') under %s = %v, want %v", tc.setting, got, tc.want)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // A setting of the table that holds a value the generator does not know is a
 // defect of the table, so generation of a tree that reads the setting fails
 // with an error that is not a rejection of the tenant.
 func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	for _, tc := range []struct {
 		setting, value, cond string
 	}{
@@ -400,10 +389,9 @@ func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
 				failure = fmt.Sprintf("Generate(%s) with %s MAYBE: err = %v, want an error naming the setting that "+
 					"is not a *RejectedError", tc.cond, tc.setting, err)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // A cell the specification answers unsupported or bad_request refuses the
@@ -411,7 +399,6 @@ func TestAnUnknownValueOfASettingFailsGeneration(t *testing.T) {
 // edited is EQ of a string resource attribute and a string literal in every
 // context.
 func TestACellTheSpecificationRefusesRejectsTheRule(t *testing.T) {
-	known := loadKnownFailures(t, "c25")
 	const cell = `"EQ res:path lit:str a a d d d a A F F E"`
 	for _, tc := range []struct {
 		name string
@@ -438,8 +425,7 @@ func TestACellTheSpecificationRefusesRejectsTheRule(t *testing.T) {
 			case len(rej.Rejections) != 1 || rej.Rejections[0].Form != FormSpecification:
 				failure = fmt.Sprintf("rejections = %+v, want one of form %s", rej.Rejections, FormSpecification)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }

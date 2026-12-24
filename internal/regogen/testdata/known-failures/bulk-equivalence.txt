@@ -1,3 +1,0 @@
-# Inputs on which the items of a bulk request depart from the request of each item alone, or build a record more
-# than once (bulkequivalence_test.go, bulkequivalence_cost_test.go). Each line: the group and the name of the subtest,
-# a tab, and what is wrong.

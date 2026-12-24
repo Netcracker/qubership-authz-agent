@@ -15,105 +15,22 @@
 package snapshot
 
 import (
-	"bufio"
-	"flag"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
 )
 
-// knownFailureList is the list of inputs a check of a class of defects fails
-// on today, read from testdata/known-failures/<class>.txt: per line a key, a
-// tab, and the id of the finding the input belongs to with a short note; a
-// line starting with # is a comment. A listed input that fails is logged, an
-// unlisted one fails the test, and a listed one that passes fails it too, so
-// the change that fixes an input also deletes its line.
-type knownFailureList struct {
-	file    string
-	entries map[string]string
-	mu      sync.Mutex
-	ran     map[string]bool
-}
-
-// loadKnownFailureList reads the list of class; a missing file is an empty
-// list.
-func loadKnownFailureList(t *testing.T, class string) *knownFailureList {
+// reportFailure fails t with what a check found for the input key; failure is
+// "" where the input meets the check.
+func reportFailure(t *testing.T, key, failure string) {
 	t.Helper()
-	k := &knownFailureList{file: filepath.Join("testdata", "known-failures", class+".txt"),
-		entries: map[string]string{}, ran: map[string]bool{}}
-	f, err := os.Open(k.file)
-	if os.IsNotExist(err) {
-		return k
-	}
-	if err != nil {
-		t.Fatalf("open %s: %v", k.file, err)
-	}
-	defer func() { _ = f.Close() }()
-	sc := bufio.NewScanner(f)
-	for n := 1; sc.Scan(); n++ {
-		line := sc.Text()
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, why, ok := strings.Cut(line, "\t")
-		if !ok || strings.TrimSpace(why) == "" {
-			t.Fatalf("%s:%d: want a key, a tab, and the finding id; got %q", k.file, n, line)
-		}
-		if _, dup := k.entries[key]; dup {
-			t.Fatalf("%s:%d: key %q is listed twice", k.file, n, key)
-		}
-		k.entries[key] = why
-	}
-	if err := sc.Err(); err != nil {
-		t.Fatalf("read %s: %v", k.file, err)
-	}
-	return k
-}
-
-// report records the outcome of the input key: failure is "" where the input
-// meets the check, and otherwise what the check found.
-func (k *knownFailureList) report(t *testing.T, key, failure string) {
-	t.Helper()
-	k.mu.Lock()
-	k.ran[key] = true
-	k.mu.Unlock()
-	why, listed := k.entries[key]
-	switch {
-	case failure == "" && listed:
-		t.Errorf("%s passes now: delete its line (%s) from %s", key, why, k.file)
-	case failure != "" && listed:
-		t.Logf("%s: known failure (%s): %s", key, why, failure)
-	case failure != "":
-		t.Errorf("%s: %s\n(list it in %s only with the id of the finding it belongs to)", key, failure, k.file)
-	}
-}
-
-// checkListed fails t for each listed key with prefix that no case reported.
-// It checks nothing when -run selects subtests.
-func (k *knownFailureList) checkListed(t *testing.T, prefix string) {
-	t.Helper()
-	if f := flag.Lookup("test.run"); f != nil && strings.Contains(f.Value.String(), "/") {
-		return
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	var stale []string
-	for key := range k.entries {
-		if strings.HasPrefix(key, prefix) && !k.ran[key] {
-			stale = append(stale, key)
-		}
-	}
-	slices.Sort(stale)
-	for _, key := range stale {
-		t.Errorf("%s is listed in %s, but no case has this key: delete its line", key, k.file)
+	if failure != "" {
+		t.Errorf("%s: %s", key, failure)
 	}
 }
 
@@ -158,7 +75,6 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 		subsetPerms = "subject.permissions IS SUBSET resource.a"
 		subsetEnt   = "subject.entitledResources.of('doc').as('owner') IS SUBSET resource.a"
 	)
-	known := loadKnownFailureList(t, "c22")
 	for _, tc := range []struct {
 		name, pips, set, entitlements, source string
 	}{
@@ -198,10 +114,9 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 				!slices.Contains(strings.Split(names, ", "), tc.source) {
 				failure = fmt.Sprintf("Decide = %+v, want a denial whose reason names %s", got, tc.source)
 			}
-			known.report(t, key, failure)
+			reportFailure(t, key, failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 	if n := calls.Load(); n != 0 {
 		t.Errorf("calls for the rejected declaration = %d, want none", n)
 	}

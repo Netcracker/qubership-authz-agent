@@ -157,7 +157,6 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 	general := func(fields string) string {
 		return `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"` + fields + `}`
 	}
-	known := loadKnownFailures(t, "c21")
 	for _, tc := range []struct {
 		name, rule, pips, source string
 	}{
@@ -281,10 +280,9 @@ func TestASourceThatCannotGiveAValueIsNamedAtLoad(t *testing.T) {
 	} {
 		key := t.Name() + "/" + tc.name
 		t.Run(tc.name, func(t *testing.T) {
-			known.report(t, key, loadNames(t, tc.rule, tc.pips, tc.source))
+			reportFailure(t, key, loadNames(t, tc.rule, tc.pips, tc.source))
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // A source that can give a value loads with no failure and no rejection:

@@ -119,10 +119,6 @@ func inappStatements(t *testing.T, profile string) int {
 	return n
 }
 
-// inappCostKnown lists the rows of
-// TestTheSelectionOfPoliciesIsNotRepeatedForEachItem that fail today.
-var inappCostKnown = map[string]string{}
-
 // The items share the type, and the operation too where a row does not give
 // each its own, so what depends on the type alone is decided once. The cost is
 // the number of statements of this package that the answer runs, which a binary
@@ -173,5 +169,5 @@ func TestTheSelectionOfPoliciesIsNotRepeatedForEachItem(t *testing.T) {
 			seen[row.name+" | 50 items"] = []string{fmt.Sprintf("%d statements per policy, want at most %d, twice those for one item", fifty, 2*one)}
 		}
 	}
-	checkKnown(t, "inappCostKnown", inappCostKnown, seen)
+	reportChanges(t, seen)
 }

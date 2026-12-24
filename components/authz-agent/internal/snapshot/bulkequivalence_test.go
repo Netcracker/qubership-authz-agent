@@ -586,7 +586,6 @@ func checkMessage(t *testing.T, r *Registry, req Request) string {
 }
 
 func TestARefusedValueOfABulkRequestNamesTheEntryThatHoldsIt(t *testing.T) {
-	known := loadKnownFailureList(t, "bulk-equivalence")
 	src := &bulkSources{}
 	r := bulkRegistry(t, src, 1, bulkPIPs, conditionsSet("s", "doc", "DENY_UNLESS_PERMIT", "ALLOW", "", []string{"resource.b == 'x'"}))
 	long := `"` + strings.Repeat("T", 1<<16+1) + `"`
@@ -613,14 +612,12 @@ func TestARefusedValueOfABulkRequestNamesTheEntryThatHoldsIt(t *testing.T) {
 			if got := checkMessage(t, r, tc.form.parse(t, tc.elements)); got != want {
 				failure = fmt.Sprintf("%s refuses the body with %q, want %q", tc.form.name, got, want)
 			}
-			known.report(t, "refusal/"+tc.name, failure)
+			reportFailure(t, "refusal/"+tc.name, failure)
 		})
 	}
-	known.checkListed(t, "refusal/")
 }
 
 func TestABulkBodyDecodesEachTypeItHoldsOnce(t *testing.T) {
-	known := loadKnownFailureList(t, "bulk-equivalence")
 	// the parser interns a short string
 	name := strings.Repeat("doc", 100)
 	typ, x, y := `"`+name+`"`, `{"b":"x"}`, `{"b":"y"}`
@@ -646,14 +643,12 @@ func TestABulkBodyDecodesEachTypeItHoldsOnce(t *testing.T) {
 			if len(texts) != 1 {
 				failure = fmt.Sprintf("%d resources hold %d copies of the type, want 1", len(tc.elements), len(texts))
 			}
-			known.report(t, "type/"+tc.name, failure)
+			reportFailure(t, "type/"+tc.name, failure)
 		})
 	}
-	known.checkListed(t, "type/")
 }
 
 func TestABulkRequestHoldsTheMemoryOfItsDistinctAnswers(t *testing.T) {
-	known := loadKnownFailureList(t, "bulk-equivalence")
 	pips := `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "http://pip/g", "httpMethod": "GET"},
 		{"tenantId": "a", "name": "subject.h", "pipType": "GENERAL", "url": "http://pip/h", "httpMethod": "GET"}`
 	op := operationOf(0)
@@ -691,10 +686,9 @@ func TestABulkRequestHoldsTheMemoryOfItsDistinctAnswers(t *testing.T) {
 				failure = fmt.Sprintf("the bulk request holds %d bytes of answers and records, want the %d bytes of the "+
 					"element that reads them all", held, want)
 			}
-			known.report(t, "memory/"+tc.name, failure)
+			reportFailure(t, "memory/"+tc.name, failure)
 		})
 	}
-	known.checkListed(t, "memory/")
 }
 
 // The cache of calls keeps the text of an answer it cannot decode, so such an

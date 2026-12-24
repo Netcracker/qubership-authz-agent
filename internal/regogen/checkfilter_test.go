@@ -351,7 +351,7 @@ func (c diffCheck) allowsTo(t *testing.T, operation string, s diffSubject, r dif
 	return evalAllow(t, c.m, c.pq, Request{Body: body, Values: values, Roles: s.mmSubject.roles, Scope: s.scope})
 }
 
-// The relations the comparison checks, by the name a known failure lists.
+// The relations the comparison checks, by the name a failure shows.
 const (
 	relWider       = "wider"        // the filter admits a row the folded check denies
 	relNarrower    = "narrower"     // the filter leaves out a row that the check and the rules of ADR-0099 allow
@@ -548,9 +548,8 @@ func checkFilterNamedTrees() map[string]*genTree {
 // (ADR-0099 R1): never more, and fewer only by a rule of ADR-0099. The trees
 // are the named shapes, the ones seed 1 draws, and those that take every
 // algorithm at each level, every pass of an iterate, and every comparison
-// operator over a source in each state. A difference is listed in
-// testdata/known-failures/checkfilter.txt by the key of the tree and the
-// relation. A narrowing rule that leaves out no row of any tree fails the
+// operator over a source in each state. A difference fails the test under the
+// key of the tree and the relation. A narrowing rule that leaves out no row of any tree fails the
 // test, since no tree would show that the comparison applies it.
 // REGOGEN_CHECKFILTER_TREES sets how many trees seed 1 draws.
 func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
@@ -568,7 +567,6 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 	for name, tr := range checkFilterNamedTrees() {
 		named = append(named, checkFilterCase{"named/" + name, tr, true})
 	}
-	known := loadKnownFailures(t, "checkfilter")
 	var narrowed ruleCounts
 	for _, group := range []struct {
 		name     string
@@ -586,22 +584,16 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 		{"predicates of one text", sameTextCheckFilterCases(), []diffSubject{sameTextSubject(t)}},
 	} {
 		t.Run(group.name, func(t *testing.T) {
-			found, ran := checkFilterCases(t, group.cases, group.subjects, &narrowed, func(c checkFilterCase, key string) bool {
-				_, listed := known.entries[key]
-				return !listed && !c.named
+			found := checkFilterCases(t, group.cases, group.subjects, &narrowed, func(c checkFilterCase, _ string) bool {
+				return !c.named
 			})
-			for _, key := range slices.Sorted(maps.Keys(ran)) {
-				known.report(t, key, found[key])
+			for _, key := range slices.Sorted(maps.Keys(found)) {
+				reportFailure(t, key, found[key])
 			}
 		})
 	}
 	if !whole {
 		return
-	}
-	for _, prefix := range []string{"named/", "generated/", "pairs/", "layered/", "iterate/", "scope outside iterate/",
-		"nested sets/", "empty policy/",
-		"operators/", "predicates of one text/"} {
-		known.checkListed(t, prefix)
 	}
 	for _, rule := range narrowingRules {
 		if narrowed.n[rule] == 0 {
@@ -642,7 +634,7 @@ func TestTheFilterAdmitsTheRowsTheCheckAllowsOnTreesOfARandomSeed(t *testing.T) 
 	}
 	t.Logf("REGOGEN_CHECKFILTER_SEED=%d repeats this run", seed)
 	cases := append(generatedCheckFilterCases(seed, trees), layeredCheckFilterCases(seed, trees)...)
-	found, _ := checkFilterCases(t, cases, diffSubjects(t), &ruleCounts{},
+	found := checkFilterCases(t, cases, diffSubjects(t), &ruleCounts{},
 		func(checkFilterCase, string) bool { return true })
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		t.Errorf("REGOGEN_CHECKFILTER_SEED=%d %s: %s", seed, key, found[key])
@@ -723,14 +715,13 @@ func generatedCheckFilterCases(seed uint64, n int) []checkFilterCase {
 
 // checkFilterCases asks each subject about each case on eight workers and
 // returns the differences by <key>/<relation>, with the tree, shrunk where
-// shrink says so; ran holds every key and relation asked about, and narrowed
-// counts the rows a rule of ADR-0099 leaves out. Of the cases with one key,
+// shrink says so; narrowed counts the rows a rule of ADR-0099 leaves out. Of the cases with one key,
 // found holds the difference of one.
 func checkFilterCases(t *testing.T, cases []checkFilterCase, subjects []diffSubject, narrowed *ruleCounts,
-	shrink func(c checkFilterCase, key string) bool) (found map[string]string, ran map[string]bool) {
+	shrink func(c checkFilterCase, key string) bool) (found map[string]string) {
 	t.Helper()
 	var mu sync.Mutex
-	found, ran = map[string]string{}, map[string]bool{}
+	found = map[string]string{}
 	t.Run("trees", func(t *testing.T) {
 		const workers = 8
 		for w := range workers {
@@ -757,15 +748,12 @@ func checkFilterCases(t *testing.T, cases []checkFilterCase, subjects []diffSubj
 					}
 					mu.Lock()
 					maps.Copy(found, out)
-					for _, rel := range []string{relWider, relNarrower, relUnreadable, relFailureDeny} {
-						ran[c.key+"/"+rel] = true
-					}
 					mu.Unlock()
 				}
 			})
 		}
 	})
-	return found, ran
+	return found
 }
 
 // shrinkDiffTree removes parts of tr while the relation rel still fails, in
@@ -833,7 +821,6 @@ var diffFailing = genPredicate{"failing", `b==${subject.h}`, `b = '${subject.h}'
 // and every PIP call answered with an error.
 func TestAPredicateWhosePIPFailsAtRequestTimeDeniesWhereItIsReached(t *testing.T) {
 	named := checkFilterNamedTrees()
-	known := loadKnownFailures(t, "checkfilter")
 	for _, tt := range []struct {
 		tree, want, text string
 	}{
@@ -876,10 +863,9 @@ func TestAPredicateWhosePIPFailsAtRequestTimeDeniesWhereItIsReached(t *testing.T
 				failure = fmt.Sprintf("check/filter(read) = %s %q, want %s %q\ntree:\n%s", got.Result,
 					got.Text[policyir.DialectRSQL], tt.want, tt.text, tr.policySets())
 			}
-			known.report(t, "request-time/"+tt.tree, failure)
+			reportFailure(t, "request-time/"+tt.tree, failure)
 		})
 	}
-	known.checkListed(t, "request-time/")
 }
 
 // A DENY rule under a target over the resource whose predicate substitutes a

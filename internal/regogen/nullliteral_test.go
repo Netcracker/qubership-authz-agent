@@ -81,7 +81,6 @@ var nullBodies = []struct{ name, body string }{
 // side, and whether or not the member is there. Only the bare word null is
 // the null literal.
 func TestResourceNullAnswersAsAnOrdinaryPath(t *testing.T) {
-	known := loadKnownFailures(t, "c16")
 	type form struct{ name, cond string }
 	var forms []form
 	for _, op := range policyir.Operators() {
@@ -109,18 +108,16 @@ func TestResourceNullAnswersAsAnOrdinaryPath(t *testing.T) {
 					failure = fmt.Sprintf("%s over %s gives %s, but %s over %s gives %s", f.cond, b.body, got,
 						renamedCond, renamedBody, want)
 				}
-				known.report(t, t.Name(), failure)
+				reportFailure(t, t.Name(), failure)
 			})
 		}
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // The agent profile of the specification gives these outcomes, keeping the
 // path resource.null apart from the literal null, which reads the member
 // null of the resource where it has one.
 func TestResourceNullAndTheNullLiteralAnswerAsTheSpecification(t *testing.T) {
-	known := loadKnownFailures(t, "c16")
 	for _, tc := range []struct {
 		cond, body, want string
 	}{
@@ -143,16 +140,14 @@ func TestResourceNullAndTheNullLiteralAnswerAsTheSpecification(t *testing.T) {
 			if got := conditionOutcome(t, tc.cond, tc.body); got != tc.want {
 				failure = fmt.Sprintf("%s over %s gives %s, want %s", tc.cond, tc.body, got, tc.want)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }
 
 // The parser reads resource.null as a path and null as the literal, so the
 // two spellings give conditions that are not equal, on either side.
 func TestTheParserKeepsResourceNullApartFromTheNullLiteral(t *testing.T) {
-	known := loadKnownFailures(t, "c16")
 	for _, tc := range []struct{ path, literal string }{
 		{"resource.y != resource.null", "resource.y != null"},
 		{"resource.null == 'x'", "null == 'x'"},
@@ -170,8 +165,7 @@ func TestTheParserKeepsResourceNullApartFromTheNullLiteral(t *testing.T) {
 			if reflect.DeepEqual(path, literal) {
 				failure = fmt.Sprintf("ParseCondition(%q) equals ParseCondition(%q): %+v", tc.path, tc.literal, path)
 			}
-			known.report(t, t.Name(), failure)
+			reportFailure(t, t.Name(), failure)
 		})
 	}
-	known.checkListed(t, t.Name()+"/")
 }

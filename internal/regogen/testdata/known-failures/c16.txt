@@ -1,3 +1,0 @@
-# Class C16: the operand resource.null is a path and the bare word null the null literal.
-# Each line: the subtest name, a tab, the finding id, what fails, and the wave that fixes it.
-

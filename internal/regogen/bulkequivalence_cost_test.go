@@ -27,7 +27,6 @@ import (
 // allocates past the same request with a short one.
 func TestTheTextOfATypeIsReadOnceForTheOperationsOfAnEntry(t *testing.T) {
 	const operations, size = 1000, 60000
-	known := loadKnownFailures(t, "bulk-equivalence")
 	m := equivalenceModule(t, equivalenceSet("s", "true", "ALLOW", "resource.a CONTAINS resourceType"))
 	ops := make([]string, operations)
 	for i := range ops {
@@ -78,8 +77,7 @@ func TestTheTextOfATypeIsReadOnceForTheOperationsOfAnEntry(t *testing.T) {
 			if tc.got > limit {
 				failure = fmt.Sprintf("a type of %d bytes adds %d bytes over %d operations, want at most %d", size, tc.got, operations, limit)
 			}
-			known.report(t, "type cost/"+tc.name, failure)
+			reportFailure(t, "type cost/"+tc.name, failure)
 		})
 	}
-	known.checkListed(t, "type cost/")
 }

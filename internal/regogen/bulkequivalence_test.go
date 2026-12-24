@@ -124,7 +124,6 @@ func decideAlone(t *testing.T, m *Module, body Body) any {
 // Several workers build the inputs of a bulk request in an order of their own,
 // which the test replaces by each order of three operations.
 func TestTheItemsOfABulkRequestDecideAlikeInAnyOrderAndBesideAPolicyThatCannotApply(t *testing.T) {
-	known := loadKnownFailures(t, "bulk-equivalence")
 	const doc = "resourceType == 'doc'"
 	for _, tc := range []struct {
 		name, condition, resource string
@@ -178,12 +177,11 @@ func TestTheItemsOfABulkRequestDecideAlikeInAnyOrderAndBesideAPolicyThatCannotAp
 					if len(failures) > 0 {
 						failure = fmt.Sprintf("condition %s on %s: %s", tc.condition, tc.resource, strings.Join(failures, "; "))
 					}
-					known.report(t, "order/"+name, failure)
+					reportFailure(t, "order/"+name, failure)
 				})
 			}
 		}
 	}
-	known.checkListed(t, "order/")
 }
 
 // The operations of one entry read the same operands through operators that
@@ -348,7 +346,6 @@ func TestTheOperationsThatReadOneOperandDifferentlyShareItsList(t *testing.T) {
 }
 
 func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
-	known := loadKnownFailures(t, "bulk-equivalence")
 	every := equivalenceSet("s", "true", "ALLOW", "resource IS NOT NULL AND resource.a == subject.f")
 	const whole, a, f, typ = `["res",""]`, `["res",".a"]`, `["subj","f"]`, `["resourceType"]`
 	for _, tc := range []struct {
@@ -388,10 +385,9 @@ func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 			if len(failures) > 0 {
 				failure = fmt.Sprintf("4 operations of the resource %q build %s, want each once", tc.resource, strings.Join(failures, ", "))
 			}
-			known.report(t, "records/"+tc.name, failure)
+			reportFailure(t, "records/"+tc.name, failure)
 		})
 	}
-	known.checkListed(t, "records/")
 }
 
 // The left of IS SUBSET, which only the operation write reads, refuses

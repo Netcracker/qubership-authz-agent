@@ -63,8 +63,7 @@ func (o specOperand) String() string {
 	return fmt.Sprintf("%s = %s", o.text, o.json)
 }
 
-// point names the state and the class of o as a key of the list of known
-// failures does.
+// point names the state and the class of o as the key of a failure does.
 func (o specOperand) point() string {
 	s := string(o.Kind) + "/" + string(o.State)
 	if o.State == spectables.StateValue {
@@ -1096,7 +1095,6 @@ func (a specAnswer) outcome() string {
 // Every operator is asked over every pair of points of the tables, each by the
 // values specOperands gives it.
 func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
-	known := loadKnownFailures(t, "specrails")
 	// the check allocates much and keeps little: fewer collections halve its time
 	percent := debug.SetGCPercent(200)
 	t.Cleanup(func() { debug.SetGCPercent(percent) })
@@ -1145,10 +1143,7 @@ func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
 		}
 	})
 	for _, k := range slices.Sorted(maps.Keys(failures)) {
-		known.report(t, k, failures[k])
-	}
-	for _, op := range spectables.Operators {
-		known.checkListed(t, string(op)+" ")
+		reportFailure(t, k, failures[k])
 	}
 	for _, op := range spectables.Operators {
 		for _, o := range []string{"T", "F"} {
@@ -1286,7 +1281,6 @@ func specFilter(t *testing.T, m *Module, pq rego.PreparedEvalQuery, q *specReque
 // is left out: which rows the filter then admits is a property of the
 // predicate, not of the comparison.
 func TestTheFilterFindsAComparisonUnknownOnEveryRow(t *testing.T) {
-	known := loadKnownFailures(t, "specrails")
 	aliases := specAliases(t)
 	var mu sync.Mutex
 	decided, mixed := 0, 0
@@ -1299,7 +1293,7 @@ func TestTheFilterFindsAComparisonUnknownOnEveryRow(t *testing.T) {
 			for _, rowKind := range []spectables.Kind{spectables.KindResource, spectables.KindResPath} {
 				t.Run(fmt.Sprintf("%s %s", rowKind, kind), func(t *testing.T) {
 					t.Parallel()
-					n, x := specFilterPair(t, known, rowKind, kind)
+					n, x := specFilterPair(t, rowKind, kind)
 					mu.Lock()
 					defer mu.Unlock()
 					decided, mixed = decided+n, mixed+x
@@ -1307,14 +1301,13 @@ func TestTheFilterFindsAComparisonUnknownOnEveryRow(t *testing.T) {
 			}
 		}
 	})
-	known.checkListed(t, "check/filter ")
 	t.Logf("%d comparisons decided, %d unknown on some rows alone left out", decided, mixed)
 }
 
 // specFilterPair asks check/filter about every binary operator between a
 // resource path of kind rowKind and each operand of kind, on either side. It
 // returns the numbers of the comparisons asked and of those left out.
-func specFilterPair(t *testing.T, known *knownFailures, rowKind, kind spectables.Kind) (decided, mixed int) {
+func specFilterPair(t *testing.T, rowKind, kind spectables.Kind) (decided, mixed int) {
 	t.Helper()
 	selector := "operation"
 	if kind == spectables.KindOperation {
@@ -1426,7 +1419,7 @@ func specFilterPair(t *testing.T, known *knownFailures, rowKind, kind spectables
 			failure = fmt.Sprintf("an ALLOW rule on %s gives %s with %s, want %s; the policy set is %s", c.text, got,
 				x.other, x.want, specFlat(sets[x.c]))
 		}
-		known.report(t, key, failure)
+		reportFailure(t, key, failure)
 	}
 	return len(questions), mixed
 }
@@ -1437,7 +1430,6 @@ func specFilterPair(t *testing.T, known *knownFailures, rowKind, kind spectables
 // everything, under DENY_OVERRIDES. A set with iterate over the permission
 // scope does not enclose its own target.
 func TestAScopeComparisonLeavesTheRestOfATargetItsValue(t *testing.T) {
-	known := loadKnownFailures(t, "specrails")
 	comparisons := map[spectables.Operator][]string{}
 	for _, op := range spectables.Operators {
 		const scope = "subject.permissionScope.region"
@@ -1555,8 +1547,7 @@ func TestAScopeComparisonLeavesTheRestOfATargetItsValue(t *testing.T) {
 		add("check/filter", i, specFilter(t, filter, filterQuery, q), r.filter)
 	}
 	for _, k := range slices.Sorted(maps.Keys(failures)) {
-		known.report(t, k, failures[k])
+		reportFailure(t, k, failures[k])
 	}
-	known.checkListed(t, "a scope comparison ")
 	t.Logf("%d targets decided on both routes", len(cases))
 }

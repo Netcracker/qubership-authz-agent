@@ -377,7 +377,6 @@ func railModule(t *testing.T, sets []string, pips string, opt Options) (*Module,
 // unknown where the answer depends on the part, and the neighbour's permit
 // otherwise.
 func TestAFailedPartDeniesBesideAPermitAndAnUnknownOneOnlyWhereTheAnswerDependsOnIt(t *testing.T) {
-	known := loadKnownFailures(t, "c20")
 	const test = "TestAFailedPartDeniesBesideAPermitAndAnUnknownOneOnlyWhereTheAnswerDependsOnIt"
 	for _, c := range railCases() {
 		key := test + "/" + c.name + ", " + c.source.name
@@ -395,10 +394,9 @@ func TestAFailedPartDeniesBesideAPermitAndAnUnknownOneOnlyWhereTheAnswerDependsO
 				failure = fmt.Sprintf("allow(read) = %v, decision = %v; want %v, %s", allow, decision, c.allow,
 					wantDecision)
 			}
-			known.report(t, key, failure)
+			reportFailure(t, key, failure)
 		})
 	}
-	known.checkListed(t, test+"/")
 }
 
 // An unevaluated set whose target is unknown through a failed source keeps

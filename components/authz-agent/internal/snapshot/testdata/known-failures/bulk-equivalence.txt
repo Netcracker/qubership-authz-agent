@@ -1,2 +1,0 @@
-# Inputs on which a bulk form of check/resource departs from check/resource asked about each element alone
-# (bulkequivalence_test.go). Each line: the group and the name of the subtest, a tab, and what is wrong.
