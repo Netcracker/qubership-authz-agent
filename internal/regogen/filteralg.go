@@ -160,8 +160,8 @@ type filterEval struct {
 	// passFreeRules holds, for each policy evaluated in a pass, what its
 	// rules marked [fnode.passFree] give, which the other passes reuse.
 	passFreeRules map[*fnode]ruleRows
-	// fixedKids holds, for each set evaluated in a pass, the union of what
-	// its children marked passFree give ([filterEval.passFreeKids]).
+	// fixedKids holds, for each set evaluated in a pass, what
+	// [filterEval.passFreeKids] returns.
 	fixedKids map[*fnode]pair
 }
 
@@ -500,7 +500,8 @@ func (e *filterEval) body(n *fnode, pass int, prefix string) (pair, error) {
 	var fixed []pair
 	if pass >= 0 {
 		// the children marked passFree give the same pair in every pass, and the
-		// algorithms read only the union of the children's rows
+		// algorithms read the pairs of the children only together, as
+		// [filterEval.passFreeKids] joins them
 		p, err := e.passFreeKids(n, pass, prefix)
 		if err != nil {
 			return pair{}, err

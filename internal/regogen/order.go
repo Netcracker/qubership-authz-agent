@@ -43,7 +43,10 @@ func (g *gen) ruleClass(name string) int {
 	}
 	d, ok := g.rules[name]
 	if !ok {
-		return clsRule // rule_failed, whose body the module writes last
+		// The rule is not written yet, such as one of a decision that a rule
+		// before it reads. Where it reads a source, a clause reads it before
+		// other sources; that changes the order of the calls and no answer.
+		return clsRule
 	}
 	r := clsRule
 	for _, c := range d {
