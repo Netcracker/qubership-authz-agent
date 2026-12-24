@@ -25,10 +25,11 @@ import (
 
 // exactOf returns the shape of v that equals only the shape of a value of the
 // same shape: a list in order, an object by its member names with case in
-// name order, a number as # and its value, a string as s: and its text
-// quoted with case, a boolean as b: and its text, and null as null. It has
-// no spelling. A list or an object, and an element of a list == compares, is
-// written so (ADR-0083 R6).
+// name order, a number as # and its value, a string as s and its text with
+// case, a boolean as b: and its text, and null as null. The length of a text or
+// a name in bytes and a colon come before it, so the shape needs no escapes and
+// stays about as long as v. It has no spelling. A list or an object is written
+// so (ADR-0083 R6).
 func exactOf(v jsonvalue.Value, num numberValue) string {
 	var b strings.Builder
 	writeExact(&b, v, num)
@@ -52,8 +53,7 @@ func writeExact(b *strings.Builder, v jsonvalue.Value, num numberValue) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			b.WriteString(strconv.Quote(k))
-			b.WriteByte(':')
+			writeSized(b, k)
 			e, _ := x.Get(k)
 			writeExact(b, e, num)
 		}
@@ -65,10 +65,18 @@ func writeExact(b *strings.Builder, v jsonvalue.Value, num numberValue) {
 	case jsonvalue.Number:
 		b.WriteString("#" + num(x))
 	case string:
-		b.WriteString("s:" + strconv.Quote(x))
+		b.WriteByte('s')
+		writeSized(b, x)
 	default:
 		panic(fmt.Sprintf("regogen: %T is not a Value", x))
 	}
+}
+
+// writeSized writes s after its length in bytes and a colon.
+func writeSized(b *strings.Builder, s string) {
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte(':')
+	b.WriteString(s)
 }
 
 func asList(v jsonvalue.Value) []jsonvalue.Value {

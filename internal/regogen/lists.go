@@ -217,7 +217,7 @@ func (l *list) cost() int {
 // elementCost counts for a string its value, its place in the index, and the
 // key it is equal by, whose text folding can copy, and for a number and a
 // numeric string the key of its value too. A list or an object adds the texts
-// it is equal by.
+// it is equal by, twice over for the room a [strings.Builder] leaves.
 func elementCost(e jsonvalue.Value, top bool) int {
 	n := 0
 	switch x := e.(type) {
@@ -248,10 +248,14 @@ func elementCost(e jsonvalue.Value, top bool) int {
 	default:
 		n = recordElement
 	}
-	if _, scalar := e.(string); top && !scalar {
-		switch e.(type) {
-		case []jsonvalue.Value, *jsonvalue.Object:
-			n += 8*recordElement + 4*len(jsonvalue.Encode(e))
+	switch e.(type) {
+	case []jsonvalue.Value, *jsonvalue.Object:
+		if top {
+			files, _ := newList(e).keys(e)
+			n += 8 * recordElement
+			for _, k := range files {
+				n += 2 * len(k.text)
+			}
 		}
 	}
 	return n
@@ -275,26 +279,25 @@ const (
 	keyObject                    // the exact shape of an object
 	keyObjectText                // the structure text of an object, folded
 	keyRaw                       // a string as == compares an element
-	keyExact                     // the exact shape of any other element, as == compares it
 )
 
 // keys returns what the element e is filed by and what it finds its equals
 // by: e equals another element exactly where that one is filed by a key that
 // e finds. null has no key and equals nothing.
 func (l *list) keys(e jsonvalue.Value) (files, finds []elementKey) {
-	structure := func(exact, text keyKind) ([]elementKey, []elementKey) {
-		x, t := exactOf(e, l.num), legacyvalue.Fold(legacyvalue.StructureText(e))
-		return []elementKey{{exact, x}, {text, t}}, []elementKey{{exact, x}, {keyText, t}}
+	structure := func(text keyKind) ([]elementKey, []elementKey) {
+		x, t := l.exactKey(e), legacyvalue.Fold(legacyvalue.StructureText(e))
+		return []elementKey{x, {text, t}}, []elementKey{x, {keyText, t}}
 	}
 	switch x := e.(type) {
 	case nil:
 		return nil, nil
 	case bool:
-		k := []elementKey{{keyText, strconv.FormatBool(x)}}
+		k := []elementKey{l.exactKey(x)}
 		return k, k
 	case jsonvalue.Number:
-		v := l.num(x)
-		return []elementKey{{keyNumber, v}}, []elementKey{{keyNumber, v}, {keySpelled, v}}
+		k := l.exactKey(x)
+		return []elementKey{k}, []elementKey{k, {keySpelled, k.text}}
 	case string:
 		t := elementKey{keyText, legacyvalue.Fold(x)}
 		if n, ok := jsonvalue.ParseBigDecimal(x); ok {
@@ -309,9 +312,23 @@ func (l *list) keys(e jsonvalue.Value) (files, finds []elementKey) {
 		}
 		return []elementKey{t}, []elementKey{t}
 	case []jsonvalue.Value:
-		return structure(keyList, keyListText)
+		return structure(keyListText)
 	}
-	return structure(keyObject, keyObjectText)
+	return structure(keyObjectText)
+}
+
+// exactKey returns the key == finds the element e by, which is neither null
+// nor a string: the first key e is filed by.
+func (l *list) exactKey(e jsonvalue.Value) elementKey {
+	switch x := e.(type) {
+	case bool:
+		return elementKey{keyText, strconv.FormatBool(x)}
+	case jsonvalue.Number:
+		return elementKey{keyNumber, l.num(x)}
+	case []jsonvalue.Value:
+		return elementKey{keyList, exactOf(e, l.num)}
+	}
+	return elementKey{keyObject, exactOf(e, l.num)}
 }
 
 // id returns the number of k in the request, above zero; that of a key of an
@@ -505,18 +522,22 @@ var compareKinds = map[string]func(t *lists, x, y *list) bool{
 }
 
 // exact returns the numbers of the distinct elements of the list as ==
-// compares them, null included: a string by its text, any other element by
-// its exact shape.
+// compares them: a string by its text, null as 0, any other element by
+// [list.exactKey].
 func (l *list) exact(t *lists) []int32 {
 	l.eq.Do(func() {
 		es := asList(l.v)
 		l.raw = make([]int32, 0, len(es))
 		for _, e := range es {
-			k := elementKey{kind: keyRaw}
-			if s, ok := e.(string); ok {
-				k.text = s
-			} else {
-				k = elementKey{keyExact, exactOf(e, l.num)}
+			var k elementKey
+			switch s := e.(type) {
+			case nil:
+				l.raw = append(l.raw, 0)
+				continue
+			case string:
+				k = elementKey{keyRaw, s}
+			default:
+				k = l.exactKey(e)
 			}
 			t.mu.Lock()
 			l.raw = append(l.raw, t.id(k))

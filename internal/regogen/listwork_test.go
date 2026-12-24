@@ -232,6 +232,13 @@ func TestTheCostOfAListIsNoLessThanItsHeap(t *testing.T) {
 		{"objects of control characters", func(i int) string {
 			return fmt.Sprintf(`{"\u0001\u0002\u0003":"\u0001\u0001\u0001\u0001\u0001\u0001%d"}`, i)
 		}},
+		{"lists of a string of DEL characters", func(i int) string { return fmt.Sprintf(`["%s%d"]`, strings.Repeat("\x7f", 100), i) }},
+		{"lists of a string of U+0080 characters", func(i int) string { return fmt.Sprintf(`["%s%d"]`, strings.Repeat("\u0080", 50), i) }},
+		{"lists of a string of quotes", func(i int) string { return fmt.Sprintf(`["%s%d"]`, strings.Repeat(`\"`, 100), i) }},
+		{"lists of a string of line separators", func(i int) string { return fmt.Sprintf(`["%s%d"]`, strings.Repeat("\u2028", 33), i) }},
+		{"lists of a string of private use characters", func(i int) string { return fmt.Sprintf(`["%s%d"]`, strings.Repeat("\U000F0000", 25), i) }},
+		{"objects of a key of DEL characters", func(i int) string { return fmt.Sprintf(`{"%s%d":0}`, strings.Repeat("\x7f", 100), i) }},
+		{"lists of powers of ten", func(i int) string { return fmt.Sprintf(`[%d%s]`, i, strings.Repeat(",1e19", 50)) }},
 		{"objects of one empty object", func(i int) string { return fmt.Sprintf(`{"%d":{}}`, i) }},
 	} {
 		text := []byte(list(c.f))

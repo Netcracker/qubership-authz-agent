@@ -48,6 +48,8 @@ var comparedLists = []string{
 	`["5.0", "5.00"]`,
 	`[1e1, "10"]`,
 	`[true, "TRUE"]`,
+	`[true]`,
+	`["true"]`,
 	`[null]`,
 	`[null, "a"]`,
 	`[[1]]`,

@@ -61,13 +61,13 @@ func TestRecordReadsTheTextKey(t *testing.T) {
 
 // The shape of a nested list adds a fixed length per level of nesting: a
 // list nested 16 deep around the string `"` is 16 times "[" and "]" around
-// the quoted leaf s:"\"", 38 bytes in all. Quoting the token of a nested
+// the leaf s1:", 36 bytes in all. Quoting the token of a nested
 // list again at each level doubled its backslashes per level, and the same
 // value gave a token of 98364 bytes.
 func TestAShapeGrowsByAFixedLengthPerLevelOfNesting(t *testing.T) {
 	value := `[[[[[[[[[[[[[[[["\""]]]]]]]]]]]]]]]]`
-	if shape := exactOf(decode(t, value), inputNumberValue); len(shape) != 38 {
-		t.Errorf("exactOf(%s) is %d bytes, want 38: %.80q", value, len(shape), shape)
+	if shape := exactOf(decode(t, value), inputNumberValue); len(shape) != 36 {
+		t.Errorf("exactOf(%s) is %d bytes, want 36: %.80q", value, len(shape), shape)
 	}
 }
 
