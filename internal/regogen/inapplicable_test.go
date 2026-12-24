@@ -223,15 +223,17 @@ func inappItem(t *testing.T, operation, resource string) Body {
 	return Body{Operation: operation, ResourceType: "doc", HasResource: true, Resource: mustDecode(t, resource)}
 }
 
-// The kinds of a request. A check and a bulk request share the module and the
-// selection of reads, and a filter has its own module.
+// The kinds of a request. A filter has its own module, and the others share
+// one. inappOperations asks for the operations of all the items on the resource
+// of the first one.
 const (
-	inappCheck  = "check"
-	inappBulk   = "bulk"
-	inappFilter = "filter"
+	inappCheck      = "check"
+	inappBulk       = "bulk"
+	inappOperations = "bulk operations"
+	inappFilter     = "filter"
 )
 
-var inappModes = []string{inappCheck, inappBulk, inappFilter}
+var inappModes = []string{inappCheck, inappBulk, inappOperations, inappFilter}
 
 // answer answers r in the steps of the agent: the reads are selected, the
 // subject is resolved, the input is projected, and maybe is evaluated only
@@ -245,10 +247,19 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	case inappFilter:
 		mod, items = m.filter, []Body{{Operation: items[0].Operation, ResourceType: items[0].ResourceType}}
 	}
+	entries := entriesOf(items...)
+	if mode == inappOperations {
+		for _, e := range entries[1:] {
+			if !slices.ContainsFunc(entries[0].Ops, func(k *Key) bool { return k.value == e.Ops[0].value }) {
+				entries[0].Ops = append(entries[0].Ops, e.Ops[0])
+			}
+		}
+		entries = entries[:1]
+	}
 	src := &inappSources{calls: map[string]int{}, entitled: cmp.Or(r.entitled, `{"entitlements": []}`),
 		answer: cmp.Or(r.answer, `["x"]`), scope: r.scope}
 	ctx := regobuiltins.WithCalls((&regobuiltins.HTTP{Transport: src, Token: own}).Context(t.Context()))
-	view := mod.ForEntries(entriesOf(items...))
+	view := mod.ForEntries(entries)
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),
 		Headers: map[string]string{"x-h": "hh"}, Entitlements: "http://s"}
 	SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
@@ -261,25 +272,35 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 		return s
 	}
 	var seen inappSeen
-	eval := func(q rego.PreparedEvalQuery, in *Input) any {
+	eval := func(q rego.PreparedEvalQuery, in *Input) (any, error) {
 		rs, err := q.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()), rego.EvalQueryTracer(&seen.work))
 		if err != nil {
-			t.Fatalf("Eval: %v", err)
+			t.Errorf("%s: the evaluation failed: %v", mode, err)
+			return nil, err
 		}
-		return rs[0].Expressions[0].Value
+		return rs[0].Expressions[0].Value, nil
 	}
-	decide := func(in *Input) {
+	decide := func(in *Input) error {
 		seen.prepared = append(seen.prepared, inappInput(in))
-		allowed := eval(m.allow, in)
+		allowed, err := eval(m.allow, in)
+		if err != nil {
+			return err
+		}
 		seen.inAllow = src.count()
-		switch {
-		case allowed == true:
+		if allowed == true {
 			seen.answers = append(seen.answers, "allow")
-		case eval(m.maybe, in) == true:
+			return nil
+		}
+		maybe, err := eval(m.maybe, in)
+		if err != nil {
+			return err
+		}
+		if maybe == true {
 			seen.answers = append(seen.answers, fmt.Sprintf("unknown, sources %q", in.FailedSources()))
-		default:
+		} else {
 			seen.answers = append(seen.answers, "deny")
 		}
+		return nil
 	}
 	project := func() (*Input, error) {
 		req.Body = items[0]
@@ -288,8 +309,8 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	}
 	err := func() error {
 		switch mode {
-		case inappBulk:
-			b, prepared, err := PrepareBulk(view, req, entriesOf(items...))
+		case inappBulk, inappOperations:
+			b, prepared, err := PrepareBulk(view, req, entries)
 			if err != nil {
 				return err
 			}
@@ -301,7 +322,9 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 				if err != nil {
 					return err
 				}
-				decide(in)
+				if err := decide(in); err != nil {
+					return err
+				}
 			}
 		case inappFilter:
 			in, err := project()
@@ -309,7 +332,10 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 				return err
 			}
 			seen.prepared = append(seen.prepared, inappInput(in))
-			v := eval(m.status, in)
+			v, err := eval(m.status, in)
+			if err != nil {
+				return err
+			}
 			for _, keys := range v.(map[string]any) {
 				seen.statuses += len(keys.([]any))
 			}
@@ -327,7 +353,7 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 			if err != nil {
 				return err
 			}
-			decide(in)
+			return decide(in)
 		}
 		return nil
 	}()
@@ -398,8 +424,9 @@ func inappDiffer(want, got inappSeen) map[string]string {
 }
 
 // inappCompare returns the changes of inappChanges to the answer of r in each
-// mode. sets returns the policies with n added ones.
-func inappCompare(t *testing.T, sets func(n int) []string, r inappRequest) map[string]string {
+// mode, and the module without the added policies. sets returns the policies
+// with n added ones.
+func inappCompare(t *testing.T, sets func(n int) []string, r inappRequest) (base *inappModule, changes map[string]string) {
 	t.Helper()
 	base, one, five, nine := inappLoad(t, sets(0)), inappLoad(t, sets(1)), inappLoad(t, sets(5)), inappLoad(t, sets(9))
 	out := map[string]string{}
@@ -408,7 +435,7 @@ func inappCompare(t *testing.T, sets func(n int) []string, r inappRequest) map[s
 			out[mode+" | "+k] = v
 		}
 	}
-	return out
+	return base, out
 }
 
 const inappDoc = "resourceType == 'doc'"
@@ -538,11 +565,15 @@ var inappOperands = map[spectables.Kind]string{
 	spectables.KindPattern: "",
 }
 
+// inappDecisions are the conditions that ask for the decision of another
+// operation.
+var inappDecisions = []string{"subject allowed 'other' on resource", "subject denied 'other' on resource"}
+
 // inappReads returns a condition for each kind of operand and each operator
-// its grammar admits, and the decisions for another operation.
+// its grammar admits, and inappDecisions.
 func inappReads(t *testing.T) []string {
 	t.Helper()
-	out := []string{"subject.isM2M", "subject allowed 'other' on resource", "subject denied 'other' on resource"}
+	out := append([]string{"subject.isM2M"}, inappDecisions...)
 	for _, kind := range spectables.Kinds {
 		left, ok := inappOperands[kind]
 		if !ok {
@@ -687,8 +718,9 @@ type inappExample struct {
 
 // The cases are drawn with a fixed seed from the places of the excluding
 // target, the policies that apply, and, for the added policy, the operators
-// of the exclusion and the kinds of operands it reads. A failure prints the
-// shortest policies that show it.
+// of the exclusion and the kinds of operands it reads. In the first round the
+// policies read the decision for another operation, for which each of its cases
+// holds a policy. A failure prints the shortest policies that show it.
 func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.T) {
 	const rounds, workers = 10, 8
 	type example struct {
@@ -700,13 +732,18 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 	algorithms := []string{inappDO, inappPO, inappDUP, inappPUD}
 	rnd := rand.New(rand.NewPCG(1, 2))
 	var cases []example
-	for range rounds {
+	for round := range rounds {
 		for _, way := range inappWays {
 			for _, base := range inappBases {
 				if base.iterates && len(way.build("s", "", "", "").nested) > 0 {
 					continue
 				}
 				e, r := exclusions[rnd.IntN(len(exclusions))], reads[rnd.IntN(len(reads))]
+				var other []string
+				if round == 0 && !base.iterates && way.group != inappIterateTarget { // an iterate admits no decision for an operation
+					other = []string{inappAllow("other", "operation == 'other'", "subject.h CONTAINS 'x'")}
+					r = inappDecisions[len(cases)%len(inappDecisions)]
+				}
 				if e.byOperation && strings.Contains(r, "'other'") {
 					// the decision for another operation reads the policies of
 					// that operation, which e may not exclude
@@ -718,7 +755,7 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 					for i := range n {
 						added = added.with(way.build(fmt.Sprintf("s%d", 5+i), e.target, r, alg))
 					}
-					return base.build(r, added)
+					return slices.Concat(base.build(r, added), other)
 				}, e.request})
 			}
 		}
@@ -731,7 +768,11 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 				t.Parallel()
 				for i := w; i < len(cases); i += workers {
 					c := cases[i]
-					for change, detail := range inappCompare(t, c.sets, c.request) {
+					base, changes := inappCompare(t, c.sets, c.request)
+					// a field that the selection loses is lost with and without
+					// the added policies alike
+					inappSameAsWhole(t, base, c.request, strings.Join(c.sets(0), "\n"))
+					for change, detail := range changes {
 						key := change + " | " + c.group
 						text := "without:\n" + strings.Join(c.sets(0), "\n") + "\nwith:\n" + strings.Join(c.sets(1), "\n")
 						mu.Lock()
@@ -871,7 +912,8 @@ func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 		for _, a := range []string{"x", "n"} {
 			items := []Body{inappItem(t, "read", `{"id": "i", "a": "`+a+`", "b": `+tc.b+`, "c": "z"}`),
 				inappItem(t, "read", `{"id": "j", "a": "n", "b": "y", "c": "z"}`)}
-			maps.Copy(changes, inappCompare(t, tc.sets, inappRequest{claims: inappClaims, items: items}))
+			_, changed := inappCompare(t, tc.sets, inappRequest{claims: inappClaims, items: items})
+			maps.Copy(changes, changed)
 		}
 		for _, k := range slices.Sorted(mapKeys(changes)) {
 			seen[tc.name+" | "+k] = []string{changes[k]}

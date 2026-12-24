@@ -17,6 +17,7 @@ package regogen
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -470,8 +471,9 @@ func TestTheFieldsLeftOutOfARequestDecideNothing(t *testing.T) {
 	}
 }
 
-// inappSameAsWhole reports each kind of request that m answers otherwise than
-// with every field the module reads. name names the policies in the report.
+// inappSameAsWhole reports each kind of request for which m gives another
+// answer, another reason, or other calls than with every field the module
+// reads. name names the policies in the report.
 func inappSameAsWhole(t *testing.T, m *inappModule, r inappRequest, name string) {
 	t.Helper()
 	whole := *m
@@ -479,9 +481,9 @@ func inappSameAsWhole(t *testing.T, m *inappModule, r inappRequest, name string)
 	check.index, filter.index = nil, nil
 	whole.check, whole.filter = &check, &filter
 	for _, mode := range inappModes {
-		got, want := m.answer(t, mode, r).answers, whole.answer(t, mode, r).answers
-		if !slices.Equal(got, want) {
-			t.Errorf("%s, %s: %q, want %q as with every field", mode, name, got, want)
+		got, want := m.answer(t, mode, r), whole.answer(t, mode, r)
+		if !slices.Equal(got.answers, want.answers) || !maps.Equal(got.calls, want.calls) {
+			t.Errorf("%s, %s: %q after the calls %v, want %q after %v as with every field", mode, name, got.answers, got.calls, want.answers, want.calls)
 		}
 	}
 }
@@ -515,10 +517,7 @@ func TestAPolicyReadsItsFieldsBesideAPolicyThatDoesNotApply(t *testing.T) {
 						"allows":                   inappSet("s1", "resourceType == 'doc'", inappDO, inappPolicy("p1", "true", inappDO, inappRule("r1", "true", c, "ALLOW"))),
 						"denies":                   inappSet("s1", "resourceType == 'doc'", inappDO, inappPolicy("p1", "true", inappDO, inappRule("r1", c, "true", "DENY"), subject)),
 						"permits unless it denies": inappSet("s1", "resourceType == 'doc'", inappPUD, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", c, "DENY"))),
-						"simplified": fmt.Sprintf(`{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "type": "SIMPLIFIED", "tenantId": "t1",
-							"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p1", "target": "operation == 'read'",
-							"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r1", "target": "subject.roles CONTAINS ANY 'r1'",
-							"condition": %q, "effect": "ALLOW", "tenantId": "t1"}]}]}`, c),
+						"simplified":               inappSimplified("s1", c),
 					} {
 						m := inappLoad(t, []string{set, other})
 						for _, r := range requests {
@@ -528,6 +527,126 @@ func TestAPolicyReadsItsFieldsBesideAPolicyThatDoesNotApply(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// inappSimplified returns a simplified set for reading documents, whose only
+// policy has the condition.
+func inappSimplified(id, condition string) string {
+	return fmt.Sprintf(`{"policySetId": %q, "name": %[1]q, "status": "ACTIVE", "type": "SIMPLIFIED", "tenantId": "t1",
+		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p%[1]s", "target": "operation == 'read'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r%[1]s", "target": "subject.roles CONTAINS ANY 'r1'",
+		"condition": %[2]s, "effect": "ALLOW", "tenantId": "t1"}]}]}`, id, genJSON(condition))
+}
+
+func TestADecisionForAnotherOperationReadsTheFieldsOfThatOperation(t *testing.T) {
+	const deleting = "resourceType == 'doc' AND operation == 'delete'"
+	asked := []struct {
+		name  string
+		build func(decision string) string
+	}{
+		{"a condition for every request", func(d string) string { return inappAllow("s1", "true", d) }},
+		{"a rule target for every request", func(d string) string {
+			return inappSet("s1", "true", inappDO, inappPolicy("p1", "true", inappDUP, inappRule("r1", d, "true", "ALLOW")))
+		}},
+		{"a policy target for every request", func(d string) string {
+			return inappSet("s1", "true", inappDO, inappPolicy("p1", d, inappDUP, inappRule("r1", "true", "true", "ALLOW")))
+		}},
+		{"a set target for every request", func(d string) string { return inappAllow("s1", d, "true") }},
+		{"a condition that compares the operation", func(d string) string { return inappAllow("s1", "true", "operation == 'read' AND "+d) }},
+		{"a condition under the type", func(d string) string { return inappAllow("s1", inappDoc, d) }},
+		{"a condition under the operation", func(d string) string { return inappAllow("s1", "operation == 'read'", d) }},
+		{"a condition under the type and the operation", func(d string) string { return inappAllow("s1", inappDoc+" AND operation == 'read'", d) }},
+		{"the target of an iterate", func(d string) string { return inappIterate(inappAllow("s1", d, "subject.permissionScope.k == 'v1'")) }},
+		{"a simplified policy", func(d string) string { return inappSimplified("s1", d) }},
+	}
+	// the policies for writing, and for deleting where writing depends on it
+	others := []struct {
+		name  string
+		build func(condition string) []string
+	}{
+		{"under the operation", func(c string) []string { return []string{inappAllow("s2", "operation == 'write'", c)} }},
+		{"under the type and the operation", func(c string) []string {
+			return []string{inappAllow("s2", inappDoc+" AND operation == 'write'", c)}
+		}},
+		{"through a third operation", func(c string) []string {
+			return []string{inappAllow("s2", "operation == 'write'", "subject denied 'delete' on resource"), inappAllow("s3", deleting, c)}
+		}},
+		{"with a decision for the first operation", func(c string) []string {
+			return []string{inappAllow("s2", "operation == 'write'", "subject denied 'read' on resource"), inappAllow("s3", "operation == 'write'", c)}
+		}},
+	}
+	reads := []string{"subject.roles CONTAINS 'r1'", "resource.a == 'x'", "subject.g CONTAINS 'x'", "subject.bad == 'x'",
+		"subject.permissionScope.k == 'v1'"}
+	requested := []string{"writing requested", "only reading requested"}
+	for _, a := range asked {
+		for _, verb := range []string{"allowed", "denied"} {
+			for _, o := range others {
+				t.Run(a.name+"/"+verb+"/"+o.name, func(t *testing.T) {
+					t.Parallel()
+					for _, read := range reads {
+						other := o.build(read)
+						if strings.Contains(read, "permissionScope") {
+							other[len(other)-1] = inappIterate(other[len(other)-1])
+						}
+						m := inappLoad(t, append([]string{a.build("subject " + verb + " 'write' on resource")}, other...))
+						for i, r := range inappRequests(t) {
+							inappSameAsWhole(t, m, r, fmt.Sprintf("%s, %s", read, requested[i]))
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestADecisionForAnotherOperationMakesTheCallsOfThatOperation(t *testing.T) {
+	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"id": "i"}`)}}
+	for _, tc := range []struct {
+		decision, condition, want string
+		failed                    []string
+		calls                     map[string]int
+	}{
+		{"allowed", "subject.roles CONTAINS 'r1'", "allow", nil, nil},
+		{"allowed", "subject.roles CONTAINS 'r2'", "deny", nil, nil},
+		{"allowed", "subject.g CONTAINS 'x'", "allow", nil, map[string]int{"/g": 1}},
+		{"denied", "subject.bad == 'x'", "unknown", []string{"subject.bad"}, map[string]int{"/bad": 1}},
+	} {
+		m := inappLoad(t, []string{inappAllow("s1", "true", "subject "+tc.decision+" 'write' on resource"),
+			inappAllow("s2", "operation == 'write'", tc.condition)})
+		for _, mode := range []string{inappCheck, inappBulk, inappOperations} {
+			got := m.answer(t, mode, r)
+			answer, _, _ := strings.Cut(got.answers[0], ",")
+			if failed := fmt.Sprintf("failed %q,", tc.failed); answer != tc.want || !strings.HasPrefix(got.answers[1], failed) || !maps.Equal(got.calls, tc.calls) {
+				t.Errorf("%s for reading, which is allowed where writing is %s, and writing where %s: %q after the calls %v, want %s, %s after %v",
+					mode, tc.decision, tc.condition, got.answers, got.calls, tc.want, failed, tc.calls)
+			}
+		}
+	}
+}
+
+func TestADecisionForAnotherOperationReadsTheFieldsOfEachTypeOfABulkRequest(t *testing.T) {
+	m := inappLoad(t, []string{inappAllow("s1", "true", "subject allowed 'write' on resource"),
+		inappAllow("s2", inappDoc+" AND operation == 'write'", "subject.g CONTAINS 'x'"),
+		inappAllow("s3", "resourceType == 'folder' AND operation == 'write'", "subject.h CONTAINS 'x'")})
+	doc, folder := inappItem(t, "read", `{"id": "i"}`), inappItem(t, "read", `{"id": "f"}`)
+	folder.ResourceType = "folder"
+	for _, items := range [][]Body{{doc, folder}, {folder, doc}} {
+		got := m.answer(t, inappBulk, inappRequest{claims: inappClaims, items: items})
+		want, calls := []string{"allow", "allow", "failed [], causes []"}, map[string]int{"/g": 1, "/h": 1}
+		if !slices.Equal(got.answers, want) || !maps.Equal(got.calls, calls) {
+			t.Errorf("reading %s, then %s: %q after the calls %v, want %q after %v", items[0].ResourceType, items[1].ResourceType, got.answers, got.calls, want, calls)
+		}
+	}
+}
+
+func TestARequestWithoutAnOperationReadsNothing(t *testing.T) {
+	m := inappLoad(t, []string{inappAllow("s1", "true", "resource.a == 'x'")}).check
+	entry := entriesOf(inappItem(t, "read", `{"a": "x"}`))
+	entry[0].Ops = nil
+	_, items, err := PrepareBulk(m.ForEntries(entry), Request{}, entry)
+	if err != nil || len(items) != 0 {
+		t.Errorf("PrepareBulk of an entry without operations = %d items, error %v, want none", len(items), err)
 	}
 }
 

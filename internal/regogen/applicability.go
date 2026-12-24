@@ -677,29 +677,7 @@ func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
 			return m
 		}
 	}
-	all := []*readSet{m.index.always}
-	seen := map[*readSet]bool{nil: true, m.index.always: true}
-	visited := map[keyPair]bool{}
-	for queue := slices.Clone(pairs); len(queue) > 0; queue = queue[1:] {
-		p := queue[0]
-		if visited[p] {
-			continue
-		}
-		visited[p] = true
-		for _, s := range ks.readSets(m.index, p) {
-			if s == nil {
-				continue
-			}
-			for _, op := range s.access {
-				queue = append(queue, keyPair{p[0], ks.ofValue(1, op)})
-			}
-			if !seen[s] {
-				seen[s] = true
-				all = append(all, s)
-			}
-		}
-	}
-	s := unionAll(all)
+	s := ks.closure(m.index, pairs)
 	view := *m
 	view.Refs, view.placeholders, view.Iterates, view.readsRoles, view.groupSets = s.refs, s.placeholders, s.iterate, s.roles, s.groups
 	return &view

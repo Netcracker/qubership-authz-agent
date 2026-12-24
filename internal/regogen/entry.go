@@ -17,6 +17,7 @@ package regogen
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -150,9 +151,10 @@ type guardEval struct {
 	eval *groupEval
 }
 
-// readSets returns what the module reads for the pair p beside
-// [readIndex.always]: by the type, by the operation, and by both.
-func (ks *keyReads) readSets(x *readIndex, p keyPair) [3]*readSet {
+// readSets returns what the module reads for the pair p alone: whatever the
+// request, by the type, by the operation, and by both. A set may be nil. The
+// decision of p also needs what [keyReads.closure] adds.
+func (ks *keyReads) readSets(x *readIndex, p keyPair) [4]*readSet {
 	e := &guardEval{ks: ks, pair: p}
 	for i, parts := range []keyParts{partType, partOperation} {
 		if !p[i].done {
@@ -164,7 +166,41 @@ func (ks *keyReads) readSets(x *readIndex, p keyPair) [3]*readSet {
 		both = x.matching(allKeyParts, p, e)
 		ks.pairs[p] = both
 	}
-	return [3]*readSet{p[0].selected, p[1].selected, both}
+	return [4]*readSet{x.always, p[0].selected, p[1].selected, both}
+}
+
+// closure returns what the module reads for the decisions of pairs and for the
+// decisions of other operations that they ask for, directly or through another
+// one.
+func (ks *keyReads) closure(x *readIndex, pairs []keyPair) *readSet {
+	// A set asks for the same operations whichever pair of the type reads it,
+	// and decisions may ask for each other in a circle.
+	type ofType struct {
+		typ *keyRead
+		set *readSet
+	}
+	var all []*readSet
+	added, expanded := map[*readSet]bool{}, map[ofType]bool{}
+	for queue := slices.Clone(pairs); len(queue) > 0; queue = queue[1:] {
+		p := queue[0]
+		for _, s := range ks.readSets(x, p) {
+			if s == nil || expanded[ofType{p[0], s}] {
+				continue
+			}
+			expanded[ofType{p[0], s}] = true
+			for _, op := range s.access {
+				queue = append(queue, keyPair{p[0], ks.ofValue(1, op)})
+			}
+			if !added[s] {
+				added[s] = true
+				all = append(all, s)
+			}
+		}
+	}
+	if len(all) == 0 {
+		return &readSet{}
+	}
+	return unionAll(all)
 }
 
 func (g *guardEval) clauseHolds(c []*test) bool {
