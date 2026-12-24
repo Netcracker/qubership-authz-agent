@@ -429,7 +429,9 @@ func CheckResourceBulkOperationsV2(body []byte) ([]regogen.Entry, []Entry, *Requ
 
 // finishOperations applies to a whole bulk/operations request the refusals
 // that both versions of the route make after they read every item: a repeated
-// id, [errTooManyIDBytes], and an operation that is null, in this order.
+// id, [errTooManyIDBytes], and an operation that is null, in this order. The
+// sum of the id bytes leaves out the null operations, so a request that passes
+// [maxOperationIDBytes] only with them counted is refused for the null instead.
 func finishOperations(entries []regogen.Entry, asked []Entry, rawIDs []json.RawMessage, nullOperation bool) ([]regogen.Entry, []Entry, *RequestError) {
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
