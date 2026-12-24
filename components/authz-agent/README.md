@@ -558,7 +558,7 @@ stays until the operations on that resource are decided, and the answer for the 
 | --- | --- | --- | --- |
 | Body of a request to either port on the wire, and the body of a public check route after each decompression step | 4 MiB | 413 before JSON parsing | `components/authz-agent.maxRequestBody` |
 | Codings `Content-Encoding` lists for a public check route that reads the body. The agent decodes `gzip`, `deflate` and `br`, listed in the order they were applied | 2 | 400, also for a coding the agent does not decode, and for a body a coding cannot be undone from. Other routes ignore the header | `components/authz-agent/internal/server.maxContentCodings` |
-| UTF-8 bytes of each dialect of the answer to a filter, and of the compact JSON of `customFilterCondition` without HTML escaping | 1 MiB | `check/filter` answers `DENY` for the whole filter, counted under `authz_agent_filters_refused_total`: [The size of a filter](#the-size-of-a-filter) | `internal/regogen.maxFilterBytes` |
+| UTF-8 bytes of each dialect of the answer to a filter, and of the compact JSON of `customFilterCondition` | 1 MiB | `check/filter` answers `DENY` for the whole filter, counted under `authz_agent_filters_refused_total`: [The size of a filter](#the-size-of-a-filter) | `internal/regogen.maxFilterBytes` |
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
 | Bytes of the ids of a `bulk/operations` request, each id in UTF-8 counted once for each operation of its item or entry | 1 MiB | 400 before any item is decided: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxOperationIDBytes` |
 | Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
@@ -749,7 +749,7 @@ fallback, shorten the default in the declaration, or, over the lookup limit, wri
 
 `check/filter` allows up to 1 MiB of UTF-8 text for each dialect of the combined filter, with the values of its
 placeholders in place. Two dialects can each use the full 1 MiB. The same limit applies separately to the compact JSON
-of `customFilterCondition`, before HTML escaping. If any one limit is exceeded, the result is `DENY` for the whole
+of `customFilterCondition`. If any one limit is exceeded, the result is `DENY` for the whole
 filter. The agent never returns a truncated condition. The response is the one a policy's `DENY` gives. For the
 operator, `authz_agent_filters_refused_total` counts such answers by `tenant`, the `debug` line of the request carries
 the reason, and a warning names the tenant and the limit, at most once per interval ([Limits](#limits)):
