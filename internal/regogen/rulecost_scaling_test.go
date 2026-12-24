@@ -306,3 +306,78 @@ func TestMaybeOfTargetsOverAFailingSourceCostsABoundedMultipleOfAllow(t *testing
 		})
 	}
 }
+
+// A check over one policy set whose policies each compare another pair of
+// input references grows linearly in the number of policies rather than with
+// their square (#527).
+func TestRequestCostIsLinearInPoliciesComparingTwoAttributes(t *testing.T) {
+	table(t)
+	cases := []struct {
+		name     string
+		cond     func(i int) string
+		contains bool
+		subjPIPs bool
+	}{
+		{"resource eq resource", func(i int) string { return fmt.Sprintf("resource.a%d == resource.b%d", i, i) }, false, false},
+		{"resource contains resource", func(i int) string { return fmt.Sprintf("resource.a%d CONTAINS resource.b%d", i, i) }, true, false},
+		{"resource eq subject PIP", func(i int) string { return fmt.Sprintf("resource.a%d == subject.b%d", i, i) }, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkGrowth(t, 256, 3, requestBudget, true, func(n int) func() {
+				var pips []string
+				if tc.subjPIPs {
+					pips = make([]string, n)
+					for i := range n {
+						pips[i] = fmt.Sprintf(`{"tenantId": "t1", "name": "subject.b%d", "pipType": "GENERAL", "url": "http://pip/b%d"}`, i, i)
+					}
+				}
+				sets := ruleSets("ALLOW", "DENY_UNLESS_PERMIT", false, tc.cond)(n)
+				exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": [`+strings.Join(pips, ",")+`]}`))
+				if err != nil {
+					t.Fatalf("FromRegular: %v", err)
+				}
+				tree, ok := exp.Trees["t1"]
+				if !ok {
+					t.Fatalf("FromRegular: no tree of t1; failed %v, dropped %v", exp.Failed, exp.Dropped)
+				}
+				m, err := Generate(tree, table(t), agentOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				allow, maybe := prepareModule(t, m)
+				var res strings.Builder
+				res.WriteString(`{"operation": "read", "type": "doc", "resource": {`)
+				for i := range n {
+					if i > 0 {
+						res.WriteByte(',')
+					}
+					switch {
+					case tc.subjPIPs:
+						fmt.Fprintf(&res, `"a%d": "x"`, i)
+					case tc.contains:
+						fmt.Fprintf(&res, `"a%d": ["x"], "b%d": "y"`, i, i)
+					default:
+						fmt.Fprintf(&res, `"a%d": "x", "b%d": "y"`, i, i)
+					}
+				}
+				res.WriteString(`}}`)
+				b, err := ReadBody([]byte(res.String()))
+				if err != nil {
+					t.Fatalf("ReadBody: %v", err)
+				}
+				vals := map[string]Resolved{}
+				if tc.subjPIPs {
+					for i := range n {
+						vals[fmt.Sprintf(`["subj","b%d"]`, i)] = resolved(t, "VALUE", `"y"`)
+					}
+				}
+				req := Request{Body: b, Values: vals}
+				m.Resolve(b, req.Values)
+				return func() {
+					evalRequest(t, m, allow, maybe, req)
+				}
+			})
+		})
+	}
+}

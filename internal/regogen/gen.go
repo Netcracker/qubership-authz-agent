@@ -2268,13 +2268,36 @@ func (g *gen) factor(d dnf) dnf {
 }
 
 // ruleRail is the product of the rails target and condition of a policy rule.
-// The condition of a rule without a target is a factor as well: the rules of
-// many policies may hold the same one.
+// A multi-clause condition that reads several references, or any condition of
+// a rule without a target past SharedClauses, is factored so that [gen.once]
+// can keep it as a rule of its own when many policies combine into one rule
+// (preventing a quadratic OPA rule index over their references).
 func (g *gen) ruleRail(target, condition dnf) dnf {
-	if target.isTrue() && len(condition) > g.opt.SharedClauses {
+	if len(condition) > 1 && multiRef(condition) {
+		condition = g.factor(condition)
+	} else if target.isTrue() && len(condition) > g.opt.SharedClauses {
 		return g.factor(condition)
 	}
 	return g.product(target, condition)
+}
+
+// multiRef reports whether the clauses of d read more than one reference.
+func multiRef(d dnf) bool {
+	var first string
+	for _, c := range d {
+		for _, e := range c {
+			ref := e.reads.ref
+			if ref == "" {
+				continue
+			}
+			if first == "" {
+				first = ref
+			} else if ref != first {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // productAll is the product of the factors. A list longer than
@@ -2712,7 +2735,8 @@ func (g *gen) once(d dnf, used map[string]int) dnf {
 		for _, e := range c {
 			f := g.rules[e.rule]
 			if !g.factors[e.rule] || used[e.rule] > 2 || e.text != g.call(e.rule) ||
-				len(body)*len(f) > g.opt.ProductLimit {
+				len(body)*len(f) > g.opt.ProductLimit ||
+				len(d)*len(f) > g.opt.ProductLimit && multiRef(f) {
 				continue
 			}
 			without := slices.DeleteFunc(slices.Clone(rest), func(x expr) bool { return x.rule == e.rule })

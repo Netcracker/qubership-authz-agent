@@ -5227,3 +5227,247 @@ func JSONPathRecord(doc jsonvalue.Value, path string) (*ast.Term, error) {
 	r := Read{Ref: &Ref{Kind: spectables.KindResJSONPath}}
 	return pathRecord(nil, record(r, selection(doc, p)), "resource path "+path)
 }
+
+// When many policies in one set each compare a different pair of input
+// references, each condition stays as a helper rule rather than being inlined
+// into permit: inlining all of them into one rule makes OPA build a quadratic
+// rule index over their references. A single policy still inlines its
+// condition, and conditions that read only one input reference stay inline.
+func TestMultiRefConditionsStayFactoredInLargeRules(t *testing.T) {
+	buildSet := func(n int, condFn func(int) string, pips string) *policyir.Tree {
+		var b strings.Builder
+		b.WriteString(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [`)
+		for i := 1; i <= n; i++ {
+			if i > 1 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"policyId": "p%d", "tenantId": "t1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r%d", "tenantId": "t1", "target": "operation == 'read'", "condition": %q, "effect": "ALLOW"}]}`,
+				i, i, condFn(i))
+		}
+		b.WriteString(`]}]}`)
+		exp, err := policyir.FromRegular([]byte(b.String()), []byte(`{"pips": [`+pips+`]}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		return exp.Trees["t1"]
+	}
+
+	// ruleClauses counts clauses per rule name in generated Rego text.
+	ruleClauses := func(text string) map[string]int {
+		counts := map[string]int{}
+		for _, line := range strings.Split(text, "\n") {
+			if name, ok := strings.CutSuffix(line, " if {"); ok && !strings.HasPrefix(name, "\t") && !strings.HasPrefix(name, "#") {
+				counts[name]++
+			}
+		}
+		return counts
+	}
+
+	t.Run("many policies comparing two resource attributes stay factored", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			condFn   func(int) string
+			denyRes  string
+			allowRes string
+		}{
+			{
+				name:     "eq",
+				condFn:   func(i int) string { return fmt.Sprintf("resource.a%d == resource.b%d", i, i) },
+				denyRes:  `{"a1": "x", "b1": "y"}`,
+				allowRes: `{"a10": "same", "b10": "same"}`,
+			},
+			{
+				name:     "contains",
+				condFn:   func(i int) string { return fmt.Sprintf("resource.a%d CONTAINS resource.b%d", i, i) },
+				denyRes:  `{"a1": ["x"], "b1": "y"}`,
+				allowRes: `{"a10": ["same"], "b10": "same"}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const n = 20
+				m, err := Generate(buildSet(n, tc.condFn, ""), table(t), DefaultOptions())
+				if err != nil {
+					t.Fatalf("Generate: %v", err)
+				}
+				counts := ruleClauses(m.Text)
+				// Each policy's condition stays in its own and_ helper rule rather
+				// than being inlined into the set's rule (which would produce
+				// many clauses per policy in one rule).
+				for name, c := range counts {
+					if c > n {
+						t.Errorf("rule %s has %d clauses, want at most %d (conditions must stay factored)", name, c, n)
+					}
+				}
+				andRules := 0
+				for name := range counts {
+					if strings.HasPrefix(name, prefixAnd+"_") {
+						andRules++
+					}
+				}
+				if andRules < n {
+					t.Errorf("module has %d distinct %s_ rules, want at least %d", andRules, prefixAnd, n)
+				}
+				for _, evalCase := range []struct {
+					label string
+					res   string
+					want  bool
+				}{
+					{"deny", tc.denyRes, false},
+					{"allow", tc.allowRes, true},
+				} {
+					body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": ` + evalCase.res + `}`))
+					if err != nil {
+						t.Fatalf("ReadBody: %v", err)
+					}
+					req := Request{Body: body, Values: map[string]Resolved{}}
+					m.Resolve(body, req.Values)
+					if got := evalModule(t, m, req); got != evalCase.want {
+						t.Errorf("%s: allow = %v, want %v", evalCase.label, got, evalCase.want)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("many policies comparing resource and subject PIP stay factored", func(t *testing.T) {
+		const n = 20
+		var pips []string
+		for i := 1; i <= n; i++ {
+			pips = append(pips, fmt.Sprintf(`{"tenantId": "t1", "name": "subject.b%d", "pipType": "GENERAL", "url": "http://pip/b%d"}`, i, i))
+		}
+		m, err := Generate(buildSet(n, func(i int) string { return fmt.Sprintf("resource.a%d == subject.b%d", i, i) }, strings.Join(pips, ",")), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		for name, c := range ruleClauses(m.Text) {
+			if c > n {
+				idx := strings.Index(m.Text, "\n"+name+" if {")
+				end := min(len(m.Text), idx+800)
+				t.Errorf("rule %s has %d clauses, want at most %d; sample:\n%s", name, c, n, m.Text[idx:end])
+			}
+		}
+	})
+
+	t.Run("single policy comparing two attributes still inlines at ProductLimit", func(t *testing.T) {
+		opt := DefaultOptions()
+		opt.ProductLimit = 13 // exact clause count of resource.a1 == resource.b1
+		m, err := Generate(buildSet(1, func(i int) string { return fmt.Sprintf("resource.a%d == resource.b%d", i, i) }, ""), table(t), opt)
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		for name := range ruleClauses(m.Text) {
+			if strings.HasPrefix(name, prefixAnd+"_") {
+				t.Errorf("single policy has helper rule %s, want none (should stay inline)", name)
+			}
+		}
+	})
+
+	t.Run("many policies comparing one attribute with a literal stay inline", func(t *testing.T) {
+		const n = 20
+		m, err := Generate(buildSet(n, func(i int) string { return fmt.Sprintf("resource.a%d == 'v'", i) }, ""), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		andRules := 0
+		for name := range ruleClauses(m.Text) {
+			if strings.HasPrefix(name, prefixAnd+"_") {
+				andRules++
+			}
+		}
+		if andRules > 1 {
+			t.Errorf("single-ref literal comparisons have %d distinct %s_ rules, want at most 1 (conditions should stay inline)", andRules, prefixAnd)
+		}
+	})
+
+	t.Run("many policies with single-ref multi-clause conditions past SharedClauses stay inline", func(t *testing.T) {
+		const n = 20
+		// Each policy's condition has 6 clauses (> SharedClauses = 4), so it is
+		// factored by product, but reads only one reference (resource.aN), so once
+		// still inlines it even when len(d)*len(f) > ProductLimit.
+		m, err := Generate(buildSet(n, func(i int) string {
+			return fmt.Sprintf("resource.a%d == 'v1' OR resource.a%d == 'v2' OR resource.a%d == 'v3'", i, i, i)
+		}, ""), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		andRules := 0
+		for name := range ruleClauses(m.Text) {
+			if strings.HasPrefix(name, prefixAnd+"_") {
+				andRules++
+			}
+		}
+		if andRules > 1 {
+			t.Errorf("single-ref conditions past SharedClauses have %d distinct %s_ rules, want at most 1 (once must inline single-ref factors)", andRules, prefixAnd)
+		}
+	})
+
+	t.Run("single clause with two factors respects ProductLimit on their product", func(t *testing.T) {
+		// One policy whose target and condition are each 6-clause single-ref
+		// disjunctions (> SharedClauses = 4). Neither exceeds ProductLimit (16)
+		// alone (len(d)*len(f) == 6), but their product (36) does, so once keeps
+		// the second factor as a helper rule.
+		cond := "resource.a == 'v1' OR resource.a == 'v2' OR resource.a == 'v3'"
+		target := "resource.b == 'w1' OR resource.b == 'w2' OR resource.b == 'w3'"
+		raw := fmt.Sprintf(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p1", "tenantId": "t1", "target": %q, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r1", "tenantId": "t1", "target": "operation == 'read'", "condition": %q, "effect": "ALLOW"}]}]}]}`, target, cond)
+		exp, err := policyir.FromRegular([]byte(raw), []byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		m, err := Generate(exp.Trees["t1"], table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := ruleClauses(m.Text)["permit"]; got > DefaultOptions().ProductLimit {
+			t.Errorf("permit has %d clauses, want at most ProductLimit (%d)", got, DefaultOptions().ProductLimit)
+		}
+	})
+
+	t.Run("single-clause multi-ref conditions stay inline", func(t *testing.T) {
+		const n = 20
+		m, err := Generate(buildSet(n, func(i int) string { return fmt.Sprintf("resource.a%d > 5 AND resource.b%d > 5", i, i) }, ""), table(t), DefaultOptions())
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		andRules := 0
+		for name := range ruleClauses(m.Text) {
+			if strings.HasPrefix(name, prefixAnd+"_") {
+				andRules++
+			}
+		}
+		if andRules > 1 {
+			t.Errorf("single-clause multi-ref conditions have %d distinct %s_ rules, want at most 1 (should not factor 1-clause conditions)", andRules, prefixAnd)
+		}
+	})
+
+	t.Run("targetless single-ref condition at SharedClauses stays inline", func(t *testing.T) {
+		// Three policies share the exact same 2-clause single-ref condition without
+		// a rule target. With SharedClauses == 2, len(condition) > SharedClauses is
+		// false, so the condition is not factored; mutating > to >= would factor it
+		// with used == 3 > 2, leaving an and_ rule in the module.
+		var b strings.Builder
+		b.WriteString(`{"policySets": [`)
+		for i := 1; i <= 3; i++ {
+			if i > 1 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"policySetId": "s%d", "name": "s%d", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 't%d'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p%d", "tenantId": "t1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r%d", "tenantId": "t1", "target": "true", "condition": "resource.a == 'v'", "effect": "ALLOW"}]}]}`,
+				i, i, i, i, i)
+		}
+		b.WriteString(`]}`)
+		exp, err := policyir.FromRegular([]byte(b.String()), []byte(`{"pips": []}`))
+		if err != nil {
+			t.Fatalf("FromRegular: %v", err)
+		}
+		opt := DefaultOptions()
+		opt.SharedClauses = 2
+		m, err := Generate(exp.Trees["t1"], table(t), opt)
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		for name := range ruleClauses(m.Text) {
+			if strings.HasPrefix(name, prefixAnd+"_") {
+				t.Errorf("condition at SharedClauses has helper rule %s, want none", name)
+			}
+		}
+	})
+}
