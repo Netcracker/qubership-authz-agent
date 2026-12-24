@@ -46,7 +46,7 @@ func TestAStringListThatFitsIsNeverRefusedEarly(t *testing.T) {
 			ctx := regobuiltins.WithCalls(t.Context())
 			left, _ := regobuiltins.RemainingAnswerBudget(ctx)
 			if !regobuiltins.Charge(ctx, left-cost) {
-				t.Fatal("cannot leave the exact cost")
+				t.Fatalf("Charge(%d) with %d bytes left refused, so the record's %d bytes cannot be left alone", left-cost, left, cost)
 			}
 			if cannotFitRecord(ctx, r, v) {
 				t.Fatalf("list %s, fields %b: rejected with exactly %d bytes", raw, mask, cost)
@@ -85,9 +85,9 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 	v := Resolved{State: "VALUE", Value: l, PIPList: true}
 	r = Read{Ref: &Ref{}, read: fieldsKnown | fieldBit(fieldList)}
 	if !cannotFitRecord(ctx, r, v) {
-		t.Error("did not skip a record with no room left")
+		t.Errorf("cannotFitRecord of a list of %d with no room left = false, want true", len(l))
 	}
 	if cannotFitRecord(t.Context(), r, v) {
-		t.Error("refused a record without a budget")
+		t.Errorf("cannotFitRecord of a list of %d without a budget = true, want false", len(l))
 	}
 }

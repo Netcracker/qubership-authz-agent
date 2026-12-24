@@ -451,8 +451,10 @@ func TestTwoReadersBuildAndChargeOneRecord(t *testing.T) {
 		if built.Load() != 1 || results[0] == nil || results[0] != results[1] {
 			t.Fatalf("built %d records at %p and %p, want one", built.Load(), results[0], results[1])
 		}
-		if !regobuiltins.Charge(ctx, 128<<20-termCost(results[0])) || regobuiltins.Charge(ctx, 1) {
-			t.Error("the record did not cost exactly one charge")
+		// 128<<20 is internal/regobuiltins.maxRequestDecoded.
+		left, _ := regobuiltins.RemainingAnswerBudget(ctx)
+		if charged, want := 128<<20-left, termCost(results[0]); charged != want {
+			t.Errorf("two readers of one record charged %d bytes, want %d, its term once", charged, want)
 		}
 	})
 }
