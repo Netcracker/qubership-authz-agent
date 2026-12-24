@@ -49,7 +49,8 @@ import (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const DefaultTimeout = 2 * time.Second
 
-// maxResponseBody bounds the bytes nc.http.send reads after decompression.
+// maxResponseBody bounds the bytes nc.http.send reads after decompression, to
+// 2 MiB (2097152 bytes).
 // A decision request keeps the text and the decoded answer. A single body of
 // many small objects can exceed [maxRequestDecoded] even within this limit.
 //
@@ -541,10 +542,11 @@ func NoteFailed(ctx context.Context, pip string) {
 }
 
 // CallKey returns the key under which the nc.http.send cache of ctx files
-// the request q; requests with equal members get one key. The cache computes
-// it once for each request object, so a request that the items of a bulk
-// request share costs its length once. Under a ctx with no cache, or for a
-// request the cache cannot key, it is the text of q.
+// the request q; requests with equal members get one key. The cache keeps the
+// key of each request object, so the items of a bulk request that share a
+// request reuse a stored key; items that ask before it is stored each compute
+// it. Under a ctx with no cache, or for a request the cache cannot key, it is
+// the text of q.
 func CallKey(ctx context.Context, q *ast.Term) string {
 	if c, ok := ctx.Value(callsKey{}).(*calls); ok {
 		if k, _, err := c.key(q); err == nil {
@@ -1000,9 +1002,10 @@ func (c *calls) answer(query context.Context, raw []byte) (kept, error) {
 	}
 }
 
-// RemainingAnswerBudget reports the space left for answers and records.
-// Without a cache, or during a decode whose reservation might be returned,
-// there is no stable bound for ruling out a record before building it.
+// RemainingAnswerBudget reports how many bytes of [maxRequestDecoded] are
+// left for the answers and records of ctx. The second result is false, and the
+// number is then no bound for ruling out a record before building it, without
+// a cache or during a decode whose reservation might be returned.
 func RemainingAnswerBudget(ctx context.Context) (int, bool) {
 	c, _ := ctx.Value(callsKey{}).(*calls)
 	if c == nil {

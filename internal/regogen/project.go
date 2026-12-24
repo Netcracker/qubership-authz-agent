@@ -209,8 +209,8 @@ type Record struct {
 	// of a list or of a value read as a list of one. A list or object among
 	// them contributes its folded [legacyvalue.StructureText].
 	ElementKeys []string
-	// ElementStringKeys holds the folded text of each string element of a
-	// list or of a value read as a list of one: the keys a list or an object
+	// ElementStringKeys holds the distinct folded texts of the string elements
+	// of a list or of a value read as a list of one: the keys a list or an object
 	// on the left of IN is matched against by its TextKey. An element that is
 	// a list or an object is not among them, though ElementKeys holds its
 	// text, since legacy matches a structure only by a string's text.
@@ -878,7 +878,7 @@ func pathRecord(t *lists, rec Record, name string) (*ast.Term, error) {
 func buildRecord(r Read, v Resolved) Record {
 	rec := Record{State: string(v.State)}
 	if v.State == spectables.StateSingleOdd {
-		// a one-element GENERAL list of null, a boolean, or an object: the
+		// a one-element GENERAL list of anything but a string: the
 		// collection operators read it as a list
 		lv := legacyvalue.OfParts(v.Value, r.parts())
 		rec.elementKeys(r, v.Value, lv)
