@@ -187,52 +187,47 @@ var elementRule = map[spectables.Operator]spectables.ValueRule{
 	spectables.OpContainsAny: spectables.RuleContainsAny,
 }
 
-// template returns the rows of a comparison between a value of class cl on the
-// left and one of class cr on the right, and false when no template covers the
-// pair. The cells say where a template applies, and the templates say how
-// the values decide. pipNulls is set where the cell names the rule
-// null_element_ends: a pip_list then may hold a null element, as a GENERAL
-// or FILTERED answer of several values does whatever its elements are.
-func template(op spectables.Operator, L, R *side, cl, cr spectables.Class, pipNulls bool) (tpl, bool) {
-	if _, ok := negated[op]; ok {
-		return valueTemplate(op, L, R, cl, cr, pipNulls)
-	}
-	// A list that may hold a null element (class list_with_null, a SINGLE_ODD
-	// list read as one, or a pip_list under pipNulls) fails the comparison
-	// (ERR) when it holds one, on one side of a collection operator: the
-	// right of IN, the left of CONTAINS, and the left of CONTAINS ANY when
-	// the right holds none. Both rails require that side to hold no null
-	// element, and u holds where it holds one; elsewhere the null element has
-	// no key and the list compares as any other.
+// endOnNull adds to t the ends a null element puts on a comparison under op,
+// the operator as the condition writes it, between classes cl and cr: where
+// that element ends it, the comparison is on neither rail and u holds.
+//
+// A list may hold a null element in class list_with_null, which a SINGLE_ODD
+// list is read as (oddL, oddR), and, under pipNulls, in class pip_list. Such an
+// element ends IN and NOT IN on the right and CONTAINS and NOT CONTAINS on the
+// left. It ends CONTAINS ANY and NOT CONTAINS ANY on the left where the right
+// holds none; with a null on both sides the values decide, and a null equals
+// nothing. A SINGLE_ODD null on the left ends CONTAINS ANY beside a
+// list_with_null whatever that list holds.
+func (t *tpl) endOnNull(op spectables.Operator, L, R *side, cl, cr spectables.Class, oddL, oddR, pipNulls bool) {
 	nullable := func(c spectables.Class) bool {
 		return c == spectables.ClassNullElement || c == spectables.ClassPIPList && pipNulls
 	}
 	var ends, unlessNull *side
 	switch op {
-	case spectables.OpIn:
+	case spectables.OpIn, spectables.OpNotIn:
 		if nullable(cr) {
 			ends = R
 		}
-	case spectables.OpContains:
+	case spectables.OpContains, spectables.OpNotContains:
 		if nullable(cl) {
 			ends = L
 		}
-	case spectables.OpContainsAny:
+	case spectables.OpContainsAny, spectables.OpNotContainsAny:
+		always := op == spectables.OpContainsAny && oddL
 		switch {
-		case !nullable(cl) || cr == spectables.ClassNullElement:
-			// with a null on both sides the values are compared, and a null
-			// equals nothing, so the keys without it decide
+		case !nullable(cl):
+		case cr == spectables.ClassNullElement && always:
+			ends = L
+		case cr == spectables.ClassNullElement && !oddR:
+			// list_with_null in state VALUE holds a null
 		case nullable(cr):
-			// the left's null ends the comparison where the right holds
-			// none; where both hold one, the values decide
 			ends, unlessNull = L, R
 		default:
 			ends = L
 		}
 	}
-	t, ok := valueTemplate(op, L, R, cl, cr, pipNulls)
-	if !ok || ends == nil || ends.ref == nil {
-		return t, ok
+	if ends == nil || ends.ref == nil {
+		return
 	}
 	g := dnf{conj(ends.bind(), clause{{cls: ends.cls(clsCheck), text: "not " + ends.field(fieldHasNull),
 		fact: vfact(ends), test: refTest(ends, &test{kind: "non0"})}})}
@@ -241,14 +236,13 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class, pipNu
 		g = append(g, hasNull(unlessNull))
 		u = conj(u, unlessNull.bind(), clause{{cls: unlessNull.cls(clsCheck),
 			text: "not " + unlessNull.field(fieldHasNull), fact: vfact(unlessNull)}})
-		markHasNull(t, unlessNull)
+		markHasNull(*t, unlessNull)
 	}
 	t.t = prod(g, t.t)
 	t.f = prod(g, t.f)
 	t.u = union(prod(g, t.u), dnf{u})
-	markHasNull(t, ends)
+	markHasNull(*t, ends)
 	t.rules[spectables.RuleNullElementEnds] = true
-	return t, true
 }
 
 // markHasNull records that the rows of t read has_null of s.
@@ -264,9 +258,15 @@ func hasNull(s *side) clause {
 	return conj(s.bind(), clause{{cls: s.cls(clsCheck), text: s.field(fieldHasNull), fact: vfact(s)}})
 }
 
-func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, pipNulls bool) (tpl, bool) {
+// template returns the rows of a comparison between a value of class cl on the
+// left and one of class cr on the right, and false when no template covers the
+// pair. The cells say where a template applies, and the templates say how
+// the values decide. A null element has no key, so the rows compare a list
+// that holds one as any other; [tpl.endOnNull] adds where it ends the
+// comparison.
+func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl, bool) {
 	if pos, ok := negated[op]; ok {
-		t, ok := template(pos, L, R, cl, cr, pipNulls)
+		t, ok := template(pos, L, R, cl, cr)
 		if !ok {
 			return tpl{}, false
 		}
@@ -311,7 +311,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		// the rule compares the elements of the two sides, and a null holds
 		// no element and equals none, so a null on either side makes the
 		// comparison false; a null element on the side that ends the
-		// comparison fails it first, which the guard of template decides
+		// comparison fails it first, which [tpl.endOnNull] decides
 		return out(rule, dnfFalse, dnf{conj(L.bind(), R.bind())})
 	}
 	if op == spectables.OpEQ && (isStructureOrList(cl) && cr == spectables.ClassString && lref ||

@@ -1194,8 +1194,8 @@ func TestASingleOddListOnTheLeftOfNotContainsAny(t *testing.T) {
 }
 
 // On the left, a one-element GENERAL list (SINGLE_ODD) of null fails CONTAINS
-// ANY against a list that holds a null, and NOT CONTAINS ANY is true there
-// unless that list is SINGLE_ODD too. The outcomes are the specification's.
+// ANY against a list that holds a null, and NOT CONTAINS ANY is true there.
+// The outcomes are the specification's.
 func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testing.T) {
 	const g, h, b = `["subj","g"]`, `["subj","h"]`, `["res",".b"]`
 	for _, tc := range []struct{ condition, g, rightKey, rightState, right, want string }{
@@ -1203,7 +1203,7 @@ func TestContainsAnyAndItsNegationOfASingleOddListAgainstAListWithANull(t *testi
 		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[null, "x"]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `[true, null]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[null]`, b, "VALUE", `["x"]`, "U"},
-		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "U"},
+		{"subject.g NOT CONTAINS ANY subject.h", `[null]`, h, "SINGLE_ODD", `[null]`, "T"},
 		{"subject.g CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "T"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `[true, null]`, "F"},
 		{"subject.g NOT CONTAINS ANY resource.b", `[true]`, b, "VALUE", `["x", null]`, "T"},
@@ -1963,11 +1963,11 @@ func TestASimplifiedPolicyOfTheResourceTypeALLGrantsThatTypeAlone(t *testing.T) 
 	}
 }
 
-// A target that reads subject.permissionScope outside an iterate leaves its
-// node not applicable wherever the target is not true, at each level, so a
-// DENY rule below it denies nothing; the same comparison in a condition fails
-// the decision.
-func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T) {
+// A comparison of subject.permissionScope outside an iterate is false in a
+// target, at each level, and the rest of the target keeps its value: a DENY
+// rule denies where that rest holds or is unknown through a failed source. The
+// same comparison in a condition fails the decision.
+func TestAComparisonOfThePermissionScopeOutsideAnIterateIsFalseInATarget(t *testing.T) {
 	// set is a PERMIT_UNLESS_DENY set over doc holding a nested
 	// PERMIT_UNLESS_DENY set with one policy of one DENY rule, the targets of
 	// the nested set, the policy, and the rule given
@@ -2009,7 +2009,11 @@ func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T)
 		{"IS EMPTY in the rule condition", set("true", "true", "true", "subject.permissionScope.region IS EMPTY"),
 			false, FilterDeny},
 		{"IS EMPTY beside a failed source in the policy target",
-			set("true", "subject.permissionScope.region IS EMPTY OR subject.g == 'x'", "true", ""), true, FilterAllow},
+			set("true", "subject.permissionScope.region IS EMPTY OR subject.g == 'x'", "true", ""), false, FilterDeny},
+		{"IS EMPTY and a failed source in the policy target",
+			set("true", "subject.permissionScope.region IS EMPTY AND subject.g == 'x'", "true", ""), true, FilterAllow},
+		{"a comparison with an undeclared PIP in the policy target",
+			set("true", "subject.permissionScope.region CONTAINS subject.nope", "true", ""), true, FilterAllow},
 		{"subject.permissionScope without a key, which names a PIP, in the policy target",
 			set("true", "subject.permissionScope IS EMPTY", "true", ""), false, FilterDeny},
 	}

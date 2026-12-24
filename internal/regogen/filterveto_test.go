@@ -16,9 +16,11 @@ package regogen
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // filterOfRead answers check/filter for a read of doc over the policy sets
@@ -223,6 +225,56 @@ func TestTwoIsolatedPoliciesFailUnderTheirOwnTargetsInTheFilter(t *testing.T) {
 			sets := fmt.Sprintf(set, isolated("p1", tc.first), isolated("p2", tc.second))
 			if got := filterOfRead(t, sets, tc.values); got.Result != tc.want {
 				t.Errorf("filter of read = %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The two policies compare the permissions by other fields of their record,
+// and a request prepares only the fields its own policies read.
+func TestTheFilterFindsAFailedListThatAPolicyOfAnotherTypeComparesToo(t *testing.T) {
+	const sets = `{"policySetId": "s1", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p1", "target": "true",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r1", "target": "true",
+			"condition": "resource.a IN subject.permissions", "effect": "ALLOW", "tenantId": "t1",
+			"rsqlPredicate": "a==x"}]}]},
+		{"policySetId": "s2", "status": "ACTIVE", "target": "resourceType == 'note'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p2", "target": "true",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r2", "target": "true",
+			"condition": "subject.permissions CONTAINS 'x'", "effect": "ALLOW", "tenantId": "t1",
+			"rsqlPredicate": "a==x"}]}]}`
+	for _, tc := range []struct {
+		name        string
+		permissions Resolved
+		want        string
+	}{
+		{"permissions that failed", Resolved{State: spectables.StateError}, FilterDeny},
+		{"permissions that resolved", resolved(t, "VALUE", `["x", "y"]`), FilterCondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fa := filterOfRead(t, sets, map[string]Resolved{keySubjPermissions: tc.permissions})
+			if fa.Result != tc.want {
+				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tc.want)
+			}
+		})
+	}
+}
+
+func TestTheFilterOverAPathThatEndsInADotAnswersAsTheCheck(t *testing.T) {
+	for _, tc := range []struct{ condition, check, want string }{
+		{"resource.a. == 'x'", "unknown", FilterDeny},
+		{"resource.a. == resource.b", "unknown", FilterDeny},
+		{"resource.a. MATCH x*", "allow", FilterAllow},
+	} {
+		t.Run(tc.condition, func(t *testing.T) {
+			set := inappSet("s1", "true", inappDO, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", tc.condition, "ALLOW")))
+			check := inappLoad(t, []string{set}).answer(t, inappCheck,
+				inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"a": "x", "b": "y"}`)}}).answers[0]
+			if !strings.HasPrefix(check, tc.check) {
+				t.Errorf("check/resource(read) = %s, want %s", check, tc.check)
+			}
+			if fa := filterOfRead(t, set, nil); fa.Result != tc.want {
+				t.Errorf("check/filter(read) = %s, want %s", filterText(fa, policyir.DialectRSQL), tc.want)
 			}
 		})
 	}

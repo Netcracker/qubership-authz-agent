@@ -53,10 +53,18 @@ type leafRails struct {
 	// there; it is false for any other leaf.
 	undecided bool
 	unknown   dnf
-	// noValue is set where a comparison of lists may leave the leaf on no
-	// rail ([gen.maybeNoValue]).
+	// noValue is set where a call of nc.list.compare in a rail may have no
+	// value, which leaves the leaf on no rail ([gen.maybeNoValue]).
 	noValue bool
+	// refs are the references the operands of a comparison read; nil for a
+	// leaf that reads none, and for one over the resource in check/filter,
+	// which is unknown on every row whatever its operands hold.
+	refs []*Ref
 }
+
+// undefined reports whether a request may leave the leaf neither true nor
+// false.
+func (l leafRails) undefined() bool { return l.threeValued || l.noValue }
 
 // comparesLists reports whether a rail of the leaf calls nc.list.compare.
 func (l leafRails) comparesLists() bool {
@@ -145,6 +153,8 @@ func (s *side) cls(c int) int {
 	switch {
 	case s.ref == nil:
 		return c
+	case s.row:
+		return clsRow
 	case s.kind == spectables.KindOperation || s.kind == spectables.KindResourceType:
 		return c - clsIndexEq + clsTargetEq
 	case !s.ref.Network:
@@ -181,128 +191,93 @@ func (s *side) at(p point) clause {
 		fact: fact{ref: s.ref.ID, field: factClass, val: string(p.cl)}, test: refTest(s, &test{kind: "cls", val: string(p.cl)})}})
 }
 
-// compare builds the rails of a comparison from the specification's cells.
-// Every point of the operands' domains gets the outcome of its cell: a constant
-// becomes a clause of the operands' states, and a cell whose outcome depends on
-// the values becomes the template of the operator. The ERROR point of a source
-// that failed gets the outcome [failedCells] gives it instead. A cell that is
-// unsupported, a bad request, or value-dependent without a template is a
-// generation error. In check/filter a comparison over the resource is a leaf
-// over the rows, failed where a source fails or where every row on which the
-// path holds a value gives it no outcome.
+// compare builds the rails of a comparison. In check/filter a comparison over
+// the resource is a leaf over the rows ([gen.compareRows]). In a target, a
+// comparison with subject.permissionScope outside an iterate is false whatever
+// the other operand holds (ADR-0098 R21).
 func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, error) {
-	leafText := func() string {
-		leaf := policyir.FormatOperand(c.Left) + " " + opText(spectables.Operator(c.Op))
-		if c.Right != nil {
-			leaf += " " + policyir.FormatOperand(c.Right)
+	L, R, err := g.sides(c)
+	scopeInTarget := targetPlaces[ctx.Place] && (readsScope(c.Left) || readsScope(c.Right))
+	rows := g.filter && (readsResource(c.Left) || readsResource(c.Right))
+	switch {
+	case errors.Is(err, errUndeclared):
+		g.reportLeaf(leafText(c), nil)
+		if scopeInTarget {
+			return leafRails{f: dnfTrue}, nil
 		}
-		return leaf
-	}
-	if g.filter && (readsResource(c.Left) || readsResource(c.Right)) {
-		// check/filter has no resource: what a comparison over it gives
-		// row by row is the predicate's part of the answer
-		g.reportLeaf(leafText(), nil)
-		rails := leafRails{threeValued: true, row: true}
-		res, other, resRight := c.Left, c.Right, !readsResource(c.Left)
-		if resRight {
-			res, other = c.Right, c.Left
-		}
-		rs, err := g.rowPoints(res.(policyir.Resource))
-		if err != nil {
-			return leafRails{}, err
-		}
-		// unknownOnRows reports whether the leaf is unknown on every row
-		// where the path holds a value, with the other operand at one of
-		// ops. The filter has no leaf for the rows where the path holds
-		// nothing, null, or an empty collection, so it denies them too,
-		// whatever the check answers there.
-		unknownOnRows := func(ops []point, kind spectables.Kind) (bool, error) {
-			for _, rp := range rs.present() {
-				for _, op := range ops {
-					key := spectables.Key{Op: spectables.Operator(c.Op), Left: rp.spec(rs.kind), Context: ctx}
-					if other != nil {
-						key.Right = op.spec(kind)
-						if resRight {
-							key.Left, key.Right = key.Right, key.Left
-						}
-					}
-					cell, err := g.comparisonCell(key)
-					if err != nil {
-						return false, err
-					}
-					if cell.Outcome != spectables.OutcomeU {
-						return false, nil
-					}
-				}
-			}
-			return true, nil
-		}
-		var u bool
-		switch {
-		case other == nil:
-			u, err = unknownOnRows([]point{{}}, "")
-		case readsResource(other):
-			var ors rowSide
-			if ors, err = g.rowPoints(other.(policyir.Resource)); err == nil {
-				u, err = unknownOnRows(ors.present(), ors.kind)
-			}
-		}
-		if err != nil {
-			return leafRails{}, err
-		}
-		if other == nil || readsResource(other) {
-			if u {
-				rails.failed = dnfTrue
-			}
-			return rails, nil
-		}
-		// a source the resource is compared with leaves the leaf unknown on
-		// every row where it fails, and so does any of its points where
-		// every row gives the comparison no value
-		S, err := g.side(other)
-		switch {
-		case errors.Is(err, errUndeclared):
-			rails.failed = dnfTrue
-		case err != nil:
-			return leafRails{}, err
-		}
-		if S != nil {
-			for _, p := range S.points() {
-				u, err := unknownOnRows([]point{p}, S.kind)
-				if err != nil {
-					return leafRails{}, err
-				}
-				if S.failed(p) || u {
-					rails.failed = union(rails.failed, dnf{S.at(p)})
-				}
-			}
-		}
-		return rails, nil
-	}
-	L, err := g.side(c.Left)
-	if err != nil {
-		if errors.Is(err, errUndeclared) {
-			g.reportLeaf(leafText(), nil)
-			return leafRails{threeValued: true, failed: dnfTrue}, nil
-		}
+		return leafRails{threeValued: true, failed: dnfTrue, row: rows}, nil
+	case err != nil:
 		return leafRails{}, err
 	}
-	var R *side
+	cells, err := g.cellsOf(spectables.Operator(c.Op), L, R, ctx)
+	if err != nil {
+		return leafRails{}, err
+	}
+	switch {
+	case scopeInTarget:
+		g.reportLeaf(leafText(c), nil)
+		return leafRails{f: dnfTrue}, nil
+	case rows:
+		// check/filter has no resource: what a comparison over it gives
+		// row by row is the predicate's part of the answer
+		g.reportLeaf(leafText(c), nil)
+		return g.compareRows(spectables.Operator(c.Op), L, R, cells)
+	}
+	rails, _, templates, err := g.rails(spectables.Operator(c.Op), L, R, cells)
+	if err != nil {
+		return leafRails{}, err
+	}
+	if g.opt.Report {
+		g.reportLeaf(leafText(c), reportCells(L, R, L.points(), rightPoints(R), cells, templates))
+	}
+	return rails, nil
+}
+
+// leafText is a comparison as the report names its leaf.
+func leafText(c policyir.Compare) string {
+	leaf := policyir.FormatOperand(c.Left) + " " + opText(spectables.Operator(c.Op))
 	if c.Right != nil {
-		if R, err = g.side(c.Right); err != nil {
-			if errors.Is(err, errUndeclared) {
-				g.reportLeaf(leafText(), nil)
-				return leafRails{threeValued: true, failed: dnfTrue}, nil
-			}
-			return leafRails{}, err
+		leaf += " " + policyir.FormatOperand(c.Right)
+	}
+	return leaf
+}
+
+// readsScope reports whether o is subject.permissionScope itself, which a
+// condition reads only outside an iterate: inside one it reads a
+// [policyir.PassValue].
+func readsScope(o policyir.Operand) bool {
+	s, ok := o.(policyir.Subject)
+	return ok && s.Attr == policyir.SubjectPermissionScope
+}
+
+// sides builds the operands of a comparison; R is nil for a unary operator.
+func (g *gen) sides(c policyir.Compare) (L, R *side, err error) {
+	build := func(o policyir.Operand, name string) (*side, error) {
+		if res, ok := o.(policyir.Resource); ok && g.filter {
+			return g.rowSide(res, name)
 		}
+		return g.side(o)
 	}
-	op := spectables.Operator(c.Op)
-	lps := L.points()
-	rps := []point{{}}
-	if R != nil {
-		rps = R.points()
+	if L, err = build(c.Left, "left"); err != nil || c.Right == nil {
+		return L, nil, err
 	}
+	R, err = build(c.Right, "right")
+	return L, R, err
+}
+
+// rightPoints are the points of the right side, one empty point for a unary
+// operator.
+func rightPoints(R *side) []point {
+	if R == nil {
+		return []point{{}}
+	}
+	return R.points()
+}
+
+// cellsOf returns the specification's cell for each pair of points of the
+// sides. A cell that is unsupported or a bad request is a generation error.
+func (g *gen) cellsOf(op spectables.Operator, L, R *side, ctx spectables.Context) ([][]spectables.Cell, error) {
+	lps, rps := L.points(), rightPoints(R)
 	cells := make([][]spectables.Cell, len(lps))
 	for i, lp := range lps {
 		cells[i] = make([]spectables.Cell, len(rps))
@@ -313,20 +288,165 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 			}
 			cell, err := g.comparisonCell(key)
 			if err != nil {
-				return leafRails{}, err
+				return nil, err
 			}
 			switch cell.Outcome {
 			case spectables.OutcomeUnsupported, spectables.OutcomeBadRequest:
-				return leafRails{}, gap(FormSpecification, fmt.Errorf("%s(%s %v, %s %v) at %s: the specification answers %s",
+				return nil, gap(FormSpecification, fmt.Errorf("%s(%s %v, %s %v) at %s: the specification answers %s",
 					op, L.kind, lp, kindOf(R), rps[j], ctx.Place, cell.Outcome))
 			}
 			cells[i][j] = cell
 		}
 	}
 	g.stats.Lookups += len(lps) * len(rps)
+	return cells, nil
+}
+
+// compareRows is the leaf of check/filter for a comparison over the resource.
+// Its value on a row is the predicate's to decide, so the leaf is true and
+// false nowhere, and its failed rail holds where the filter denies whatever
+// the row is: where a source that failed, or a value of a source that fails the
+// comparison, leaves it unknown at some point of the row (ADR-0098 R11), and
+// where the comparison is unknown at every point at which the row holds a
+// value.
+func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (leafRails, error) {
+	// the rails read every field a value decides by, and the failed rail few
+	// of them, so they are built over copies of the sides, and the source
+	// gets the fields the failed rail reads
+	l, r := L.unread(), R.unread()
+	rails, cause, _, err := g.rails(op, l, r, cells)
+	if err != nil {
+		return leafRails{}, err
+	}
+	some, every := dnfFalse, []dnf{}
+	for _, row := range rowsOf(l, r, (*side).points) {
+		some = union(some, onRow(cause, row))
+	}
+	for _, row := range rowsOf(l, r, (*side).valuePoints) {
+		every = append(every, onRow(rails.failed, row))
+	}
+	failed := union(some, allOf(every))
+	if slices.ContainsFunc(failed, func(c clause) bool { return len(c) == 0 }) {
+		failed = dnfTrue
+	}
+	for _, s := range []*side{L, R} {
+		if s != nil && s.ref != nil && !s.row {
+			s.useIn(failed)
+		}
+	}
+	return leafRails{threeValued: true, row: true, failed: failed}, nil
+}
+
+// unread is a copy of s over a copy of its reference, neither of which has a
+// field read.
+func (s *side) unread() *side {
+	if s == nil || s.ref == nil {
+		return s
+	}
+	c, r := *s, *s.ref
+	c.ref, c.read, r.read = &r, fieldsKnown, fieldsKnown
+	return &c
+}
+
+// useIn tracks the fields of s that the expressions of d read, and any field
+// whose name such a field begins with.
+func (s *side) useIn(d dnf) {
+	c := s.unread()
+	for _, f := range recordFields {
+		read := c.field(f)
+		if slices.ContainsFunc(d, func(c clause) bool {
+			return slices.ContainsFunc(c, func(e expr) bool { return strings.Contains(e.text, read) })
+		}) {
+			s.use(f)
+		}
+	}
+}
+
+// valuePoints are the points of s where a row holds a value, rather than
+// nothing, null, or an empty collection: all of them where none is.
+func (s *side) valuePoints() []point {
+	ps := slices.DeleteFunc(s.points(), func(p point) bool { return p.st != spectables.StateValue })
+	if len(ps) == 0 {
+		return s.points()
+	}
+	return ps
+}
+
+// rowsOf returns the points a row can be at, by the ID of the sides over it,
+// where points gives those of one side.
+func rowsOf(L, R *side, points func(*side) []point) []map[string]point {
+	rows := []map[string]point{{}}
+	for _, s := range []*side{L, R} {
+		if s == nil || !s.row {
+			continue
+		}
+		var next []map[string]point
+		for _, row := range rows {
+			for _, p := range points(s) {
+				at := maps.Clone(row)
+				at[s.ref.ID] = p
+				next = append(next, at)
+			}
+		}
+		rows = next
+	}
+	return rows
+}
+
+// onRow is the part of d that holds on every row at the points row: the
+// checks of a point are decided, and a clause that reads anything else of the
+// row is left out, since the filter does not hold the row's value.
+func onRow(d dnf, row map[string]point) dnf {
+	holds := func(e expr) bool {
+		p, ok := row[e.fact.ref]
+		switch {
+		case !ok:
+			return false
+		case e.fact.field == factState:
+			return e.fact.val == string(p.st)
+		}
+		return e.fact.field == factClass && e.fact.val == string(p.cl)
+	}
+	out := dnf{}
+	for _, c := range d {
+		if slices.ContainsFunc(c, func(e expr) bool { return e.cls == clsRow && !holds(e) }) {
+			continue
+		}
+		out = append(out, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return e.cls == clsRow }))
+	}
+	return union(out)
+}
+
+// allOf is the conjunction of ds, with the clauses that each of them has kept
+// whole rather than multiplied.
+func allOf(ds []dnf) dnf {
+	out := ds[0]
+	for _, d := range ds[1:] {
+		shared := func(in dnf) func(clause) bool {
+			return func(c clause) bool {
+				return slices.ContainsFunc(in, func(x clause) bool { return x.key() == c.key() })
+			}
+		}
+		common := slices.DeleteFunc(slices.Clone(out), func(c clause) bool { return !shared(d)(c) })
+		out = union(common, prod(slices.DeleteFunc(slices.Clone(out), shared(common)),
+			slices.DeleteFunc(slices.Clone(d), shared(common))))
+	}
+	return out
+}
+
+// rails builds the rails of a comparison from the specification's cells, which
+// it changes: the cells where a source failed get the outcomes [failedCells]
+// gives them. A constant cell becomes a clause of the operands' states, and a
+// cell whose outcome depends on the values becomes the template of the
+// operator; without a template it is a generation error. cause is the part of
+// the failed rail whose clauses name what fails: a side whose source failed, or
+// the value that ends the comparison, such as a null element. templates names
+// the template of each by_value cell for the report.
+func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (rails leafRails, cause dnf,
+	templates map[[2]int]string, err error) {
+	lps, rps := L.points(), rightPoints(R)
 	failedL, failedR := failedCells(cells, L, lps, R, rps)
 
-	var rails leafRails
 	// unknownAll reports whether the leaf is unknown at the point i of the
 	// left side whatever the right side holds
 	unknownAll := func(i int) bool {
@@ -334,15 +454,16 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 	}
 	for i := range lps {
 		if failedL[i] && unknownAll(i) {
-			rails.failed = union(rails.failed, dnf{L.at(lps[i])})
+			cause = union(cause, dnf{L.at(lps[i])})
 			continue
 		}
 		for j := range rps {
 			if (failedL[i] || failedR[j]) && cells[i][j].Outcome == spectables.OutcomeU {
-				rails.failed = union(rails.failed, dnf{conj(L.at(lps[i]), rightAt(R, rps[j]))})
+				cause = union(cause, dnf{conj(L.at(lps[i]), rightAt(R, rps[j]))})
 			}
 		}
 	}
+	rails.failed = cause
 	// add puts c on the rail of outcome o
 	add := func(o spectables.Outcome, c clause) {
 		switch o {
@@ -364,7 +485,6 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 		}
 		return o, true
 	}
-	var templates map[[2]int]string
 	if g.opt.Report {
 		templates = map[[2]int]string{}
 	}
@@ -412,10 +532,12 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 				add(cell.Outcome, conj(L.at(lp), rightAt(R, rp)))
 				continue
 			}
+			known := len(rails.failed)
 			tmpl, err := g.byValue(&rails, op, L, R, cells, lps, rps, i, j)
 			if err != nil {
-				return leafRails{}, err
+				return leafRails{}, nil, nil, err
 			}
+			cause = union(cause, rails.failed[known:])
 			if templates != nil {
 				templates[[2]int{i, j}] = tmpl
 			}
@@ -424,11 +546,28 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 	for _, s := range []*side{L, R} {
 		rails.t, rails.f = joinClasses(rails.t, s), joinClasses(rails.f, s)
 	}
-	if g.opt.Report {
-		g.reportLeaf(leafText(), reportCells(L, R, lps, rps, cells, templates))
-	}
 	rails.subjectOnly = sideSubjectOnly(L) && (R == nil || sideSubjectOnly(R))
-	return rails, nil
+	for _, s := range []*side{L, R} {
+		if s != nil && s.ref != nil {
+			rails.refs = append(rails.refs, s.ref)
+		}
+	}
+	rails.noValue = g.maybeNoValue(rails)
+	return rails, cause, templates, nil
+}
+
+// maybeNoValue reports whether l calls nc.list.compare in a rail, so that a
+// call without a value leaves l on no rail. In check/filter it is false for a
+// two-valued comparison over the operation or the resource type and literals:
+// the negation of its false rail would make a request read more for each
+// policy its type and operation exclude.
+func (g *gen) maybeNoValue(l leafRails) bool {
+	if !l.comparesLists() || g.opt.Groups && l.grouped() {
+		return false
+	}
+	return !g.filter || l.threeValued || slices.ContainsFunc(l.refs, func(r *Ref) bool {
+		return r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType
+	})
 }
 
 // matchBeyondDouble puts on the rails the MATCH, or the NOT MATCH when not is
@@ -437,7 +576,7 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 // of a resource path, is matched against the text the number prints as,
 // Infinity or -Infinity (CFG match_number_beyond_double text of the
 // specification). The tables give that point the outcome of every number,
-// which [gen.compare] keeps for the numbers in range.
+// which [gen.rails] keeps for the numbers in range.
 func matchBeyondDouble(rails *leafRails, not bool, L, R *side, lp point) {
 	rx, err := matchRegex(R.pattern)
 	if err != nil {
@@ -864,10 +1003,13 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 	// a pip_list may hold a null element where the cell says a null element
 	// ends the comparison
 	pipNulls := slices.Contains(cell.ValueRule, spectables.RuleNullElementEnds)
-	tp, ok := template(op, L, R, lp.cl, rp.cl, pipNulls)
+	tp, ok := template(op, L, R, lp.cl, rp.cl)
 	if !ok {
 		return tpl{}, stat(""), gap(FormGenerator, fmt.Errorf("%s(%s %s, %s %s): no template for a value-dependent cell", op,
 			L.kind, lp.cl, kindOf(R), rp.cl))
+	}
+	if !oddL {
+		tp.endOnNull(op, L, R, lp.cl, rp.cl, oddL, oddR, pipNulls)
 	}
 	rightList := slices.Contains(cell.ValueRule, spectables.RuleRightListScalarOps)
 	if rightListOp[op] && R != nil && R.ref != nil && !isRes(R.kind) && !oddR &&
@@ -885,45 +1027,13 @@ func (g *gen) cellTemplate(op spectables.Operator, L, R *side, lp, rp point, odd
 			return tpl{}, stat(" rule " + string(spectables.RuleRightListScalarOps)),
 				fmt.Errorf("%s(%s %s, %s %s): %w", op, L.kind, lp.cl, kindOf(R), rp.cl, err)
 		}
-		if oddL && (op == spectables.OpContains || op == spectables.OpNotContains) {
-			// a null element of a SINGLE_ODD list on the left fails the PIP
-			// before the length of the list on the right is read, where a
-			// null element of a list in state VALUE ends the comparison only
-			// once that length is at most one
-			g := dnf{conj(L.bind(), clause{{cls: L.cls(clsCheck), text: "not " + L.field(fieldHasNull), fact: vfact(L)}})}
-			tp.t, tp.f = prod(g, tp.t), prod(g, tp.f)
-			tp.u = union(prod(g, tp.u), dnf{hasNull(L)})
-			markHasNull(tp, L)
-		}
 	}
-	// A null element on the left fails the PIP in these cells, where a side is
-	// SINGLE_ODD and the right is in class list_with_null:
-	//   - a SINGLE_ODD list of null on the left fails CONTAINS ANY. It fails
-	//     NOT CONTAINS ANY only when the right is SINGLE_ODD too: against any
-	//     other list the values are compared, and the condition is true;
-	//   - a list that holds a null on the left fails both operators against a
-	//     SINGLE_ODD value other than null on the right. Such a value holds no
-	//     null, so the left's null fails the comparison as it does against any
-	//     list without one. A SINGLE_ODD null on the right lets the values
-	//     decide.
-	var guarded bool
-	switch op {
-	case spectables.OpContainsAny:
-		guarded = oddL || oddR
-	case spectables.OpNotContainsAny:
-		guarded = oddR
-	}
-	if guarded && (lp.cl == spectables.ClassNullElement || lp.cl == spectables.ClassPIPList && pipNulls) &&
-		rp.cl == spectables.ClassNullElement {
-		g := dnf{conj(L.bind(), clause{{cls: L.cls(clsCheck), text: "not " + L.field(fieldHasNull), fact: vfact(L)}})}
-		ends := hasNull(L)
-		if oddR && !oddL {
-			g = append(g, conj(R.bind(), clause{{cls: R.cls(clsCheck), text: R.field(fieldHasNull), fact: vfact(R)}}))
-			ends = conj(ends, R.bind(), clause{{cls: R.cls(clsCheck), text: "not " + R.field(fieldHasNull), fact: vfact(R)}})
-		}
-		tp.t, tp.f = prod(g, tp.t), prod(g, tp.f)
-		tp.u = union(prod(g, tp.u), dnf{ends})
-		tp.rules[spectables.RuleNullElementEnds] = true
+	if oddL {
+		// a null element of a SINGLE_ODD list on the left fails the PIP
+		// before the length of the list on the right is read, where a null
+		// element of a list in state VALUE ends the comparison only once that
+		// length is at most one
+		tp.endOnNull(op, L, R, lp.cl, rp.cl, oddL, oddR, pipNulls)
 	}
 	if slices.Contains(cell.Outcomes, spectables.OutcomeU) && tp.u.isFalse() {
 		return tpl{}, stat(" with U"), gap(FormGenerator,
@@ -1095,63 +1205,44 @@ func (g *gen) rightListScalarOps(tp *tpl, R *side, rp point) error {
 var rightListOp = map[spectables.Operator]bool{spectables.OpEQ: true, spectables.OpNE: true,
 	spectables.OpContains: true, spectables.OpNotContains: true}
 
-// rowSide is what a resource operand can be on a row of check/filter: its
-// kind, and the points of the kind a row can hold.
-type rowSide struct {
-	kind   spectables.Kind
-	points []point
-}
-
-// present returns the points of s where its path holds a value on a row,
-// rather than nothing, null, or an empty collection: all of them where it
-// has one point.
-func (s rowSide) present() []point {
-	if len(s.points) == 1 {
-		return s.points
-	}
-	return slices.DeleteFunc(slices.Clone(s.points), func(p point) bool { return p.st != spectables.StateValue })
-}
-
-// rowPoints returns what resource operand o can be on a row of check/filter.
-// Every row is a resource, so the whole resource is never ABSENT, and a path
-// that ends in a dot is on every row in the state the knob trailing_dot_path
-// gives it. A path the package stops as too large is left out: that ERROR is
-// a failure of the row, not of the comparison.
-func (g *gen) rowPoints(o policyir.Resource) (rowSide, error) {
+// rowSide builds the side of a resource operand of check/filter, named name
+// among the sides of its comparison: the points the path can be at on a row,
+// over a reference the request does not carry. Every row is a resource, so the
+// whole resource is never ABSENT, and a path that ends in a dot is on every
+// row in the state the knob trailing_dot_path gives it. A path the package
+// stops as too large is left out: that ERROR is a failure of the row, not of
+// the comparison.
+func (g *gen) rowSide(o policyir.Resource, name string) (*side, error) {
+	r := &Ref{ID: "\x00" + name, Var: "row_" + name}
 	if o.TrailingDot {
 		v, err := g.stringKnob("trailing_dot_path")
 		if err != nil {
-			return rowSide{}, err
+			return nil, err
 		}
 		if v == "DROP" {
 			o.TrailingDot = false
 		} else {
-			return rowSide{kind: resourceKind(specPath(o)), points: []point{{spectables.State(v), ""}}}, nil
+			r.dotState = spectables.State(v)
 		}
 	}
 	kind, _, _, err := g.operandKind(o)
 	if err != nil {
-		return rowSide{}, err
+		return nil, err
+	}
+	r.Kind = kind
+	if r.dotState != "" {
+		r.domain.States = []spectables.State{r.dotState}
+		return &side{kind: kind, ref: r, row: true}, nil
 	}
 	dom, ok := g.tab.Domain(kind)
 	if !ok {
-		return rowSide{}, fmt.Errorf("kind %s has no domain", kind)
+		return nil, fmt.Errorf("kind %s has no domain", kind)
 	}
-	var out []point
-	for _, st := range dom.States {
-		switch {
-		case st == spectables.StateAbsent && kind == spectables.KindResource,
-			st == spectables.StateError:
-			continue
-		case st != spectables.StateValue:
-			out = append(out, point{st, ""})
-			continue
-		}
-		for _, cl := range dom.Classes {
-			out = append(out, point{st, cl})
-		}
-	}
-	return rowSide{kind: kind, points: out}, nil
+	r.domain = spectables.Domain{Classes: dom.Classes, States: slices.DeleteFunc(slices.Clone(dom.States),
+		func(st spectables.State) bool {
+			return st == spectables.StateAbsent && kind == spectables.KindResource || st == spectables.StateError
+		})}
+	return &side{kind: kind, ref: r, row: true}, nil
 }
 
 // readsResource reports whether operand o reads the resource of the request.

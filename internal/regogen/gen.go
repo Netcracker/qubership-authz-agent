@@ -1092,9 +1092,6 @@ type cond struct {
 	// records lie at points of the leaf's operands, and no leaf reads a
 	// value an iterate's pass binds.
 	split bool
-	// refs holds, for each leaf of each disjunct, the references its
-	// operands read.
-	refs [][][]*Ref
 	// nf holds, for each [failedReading], the rail where the condition is
 	// not false, once notFDone is set for it ([cond.notFalse]).
 	nf       [failedReadings]dnf
@@ -1104,10 +1101,10 @@ type cond struct {
 	// item is set where a leaf reads an operand that differs between the
 	// items of a bulk request ([gen.atomReadsItem]).
 	item bool
-	// compares is set where a leaf of a two-valued condition may be undefined
-	// because its comparison of lists has no value ([gen.maybeNoValue]). The
-	// condition is then not false.
-	compares bool
+	// undefined is set where a leaf may be neither true nor false
+	// ([leafRails.undefined]): three, and a comparison of lists that may have
+	// no value. The condition is then not false.
+	undefined bool
 }
 
 func (g *gen) constCond(v bool) *cond { return &cond{g: g, isTrue: &v} }
@@ -1143,7 +1140,6 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	g.where.place = place
 	for _, d := range c.Disjuncts {
 		var leaves []leafRails
-		var refs [][]*Ref
 		for _, a := range d {
 			l, err := g.leaf(a, ctx)
 			if err != nil {
@@ -1162,36 +1158,19 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			l.failed = stamp(l.failed, &exprSrc{node: g.where.label, atom: atom, outcome: spectables.OutcomeU})
 			g.stats.Leaves++
 			cc.three = cc.three || l.threeValued
-			l.noValue = g.maybeNoValue(a, l)
-			cc.compares = cc.compares || l.noValue
+			cc.undefined = cc.undefined || l.undefined()
 			// a leaf whose rails are constant, such as one over an undeclared
 			// PIP, reads no operand
 			if !constRails(l.t, l.f, l.failed) {
 				cc.item = cc.item || g.atomReadsItem(a)
 			}
-			switch {
-			case !cc.split:
-			case l.row:
-				// unknown on every row, whatever its operands hold; leafRefs
-				// would register a resource path the rows read
-				refs = append(refs, nil)
-			default:
-				rs, ok := g.leafRefs(a)
-				cc.split = ok
-				refs = append(refs, rs)
-			}
+			// a pass's value has a record for each pass
+			cc.split = cc.split && !slices.ContainsFunc(l.refs, func(r *Ref) bool { return r.Pass })
 			cc.failed = union(cc.failed, l.failed)
 			cc.fails = !cc.failed.isFalse()
 			leaves = append(leaves, l)
 		}
 		cc.groups = append(cc.groups, leaves)
-		cc.refs = append(cc.refs, refs)
-	}
-	if targetPlaces[place] && readsScopeOutsideIterate(c) {
-		// a target that reads the permission scope outside an iterate is
-		// unknown there, and its node does not apply wherever the target is
-		// not true: the target is two-valued, false where it is unknown
-		cc.three, cc.failed, cc.fails, cc.compares = false, dnfFalse, false, false
 	}
 	if cc.three {
 		g.stats.ThreeValuedConds++
@@ -1207,48 +1186,6 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	g.condMemo[k] = cc
 	return cc, nil
-}
-
-// maybeNoValue reports whether leaf l of atom a calls nc.list.compare in a
-// rail, so that a call without a value leaves l on no rail. In check/filter it
-// is false for a comparison over the operation or the resource type and
-// literals: the negation of its false rail would make a request read more for
-// each policy its type and operation exclude.
-func (g *gen) maybeNoValue(a policyir.Atom, l leafRails) bool {
-	if !l.comparesLists() || g.opt.Groups && l.grouped() {
-		return false
-	}
-	if !g.filter || l.threeValued {
-		return true
-	}
-	rs, ok := g.leafRefs(a)
-	return !ok || slices.ContainsFunc(rs, func(r *Ref) bool {
-		return r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType
-	})
-}
-
-// leafRefs returns the references the operands of a comparison read, and
-// false where one is the value an iterate's pass binds.
-func (g *gen) leafRefs(a policyir.Atom) ([]*Ref, bool) {
-	c, ok := a.(policyir.Compare)
-	if !ok {
-		return nil, true
-	}
-	var refs []*Ref
-	for _, o := range []policyir.Operand{c.Left, c.Right} {
-		if o == nil {
-			continue
-		}
-		s, err := g.side(o)
-		if err != nil || s.ref == nil {
-			continue
-		}
-		if s.ref.Pass {
-			return nil, false
-		}
-		refs = append(refs, s.ref)
-	}
-	return refs, true
 }
 
 // outside returns where the record of r lies at no point of its domain, where
@@ -1294,26 +1231,6 @@ type outsideKey struct {
 // targetPlaces are the places of a target.
 var targetPlaces = map[spectables.Place]bool{spectables.PlaceRuleTarget: true, spectables.PlacePolicyTarget: true,
 	spectables.PlaceSetTarget: true}
-
-// readsScopeOutsideIterate reports whether a comparison of c reads
-// subject.permissionScope itself, which a condition reads only outside an
-// iterate: inside one it reads a [policyir.PassValue].
-func readsScopeOutsideIterate(c *policyir.Condition) bool {
-	for _, d := range c.Disjuncts {
-		for _, a := range d {
-			cmp, ok := a.(policyir.Compare)
-			if !ok {
-				continue
-			}
-			for _, o := range []policyir.Operand{cmp.Left, cmp.Right} {
-				if s, ok := o.(policyir.Subject); ok && s.Attr == policyir.SubjectPermissionScope {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
 
 func (g *gen) leaf(a policyir.Atom, ctx spectables.Context) (leafRails, error) {
 	switch a := a.(type) {
@@ -1936,7 +1853,7 @@ func (c *cond) notF() dnf { return c.notFalse(failedNotFalse) }
 // admit. The rails of the leaves keep the expressions the index uses, and
 // [gen.product] moves a product past Options.ProductLimit into a helper rule.
 func (c *cond) notFalse(r failedReading) dnf {
-	if !c.three && !c.compares {
+	if !c.undefined {
 		return c.T()
 	}
 	if !c.fails {
@@ -1997,14 +1914,14 @@ func (c *cond) disjunctF(grp []leafRails) dnf {
 func (c *cond) decidedWithoutFailure() dnf {
 	g := c.g
 	var fs []dnf
-	for i, grp := range c.groups {
+	for _, grp := range c.groups {
 		var off []dnf
-		for j, l := range grp {
+		for _, l := range grp {
 			if l.failed.isFalse() {
 				continue
 			}
 			u := union(l.t, l.f, l.undecidedAt(g, false))
-			for _, r := range c.refs[i][j] {
+			for _, r := range l.refs {
 				u = union(u, g.outside(c, r))
 			}
 			off = append(off, g.refRule(u, prefixAnd, false))
@@ -2036,12 +1953,12 @@ func (c *cond) notFRails(failed bool) dnf {
 	ds := make([]dnf, len(c.groups))
 	for i, grp := range c.groups {
 		var sub, fs []dnf
-		for j, l := range grp {
+		for _, l := range grp {
 			u := l.undecidedAt(g, failed)
 			if failed {
 				u = union(u, l.failed)
 			}
-			for _, r := range c.refs[i][j] {
+			for _, r := range l.refs {
 				u = union(u, g.outside(c, r))
 			}
 			if len(u) > 1 {

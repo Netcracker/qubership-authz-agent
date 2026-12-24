@@ -174,7 +174,7 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 		return status{konst: *c.isTrue && !prefix.isFalse()}
 	}
 	g := fg.g
-	s := status{key: key, three: c.three || c.compares, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
+	s := status{key: key, three: c.undefined, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
 	fg.record(key, g.product(prefix, c.T()))
 	if s.three {
 		fg.nf[key] = g.product(prefix, c.notF())
@@ -191,7 +191,7 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 // targets above the condition are not false.
 func (fg *filterGen) condStatus(key string, prefix dnf, c *cond) status {
 	s := fg.status(key, prefix, c)
-	if s.key != "" && (c.fails || s.resource && anyLeaf(c, func(l leafRails) bool { return !l.row && (l.threeValued || l.noValue) })) {
+	if s.key != "" && (c.fails || s.resource && anyLeaf(c, func(l leafRails) bool { return !l.row && l.undefined() })) {
 		s.leaves = fg.leaves(key, prefix, c)
 	}
 	return s
@@ -566,7 +566,7 @@ func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 				continue
 			}
 			k := fmt.Sprintf("%s.l%d.%d", key, i, j)
-			ls := leafStatus{row: l.row, key: k, three: l.threeValued || l.noValue, fails: !l.failed.isFalse()}
+			ls := leafStatus{row: l.row, key: k, three: l.undefined(), fails: !l.failed.isFalse()}
 			fg.record(k, fg.g.product(prefix, l.t))
 			if ls.three {
 				fg.nf[k] = fg.g.product(prefix, fg.g.refRule(l.f, prefixRailF, true))

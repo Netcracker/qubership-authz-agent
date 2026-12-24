@@ -129,6 +129,8 @@ type side struct {
 	// fixed is the only state the operand can be in at this leaf, when the
 	// generator knows it: subject.permissionScope outside a pass of iterate.
 	fixed spectables.State
+	// row is set on a side over the resource in check/filter ([gen.rowSide]).
+	row bool
 }
 
 func (s *side) isPattern() bool { return s.kind == spectables.KindPattern }

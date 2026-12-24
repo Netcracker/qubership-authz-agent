@@ -38,6 +38,7 @@ const (
 	clsBuiltin            // the binding of a source
 	clsAfterBuilt         // a check of the value of a source
 	clsSourceRule         // a reference to a rule that reads a source
+	clsRow                // a check of a row, which check/filter reads out of the clause ([onRow])
 )
 
 // expr is one expression of a clause body.

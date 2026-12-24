@@ -778,23 +778,8 @@ func inappBeside(condition string) []string {
 // TestAnExcludedSetLeavesARequestUnchanged change today, by the row, the
 // request, and what changes.
 var inappReportedKnown = map[string]string{
-	"a target that never holds on an iterate | check | calls":                      "the scope is called for a set the generator leaves out",
-	"a target that never holds on an iterate | check | input":                      "the passes are prepared for a set the generator leaves out",
-	"a target that never holds on an iterate | check | memory":                     "the call takes memory for its answer",
-	"a target that never holds on an iterate | bulk | calls":                       "the scope is called for a set the generator leaves out",
-	"a target that never holds on an iterate | bulk | input":                       "the passes are prepared for a set the generator leaves out",
-	"a target that never holds on an iterate | bulk | memory":                      "the call takes memory for its answer",
-	"a target that never holds on an iterate | filter | calls":                     "the scope is called for a set the generator leaves out",
-	"a target that never holds on an iterate | filter | input":                     "the passes are prepared for a set the generator leaves out",
-	"a target that never holds on an iterate | filter | memory":                    "the call takes memory for its answer",
-	"a target that never holds on a set, a source in its rule | check | input":     "the source is prepared for a set the generator leaves out",
-	"a target that never holds on a set, a source in its rule | bulk | input":      "the source is prepared for a set the generator leaves out",
-	"a target that never holds on a set, a source in its rule | filter | input":    "the source is prepared for a set the generator leaves out",
-	"a target that never holds on a policy, a source in its rule | check | input":  "the source is prepared for a policy the generator leaves out",
-	"a target that never holds on a policy, a source in its rule | bulk | input":   "the source is prepared for a policy the generator leaves out",
-	"a target that never holds on a policy, a source in its rule | filter | input": "the source is prepared for a policy the generator leaves out",
-	"the type, a subset the decision does not depend on | check | input":           "the index of the subset is built for a comparison no rule makes",
-	"the type, a subset the decision does not depend on | bulk | input":            "the index of the subset is built for a comparison no rule makes",
+	"the type, a subset the decision does not depend on | check | input": "the index of the subset is built for a comparison no rule makes",
+	"the type, a subset the decision does not depend on | bulk | input":  "the index of the subset is built for a comparison no rule makes",
 }
 
 func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
@@ -841,6 +826,9 @@ func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 		})},
 		{"a target that never holds on a policy, a source in its rule", `"y"`, beside(a, func(id string) string {
 			return inappSet(id, "true", inappDO, inappPolicy("p"+id, never, inappDUP, inappRule("r"+id, "true", "subject.g == 'x'", "ALLOW")))
+		})},
+		{"the scope compared with an attribute in the target of a policy", `"y"`, beside(a, func(id string) string {
+			return onPolicy(id, "true", "subject.permissionScope.k CONTAINS resource.b")
 		})},
 		{"the type, a subset the decision does not depend on", `"y"`, beside(decides(inappPUD, "subject.permissions IS SUBSET resource.a"), func(id string) string {
 			return inappAllow(id, "resourceType == 'zzz'", "subject.permissions IS SUBSET resource.a")

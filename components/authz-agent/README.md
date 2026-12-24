@@ -475,6 +475,16 @@ tests whether the token is M2M. The internal `/health` lists each such compariso
 load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is inserted
 before it.
 
+A comparison with `subject.permissionScope.<key>` reads a value only inside a set with `iterate` over the permission
+scope, and the target of that set is outside it. Outside, the comparison is false in a target, and the rest of the
+target keeps its value: a rule with the target `subject.permissionScope.region CONTAINS 'r1' OR resource.a == 'x'`
+applies where `resource.a` is `x`. In a condition it fails, as a comparison with a PIP whose call failed does.
+
+A `null` in a list that a PIP returns fails `IN` and `NOT IN` with that list on the right, and `CONTAINS` and `NOT
+CONTAINS` with it on the left. It fails `CONTAINS ANY` and `NOT CONTAINS ANY` with it on the left, unless the list on
+the right holds a `null` too. A rule whose condition depends on such a comparison denies the resource, and check/filter
+answers DENY. Return the list without the `null`.
+
 A rule with no `effect` counts as `NOT_APPLICABLE`: it neither permits nor denies, so under `PERMIT_UNLESS_DENY` the
 resource it was written to deny is allowed. The internal `/health` lists each such rule under the tenant's `warnings`.
 The load that finds it logs it once, and a later load logs it again only where a policy or a rule with no ID is
