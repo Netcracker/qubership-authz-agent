@@ -287,19 +287,20 @@ refuses a value that `requestAttributes` read). Every outcome but `ok` fails the
 warning for a permission scope names what is at fault.
 
 `authz_agent_pip_answers_refused_total` counts by `tenant`, `pip`, and `reason` the values of a source that the agent
-read and then refused, each of which fails the source for its decision request though the call that brought it counts
-`ok`. The reasons are `too_big_record` (a record that would take what the decision request keeps past its limit, see
+read and then refused, though the call that brought it counts `ok`. The reasons are `too_big_record` (a record that would take what the decision request keeps past its limit, see
 [Limits](#limits)), `index` (a list too big to look up, see [The limit on looking up spellings of one
 number](#the-limit-on-looking-up-spellings-of-one-number)), and `too_big_value` (too many elements or too many bytes in
 strings, member keys and numbers, individually or in total, see
-[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal counts once for each
-call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be `subject.permissions`,
+[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal fails the source for
+the decision request, except that `index` fails a source other than the permission scope only for the decisions whose
+policies compare it with `IS SUBSET` or `IS NOT SUBSET`; the other items of a bulk request read the value. A refusal
+counts once for each call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be `subject.permissions`,
 the mapping tables, which make no call. A source whose calls count `ok` while this counter grows answers, and the agent
 cannot use what it answers. A refusal writes a warning at most once per interval for each source and reason, and leaves
 the state of the source as it was, so the next `ok` call writes no informational record:
 
 ```text
-PIP "subject.g" of tenant "default": a value of the source holds a list whose elements are equal and written differently, such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps, and the source fails for this decision request; make the source write equal elements the same way
+PIP "subject.g" of tenant "default": a value of the source holds a list whose elements are equal and written differently, such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps, so the source fails for each decision whose policies compare it with IS SUBSET or IS NOT SUBSET; make the source write equal elements the same way
 ```
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
@@ -628,7 +629,7 @@ The source of the list decides the answer:
 | A value of the resource | The operation or a pass | 400 |
 | A pass of the permission scope | A value that changes with the item, or the operation | The permission scope fails for the request |
 | The answer of a PIP whose call sends the resource | The operation or a pass | The PIP fails for the resources that this answer belongs to |
-| A permission of the MAPPING tables, an entitlement, or the answer of another GENERAL or FILTERED PIP | A value that changes with the item, the operation, or the pass | The source fails for the request |
+| A permission of the MAPPING tables, an entitlement, or the answer of another GENERAL or FILTERED PIP | A value that changes with the item, the operation, or the pass | The source fails for the resources whose policies make this comparison |
 
 A list has no such limit against a literal, against a value that changes only together with it, such as another value of
 the same resource, on the right of `IS SUBSET`, and under any other operator.

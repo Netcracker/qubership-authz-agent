@@ -61,7 +61,9 @@ const (
 // Reasons the agent refuses a value of a source, after a call that counted
 // under the outcome ok or after a lookup in the mapping tables, which makes no
 // call: the reason label of the refusals counter of [PIPLog]
-// ([NoteRefusedAnswer]). Each fails the source for the decision request.
+// ([NoteRefusedAnswer]). Each fails the source for the decision request, except
+// that RefusedIndex fails a source other than [ScopePIP] only for the decisions
+// that look a value up in it.
 const (
 	// RefusedTooBigRecord is a record that would take what the decision
 	// request keeps past [maxRequestDecoded] ([Charge]).
@@ -257,10 +259,12 @@ func NewPIPLog(log Logger) *PIPLog {
 		refusals: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_answers_refused_total",
 			Help: "Values refused after a successful call or a mapping lookup, by tenant, PIP and reason. " +
-				"A refusal fails the source for the decision request. Reasons are too_big_record (a derived record " +
-				"would exceed the memory budget of the request), index (a list of equal elements written " +
-				"differently is too big to look up in linear time), or too_big_value (too many elements or " +
-				"too many bytes in strings, member keys and numbers, individually or in total).",
+				"Reasons are too_big_record (a derived record would exceed the memory budget of the request), index " +
+				"(a list of equal elements written differently is too big to look up in linear time), or " +
+				"too_big_value (too many elements or too many bytes in strings, member keys and numbers, " +
+				"individually or in total). A refusal fails the source for the decision request, except that index " +
+				"fails a source other than the permission scope only for the decisions whose policies compare it " +
+				"with IS SUBSET or IS NOT SUBSET.",
 		}, []string{"tenant", "pip", "reason"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",

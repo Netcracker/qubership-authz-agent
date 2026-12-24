@@ -198,6 +198,16 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 				var log warnings
 				pipLog := regobuiltins.NewPIPLog(&log)
 				tc.decide(t, kind.refused, &regobuiltins.HTTP{Token: own, Log: pipLog})
+				if kind.reason == regobuiltins.RefusedIndex {
+					remedy := "make the source write equal elements the same way"
+					if tc.pip == "subject.permissions" {
+						remedy = "write equal permissions the same way in the tables of the MAPPING PIP"
+					}
+					want := "so the source fails for each decision whose policies compare it with IS SUBSET or IS NOT SUBSET; " + remedy
+					if strings.Count(strings.Join(log, "\n"), want) != 1 {
+						t.Errorf("warnings = %q, want one with %q", log, want)
+					}
+				}
 				if kind.reason == regobuiltins.RefusedTooBigValue {
 					remedy := "make the source return only the values the policies read"
 					switch tc.pip {
@@ -372,6 +382,28 @@ func TestAnAnswerPerResourceThatManyPassesAreComparedWithIsRefusedWhereItIsCrowd
 				t.Errorf("authz_agent_pip_answers_refused_total{reason=%q} = %v, want %v", regobuiltins.RefusedIndex, got, tc.refused)
 			}
 		})
+	}
+}
+
+func TestAPassTooBigToLookUpWarnsThatThePermissionScopeFailsForTheRequest(t *testing.T) {
+	m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", "subject.permissionScope.domain IS SUBSET resource.a"), table(t), DefaultOptions())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	var log warnings
+	pipLog := regobuiltins.NewPIPLog(&log)
+	b, err := NewBulk(m, Request{Tenant: "t1", Scope: scopeOf(t, crowdedOf(16, asItIs))})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	evalBulkItem(t, allowQuery(t, m), b, requestContext(&regobuiltins.HTTP{Token: own, Log: pipLog}),
+		`{"operation": "read", "type": "doc", "resource": {"a": ["x"]}}`)
+	want := "so the permission scope fails for this decision request; make the permission scope service write equal IDs the same way"
+	if len(log) != 1 || !strings.Contains(log[0], want) {
+		t.Errorf("warnings = %q, want one with %q", log, want)
+	}
+	if got := refusedCount(t, pipLog, "t1", ScopePIP, regobuiltins.RefusedIndex); got != 1 {
+		t.Errorf("authz_agent_pip_answers_refused_total{pip=%q, reason=%q} = %v, want 1", ScopePIP, regobuiltins.RefusedIndex, got)
 	}
 }
 

@@ -335,7 +335,18 @@ func (r refusal) note(ctx context.Context, pip string) {
 		return
 	}
 	why := r.why
-	if r.reason == regobuiltins.RefusedTooBigValue {
+	switch r.reason {
+	case regobuiltins.RefusedIndex:
+		switch pip {
+		case "subject.permissions":
+			why += refusedIndexEnd + "write equal permissions the same way in the tables of the MAPPING PIP"
+		case ScopePIP:
+			why += ", so the permission scope fails for this decision request; make the permission scope service " +
+				"write equal IDs the same way"
+		default:
+			why += refusedIndexEnd + "make the source write equal elements the same way"
+		}
+	case regobuiltins.RefusedTooBigValue:
 		switch pip {
 		case "subject.permissions":
 			why += "change the tables of the MAPPING PIP so the roles of one subject map to fewer or shorter permissions"
@@ -728,25 +739,44 @@ func sourceRecord(r Read, v Resolved, failed func(), refused func(refusal)) Reco
 	return rec
 }
 
-// refusedIndex is the warning of a value of a source refused for
-// [regobuiltins.RefusedIndex], after the name of the source. It names no
-// element: the elements come from the source, and the log is not the place
-// for its data.
-var refusedIndex = fmt.Sprintf("a value of the source holds a list whose elements are equal and written "+
-	"differently, such as the numbers \"1\" and \"1.0\" written as strings, so looking a value up among them "+
-	"would take more than %d steps, and the source fails for this decision request; make the source write "+
-	"equal elements the same way", maxLookup)
+// indexWords says after the name of a value that its index is too big to look
+// up. It names no element: the elements can come from a source, and the log is
+// not the place for its data.
+var indexWords = fmt.Sprintf("holds a list whose elements are equal and written differently, such as the "+
+	"numbers \"1\" and \"1.0\" written as strings, so looking a value up among them would take more than %d steps",
+	maxLookup)
+
+// limitWords says after the name of a value which limit of recordLimits it is
+// over.
+var limitWords = map[overLimit]string{
+	overElements: fmt.Sprintf("holds more than %d elements, counting the elements of nested lists and the "+
+		"members of objects", maxValueElements),
+	overText: fmt.Sprintf("holds a string, a member key, or a number of more than %d bytes", maxTextBytes),
+	overTotal: fmt.Sprintf("holds more than %d MiB (%d bytes) of strings, member keys, and numbers in all",
+		maxValueText>>20, maxValueText),
+}
+
+// aSourceValue names the value in a warning of a value a source gave.
+const aSourceValue = "a value of the source "
+
+// refusedIndex begins the warning of a value of a source refused for
+// [regobuiltins.RefusedIndex], after the name of the source; [refusal.note]
+// adds what fails and the remedy.
+var refusedIndex = aSourceValue + indexWords
+
+// refusedIndexEnd says what fails where a value of a source other than the
+// permission scope is refused for [regobuiltins.RefusedIndex]: another
+// decision of the request reads the value without its index.
+const refusedIndexEnd = ", so the source fails for each decision whose policies compare it with IS SUBSET or " +
+	"IS NOT SUBSET; "
 
 // refusedValue is the warning of a value of a source refused for
 // [regobuiltins.RefusedTooBigValue] by each limit of recordLimits, after the
-// name of the source.
+// name of the source; [refusal.note] adds the remedy.
 var refusedValue = map[overLimit]string{
-	overElements: fmt.Sprintf("a value of the source holds more than %d elements, counting the elements of "+
-		"nested lists and the members of objects", maxValueElements) + refusedValueEnd,
-	overText: fmt.Sprintf("a value of the source holds a string, a member key, or a number of more than %d "+
-		"bytes", maxTextBytes) + refusedValueEnd,
-	overTotal: fmt.Sprintf("a value of the source holds more than %d MiB (%d bytes) of strings, member keys, and "+
-		"numbers in all", maxValueText>>20, maxValueText) + refusedValueEnd,
+	overElements: aSourceValue + limitWords[overElements] + refusedValueEnd,
+	overText:     aSourceValue + limitWords[overText] + refusedValueEnd,
+	overTotal:    aSourceValue + limitWords[overTotal] + refusedValueEnd,
 }
 
 // refusedValueEnd ends each warning of refusedValue.
