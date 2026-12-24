@@ -499,8 +499,9 @@ applies where `resource.a` is `x`. In a condition it fails, as a comparison with
 
 A `null` in a list that a PIP returns fails `IN` and `NOT IN` with that list on the right, and `CONTAINS` and `NOT
 CONTAINS` with it on the left. It fails `CONTAINS ANY` and `NOT CONTAINS ANY` with it on the left, unless the list on
-the right holds a `null` too. A rule whose condition depends on such a comparison denies the resource, and check/filter
-answers DENY. Return the list without the `null`.
+the right holds a `null` too. A list on the left that holds a `null` and nothing else fails `CONTAINS ANY` whatever the
+right holds. A rule whose condition depends on such a comparison denies the resource, and check/filter answers DENY.
+Return the list without the `null`.
 
 A rule with no `effect` counts as `NOT_APPLICABLE`: it neither permits nor denies, so under `PERMIT_UNLESS_DENY` the
 resource it was written to deny is allowed. The internal `/health` lists each such rule under the tenant's `warnings`.
