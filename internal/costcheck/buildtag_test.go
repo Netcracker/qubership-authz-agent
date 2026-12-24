@@ -201,7 +201,7 @@ func readsMeter(root ast.Node, local map[string]string, fakeClock bool) bool {
 			}
 			return false
 		case *ast.SelectorExpr:
-			if p := pathOf(n.X); slices.Contains(meters[p], n.Sel.Name) && !(fakeClock && p == "time") {
+			if p := pathOf(n.X); slices.Contains(meters[p], n.Sel.Name) && (!fakeClock || p != "time") {
 				reads = true
 			}
 			// time.Now().Sub(start) is time.Since(start) written out
