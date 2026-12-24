@@ -351,6 +351,9 @@ paths:
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
                   value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
+                custom_filter_condition:
+                  summary: ALLOW conditioned on two custom predicates and a negated one.
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": { "logic": { "op": "AND", "apply": [{ "op": "OR", "apply": [{ "path": "a1" }, { "path": "a2" }] }, { "op": "NOT", "apply": [{ "path": "d1" }] }] }, "data": { "a1": { "predicate": "owner", "params": {} }, "a2": { "predicate": "shared", "params": {} }, "d1": { "predicate": "archived", "params": {} } } } }
         '400':
           $ref: '#/components/responses/InvalidFilter'
         '401':
@@ -595,6 +598,9 @@ paths:
                 use_filter_condition:
                   summary: ALLOW conditioned on a row-level RSQL predicate.
                   value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": "dept==engineering,dept==management", "sqlFilterCondition": null, "customFilterCondition": null }
+                custom_filter_condition:
+                  summary: ALLOW conditioned on two custom predicates and a negated one.
+                  value: { "calculationResult": "USE_FILTER_CONDITION", "filterCondition": null, "mongodbFilterCondition": null, "rsqlFilterCondition": null, "sqlFilterCondition": null, "customFilterCondition": { "logic": { "op": "AND", "apply": [{ "op": "OR", "apply": [{ "path": "a1" }, { "path": "a2" }] }, { "op": "NOT", "apply": [{ "path": "d1" }] }] }, "data": { "a1": { "predicate": "owner", "params": {} }, "a2": { "predicate": "shared", "params": {} }, "d1": { "predicate": "archived", "params": {} } } } }
         '400':
           $ref: '#/components/responses/InvalidFilter'
         '401':
@@ -1073,7 +1079,7 @@ components:
         unused; all inputs come from query parameters.
       additionalProperties: false
     CustomFilterLogic:
-      description: A path names a predicate in `data`. A logical operator combines one or more expressions.
+      description: A path names a predicate in `data`. `AND` and `OR` combine two or more expressions. `NOT` negates exactly one.
       oneOf:
         - type: object
           additionalProperties: false
@@ -1087,10 +1093,23 @@ components:
           properties:
             op:
               type: string
-              enum: [AND, OR, NOT]
+              enum: [AND, OR]
+            apply:
+              type: array
+              minItems: 2
+              items:
+                $ref: '#/components/schemas/CustomFilterLogic'
+        - type: object
+          additionalProperties: false
+          required: [op, apply]
+          properties:
+            op:
+              type: string
+              enum: [NOT]
             apply:
               type: array
               minItems: 1
+              maxItems: 1
               items:
                 $ref: '#/components/schemas/CustomFilterLogic'
     CheckFilterResponse:
