@@ -73,6 +73,9 @@ func (s *inappSources) RoundTrip(r *http.Request) (*http.Response, error) {
 			{"policies": [{"scopeItems": [{"key": "k", "values": [{"id": "v2"}]}]}]}]}`
 	case strings.Contains(r.URL.Path, "entitlements"):
 		body = s.entitled
+	case strings.HasPrefix(r.URL.Path, "/own/"):
+		// sources whose bodies are equal share one record
+		body = strings.Replace(body, "[", fmt.Sprintf("[%q,", r.URL.Path), 1)
 	}
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)),
 		Header: http.Header{}, Request: r}, nil

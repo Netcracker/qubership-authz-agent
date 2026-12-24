@@ -430,3 +430,37 @@ func headOf(r ast.Ref) ast.Var {
 	v, _ := r[0].Value.(ast.Var)
 	return v
 }
+
+// The memory that a request may use for the values of its sources holds each
+// value once, also where a rule over the passes reads fewer fields of it than
+// the item.
+func TestABulkItemUsesTheMemoryOfItsCheck(t *testing.T) {
+	const sources = 20
+	values := make([]string, 9900)
+	for i := range values {
+		values[i] = fmt.Sprintf("%q", fmt.Sprintf("value-%06d", i))
+	}
+	pips := strings.TrimSuffix(inappPIPs, "]}")
+	var passes, matches []string
+	for i := range sources {
+		pips += fmt.Sprintf(`, {"tenantId": "t1", "name": "subject.w%d", "pipType": "GENERAL", "httpMethod": "GET",
+			"url": "http://s/own/%d"}`, i, i)
+		passes = append(passes, fmt.Sprintf("subject.permissionScope.k CONTAINS ANY subject.w%d", i))
+		matches = append(matches, fmt.Sprintf("subject.w%d MATCH q*", i))
+	}
+	set := func(id, condition string) string {
+		return inappSet("s"+id, "operation == 'read'", inappDUP,
+			inappPolicy("p"+id, "true", inappDUP, inappRule("r"+id, "true", condition, "ALLOW")))
+	}
+	m := inappLoadWith(t, pips+"]}", []string{
+		inappIterate(set("1", strings.Join(passes, " OR ")+" OR subject.permissionScope.k CONTAINS 'none'")),
+		set("2", strings.Join(matches, " OR ")),
+		set("3", fmt.Sprintf("subject.w%d CONTAINS 'value-000001'", sources-1)),
+	})
+	request := inappRequest{claims: inappClaims, answer: "[" + strings.Join(values, ",") + "]",
+		items: []Body{inappItem(t, "read", `{"a": ["x"]}`)}}
+	check, bulk := m.answer(t, inappCheck, request), m.answer(t, inappBulk, request)
+	if !slices.Equal(bulk.answers, check.answers) || bulk.budget != check.budget {
+		t.Errorf("bulk answers %q with %d bytes left, check %q with %d", bulk.answers, bulk.budget, check.answers, check.budget)
+	}
+}

@@ -71,7 +71,7 @@ type Bulk struct {
 	// passQuery decides a shared pass rule over the passInput of this
 	// projection ([Bulk.SharePasses]). Under mu, passes holds the answer
 	// of each rule an item of this projection has read, by the rule and what
-	// the item reads of the sources of the rule ([Input.readsOfPass]).
+	// the item reads of the sources of the rule ([Bulk.passHolds]).
 	passQuery *rego.PreparedEvalQuery
 	passInput ast.Object
 	passes    map[string]*sharedPass
@@ -435,7 +435,7 @@ func (b *Bulk) sharedValue() ast.Object {
 // the answers of the PIPs whose call reads the item included: <node>_any_<flag>
 // ([gen.anyPass]) and the searches for a target unknown through a failed source
 // ([gen.passRule]), so that a bulk request decides each once for the items
-// of one [Input.readsOfPass] rather than in every item, over every pass.
+// that read the same of its sources rather than in every item, over every pass.
 type sharedPasses struct {
 	names []string
 	// reads holds the sources that each rule may read, and the fields of
@@ -460,7 +460,7 @@ func (m *Module) SharedPassesQuery() (query, text string) {
 // SharePasses lets the items of b share the rules over iterate passes that
 // read no part of an item. q is the prepared query of
 // [Module.SharedPassesQuery]. The first item that reads such a rule decides
-// it with q, and the other items of the same [Input.readsOfPass] read its
+// it with q, and the other items that read the same of its sources read its
 // answer; without SharePasses each item walks the passes itself, with the same
 // outcome. For a module that shares no pass SharePasses does nothing and q may
 // be nil; for any other it fails on a nil q and on a second call.
@@ -498,10 +498,14 @@ type sharedPass struct {
 // ([answerRecord]).
 func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, error) {
 	sources := b.m.shared.reads[name]
-	reads := in.readsOfPass(sources)
+	var reads []Read
 	key := append([]byte(name), 0)
-	for _, r := range reads {
-		key = binary.AppendUvarint(binary.AppendUvarint(key, uint64(r.order)), uint64(r.read))
+	for _, s := range sources {
+		if r, ok := readOf(in.refs, s.Ref); ok {
+			// the read of in, whose record the item has built and paid for
+			reads = append(reads, r)
+			key = binary.AppendUvarint(binary.AppendUvarint(key, uint64(r.order)), uint64(r.read&s.read))
+		}
 	}
 	return b.pass(ctx, string(key), func() (bool, error) {
 		v := ast.NewObjectWithCapacity(b.passInput.Len() + 2)
@@ -524,20 +528,6 @@ func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, err
 		}
 		return len(rs) == 1 && rs[0].Bindings["held"] == true, nil
 	})
-}
-
-// readsOfPass returns what the item in reads of sources, which are what a
-// shared pass rule reads: a source that in does not read is left out, and so is
-// a field that either of the two does not read.
-func (in *Input) readsOfPass(sources []Read) []Read {
-	var out []Read
-	for _, s := range sources {
-		if r, ok := readOf(in.refs, s.Ref); ok {
-			fields := r.read & s.read
-			out = append(out, Read{s.Ref, fields, fields})
-		}
-	}
-	return out
 }
 
 func (b *Bulk) pass(ctx context.Context, name string, eval func() (bool, error)) (bool, error) {
