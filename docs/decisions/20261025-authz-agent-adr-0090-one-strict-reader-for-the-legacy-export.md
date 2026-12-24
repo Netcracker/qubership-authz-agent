@@ -97,21 +97,10 @@ follows five rules.
    condition is parsed into the tree. The Rego generator never reads the text of a condition. The legacy PDP compares
    the text before trimming it, so trimming is a difference from legacy and is recorded under rule 5: PAP 6.1.6
    stores the trimmed text, but an older PAP stored it as written.
-4. **The reader carries no semantics; single-declaration PIP structural validation is a separate strict entry point.**
-   `FromRegular` keeps values and paths as written so legacy exports continue to load unchanged; its existing PIP wire
-   normalizations map an absent, empty, or `null` `pipType` to `GENERAL`, map absent or `null` optional string,
-   `headers`, default-value, mapping, and caching fields to empty strings, map absent or `null` `requestAttributes` to a
-   `nil` map while preserving `null` JSON values inside `requestAttributes`, and join a `headers` string array into
-   comma-separated text. What values mean at evaluation time belongs to ADR-0082 for jsonPath, ADR-0083 for values, and
-   the Rego generator for everything else, such as an absent combining algorithm or an effect other than `ALLOW` and
-   `DENY`. Separately from `FromRegular`, `internal/policyir` owns the strict write-time structural validation of a
-   single PIP declaration (identifier syntax and reserved namespaces, `pipType` and `type` values, required fields per
-   `pipType` including `beanName` without `url` for in-process evaluators, and single-declaration syntax of `headers`,
-   `requestAttributes`, and `MAPPING` keys), so callers such as `authz-policy-admin` share one authoritative definition
-   without duplicating it. Checks that depend on original field presence or wire encoding lost during `FromRegular`
-   normalization (such as refusing an explicit empty `pipType` or `type`), together with write-time policy rules outside
-   a single declaration's structure (such as cross-declaration references, URL trust boundaries, prohibited header
-   names, operational length limits, and jsonPath compilation), stay with the caller.
+4. **The reader carries no semantics.** It keeps values, paths, and absent fields as written. One exception: an absent,
+   empty, or `null` `pipType` reads as `GENERAL`. What they mean belongs to ADR-0082 for jsonPath, ADR-0083 for values,
+   and the Rego generator for everything else, such as an absent combining algorithm or an effect other than `ALLOW` and
+   `DENY`.
 5. **Every difference from legacy at this boundary is documented.** Where the reader is stricter or narrower than
    legacy, the doc comment of `FromRegular`, or of the tree node the difference produces, states what the reader does
    and what legacy does, and a test pins what the reader does.

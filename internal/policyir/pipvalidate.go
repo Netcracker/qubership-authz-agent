@@ -37,9 +37,9 @@ var (
 type PIPValidationError struct {
 	// Field is the JSON field name of the offending PIP declaration member
 	// (such as "name", "pipType", "type", "header", "claim", "url",
-	// "headers", "resourceType", "httpMethod", "jsonPath",
-	// "requestAttributes", "productMapping", or "customMapping"), or empty
-	// when the violation applies to the declaration as a whole.
+	// "resourceType", "httpMethod", "jsonPath", "requestAttributes",
+	// "productMapping", or "customMapping"), or empty when the violation
+	// applies to the declaration as a whole.
 	Field string
 	// Text is the diagnostic message describing the violation.
 	Text string
@@ -51,8 +51,10 @@ func (e PIPValidationError) Error() string {
 }
 
 // ValidatePIP checks that a single [PIP] declaration p satisfies the strict
-// write-time schema and structural rules (ADR-0090 rule 4) and returns every
-// violation found in deterministic order, or nil when p is structurally valid.
+// write-time schema and structural rules and returns the sorted, deduplicated
+// subject.* PIP references parsed from RequestAttributes placeholders and
+// MAPPING outer keys together with every violation found in deterministic
+// order. Both slices are nil when empty.
 //
 // Unlike [FromRegular], which keeps values as written so legacy exports load
 // unchanged, ValidatePIP enforces single-declaration structure:
@@ -71,8 +73,7 @@ func (e PIPValidationError) Error() string {
 //   - [PIPToken] requires a non-blank Claim;
 //   - [PIPPermissionScope] requires a non-blank URL;
 //   - [PIPGeneral] and [PIPFiltered] require a non-blank URL or a non-blank
-//     BeanName; when URL is non-blank, Headers (when non-empty) must contain
-//     no blank comma-separated entry, [PIPFiltered] requires a non-blank
+//     BeanName; when URL is non-blank, [PIPFiltered] requires a non-blank
 //     ResourceType, and [PIPGeneral] restricts a non-empty HTTPMethod to GET
 //     or POST;
 //   - on [PIPGeneral] and [PIPFiltered], neither top-level RequestAttributes
@@ -85,24 +86,30 @@ func (e PIPValidationError) Error() string {
 //     be JSON objects whose outer keys start with "subject." and match the PIP
 //     name grammar.
 //
-// Write-time policy rules outside single-declaration structure (prohibited
-// header names, URL syntax and placeholder trust boundaries, jsonPath
-// compilation, operational length limits, and cross-declaration PIP
-// references) remain with the caller.
-func ValidatePIP(p *PIP) []PIPValidationError {
+// Returned refs include every syntactically valid subject.* name referenced by
+// valid JSON entries in RequestAttributes and valid JSON objects in
+// ProductMapping or CustomMapping, including built-in subject attributes;
+// callers decide which references require a tenant declaration. Write-time
+// policy rules outside single-declaration structure (prohibited header names,
+// URL syntax and placeholder trust boundaries, jsonPath compilation,
+// operational length limits, and cross-declaration PIP references) remain with
+// the caller.
+func ValidatePIP(p *PIP) (refs []string, errs []PIPValidationError) {
 	if p == nil {
-		return []PIPValidationError{{Text: "PIP declaration is nil"}}
+		return nil, []PIPValidationError{{Text: "PIP declaration is nil"}}
 	}
 	if p.Isolated != "" {
-		return []PIPValidationError{{Text: p.Isolated}}
+		return nil, []PIPValidationError{{Text: p.Isolated}}
 	}
 
-	var errs []PIPValidationError
 	add := func(field, format string, args ...any) {
 		errs = append(errs, PIPValidationError{
 			Field: field,
 			Text:  fmt.Sprintf(format, args...),
 		})
+	}
+	addRef := func(name string) {
+		refs = append(refs, name)
 	}
 
 	typeValid := slices.Contains(pipTypes, p.Type)
@@ -152,12 +159,14 @@ func ValidatePIP(p *PIP) []PIPValidationError {
 			add("url", "PERMISSION_SCOPE PIP requires a non-blank url")
 		}
 	case PIPGeneral, PIPFiltered:
-		validateGeneralOrFilteredPIP(p, add)
+		validateGeneralOrFilteredPIP(p, add, addRef)
 	case PIPMapping:
-		validateMappingPIP(p, add)
+		validateMappingPIP(p, add, addRef)
 	}
 
-	return errs
+	slices.Sort(refs)
+	refs = slices.Compact(refs)
+	return refs, errs
 }
 
 func validatePIPJSONPath(p *PIP, add func(field, format string, args ...any)) {
@@ -174,21 +183,13 @@ func validatePIPJSONPath(p *PIP, add func(field, format string, args ...any)) {
 	}
 }
 
-func validateGeneralOrFilteredPIP(p *PIP, add func(field, format string, args ...any)) {
+func validateGeneralOrFilteredPIP(p *PIP, add func(field, format string, args ...any), addRef func(string)) {
 	hasURL := strings.TrimSpace(p.URL) != ""
 	hasBean := strings.TrimSpace(p.BeanName) != ""
 	if !hasURL && !hasBean {
 		add("url", "%s PIP requires either url or beanName", p.Type)
 	}
 	if hasURL {
-		if p.Headers != "" {
-			for rawName := range strings.SplitSeq(p.Headers, ",") {
-				if strings.TrimSpace(rawName) == "" {
-					add("headers", "headers must not contain a blank header name")
-					break
-				}
-			}
-		}
 		if p.Type == PIPFiltered && strings.TrimSpace(p.ResourceType) == "" {
 			add("resourceType", "FILTERED PIP requires a non-blank resourceType")
 		}
@@ -196,15 +197,16 @@ func validateGeneralOrFilteredPIP(p *PIP, add func(field, format string, args ..
 			add("httpMethod", "httpMethod %q must be GET or POST", p.HTTPMethod)
 		}
 	}
-	validatePIPRequestAttributes(p.RequestAttributes, add)
+	validatePIPRequestAttributes(p.RequestAttributes, add, addRef)
 }
 
-func validatePIPRequestAttributes(attrs map[string]string, add func(field, format string, args ...any)) {
+func validatePIPRequestAttributes(attrs map[string]string, add func(field, format string, args ...any), addRef func(string)) {
 	for _, k := range slices.Sorted(maps.Keys(attrs)) {
 		if placeholderKeyRE.MatchString(k) {
 			add("requestAttributes", "placeholder key %q is not allowed in requestAttributes", k)
 		}
 		var pending []string
+		var pendingRefs []string
 		addPending := func(format string, args ...any) {
 			pending = append(pending, fmt.Sprintf(format, args...))
 		}
@@ -227,6 +229,8 @@ func validatePIPRequestAttributes(attrs map[string]string, add func(field, forma
 				case strings.HasPrefix(inner, "subject."):
 					if !pipNameRE.MatchString(inner) {
 						addPending("subject attribute %q in requestAttributes is invalid", inner)
+					} else {
+						pendingRefs = append(pendingRefs, inner)
 					}
 				case inner == "resource" || strings.HasPrefix(inner, "resource."):
 					if !resourceAttrRE.MatchString(inner) {
@@ -241,6 +245,9 @@ func validatePIPRequestAttributes(attrs map[string]string, add func(field, forma
 		}
 		for _, msg := range pending {
 			add("requestAttributes", "%s", msg)
+		}
+		for _, ref := range pendingRefs {
+			addRef(ref)
 		}
 	}
 }
@@ -324,7 +331,7 @@ func validateJSONValue(raw string, onKey, onString func(string)) error {
 	}
 }
 
-func validateMappingPIP(p *PIP, add func(field, format string, args ...any)) {
+func validateMappingPIP(p *PIP, add func(field, format string, args ...any), addRef func(string)) {
 	for _, field := range []struct {
 		name string
 		raw  string
@@ -349,7 +356,9 @@ func validateMappingPIP(p *PIP, add func(field, format string, args ...any)) {
 			}
 			if !pipNameRE.MatchString(attrKey) {
 				add(field.name, "subject attribute %q in %s is invalid", attrKey, field.name)
+				continue
 			}
+			addRef(attrKey)
 		}
 	}
 }
