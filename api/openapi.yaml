@@ -700,8 +700,9 @@ components:
       description: |
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field.
-        The agent cannot read the verified token payload as claims, or decode
-        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -711,6 +712,7 @@ components:
         Each value may contain at most 10000 list elements and object members
         at all depths combined. Each string, member key and number may take
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
 
         For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
         list on the left (such as a claim) when the right operand can vary
@@ -738,8 +740,9 @@ components:
         The body is empty, contains only whitespace, or has invalid JSON,
         a value of the wrong kind, or a missing or empty required field. A
         duplicate ID or more than 1000 items also fails the whole request.
-        The agent cannot read the verified token payload as claims, or decode
-        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -749,6 +752,7 @@ components:
         Each value may contain at most 10000 list elements and object members
         at all depths combined. Each string, member key and number may take
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
 
         For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
         list on the left (such as a claim) when the right operand can vary
@@ -779,8 +783,9 @@ components:
         all entries also fails the whole request. So do ids that take more
         than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
         operation of its entry.
-        The agent cannot read the verified token payload as claims, or decode
-        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -790,6 +795,7 @@ components:
         Each value may contain at most 10000 list elements and object members
         at all depths combined. Each string, member key and number may take
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
 
         For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
         list on the left (such as a claim) when the right operand can vary
@@ -814,7 +820,8 @@ components:
               $ref: '#/components/examples/MissingType'
     InvalidFilter:
       description: |
-        The agent cannot read the verified token payload as claims.
+        The agent answers 400 when it cannot read the verified token payload
+        as claims.
 
         Filter requests supply `resourceType` and `operation` in the query.
         Values can also come from token claims and headers.
@@ -824,6 +831,7 @@ components:
         Each value may contain at most 10000 list elements and object members
         at all depths combined. Each string, member key and number may take
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
 
         For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
         list on the left (such as a claim) when the right operand can vary
@@ -847,8 +855,9 @@ components:
         all entries also fails the whole request. So do ids that take more
         than 1 MiB (1048576 bytes) in UTF-8, each counted once for each
         operation of its entry.
-        The agent cannot read the verified token payload as claims, or decode
-        the body as `Content-Encoding` says. It decodes `gzip`, `deflate` and
+        The agent also answers 400 when it cannot read the verified token
+        payload as claims, or cannot decode the body as `Content-Encoding`
+        says. It decodes `gzip`, `deflate` and
         `br`, at most 2 codings, listed in the order they were applied.
 
         Values can come from the JSON body, token claims and headers.
@@ -858,6 +867,7 @@ components:
         Each value may contain at most 10000 list elements and object members
         at all depths combined. Each string, member key and number may take
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
+        A request value over one of these limits is refused with 400.
 
         For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
         list on the left (such as a claim) when the right operand can vary
