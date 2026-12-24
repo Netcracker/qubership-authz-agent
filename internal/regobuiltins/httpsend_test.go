@@ -2018,6 +2018,41 @@ func TestHTTPSend_DecodesTheBodyOfAnAnswerOnce(t *testing.T) {
 	}
 }
 
+// The answer is cut short, so the decode fails and returns most of its
+// reservation.
+func TestRemainingAnswerBudget_HasNoBoundWhileABodyDecodes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		decoding := make(chan struct{})
+		decode := decodeBody
+		decodeBody = func(raw []byte) (jsonvalue.Value, error) {
+			<-decoding
+			return decode(raw)
+		}
+		t.Cleanup(func() { decodeBody = decode })
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) { return answer(r, `["a","b"`), nil })
+		h := &HTTP{Token: ownToken, Transport: rt, Log: NewPIPLog(discard{})}
+		ctx := WithCalls(h.Context(context.Background()))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			q := ast.MustParseTerm(`{"url": "http://pip.test/a", "pip": "subject.a", "raise_error": false}`)
+			if _, err := Send(ctx, q); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		during, bounded := RemainingAnswerBudget(ctx)
+		if bounded {
+			t.Errorf("RemainingAnswerBudget during a decode = %d, true, want no bound", during)
+		}
+		close(decoding)
+		<-done
+		if after, bounded := RemainingAnswerBudget(ctx); !bounded || after <= during {
+			t.Errorf("RemainingAnswerBudget after a failed decode = %d, %t, want a bound over %d", after, bounded, during)
+		}
+	})
+}
+
 // A record read after its query ended, such as that of a call the query
 // abandoned, names no failed PIP; one read before names its PIP. A refused
 // call is no call its query abandons, and names its PIP whenever it is read.
