@@ -325,10 +325,7 @@ func (v *resourceView) record(t *lists, r Read) *builtRecord {
 		rec := record(r, val.Resolved)
 		if rec.List != nil {
 			v.mu.Lock()
-			if val.list == nil {
-				val.list = rec.List
-			}
-			rec.List = val.list
+			rec.shareList(&val.list)
 			v.mu.Unlock()
 		}
 		if r.Path != "" {

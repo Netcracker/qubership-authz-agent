@@ -688,6 +688,16 @@ func record(r Read, v Resolved) Record {
 	return rec
 }
 
+// shareList makes rec hold the list *shared, and sets *shared to the list of
+// rec where it is nil, so that every record of one operand holds one list. The
+// caller holds the lock that guards shared.
+func (rec *Record) shareList(shared **list) {
+	if *shared == nil {
+		*shared = rec.List
+	}
+	rec.List = *shared
+}
+
 // err is the error of a request that holds rec, read as name. It is nil for
 // a valid rec. For a TooBig rec, a value the request carries, it is a
 // [badrequest.Error] that wraps errTooManyElements, errTextTooLong, or

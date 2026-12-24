@@ -214,8 +214,8 @@ func (b *records) answer(ctx context.Context, key, call, body, pip string, faile
 			if !a.failed && !regobuiltins.Charge(ctx, rec.cost(a.term)) {
 				a.failed = true
 				a.refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
-				a.term = record(Read{Ref: &Ref{}}, Resolved{State: spectables.StateError}).term(nil)
-				rec.List = nil
+				rec = record(Read{Ref: &Ref{}}, Resolved{State: spectables.StateError})
+				a.term = rec.term(nil)
 			}
 			if rec.List != nil {
 				a.term.Value.(ast.Object).Insert(strTerm(fieldList), b.lists.term(rec.List))

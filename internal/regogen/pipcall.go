@@ -1021,10 +1021,10 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, id *ast.Term,
 	if t := q.Get(ast.StringTerm("pip")); t != nil {
 		pip, _ = t.Value.(ast.String)
 	}
-	build := func(failed func(), refused func(refusal)) (Record, error) {
+	build := func(failed func(), refused func(refusal)) (rec Record, err error) {
 		v, err := resolve(r)
 		if err != nil {
-			return Record{}, err
+			return rec, err
 		}
 		if cannotFitRecord(bctx.Context, r, v) {
 			refused(refusal{reason: regobuiltins.RefusedTooBigRecord})
