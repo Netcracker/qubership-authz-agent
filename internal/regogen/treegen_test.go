@@ -101,6 +101,9 @@ type genRule struct {
 type genPolicy struct {
 	id, target, alg string
 	rules           []*genRule
+	// isolated gives the first rule of the policy a blank condition, so the
+	// export isolates the policy.
+	isolated bool
 }
 
 type genSet struct {
@@ -115,6 +118,9 @@ type genSet struct {
 // genTree is the sets of one tenant, t1, of resource type doc.
 type genTree struct {
 	sets []*genSet
+	// custom gives each rule that has a predicate of [customPredicates] the
+	// customPredicate of the same name, outside a simplified set.
+	custom bool
 }
 
 // The atoms of conditions and targets: GENERAL PIPs g and h (see
@@ -256,20 +262,31 @@ func genJSON(s string) string {
 
 // policySets renders the tree as the policySets document of the export.
 func (t *genTree) policySets() string {
-	// A rule of a simplified set carries no QueryDSL predicate: with one, the
-	// set loads as a regular set.
-	rule := func(r *genRule, simplified bool) string {
+	rule := func(r *genRule, simplified, blank bool) string {
 		var b strings.Builder
 		fmt.Fprintf(&b, `{"ruleId": %q, "target": %s, `, r.id, genJSON(r.target))
-		if c := r.cond.text(); c != "" {
+		if blank {
+			b.WriteString(`"condition": " ", `)
+		} else if c := r.cond.text(); c != "" {
 			fmt.Fprintf(&b, `"condition": %s, `, genJSON(c))
 		}
 		fmt.Fprintf(&b, `"effect": %q, "tenantId": "t1"`, r.effect)
 		if r.pred != nil {
-			fmt.Fprintf(&b, `, "rsqlPredicate": %s, "sqlPredicate": %s, "mongodbPredicate": %s`,
-				genJSON(r.pred.rsql), genJSON(r.pred.sql), genJSON(r.pred.mongo))
+			field := func(name, text string) {
+				if text != "" {
+					fmt.Fprintf(&b, `, %q: %s`, name, genJSON(text))
+				}
+			}
+			field("rsqlPredicate", r.pred.rsql)
+			field("sqlPredicate", r.pred.sql)
+			field("mongodbPredicate", r.pred.mongo)
+			// A rule of a simplified set carries neither: with one, the set
+			// loads as a regular set.
 			if !simplified {
-				fmt.Fprintf(&b, `, "predicate": %s`, genJSON(r.pred.querydsl))
+				field("predicate", r.pred.querydsl)
+				if c, ok := customPredicates[r.pred.name]; ok && t.custom {
+					fmt.Fprintf(&b, `, "customPredicate": {"predicate": %q, "params": %s}`, r.pred.name, c.params)
+				}
 			}
 		}
 		b.WriteString("}")
@@ -277,8 +294,8 @@ func (t *genTree) policySets() string {
 	}
 	policy := func(p *genPolicy, simplified bool) string {
 		var rs []string
-		for _, r := range p.rules {
-			rs = append(rs, rule(r, simplified))
+		for i, r := range p.rules {
+			rs = append(rs, rule(r, simplified, p.isolated && i == 0))
 		}
 		return fmt.Sprintf(`{"policyId": %q, "target": %s, "combiningAlgorithm": %q, "tenantId": "t1", "rules": [%s]}`,
 			p.id, genJSON(p.target), p.alg, strings.Join(rs, ", "))
@@ -366,7 +383,7 @@ func (t *genTree) clone() *genTree {
 		}
 		return &c
 	}
-	out := &genTree{}
+	out := &genTree{custom: t.custom}
 	for _, s := range t.sets {
 		out.sets = append(out.sets, set(s))
 	}

@@ -134,7 +134,7 @@ func inList(r textRow, col string, values []*string) truth {
 	return out
 }
 
-var rsqlAtomRE = regexp.MustCompile(`^([A-Za-z_][\w.]*)(==|!=|=in=|=out=)(.*)$`)
+var rsqlAtomRE = regexp.MustCompile(`^([A-Za-z_][\w.]*)(==|!=|=in=|=out=|=like=)(.*)$`)
 
 // compileRSQLAtom compiles an RSQL comparison: ==, !=, =in=, or =out= with
 // a value or a parenthesized list of values, each quoted with " or ' or bare.
@@ -174,7 +174,8 @@ func compileRSQLAtom(atom string) (rowPredicate, error) {
 		}
 		lits[i] = &values[i]
 	}
-	if op == "==" || op == "!=" {
+	// =like= reads as == here: the values hold no wildcard and are one letter.
+	if op == "==" || op == "!=" || op == "=like=" {
 		if len(lits) != 1 {
 			return nil, fmt.Errorf("rsql: %s takes one value in %q", op, atom)
 		}

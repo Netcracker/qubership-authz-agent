@@ -57,6 +57,9 @@ const (
 	ruleR11 = "ADR-0098 R11" // a condition that a failed source leaves unknown on some row
 	ruleR23 = "ADR-0098 R23" // a permission scope that failed
 	ruleR2  = "ADR-0098 R2"  // an iterate that legacy never evaluates
+	// ruleIsolated marks a policy that the export isolates, whose decision is
+	// unknown under its target.
+	ruleIsolated = "isolated policy"
 )
 
 // narrowingRules are the rules that leave out a row on some tree of
@@ -265,6 +268,9 @@ func (m *rowModel) children(s *genSet, pass int, below bool) nodeRows {
 	var kids []nodeRows
 	for _, p := range s.policies {
 		kids = append(kids, m.under(p.target, pass, below, func(below bool) nodeRows {
+			if p.isolated {
+				return m.narrowed(ruleIsolated, m.denying())
+			}
 			var rules []nodeRows
 			for _, r := range p.rules {
 				rules = append(rules, m.rule(r, s.simplified, pass, below))
@@ -307,7 +313,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 			return m.narrowed(ruleR3, n)
 		case r.pred == nil:
 			return m.allowing()
-		case !m.written(r.pred, simplified):
+		case !m.written(r.pred, simplified, false):
 			return m.narrowed(ruleR5, n)
 		}
 		copy(n.a, m.selected(r.pred, pass))
@@ -322,7 +328,7 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 		return m.narrowed(ruleR9, m.denying())
 	case r.pred == nil:
 		return m.denying()
-	case !m.written(r.pred, simplified):
+	case !m.written(r.pred, simplified, true):
 		return m.narrowed(ruleR5, m.denying())
 	}
 	n := m.noRows()
@@ -336,10 +342,18 @@ func (m *rowModel) rule(r *genRule, simplified bool, pass int, below bool) nodeR
 }
 
 // written reports whether the rule of p, in a simplified set or not, has a
-// text in the dialect: a rule of a simplified set has none in QueryDSL.
-func (m *rowModel) written(p *genPredicate, simplified bool) bool {
+// text in the dialect, negated for a DENY rule: a rule of a simplified set has
+// none in QueryDSL or customFilterCondition, and RSQL has no negation of
+// =like=.
+func (m *rowModel) written(p *genPredicate, simplified, negated bool) bool {
 	switch m.dialect {
+	case dialectCustom:
+		_, ok := customPredicates[p.name]
+		return ok && !simplified
 	case policyir.DialectRSQL:
+		if negated && strings.Contains(p.rsql, "=like=") {
+			return false
+		}
 		return p.rsql != ""
 	case policyir.DialectSQL:
 		return p.sql != ""
@@ -752,6 +766,20 @@ func scopeCheckFilterCases() []checkFilterCase {
 					{id: "p0", target: "true", alg: "DENY_UNLESS_PERMIT", rules: []*genRule{{id: "r0", target: "true", effect: "ALLOW"}}},
 					{id: "p1", target: "true", alg: "DENY_OVERRIDES", rules: []*genRule{
 						{id: "r1", target: target, effect: "DENY", pred: pred}}}}})
+		}
+	}
+	for _, target := range []string{"resource.d == 'y'", "subject.g == 'y'"} {
+		for _, over := range genAlgorithms {
+			for _, alg := range genAlgorithms {
+				for _, effect := range []string{"ALLOW", "DENY"} {
+					r := &genRule{id: "r", target: "true", effect: effect, pred: &scopePredicate}
+					add(fmt.Sprintf("iterate under the target %s/%s over %s", target, over, alg),
+						&genSet{id: "s", target: "resourceType == 'doc'", alg: "DENY_UNLESS_PERMIT",
+							nested: []*genSet{{id: "n", target: target, alg: alg,
+								iterate:  fmt.Sprintf(`{"foreach": "subject.permissionScope", "combiningAlgorithm": %q}`, over),
+								policies: []*genPolicy{{id: "p", target: "true", alg: alg, rules: []*genRule{r}}}}}})
+				}
+			}
 		}
 	}
 	return cases

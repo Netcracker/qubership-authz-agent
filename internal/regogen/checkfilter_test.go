@@ -31,6 +31,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
 
@@ -45,7 +46,87 @@ import (
 var diffBad = genPredicate{"bad", `b==${nosuch}`, `b = '${nosuch}'`, `"b": "${nosuch}"`, `b.eq("${nosuch}")`}
 
 // diffPredicates are the predicates the generated trees of this file carry.
-var diffPredicates = append(slices.Clone(genPredicates), diffBad)
+var diffPredicates = append(append(slices.Clone(genPredicates), diffBad), diffMixed...)
+
+// diffMixed are predicates that not every dialect can write: one lacks a text
+// in the other dialects, and the RSQL of another has no negation.
+var diffMixed = []genPredicate{
+	{name: "a==y in RSQL", rsql: `a=="y"`},
+	{name: "b!=y without RSQL", sql: `b <> 'y'`, mongo: `"b": {"$ne": "y"}`, querydsl: `b.ne("y")`},
+	{name: "a like y", rsql: `a=like="y"`, sql: `a = 'y'`, mongo: `"a": {"$eq": "y"}`, querydsl: `a.eq("y")`},
+}
+
+// dialectCustom stands for customFilterCondition beside [filterDialects].
+const dialectCustom policyir.Dialect = "customFilterCondition"
+
+// customPredicates are the customPredicates of the predicates, by name: the
+// params a rule declares, and the SQL text that selects the rows of an entry of
+// data, with $v as its parameter v. A predicate that is absent has none.
+var customPredicates = map[string]struct{ params, sql string }{
+	"a==y":              {"{}", `a = 'y'`},
+	"a==y or b==y":      {"{}", `a = 'y' OR b = 'y'`},
+	"b!=y":              {"{}", `b <> 'y'`},
+	"c in x,q":          {"{}", `c IN ('x', 'q')`},
+	"a==id":             {`{"v": "subject.id"}`, `a = '$v'`},
+	"a==k":              {`{"v": "subject.permissionScope.k"}`, `a IN ($v)`},
+	"a==y in RSQL":      {"{}", `a = 'y'`},
+	"b!=y without RSQL": {"{}", `b <> 'y'`},
+	"a like y":          {"{}", `a = 'y'`},
+}
+
+// customRows compiles a customFilterCondition into its truth on a row.
+func customRows(custom *jsonvalue.Object) (rowPredicate, error) {
+	b := []byte(jsonvalue.Encode(custom))
+	var c struct {
+		Logic customLogic
+		Data  map[string]struct {
+			Predicate string
+			Params    map[string]any
+		}
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, err
+	}
+	return compileFormula(c.Logic.formula(), func(path string) (rowPredicate, error) {
+		entry, ok := c.Data[path]
+		if !ok {
+			return nil, fmt.Errorf("data has no %q in %s", path, b)
+		}
+		p, ok := customPredicates[entry.Predicate]
+		if !ok {
+			return nil, fmt.Errorf("no evaluator for the customPredicate %q", entry.Predicate)
+		}
+		var v string
+		switch x := entry.Params["v"].(type) {
+		case string:
+			v = x
+		case []any:
+			var vs []string
+			for _, e := range x {
+				vs = append(vs, fmt.Sprintf("'%v'", e))
+			}
+			v = strings.Join(vs, ", ")
+		}
+		return compileText(policyir.DialectSQL, strings.ReplaceAll(p.sql, "$v", v))
+	})
+}
+
+type customLogic struct {
+	Op    string
+	Apply []customLogic
+	Path  string
+}
+
+func (l customLogic) formula() *formula {
+	if l.Op == "" {
+		return &formula{op: "atom", atom: l.Path}
+	}
+	f := &formula{op: strings.ToLower(l.Op)}
+	for _, a := range l.Apply {
+		f.parts = append(f.parts, a.formula())
+	}
+	return f
+}
 
 // diffFold is the condition each predicate stands for on a row. The rows of a
 // predicate that cannot be rendered are unknown, and a filter may admit only
@@ -59,6 +140,10 @@ var diffFold = map[string]*genCond{
 	"a==id":        genAtom("resource.a == subject.id"),
 	"a==k":         genAtom("subject.permissionScope.k CONTAINS resource.a"),
 	"bad":          genAtom("false"),
+
+	"a==y in RSQL":      genAtom("resource.a == 'y'"),
+	"b!=y without RSQL": genAtom("resource.b != 'y'"),
+	"a like y":          genAtom("resource.a == 'y'"),
 }
 
 // diffRow is one row: the columns a, b, and c hold the values the predicates
@@ -375,6 +460,8 @@ const (
 func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 	narrowed *ruleCounts) (map[string]string, bool) {
 	t.Helper()
+	tr = tr.clone()
+	tr.custom = true
 	tree, err := tr.export()
 	if err != nil {
 		t.Fatalf("export: %v\n%s", err, tr.policySets())
@@ -413,23 +500,16 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 				some[ri], all[ri] = some[ri] || allowed, all[ri] && allowed
 			}
 		}
-		for _, d := range filterDialects {
+		for _, d := range append(slices.Clone(filterDialects), dialectCustom) {
 			want := rowsByRule(t, tr, checks, s, rows, d)
 			if want.unread != "" && fa.Result != FilterDeny {
 				note(relFailureDeny, fmt.Sprintf("for %s, %s is reached, and check/filter(read) = %s, want %s",
 					s.name, want.unread, filterText(fa, policyir.DialectRSQL), FilterDeny))
 			}
-			f, ok, err := answerFormula(fa, d)
+			admits, err := admitted(fa, d)
 			if err != nil {
 				note(relUnreadable, fmt.Sprintf("for %s in %s: %v", s.name, d, err))
 				continue
-			}
-			admits := func(textRow) truth { return isFalse }
-			if ok {
-				if admits, err = compileFormula(f, func(a string) (rowPredicate, error) { return compileAtom(d, a) }); err != nil {
-					note(relUnreadable, fmt.Sprintf("for %s in %s: %v", s.name, d, err))
-					continue
-				}
 			}
 			for ri, r := range rows {
 				in := admits(r.text()) == isTrue
@@ -448,6 +528,22 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		}
 	}
 	return out, true
+}
+
+// admitted is the truth, on a row, of the answer fa in dialect d. An answer
+// that has no text in d admits no row.
+func admitted(fa FilterAnswer, d policyir.Dialect) (rowPredicate, error) {
+	if d == dialectCustom && fa.Result == FilterCondition {
+		if fa.Custom == nil {
+			return func(textRow) truth { return isFalse }, nil
+		}
+		return customRows(fa.Custom)
+	}
+	f, ok, err := answerFormula(fa, d)
+	if err != nil || !ok {
+		return func(textRow) truth { return isFalse }, err
+	}
+	return compileFormula(f, func(a string) (rowPredicate, error) { return compileAtom(d, a) })
 }
 
 // checkFilterNamedTrees are the trees of the findings this comparison
@@ -484,11 +580,29 @@ func checkFilterNamedTrees() map[string]*genTree {
 	simplePolicy := func(id string, pred *genPredicate) *genPolicy {
 		return policy(id, "operation == 'read'", "DENY_UNLESS_PERMIT", rule(id+"r", genRoleTargets[0], "ALLOW", nil, pred))
 	}
+	isolatedBeside := func(alg, target string) *genTree {
+		bad := policy("iso", target, "DENY_UNLESS_PERMIT", rule("isor", "true", "ALLOW", nil, nil))
+		bad.isolated = true
+		return &genTree{sets: []*genSet{set("s", doc, alg,
+			policy("ok", "true", "DENY_UNLESS_PERMIT", rule("okr", "true", "ALLOW", nil, bNotY)), bad)}}
+	}
+	denyBeside := func(pred *genPredicate) *genTree {
+		return &genTree{sets: []*genSet{set("s", doc, "DENY_OVERRIDES", policy("p", "true", "DENY_OVERRIDES",
+			rule("r0", "true", "ALLOW", nil, nil), rule("r1", "true", "DENY", nil, pred)))}}
+	}
 	iterateBeside := func(iterate string) *genTree {
 		a := &genSet{id: "a", target: "true", alg: "DENY_UNLESS_PERMIT", iterate: iterate}
 		return &genTree{sets: []*genSet{a, allowAll}}
 	}
 	return map[string]*genTree{
+		"an isolated policy beside one that allows, under DENY_OVERRIDES":     isolatedBeside("DENY_OVERRIDES", "true"),
+		"an isolated policy beside one that allows, under PERMIT_OVERRIDES":   isolatedBeside("PERMIT_OVERRIDES", "true"),
+		"an isolated policy beside one that allows, under DENY_UNLESS_PERMIT": isolatedBeside("DENY_UNLESS_PERMIT", "true"),
+		"an isolated policy beside one that allows, under PERMIT_UNLESS_DENY": isolatedBeside("PERMIT_UNLESS_DENY", "true"),
+		"an isolated policy under a target over the resource":                 isolatedBeside("DENY_OVERRIDES", "resource.d == 'y'"),
+		"a DENY rule whose predicate only RSQL writes":                        denyBeside(&diffMixed[0]),
+		"a DENY rule whose predicate RSQL does not write":                     denyBeside(&diffMixed[1]),
+		"a DENY rule whose RSQL has no negation":                              denyBeside(&diffMixed[2]),
 		"subject denied over a decision whose policy target reads the resource": {sets: []*genSet{
 			readIfWriteDenied, writeWhere(doc, "resource.d == 'y'", "operation == 'write'")}},
 		"subject denied over a decision whose set target reads the resource": {sets: []*genSet{
@@ -710,7 +824,21 @@ func generatedCheckFilterCases(seed uint64, n int) []checkFilterCase {
 		g.subjectOnly = i%2 == 1
 		cases = append(cases, checkFilterCase{fmt.Sprintf("generated/%d", i), g.tree(), false})
 	}
+	isolate(seed, cases)
 	return cases
+}
+
+// isolate makes about one policy in eight of the sets of cases that are not
+// simplified an isolated one, drawn from seed.
+func isolate(seed uint64, cases []checkFilterCase) {
+	rnd := rand.New(rand.NewPCG(seed, 8))
+	for _, c := range cases {
+		c.tree.eachSet(func(s *genSet) {
+			for _, p := range s.policies {
+				p.isolated = !s.simplified && rnd.IntN(8) == 0
+			}
+		})
+	}
 }
 
 // checkFilterCases asks each subject about each case on eight workers and
