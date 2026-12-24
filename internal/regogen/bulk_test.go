@@ -72,13 +72,16 @@ func checkBulk(t *testing.T, m *Module, shared Request, bodies ...string) {
 		item := bulkItem(t, bulk, b)
 		// A mixed bulk shares the subject and the scope even with an item
 		// that would not read them on its own.
-		expected := *want
-		expected.Records = maps.Clone(want.Records)
+		expected, err := Project(m, alone)
+		if err != nil {
+			t.Fatalf("Project(%s): %v", body, err)
+		}
+		expected.records = item.records
 		maps.Copy(expected.Records, bulk.in.Records)
 		expected.refs = append(slices.Clone(want.refs), slices.DeleteFunc(slices.Clone(bulk.in.refs), func(r *Ref) bool { return slices.Contains(want.refs, r) })...)
 		expected.FoldedRoles = bulk.in.FoldedRoles
 		expected.Passes, expected.ScopeFailed, expected.SubjectGroups = bulk.in.Passes, bulk.in.ScopeFailed, bulk.in.SubjectGroups
-		if got, want := withoutSharedPasses(item.Value()), expected.Value(); got.Compare(want) != 0 {
+		if got, want := withListTexts(item, withoutSharedPasses(item.Value())), withListTexts(expected, expected.Value()); got.Compare(want) != 0 {
 			t.Errorf("Item(%s).Value() =\n%v\nwant\n%v", body, got, want)
 		}
 		rules := []string{"allow"}
@@ -550,14 +553,12 @@ func checkSharedCopy(t *testing.T, sets string) {
 	}
 }
 
-// The items of a bulk request share no pass of an iterate whose set reads
-// the item or calls a source; one whose pass matches the item's resource
-// decides each item as its request alone does.
-func TestBulkItemsShareNoPassThatReadsTheItemOrCallsASource(t *testing.T) {
+// An item whose resource the pass is compared with decides as its request
+// alone does.
+func TestBulkItemsShareNoPassThatReadsTheItem(t *testing.T) {
 	for _, cond := range []string{"subject.permissionScope.domain CONTAINS resource.domain",
 		"subject.permissionScope.domain CONTAINS 'd' AND operation == 'read'",
-		"subject.permissionScope.domain CONTAINS 'd' AND resourceType == 'doc'",
-		"subject.permissionScope.domain CONTAINS 'd' AND subject.g == 'x'"} {
+		"subject.permissionScope.domain CONTAINS 'd' AND resourceType == 'doc'"} {
 		t.Run(cond, func(t *testing.T) {
 			tree := iterateTreeOf(t, "DENY_UNLESS_PERMIT", "ALLOW", cond, generalPIPs)
 			m, err := Generate(tree, table(t), DefaultOptions())

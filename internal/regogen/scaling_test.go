@@ -37,9 +37,9 @@ import (
 )
 
 // scalingCondition reads two resource lists with every operator that builds
-// an index of a list's elements: CONTAINS reads the element keys, CONTAINS
-// ANY the element alternatives and index, == the equality alternatives and
-// index, and IS SUBSET the element alternatives and the subset index.
+// an index of a list's elements: CONTAINS reads the element keys, and ==,
+// IS SUBSET, and CONTAINS ANY the index of the list in the table of the
+// request.
 const scalingCondition = "resource.a CONTAINS 'x' OR resource.a == resource.b OR " +
 	"resource.a IS SUBSET resource.b OR resource.a CONTAINS ANY resource.b"
 

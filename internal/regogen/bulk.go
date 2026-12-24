@@ -35,9 +35,9 @@ import (
 )
 
 // Bulk shares source calls, subject values, and the permission scope across
-// a bulk request. If a subset index fails, items that can use the value
-// without that index share a separate projection with its own subject groups
-// and pass results. [Bulk.Item] adds the operation, resource type, and resource
+// a bulk request. If the left of IS SUBSET refuses a value ([maxLookup]), items
+// that do not read it there share a separate projection with its own subject
+// groups and pass results. [Bulk.Item] adds the operation, resource type, and resource
 // operands of one item. Call [Bulk.SharePasses] before building any items.
 // After that the Bulk is safe for concurrent use.
 type Bulk struct {
@@ -59,11 +59,9 @@ type Bulk struct {
 	// records holds the record of each answer of a source the items have
 	// read, which they share ([answerRecord]).
 	records *records
-	// Items that need the same subset indexes share the same subject input.
+	// Items that differ in whether they read a value the left of IS SUBSET
+	// refuses share a projection each.
 	variants map[string]*Bulk
-	// compared holds each result of nc.list.compare that the items have
-	// called for ([Bulk.compare]); mu guards it.
-	compared map[compareKey]func() (bool, error)
 	// passQuery decides a shared pass rule over the passInput of this
 	// projection ([Bulk.SharePasses]). Under mu, passes holds the answer
 	// of each rule an item of this projection has read.
@@ -85,6 +83,7 @@ type records struct {
 	// noted holds each call and reason whose refusal [records.answer]
 	// counted.
 	noted map[string]bool
+	lists lists
 }
 
 // recordKey returns the key of [records.answers] for the record the built-in fn
@@ -164,6 +163,15 @@ func termCost(t *ast.Term) int {
 	return cost(t)
 }
 
+// cost is the cost of rec, whose term is t without the field of its list.
+func (rec Record) cost(t *ast.Term) int {
+	n := termCost(t)
+	if rec.List != nil {
+		n += recordElement + termCost(strTerm(fieldList)) + termCost(ast.InternedTerm(1)) + rec.List.cost()
+	}
+	return n
+}
+
 // sharedAnswer is the record of an answer of a source as a term, and
 // whether the source failed, which every item that reads it notes. refused
 // is what the agent refused of the answer, nil for nothing. body is the text
@@ -190,11 +198,15 @@ func (b *records) answer(ctx context.Context, key, call, body, pip string, faile
 			if err != nil {
 				return a, err
 			}
-			a.term = rec.term()
-			if !a.failed && !regobuiltins.Charge(ctx, termCost(a.term)) {
+			a.term = rec.term(nil)
+			if !a.failed && !regobuiltins.Charge(ctx, rec.cost(a.term)) {
 				a.failed = true
 				a.refused = &refusal{reason: regobuiltins.RefusedTooBigRecord}
-				a.term = record(&Ref{}, Resolved{State: spectables.StateError}).term()
+				a.term = record(&Ref{}, Resolved{State: spectables.StateError}).term(nil)
+				rec.List = nil
+			}
+			if rec.List != nil {
+				a.term.Value.(ast.Object).Insert(strTerm(fieldList), b.lists.term(rec.List))
 			}
 			return a, nil
 		})
@@ -243,6 +255,9 @@ type resourceView struct {
 	fields     []fieldEntry
 	calls      ast.Object
 	err        error
+	// compared holds the answers of the comparisons that [lists.answersOf]
+	// keeps with the resource.
+	compared map[comparison]bool
 }
 
 type fieldEntry struct {
@@ -313,8 +328,8 @@ func prepareView(views map[any]*resourceView, body Body, refs []*Ref) (*resource
 	return v, nil
 }
 
-// A per-item value has no shared lookup index. Its size and state are
-// enough to reject a bad request before constructing the indexes.
+// checkItemValue rejects the value v of r that an item of a bulk request
+// holds where [checkValue] refuses it, before any record is built.
 func checkItemValue(r *Ref, v Resolved) error {
 	if refused, ok := checkValue(r, v); !ok {
 		return refused.err(r.ID)
@@ -355,10 +370,9 @@ func itemOperand(r *Ref) bool {
 // lazily read resource path, the value an iterate's pass binds, and a GENERAL
 // or FILTERED PIP whose call reads the item's resource ([pipReadsItem]). Any
 // other reference, the subject's attributes and every other source, is one
-// value for every item. Every template that compares lists chooses its form
-// by it.
+// value for every item.
 func perItem(r *Ref) bool {
-	return itemOperand(r) || r.Path != "" || r.Pass || r.pip != nil && pipReadsItem(r.plan)
+	return itemOperand(r) || r.Path != "" || r.Pass || r.itemCall || r.pip != nil && pipReadsItem(r.plan)
 }
 
 // NewBulk projects the part of a bulk request that its items share. req
@@ -374,8 +388,9 @@ func NewBulk(m *Module, req Request) (*Bulk, error) {
 }
 
 // PrepareBulk checks every item before loading the shared permission scope.
-// Items share source calls and successful records. If a subset index fails,
-// items that read the value without that index share a separate projection.
+// Items share source calls and successful records. If the left of IS
+// SUBSET refuses a value, items that do not read it there share a separate
+// projection.
 func PrepareBulk(m *Module, req Request, bodies []Body) (*Bulk, []*PreparedItem, error) {
 	b := &Bulk{m: m}
 	items, err := b.Prepare(bodies)
@@ -415,24 +430,42 @@ func (b *Bulk) project(req Request) error {
 		}
 	}
 	b.in, b.req, b.records = in, shared, in.records
-	b.buildFields()
+	b.buildFields(nil)
 	return nil
 }
 
-func (b *Bulk) buildFields() {
+// buildFields sets b.fields and b.top. It takes the terms of a record that base
+// holds too from the fields of base, which may be nil.
+func (b *Bulk) buildFields(base *Bulk) {
 	m, in := b.m, b.in
+	built := m.Refs
+	if base != nil {
+		built = nil
+		for _, r := range m.Refs {
+			if _, ok := in.plain[r.ID]; ok {
+				built = append(built, r)
+			}
+		}
+	}
 	b.fields = make(map[string]*ast.Term, len(recordFields))
-	for f, o := range fieldObjects(m.Refs, recordFields, func(r *Ref) (Record, bool) {
+	for f, o := range fieldObjects(&b.records.lists, built, recordFields, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
 		return rec, ok && !r.Network && !r.Pass
 	}) {
+		if base != nil {
+			base.fields[f].Value.(ast.Object).Foreach(func(id, v *ast.Term) {
+				if _, ok := in.plain[string(id.Value.(ast.String))]; !ok {
+					o.Insert(id, v)
+				}
+			})
+		}
 		b.fields[f] = ast.NewTerm(o)
 	}
 	b.top = in.subjectMembers()
 }
 
-// forItem reuses every successful record. Only a failed subset index
-// can make the shared subject differ between items. Cache each combination
+// forItem reuses every successful record. Only a value that the left of IS
+// SUBSET refuses can make the shared subject differ between items. Cache each combination
 // with its own groups and pass results, keeping the shared answer cache.
 func (b *Bulk) forItem(refs []*Ref) *Bulk {
 	if len(b.in.plain) == 0 {
@@ -440,7 +473,7 @@ func (b *Bulk) forItem(refs []*Ref) *Bulk {
 	}
 	var ids []byte
 	for _, r := range refs {
-		if _, ok := b.in.plain[r.ID]; ok && !r.reads(fieldSubsetIDs) {
+		if _, ok := b.in.plain[r.ID]; ok && !r.reads(fieldSubsetLeft) {
 			ids = binary.AppendUvarint(ids, uint64(r.order))
 		}
 	}
@@ -456,14 +489,14 @@ func (b *Bulk) forItem(refs []*Ref) *Bulk {
 	in.Records = maps.Clone(in.Records)
 	in.failed = slices.Clone(in.failed)
 	for _, r := range refs {
-		if rec, ok := in.plain[r.ID]; ok && !r.reads(fieldSubsetIDs) {
+		if rec, ok := in.plain[r.ID]; ok && !r.reads(fieldSubsetLeft) {
 			in.Records[r.ID] = rec
 			in.failed = slices.DeleteFunc(in.failed, func(name string) bool { return name == sourceName(r) })
 		}
 	}
 	in.SubjectGroups = EvalGroups(b.m, &in)
 	v := &Bulk{in: &in, m: b.m, req: b.req, records: b.records}
-	v.buildFields()
+	v.buildFields(b)
 	if b.passQuery != nil {
 		v.enableSharedPasses(b.passQuery)
 	}
@@ -488,8 +521,8 @@ func (b *Bulk) sharedValue() ast.Object {
 }
 
 // sharedPasses are the rules of a module that search the passes of an
-// iterate and read nothing that differs between the items of a bulk request
-// and call no source: <node>_any_<flag> ([gen.anyPass]) and the searches for a
+// iterate and read nothing that differs between the items of a bulk request,
+// the answers of the PIPs whose call reads the item included: <node>_any_<flag> ([gen.anyPass]) and the searches for a
 // target unknown through a failed source ([gen.passRule]), so that a bulk
 // request decides each once rather than in every item, over every pass.
 type sharedPasses struct {
@@ -533,6 +566,9 @@ func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
 
 func (b *Bulk) enableSharedPasses(q *rego.PreparedEvalQuery) {
 	b.passQuery, b.passInput = q, b.sharedValue()
+	if b.in.calls != nil {
+		b.passInput.Insert(strTerm(memberPIPRequests), ast.NewTerm(b.in.calls))
+	}
 	b.top = append(b.top, [2]*ast.Term{strTerm(memberSharedPasses), ast.BooleanTerm(true)})
 }
 
@@ -711,7 +747,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 			}
 			v.records[r.ID] = rec
 			id := strTerm(r.ID)
-			rec.fields(r.emit, func(f string, t *ast.Term) { v.fields = append(v.fields, fieldEntry{f, id, t}) })
+			rec.fields(&b.records.lists, r.emit, func(f string, t *ast.Term) { v.fields = append(v.fields, fieldEntry{f, id, t}) })
 		}
 		v.calls = b.itemCalls(item.body, item.refs)
 	})
@@ -725,7 +761,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 		Passes: b.in.Passes, ScopeFailed: b.in.ScopeFailed,
 		failed: slices.Clip(b.in.failed), refused: b.in.refused,
 		refs: item.refs, bulk: b, view: v, paths: v.paths, selections: v.selections,
-		calls: v.calls, pipValues: b.in.pipValues,
+		calls: v.calls, pipValues: b.in.pipValues, records: b.records,
 	}
 	for _, r := range item.refs {
 		if r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType {
@@ -753,7 +789,7 @@ func (b *Bulk) value(in *Input) ast.Value {
 			continue
 		}
 		id := strTerm(r.ID)
-		in.Records[r.ID].fields(r.emit, func(f string, v *ast.Term) { own[f] = append(own[f], entry{id, v}) })
+		in.Records[r.ID].fields(&b.records.lists, r.emit, func(f string, v *ast.Term) { own[f] = append(own[f], entry{id, v}) })
 	}
 	o := ast.NewObjectWithCapacity(len(recordFields) + len(b.top) + 1)
 	for _, f := range recordFields {

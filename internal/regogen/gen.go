@@ -1102,8 +1102,12 @@ type cond struct {
 	// text is the condition as its rails' comments name it.
 	text string
 	// item is set where a leaf reads an operand that differs between the
-	// items of a bulk request or calls a source ([gen.atomReadsItem]).
+	// items of a bulk request ([gen.atomReadsItem]).
 	item bool
+	// compares is set where a leaf of a two-valued condition may be undefined
+	// because its comparison of lists has no value ([gen.maybeNoValue]). The
+	// condition is then not false.
+	compares bool
 }
 
 func (g *gen) constCond(v bool) *cond { return &cond{g: g, isTrue: &v} }
@@ -1158,6 +1162,8 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			l.failed = stamp(l.failed, &exprSrc{node: g.where.label, atom: atom, outcome: spectables.OutcomeU})
 			g.stats.Leaves++
 			cc.three = cc.three || l.threeValued
+			l.noValue = g.maybeNoValue(a, l)
+			cc.compares = cc.compares || l.noValue
 			// a leaf whose rails are constant, such as one over an undeclared
 			// PIP, reads no operand
 			if !constRails(l.t, l.f, l.failed) {
@@ -1185,13 +1191,13 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 		// a target that reads the permission scope outside an iterate is
 		// unknown there, and its node does not apply wherever the target is
 		// not true: the target is two-valued, false where it is unknown
-		cc.three, cc.failed, cc.fails = false, dnfFalse, false
+		cc.three, cc.failed, cc.fails, cc.compares = false, dnfFalse, false, false
 	}
 	if cc.three {
 		g.stats.ThreeValuedConds++
 	}
 	for _, s := range g.operands[c] {
-		if s.ref.refusedDefault && s.read.has(fieldSubsetIDs) {
+		if s.ref.refusedDefault && s.read.has(fieldSubsetLeft) {
 			decl, _ := g.tree.PIP(pipName(s.ref.Key))
 			g.failAt(g.conditionSite(), decl.Name, g.locals[decl].fault())
 		}
@@ -1201,6 +1207,24 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	g.condMemo[k] = cc
 	return cc, nil
+}
+
+// maybeNoValue reports whether leaf l of atom a calls nc.list.compare in a
+// rail, so that a call without a value leaves l on no rail. In check/filter it
+// is false for a comparison over the operation or the resource type and
+// literals: the negation of its false rail would make a request read more for
+// each policy its type and operation exclude.
+func (g *gen) maybeNoValue(a policyir.Atom, l leafRails) bool {
+	if !l.comparesLists() || g.opt.Groups && l.grouped() {
+		return false
+	}
+	if !g.filter || l.threeValued {
+		return true
+	}
+	rs, ok := g.leafRefs(a)
+	return !ok || slices.ContainsFunc(rs, func(r *Ref) bool {
+		return r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType
+	})
 }
 
 // leafRefs returns the references the operands of a comparison read, and
@@ -1519,7 +1543,7 @@ func (g *gen) manyFailedTargets(n *node) dnf {
 // on the request ([gen.denyRegion]); below an iterate, at and deny read the
 // passes, and the product of at and deny holds where some pass has both.
 // item is set where at reads an operand that differs between the items of a
-// bulk request or calls a source, and denyItem where deny does.
+// bulk request, and denyItem where deny does.
 type failedTarget struct {
 	at, own, deny  dnf
 	item, denyItem bool
@@ -1659,7 +1683,7 @@ func (g *gen) denyRegion(n *node) dnf {
 }
 
 // regionItem reports whether [gen.denyRegion] of n reads an operand that
-// differs between the items of a bulk request, or calls a source.
+// differs between the items of a bulk request.
 func (g *gen) regionItem(n *node) bool {
 	switch n.kind {
 	case kindRule:
@@ -1672,7 +1696,7 @@ func (g *gen) regionItem(n *node) bool {
 
 // flagItem reports whether the lo bound of n for outcome o, surePermit or
 // mayDeny, reads an operand that differs between the items of a bulk
-// request, or calls a source. A simplified policy counts as one that does
+// request. A simplified policy counts as one that does
 // where it may permit: its match reads the operation.
 func (g *gen) flagItem(n *node, o outcome) bool {
 	k := flagItemKey{n, o}
@@ -1912,7 +1936,7 @@ func (c *cond) notF() dnf { return c.notFalse(failedNotFalse) }
 // admit. The rails of the leaves keep the expressions the index uses, and
 // [gen.product] moves a product past Options.ProductLimit into a helper rule.
 func (c *cond) notFalse(r failedReading) dnf {
-	if !c.three {
+	if !c.three && !c.compares {
 		return c.T()
 	}
 	if !c.fails {
@@ -2000,7 +2024,9 @@ func (c *cond) decidedWithoutFailure() dnf {
 // ([gen.outside]), which no rail holds. Where failed is set, it is also not
 // false on its failed rail: whether a failed leaf is not false depends on
 // the reading ([failedReading]). A disjunct is not false when none of
-// its leaves is false. One such disjunct suffices for the condition. With
+// its leaves is false. One such disjunct suffices for the condition. A
+// leaf whose comparison of lists may have no value reads the negation of its
+// false rail, since no rail holds there. With
 // Options.Groups, a subject-only leaf reads the group of its true rail; the
 // leaves that neither fail nor read a record that may lie outside its domain
 // share one group of their true rails, as [cond.groupedT] does.
@@ -2030,6 +2056,12 @@ func (c *cond) notFRails(failed bool) dnf {
 				sub = append(sub, l.t)
 			case grouped:
 				fs = append(fs, union(c.group(l.t), u))
+			case !grouped && l.noValue:
+				notF := g.refRule(l.f, prefixRailF, true)
+				if !failed {
+					notF = g.product(notF, g.refRule(l.failed, prefixRailF, true))
+				}
+				fs = append(fs, notF)
 			default:
 				fs = append(fs, union(l.t, u))
 			}
@@ -2860,19 +2892,6 @@ func (g *gen) ruleReadsPass(name string) bool {
 	return r
 }
 
-// passReader returns whether an expression of c reads the pass: itself, or
-// through the element of a list of the pass that another expression of c
-// binds.
-func (g *gen) passReader(c clause) func(expr) bool {
-	elements := map[string]bool{}
-	for _, e := range c {
-		if e.element != "" && g.exprReadsPass(e.text) {
-			elements[e.element] = true
-		}
-	}
-	return func(e expr) bool { return elements[e.element] || g.exprReadsPass(e.text) }
-}
-
 // exprReadsPass reports whether the expression text reads the variable p.
 func (g *gen) exprReadsPass(text string) bool {
 	if r, ok := g.passReads[text]; ok {
@@ -3035,12 +3054,6 @@ func (g *gen) writeRules(b *strings.Builder, cm *commenter, used map[string]int)
 		if r.Path != "" {
 			b.WriteString(pathText(r))
 		}
-	}
-	if strings.Contains(b.String(), deepHitName+"(") {
-		b.WriteString(deepFunctions)
-	}
-	if strings.Contains(b.String(), deepIDsName+"(") {
-		b.WriteString(deepIDFunctions)
 	}
 	pips := false
 	for _, r := range g.refList {

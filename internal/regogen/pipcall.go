@@ -58,8 +58,12 @@ func pipText(r *Ref) string {
 	if r.pipPath != "" {
 		jp = lit(r.pipPath)
 	}
-	return fmt.Sprintf("pip_%s := nc.pip.record(q, pip_send(q), {\"read\": %d, \"seg\": %t, \"jp\": %s}) "+
-		"if q := input.%s[%s]\n\n", r.Var, r.read, r.Segments, jp, memberPIPRequests, lit(r.ID))
+	item := ""
+	if pipReadsItem(r.plan) {
+		item = ", \"item\": true"
+	}
+	return fmt.Sprintf("pip_%s := nc.pip.record(q, pip_send(q), {\"read\": %d, \"seg\": %t, \"jp\": %s%s}) "+
+		"if q := input.%s[%s]\n\n", r.Var, r.read, r.Segments, jp, item, memberPIPRequests, lit(r.ID))
 }
 
 // pipPath returns the path nc.pip.record selects from the body of the
@@ -956,7 +960,7 @@ func pipRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.pip.record: %w", err)
 			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(nil), nil
 			}
 			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, r, func() (Resolved, error) {
 				return pipResolve(bctx, resp, jp)
@@ -988,11 +992,7 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		}
 	}
 	var rs *records
-	switch {
-	case in == nil:
-	case in.bulk != nil:
-		rs = in.bulk.records
-	default:
+	if in != nil {
 		rs = in.records
 	}
 	build := func(failed func(), refused func(refusal)) (Record, error) {
@@ -1013,7 +1013,7 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 		if err != nil {
 			return nil, err
 		}
-		return rec.term(), nil
+		return rec.term(nil), nil
 	}
 	key, body := recordKey(fn, resp, opts)
 	if in.module != nil && in.module.narrowed != nil {
@@ -1023,8 +1023,8 @@ func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
 }
 
 // pipOptions reads the options of nc.pip.record: the fields read and seg of
-// the reference whose record it builds, and jp, the path of [pipPath] or
-// null.
+// the reference whose record it builds, jp, the path of [pipPath] or null, and
+// item where the call reads the resource.
 func pipOptions(opts *ast.Term) (*Ref, string, error) {
 	o, ok := opts.Value.(ast.Object)
 	if !ok {
@@ -1041,6 +1041,7 @@ func pipOptions(opts *ast.Term) (*Ref, string, error) {
 	if b, ok := o.Get(ast.StringTerm("seg")).Value.(ast.Boolean); ok {
 		r.Segments = bool(b)
 	}
+	r.itemCall = o.Get(ast.StringTerm("item")) != nil
 	jp, _ := o.Get(ast.StringTerm("jp")).Value.(ast.String)
 	return r, string(jp), nil
 }

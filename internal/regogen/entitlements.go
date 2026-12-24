@@ -89,7 +89,7 @@ func entRecordFunction() func(*rego.Rego) {
 			if st, ok, err := callState(q); err != nil {
 				return nil, fmt.Errorf("nc.ent.record: %w", err)
 			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(), nil
+				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(nil), nil
 			}
 			r.Key = specKey("ent", string(typ), as)
 			return answerRecord(bctx, EntRecordDecl.Name, q, resp, opts, r, func() (Resolved, error) {

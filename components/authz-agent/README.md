@@ -489,7 +489,8 @@ The other limits bound the time of a decision, the shape of what the agent reads
 
 **A request.** The body bounds the memory of the decoded request: a body of many small objects takes up to about 60
 times its size once decoded. The agent checks the values of all items in a bulk request before deciding any item.
-It builds the records for those decisions a few items at a time.
+It builds the records for those decisions a few items at a time. The index of a list that a condition compares, and the
+answers of the comparisons, stay for the whole request, so a list that several items compare is indexed once.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
@@ -523,7 +524,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
-| Steps of looking a value up among the elements of a list | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number) | `internal/regogen.maxLookup` |
+| Steps of looking a value up among the elements of a list on the left of `IS SUBSET` that a condition compares with several values | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number) | `internal/regogen.maxLookup` |
 | Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
 
 **The shape of what the agent reads.** These limits refuse a document nested too deep to be a real one.
@@ -590,24 +591,35 @@ legacy service evaluates sets at any depth; flatten such a tenant's sets to 8 le
 
 ### The limit on looking up spellings of one number
 
-A request fails when the list on the left of `IS SUBSET` or `IS NOT SUBSET` is one value for every resource of the
-request, such as a subject attribute, while the list on its right differs per resource: a value of the resource, the
-operation, the resource type, a pass of the permission scope, or the answer of a PIP whose call sends the resource. It
-fails when the list on the left holds too many elements, written differently even ignoring case, that one value can
-equal: the numbers `"1"`, `"1.0"`, and `"01"` written as strings, a list and the string that spells it, such as `["a"]`
-and `"[a]"`, lists whose strings differ only in case, such as `["a"]` and `["A"]`, which the string `"[a]"` equals, or
-lists of one object whose members come in other orders, so that looking a value up among its elements would take more
-than 16 steps. Sixteen such elements equal to one number reach the limit, whether they are all strings or one of them
-is the number itself; a repeated element counts once, and so do two that differ only in case, such as `"0e1"` and
-`"0E1"`. Such a value is the caller's error when the request carries it: in a token claim that a TOKEN PIP or a
-built-in subject attribute reads, or in a header that a HEADER PIP reads. A value of the resource, the same value
-against a literal or a value one for every resource, and any value under another operator have no such limit. A
-`check/filter` request has no resource, so it compares no value of the resource, and has the limit where the right is
-another operand that differs per resource: the operation, the resource type, a pass of the permission scope, or the
-answer of a PIP whose call sends the resource. The agent answers such a request, `check/resource` in each version and
-bulk form or `check/filter`, with 400, as it answers a malformed body, and logs it at `debug`. The value is one for
-every item of a bulk request, so the whole request fails. The `message` of the response names the operand and up to
-four of the spellings that compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in
+The limit applies to a list on the left of `IS SUBSET` or `IS NOT SUBSET` when the value on the right can change while
+the list stays the same. Three things change: the item of a bulk request, with its resource, its resource type, and the
+answers of the PIPs whose calls send the resource; the operation; and the pass of the permission scope. The condition
+decides this, so a request for one resource and one operation has the limit too.
+
+A list is over the limit when so many of its elements can equal one value that looking the value up among them would
+take more than 16 steps. Such elements are the numbers `"1"`, `"1.0"`, and `"01"` written as strings, a list and the
+string that spells it, such as `["a"]` and `"[a]"`, lists whose strings differ only in case, such as `["a"]` and
+`["A"]`, which the string `"[a]"` equals, or lists of one object whose members come in other orders. Sixteen such
+elements equal to one number reach the limit, whether they are all strings or one of them is the number itself. A
+repeated element counts once, and so do two strings that differ only in case, such as `"0e1"` and `"0E1"`.
+
+The source of the list decides the answer:
+
+| List on the left | Value on the right | Over the limit |
+| --- | --- | --- |
+| A token claim or a header, read through a TOKEN PIP, a HEADER PIP, or a built-in subject attribute | A value that changes with the item, the operation, or the pass | 400 |
+| A value of the resource | The operation or a pass | 400 |
+| A pass of the permission scope | A value that changes with the item, or the operation | The permission scope fails for the request |
+| The answer of a PIP whose call sends the resource | The operation or a pass | The PIP fails for the resources that this answer belongs to |
+| A permission of the MAPPING tables, an entitlement, or the answer of another GENERAL or FILTERED PIP | A value that changes with the item, the operation, or the pass | The source fails for the request |
+
+A list has no such limit against a literal, against a value that changes only together with it, such as another value of
+the same resource, on the right of `IS SUBSET`, and under any other operator.
+
+The 400 answers `check/resource` in each version and bulk form, where it refuses the whole request, and `check/filter`,
+where a condition can compare a token claim or a header with the operation, the resource type, or a pass. The agent
+logs it at `debug`, as it does a malformed body. The `message` names the operand and up to four of the spellings that
+compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in
 `the value of subject.t, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one value:`, and goes on
 with:
 
@@ -617,11 +629,8 @@ a list holds too many elements that are equal and written differently, such as t
 
 A list whose equal elements are written the same way stays far below the limit.
 
-The other values a condition reads come from a source: the permissions the tenant's MAPPING tables grant, or the answer
-of a GENERAL or FILTERED PIP whose call does not send the resource, or of the entitlements service. Such a value over
-the limit does not fail the request. The condition reads its source as failed, as it reads a call that failed: a
-resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`, and the other
-resources of a bulk request are decided as usual.
+A source that fails over the limit reads as a call that failed: a resource whose decision depends on it is denied with
+a reason that starts with `PIP resolution failed`, and the other resources of a bulk request are decided as usual.
 
 ### The limits on the size of a value
 
@@ -629,8 +638,8 @@ A value that a condition reads holds at most 10000 elements: the elements of its
 counted at every level of nesting, so `[{"k": [1, 2]}]` holds four. Each string, member key, and number in it is at
 most 64 KiB long, and all of them together at most 1 MiB, counted in bytes. A list of 10000 UUIDs uses about 360 KB
 of the 1 MiB. Comparing values can take much more memory than their text. With every index in use, a list of 10000
-distinct numeric strings such as `"0.0"` through `"9999.0"` kept about 26 MiB in a measurement of one record and its
-Rego value. Each value a condition reads can cost that much. The same limits apply to the roles of the token when a
+distinct numeric strings such as `"0.0"` through `"9999.0"` kept about 6 MiB in a measurement of one record, its Rego
+value, and its indexes. Each value a condition reads can cost that much. The same limits apply to the roles of the token when a
 simplified policy names a role and when a condition reads `subject.roles`.
 
 A value the request carries over any of the limits, in the body, a token claim, or a header, fails the request with 400,
@@ -666,8 +675,8 @@ the limit.
 The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
 internal `/health` lists the fault. A default over a size limit fails the source whenever the request uses that
 default. If the default exceeds just the lookup limit, only items that need the lookup see a failure. For example,
-a bulk operation that checks only `IS NOT NULL` can still use the default when another operation needs its
-`IS SUBSET` index. An explicit header or claim within the limits still works. Shorten the default in the
+a bulk operation that checks only `IS NOT NULL` can still use the default when another operation compares it by
+`IS SUBSET`. An explicit header or claim within the limits still works. Shorten the default in the
 declaration to restore the fallback.
 
 ### The size of a filter

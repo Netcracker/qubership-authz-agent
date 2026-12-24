@@ -104,7 +104,7 @@ func (in *Input) path(sel Resolved, p string, read fieldSet) (*ast.Term, error) 
 	if r, ok := c.m[k]; ok {
 		return r, nil
 	}
-	r, err := selectedPathRecord(sel, p, read)
+	r, err := selectedPathRecord(&in.records.lists, sel, p, read)
 	if err == nil {
 		c.m[k] = r
 	}
@@ -135,8 +135,7 @@ const (
 // or with a null one, and the record is then ABSENT. A selection too large
 // is ERROR, which the domain of every path that can stop that way keeps
 // (pathDomain), so a comparison over it is unknown, as over a failed source.
-// The record holds every field; a resource path is a value per item, so its
-// index is never refused as too big to look up.
+// The record holds every field.
 func JSONPathRecord(doc jsonvalue.Value, path string) (*ast.Term, error) {
 	return jsonPathRecord(doc, path, 0)
 }
@@ -148,10 +147,10 @@ func jsonPathRecord(doc jsonvalue.Value, path string, read fieldSet) (*ast.Term,
 	if err != nil {
 		return nil, err
 	}
-	return selectedPathRecord(selection(doc, p), path, read)
+	return selectedPathRecord(nil, selection(doc, p), path, read)
 }
 
 // selectedPathRecord is [jsonPathRecord] of sel, the value selected at path.
-func selectedPathRecord(sel Resolved, path string, read fieldSet) (*ast.Term, error) {
-	return pathRecord(&Ref{Kind: spectables.KindResJSONPath, read: read}, "resource path "+path, sel)
+func selectedPathRecord(t *lists, sel Resolved, path string, read fieldSet) (*ast.Term, error) {
+	return pathRecord(t, &Ref{Kind: spectables.KindResJSONPath, read: read}, "resource path "+path, sel)
 }

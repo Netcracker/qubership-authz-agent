@@ -69,3 +69,33 @@ func TestALoadPreparesThePassesTheItemsOfABulkRequestShare(t *testing.T) {
 		})
 	}
 }
+
+func TestADenialOfEachItemNamesTheSourceThatFailedInAPassTheItemsShare(t *testing.T) {
+	scope, _ := pipServer(t, http.StatusOK, `{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain",
+		"values": [{"id": "z"}]}]}]}]}`)
+	failing, calls := pipServer(t, http.StatusInternalServerError, `oops`)
+	r := pipRegistry(t)
+	load(t, r, `{"tenantId": "a", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "`+scope.URL+`"},
+		{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "`+failing.URL+`", "httpMethod": "GET"}`,
+		`{"policySetId": "it", "name": "it", "status": "ACTIVE", "tenantId": "a",
+		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+		"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"},
+		"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "a",
+			"rules": [{"ruleId": "r", "target": "true", "condition": "subject.permissionScope.domain CONTAINS ANY subject.g",
+				"effect": "ALLOW", "tenantId": "a"}]}]}`)
+	s, ok := r.Snapshot("a")
+	if !ok {
+		t.Fatal("no snapshot of tenant a")
+	}
+	if s.q.shared == nil {
+		t.Fatal("the snapshot holds no prepared query of the shared passes")
+	}
+	for i, got := range namedSources(decide(t, r, readDoc(t, "a", "v", 2))) {
+		if want := ReasonUnknown + ": subject.g"; got.Allowed || got.Reason != want {
+			t.Errorf("item %d = %+v, want a denial for the reason %q", i, got, want)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("calls of subject.g = %d, want 1", got)
+	}
+}

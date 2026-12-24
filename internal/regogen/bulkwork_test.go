@@ -17,8 +17,6 @@ package regogen
 import (
 	"context"
 	"errors"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 )
@@ -79,22 +77,5 @@ func TestAPanicDoesNotDecideASharedPass(t *testing.T) {
 	}()
 	if ok, err := b.pass(t.Context(), "pass", func() (bool, error) { return true, nil }); !ok || err != nil {
 		t.Errorf("next evaluation returned %t, %v", ok, err)
-	}
-}
-func TestWorkersCompareAPairOfSharedFieldsOnce(t *testing.T) {
-	b := &Bulk{}
-	var calls atomic.Int32
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			term, err := b.compare(compareKey{}, func() (bool, error) { calls.Add(1); return true, nil })
-			if err != nil || term.String() != "true" {
-				t.Errorf("compare returned %v, %v", term, err)
-			}
-		})
-	}
-	wg.Wait()
-	if n := calls.Load(); n != 1 {
-		t.Errorf("made %d comparisons, want 1", n)
 	}
 }

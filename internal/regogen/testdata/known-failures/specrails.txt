@@ -16,43 +16,6 @@ NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:FILTERED/SINGLE_ODD T->U per item	[n
 NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:GENERAL/SINGLE_ODD T->U	[null] NOT CONTAINS ANY [null] is unknown, not true
 NOT_CONTAINS_ANY pip:GENERAL/SINGLE_ODD pip:GENERAL/SINGLE_ODD T->U per item	[null] NOT CONTAINS ANY [null] is unknown, not true
 #
-# Where the call of the PIP on the right reads the resource and its body is a bare number or boolean, IS SUBSET is
-# false and IS NOT SUBSET true for a left side that holds only that value.
-IS_NOT_SUBSET ent/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:FILTERED/SINGLE_ODD pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:FILTERED/pip_list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:FILTERED/scalar pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:FILTERED/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:HEADER/pip_list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:HEADER/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:TOKEN/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:TOKEN/scalar pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET pip:TOKEN/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.id/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.id/scalar pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.id/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.permissions/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.roles/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.scopes/list pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_NOT_SUBSET subj.type/string pip:GENERAL/SCALAR_ODD F->T per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET ent/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:FILTERED/SINGLE_ODD pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:FILTERED/pip_list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:FILTERED/scalar pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:FILTERED/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:HEADER/pip_list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:HEADER/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:TOKEN/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:TOKEN/scalar pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET pip:TOKEN/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.id/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.id/scalar pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.id/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.permissions/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.roles/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.scopes/list pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-IS_SUBSET subj.type/string pip:GENERAL/SCALAR_ODD T->F per item	IS SUBSET finds no element in a bare number or boolean of a PIP called per item
-#
 # An ALLOW rule on a comparison of the resource with a list of a PIP that holds a null admits rows in check/filter,
 # while check/resource finds the comparison unknown for every resource.
 check/filter CONTAINS pip:GENERAL/SINGLE_ODD res:path DENY	check/filter does not find the null in the list of the PIP

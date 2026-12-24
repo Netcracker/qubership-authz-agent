@@ -18,21 +18,17 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 )
 
-// termPool returns one term for each string, integer, and deep, so the
-// fields of a record built through one pool hold each text
-// once instead of a copy per index. A term is not changed once built, so one
+// termPool returns one term for each string and integer, so the fields of a
+// record built through one pool hold each text once instead of a copy per
+// index. A term is not changed once built, so one
 // term may stand in several places of a value, and [termCost] counts it once.
 type termPool struct {
-	strs  map[string]*ast.Term
-	ints  map[int]*ast.Term
-	deeps map[deep]*ast.Term
-	// Most keys have one id. The shape, spelling, and alias of an element
-	// can all refer to the same singleton array.
-	singletons map[int]*ast.Term
+	strs map[string]*ast.Term
+	ints map[int]*ast.Term
 }
 
 func newTermPool() *termPool {
-	return &termPool{strs: map[string]*ast.Term{}, ints: map[int]*ast.Term{}, deeps: map[deep]*ast.Term{}}
+	return &termPool{strs: map[string]*ast.Term{}, ints: map[int]*ast.Term{}}
 }
 
 func (p *termPool) str(s string) *ast.Term {
@@ -70,14 +66,4 @@ func (p *termPool) keysTerm(ss []string) *ast.Term {
 		ts[i] = p.str(s)
 	}
 	return ast.SetTerm(ts...)
-}
-
-// deep returns the pair [shape, spelling] of d.
-func (p *termPool) deep(d deep) *ast.Term {
-	t, ok := p.deeps[d]
-	if !ok {
-		t = ast.ArrayTerm(p.str(d.shape), p.str(d.text))
-		p.deeps[d] = t
-	}
-	return t
 }

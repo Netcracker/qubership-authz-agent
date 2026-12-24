@@ -44,6 +44,8 @@ type inappSources struct {
 	calls map[string]int
 	// entitled is the body of the entitlements answer.
 	entitled string
+	// answer is the body of the answer of a PIP.
+	answer string
 }
 
 func (s *inappSources) count() int {
@@ -60,7 +62,7 @@ func (s *inappSources) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.mu.Lock()
 	s.calls[r.URL.RequestURI()]++
 	s.mu.Unlock()
-	status, body := http.StatusOK, `["x"]`
+	status, body := http.StatusOK, s.answer
 	switch {
 	case r.URL.Path == "/bad":
 		status, body = http.StatusInternalServerError, ""
@@ -141,7 +143,7 @@ type inappSeen struct {
 // has not whatever the request.
 func inappInput(in *Input) map[string]string {
 	out := map[string]string{}
-	in.Value().(ast.Object).Foreach(func(k, v *ast.Term) {
+	withListTexts(in, in.Value()).(ast.Object).Foreach(func(k, v *ast.Term) {
 		member := string(k.Value.(ast.String))
 		o, ok := v.Value.(ast.Object)
 		switch {
@@ -205,6 +207,7 @@ type inappRequest struct {
 	claims   string
 	items    []Body
 	entitled string // the entitlements answer, and "" for one with no entitlement
+	answer   string // the answer of each PIP, and "" for ["x"]
 }
 
 func inappItem(t *testing.T, operation, resource string) Body {
@@ -234,7 +237,8 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	case inappFilter:
 		mod, items = m.filter, []Body{{Operation: items[0].Operation, ResourceType: items[0].ResourceType}}
 	}
-	src := &inappSources{calls: map[string]int{}, entitled: cmp.Or(r.entitled, `{"entitlements": []}`)}
+	src := &inappSources{calls: map[string]int{}, entitled: cmp.Or(r.entitled, `{"entitlements": []}`),
+		answer: cmp.Or(r.answer, `["x"]`)}
 	ctx := regobuiltins.WithCalls((&regobuiltins.HTTP{Transport: src, Token: own}).Context(t.Context()))
 	view := mod.ForBodies(items)
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),
@@ -666,13 +670,12 @@ func inappBase(a inappAdded, target, alg, policyTarget, policyAlg, rule string, 
 // inappKnown lists the changes an inapplicable policy makes today, by the
 // request, what changes, and the place of the excluding target.
 var inappKnown = map[string]string{
-	"check | input | a target of its own":      "the fields of an operand two policies compare come from the comparisons of both",
-	"check | input | a target with AND or OR":  "the fields of an operand two policies compare come from the comparisons of both",
-	"bulk | input | a target of its own":       "the fields of an operand two policies compare come from the comparisons of both",
-	"bulk | input | a target with AND or OR":   "the fields of an operand two policies compare come from the comparisons of both",
-	"check | reads | a target with AND or OR":  "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
-	"bulk | reads | a target with AND or OR":   "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
-	"filter | reads | a target with AND or OR": "the status of the excluded set is evaluated",
+	"check | input | a target of its own":     "the fields of an operand two policies compare come from the comparisons of both",
+	"check | input | a target with AND or OR": "the fields of an operand two policies compare come from the comparisons of both",
+	"bulk | input | a target of its own":      "the fields of an operand two policies compare come from the comparisons of both",
+	"bulk | input | a target with AND or OR":  "the fields of an operand two policies compare come from the comparisons of both",
+	"check | reads | a target with AND or OR": "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
+	"bulk | reads | a target with AND or OR":  "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
 }
 
 // inappExample is a case that shows a change: the policies of the base, the

@@ -378,34 +378,28 @@ const legend = `# Generated from the policies of one tenant; the comments name t
 #
 # input.<field>[<operand>] is a field of the value record of an operand,
 # keyed by the operand as a policy writes it: state, class, key, value_key,
-# match_key, element_keys and element_own_keys the match and the own tokens
-# of the elements, text, segments, segments_from_end, and segment_count the
-# path segments from the start, from the end, and their count, has_null
-# whether a list holds null, text_key the key of the text a string equals a
-# list or an object by, eq_alts and eq_index the deeps of the elements ==
-# reads and their index, length, element_alts and element_index the same for
-# the collection operators with the structure text of a list or an object
-# element (its members in document order, as [v, w] or {k=v}), number the key
-# < and > compare a number by, a list that sorts as the numbers do,
-# subset_index the index of element_index without objects that IS SUBSET
-# reads on the right, beyond_double the text
-# Infinity or -Infinity of a number beyond the range of a double, which MATCH
-# reads.
+# match_key, element_keys the match tokens of the elements, segments,
+# segments_from_end, and segment_count the path segments from the start, from
+# the end, and their count, has_null whether a list holds null, text_key the
+# key of the text a string equals a list or an object by, length, number the
+# key < and > compare a number by, a list that sorts as the numbers do,
+# beyond_double the text Infinity or -Infinity of a number beyond the range of
+# a double, which MATCH reads, and list the number of the value among those
+# nc.list.compare reads.
 # Two scalars are equal when the own tokens of one meet the match tokens of
 # the other. key is the folded text of a string or a boolean and N<value> of
 # a number, and is both an own and a match token; value_key, an own token of
 # a string, is S<value> where BigDecimal reads the string and a bare S
 # otherwise; match_key is S<value> of a number and N<value> of a string that
-# BigDecimal reads. A deep is [shape, spelling]. A number and a numeric
-# string have shape #<value>, null has shape null, and any other scalar has
-# shape t: followed by its quoted folded text. Only a numeric string has a
-# nonempty spelling, its folded text. A list, an object, and each element
-# that == compares have exact shapes. List order matters, object member
-# order does not, and strings keep their case. Two deeps match when their
-# shapes agree and either spelling is empty or both spellings agree.
-# An index maps a shape to the empty string for any spelling, one spelling,
-# or a set of spellings. The prefix x: marks the folded structure text that
-# a string can match a list or an object by.
+# BigDecimal reads.
+# nc.list.compare(<kind>, <x>, <y>) compares two values as lists, each a list
+# field or a literal: subset is IS SUBSET, any holds where an element of one
+# equals an element of the other, and eq where both hold the same elements.
+# There a list or an object equals a value of its exact shape, or a string of
+# its structure text (its members in document order, as [v, w] or {k=v});
+# for eq, elements are equal by their exact shapes alone. The kind match is
+# MATCH of the regular expression <y>. A comparison is decided once for equal
+# arguments, so items of a bulk request that share both values share it.
 # A class is string, scalar (a number or a boolean), list, pip_list (a list
 # a HEADER, GENERAL, or FILTERED PIP builds from an answer of several
 # values, of any length where a GENERAL answer repeats one list),

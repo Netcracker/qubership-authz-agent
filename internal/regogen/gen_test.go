@@ -1998,6 +1998,9 @@ func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T)
 			true, FilterAllow},
 		{"CONTAINS in the policy target", set("true", "subject.permissionScope.region CONTAINS 'r1'", "true", ""),
 			true, FilterAllow},
+		{"IS EMPTY beside a comparison of lists in the policy target",
+			set("true", "subject.permissionScope.region IS EMPTY AND subject.roles IS SUBSET 'r1', 'r2'", "true", ""),
+			true, FilterAllow},
 		{"IS NULL beside another comparison in the policy target",
 			set("true", "operation == 'read' AND subject.permissionScope.region IS NULL", "true", ""),
 			true, FilterAllow},
@@ -2010,6 +2013,7 @@ func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T)
 		{"subject.permissionScope without a key, which names a PIP, in the policy target",
 			set("true", "subject.permissionScope IS EMPTY", "true", ""), false, FilterDeny},
 	}
+	values := map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["r1"]`)}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			exp, err := policyir.FromRegular([]byte(`{"policySets": [`+c.sets+`]}`), []byte(`{"pips": []}`))
@@ -2020,11 +2024,11 @@ func TestATargetOverThePermissionScopeOutsideAnIterateDoesNotApply(t *testing.T)
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}}
+			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values}
 			if got := evalModule(t, m, req); got != c.allow {
 				t.Errorf("check/resource(read): allow = %v, want %v", got, c.allow)
 			}
-			if got := filterOfRead(t, c.sets, nil); got.Result != c.filter {
+			if got := filterOfRead(t, c.sets, values); got.Result != c.filter {
 				t.Errorf("check/filter(read) = %v, want %v", got.Result, c.filter)
 			}
 		})
@@ -4192,7 +4196,7 @@ func TestALazyPathRecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 	if !ok {
 		t.Fatalf("path_%s is no record:\n%s", m.Refs[i].Var, m.Text)
 	}
-	for _, f := range []string{fieldEqAlts, fieldEqIndex} {
+	for _, f := range []string{fieldElementStringKeys, fieldSubsetLeft} {
 		if _, ok := rec[f]; ok {
 			t.Errorf("the record of %s holds %s, which the module does not read: %v", m.Refs[i].Path, f, rec)
 		}

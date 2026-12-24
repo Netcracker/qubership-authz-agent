@@ -23,6 +23,9 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
+// recordCost is what [records.answer] charges for rec.
+func recordCost(rec Record) int { return rec.cost(rec.term(nil)) }
+
 func TestAStringListThatFitsIsNeverRefusedEarly(t *testing.T) {
 	for _, raw := range []string{
 		`["a","A","a","á","Á","K","k","İ","i","", "t:a", "s:a", "x:a"]`,
@@ -30,7 +33,7 @@ func TestAStringListThatFitsIsNeverRefusedEarly(t *testing.T) {
 		`["x","x","x","x"]`,
 		`["x",true,2,null,{}]`,
 	} {
-		fields := []string{fieldEqAlts, fieldEqIndex, fieldElementAlts, fieldElementIndex, fieldSubsetIndex, fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys, fieldTextKey}
+		fields := []string{fieldList, fieldElementKeys, fieldElementStringKeys, fieldTextKey}
 		v := resolved(t, "VALUE", raw)
 		for mask := 0; mask < 1<<len(fields); mask++ {
 			r := &Ref{read: fieldsKnown}
@@ -39,7 +42,7 @@ func TestAStringListThatFitsIsNeverRefusedEarly(t *testing.T) {
 					r.read |= fieldBit(f)
 				}
 			}
-			cost := termCost(record(r, v).term())
+			cost := recordCost(record(r, v))
 			ctx := regobuiltins.WithCalls(t.Context())
 			left, _ := regobuiltins.RemainingAnswerBudget(ctx)
 			if !regobuiltins.Charge(ctx, left-cost) {
@@ -56,7 +59,7 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 	ctx := regobuiltins.WithCalls(t.Context())
 	left, _ := regobuiltins.RemainingAnswerBudget(ctx)
 	regobuiltins.Charge(ctx, left)
-	r := &Ref{read: fieldsKnown | fieldBit(fieldEqAlts)}
+	r := &Ref{read: fieldsKnown | fieldBit(fieldList) | fieldBit(fieldSubsetLeft)}
 	for _, tc := range []struct {
 		name string
 		v    Resolved
@@ -67,9 +70,6 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 		{"failed", Resolved{State: "ERROR"}, ""},
 	} {
 		ref := *r
-		if tc.name == "index" {
-			ref.read |= fieldBit(fieldSubsetIDs)
-		}
 		if cannotFitRecord(ctx, &ref, tc.v) {
 			t.Fatalf("early refusal of %s", tc.name)
 		}
@@ -84,6 +84,7 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 		l[i] = fmt.Sprint(i)
 	}
 	v := Resolved{State: "VALUE", Value: l, PIPList: true}
+	r = &Ref{read: fieldsKnown | fieldBit(fieldList)}
 	if !cannotFitRecord(ctx, r, v) {
 		t.Error("did not skip a record with no room left")
 	}

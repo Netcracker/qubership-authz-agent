@@ -174,9 +174,9 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 		return status{konst: *c.isTrue && !prefix.isFalse()}
 	}
 	g := fg.g
-	s := status{key: key, three: c.three, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
+	s := status{key: key, three: c.three || c.compares, resource: anyLeaf(c, func(l leafRails) bool { return l.row })}
 	fg.record(key, g.product(prefix, c.T()))
-	if c.three {
+	if s.three {
 		fg.nf[key] = g.product(prefix, c.notF())
 	}
 	return s
@@ -191,7 +191,7 @@ func (fg *filterGen) status(key string, prefix dnf, c *cond) status {
 // targets above the condition are not false.
 func (fg *filterGen) condStatus(key string, prefix dnf, c *cond) status {
 	s := fg.status(key, prefix, c)
-	if s.key != "" && (c.fails || s.resource && anyLeaf(c, func(l leafRails) bool { return !l.row && l.threeValued })) {
+	if s.key != "" && (c.fails || s.resource && anyLeaf(c, func(l leafRails) bool { return !l.row && (l.threeValued || l.noValue) })) {
 		s.leaves = fg.leaves(key, prefix, c)
 	}
 	return s
@@ -412,9 +412,8 @@ func (g *gen) inPasses(c clause, each bool) clause {
 	}
 	pass := "_"
 	c = g.ordered(c)
-	inPass := g.passReader(c)
 	for i, e := range c {
-		if inPass(e) {
+		if g.exprReadsPass(e.text) {
 			pass = string(passVar)
 			if g.class(e) < clsWalk {
 				c[i].cls = clsWalk
@@ -567,9 +566,9 @@ func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 				continue
 			}
 			k := fmt.Sprintf("%s.l%d.%d", key, i, j)
-			ls := leafStatus{row: l.row, key: k, three: l.threeValued, fails: !l.failed.isFalse()}
+			ls := leafStatus{row: l.row, key: k, three: l.threeValued || l.noValue, fails: !l.failed.isFalse()}
 			fg.record(k, fg.g.product(prefix, l.t))
-			if l.threeValued {
+			if ls.three {
 				fg.nf[k] = fg.g.product(prefix, fg.g.refRule(l.f, prefixRailF, true))
 			}
 			if ls.fails {

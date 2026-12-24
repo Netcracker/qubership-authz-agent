@@ -264,7 +264,7 @@ func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 			[]string{every, equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.b == 'x'")}, []string{whole, a, f}},
 		{"the resource type", `{"a": ["x"]}`,
 			[]string{equivalenceSet("s", "true", "ALLOW", "resource.a CONTAINS resourceType")}, []string{typ, a}},
-		{"a header beside one whose subset index one operation needs", `{"a": ["x"]}`,
+		{"a header beside a value one operation refuses", `{"a": ["x"]}`,
 			[]string{equivalenceSet("s", "true", "ALLOW", "subject.header CONTAINS resource.a"),
 				equivalenceSet("w", "operation == 'write'", "ALLOW", "subject.spellings IS SUBSET resource.a"),
 				equivalenceSet("o", "operation != 'write'", "ALLOW", "subject.spellings CONTAINS resource.a")},
@@ -289,10 +289,10 @@ func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 	known.checkListed(t, "records/")
 }
 
-// The operation write needs the subset index that subject.spellings does not
-// have, so read and list, which do not, read the subject of a projection of
-// their own.
-func TestTheOperationsThatNeedNoFailedIndexShareTheRecordsAndThePassesOfTheirProjection(t *testing.T) {
+// The left of IS SUBSET, which only the operation write reads, refuses
+// subject.spellings, so read and list read the subject of a projection of their
+// own.
+func TestTheOperationsThatDoNotReadARefusedValueShareTheRecordsAndThePassesOfTheirProjection(t *testing.T) {
 	m := equivalenceModule(t, equivalenceSet("s", "true", "ALLOW", "subject.header CONTAINS resource.a"),
 		equivalenceSet("w", "operation == 'write'", "ALLOW", "subject.spellings IS SUBSET resource.a"),
 		equivalenceSet("o", "operation != 'write'", "ALLOW", "subject.spellings CONTAINS resource.a"))
@@ -371,6 +371,10 @@ func TestARecordThatDoesNotFitIsNotKeptByTheRequest(t *testing.T) {
 				t.Fatalf("record of the answer: %v", err)
 			}
 			recordCost += termCost(a.term)
+			if n := a.term.Value.(ast.Object).Get(strTerm(fieldList)); n != nil {
+				i, _ := n.Value.(ast.Number).Int()
+				recordCost += b.records.lists.get(i).cost()
+			}
 		}
 		return allowed, drain(ctx), recordCost
 	}
@@ -384,7 +388,7 @@ func TestARecordThatDoesNotFitIsNotKeptByTheRequest(t *testing.T) {
 	if refusedFree != cost-1 {
 		t.Errorf("%d bytes are free after the refused record, want %d, the room it did not fit in", refusedFree, cost-1)
 	}
-	if empty := termCost(record(&Ref{}, Resolved{State: spectables.StateError}).term()); refusedCost != empty {
+	if empty := termCost(record(&Ref{}, Resolved{State: spectables.StateError}).term(nil)); refusedCost != empty {
 		t.Errorf("the request keeps a record of %d bytes for the refused one of %d, want the empty record of %d", refusedCost, cost, empty)
 	}
 }

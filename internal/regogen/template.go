@@ -59,9 +59,8 @@ func (t tpl) fieldClasses(s *side) []spectables.Class {
 
 // fieldOf reports whether [record] writes field f, which the module reads,
 // for a value of class cl: key, match_key, and number for s and n; value_key
-// for s; element_keys, element_own_keys, and element_string_keys for every
-// class but z; text and the segments for s; text_key, eq_alts, eq_index, and
-// eq_ids for the lists and the object.
+// for s; element_keys, element_string_keys, and list for every class but z; the
+// segments for s; text_key for the lists and the object.
 // Any other field, such as has_null, keeps the check of the class.
 func fieldOf(f string, cl spectables.Class) bool {
 	switch f {
@@ -69,11 +68,11 @@ func fieldOf(f string, cl spectables.Class) bool {
 		return cl == spectables.ClassString || cl == spectables.ClassScalar
 	case fieldValueKey:
 		return cl == spectables.ClassString
-	case fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys:
+	case fieldElementKeys, fieldElementStringKeys, fieldList:
 		return cl != spectables.ClassNull
-	case fieldText, fieldSegments:
+	case fieldSegments:
 		return cl == spectables.ClassString
-	case fieldTextKey, fieldEqAlts, fieldEqIndex, fieldEqIDs:
+	case fieldTextKey:
 		return cl == spectables.ClassList || cl == spectables.ClassPIPList || isStructure(cl)
 	}
 	return false
@@ -389,8 +388,8 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		if err != nil {
 			return tpl{}, false
 		}
-		b.use(L, fieldText)
-		call := expr{cls: L.cls(clsCheck), text: fmt.Sprintf("regex.match(%s, %s)", lit(rx), L.field(fieldText)),
+		text := b.list(L)
+		call := expr{cls: L.cls(clsCheck), text: regoCompare(compareMatch, text, lit(rx)),
 			fact: vfact(L), test: refTest(L, &test{kind: "match", rx: re})}
 		t := conj(L.bind(), clause{call})
 		if !L.ref.Network {
@@ -400,7 +399,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			}
 		}
 		f := conj(L.bind(), clause{{cls: L.cls(clsCheck),
-			text: fmt.Sprintf("not regex.match(%s, %s)", lit(rx), L.field(fieldText)), fact: vfact(L),
+			text: regoNotCompare(compareMatch, text, lit(rx)), fact: vfact(L),
 			test: refTest(L, &test{kind: "nomatch", rx: re})}})
 		return out(spectables.RuleMatch, dnf{t}, dnf{f})
 	case spectables.OpEQ:
@@ -439,7 +438,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			b.use(L, fieldTextKey)
 			c := pairCls(L, R)
 			bind := conj(L.bind(), R.bind())
-			holds, fails, _, _ := lookupText(lookupTextKeyInStringKeys, lookupItem{text: L.field(fieldTextKey)}, b.stringKeys(R))
+			holds, fails := lookupText(lookupTextKeyInStringKeys, L.field(fieldTextKey), b.stringKeys(R))
 			t := conj(bind, clause{{cls: c, text: holds, fact: vfact(L)}})
 			f := conj(bind, clause{{cls: c, text: fails, fact: vfact(L)}})
 			return out(spectables.RuleStructureTextLeft, dnf{t}, dnf{f})
@@ -459,7 +458,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			var f clause
 			eks := b.elementKeys(R)
 			for _, k := range L.lit.own {
-				holds, fails, _, _ := lookupText(lookupLiteralInElementKeys, lookupItem{text: lit(k)}, eks)
+				holds, fails := lookupText(lookupLiteralInElementKeys, lit(k), eks)
 				t = append(t, conj(R.bind(), clause{{cls: R.cls(clsIndexIn), text: holds, fact: vfact(R),
 					test: refTest(R, &test{kind: "has", val: k})}}))
 				f = append(f, expr{cls: R.cls(clsCheck), text: fails,
@@ -484,7 +483,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 				}
 				return nil
 			}
-			holds, fails, _, _ := lookupText(lookupFor(lf, fieldElementKeys), lookupItem{text: L.field(lf)}, b.elementKeys(R))
+			holds, fails := lookupText(lookupFor(lf, fieldElementKeys), L.field(lf), b.elementKeys(R))
 			t = append(t, conj(bind, clause{{cls: c, text: holds, fact: vfact(L), test: inref("inref")}}))
 			f = append(f, expr{cls: c, text: fails, fact: vfact(L), test: inref("notinref")})
 		}
@@ -507,43 +506,11 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		structured := func(c spectables.Class) bool {
 			return c == spectables.ClassNested || c == spectables.ClassNullElement || c == spectables.ClassObject
 		}
-		// two PIP answers of several values may each hold a list or an
-		// object, whatever their class says: a GENERAL or FILTERED answer
-		// may, and a HEADER answer of strings alone compares the same either
-		// way
-		bothPIPLists := cl == spectables.ClassPIPList && cr == spectables.ClassPIPList
-		if structured(cl) || structured(cr) || bothPIPLists {
-			// a list or an object takes part, so elements are equal as eq
-			// says, which their deeps give (Record.ElementAlts)
-			c := pairCls(L, R)
-			if !lref || !rref {
-				// a literal is a scalar or a list of scalars, equal to an
-				// element exactly where one of its deeps is in that
-				// element's index
-				lits, other := L, R
-				if lref {
-					lits, other = R, L
-				}
-				b.use(other, fieldElementIndex)
-				ix := other.field(fieldElementIndex)
-				anyText, noneText, _, _ := lookupText(literalLookup(lits.lit.alts), lookupItem{alts: lits.lit.alts}, ix)
-				test := func(kind string) *test { return refTest(other, &test{kind: kind, alts: lits.lit.alts}) }
-				t := conj(other.bind(), clause{{cls: other.cls(c), text: anyText, fact: vfact(other),
-					test: rightTest(test("deepany"))}})
-				f := conj(other.bind(), clause{{cls: other.cls(c), text: noneText, fact: vfact(other),
-					test: rightTest(test("deepnone"))}})
-				return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
-			}
-			it, other := walkedSide(L, R)
-			b.use(it, fieldElementAlts)
-			b.use(other, fieldElementIndex)
-			bind := conj(L.bind(), R.bind())
-			alts, ix := it.field(fieldElementAlts), other.field(fieldElementIndex)
-			holds, fails, holdsOnce, failsOnce := lookupText(lookupElementAltsInElementIndex, lookupItem{text: alts}, ix)
-			t := conj(bind, clause{{cls: c, text: holds, fact: vfact(it),
-				test: pairTest("deepany", it, other), once: onceText(it, other, holdsOnce)}})
-			f := conj(bind, clause{{cls: c, text: fails, fact: vfact(it),
-				test: pairTest("deepnone", it, other), once: onceText(it, other, failsOnce)}})
+		c := pairCls(L, R)
+		if lref && rref || structured(cl) || structured(cr) {
+			// a literal beside a list of scalars alone takes the clauses below,
+			// which the OPA rule index files
+			t, f := b.compare(compareAny, L, R, c)
 			return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
 		}
 		// With literals on one side, each literal gets a clause of its own,
@@ -552,10 +519,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 		// clause for all literals, some x in element_keys; x in {...}, is a
 		// loop the index cannot file, so every request evaluates it. The
 		// false rows look each literal up too, rather than walk the list.
-		if !lref || !rref {
-			if !lref && !rref {
-				return tpl{}, false
-			}
+		if lref || rref {
 			ref, lits := L, R
 			if !lref {
 				ref, lits = R, L
@@ -564,7 +528,7 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			var ts dnf
 			var f clause
 			for _, k := range lits.lit.own {
-				holds, fails, _, _ := lookupText(lookupLiteralInElementKeys, lookupItem{text: lit(k)}, ks)
+				holds, fails := lookupText(lookupLiteralInElementKeys, lit(k), ks)
 				ts = append(ts, conj(ref.bind(), clause{{cls: ref.cls(clsIndexIn), text: holds,
 					fact: vfact(ref), test: refTest(ref, &test{kind: "has", val: k})}}))
 				f = append(f, expr{cls: ref.cls(clsCheck), text: fails, fact: vfact(ref),
@@ -572,43 +536,8 @@ func valueTemplate(op spectables.Operator, L, R *side, cl, cr spectables.Class, 
 			}
 			return out(spectables.RuleContainsAny, union(ts), dnf{conj(ref.bind(), f)})
 		}
-		c := pairCls(L, R)
-		v := "x_" + L.ref.Var + "_" + R.ref.Var
-		bind := conj(L.bind(), R.bind())
-		it, other := walkedSide(L, R)
-		b.use(it, fieldElementOwnKeys)
-		own := it.field(fieldElementOwnKeys)
-		keys := b.elementKeys(other)
-		pair := func(kind string) *test {
-			if t := pairTest(kind, it, other); t != nil {
-				t.field = fieldElementOwnKeys
-				return t
-			}
-			return nil
-		}
-		holds, fails, holdsOnce, failsOnce := lookupText(lookupOwnKeyInElementKeys, lookupItem{text: v, walks: own}, keys)
-		anyOnce, noneOnce := onceText(it, other, holdsOnce), onceText(it, other, failsOnce)
-		t := conj(bind, clause{{cls: c, element: v, text: fmt.Sprintf("some %s in %s", v, own), fact: vfact(it),
-			test: pair("overlap"), once: anyOnce},
-			{cls: c, element: v, text: holds, fact: vfact(other), test: pairTest("noop", it, other), once: anyOnce}})
-		f := conj(bind, clause{{cls: c, fact: vfact(it), test: pair("disjoint"),
-			text: fmt.Sprintf("every %s in %s { %s }", v, own, fails), once: noneOnce}})
-		return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
 	}
 	return tpl{}, false
-}
-
-// walkedSide orders the references of CONTAINS ANY as its loop takes them:
-// the loop walks the elements of the side it returns first and looks each up
-// in the other. CONTAINS ANY holds where an element of one side equals one of
-// the other, so either order gives the same outcome. The walked side is R
-// where R alone differs per bulk item ([sharedLeft]): the value the items
-// share is then looked up by key rather than walked once per item.
-func walkedSide(L, R *side) (it, other *side) {
-	if sharedLeft(L, R) {
-		return R, L
-	}
-	return L, R
 }
 
 // matchRegex is the [policyir.Pattern.Anchored] of a MATCH pattern.
@@ -767,44 +696,8 @@ func scalarField(f string) string {
 // other, and the rows where they are not.
 func (b *tb) eqStructures(L, R *side) (dnf, dnf) {
 	c := pairCls(L, R)
-	bind := conj(L.bind(), R.bind())
-	lt, lf, ltOnce, lfOnce := b.eqAll(L, R)
-	rt, rf, rtOnce, rfOnce := b.eqAll(R, L)
-	t := conj(bind, clause{{cls: c, text: lt, fact: vfact(L), once: ltOnce}, {cls: c, text: rt, fact: vfact(R), once: rtOnce}})
-	return dnf{t}, dnf{
-		conj(bind, clause{{cls: c, text: lf, fact: vfact(L), once: lfOnce}}),
-		conj(bind, clause{{cls: c, text: rf, fact: vfact(R), once: rfOnce}}),
-	}
-}
-
-// eqAll returns t, the Rego text where each deep of the reference x has an
-// equal one in the reference y, and f, the text where one has none. Where x
-// is shared by the items of a bulk and y differs per item ([sharedLeft]), the
-// deeps of y are looked up in the eq_ids of x, which costs the item's list
-// rather than x per item; otherwise the deeps of x are walked. tOnce and fOnce
-// are the once forms of the walk where neither side differs per item
-// ([sharedWalk]), and empty otherwise.
-func (b *tb) eqAll(x, y *side) (t, f, tOnce, fOnce string) {
-	if sharedLeft(x, y) {
-		b.use(x, fieldEqIDs)
-		b.use(y, fieldEqAlts)
-		t, f, _, _ = lookupText(lookupEqAltsInEqIDs, lookupItem{text: y.field(fieldEqAlts)}, x.field(fieldEqIDs))
-		return t, f, "", ""
-	}
-	b.use(x, fieldEqAlts)
-	b.use(y, fieldEqIndex)
-	t, f, tOnce, fOnce = lookupText(lookupEqAltsInEqIndex, lookupItem{text: x.field(fieldEqAlts)}, y.field(fieldEqIndex))
-	return t, f, onceText(x, y, tOnce), onceText(x, y, fOnce)
-}
-
-// rightTest moves the reference of a test of refTest to the right: a test
-// of deepany or deepnone reads the alternatives of a literal and the index of
-// the reference.
-func rightTest(t *test) *test {
-	if t != nil {
-		t.rightRef, t.ref = t.ref, ""
-	}
-	return t
+	t, f := b.compare(compareEq, L, R, c)
+	return dnf{t}, dnf{f}
 }
 
 // pairTest is a test over two references.

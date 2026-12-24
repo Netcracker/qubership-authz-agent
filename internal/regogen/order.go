@@ -174,7 +174,7 @@ func (g *gen) childrenApply(n *node) dnf {
 	for _, kid := range n.kids {
 		var target dnf
 		for _, c := range g.boundOf(kid.tgt.notF(), true) {
-			target = append(target, slices.DeleteFunc(slices.Clone(c), g.passReader(c)))
+			target = append(target, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return g.exprReadsPass(e.text) }))
 		}
 		out = append(out, g.product(union(target), g.childrenApply(kid))...)
 	}

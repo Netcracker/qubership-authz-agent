@@ -67,7 +67,7 @@ func TestALazyPathIsBuiltOnceForTheQueriesOfARequest(t *testing.T) {
 					b = v
 				}
 			}
-			r, err := selectedPathRecord(b, k.path, k.read)
+			r, err := selectedPathRecord(&in.records.lists, b, k.path, k.read)
 			if err != nil {
 				t.Fatalf("selectedPathRecord: %v", err)
 			}

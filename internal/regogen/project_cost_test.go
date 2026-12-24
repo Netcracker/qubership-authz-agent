@@ -24,31 +24,9 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 )
 
-// A deep without texts, such as a string that is not a number, adds no group
-// of its own to an index: a list of 1024 such strings costs the index its
-// map and nothing per element.
-func TestADeepWithoutTextsAddsNoGroup(t *testing.T) {
-	ds := make([]deep, 1024)
-	for i := range ds {
-		ds[i] = deepOf(fmt.Sprintf("x%d", i), inputNumberValue)
-	}
-	allocs := testing.AllocsPerRun(5, func() {
-		ix := deepIndex{}
-		for _, d := range ds {
-			ix.add(d)
-		}
-	})
-	if perDeep := allocs / float64(len(ds)); perDeep > 1 {
-		t.Errorf("allocations per deep without texts = %.2f, want at most 1", perDeep)
-	}
-}
-
-// One check whose shared list sits on the left of IS SUBSET or == builds the
-// idIndex of that list, and one whose shared list sits on the right builds
-// its deepIndex. An element without numeric strings costs either index about
-// the same, so a list of 1200 such strings from a GENERAL PIP allocates at
-// most twice as many bytes on the left as on the right.
-func TestTheIdIndexOfAListCostsAboutItsDeepIndex(t *testing.T) {
+// A list of 1200 strings of a GENERAL PIP on the left of a comparison costs the
+// check at most twice as many bytes as on the right.
+func TestAListCostsACheckAboutTheSameOnEitherSideOfAComparison(t *testing.T) {
 	const n = 1200
 	for _, tc := range []struct{ left, right, elem, item string }{
 		{"subject.g IS SUBSET resource.a", "resource.a IS SUBSET subject.g", `"s%d"`, `["s1", "x"]`},

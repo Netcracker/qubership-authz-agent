@@ -36,7 +36,8 @@ import (
 // Resolved is the value of one operand on a request, as the specification's
 // Ctx.resolve gives it: a state and, in state VALUE, the value.
 type Resolved struct {
-	// The default fits the value limits but its subset index does not.
+	// The default fits the value limits but is too crowded for the left of
+	// IS SUBSET ([crowded]).
 	indexRefused bool
 	State        spectables.State
 	Value        jsonvalue.Value
@@ -152,9 +153,8 @@ func (s *Scope) drop(i int) {
 }
 
 // Record is the value record of a reference, as the module reads it.
-// ElementKeys, ElementOwnKeys, ElementStringKeys, TextKey, EqAlts, EqIndex,
-// ElementAlts, ElementIndex, SubsetIndex, EqIDs, and SubsetIDs are set only
-// where the module reads them ([Ref.read]).
+// ElementKeys, ElementStringKeys, TextKey, and List are set only where the
+// module reads them ([Ref.read]).
 type Record struct {
 	State string
 	Class string
@@ -168,8 +168,7 @@ type Record struct {
 	// ElementKeys holds the distinct match tokens of the non-null elements
 	// of a list or of a value read as a list of one. A list or object among
 	// them contributes its folded [legacyvalue.StructureText].
-	// ElementOwnKeys holds the distinct own tokens.
-	ElementKeys, ElementOwnKeys []string
+	ElementKeys []string
 	// ElementStringKeys holds the folded text of each string element of a
 	// list or of a value read as a list of one: the keys a list or an object
 	// on the left of IN is matched against by its TextKey. An element that is
@@ -186,18 +185,8 @@ type Record struct {
 	TextKey *string
 	// Length is the number of elements of a list, null elements included.
 	Length *int
-	// EqAlts and EqIndex are what == compares two lists or two objects by
-	// (eqElements): the deeps of the elements of a list, null included, or
-	// of an object as the one element, and their index.
-	EqAlts  []deep
-	EqIndex deepIndex
-	// ElementAlts and ElementIndex are what IN, CONTAINS, CONTAINS ANY, and IS
-	// SUBSET compare the elements of a list, or of a value read as a list of
-	// one, by when a list or an object takes part: two elements are equal
-	// exactly when a deep of one in ElementAlts is in the ElementIndex of the
-	// other (elementAlts, elementIndex).
-	ElementAlts  [][]deep
-	ElementIndex deepIndex
+	// List is the value as nc.list.compare reads it.
+	List *list
 	// Number is the number <, <=, >, and >= compare a string or a scalar by,
 	// nil for a value they read as no number.
 	Number *jsonvalue.Decimal
@@ -205,30 +194,22 @@ type Record struct {
 	// Infinity or -Infinity, which MATCH reads (matchBeyondDouble); nil for
 	// any other value.
 	BeyondDouble *string
-	// SubsetIndex is the index IS SUBSET compares the ElementAlts of its
-	// left operand with: the ElementIndex of the value without objects.
-	SubsetIndex deepIndex
-	// EqIDs and SubsetIDs are what == and IS SUBSET look the elements of
-	// the item's list up in where the list on the left is shared by the items
-	// of a bulk and the one on the right differs per item ([sharedLeft],
-	// eqIDs, subsetIDs).
-	EqIDs, SubsetIDs *idIndex
 	// TooBig is set where the value is over a limit of recordLimits
-	// ([overLimits]), or where SubsetIDs of a value that is one for every
-	// resource of the request is too big to look up in linear time
-	// ([idIndex.overShape]). The record then holds only its state and what
+	// ([overLimits]), or where it is on the left of IS SUBSET, compared with
+	// many values, and too many of its elements equal one ([crowded]). The
+	// record then holds only its state and what
 	// [Record.err] names. Where the request carries the value, the request
 	// fails with [Record.err]; any other value comes from a source, which then
 	// reads as failed ([sourceRecord], and [Input.ScopeFailed] for a pass of
 	// the permission scope).
 	TooBig bool
 	// tooBig tells [Record.err] what made a value TooBig: the limit of
-	// [overLimits] it is over, otherwise the value and the shape of its index
-	// that is too big.
+	// [overLimits] it is over, otherwise the value and the key too many of
+	// its elements share ([crowded]).
 	tooBig struct {
 		over  overLimit
 		value jsonvalue.Value
-		shape string
+		crowd elementKey
 	}
 	// outsideKind is the kind of an operand whose state lies outside the
 	// domain of the kind, or, for an operand of the request body, whose
@@ -240,7 +221,8 @@ type Record struct {
 
 // Input is the projection of a request into the input of a module.
 type Input struct {
-	// plain holds the usable records of sources whose subset index failed.
+	// plain holds the usable records of sources whose value only the left of
+	// IS SUBSET refuses.
 	plain  map[string]Record
 	module *Module
 	// Records holds the record of each reference by its ID, network PIPs
@@ -619,10 +601,23 @@ func checkValue(r *Ref, v Resolved) (Record, bool) {
 	if !inDomain(r, v.State) {
 		return Record{State: string(v.State), outsideKind: r.Kind}, false
 	}
+	return checkSize(r, v)
+}
+
+// checkSize applies the limits on the size of a value and on the elements
+// that one element equals ([maxLookup]).
+func checkSize(r *Ref, v Resolved) (Record, bool) {
 	if over := overLimits(v.Value, recordLimits); over != withinLimits {
 		big := Record{State: string(v.State), TooBig: true}
 		big.tooBig.over = over
 		return big, false
+	}
+	if r.read&fieldsKnown != 0 && r.reads(fieldSubsetLeft) {
+		if k, over := crowded(v.Value); over {
+			big := Record{State: string(v.State), TooBig: true}
+			big.tooBig.value, big.tooBig.crowd = v.Value, k
+			return big, false
+		}
 	}
 	return Record{}, true
 }
@@ -641,16 +636,6 @@ func record(r *Ref, v Resolved) Record {
 	if rec.State == string(spectables.StateValue) && resourceOperand(r) && len(r.domain.Classes) > 0 &&
 		!slices.Contains(r.domain.Classes, spectables.Class(rec.Class)) {
 		return Record{State: rec.State, Class: rec.Class, outsideKind: r.Kind}
-	}
-	// EqIDs file each element under its exact deep, which has no texts, so
-	// only SubsetIDs can be over the bound; a value per item is looked up
-	// by its own item and is never refused for its index
-	if r.reads(fieldSubsetIDs) && !perItem(r) {
-		if shape, over := rec.SubsetIDs.overShape(); over {
-			big := Record{State: rec.State, TooBig: true}
-			big.tooBig.value, big.tooBig.shape = v.Value, shape
-			return big
-		}
 	}
 	return rec
 }
@@ -684,7 +669,7 @@ func (rec Record) err(name string) error {
 	}
 	if rec.TooBig {
 		err := fmt.Errorf("the value of %s, whose elements %s compare equal to one value: %w",
-			name, namedElements(sharingShape(rec.tooBig.value, rec.tooBig.shape)), errIndexTooBig)
+			name, namedElements(crowd(rec.tooBig.value, rec.tooBig.crowd)), errIndexTooBig)
 		return &badrequest.Error{Message: err.Error(), Err: err}
 	}
 	return nil
@@ -729,17 +714,14 @@ type pathKey struct {
 // every path, so that nc.resource_path does not select a path again and
 // builds no record that evaluation does not reach. The module reads the
 // record of a path only where evaluation reaches it, so without the check an
-// alternative of an OR ahead of it would decide whether the request fails. A
-// path is a value per item, so no index of it is too big to look up.
+// alternative of an OR ahead of it would decide whether the request fails.
 func (in *Input) checkPaths(resource jsonvalue.Value) error {
 	for _, r := range in.refs {
 		if r.Path == "" {
 			continue
 		}
 		v := selection(resource, r.sel)
-		if over := overLimits(v.Value, recordLimits); over != withinLimits {
-			big := Record{State: string(v.State), TooBig: true}
-			big.tooBig.over = over
+		if big, ok := checkSize(r, v); !ok {
 			return big.err(r.ID)
 		}
 		if in.selections == nil {
@@ -805,13 +787,13 @@ func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
 	var rec Record
 	savePlain := func() {
 		plain := *r
-		plain.read &^= fieldBit(fieldSubsetIDs)
+		plain.read &^= fieldBit(fieldSubsetLeft)
 		if in.plain == nil {
 			in.plain = map[string]Record{}
 		}
 		in.plain[r.ID] = record(&plain, v)
 	}
-	if v.indexRefused && r.reads(fieldSubsetIDs) {
+	if v.indexRefused && r.reads(fieldSubsetLeft) {
 		savePlain()
 		v = Resolved{State: spectables.StateError}
 	}
@@ -864,12 +846,12 @@ func (in *Input) FailedSources() []string {
 // projection has not built it, as for a caller of [JSONPathRecord]. A
 // builtin's plain error leaves its call undefined, which a negation would
 // read as false, so a record that fails the request halts the evaluation.
-func pathRecord(r *Ref, name string, v Resolved) (*ast.Term, error) {
+func pathRecord(t *lists, r *Ref, name string, v Resolved) (*ast.Term, error) {
 	rec := record(r, v)
 	if err := rec.err(name); err != nil {
 		return nil, rego.NewHaltError(err)
 	}
-	return rec.term(), nil
+	return rec.term(t), nil
 }
 
 func buildRecord(r *Ref, v Resolved) Record {
@@ -880,14 +862,16 @@ func buildRecord(r *Ref, v Resolved) Record {
 		lv := legacyvalue.OfParts(v.Value, r.parts())
 		rec.elementKeys(r, v.Value, lv)
 		rec.HasNull = lv.State == legacyvalue.StateNullElement
-		rec.elements(r, v.Value)
-		rec.subset(r, v.Value)
+		rec.list(r, v.Value)
 		return rec
 	}
 	if v.State == spectables.StateScalarOdd {
 		// a number or a boolean GENERAL body: IS SUBSET reads it on the
 		// right as a list of one element
-		rec.subset(r, v.Value)
+		rec.list(r, v.Value)
+		if rec.List != nil {
+			rec.List.rightOnly = true
+		}
 		return rec
 	}
 	if v.State != spectables.StateValue {
@@ -895,10 +879,6 @@ func buildRecord(r *Ref, v Resolved) Record {
 	}
 	if v.Value == nil {
 		rec.Class = string(spectables.ClassNull)
-		// IS SUBSET reads null on the left as a list of one element that
-		// equals nothing
-		rec.elements(r, nil)
-		rec.subset(r, nil)
 		return rec
 	}
 	lv := legacyvalue.OfParts(v.Value, r.parts())
@@ -907,8 +887,7 @@ func buildRecord(r *Ref, v Resolved) Record {
 		cl = spectables.ClassPIPList
 	}
 	rec.Class = string(cl)
-	rec.elements(r, v.Value)
-	rec.subset(r, v.Value)
+	rec.list(r, v.Value)
 	switch cl {
 	case spectables.ClassString, spectables.ClassScalar:
 		t := scalarTokensOfRecord(v.Value, lv)
@@ -932,9 +911,6 @@ func buildRecord(r *Ref, v Resolved) Record {
 		if r.reads(fieldElementKeys) {
 			rec.ElementKeys = t.match()
 		}
-		if r.reads(fieldElementOwnKeys) {
-			rec.ElementOwnKeys = t.own()
-		}
 		if r.reads(fieldElementStringKeys) {
 			rec.ElementStringKeys = []string{}
 			if cl == spectables.ClassString {
@@ -952,12 +928,6 @@ func buildRecord(r *Ref, v Resolved) Record {
 				tk := legacyvalue.Fold(legacyvalue.StructureText(v.Value))
 				rec.TextKey = &tk
 			}
-		}
-		if r.reads(fieldEqAlts, fieldEqIndex) {
-			rec.EqAlts, rec.EqIndex = eqElements(v.Value, inputNumberValue)
-		}
-		if r.reads(fieldEqIDs) {
-			rec.EqIDs = eqIDs(v.Value, inputNumberValue)
 		}
 		if l, ok := v.Value.([]jsonvalue.Value); ok {
 			n := len(l)
@@ -979,8 +949,7 @@ func buildRecord(r *Ref, v Resolved) Record {
 // [literalSplit] does, where an input reads it as a double.
 func literalRecord(l *litVal) Record {
 	rec := Record{State: string(spectables.StateValue), Class: string(l.class), ElementKeys: l.keys,
-		ElementOwnKeys: l.own, Number: l.num, ElementAlts: l.alts, SubsetIndex: l.subsetIndex,
-		ElementIndex: elementIndex(l.value, literalNumberValue, true)}
+		Number: l.num, List: literalOf(l.value)}
 	if isScalar(l.class) {
 		t := scalarTokensOf(l.value, literalNumberValue)
 		rec.Key = &t.key
@@ -1005,11 +974,10 @@ func literalRecord(l *litVal) Record {
 	return rec
 }
 
-// elementKeys sets ElementKeys, ElementOwnKeys, and ElementStringKeys,
-// where the module reads them, for a list, an object, or a SINGLE_ODD value
+// elementKeys sets ElementKeys and ElementStringKeys, where the module reads them, for a list, an object, or a SINGLE_ODD value
 // v; lv is its record.
 func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record) {
-	if !r.reads(fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys) {
+	if !r.reads(fieldElementKeys, fieldElementStringKeys) {
 		return
 	}
 	l, ok := v.([]jsonvalue.Value)
@@ -1019,12 +987,9 @@ func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record)
 	if r.reads(fieldElementStringKeys) {
 		rec.ElementStringKeys = stringElementKeys(l, lv.Keys)
 	}
-	match, own := listTokens(l, lv.Keys)
+	match, _ := listTokens(l, lv.Keys)
 	if r.reads(fieldElementKeys) {
 		rec.ElementKeys = match
-	}
-	if r.reads(fieldElementOwnKeys) {
-		rec.ElementOwnKeys = own
 	}
 }
 
@@ -1046,23 +1011,14 @@ func stringElementKeys(l []jsonvalue.Value, keys []string) []string {
 	return out.keys
 }
 
-// subset sets SubsetIndex, where the module reads it.
-func (rec *Record) subset(r *Ref, v jsonvalue.Value) {
-	if r.reads(fieldSubsetIndex) {
-		rec.SubsetIndex = elementIndex(v, inputNumberValue, false)
-	}
-	if r.reads(fieldSubsetIDs) {
-		rec.SubsetIDs = subsetIDs(v, inputNumberValue)
-	}
-}
-
-// elements sets ElementAlts and ElementIndex, where the module reads them.
-func (rec *Record) elements(r *Ref, v jsonvalue.Value) {
-	if r.reads(fieldElementAlts) {
-		rec.ElementAlts = elementAlts(v, inputNumberValue)
-	}
-	if r.reads(fieldElementIndex) {
-		rec.ElementIndex = elementIndex(v, inputNumberValue, true)
+// list sets List, where the module reads it.
+func (rec *Record) list(r *Ref, v jsonvalue.Value) {
+	if r.reads(fieldList) {
+		rec.List = newList(v)
+		rec.List.item = !r.Pass && perItem(r)
+		if r.Pass {
+			rec.List.pass = jsonvalue.Encode(v)
+		}
 	}
 }
 
@@ -1135,14 +1091,15 @@ func Project(m *Module, req Request) (*Input, error) {
 			}
 		}
 		fields := emittedFields(refs)
-		charged := 0
+		charged, listed := 0, len(in.records.lists.all)
 		for i, values := range req.Scope.Passes {
-			pass, refused, err := projectPass(refs, fields, values)
+			before := in.records.lists.passCost
+			pass, refused, err := projectPass(&in.records.lists, refs, fields, values)
 			if err != nil {
 				return nil, fmt.Errorf("%w in pass %d", err, i)
 			}
 			if refused == nil {
-				cost := recordElement + termCost(pass)
+				cost := recordElement + termCost(pass) + in.records.lists.passCost - before
 				if req.Scope.admit(cost) {
 					charged += cost
 					in.Passes = append(in.Passes, pass)
@@ -1154,6 +1111,7 @@ func Project(m *Module, req Request) (*Input, error) {
 			req.Scope.giveBack(charged)
 			req.Scope.drop(i)
 			in.ScopeFailed, in.Passes = true, nil
+			in.records.lists.dropPasses(listed)
 			in.failSource(ScopePIP)
 			in.refused.add(ScopePIP, *refused)
 			break
@@ -1168,10 +1126,10 @@ func Project(m *Module, req Request) (*Input, error) {
 
 // projectPass emits each field once. Only the term survives the pass, so
 // the charge includes the field maps even when all their entries are absent.
-func projectPass(refs []*Ref, fields []string, values map[string]Resolved) (*ast.Term, *refusal, error) {
+func projectPass(t *lists, refs []*Ref, fields []string, values map[string]Resolved) (*ast.Term, *refusal, error) {
 	var err error
 	var refused *refusal
-	o := fieldMaps(refs, fields, func(r *Ref) (Record, bool) {
+	o := fieldMaps(t, refs, fields, func(r *Ref) (Record, bool) {
 		if err != nil || refused != nil {
 			return Record{}, false
 		}
@@ -1232,9 +1190,9 @@ func stringTerms(ss []string) []*ast.Term {
 	return ts
 }
 
-func (r Record) term() *ast.Term {
+func (r Record) term(t *lists) *ast.Term {
 	o := ast.NewObject()
-	r.fields(0, func(field string, value *ast.Term) { o.Insert(strTerm(field), value) })
+	r.fields(t, 0, func(field string, value *ast.Term) { o.Insert(strTerm(field), value) })
 	return ast.NewTerm(o)
 }
 
@@ -1251,7 +1209,7 @@ func (in *Input) Value() ast.Value {
 	if in.bulk != nil {
 		return in.bulk.value(in)
 	}
-	o := fieldMaps(in.refs, recordFields, func(r *Ref) (Record, bool) {
+	o := fieldMaps(&in.records.lists, in.refs, recordFields, func(r *Ref) (Record, bool) {
 		rec, ok := in.Records[r.ID]
 		return rec, ok && !r.Network && !r.Pass
 	})
@@ -1278,9 +1236,9 @@ func (in *Input) subjectMembers() [][2]*ast.Term {
 
 // fieldMaps returns the object of the maps named fields from a reference ID
 // to a field of its record, for each reference whose record rec gives.
-func fieldMaps(refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) ast.Object {
+func fieldMaps(t *lists, refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) ast.Object {
 	o := ast.NewObject()
-	for f, v := range fieldObjects(refs, fields, rec) {
+	for f, v := range fieldObjects(t, refs, fields, rec) {
 		o.Insert(strTerm(f), ast.NewTerm(v))
 	}
 	return o
@@ -1296,24 +1254,19 @@ const (
 	fieldValueKey          = "value_key"
 	fieldMatchKey          = "match_key"
 	fieldElementKeys       = "element_keys"
-	fieldElementOwnKeys    = "element_own_keys"
+	fieldList              = "list"
 	fieldElementStringKeys = "element_string_keys"
-	fieldText              = "text"
 	fieldSegments          = "segments"
 	fieldSegmentsFromEnd   = "segments_from_end"
 	fieldSegmentCount      = "segment_count"
 	fieldHasNull           = "has_null"
 	fieldTextKey           = "text_key"
-	fieldEqAlts            = "eq_alts"
-	fieldEqIndex           = "eq_index"
 	fieldLength            = "length"
-	fieldElementAlts       = "element_alts"
-	fieldElementIndex      = "element_index"
 	fieldNumber            = "number"
-	fieldSubsetIndex       = "subset_index"
 	fieldBeyondDouble      = "beyond_double"
-	fieldEqIDs             = "eq_ids"
-	fieldSubsetIDs         = "subset_ids"
+	// fieldSubsetLeft marks a list on the left of IS SUBSET that is compared
+	// with many others ([maxLookup]). No map holds it.
+	fieldSubsetLeft = "subset_left"
 )
 
 // The names of the members of the input besides the maps of [fieldMaps].
@@ -1334,11 +1287,10 @@ const (
 )
 
 // recordFields names the maps of [fieldMaps].
-var recordFields = []string{fieldState, fieldClass, fieldKey, fieldElementKeys, fieldText, fieldSegments,
-	fieldSegmentsFromEnd, fieldSegmentCount, fieldHasNull, fieldTextKey, fieldEqAlts, fieldLength,
-	fieldElementAlts, fieldElementIndex, fieldNumber, fieldSubsetIndex,
-	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldElementOwnKeys, fieldEqIndex, fieldEqIDs, fieldSubsetIDs,
-	fieldElementStringKeys}
+var recordFields = []string{fieldState, fieldClass, fieldKey, fieldElementKeys, fieldSegments,
+	fieldSegmentsFromEnd, fieldSegmentCount, fieldHasNull, fieldTextKey, fieldLength, fieldNumber,
+	fieldBeyondDouble, fieldValueKey, fieldMatchKey, fieldList, fieldElementStringKeys,
+	fieldSubsetLeft}
 
 // fieldSet holds names of recordFields, one bit each, and fieldsKnown.
 type fieldSet uint32
@@ -1413,14 +1365,14 @@ func (r *Ref) parts() legacyvalue.Parts {
 	if r.reads(fieldTextKey) {
 		p |= legacyvalue.PartKey
 	}
-	if r.reads(fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys) {
+	if r.reads(fieldElementKeys, fieldElementStringKeys) {
 		p |= legacyvalue.PartKeys
 	}
 	return p
 }
 
 // fieldObjects returns the maps of [fieldMaps] by their names.
-func fieldObjects(refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) map[string]ast.Object {
+func fieldObjects(t *lists, refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) map[string]ast.Object {
 	out := make(map[string]ast.Object, len(fields))
 	for _, f := range fields {
 		out[f] = ast.NewObject()
@@ -1428,7 +1380,7 @@ func fieldObjects(refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) m
 	for _, r := range refs {
 		if rec, ok := rec(r); ok {
 			id := strTerm(r.ID)
-			rec.fields(r.emit, func(f string, v *ast.Term) {
+			rec.fields(t, r.emit, func(f string, v *ast.Term) {
 				if o, ok := out[f]; ok {
 					o.Insert(id, v)
 				}
@@ -1455,7 +1407,7 @@ func emittedFields(refs []*Ref) []string {
 // fields calls put with each entry of the record that goes in a map of
 // [fieldMaps] that emit holds: the name of the map and the value to store
 // under the reference's ID.
-func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
+func (rec Record) fields(t *lists, emit fieldSet, put func(field string, v *ast.Term)) {
 	p := newTermPool()
 	if emit.has(fieldState) {
 		put(fieldState, strTerm(rec.State))
@@ -1475,14 +1427,11 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	if rec.ElementKeys != nil && emit.has(fieldElementKeys) {
 		put(fieldElementKeys, p.keysTerm(rec.ElementKeys))
 	}
-	if rec.ElementOwnKeys != nil && emit.has(fieldElementOwnKeys) {
-		put(fieldElementOwnKeys, p.keysTerm(rec.ElementOwnKeys))
+	if rec.List != nil && t != nil && emit.has(fieldList) {
+		put(fieldList, t.term(rec.List))
 	}
 	if rec.ElementStringKeys != nil && emit.has(fieldElementStringKeys) {
 		put(fieldElementStringKeys, p.keysTerm(rec.ElementStringKeys))
-	}
-	if rec.Text != nil && emit.has(fieldText) {
-		put(fieldText, strTerm(*rec.Text))
 	}
 	if rec.HasNull && emit.has(fieldHasNull) {
 		put(fieldHasNull, ast.BooleanTerm(true))
@@ -1490,37 +1439,14 @@ func (rec Record) fields(emit fieldSet, put func(field string, v *ast.Term)) {
 	if rec.TextKey != nil && emit.has(fieldTextKey) {
 		put(fieldTextKey, strTerm(*rec.TextKey))
 	}
-	if rec.EqAlts != nil {
-		if emit.has(fieldEqAlts) {
-			put(fieldEqAlts, p.deepsTerm(rec.EqAlts))
-		}
-		if emit.has(fieldEqIndex) {
-			put(fieldEqIndex, rec.EqIndex.termIn(p))
-		}
-	}
 	if rec.Length != nil && emit.has(fieldLength) {
 		put(fieldLength, p.int(*rec.Length))
-	}
-	if rec.ElementAlts != nil && emit.has(fieldElementAlts) {
-		put(fieldElementAlts, p.altsTerm(rec.ElementAlts))
-	}
-	if rec.ElementIndex != nil && emit.has(fieldElementIndex) {
-		put(fieldElementIndex, rec.ElementIndex.termIn(p))
 	}
 	if rec.Number != nil && emit.has(fieldNumber) {
 		put(fieldNumber, orderKey(*rec.Number))
 	}
 	if rec.BeyondDouble != nil && emit.has(fieldBeyondDouble) {
 		put(fieldBeyondDouble, strTerm(*rec.BeyondDouble))
-	}
-	if rec.SubsetIndex != nil && emit.has(fieldSubsetIndex) {
-		put(fieldSubsetIndex, rec.SubsetIndex.termIn(p))
-	}
-	if rec.EqIDs != nil && emit.has(fieldEqIDs) {
-		put(fieldEqIDs, rec.EqIDs.termIn(p))
-	}
-	if rec.SubsetIDs != nil && emit.has(fieldSubsetIDs) {
-		put(fieldSubsetIDs, rec.SubsetIDs.termIn(p))
 	}
 	if rec.Segments != nil {
 		if emit.has(fieldSegments) {

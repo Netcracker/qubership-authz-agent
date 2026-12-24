@@ -29,8 +29,8 @@ package regogen
 // ([failsWithTheScope]) under its set's target.
 //
 // The items of a bulk request share the passes. Where the set below an
-// iterate reads nothing that differs between the items and calls no source,
-// whether some pass gives the set an outcome is the same for every item, so
+// iterate reads nothing that differs between the items, whether some pass
+// gives the set an outcome is the same for every item, so
 // a bulk request decides it once ([Bulk.SharePasses]), at the first item
 // that reads it, and its items read the answer through nc.bulk.pass instead
 // of walking the passes. So does a search of the passes for a target unknown
@@ -88,7 +88,7 @@ func (g *gen) anyPass(n *node, f nodeFlag, negate bool) (dnf, error) {
 }
 
 // readsItem reports whether the subtree of n reads an operand that differs
-// between the items of a bulk request, or calls a source, so that a pass of
+// between the items of a bulk request ([gen.atomReadsItem]), so that a pass of
 // an iterate above it may give each item another outcome.
 func (n *node) readsItem() bool {
 	for _, c := range []*cond{n.tgt, n.cond} {
@@ -105,9 +105,9 @@ func (n *node) readsItem() bool {
 }
 
 // atomReadsItem reports whether a reads an operand that differs between the
-// items of a bulk request ([perItem]), or calls a source: a decision on the
-// resource, a PIP the module calls, or the entitlements service. An operand
-// with no reference yet counts as one that does.
+// items of a bulk request ([perItem]), as the answer of a PIP whose call reads
+// the item does, or is no comparison: a decision on another operation. An
+// operand with no reference yet counts as one that differs.
 func (g *gen) atomReadsItem(a policyir.Atom) bool {
 	switch a := a.(type) {
 	case policyir.Const, policyir.IsM2M:
@@ -132,7 +132,7 @@ func (g *gen) operandReadsItem(o policyir.Operand) bool {
 		return true
 	}
 	r, ok := g.refs[k]
-	return !ok || perItem(r) || r.Network || r.pip != nil || r.ent != nil
+	return !ok || perItem(r)
 }
 
 // sharedPassesOf returns the passes the items of a bulk request share in m,

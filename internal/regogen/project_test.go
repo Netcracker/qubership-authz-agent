@@ -66,51 +66,15 @@ func TestRecordReadsTheTextKey(t *testing.T) {
 // value gave a token of 98364 bytes.
 func TestAShapeGrowsByAFixedLengthPerLevelOfNesting(t *testing.T) {
 	value := `[[[[[[[[[[[[[[[["\""]]]]]]]]]]]]]]]]`
-	if shape := deepOf(decode(t, value), inputNumberValue).shape; len(shape) != 38 {
-		t.Errorf("deepOf(%s).shape is %d bytes, want 38: %.80q", value, len(shape), shape)
+	if shape := exactOf(decode(t, value), inputNumberValue); len(shape) != 38 {
+		t.Errorf("exactOf(%s) is %d bytes, want 38: %.80q", value, len(shape), shape)
 	}
 }
 
-// A shape that holds a deep without texts holds a deep equal to any deep of
-// the shape, whether the deep without texts came first or last, and adding a
-// deep with texts to one such shape leaves another one as it was.
-func TestAShapeWithADeepWithoutTextsHoldsEveryDeepOfIt(t *testing.T) {
-	plain := deepOf(jsonvalue.Number("1"), inputNumberValue)
-	spelled := deepOf("1", inputNumberValue)
-	other := deepOf("01", inputNumberValue)
-	if plain.shape != spelled.shape || plain.text != "" || spelled.text != "1" {
-		t.Fatalf("deeps of 1 and \"1\" = %v and %v, want one shape, texts for the second only", plain, spelled)
-	}
-	for name, order := range map[string][]deep{"without texts first": {plain, spelled},
-		"without texts last": {spelled, plain}} {
-		ix := deepIndex{}
-		alone := deepOf("x", inputNumberValue)
-		ix.add(alone)
-		for _, d := range order {
-			ix.add(d)
-		}
-		if !ix.has(other) {
-			t.Errorf("%s: has(%v) = false, want true", name, other)
-		}
-		if !ix.has(alone) {
-			t.Errorf("%s: index lost the unrelated deep %v", name, alone)
-		}
-	}
-	ix := deepIndex{}
-	ix.add(spelled)
-	if ix.has(other) {
-		t.Errorf("has(%v) of the index of \"1\" alone = true, want false", other)
-	}
-}
-
-// Two values are equal exactly when the deep of one is in the index of the
-// other. Two scalars compare by ADR-0083 R2 to R4, ignoring case and letting
-// a number equal a string of its value, and the relation is not transitive:
-// "5.0" equals 5 and 5 equals "5.00", while "5.0" and "5.00" differ. Two
-// lists or two objects compare exactly (R6): with case, and a number only
-// with a number. A string that holds a quote and a comma, or that spells the
-// shape of a list, stays apart from the lists it looks like.
-func TestADeepIsInTheIndexOfAnEqualValueOnly(t *testing.T) {
+// "5.0" equals 5 and 5 equals "5.00", while "5.0" and "5.00" differ. Two lists
+// or two objects are equal exactly: with case, and a number only with a number
+// (ADR-0083 R2 to R6).
+func TestTwoListsOfOneElementMeetOnlyWhereTheElementsAreEqual(t *testing.T) {
 	for _, tc := range []struct {
 		name, a, b string
 		want       bool
@@ -138,11 +102,9 @@ func TestADeepIsInTheIndexOfAnEqualValueOnly(t *testing.T) {
 		{"a boolean and its text in another case", `true`, "\"TRUE\"", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, b := deepOf(decode(t, tc.a), inputNumberValue), deepOf(decode(t, tc.b), inputNumberValue)
-			ix := deepIndex{}
-			ix.add(b)
-			if got := ix.has(a); got != tc.want {
-				t.Errorf("index of %s %+v has %s %+v = %v, want %v", tc.b, b, tc.a, a, got, tc.want)
+			a, b := newList(decode(t, "["+tc.a+"]")), newList(decode(t, "["+tc.b+"]"))
+			if got := compareKinds[compareAny](&lists{}, a, b); got != tc.want {
+				t.Errorf("CONTAINS ANY of [%s] and [%s] = %v, want %v", tc.a, tc.b, got, tc.want)
 			}
 		})
 	}
@@ -206,13 +168,8 @@ func TestARecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 			r := *m.Refs[i]
 			s := &side{ref: &r}
 			for f, has := range map[string][2]bool{fieldElementKeys: {rec.ElementKeys != nil, whole.ElementKeys != nil},
-				fieldTextKey: {rec.TextKey != nil, whole.TextKey != nil}, fieldEqAlts: {rec.EqAlts != nil, whole.EqAlts != nil},
-				fieldElementAlts:  {rec.ElementAlts != nil, whole.ElementAlts != nil},
-				fieldElementIndex: {rec.ElementIndex != nil, whole.ElementIndex != nil}} {
+				fieldTextKey: {rec.TextKey != nil, whole.TextKey != nil}, fieldList: {rec.List != nil, whole.List != nil}} {
 				reads := strings.Contains(m.Text, s.field(f))
-				if f == fieldEqAlts {
-					reads = reads || strings.Contains(m.Text, s.field(fieldEqIndex))
-				}
 				if has[0] != (reads && has[1]) {
 					t.Errorf("the module reads %s of %s: %v, the record of every field holds it: %v, "+
 						"the record holds it: %v", f, id, reads, has[1], has[0])
@@ -369,15 +326,10 @@ func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
 	}
 }
 
-// A list shared by the items of a bulk on the left of IS SUBSET is looked up
-// through its idIndex, which returns every id of a shape. A list of n
-// strings that spell 0 in different ways has one shape. Its
-// deepIndex is looked up in one probe while its idIndex returns n ids: 16
-// such strings are too big to look up, and 15 are not. From a token claim the
-// list fails the request with errIndexTooBig, and from a GENERAL PIP it reads
-// as the PIP failed, which a DENY rule turns into unknown. Under == the same
-// list is not too big, since == compares the elements of two lists exactly.
-func TestASharedListWhoseIdIndexIsTooBigFailsAsItsValue(t *testing.T) {
+// The strings all spell 0, so one value equals each of them. From a token claim
+// the list over the limit fails the request with errIndexTooBig, and from a
+// GENERAL PIP it reads as the PIP failed, which a DENY rule turns into unknown.
+func TestASharedListOfSixteenSpellingsFailsOnlyOnTheLeftOfIsSubset(t *testing.T) {
 	spellings := func(n int) Resolved {
 		elems := make([]string, n)
 		for i := range elems {

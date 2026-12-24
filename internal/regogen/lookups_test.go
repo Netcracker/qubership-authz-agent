@@ -27,8 +27,8 @@ import (
 
 // lookupPair is a lookup as a module's text shows it: the field whose value is
 // looked up, "" for a literal, the field of the index it is looked up in, and
-// how the text looks it up: a membership "in", a "call" of deep_hit or
-// deep_ids, or a "key" the index is read at.
+// how the text looks it up: a membership "in", or "unread" for a read that
+// [moduleLookups] takes for no lookup.
 type lookupPair struct{ item, index, how string }
 
 func (p lookupPair) String() string {
@@ -53,11 +53,7 @@ var (
 	fieldRef = regexp.MustCompile(fieldRefPattern)
 	// binding matches a loop, some x in v or every x in v, and the
 	// membership x in v, which looks x up where it is not a loop.
-	binding = regexp.MustCompile(`(\b(?:some|every)\s+(?:\w+,\s*)?)?` + valuePattern + ` in ` + valuePattern)
-	// deepCall matches a call that looks a deep up in an index.
-	deepCall = regexp.MustCompile(`\b(?:` + deepHitName + `|` + deepIDsName + `)\((\w+), (` + fieldRefPattern + `)\)`)
-	// subscript matches a field read at a key, which looks the key up.
-	subscript   = regexp.MustCompile(`(` + fieldRefPattern + `)\[("|\w+\])`)
+	binding     = regexp.MustCompile(`(\b(?:some|every)\s+(?:\w+,\s*)?)?` + valuePattern + ` in ` + valuePattern)
 	compareCall = regexp.MustCompile(regexp.QuoteMeta(ListCompareDecl.Name) + `\([^\n]*?\)`)
 	// referenceKey matches the text before the key that names a reference.
 	referenceKey = regexp.MustCompile(`\b(?:input|p)\.\w+\[$`)
@@ -69,9 +65,7 @@ type lookupSite struct{ index, line string }
 
 // moduleLookups returns the lookups the text of a module holds, each with the
 // places that hold it. It reads every comparison of a value with a field of a
-// record that is not a loop over it: x in <field>, deep_hit(a, <field>),
-// deep_ids(a, <field>), and <field>[key]. A key of 0 reads the count of an
-// idIndex and is not a lookup. A variable stands for the field its loop walks
+// record that is not a loop over it, x in <field>. A variable stands for the field its loop walks
 // on the same line or, failing that, anywhere in the text; a loop over a
 // literal stands for a literal. The calls of nc.list.compare are left out:
 // compareKinds holds their kinds. Comments, and string literals other than
@@ -95,8 +89,8 @@ func moduleLookups(text string) map[lookupPair][]lookupSite {
 	out := map[lookupPair][]lookupSite{}
 	for _, line := range lines {
 		local := loops(line)
-		// read counts the reads of each index field on the line that a lookup,
-		// a loop, or the count of an idIndex accounts for.
+		// read counts the reads of each index field on the line that a lookup
+		// or a loop accounts for.
 		read := map[string]int{}
 		item := func(v string) (string, bool) {
 			for range 4 {
@@ -132,19 +126,6 @@ func moduleLookups(text string) map[lookupPair][]lookupSite {
 				read[refField(m[3])]++
 			case m[1] == "" && fieldRef.MatchString(m[3]):
 				add(m[2], m[3], "in")
-			}
-		}
-		for _, m := range deepCall.FindAllStringSubmatch(line, -1) {
-			add(m[1], m[2], "call")
-		}
-		for _, m := range subscript.FindAllStringSubmatch(line, -1) {
-			switch key := m[4]; key {
-			case `"`:
-				add(`""`, m[1], "key")
-			case "0]":
-				read[refField(m[1])]++
-			default:
-				add(strings.TrimSuffix(key, "]"), m[1], "key")
 			}
 		}
 		for _, ref := range fieldRef.FindAllString(line, -1) {
@@ -228,7 +209,7 @@ func refField(ref string) string {
 }
 
 // tableLookups returns the rows of lookups by the lookup a module's text
-// shows for each: the form of the row rendered for a sample item, a literal
+// shows for each: the text of the row for a sample item, a literal
 // or p_s.<item>, and the index p_t.<index>, as moduleLookups reads it. It
 // fails the test on a row that renders no lookup or more than one, and on two
 // rows that render the same one.
@@ -237,11 +218,11 @@ func tableLookups(t *testing.T) map[lookupPair]string {
 	out := map[lookupPair]string{}
 	for _, name := range slices.Sorted(maps.Keys(lookups)) {
 		l := lookups[name]
-		x := lookupItem{text: `"x"`, alts: [][]deep{{{shape: "[]"}}}}
+		x := `"x"`
 		if l.item != "" {
-			x = lookupItem{text: "p_s." + l.item}
+			x = "p_s." + l.item
 		}
-		holds, fails := l.form(x, "p_t."+l.index)
+		holds, fails := lookupText(name, x, "p_t."+l.index)
 		var keys []lookupPair
 		for p := range moduleLookups(holds + "\n" + fails) {
 			keys = append(keys, p)
@@ -304,33 +285,21 @@ func TestModuleLookupsReadsEachFormOfLookup(t *testing.T) {
 		{"a field", `	input.key["resource.a"] in p_subject_g.element_keys`, []lookupPair{{"key", "element_keys", "in"}}},
 		{"a negated field", `	not input.text_key["resource.a"] in input.element_string_keys["subject.g"]`,
 			[]lookupPair{{"text_key", "element_string_keys", "in"}}},
-		{"a variable of another line", "\tsome x_g_a in input.element_own_keys[\"resource.a\"]\n\tx_g_a in p_subject_g.element_keys",
-			[]lookupPair{{"element_own_keys", "element_keys", "in"}}},
-		{"a deep hit", `	count([a | some d in input.element_alts["resource.a"]; some a in d; deep_hit(a, p_subject_g.element_index)]) > 0`,
-			[]lookupPair{{"element_alts", "element_index", "call"}}},
-		{"a deep hit of a literal", `	every d in [[["\"x\"", []]]] { some a in d; deep_hit(a, p_subject_g.subset_index) }`,
-			[]lookupPair{{"", "subset_index", "call"}}},
-		{"deep ids", `	count({i | some a in input.eq_alts["resource.a"]; some i in deep_ids(a, p_subject_g.eq_ids)}) == p_subject_g.eq_ids[0]`,
-			[]lookupPair{{"eq_alts", "eq_ids", "call"}}},
-		{"a shape", `	p_subject_g.element_index["[]"]`, []lookupPair{{"", "element_index", "key"}}},
-		{"shapes", `	count([s | some s in {"[]", "{}"}; p_subject_g.element_index[s]]) > 0`,
-			[]lookupPair{{"", "element_index", "key"}}},
-		{"a loop and a class", `	some x in input.element_alts["resource.a"]; p_subject_g.class in {"list"}`, nil},
-		{"a call of nc.list.compare", `	nc.list.compare("any", p_subject_g.element_own_keys, p_subject_h.element_keys)`, nil},
+		{"a variable of another line", "\tsome x_g_a in input.element_string_keys[\"resource.a\"]\n\tx_g_a in p_subject_g.element_keys",
+			[]lookupPair{{"element_string_keys", "element_keys", "in"}}},
+		{"a loop and a class", `	some x in input.element_string_keys["resource.a"]; p_subject_g.class in {"list"}`, nil},
+		{"a call of nc.list.compare", `	nc.list.compare("any", p_subject_g.element_keys, p_subject_h.element_keys)`, nil},
 		{"a field of a pass", `	input.key["resource.a"] in p.element_keys["subject.permissionScope.domain"]`,
 			[]lookupPair{{"key", "element_keys", "in"}}},
-		{"a deep of a pass", `	count([a | some d in p.element_alts["subject.permissionScope.domain"]; some a in d; deep_hit(a, input.element_index["resource.a"])]) > 0`,
-			[]lookupPair{{"element_alts", "element_index", "call"}}},
 		{"a class of a pass", `	p.class["subject.permissionScope.domain"] in {"list", "string"}`, nil},
-		{"an index read by a call no row renders", `	object.get(p_subject_g.element_index, "[]", []) != []`,
-			[]lookupPair{{"?", "element_index", "unread"}}},
-		{"a loop over an index and its count", "\tsome k in p_subject_g.element_keys\n\tp_subject_g.eq_ids[0] > 0", nil},
-		{"lookup text in the key of a reference", `	p.state["subject.permissionScope.domain.p_subject_h.element_index[1] (x) in y"] == "SCOPE_OUTSIDE"`, nil},
-		{"lookup text in a literal, a shape, and a comment",
-			"\t\"p_subject_h.element_index[q]\" in p_subject_g.element_keys\n" +
-				"\tp_subject_g.element_index[\"t:\\\"p_subject_h.element_index[q]\\\"\"]\n" +
-				"# rule: pip(\"subject.g\") CONTAINS \"p_subject_h.element_index[q]\" -> U",
-			[]lookupPair{{"", "element_keys", "in"}, {"", "element_index", "key"}}},
+		{"an index read by a call no row renders", `	object.union(p_subject_g.element_keys, {"x"}) != set()`,
+			[]lookupPair{{"?", "element_keys", "unread"}}},
+		{"a loop over an index", "\tsome k in p_subject_g.element_keys", nil},
+		{"lookup text in the key of a reference", `	p.state["subject.permissionScope.domain.p_subject_h.element_keys[1] (x) in y"] == "SCOPE_OUTSIDE"`, nil},
+		{"lookup text in a literal and a comment",
+			"\t\"x in p_subject_h.element_keys\" in p_subject_g.element_keys\n" +
+				"# rule: pip(\"subject.g\") CONTAINS \"x in p_subject_h.element_keys\" -> U",
+			[]lookupPair{{"", "element_keys", "in"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := moduleLookups(c.text)

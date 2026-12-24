@@ -43,7 +43,6 @@ func TestMembershipKeysPreserveTheListTheyIndex(t *testing.T) {
 		got, want []string
 	}{
 		{"match", r.ElementKeys, []string{"read", "1", "N1", "01", "S1"}},
-		{"own", r.ElementOwnKeys, []string{"read", "1", "S1", "01", "N1"}},
 		{"string", r.ElementStringKeys, []string{"read", "1", "01"}},
 	} {
 		if !slices.Equal(tc.got, tc.want) {

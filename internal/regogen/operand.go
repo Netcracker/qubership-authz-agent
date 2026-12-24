@@ -75,6 +75,9 @@ type Ref struct {
 	pip     *policyir.PIP
 	pipPath string
 	plan    *callPlan
+	// itemCall is set where nc.pip.record builds the record of a PIP whose
+	// call reads the resource ([pipReadsItem]) from its options.
+	itemCall bool
 	// ent is the operand of subject.entitledResources whose record the
 	// function ent_<Var> of the module returns.
 	ent *policyir.Entitled
@@ -110,12 +113,6 @@ type litVal struct {
 	text      string // the text of a string literal
 	// num is the number <, <=, >, and >= read the literal as, nil for none.
 	num *jsonvalue.Decimal
-	// subsetIndex is the index of the elements of a literal on the right of
-	// IS SUBSET.
-	subsetIndex deepIndex
-	// alts are the deeps of the literal's items, or of the literal as the
-	// one item, as IN, CONTAINS, and CONTAINS ANY compare them (elementAlts).
-	alts [][]deep
 	// value is the literal's value.
 	value jsonvalue.Value
 }
@@ -279,8 +276,6 @@ func literalSplit(o policyir.Operand, split func(raw string) ([]jsonvalue.Value,
 	case policyir.Number:
 		l.num = literalNumber(o.Text)
 	}
-	l.subsetIndex = elementIndex(v, literalNumberValue, false)
-	l.alts = elementAlts(v, literalNumberValue)
 	switch kind {
 	case spectables.KindLitStr:
 		l.class = spectables.ClassString

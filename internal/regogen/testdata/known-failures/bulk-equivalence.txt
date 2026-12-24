@@ -10,7 +10,6 @@ order/DENY on the whole resource, beside a policy that cannot apply	an input bui
 order/ALLOW on a path whose text ends another path, compared with a literal, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
 order/DENY on a path whose text ends another path, compared with a literal, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
 order/ALLOW on a path whose text ends another path, compared with an attribute, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
-order/DENY on a path whose text ends another path, compared with an attribute, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
 records/an empty list	only an object and a list that is not empty share their records between the operations of an entry
 records/a string	only an object and a list that is not empty share their records between the operations of an entry
 records/a number	only an object and a list that is not empty share their records between the operations of an entry
@@ -18,6 +17,5 @@ records/a null	only an object and a list that is not empty share their records b
 records/no resource	only an object and a list that is not empty share their records between the operations of an entry
 records/an object of which one operation reads one attribute more	operations share the records of a resource only where they read the same operands of it
 records/the resource type	each operation builds the record of the type that its entry holds once
-records/a header beside one whose subset index one operation needs	the projection without the failed index builds the terms of every shared record again
 type cost/checking the operations	each operation folds the case of the text of the type
 type cost/building their inputs	each operation reads and indexes the text of the type

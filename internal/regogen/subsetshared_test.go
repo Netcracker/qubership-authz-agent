@@ -25,22 +25,20 @@ import (
 	"authz-agent/internal/regobuiltins"
 )
 
-// IS SUBSET, CONTAINS ANY, and == of two GENERAL PIPs that the items of a
-// bulk share, and IS SUBSET of one such PIP and a literal, go through
-// nc.list.compare, and the same comparison with a PIP whose call reads the
-// item's resource on the left walks that PIP's list. Both PIPs read the same
-// answers, so the two decide alike for every pair of answers: lists of three
-// consecutive elements of indexElements, which together hold every element,
-// lists drawn at random, and the states of a PIP that failed, answered null, or answered an
-// empty list. Each module decides every pair before the other one starts, so
-// that evalRule prepares each once.
-func TestASharedPairOfPIPListsDecidesAsTheWalk(t *testing.T) {
+// The answer of a PIP whose call reads the item's resource is compared as that of
+// one the items share: the two PIPs give every pair of the same answers one
+// decision. The answers are lists of three consecutive elements of
+// comparedElements, which together hold every element, lists drawn at random,
+// and the states of a PIP that failed, answered null, or answered an empty list.
+// Each module decides every pair before the other one starts, so that evalRule
+// prepares each once.
+func TestAPIPPerItemIsComparedAsAPIPTheItemsShare(t *testing.T) {
 	const pips = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"},
 		{"name": "subject.h", "pipType": "GENERAL", "url": "http://h"},
 		{"name": "subject.r", "pipType": "GENERAL", "url": "http://r", "requestAttributes": {"id": "${resource.id}"}}`
 	var answers []Resolved
-	for i := 0; i < len(indexElements); i += 3 {
-		l := decode(t, "["+strings.Join(indexElements[i:min(i+3, len(indexElements))], ", ")+"]")
+	for i := 0; i < len(comparedElements); i += 3 {
+		l := decode(t, "["+strings.Join(comparedElements[i:min(i+3, len(comparedElements))], ", ")+"]")
 		answers = append(answers, Resolved{State: "VALUE", Value: l, PIPList: true})
 	}
 	for _, l := range randomLists(t, 40) {
@@ -62,12 +60,7 @@ func TestASharedPairOfPIPListsDecidesAsTheWalk(t *testing.T) {
 				}
 				return m
 			}
-			shared, walked := generate("subject.g"), generate("subject.r")
-			if !strings.Contains(shared.Text, ListCompareDecl.Name+"(") || strings.Contains(walked.Text, ListCompareDecl.Name+"(") {
-				t.Fatalf("%s calls %s in the module of two shared PIPs: %v, of a PIP per item: %v, want true and false",
-					op, ListCompareDecl.Name, strings.Contains(shared.Text, ListCompareDecl.Name+"("),
-					strings.Contains(walked.Text, ListCompareDecl.Name+"("))
-			}
+			shared, perItem := generate("subject.g"), generate("subject.r")
 			decide := func(m *Module, left string) []any {
 				var out []any
 				for _, l := range answers {
@@ -78,11 +71,11 @@ func TestASharedPairOfPIPListsDecidesAsTheWalk(t *testing.T) {
 				}
 				return out
 			}
-			gots, wants := decide(shared, `["subj","g"]`), decide(walked, `["subj","r"]`)
+			gots, wants := decide(shared, `["subj","g"]`), decide(perItem, `["subj","r"]`)
 			for i, l := range answers {
 				for j, r := range answers {
 					if got, want := gots[i*len(answers)+j], wants[i*len(answers)+j]; got != want {
-						t.Errorf("decision(subject.g %s) with g = %s, h = %s is %v through nc.list.compare, %v through the walk",
+						t.Errorf("decision(subject.g %s) with g = %s, h = %s is %v for a shared g, %v for a g per item",
 							op, resolvedText(l), resolvedText(r), got, want)
 					}
 				}

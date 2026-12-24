@@ -74,6 +74,11 @@ func TestTheRecordsOfTheScopePassesCountOnceAgainstTheMemoryOfTheRequest(t *test
 			cost := 0
 			passes := input.Value().(ast.Object).Get(strTerm(memberScopePasses)).Value.(*ast.Array)
 			passes.Foreach(func(p *ast.Term) { cost += 64 + termCost(p) })
+			for _, l := range input.records.lists.all {
+				if l.pass != "" {
+					cost += l.cost() + len(l.pass)
+				}
+			}
 			// each pass after the first is built from the memory the pass
 			// before it gave back
 			need := cost - (passes.Len()-1)*req.Scope.passCost
@@ -250,7 +255,7 @@ func TestScopePassesKeepOnlyTheMapsAComparisonReads(t *testing.T) {
 	keys := []string{}
 	pass.Value.(ast.Object).Foreach(func(k, v *ast.Term) { keys = append(keys, string(k.Value.(ast.String))) })
 	slices.Sort(keys)
-	if !slices.Equal(keys, []string{"class", "element_index", "element_keys", "state"}) {
+	if !slices.Equal(keys, []string{"class", "list", "state"}) {
 		t.Errorf("fields of scope pass = %q, want only the maps read by CONTAINS ANY", keys)
 	}
 }

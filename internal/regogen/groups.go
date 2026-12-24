@@ -36,20 +36,14 @@ type test struct {
 	// rightRef is the reference on the right of a comparison of two
 	// references, empty for a comparison with a literal.
 	rightRef string
-	// field and rightField name the list of the record of ref and of rightRef
-	// that has, nothas, none, overlap, and disjoint read: element_keys when
-	// empty, or element_own_keys. For a test of a scalar they name its field:
-	// key when empty, or value_key or match_key.
+	// field and rightField name the scalar field of the record of ref and of
+	// rightRef that a test of a scalar reads: key when empty, or value_key or
+	// match_key.
 	field, rightField string
 	// num is the literal number rel compares with.
 	num *jsonvalue.Decimal
-	// alts are the deeps of the items of a literal that deepany, deepnone,
-	// and the tests of IS SUBSET read, where ref is empty: they read the
-	// ElementAlts of ref otherwise.
-	alts [][]deep
-	// index is the index of a literal on the right of IS SUBSET, where
-	// rightRef is empty: it reads the SubsetIndex of rightRef otherwise.
-	index deepIndex
+	// lits are the literal sides of a list comparison.
+	lits [2][]jsonvalue.Value
 	// rx is the regular expression of MATCH that match and nomatch test
 	// the text of ref against.
 	rx *regexp.Regexp
@@ -78,9 +72,8 @@ type Group struct {
 // (noteqref), joins no group and is answered by its rails.
 var groupTests = map[string]bool{"m2m": true, "noop": true, "has": true, "nothas": true, "eq": true,
 	"ne": true, "in": true, "notin": true, "none": true, "rel": true, "relref": true, "nonum": true,
-	"match": true, "nomatch": true, "subset": true, "unmatched": true, "nonempty": true, "emptyleft": true,
-	"state": true, "cls": true, "clsin": true, "eqref": true, "neref": true, "inref": true, "notinref": true,
-	"overlap": true, "deepany": true, "deepnone": true, "disjoint": true}
+	"match": true, "nomatch": true, "list": true, "nolist": true,
+	"state": true, "cls": true, "clsin": true, "eqref": true, "neref": true, "inref": true, "notinref": true}
 
 // subjectClauses returns the tests of every clause of d, and false when an
 // expression has none or has one that [test.holds] does not answer
@@ -455,6 +448,8 @@ type groupEval struct {
 	cands   [][]int
 	filed   []int
 	touched []int
+	// lists is the table of [groupEval.table].
+	lists *lists
 }
 
 // file adds to cands the clauses filed under the input's keys of slot, once
@@ -477,7 +472,7 @@ func (e *groupEval) file(slot int) {
 	if s.refIndex < 0 {
 		keys = e.in.FoldedRoles
 	} else if r, ok := e.rec(s.refIndex); ok {
-		keys = r.list(s.field)
+		keys = r.ElementKeys
 	}
 	for _, v := range keys {
 		add(v)
@@ -485,7 +480,7 @@ func (e *groupEval) file(slot int) {
 }
 
 func (e *groupEval) release(ix *groupIndex) {
-	e.in, e.ix = nil, nil
+	e.in, e.ix, e.lists = nil, nil, nil
 	clear(e.seen)
 	clear(e.factors)
 	clear(e.recs)
@@ -539,14 +534,12 @@ func listSlot(refIndex int, field string) int {
 	switch {
 	case refIndex < 0:
 		return 0
-	case field == fieldElementOwnKeys:
-		return slotsPerRef*refIndex + 2
 	}
 	return slotsPerRef*refIndex + 1
 }
 
 // slotsPerRef is the number of lists of a record listSlot numbers.
-const slotsPerRef = 2
+const slotsPerRef = 1
 
 func (e *groupEval) groupHolds(fs []int) bool {
 	for _, f := range fs {
@@ -601,11 +594,11 @@ func (t *test) holds(e *groupEval) bool {
 	if t.ref == memberFoldedRoles {
 		keys = e.in.FoldedRoles
 	} else if r, ok := e.rec(t.refIndex); ok {
-		keys, k, st, cl, num, text = r.list(t.field), r.scalar(t.field), r.State, r.Class, r.Number, r.Text
+		keys, k, st, cl, num, text = r.ElementKeys, r.scalar(t.field), r.State, r.Class, r.Number, r.Text
 	}
 	right := func() ([]string, *string) {
 		if r, ok := e.rec(t.rightRefIndex); ok {
-			return r.list(t.rightField), r.scalar(t.rightField)
+			return r.ElementKeys, r.scalar(t.rightField)
 		}
 		return nil, nil
 	}
@@ -638,8 +631,8 @@ func (t *test) holds(e *groupEval) bool {
 		return text != nil && t.rx.MatchString(*text)
 	case "nomatch":
 		return text == nil || !t.rx.MatchString(*text)
-	case "subset", "unmatched", "nonempty", "emptyleft":
-		return t.subsetHolds(e)
+	case "list", "nolist":
+		return t.listHolds(e)
 	case "state":
 		return st == t.val
 	case "cls":
@@ -658,43 +651,8 @@ func (t *test) holds(e *groupEval) bool {
 		default:
 			return k == nil || rightKeys == nil || !e.contains(t.rightSlot, rightKeys, *k)
 		}
-	case "overlap":
-		rightKeys, _ := right()
-		return keys != nil && rightKeys != nil && slices.ContainsFunc(keys, func(x string) bool { return e.contains(t.rightSlot, rightKeys, x) })
-	case "deepany", "deepnone":
-		return t.deepHolds(e)
-	case "disjoint":
-		rightKeys, _ := right()
-		return keys != nil && !(rightKeys != nil && slices.ContainsFunc(keys, func(x string) bool { return e.contains(t.rightSlot, rightKeys, x) }))
 	}
 	panic("unknown test " + t.kind)
-}
-
-// list returns the list field f of the record: ElementKeys when f is empty,
-// or ElementOwnKeys for element_own_keys.
-func (r Record) list(f string) []string {
-	if f == fieldElementOwnKeys {
-		return r.ElementOwnKeys
-	}
-	return r.ElementKeys
-}
-
-// deepHolds answers deepany and deepnone as their Rego rows do: a missing
-// field fails both.
-func (t *test) deepHolds(e *groupEval) bool {
-	alts := t.alts
-	if t.ref != "" {
-		r, ok := e.rec(t.refIndex)
-		if !ok || r.ElementAlts == nil {
-			return false
-		}
-		alts = r.ElementAlts
-	}
-	r, ok := e.rec(t.rightRefIndex)
-	if !ok || r.ElementIndex == nil {
-		return false
-	}
-	return deepAny(alts, r.ElementIndex) == (t.kind == "deepany")
 }
 
 // scalar returns the scalar field f of the record: Key when f is empty,

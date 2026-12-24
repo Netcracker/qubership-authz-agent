@@ -2,4 +2,3 @@
 # (bulkequivalence_test.go). Each line: the group and the name of the subtest, a tab, and what is wrong.
 refusal/the one type of a v2 body	the text of the 400 names entry 0, though the body holds the type beside its entries
 type/the entries of a v2 body	each entry decodes the type of the body into a string of its own
-memory/two types that read one answer alike, beside a type that reads another answer in more ways	the two items build and charge the record of subject.g twice, since the key of a record depends on whether the policies of the item read any source in fewer ways than the module

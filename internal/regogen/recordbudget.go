@@ -29,7 +29,7 @@ import (
 // to sourceRecord. The final charge still uses termCost.
 func cannotFitRecord(ctx context.Context, r *Ref, v Resolved) bool {
 	l, ok := v.Value.([]jsonvalue.Value)
-	if !ok || len(l) == 0 || v.State != spectables.StateValue || r.reads(fieldSubsetIDs) {
+	if !ok || len(l) == 0 || v.State != spectables.StateValue || r.reads(fieldSubsetLeft) {
 		return false
 	}
 	left, ok := regobuiltins.RemainingAnswerBudget(ctx)
@@ -66,26 +66,15 @@ func cannotFitRecord(ctx context.Context, r *Ref, v Resolved) bool {
 
 type stringListSize struct{ count, bytes int }
 
-// stringListFloor counts only distinct terms and the slots holding them.
-// The exact shape starts with s:, a string alias with x:, and a scalar
-// deep has either a t: shape or a numeric spelling. These strings cannot
-// coincide. Membership sets can reuse them, so only count their slots.
+// stringListFloor counts for the list field each distinct string and three of
+// the slots [elementCost] charges it for, and for a set of keys the slots
+// alone, since keys can share their texts with other fields.
 func stringListFloor(r *Ref, exact, folded stringListSize, textBytes int) int {
 	cost := 0
-	const pair = recordScalar + 2*recordElement
-	if r.reads(fieldEqAlts, fieldEqIndex) {
-		// eqElements builds both the array and the index.
-		cost += exact.count*(2*recordElement+pair+recordScalar) + exact.bytes
+	if r.reads(fieldList) {
+		cost += exact.count*3*recordElement + exact.bytes
 	}
-	if r.reads(fieldElementAlts) {
-		// One single-key array and one deep per distinct folded string.
-		cost += folded.count*(recordElement+recordScalar+recordElement+pair+recordScalar) + folded.bytes
-	}
-	if r.reads(fieldElementIndex, fieldSubsetIndex) {
-		// Both indexes use the same x: alias, one entry in each.
-		cost += folded.count*recordScalar + folded.bytes
-	}
-	for _, field := range []string{fieldElementIndex, fieldSubsetIndex, fieldElementKeys, fieldElementOwnKeys, fieldElementStringKeys} {
+	for _, field := range []string{fieldElementKeys, fieldElementStringKeys} {
 		if r.reads(field) {
 			cost += folded.count * recordElement
 		}

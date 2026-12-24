@@ -251,7 +251,7 @@ func TestTheItemsThatShareARefusedRecordCountItsRefusalOnceForEachCall(t *testin
 // outcome ok. This holds for the items of a bulk request and for single
 // inputs ([Project]) under one cache of calls.
 func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
-	keys := make([]string, 5000)
+	keys := make([]string, 4000)
 	for i := range keys {
 		keys[i] = fmt.Sprintf(`"k%06d"`, i)
 	}
@@ -271,7 +271,7 @@ func TestARecordPastTheMemoryOfTheRequestFailsItsSource(t *testing.T) {
 			h.Log = regobuiltins.NewPIPLog(warnCounter{&warned})
 			ctx := h.Context(regobuiltins.WithCalls(context.Background()))
 			denied := -1
-			for i := range 40 {
+			for i := range 400 {
 				body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": "r%d", "b": "r%d"}}`, i, i)
 				if !tc.eval(t, pq, b, ctx, body) {
 					denied = i
@@ -461,7 +461,7 @@ func TestItemsThatMissOneKeyAtOnceGetTheRecordWhereOneCopyFits(t *testing.T) {
 	// the limit of internal/regobuiltins.maxRequestDecoded
 	const limit = 128 << 20
 	value := Record{State: string(spectables.StateValue)}
-	cost := termCost(value.term())
+	cost := recordCost(value)
 	for range 50 {
 		pipLog := regobuiltins.NewPIPLog(nil)
 		ctx := (&regobuiltins.HTTP{Token: own, Log: pipLog}).Context(regobuiltins.WithCalls(context.Background()))

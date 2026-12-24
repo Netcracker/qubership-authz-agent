@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen/spectables"
@@ -52,6 +53,19 @@ type leafRails struct {
 	// there; it is false for any other leaf.
 	undecided bool
 	unknown   dnf
+	// noValue is set where a comparison of lists may leave the leaf on no
+	// rail ([gen.maybeNoValue]).
+	noValue bool
+}
+
+// comparesLists reports whether a rail of the leaf calls nc.list.compare.
+func (l leafRails) comparesLists() bool {
+	calls := func(d dnf) bool {
+		return slices.ContainsFunc(d, func(c clause) bool {
+			return slices.ContainsFunc(c, func(e expr) bool { return strings.HasPrefix(e.text, ListCompareDecl.Name+"(") })
+		})
+	}
+	return calls(l.t) || calls(l.f)
 }
 
 type point struct {
@@ -414,13 +428,6 @@ func (g *gen) compare(c policyir.Compare, ctx spectables.Context) (leafRails, er
 		g.reportLeaf(leafText(), reportCells(L, R, lps, rps, cells, templates))
 	}
 	rails.subjectOnly = sideSubjectOnly(L) && (R == nil || sideSubjectOnly(R))
-	// a walk over values the items of a bulk share is answered once per
-	// request: by the subject groups where they answer the leaf, by its once
-	// form otherwise. The groups never answer the failed rail.
-	if !g.opt.Groups || !rails.grouped() {
-		rails.t, rails.f = answerOnce(rails.t), answerOnce(rails.f)
-	}
-	rails.failed = answerOnce(rails.failed)
 	return rails, nil
 }
 
@@ -611,7 +618,7 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	lp, rp = odd(lp), odd(rp)
 	if (op == spectables.OpIsSubset || op == spectables.OpIsNotSubset) && rp.st == spectables.StateScalarOdd {
 		// a number or a boolean GENERAL body (SCALAR_ODD) is a scalar on
-		// the right of IS SUBSET, and its record carries the subset index
+		// the right of IS SUBSET, and its record carries the list
 		oddR, rp = true, point{spectables.StateValue, spectables.ClassScalar}
 	}
 	// a PIP list on the right of CONTAINS or NOT CONTAINS whose cell compares
@@ -752,16 +759,17 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 	// of s whose record carries the fields they read, with the other side at
 	// its point: the rows [gen.cellTemplate] builds there, value rules
 	// included. A SINGLE_ODD record carries element_keys,
-	// element_own_keys, and element_string_keys too, so a row that reads
-	// them keeps its check where the domain has that state.
+	// element_string_keys, and list too, and a SCALAR_ODD one list, so a row
+	// that reads them keeps its check where the domain has that state.
 	same := func(s *side, isLeft bool) bool {
 		if s == nil || s.ref == nil {
 			return true
 		}
 		fields := tp.fields[s]
 		if len(fields) == 0 || fields["guard"] ||
-			(fields[fieldElementKeys] || fields[fieldElementOwnKeys] || fields[fieldElementStringKeys]) &&
-				slices.Contains(s.ref.domain.States, spectables.StateSingleOdd) {
+			(fields[fieldElementKeys] || fields[fieldElementStringKeys] || fields[fieldList]) &&
+				slices.Contains(s.ref.domain.States, spectables.StateSingleOdd) ||
+			fields[fieldList] && slices.Contains(s.ref.domain.States, spectables.StateScalarOdd) {
 			return false
 		}
 		classes := tp.fieldClasses(s)

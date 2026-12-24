@@ -14,10 +14,10 @@ the result, the calls to sources, and the amount of data prepared for that reque
 bulk, and filter requests. When applicability is uncertain, keep the dependencies and check the values before
 evaluation, whichever order the alternatives of an OR appear in.
 
-The indexes of a record (`internal/regogen`) take every string, integer, and deep they hold from the record's
-`termPool`, so a text that several indexes hold is one term, not a copy per index. Read through every field, the
-record of a list of short strings keeps over 100 times the list's bytes in heap, and a copy per index multiplies that.
-`TestTheFieldsOfARecordHoldEachTextInOneTerm` fails when an index builds its own term for a text another one holds.
+The fields of a record (`internal/regogen`) take every string and integer they hold from the record's `termPool`, so a
+text that several fields hold is one term, not a copy per field. Read through every field, the record of a list of
+short strings keeps over 20 times the list's bytes in heap, and a copy per field multiplies that.
+`TestTheFieldsOfARecordHoldEachTextInOneTerm` fails when a field builds its own term for a text another one holds.
 
 The Limits section of `components/authz-agent/README.md` lists every limit a client or an operator meets. A new limit is a named constant whose doc comment ends with the sentence `The Limits section of components/authz-agent/README.md lists this limit.`, and a row in one of the tables in that section names the constant and its value. `go test .` at the module root fails when the two disagree.
 It also fails when a constant named `max…`, `Max…`, or `Default…Timeout` has neither the sentence nor an entry with its reason in `notListed` of `limits_test.go`.

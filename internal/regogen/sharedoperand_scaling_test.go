@@ -32,19 +32,14 @@ import (
 )
 
 // A list comparison whose one side is a list the items of a bulk share costs
-// the bulk its items plus the list, whatever it is compared with and
-// whichever operator compares it: no item walks the shared list. Two shared
-// lists are compared by nc.list.compare, and the cases run each kind of
-// compareKinds, as such and negated, with the growing list both walked and
-// looked up, but for the kinds walkedOnly exempts from the lookup; the test
-// fails on a combination no case runs. A call counts where the bulk decided
-// it, not where the module merely holds it: a call guarded by a length of at
-// most one never runs on a list that grows. The cases over resource.a or a
-// literal compare the growing list with a value the item looks up in the
-// shared list's index, and the module of some case, or of a condition in
-// textOnly, looks each row of lookups up in an index of the growing list; the
-// test fails naming a row no module does. A lookup counts where the module
-// text holds it, since an item's lookup leaves no trace in the bulk. Each
+// the bulk its items plus the list, whatever it is compared with and whichever
+// operator compares it. The modules of the cases call each kind of
+// compareKinds, as such and negated, with the growing list on either side; the
+// test fails on a combination no module calls. A growing list on the right of
+// == or != makes both false by its length, before the call. The cases over resource.a or a literal compare the
+// growing list with a value of the item or of the module, and the module of
+// some case, or of a condition in textOnly, looks each row of lookups up in an
+// index of the growing list; the test fails naming a row no module does. Each
 // item evaluates the true rail, in allow, and the false rail, in maybe. The
 // source of a list decides no cost here:
 // TestNoModuleWalksAListTheItemsOfABulkShare checks every source by the text
@@ -55,7 +50,7 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 	// is negated. resource.a holds gn, the element a walk of the growing list
 	// meets last, so a comparison with it holds; where resourceList is set,
 	// it holds x0 and x1 instead. elem writes an element as a string, or as a
-	// list of one string, which takes the deep walk.
+	// list of one string.
 	cases := []struct {
 		cond, shared, elem string
 		other              int
@@ -78,6 +73,8 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 		{"subject.h IS NOT SUBSET subject.g", "subject.g", `"%s"`, 1, false, true},
 		{"subject.roles == subject.permissions", "subject.roles", `"%s"`, 1, false, false},
 		{"subject.roles != subject.permissions", "subject.roles", `"%s"`, 1, false, true},
+		{"subject.permissions == subject.roles", "subject.roles", `"%s"`, 1, false, false},
+		{"subject.permissions != subject.roles", "subject.roles", `"%s"`, 1, false, false},
 		{"subject.g CONTAINS resource.a", "subject.g", `"%s"`, 1, false, true},
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, false, true},
 		{"resource.a IN subject.g", "subject.g", `"%s"`, 1, true, false},
@@ -87,8 +84,7 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 	}
 	// textOnly are the conditions whose lookups into the growing list run
 	// only where it holds one element, so no bulk measures them; their
-	// modules count toward the lookups alone. A literal is looked up in an
-	// element_index by its shape or by its deeps only under SINGLE_ODD.
+	// modules count toward the lookups alone.
 	textOnly := []string{"subject.g CONTAINS 'zz'", "subject.g CONTAINS '1.0'"}
 	looked := map[lookupPair]bool{}
 	lookUp := func(cond, shared string) *Module {
@@ -118,16 +114,8 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 			name += "/resource list"
 		}
 		t.Run(name, func(t *testing.T) {
-			negated := comparePolarities(t, m.Text+"\n"+m.DecisionText)
-			for p := range checkSharedListGrowth(t, m, c.shared, c.elem, c.other, c.resourceList, c.allowed) {
-				neg, ok := negated[p.kind]
-				if !ok {
-					t.Fatalf("the bulk ran %s of kind %q, and no call of it in the module text was recognized",
-						ListCompareDecl.Name, p.kind)
-				}
-				p.negated = neg
-				ran[p] = true
-			}
+			checkSharedListGrowth(t, m, c.shared, c.elem, c.other, c.resourceList, c.allowed)
+			maps.Copy(ran, comparisonsWith(m.Text+"\n"+m.DecisionText, c.shared))
 			done++
 		})
 	}
@@ -136,12 +124,9 @@ func TestBulkCostOfAComparisonWithASharedListIsLinear(t *testing.T) {
 	}
 	for _, kind := range slices.Sorted(maps.Keys(compareKinds)) {
 		for _, negated := range []bool{false, true} {
-			for _, walked := range []bool{true, false} {
-				if _, ok := walkedOnly[kind]; ok && !walked {
-					continue
-				}
-				if p := (comparePath{kind, negated, walked}); !ran[p] {
-					t.Errorf("%s is run by no case", p)
+			for _, right := range []bool{false, true} {
+				if p := (comparePath{kind, negated, right}); !ran[p] {
+					t.Errorf("%s is called by the module of no case", p)
 				}
 			}
 		}
@@ -165,23 +150,12 @@ func readsList(ref, name string) bool {
 		strings.HasSuffix(ref, `["`+referenceName(name)+`"]`)
 }
 
-// walkedOnly holds the kinds no case runs looking up a list that grows, and
-// why.
-var walkedOnly = map[string]string{
-	compareEq: "A module decides == of two lists only where its right side holds at most one element. " +
-		"The second call looks the left side up, and it runs only where the first one holds, that is, " +
-		"where every element of the left side equals that one element. The left side's index then grows " +
-		"only with distinct spellings of one value, such as \"1.0\" and \"1.00\", and their bytes grow " +
-		"faster than their number.",
-}
-
-// comparePath is a way the generator compares two lists the items of a bulk
-// share: the kind of nc.list.compare, whether the call is negated, and
-// whether the growing list is the field the call walks or the one it looks
-// up.
+// comparePath is a way a module compares a list the items of a bulk share: the
+// kind of nc.list.compare, whether the call is negated, and whether the list is
+// on its right.
 type comparePath struct {
-	kind            string
-	negated, walked bool
+	kind           string
+	negated, right bool
 }
 
 func (p comparePath) String() string {
@@ -189,32 +163,24 @@ func (p comparePath) String() string {
 	if p.negated {
 		s += " negated"
 	}
-	if p.walked {
-		return s + " walking the growing list"
+	if p.right {
+		return s + " with the growing list on the right"
 	}
-	return s + " looking up the growing list"
+	return s + " with the growing list on the left"
 }
 
-// comparePolarities returns whether each kind of nc.list.compare that text
-// calls is negated, as regoCompare and regoNotCompare write it. It fails the
-// test on a kind compareKinds does not hold, and on a kind called both ways,
-// since the bulk does not tell which of the two ran.
-func comparePolarities(t *testing.T, text string) map[string]bool {
-	t.Helper()
-	call := regoCompare("KIND", "X", "Y")
-	negation := strings.TrimPrefix(regoNotCompare("KIND", "X", "Y"), call)
-	prefix := call[:strings.Index(call, `"KIND"`)]
-	re := regexp.MustCompile(`(?m)` + regexp.QuoteMeta(prefix) + `"(\w+)", [^\n]*?\)(` + regexp.QuoteMeta(negation) + `)?$`)
-	out := map[string]bool{}
-	for _, m := range re.FindAllStringSubmatch(text, -1) {
-		kind, negated := m[1], m[2] != ""
-		if _, ok := compareKinds[kind]; !ok {
-			t.Errorf("a module calls %s of kind %q, which compareKinds does not hold", ListCompareDecl.Name, kind)
+// comparisonsWith returns the ways the calls of nc.list.compare in text compare
+// the list name.
+func comparisonsWith(text, name string) map[comparePath]bool {
+	call := regexp.MustCompile(regexp.QuoteMeta(ListCompareDecl.Name) +
+		`\("(\w+)", (` + fieldRefPattern + `|\[.*?\]), (` + fieldRefPattern + `|\[.*?\])\)( == false)?`)
+	out := map[comparePath]bool{}
+	for _, m := range call.FindAllStringSubmatch(text, -1) {
+		for i, side := range []string{m[2], m[5]} {
+			if readsList(maskStrings(side), name) {
+				out[comparePath{m[1], m[8] != "", i == 1}] = true
+			}
 		}
-		if was, ok := out[kind]; ok && was != negated {
-			t.Fatalf("the module calls %s of kind %q both as such and negated", ListCompareDecl.Name, kind)
-		}
-		out[kind] = negated
 	}
 	return out
 }
@@ -224,11 +190,8 @@ func comparePolarities(t *testing.T, text string) map[string]bool {
 // resource attribute a the elements elem of x0 and x1 where resourceList
 // holds, else the scalar gn, and every other list the elements elem of the
 // first other of x0 and x1. allowed is the answer allow must give for every
-// item. It returns the calls of nc.list.compare the bulk of the largest n
-// decided, by kind and by whether they walked a field whose text is longer
-// than n bytes or looked one up; negated is left false.
-func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other int, resourceList, allowed bool,
-) map[comparePath]bool {
+// item.
+func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other int, resourceList, allowed bool) {
 	allow, maybe := prepareModule(t, m)
 	list := func(prefix string, n int) string {
 		elems := make([]string, n)
@@ -238,8 +201,6 @@ func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other i
 		return "[" + strings.Join(elems, ", ") + "]"
 	}
 	rest := list("x", other)
-	var last *Bulk
-	var lastN int
 	checkGrowth(t, 512, 3, requestBudget, true, func(n int) func() {
 		values := map[string]Resolved{}
 		answers := &hostAnswers{answers: map[string]fixedAnswer{"r": {http.StatusOK, rest}}, hits: map[string]int{}}
@@ -272,9 +233,6 @@ func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other i
 			if err != nil {
 				t.Fatalf("NewBulk: %v", err)
 			}
-			if n >= lastN {
-				last, lastN = bulk, n
-			}
 			for i, b := range bodies {
 				in := bulkItem(t, bulk, b)
 				rs, err := allow.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
@@ -290,19 +248,6 @@ func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other i
 			}
 		}
 	})
-	ran := map[comparePath]bool{}
-	if last == nil {
-		return ran
-	}
-	for k := range last.compared {
-		if len(k.x.String()) > lastN {
-			ran[comparePath{kind: k.kind, walked: true}] = true
-		}
-		if len(k.y.String()) > lastN {
-			ran[comparePath{kind: k.kind}] = true
-		}
-	}
-	return ran
 }
 
 // A bulk request builds the request of a PIP whose call reads only the
