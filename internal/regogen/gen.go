@@ -392,8 +392,10 @@ type gen struct {
 	failedDenialMemo map[*node]bool
 	denyMemo         map[denyKey]dnf
 	flagItemMemo     map[flagItemKey]bool
-	// passReads memoizes [gen.exprReadsPass] by the text of an expression.
-	passReads map[string]bool
+	// textReads memoizes [gen.readsOf] by the text of an expression, and
+	// written holds the text of each expression a module holds ([gen.write]).
+	textReads map[string]exprReads
+	written   map[string]bool
 	// passRules memoizes [gen.ruleReadsPass]
 	passRules map[string]bool
 
@@ -2860,27 +2862,7 @@ func (g *gen) ruleReadsPass(name string) bool {
 }
 
 // exprReadsPass reports whether the expression text reads the variable p.
-func (g *gen) exprReadsPass(text string) bool {
-	if r, ok := g.passReads[text]; ok {
-		return r
-	}
-	// every expression the generator writes parses; one that did not would
-	// be read as reading the pass, so its rule would keep the parameter p
-	// and its status would be answered once per pass, as the same answer
-	reads := true
-	if x, err := ast.ParseExpr(text); err == nil {
-		reads = false
-		ast.WalkVars(x, func(v ast.Var) bool {
-			reads = reads || v == passVar
-			return reads
-		})
-	}
-	if g.passReads == nil {
-		g.passReads = map[string]bool{}
-	}
-	g.passReads[text] = reads
-	return reads
-}
+func (g *gen) exprReadsPass(text string) bool { return g.readsOf(text).pass }
 
 // passVar is the variable that holds the pass of an iterate in a rule that
 // reads it.
@@ -2896,7 +2878,7 @@ func (g *gen) clauseText(name string, c clause) string {
 	var b strings.Builder
 	b.WriteString(name + " if {\n")
 	for _, e := range g.ordered(c) {
-		b.WriteString("\t" + e.text)
+		g.write(&b, e)
 		if e.cell != "" {
 			b.WriteString(" # " + commentLine(e.cell))
 		}
@@ -2904,6 +2886,17 @@ func (g *gen) clauseText(name string, c clause) string {
 	}
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// write writes the expression e of a clause of a module to b. A generator
+// writes every expression of its module with write, since the input of the
+// module holds only the fields that these expressions read ([gen.selectReads]).
+func (g *gen) write(b *strings.Builder, e expr) {
+	b.WriteString("\t" + e.text)
+	if g.written == nil {
+		g.written = map[string]bool{}
+	}
+	g.written[e.text] = true
 }
 
 // module writes the text of a module in package pkg and returns it with its

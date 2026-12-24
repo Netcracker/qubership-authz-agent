@@ -17,6 +17,8 @@ package regogen
 import (
 	"slices"
 
+	"github.com/open-policy-agent/opa/v1/ast"
+
 	"authz-agent/internal/policyir"
 )
 
@@ -55,12 +57,74 @@ func (f refFields) add(from refFields) {
 	}
 }
 
+// exprReads is what an expression of a module reads.
+type exprReads struct {
+	// pass is set where the expression reads the variable p.
+	pass bool
+	// fields are the fields of the records in the input or in p.
+	fields []fieldReads
+	// sharedPass is the rule that a call of nc.bulk.pass names, empty for any
+	// other expression.
+	sharedPass string
+}
+
+// readsOf returns what the expression text reads, as a parse of it finds: a
+// string of a policy inside the expression reads nothing, whatever it spells.
+func (g *gen) readsOf(text string) exprReads {
+	if r, ok := g.textReads[text]; ok {
+		return r
+	}
+	x, err := ast.ParseExpr(text)
+	// no module that holds an expression that does not parse compiles
+	r := exprReads{pass: err != nil}
+	if err == nil {
+		r = readsOfExpr(x)
+	}
+	if g.textReads == nil {
+		g.textReads = map[string]exprReads{}
+	}
+	g.textReads[text] = r
+	return r
+}
+
+func readsOfExpr(x *ast.Expr) exprReads {
+	var out exprReads
+	ast.WalkVars(x, func(v ast.Var) bool {
+		out.pass = out.pass || v == passVar
+		return out.pass
+	})
+	if x.IsCall() && x.Operator().String() == BulkPassDecl.Name {
+		name, _ := x.Operand(0).Value.(ast.String)
+		out.sharedPass = string(name)
+	}
+	ast.WalkRefs(x, func(r ast.Ref) bool {
+		if len(r) < 3 || !r[0].Equal(ast.InputRootDocument) && r[0].Value.Compare(passVar) != 0 {
+			return false
+		}
+		field, _ := r[1].Value.(ast.String)
+		id, ok := r[2].Value.(ast.String)
+		if i := slices.Index(recordFields, string(field)); ok && i >= 0 {
+			out.fields = append(out.fields, fieldReads{string(id), 1 << i})
+		}
+		return false
+	})
+	return out
+}
+
+// refsByID returns the references of the module by their IDs.
+func (g *gen) refsByID() map[string]*Ref {
+	out := make(map[string]*Ref, len(g.refList))
+	for _, r := range g.refList {
+		out[r.ID] = r
+	}
+	return out
+}
+
 // railReads finds the fields of the records in the input that the rails of a
 // condition read, directly and through the rules that conditions share.
 type railReads struct {
 	g          *gen
-	byIndex    map[string]*Ref
-	texts      map[string]refFields
+	byID       map[string]*Ref
 	rules      map[string]refFields
 	conditions map[*policyir.Condition]refFields
 	// all holds the fields that the conditions of the module read.
@@ -68,11 +132,8 @@ type railReads struct {
 }
 
 func newRailReads(g *gen) *railReads {
-	x := &railReads{g: g, byIndex: map[string]*Ref{}, texts: map[string]refFields{}, rules: map[string]refFields{},
+	x := &railReads{g: g, byID: g.refsByID(), rules: map[string]refFields{},
 		conditions: map[*policyir.Condition]refFields{}, all: refFields{}}
-	for _, r := range g.refList {
-		x.byIndex[refIndex(r.ID)] = r
-	}
 	for c, rails := range g.taken {
 		read := refFields{}
 		for _, d := range rails {
@@ -88,7 +149,9 @@ func (x *railReads) clauses(d dnf) refFields {
 	out := refFields{}
 	for _, c := range d {
 		for _, e := range c {
-			out.add(x.text(e.text))
+			for _, f := range x.g.readsOf(e.text).fields {
+				out[x.byID[f.ref]] |= f.fields
+			}
 			if e.rule != "" && x.g.shared[e.rule] {
 				out.add(x.rule(e.rule))
 			}
@@ -103,23 +166,5 @@ func (x *railReads) rule(name string) refFields {
 		f = x.clauses(x.g.rules[name])
 		x.rules[name] = f
 	}
-	return f
-}
-
-func (x *railReads) text(s string) refFields {
-	f, ok := x.texts[s]
-	if ok {
-		return f
-	}
-	for _, m := range fieldReadRE.FindAllStringSubmatch(s, -1) {
-		i := slices.Index(recordFields, m[1])
-		if r := x.byIndex[m[2]]; i >= 0 && r != nil {
-			if f == nil {
-				f = refFields{}
-			}
-			f[r] |= 1 << i
-		}
-	}
-	x.texts[s] = f
 	return f
 }

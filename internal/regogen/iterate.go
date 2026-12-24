@@ -38,8 +38,6 @@ package regogen
 // ([gen.passRule]).
 
 import (
-	"strings"
-
 	"authz-agent/internal/policyir"
 )
 
@@ -136,26 +134,19 @@ func (g *gen) operandReadsItem(o policyir.Operand) bool {
 }
 
 // sharedPassesOf returns the passes the items of a bulk request share in m,
-// or nil where m has none: the rules whose call of nc.bulk.pass m's text or
-// decision text holds. A rule the generator built but no emitted rule reads
+// or nil where m has none: the rules whose call of nc.bulk.pass an expression
+// of m holds. A rule the generator built but no emitted rule reads
 // is left out, so two modules of the same text share the same passes. The
 // query reads the decision module where m has one, which holds every rule of
 // the module and more, and the module otherwise.
 func (g *gen) sharedPassesOf(m *Module) *sharedPasses {
 	called := map[string]bool{}
-	for _, text := range []string{m.Text, m.DecisionText} {
-		for rest := text; ; {
-			_, after, ok := strings.Cut(rest, BulkPassDecl.Name+"(")
-			if !ok {
-				break
-			}
-			call, tail, _ := strings.Cut(after, ")")
-			called[call], rest = true, tail
-		}
+	for text := range g.written {
+		called[g.readsOf(text).sharedPass] = true
 	}
 	var names []string
 	for _, n := range g.sharedPasses {
-		if called[lit(n)] {
+		if called[n] {
 			names = append(names, n)
 		}
 	}

@@ -440,10 +440,18 @@ func (b *readSetBuilder) build(m *Module) *readSet {
 }
 
 // selectReads sets which operands, and which fields of their records, the
-// requests of m read, once m holds its text. tops are the top-level nodes of
-// the tree.
+// requests of m read, once every expression of m is written ([gen.write]).
+// tops are the top-level nodes of the tree.
 func (g *gen) selectReads(m *Module, tops []*node) {
-	markEmitted(g.refList, m.Text, m.DecisionText)
+	byID := g.refsByID()
+	for _, r := range g.refList {
+		r.emit = fieldsKnown
+	}
+	for text := range g.written {
+		for _, f := range g.readsOf(text).fields {
+			byID[f.ref].emit |= f.fields
+		}
+	}
 	for i, r := range m.Refs {
 		m.Refs[i] = r.whole()
 	}

@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1372,37 +1371,6 @@ func (fs fieldSet) has(f ...string) bool {
 	return false
 }
 
-// fieldReadRE matches a read of a record field in the text of a module:
-// input.<field> or p.<field>, the record of a pass value, then the index of
-// the reference where the text names one.
-var fieldReadRE = regexp.MustCompile(`\b(?:input|p)\.([a-z][a-z0-9_]*)(\.[A-Za-z_][A-Za-z0-9_]*|\["(?:[^"\\]|\\.)*"\])?`)
-
-// markEmitted sets the emit of each reference to the fields that texts read
-// of its record. A field read with no index, of whichever reference, is set
-// for every reference.
-func markEmitted(refs []*Ref, texts ...string) {
-	byIndex := make(map[string]*Ref, len(refs))
-	for _, r := range refs {
-		r.emit = fieldsKnown
-		byIndex[refIndex(r.ID)] = r
-	}
-	for _, text := range texts {
-		for _, m := range fieldReadRE.FindAllStringSubmatch(text, -1) {
-			i := slices.Index(recordFields, m[1])
-			if i < 0 {
-				continue
-			}
-			if m[2] == "" {
-				for _, r := range refs {
-					r.emit |= 1 << i
-				}
-			} else if r, ok := byIndex[m[2]]; ok {
-				r.emit |= 1 << i
-			}
-		}
-	}
-}
-
 // fieldObjects returns the maps of [fieldMaps] by their names.
 func fieldObjects(t *lists, refs []Read, fields []string, rec func(Read) (Record, bool)) map[string]ast.Object {
 	out := make(map[string]ast.Object, len(fields))
@@ -1423,9 +1391,7 @@ func fieldObjects(t *lists, refs []Read, fields []string, rec func(Read) (Record
 }
 
 // emittedFields returns the names of recordFields that the module reads of
-// at least one of refs ([markEmitted]). A field the module reads with no
-// index is emitted for every reference, so the module finds every entry of
-// refs it reads in the map of such a field.
+// at least one of refs ([Read.input]).
 func emittedFields(refs []Read) []string {
 	var out []string
 	for _, f := range recordFields {

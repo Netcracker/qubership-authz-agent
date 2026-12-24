@@ -386,7 +386,8 @@ func (fg *filterGen) module(pkg string, perPass map[string]bool) string {
 			}
 			b.WriteString("\n" + text + " if {\n")
 			for _, e := range g.ordered(c) {
-				b.WriteString("\t" + e.text + "\n")
+				g.write(&b, e)
+				b.WriteString("\n")
 			}
 			if len(c) == 0 {
 				b.WriteString("\ttrue\n")

@@ -211,30 +211,24 @@ func TestTheInputCarriesTheFieldsTheTextReads(t *testing.T) {
 	}
 }
 
-// markEmitted sets each field the text reads of the reference it reads it
-// of, and no other: every field name, has_null and segment_count among them, after input
-// and after p, the record of a pass value, with the index of a name that is
-// an identifier and of one that is not. A field read with no index is set
-// for every reference.
-func TestMarkEmittedSetsTheFieldsTheTextReads(t *testing.T) {
-	x, ab := &Ref{ID: "x"}, &Ref{ID: "a.b<"}
-	for _, f := range recordFields {
-		for _, text := range []string{
-			"input." + f + refIndex(x.ID) + " == 1\n  not input.state" + refIndex(ab.ID),
-			"some p in input.scope_passes\n  p." + f + refIndex(x.ID) + "[0]\n  p.state" + refIndex(ab.ID),
+func TestAnExpressionReadsTheFieldsItRefersTo(t *testing.T) {
+	for i, f := range recordFields {
+		for _, tc := range []struct {
+			text string
+			want []fieldReads
+		}{
+			{"input." + f + refIndex("x") + " == 1", []fieldReads{{"x", 1 << i}}},
+			{"p." + f + refIndex("a.b<") + "[_] == input.state.x",
+				[]fieldReads{{"a.b<", 1 << i}, {"x", fieldBit(fieldState)}}},
+			{`startswith(input.key.x, "input.` + f + `.x p.` + f + `")`, []fieldReads{{"x", fieldBit(fieldKey)}}},
+			{"data." + f + ".x == q." + f + ".x", nil},
 		} {
-			markEmitted([]*Ref{x, ab}, text)
-			if want := fieldsKnown | fieldBit(f); x.emit != want {
-				t.Errorf("%q: emit of x %b, want %b", text, x.emit, want)
-			}
-			if want := fieldsKnown | fieldBit(fieldState); ab.emit != want {
-				t.Errorf("%q: emit of %s %b, want %b", text, ab.ID, ab.emit, want)
+			got := (&gen{}).readsOf(tc.text).fields
+			slices.SortFunc(got, func(a, b fieldReads) int { return strings.Compare(a.ref, b.ref) })
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("the fields that %s reads: %v, want %v", tc.text, got, tc.want)
 			}
 		}
-	}
-	markEmitted([]*Ref{x, ab}, "count(input.element_keys) > 0")
-	if want := fieldsKnown | fieldBit(fieldElementKeys); x.emit != want || ab.emit != want {
-		t.Errorf("input.element_keys with no index: emit %b and %b, want %b for both", x.emit, ab.emit, want)
 	}
 }
 
