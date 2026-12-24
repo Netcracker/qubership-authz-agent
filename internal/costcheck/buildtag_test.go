@@ -34,7 +34,8 @@ import (
 // the whole process spends, by import path and function name. The check also
 // reports time.Now().Sub, the written-out form of time.Since. It reads syntax
 // without types, so the Sub of a time.Now value stored in a variable is not
-// reported.
+// reported. A call into package time inside a function literal passed to
+// synctest.Test is not reported either: it reads the fake clock of the bubble.
 var meters = map[string][]string{
 	"runtime":               {"ReadMemStats"},
 	"runtime/metrics":       {"Read"},
@@ -47,8 +48,8 @@ var meters = map[string][]string{
 // untaggedCostTests is the list of exceptions: one line per function of a
 // test file of the root module that reads a meter and builds without the
 // complexity tag, as "<path> <function> <why>", where why says what the
-// function bounds, for a violation not yet moved, or why it reads the clock,
-// for a test that reads it for a deadline.
+// function bounds, for a violation not yet moved, or why it reads the meter,
+// for a test that measures no growth of a cost.
 const untaggedCostTests = "testdata/untagged-cost-tests.txt"
 
 // A test of the root module that reads the memory or the time of the process
@@ -58,8 +59,8 @@ const untaggedCostTests = "testdata/untagged-cost-tests.txt"
 // function, other than a benchmark, that calls one of [meters] in a file
 // that builds without either tag. To fix a failure, move the function into a
 // file with that build line. A function on the list in [untaggedCostTests] is
-// a known violation, or a test that reads the clock for a deadline rather
-// than to measure a cost; its line goes once the function no longer reads a
+// a known violation, or a test that measures no growth of a cost, such as one
+// that reads the clock for a deadline; its line goes once the function no longer reads a
 // meter outside the complexity build.
 func TestCostMeasuringTestsBuildOnlyUnderComplexity(t *testing.T) {
 	root, err := filepath.Abs("../..")
@@ -117,8 +118,8 @@ func compare(found []string, known map[string]string) []string {
 	for _, f := range found {
 		if _, ok := known[f]; !ok {
 			msgs = append(msgs, fmt.Sprintf("%s reads the memory or the time of the process in a file that builds without "+
-				"//go:build unix && complexity; move it into such a file, or, where it reads the clock for a deadline "+
-				"rather than to measure a cost, add it to %s with the reason", f, untaggedCostTests))
+				"//go:build unix && complexity; move it into such a file, or, where it measures no growth of a cost, "+
+				"such as a test that reads the clock for a deadline, add it to %s with the reason", f, untaggedCostTests))
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(known)) {
@@ -151,7 +152,7 @@ func metering(path string, src any) ([]string, error) {
 	local := map[string]string{} // local name of an import -> import path
 	for _, im := range file.Imports {
 		p, _ := strconv.Unquote(im.Path.Value)
-		if _, ok := meters[p]; !ok {
+		if _, ok := meters[p]; !ok && p != "testing/synctest" {
 			continue
 		}
 		name := p[strings.LastIndexByte(p, '/')+1:]
@@ -166,30 +167,53 @@ func metering(path string, src any) ([]string, error) {
 		if !ok || fn.Body == nil || strings.HasPrefix(fn.Name.Name, "Benchmark") {
 			continue
 		}
-		reads := false
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return !reads
-			}
-			if x, ok := sel.X.(*ast.Ident); ok && slices.Contains(meters[local[x.Name]], sel.Sel.Name) {
-				reads = true
-			}
-			// time.Now().Sub(start) is time.Since(start) written out
-			if call, ok := sel.X.(*ast.CallExpr); ok && sel.Sel.Name == "Sub" {
-				if now, ok := call.Fun.(*ast.SelectorExpr); ok && now.Sel.Name == "Now" {
-					if x, ok := now.X.(*ast.Ident); ok && local[x.Name] == "time" {
-						reads = true
-					}
-				}
-			}
-			return !reads
-		})
-		if reads {
+		if readsMeter(fn.Body, local, false) {
 			funcs = append(funcs, fn.Name.Name)
 		}
 	}
 	return funcs, nil
+}
+
+// readsMeter reports whether the syntax under root calls one of [meters].
+// local maps the local name of an import to its path. fakeClock says that root
+// runs inside a synctest bubble, where package time reads no meter.
+func readsMeter(root ast.Node, local map[string]string, fakeClock bool) bool {
+	pathOf := func(e ast.Expr) string {
+		if x, ok := e.(*ast.Ident); ok {
+			return local[x.Name]
+		}
+		return ""
+	}
+	reads := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		if reads {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			sel, ok := n.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Test" || pathOf(sel.X) != "testing/synctest" {
+				return true
+			}
+			for _, arg := range n.Args {
+				_, literal := arg.(*ast.FuncLit)
+				reads = reads || readsMeter(arg, local, fakeClock || literal)
+			}
+			return false
+		case *ast.SelectorExpr:
+			if p := pathOf(n.X); slices.Contains(meters[p], n.Sel.Name) && !(fakeClock && p == "time") {
+				reads = true
+			}
+			// time.Now().Sub(start) is time.Since(start) written out
+			if call, ok := n.X.(*ast.CallExpr); ok && n.Sel.Name == "Sub" && !fakeClock {
+				if now, ok := call.Fun.(*ast.SelectorExpr); ok && now.Sel.Name == "Now" && pathOf(now.X) == "time" {
+					reads = true
+				}
+			}
+		}
+		return !reads
+	})
+	return reads
 }
 
 // buildsOnlyUnderComplexity reports whether the //go:build line of file
@@ -241,6 +265,7 @@ func TestMeteringReportsTheFunctionsThatReadAMeterOutsideTheComplexityBuild(t *t
 import (
 	"runtime"
 	"testing"
+	"testing/synctest"
 	clock "time"
 )
 
@@ -255,8 +280,22 @@ func TestClockOnly(t *testing.T) { _ = clock.Now() }
 func TestNowSub(t *testing.T) { start := clock.Now(); _ = clock.Now().Sub(start) }
 
 func BenchmarkTime(b *testing.B) { _ = clock.Since(clock.Now()) }
+
+func TestBubbleTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { start := clock.Now(); _ = clock.Since(start); _ = clock.Now().Sub(start) })
+}
+
+func TestBubbleAllocs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { _ = testing.AllocsPerRun(1, func() {}) })
+}
+
+func TestTimeAroundABubble(t *testing.T) {
+	start := clock.Now()
+	synctest.Test(t, func(t *testing.T) {})
+	_ = clock.Since(start)
+}
 `
-	all := []string{"TestTime", "helper", "TestAllocs", "TestNowSub"}
+	all := []string{"TestTime", "helper", "TestAllocs", "TestNowSub", "TestBubbleAllocs", "TestTimeAroundABubble"}
 	for _, tc := range []struct {
 		name, header string
 		want         []string

@@ -1,4 +1,5 @@
 # One line per test function of the root module that reads the memory or the time
 # of the process outside //go:build unix && complexity, as <path> <function> <why>:
-# what the function bounds, for a test not yet moved, or why it reads the clock,
-# for a test that reads it for a deadline.
+# what the function bounds, for a test not yet moved, or why it reads the meter,
+# for a test that measures no growth of a cost.
+internal/token/verify/verify_test.go TestToken_IsM2MAllocatesNothing requires exactly 0 allocations per call, whatever the size of the token

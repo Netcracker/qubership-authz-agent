@@ -47,11 +47,13 @@ remove that cost (#430). A bulk request whose target ORs `subject allowed` with 
 subject lists reads the comparison once per item: 50 items and 1200 permissions take about 54 ms. A membership form the
 OPA rule index does not walk would remove that cost (#432).
 
-Until the pull requests on tokens merge (#159, #168, #175, #201, #202, #203, #208, #329, #330, #332, #338), a
-review of another pull request leaves out findings about the subject's token, the agent's token, and M2M: those pull
-requests change how a token is verified and what the verification returns, which every such finding depends on. A
-finding set aside this way that a change leaves unmet goes to an issue, and the description of that change names the
-issue under `Defers:`.
+Until the pull requests on tokens merge (#175, #329, #330, #332, #338), a review of another pull request leaves out
+findings about the subject's token, the agent's token, and M2M: those pull requests change how a token is verified and
+what the verification returns, which every such finding depends on. A finding set aside this way that a change leaves
+unmet goes to an issue, and the description of that change names the issue under `Defers:`.
+
+When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
+read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
 
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the
