@@ -534,3 +534,18 @@ func TestTheOperationsOfOneResourceKeepAnAnswerForAPassOnlyWhereTheResourceIsCom
 		})
 	}
 }
+
+func TestTheCostOfAnElementCountsEveryKeyThatTheIndexesOfItsListHold(t *testing.T) {
+	for _, element := range append([]string{`"[x"`, `"{x"`, `"[X"`, `""`}, comparedElements...) {
+		table, l := &lists{}, newList(decode(t, "["+element+"]"))
+		l.index(table)
+		l.exact(table)
+		want := valueCost(asList(l.v)[0]) + placeRoom
+		for k := range table.ids {
+			want += keyRoom + len(k.text)
+		}
+		if got := l.elementCost(asList(l.v)[0]); got != want {
+			t.Errorf("elementCost(%s) = %d, want %d for the keys %v", element, got, want, table.ids)
+		}
+	}
+}

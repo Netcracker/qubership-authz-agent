@@ -209,53 +209,52 @@ func (t *lists) dropPasses(n int) {
 func (l *list) cost() int {
 	n := recordObject
 	for _, e := range asList(l.v) {
-		n += elementCost(e, true)
+		n += l.elementCost(e)
 	}
 	return n
 }
 
-// elementCost counts for a string its value, its place in the index, and the
-// key it is equal by, whose text folding can copy, and for a number and a
-// numeric string the key of its value too. A list or an object adds the texts
-// it is equal by, twice over for the room a [strings.Builder] leaves.
-func elementCost(e jsonvalue.Value, top bool) int {
-	n := 0
-	switch x := e.(type) {
+// The heap, in bytes, that [list.elementCost] counts for an element beside its
+// value: placeRoom for its numbers in the index, and keyRoom for each key
+// beside its text, since a map that has just grown keeps about 90 bytes for a
+// key.
+const (
+	placeRoom = 16
+	keyRoom   = 96
+)
+
+// elementCost counts the value of an element of l and each of its distinct
+// [list.keys], a new kind of key included.
+func (l *list) elementCost(e jsonvalue.Value) int {
+	n := valueCost(e) + placeRoom
+	ks := l.keys(e)
+	all := [...]elementKey{ks.files[0], ks.files[1], ks.finds[0], ks.finds[1], ks.exact}
+	for i, k := range all {
+		if k.kind != keyNone && !slices.Contains(all[:i], k) {
+			n += keyRoom + len(k.text)
+		}
+	}
+	return n
+}
+
+// valueCost counts recordElement for each value in v, and the bytes of its
+// strings, its numbers, and the names of its members.
+func valueCost(v jsonvalue.Value) int {
+	n := recordElement
+	switch x := v.(type) {
 	case string:
-		n = recordElement + len(x)
-		if top {
-			n += 3*recordElement + 2*len(x)
-			if _, ok := jsonvalue.ParseBigDecimal(x); ok {
-				n += 4*recordElement + 2*len(x)
-			}
-		}
+		n += len(x)
 	case jsonvalue.Number:
-		n = recordElement + len(x)
-		if top {
-			n += 4*recordElement + 3*len(x)
-		}
+		n += len(x)
 	case []jsonvalue.Value:
-		n = recordElement
 		for _, m := range x {
-			n += elementCost(m, false)
+			n += valueCost(m)
 		}
 	case *jsonvalue.Object:
 		n = 4 * recordElement
 		for _, k := range x.Keys() {
 			m, _ := x.Get(k)
-			n += 2*recordElement + len(k) + elementCost(m, false)
-		}
-	default:
-		n = recordElement
-	}
-	switch e.(type) {
-	case []jsonvalue.Value, *jsonvalue.Object:
-		if top {
-			files, _ := newList(e).keys(e)
-			n += 8 * recordElement
-			for _, k := range files {
-				n += 2 * len(k.text)
-			}
+			n += 2*recordElement + len(k) + valueCost(m)
 		}
 	}
 	return n
@@ -271,7 +270,8 @@ type elementKey struct {
 type keyKind uint8
 
 const (
-	keyText       keyKind = iota // a string or a boolean, folded
+	keyNone       keyKind = iota // no key
+	keyText                      // a string or a boolean, folded
 	keyNumber                    // the value of a number
 	keySpelled                   // the value of a string that spells a number
 	keyList                      // the exact shape of a list
@@ -281,50 +281,57 @@ const (
 	keyRaw                       // a string as == compares an element
 )
 
-// keys returns what the element e is filed by and what it finds its equals
-// by: e equals another element exactly where that one is filed by a key that
-// e finds. null has no key and equals nothing.
-func (l *list) keys(e jsonvalue.Value) (files, finds []elementKey) {
-	structure := func(text keyKind) ([]elementKey, []elementKey) {
-		x, t := l.exactKey(e), legacyvalue.Fold(legacyvalue.StructureText(e))
-		return []elementKey{x, {text, t}}, []elementKey{x, {keyText, t}}
+// elementKeys holds every key that the indexes of a list keep for an element:
+// what it is filed by, what it finds its equals by, and what == compares. The
+// element equals another exactly where that one is filed by a key that it finds.
+type elementKeys struct {
+	files, finds [2]elementKey
+	exact        elementKey
+}
+
+// keys returns the keys of the element e; null has none.
+func (l *list) keys(e jsonvalue.Value) elementKeys {
+	exact := l.exactKey(e)
+	structure := func(text keyKind) elementKeys {
+		t := legacyvalue.Fold(legacyvalue.StructureText(e))
+		return elementKeys{[2]elementKey{exact, {text, t}}, [2]elementKey{exact, {keyText, t}}, exact}
 	}
 	switch x := e.(type) {
 	case nil:
-		return nil, nil
+		return elementKeys{}
 	case bool:
-		k := []elementKey{l.exactKey(x)}
-		return k, k
+		return elementKeys{[2]elementKey{exact}, [2]elementKey{exact}, exact}
 	case jsonvalue.Number:
-		k := l.exactKey(x)
-		return []elementKey{k}, []elementKey{k, {keySpelled, k.text}}
+		return elementKeys{[2]elementKey{exact}, [2]elementKey{exact, {keySpelled, exact.text}}, exact}
 	case string:
 		t := elementKey{keyText, legacyvalue.Fold(x)}
+		ks := elementKeys{[2]elementKey{t}, [2]elementKey{t}, exact}
 		if n, ok := jsonvalue.ParseBigDecimal(x); ok {
 			v := n.String()
-			return []elementKey{t, {keySpelled, v}}, []elementKey{t, {keyNumber, v}}
+			ks.files[1], ks.finds[1] = elementKey{keySpelled, v}, elementKey{keyNumber, v}
+		} else if strings.HasPrefix(x, "[") {
+			ks.finds[1] = elementKey{keyListText, t.text}
+		} else if strings.HasPrefix(x, "{") {
+			ks.finds[1] = elementKey{keyObjectText, t.text}
 		}
-		switch {
-		case strings.HasPrefix(x, "["):
-			return []elementKey{t}, []elementKey{t, {keyListText, t.text}}
-		case strings.HasPrefix(x, "{"):
-			return []elementKey{t}, []elementKey{t, {keyObjectText, t.text}}
-		}
-		return []elementKey{t}, []elementKey{t}
+		return ks
 	case []jsonvalue.Value:
 		return structure(keyListText)
 	}
 	return structure(keyObjectText)
 }
 
-// exactKey returns the key == finds the element e by, which is neither null
-// nor a string: the first key e is filed by.
+// exactKey returns the key == compares the element e by, none for null.
 func (l *list) exactKey(e jsonvalue.Value) elementKey {
 	switch x := e.(type) {
+	case nil:
+		return elementKey{}
 	case bool:
 		return elementKey{keyText, strconv.FormatBool(x)}
 	case jsonvalue.Number:
 		return elementKey{keyNumber, l.num(x)}
+	case string:
+		return elementKey{keyRaw, x}
 	case []jsonvalue.Value:
 		return elementKey{keyList, exactOf(e, l.num)}
 	}
@@ -332,8 +339,11 @@ func (l *list) exactKey(e jsonvalue.Value) elementKey {
 }
 
 // id returns the number of k in the request, above zero; that of a key of an
-// object is below zero. The caller holds t.mu.
+// object is below zero, and that of keyNone is 0. The caller holds t.mu.
 func (t *lists) id(k elementKey) int32 {
+	if k.kind == keyNone {
+		return 0
+	}
 	countListWork(1, len(k.text))
 	n, ok := t.ids[k]
 	if !ok {
@@ -370,13 +380,13 @@ func (l *list) index(t *lists) *listIndex {
 				ix.null = true
 				continue
 			}
-			files, finds := l.keys(v)
+			ks := l.keys(v)
 			var e element
 			t.mu.Lock()
-			for i, k := range files {
+			for i, k := range ks.files {
 				e.files[i] = t.id(k)
 			}
-			for i, k := range finds {
+			for i, k := range ks.finds {
 				e.finds[i] = t.id(k)
 			}
 			t.mu.Unlock()
@@ -419,12 +429,12 @@ const maxLookup = 16
 // crowds returns the keys whose elements one element of another list can equal
 // together with e: a number and the strings that spell it, a string and the
 // structures of its text, and the lists of one exact shape.
-func crowds(e jsonvalue.Value) []elementKey {
-	files, _ := newList(e).keys(e)
+func crowds(e jsonvalue.Value) [2]elementKey {
+	files := newList(e).keys(e).files
 	for i, k := range files {
 		switch k.kind {
 		case keySpelled:
-			return []elementKey{{keyNumber, k.text}}
+			return [2]elementKey{{keyNumber, k.text}}
 		case keyListText, keyObjectText:
 			files[i].kind = keyText
 		}
@@ -456,14 +466,15 @@ func crowded(v jsonvalue.Value) (elementKey, bool) {
 	seen, count := map[[2]elementKey]bool{}, map[elementKey]int{}
 	least, over := elementKey{}, false
 	for _, e := range es {
-		var own [2]elementKey
-		files, _ := newList(e).keys(e)
-		copy(own[:], files)
+		own := newList(e).keys(e).files
 		if e == nil || seen[own] {
 			continue
 		}
 		seen[own] = true
 		for _, k := range crowds(e) {
+			if k.kind == keyNone {
+				continue
+			}
 			count[k]++
 			if 1+count[k] > maxLookup && (!over || k.text < least.text) {
 				least, over = k, true
@@ -477,7 +488,7 @@ func crowded(v jsonvalue.Value) (elementKey, bool) {
 func crowd(v jsonvalue.Value, k elementKey) []jsonvalue.Value {
 	var out []jsonvalue.Value
 	for _, e := range asList(v) {
-		if e != nil && slices.Contains(crowds(e), k) {
+		if own := crowds(e); slices.Contains(own[:], k) {
 			out = append(out, e)
 		}
 	}
@@ -522,23 +533,13 @@ var compareKinds = map[string]func(t *lists, x, y *list) bool{
 }
 
 // exact returns the numbers of the distinct elements of the list as ==
-// compares them: a string by its text, null as 0, any other element by
-// [list.exactKey].
+// compares them, by [list.exactKey], and 0 for null.
 func (l *list) exact(t *lists) []int32 {
 	l.eq.Do(func() {
 		es := asList(l.v)
 		l.raw = make([]int32, 0, len(es))
 		for _, e := range es {
-			var k elementKey
-			switch s := e.(type) {
-			case nil:
-				l.raw = append(l.raw, 0)
-				continue
-			case string:
-				k = elementKey{keyRaw, s}
-			default:
-				k = l.exactKey(e)
-			}
+			k := l.exactKey(e)
 			t.mu.Lock()
 			l.raw = append(l.raw, t.id(k))
 			t.mu.Unlock()

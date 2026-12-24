@@ -202,24 +202,29 @@ func TestTheItemsOfABulkRequestReadALongTextOfTheListTheyShareOnce(t *testing.T)
 }
 
 func TestTheCostOfAListIsNoLessThanItsHeap(t *testing.T) {
-	const n = 9000
-	list := func(f func(i int) string) string {
+	list := func(n int, f func(i int) string) string {
 		var elems []string
 		for i := range n {
 			elems = append(elems, f(i))
 		}
 		return "[" + strings.Join(elems, ",") + "]"
 	}
-	for _, c := range []struct {
+	type row struct {
 		name string
 		f    func(i int) string
-	}{
+	}
+	long := strings.Repeat("A", 3000)
+	short := []row{
 		{"short strings", func(i int) string { return fmt.Sprintf(`"s%d"`, i) }},
 		{"long strings in upper case", func(i int) string { return fmt.Sprintf(`"%s%d"`, strings.Repeat("A", 200), i) }},
 		{"long strings in lower case", func(i int) string { return fmt.Sprintf(`"%s%d"`, strings.Repeat("a", 200), i) }},
 		{"strings whose folding is longer than they are", func(i int) string { return fmt.Sprintf(`"%s%d"`, strings.Repeat("Ⱥ", 60), i) }},
 		{"strings that hold a number", func(i int) string { return fmt.Sprintf(`"%d"`, i) }},
 		{"strings that hold a number of 40 digits", func(i int) string { return fmt.Sprintf(`"%s%d"`, strings.Repeat("9", 40), i) }},
+		{"strings that begin as a list", func(i int) string { return fmt.Sprintf(`"[%d"`, i) }},
+		{"strings that begin as an object", func(i int) string { return fmt.Sprintf(`"{%d"`, i) }},
+		{"booleans", func(i int) string { return fmt.Sprint(i%2 == 0) }},
+		{"nulls", func(int) string { return "null" }},
 		{"spellings of one number", func(i int) string { return fmt.Sprintf(`"%s7"`, strings.Repeat("0", i%1000)) }},
 		{"integers", func(i int) string { return fmt.Sprintf(`%d`, i) }},
 		{"decimals with an exponent", func(i int) string { return fmt.Sprintf(`%d.5e3`, i) }},
@@ -228,6 +233,7 @@ func TestTheCostOfAListIsNoLessThanItsHeap(t *testing.T) {
 		{"lists of one number", func(i int) string { return fmt.Sprintf(`[%d]`, i) }},
 		{"lists of ten strings", func(i int) string { return fmt.Sprintf(`["s%d"%s]`, i, strings.Repeat(`,"b"`, 9)) }},
 		{"lists 20 levels deep", func(i int) string { return strings.Repeat("[", 20) + fmt.Sprint(i) + strings.Repeat("]", 20) }},
+		{"objects of one number", func(i int) string { return fmt.Sprintf(`{"k":%d}`, i) }},
 		{"objects of one key", func(i int) string { return fmt.Sprintf(`{"k":"s%d"}`, i) }},
 		{"objects of control characters", func(i int) string {
 			return fmt.Sprintf(`{"\u0001\u0002\u0003":"\u0001\u0001\u0001\u0001\u0001\u0001%d"}`, i)
@@ -240,8 +246,18 @@ func TestTheCostOfAListIsNoLessThanItsHeap(t *testing.T) {
 		{"objects of a key of DEL characters", func(i int) string { return fmt.Sprintf(`{"%s%d":0}`, strings.Repeat("\x7f", 100), i) }},
 		{"lists of powers of ten", func(i int) string { return fmt.Sprintf(`[%d%s]`, i, strings.Repeat(",1e19", 50)) }},
 		{"objects of one empty object", func(i int) string { return fmt.Sprintf(`{"%d":{}}`, i) }},
-	} {
-		text := []byte(list(c.f))
+	}
+	few := []row{
+		{"strings of 3000 letters", func(i int) string { return fmt.Sprintf(`"%s%d"`, long, i) }},
+		{"strings that hold a number of 3000 digits", func(i int) string { return fmt.Sprintf(`"%s%d"`, strings.Repeat("9", 3000), i) }},
+		{"strings of 3000 letters that begin as a list", func(i int) string { return fmt.Sprintf(`"[%s%d"`, long, i) }},
+		{"strings of 3000 letters that begin as an object", func(i int) string { return fmt.Sprintf(`"{%s%d"`, long, i) }},
+		{"numbers of 3000 digits", func(i int) string { return fmt.Sprintf(`%s%d`, strings.Repeat("9", 3000), i) }},
+		{"lists of a string of 3000 letters", func(i int) string { return fmt.Sprintf(`["%s%d"]`, long, i) }},
+		{"objects of a string of 3000 letters", func(i int) string { return fmt.Sprintf(`{"k":"%s%d"}`, long, i) }},
+	}
+	check := func(n int, c row) {
+		text := []byte(list(n, c.f))
 		var m0, m1 runtime.MemStats
 		runtime.GC()
 		runtime.GC()
@@ -259,5 +275,15 @@ func TestTheCostOfAListIsNoLessThanItsHeap(t *testing.T) {
 		if est < heap {
 			t.Errorf("cost() of a list of %d %s = %d, want at least the %d bytes the list and its indexes hold", n, c.name, est, heap)
 		}
+	}
+	for _, c := range short {
+		// a map keeps the most heap for a key just after it has grown, near
+		// 2700 and 7800 elements
+		for _, n := range []int{2700, 7800, 10000} {
+			check(n, c)
+		}
+	}
+	for _, c := range few {
+		check(8, c)
 	}
 }
