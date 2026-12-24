@@ -68,11 +68,11 @@ func TestATokenClaimWithARootBracketSelectsTheKeyItNames(t *testing.T) {
 	for _, k := range rootKeys(t, 30) {
 		t.Run(k, func(t *testing.T) {
 			claims := mustDecode(t, rootKeyDocument(t, k)).(*jsonvalue.Object)
-			dotted := tokenPIP(&policyir.PIP{Claim: "$.['" + k + "']"}, claims)
+			dotted := newLocalSource(&policyir.PIP{Type: policyir.PIPToken, Claim: "$.['" + k + "']"}).token(claims, false)
 			if !reflect.DeepEqual(dotted, want) {
 				t.Fatalf("claim $.['%s'] = %+v, want %+v", k, dotted, want)
 			}
-			if got := tokenPIP(&policyir.PIP{Claim: "$['" + k + "']"}, claims); !reflect.DeepEqual(got, want) {
+			if got := newLocalSource(&policyir.PIP{Type: policyir.PIPToken, Claim: "$['" + k + "']"}).token(claims, false); !reflect.DeepEqual(got, want) {
 				t.Errorf("claim $['%s'] = %+v, want %+v, as $.['%s'] gives", k, got, want, k)
 			}
 		})

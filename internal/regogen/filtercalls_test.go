@@ -482,3 +482,32 @@ func TestAPredicateOnlyPIPSendsTheMappedPermissions(t *testing.T) {
 		})
 	}
 }
+
+// Project and Module.Filter run here without ResolveSubject.
+func TestAPredicateCallThatReadsARefusedDefaultNeedsNoResolveSubject(t *testing.T) {
+	sets := `{"policySetId": "s", "name": "s", "status": "ACTIVE", "target": "resourceType == 'doc'",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "policies": [{"policyId": "p",
+		"target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r",
+		"target": "true", "effect": "ALLOW", "tenantId": "t1", "rsqlPredicate": "c=in=(${subject.g})"}]}]}`
+	for _, tc := range []struct {
+		name, fallback string
+		calls          int
+		result         string
+	}{
+		{"a default within the limit", "v", 1, FilterCondition},
+		{"a default over the limit", strings.Repeat("v", 70<<10), 0, FilterDeny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pips := `{"pips": [{"tenantId": "t1", "name": "subject.g", "pipType": "GENERAL", "url": "http://g",
+				"requestAttributes": {"p": "${subject.k}"}},
+				{"tenantId": "t1", "name": "subject.k", "pipType": "TOKEN", "claim": "k",
+				"defaultValue": "` + tc.fallback + `"}]}`
+			fa, hits := filterCalls(t, sets, pips, "doc", "read",
+				map[string]fixedAnswer{"g": {http.StatusOK, `["x"]`}})
+			if fa.Result != tc.result || hits["g"] != tc.calls {
+				t.Errorf("check/filter(read) = %s with %d calls of subject.g, want %s with %d", fa.Result, hits["g"],
+					tc.result, tc.calls)
+			}
+		})
+	}
+}

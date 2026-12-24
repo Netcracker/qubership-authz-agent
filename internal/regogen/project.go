@@ -97,7 +97,6 @@ func (r readRefusal) text() policyir.Text {
 type Request struct {
 	// preparedBodies shares equal request bodies across PIPs of one resource.
 	preparedBodies map[string]*ast.Term
-	locals         localSources
 	Body           Body
 	Roles          []string
 	M2M            bool

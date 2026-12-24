@@ -780,8 +780,8 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 			return h, readRefusal{}
 		}
 		noHeader, _ := bodyValue(nvHeader, Resolved{State: spectables.StatePIPEmpty})
-		if src := req.locals[p]; src.failsWithoutLookup() {
-			return bodyValue(nvHeader, src.fallback)
+		if ph.local.failsWithoutLookup() {
+			return bodyValue(nvHeader, ph.local.fallback)
 		}
 		if p.DefaultValue == "" {
 			return noHeader, readRefusal{}
@@ -795,26 +795,7 @@ func placeholderValue(expr string, req *Request, ph bodyFit) (jsonvalue.Value, r
 	// the claim, whether or not a condition reads the PIP; a claim path
 	// that selects no element, without a default, is an empty selection
 	// (request_attr_token_empty_selection=empty)
-	if src := req.locals[p]; src != nil {
-		return bodyValue(nvToken, src.token(p, req.Claims, true))
-	}
-	if ph.path == nil {
-		return nil, readRefusal{}
-	}
-	claims := req.Claims
-	if claims == nil {
-		claims = jsonvalue.NewObject()
-	}
-	sel := ph.path.Select(claims)
-	v := selectedToken(p, sel, true, nil, true)
-	if _, applies := tokenDefault(p); !applies {
-		if sel.Kind == jsonpath.KindMany {
-			if l, _ := sel.Value.([]jsonvalue.Value); len(l) == 0 {
-				v = Resolved{State: spectables.StateEmptySel}
-			}
-		}
-	}
-	return bodyValue(nvToken, v)
+	return bodyValue(nvToken, ph.local.token(req.Claims, true))
 }
 
 // bodyKind is what a placeholder of requestAttributes reads ([bodySource]).
@@ -837,9 +818,12 @@ type bodyFit struct {
 	kind bodyKind
 	// fit is what [declSource] gives for the PIP a bodyPIP placeholder reads.
 	fit sourceFit
-	// path selects a resource value or a TOKEN claim. It is nil for
-	// the whole resource and for a path outside the subset.
+	// path selects a resource value. It is nil for the whole resource and for
+	// a path outside the subset.
 	path *jsonpath.Path
+	// local is the source of the TOKEN or HEADER PIP a bodyPIP placeholder
+	// reads, nil for an isolated declaration.
+	local *localSource
 	// err is set where the path of a bodyResource placeholder, or the claim
 	// of the TOKEN PIP a bodyPIP placeholder reads, is outside the subset
 	// package jsonpath reads.
@@ -853,7 +837,8 @@ type bodyFit struct {
 // declarations decide about the placeholder expr of requestAttributes, which
 // starts with subject. or resource. A subject placeholder reads the PIP that
 // [attrPIP] names, as [declSource] gives it, and the subject otherwise. A
-// TOKEN PIP that is not isolated reads its claim through [claimPath], and a
+// TOKEN PIP that is not isolated reads its claim through [claimPath], a PIP
+// that is not isolated has its source prepared by [newLocalSource], and a
 // resource placeholder its path through [regobuiltins.CompilePath].
 func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 	switch {
@@ -863,8 +848,11 @@ func bodySource(expr string, pips func(string) (*policyir.PIP, bool)) bodyFit {
 			return bodyFit{kind: bodySubject}
 		}
 		out := bodyFit{kind: bodyPIP, fit: declSource(expr, pips)}
+		if out.fit.state == "" {
+			out.local = newLocalSource(p)
+		}
 		if out.fit.state == "" && p.Type == policyir.PIPToken {
-			out.path, out.err = claimPath(p)
+			_, out.err = claimPath(p)
 		}
 		return out
 	case expr == "resourceType":

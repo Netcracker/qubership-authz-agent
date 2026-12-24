@@ -61,7 +61,6 @@ const pipNamePermissions = "subject.permissions"
 // token_absent_state=PIP_EMPTY, on_behalf_token_default=apply,
 // pip_set_dedupe=true, idiom_pip_set_key=value, pip_single_as_scalar=true.
 func (m *Module) ResolveSubject(req *Request) []string {
-	req.locals = m.locals
 	if req.Values == nil {
 		req.Values = map[string]Resolved{}
 	}
@@ -165,19 +164,9 @@ func latin1(s string) string {
 	return b.String()
 }
 
-// tokenPIP is the value of a TOKEN PIP: the claim the declaration names,
-// read as a jsonPath over the claims of the subject's token, or else its
-// default value ([tokenDefault]) split at commas. A claim that is blank or outside the
-// jsonPath subset is ERROR.
-func tokenPIP(decl *policyir.PIP, claims *jsonvalue.Object) Resolved {
-	sel, ok := tokenSelect(decl, claims)
-	return selectedToken(decl, sel, ok, nil, false)
-}
-
-func selectedToken(decl *policyir.PIP, sel jsonpath.Result, ok bool, source *localSource, body bool) Resolved {
-	if !ok {
-		return Resolved{State: spectables.StateError}
-	}
+// selectedToken is the value of the TOKEN PIP of source for the selection
+// sel of its claim; body is set for a placeholder of requestAttributes.
+func selectedToken(sel jsonpath.Result, source *localSource, body bool) Resolved {
 	missing := false
 	switch sel.Kind {
 	case jsonpath.KindMissing, jsonpath.KindNullParent, jsonpath.KindIndexOutOfBounds:
@@ -193,36 +182,15 @@ func selectedToken(decl *policyir.PIP, sel jsonpath.Result, ok bool, source *loc
 		return Resolved{State: spectables.StateError}
 	}
 	if missing {
-		if source != nil {
-			if body && sel.Kind == jsonpath.KindMany && !source.hasDefault {
-				return Resolved{State: spectables.StateEmptySel}
-			}
-			return source.fallback
+		if body && sel.Kind == jsonpath.KindMany && !source.hasDefault {
+			return Resolved{State: spectables.StateEmptySel}
 		}
-		dv, ok := tokenDefault(decl)
-		if !ok {
-			return Resolved{State: spectables.StatePIPEmpty}
-		}
-		return pipList(splitItems(dv))
+		return source.fallback
 	}
 	if l, ok := sel.Value.([]jsonvalue.Value); ok {
 		return pipList(l)
 	}
 	return Resolved{State: spectables.StateValue, Value: sel.Value}
-}
-
-// tokenSelect selects the claim of TOKEN PIP decl over claims, nil for none;
-// ok is false for a claim that is blank or outside the jsonPath subset.
-func tokenSelect(decl *policyir.PIP, claims *jsonvalue.Object) (sel jsonpath.Result, ok bool) {
-	p, err := claimPath(decl)
-	if p == nil || err != nil {
-		return sel, false
-	}
-	var doc jsonvalue.Value = jsonvalue.NewObject()
-	if claims != nil {
-		doc = claims
-	}
-	return p.Select(doc), true
 }
 
 // claimPath returns the claim of TOKEN PIP decl compiled, a path from the

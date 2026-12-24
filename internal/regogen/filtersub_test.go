@@ -181,7 +181,7 @@ var placeholderProducers = map[string]placeholderProducer{
 			return placeholderSetup{}, false
 		}
 		claims := mustDecode(t, in.claims).(*jsonvalue.Object)
-		if got := tokenPIP(&policyir.PIP{Claim: in.claim}, claims).State; got != state {
+		if got := newLocalSource(&policyir.PIP{Type: policyir.PIPToken, Claim: in.claim}).token(claims, false).State; got != state {
 			t.Fatalf("the TOKEN PIP of claim %q over %s is %s, want %s", in.claim, in.claims, got, state)
 		}
 		return placeholderSetup{name: "subject.t", req: Request{Claims: claims},

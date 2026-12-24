@@ -39,37 +39,42 @@ type localSource struct {
 func prepareLocalSources(decls []*policyir.PIP) localSources {
 	out := localSources{}
 	for _, p := range decls {
-		src := &localSource{fallback: Resolved{State: spectables.StatePIPEmpty}}
-		switch p.Type {
-		case policyir.PIPHeader:
-			src.fallback = headerPIP(p, nil)
-		case policyir.PIPToken:
-			src.claim, _ = claimPath(p)
-			if text, ok := tokenDefault(p); ok {
-				src.hasDefault = true
-				src.fallback = pipList(splitItems(text))
-			}
-		default:
-			continue
+		if p.Type == policyir.PIPHeader || p.Type == policyir.PIPToken {
+			out[p] = newLocalSource(p)
 		}
-		if src.fallback.State == spectables.StateValue {
-			ref := &Ref{read: fieldsKnown | fieldBit(fieldSubsetLeft)}
-			if rec := record(ref.whole(), src.fallback); rec.TooBig {
-				src.refusal, src.why = rec.refusal().reason, indexWords
-				if words, ok := limitWords[rec.tooBig.over]; ok {
-					src.why = words
-				}
-				if src.failsWithoutLookup() {
-					src.fallback = Resolved{State: spectables.StateError,
-						refusedBy: readRefusal{kind: refusedDefault, words: src.why}}
-				} else {
-					src.fallback.indexRefused = true
-				}
-			}
-		}
-		out[p] = src
 	}
 	return out
+}
+
+// newLocalSource returns the local source of the TOKEN or HEADER PIP p.
+func newLocalSource(p *policyir.PIP) *localSource {
+	src := &localSource{fallback: Resolved{State: spectables.StatePIPEmpty}}
+	switch p.Type {
+	case policyir.PIPHeader:
+		src.fallback = headerPIP(p, nil)
+	case policyir.PIPToken:
+		src.claim, _ = claimPath(p)
+		if text, ok := tokenDefault(p); ok {
+			src.hasDefault = true
+			src.fallback = pipList(splitItems(text))
+		}
+	}
+	if src.fallback.State == spectables.StateValue {
+		ref := &Ref{read: fieldsKnown | fieldBit(fieldSubsetLeft)}
+		if rec := record(ref.whole(), src.fallback); rec.TooBig {
+			src.refusal, src.why = rec.refusal().reason, indexWords
+			if words, ok := limitWords[rec.tooBig.over]; ok {
+				src.why = words
+			}
+			if src.failsWithoutLookup() {
+				src.fallback = Resolved{State: spectables.StateError,
+					refusedBy: readRefusal{kind: refusedDefault, words: src.why}}
+			} else {
+				src.fallback.indexRefused = true
+			}
+		}
+	}
+	return src
 }
 
 // failDefault records at s the failure of the PIP named pip, whose
@@ -93,20 +98,17 @@ func (src *localSource) read(p *policyir.PIP, req *Request) Resolved {
 	if p.Type == policyir.PIPHeader {
 		return readHeader(p, req.Headers, src)
 	}
-	if src == nil {
-		return tokenPIP(p, req.Claims)
-	}
-	return src.token(p, req.Claims, false)
+	return src.token(req.Claims, false)
 }
 
-func (src *localSource) token(p *policyir.PIP, claims *jsonvalue.Object, body bool) Resolved {
+func (src *localSource) token(claims *jsonvalue.Object, body bool) Resolved {
 	if src.claim == nil {
 		return Resolved{State: spectables.StateError}
 	}
 	if claims == nil {
 		claims = jsonvalue.NewObject()
 	}
-	return selectedToken(p, src.claim.Select(claims), true, src, body)
+	return selectedToken(src.claim.Select(claims), src, body)
 }
 
 // comparisonCell adds the failure of a refused HEADER default to the

@@ -184,7 +184,7 @@ func TestEveryLimitAndReadPlaceHasACase(t *testing.T) {
 	}
 	want := []string{
 		"(*authz-agent/internal/regogen.Module).permissions",
-		"authz-agent/internal/regogen.prepareLocalSources",
+		"authz-agent/internal/regogen.newLocalSource",
 		"authz-agent/internal/regogen.selectedToken",
 		"authz-agent/internal/regogen.selection",
 	}
