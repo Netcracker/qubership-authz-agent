@@ -573,6 +573,10 @@ func (b *Bulk) pass(ctx context.Context, name string, eval func() (bool, error))
 			close(p.done)
 		}()
 		holds, err := eval()
+		// OPA can end a cancelled evaluation with an answer and no error
+		if err == nil {
+			err = ctx.Err()
+		}
 		p.holds, p.complete = holds, err == nil
 		return holds, err
 	}

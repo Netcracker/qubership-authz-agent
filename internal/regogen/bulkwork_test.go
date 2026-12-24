@@ -17,8 +17,16 @@ package regogen
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"runtime"
+	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/open-policy-agent/opa/v1/rego"
+
+	"authz-agent/internal/regobuiltins"
 )
 
 func TestEachReaderCanCancelASharedPass(t *testing.T) {
@@ -78,4 +86,62 @@ func TestAPanicDoesNotDecideASharedPass(t *testing.T) {
 	if ok, err := b.pass(t.Context(), "pass", func() (bool, error) { return true, nil }); !ok || err != nil {
 		t.Errorf("next evaluation returned %t, %v", ok, err)
 	}
+}
+
+// cancelledCall blocks the first call until its context ends, and answers
+// every other call with ["x"].
+type cancelledCall struct {
+	entered chan struct{}
+	calls   int
+}
+
+func (s *cancelledCall) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.calls++
+	if s.calls == 1 {
+		close(s.entered)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+		Body: io.NopCloser(strings.NewReader(`["x"]`)), Request: req}, nil
+}
+
+// One processor lets the evaluation of the reader that leaves end before OPA
+// notices its context: it returns an answer then, and no error.
+func TestAReaderThatLeavesDuringTheCallOfASourceDecidesNoSharedPass(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	m := inappLoad(t, []string{inappIterate(inappSet("s", "true", inappDO, inappPolicy("p", "true", inappDO,
+		inappRule("r", "true", "subject.permissionScope.k CONTAINS ANY subject.g", "ALLOW"))))})
+	synctest.Test(t, func(t *testing.T) {
+		src := &cancelledCall{entered: make(chan struct{})}
+		ctx := regobuiltins.WithCalls((&regobuiltins.HTTP{Transport: src, Token: own}).Context(t.Context()))
+		b, err := NewBulk(m.check, Request{Claims: claimsOf(t, inappClaims),
+			Scope: &Scope{Passes: []map[string]Resolved{{`["subj","permissionScope.k"]`: resolved(t, "VALUE", `["x"]`)}}}})
+		if err != nil {
+			t.Fatalf("NewBulk: %v", err)
+		}
+		if err := b.SharePasses(m.shared); err != nil {
+			t.Fatalf("SharePasses: %v", err)
+		}
+		allow := func(ctx context.Context, in *Input) (any, error) {
+			rs, err := m.allow.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()))
+			if err != nil {
+				return nil, err
+			}
+			return rs[0].Expressions[0].Value, nil
+		}
+		read, write := bulkItem(t, b, inappItem(t, "read", "{}")), bulkItem(t, b, inappItem(t, "write", "{}"))
+		leaving, leave := context.WithCancel(ctx)
+		defer leave()
+		go func() { _, _ = allow(leaving, read) }()
+		<-src.entered
+		var got any
+		go func() { got, err = allow(ctx, write) }()
+		synctest.Wait()
+		leave()
+		synctest.Wait()
+		if got != true || err != nil {
+			t.Errorf("allow of write = %v, %v, want true, nil, since only the reader for read has left", got, err)
+		}
+	})
 }
