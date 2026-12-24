@@ -590,6 +590,13 @@ func checkFilterNamedTrees() map[string]*genTree {
 		return &genTree{sets: []*genSet{set("s", doc, "DENY_OVERRIDES", policy("p", "true", "DENY_OVERRIDES",
 			rule("r0", "true", "ALLOW", nil, nil), rule("r1", "true", "DENY", nil, pred)))}}
 	}
+	// readBesideAnIsolatedWrite reads the decision for write, which an
+	// isolated policy leaves unknown, in rp.
+	readBesideAnIsolatedWrite := func(alg string, rp, q *genPolicy) *genTree {
+		iso := policy("iso", "operation == 'write'", "DENY_UNLESS_PERMIT", rule("isor", "true", "DENY", nil, nil))
+		iso.isolated = true
+		return &genTree{sets: []*genSet{set("r", doc, alg, rp, q), set("w", doc, "DENY_UNLESS_PERMIT", iso)}}
+	}
 	iterateBeside := func(iterate string) *genTree {
 		a := &genSet{id: "a", target: "true", alg: "DENY_UNLESS_PERMIT", iterate: iterate}
 		return &genTree{sets: []*genSet{a, allowAll}}
@@ -601,8 +608,19 @@ func checkFilterNamedTrees() map[string]*genTree {
 		"an isolated policy beside one that allows, under PERMIT_UNLESS_DENY": isolatedBeside("PERMIT_UNLESS_DENY", "true"),
 		"an isolated policy under a target over the resource":                 isolatedBeside("DENY_OVERRIDES", "resource.d == 'y'"),
 		"a DENY rule whose predicate only RSQL writes":                        denyBeside(&diffMixed[0]),
-		"a DENY rule whose predicate RSQL does not write":                     denyBeside(&diffMixed[1]),
-		"a DENY rule whose RSQL has no negation":                              denyBeside(&diffMixed[2]),
+		"subject denied over a decision that an isolated policy leaves unknown": readBesideAnIsolatedWrite(
+			"DENY_UNLESS_PERMIT",
+			policy("rp", "operation == 'read'", "DENY_UNLESS_PERMIT",
+				rule("rr", "true", "ALLOW", genAtom("subject denied 'write' on resource"), nil)),
+			policy("q", "operation == 'read'", "DENY_UNLESS_PERMIT",
+				rule("qr", "true", "ALLOW", nil, &diffMixed[0]))),
+		"subject allowed over a decision that an isolated policy leaves unknown": readBesideAnIsolatedWrite(
+			"DENY_OVERRIDES",
+			policy("rp", "operation == 'read'", "DENY_OVERRIDES",
+				rule("rr", "true", "DENY", genAtom("subject allowed 'write' on resource"), &genPredicates[0])),
+			policy("q", "operation == 'read'", "DENY_UNLESS_PERMIT", rule("qr", "true", "ALLOW", nil, nil))),
+		"a DENY rule whose predicate RSQL does not write": denyBeside(&diffMixed[1]),
+		"a DENY rule whose RSQL has no negation":          denyBeside(&diffMixed[2]),
 		"subject denied over a decision whose policy target reads the resource": {sets: []*genSet{
 			readIfWriteDenied, writeWhere(doc, "resource.d == 'y'", "operation == 'write'")}},
 		"subject denied over a decision whose set target reads the resource": {sets: []*genSet{

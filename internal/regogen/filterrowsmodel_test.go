@@ -139,7 +139,10 @@ type rowModel struct {
 	dialect policyir.Dialect
 	// resource reports that the tree compares an attribute of the resource.
 	resource bool
-	out      *ruledRows
+	// isolatedWrite reports an isolated policy that no target of it or of a set
+	// above it limits to read.
+	isolatedWrite bool
+	out           *ruledRows
 	// denyAll is set where the answer is DENY whatever the algorithms give.
 	denyAll bool
 }
@@ -191,7 +194,8 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 	dialect policyir.Dialect) ruledRows {
 	t.Helper()
 	out := ruledRows{rules: map[string]bool{}}
-	m := &rowModel{t: t, checks: checks, s: s, rows: rows, dialect: dialect, resource: tr.reads("resource."), out: &out}
+	m := &rowModel{t: t, checks: checks, s: s, rows: rows, dialect: dialect, resource: tr.reads("resource."),
+		isolatedWrite: isolatesWrite(tr.sets), out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
 		sets = append(sets, m.set(set, -1, false))
@@ -201,6 +205,14 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 		clear(out.admitted)
 	}
 	return out
+}
+
+func isolatesWrite(sets []*genSet) bool {
+	const readOnly = "operation == 'read'"
+	return slices.ContainsFunc(sets, func(s *genSet) bool {
+		return s.target != readOnly && (isolatesWrite(s.nested) ||
+			slices.ContainsFunc(s.policies, func(p *genPolicy) bool { return p.isolated && p.target != readOnly }))
+	})
 }
 
 // combine is the table of ADR-0099 R2.
@@ -466,9 +478,11 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 }
 
 // access is the value of subject allowed or subject denied 'write' on
-// resource: what check/resource reads for write ([diffCheck.accessed]), where
-// that is the same on every row and no source it could read failed, and
-// unknown otherwise.
+// resource: what check/resource reads for write ([diffCheck.accessed]) where
+// that is the same on every row, and unknown otherwise. It is unknown as well
+// beside a failed source, and where check/resource denies write and an isolated
+// policy can apply to it: check/resource denies both a decision that is DENY and
+// one that is unknown.
 func (m *rowModel) access(atom string) valueSet {
 	if m.resource || len(m.s.failed()) > 0 {
 		return canBeOther
@@ -484,7 +498,7 @@ func (m *rowModel) access(atom string) valueSet {
 		}
 	}
 	switch {
-	case allowed && denied:
+	case denied && (allowed || m.isolatedWrite):
 		return canBeOther
 	case allowed == strings.HasPrefix(atom, "subject allowed"):
 		return canHold
