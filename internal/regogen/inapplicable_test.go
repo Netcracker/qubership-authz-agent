@@ -1042,3 +1042,35 @@ func TestAnIndexRefusedForOneItemOfABulkRequestDecidesNoOtherItem(t *testing.T) 
 		}
 	}
 }
+
+func TestAPolicyForAnotherOperationLeavesTheOrderOfTheSources(t *testing.T) {
+	for _, tc := range []struct{ target, condition string }{
+		{"subject.g MATCH z*", "resource.a CONTAINS subject.h"},
+		{"subject.g > 5", "resource.a == subject.h"},
+		{"subject.g > 5", "resource.a == subject.bad"},
+		{"resource.a CONTAINS subject.g", "subject.h MATCH z*"},
+	} {
+		t.Run(tc.target+" and "+tc.condition, func(t *testing.T) {
+			var alone inappSeen
+			for _, others := range []int{0, 1, 2, 3, 20} {
+				sets := []string{inappSet("s1", "operation == 'read'", inappDUP,
+					inappPolicy("p1", "true", inappDUP, inappRule("r1", tc.target, tc.condition, "ALLOW")))}
+				for i := range others {
+					sets = append(sets, inappSet(fmt.Sprintf("x%d", i), "operation == 'write'", inappDUP,
+						inappPolicy(fmt.Sprintf("y%d", i), "true", inappDUP,
+							inappRule(fmt.Sprintf("z%d", i), "true", fmt.Sprintf("resource.c%d == 'v'", i), "ALLOW"))))
+				}
+				got := inappLoad(t, sets).answer(t, inappCheck, inappRequest{claims: inappClaims,
+					items: []Body{inappItem(t, "read", `{"a": "x"}`)}})
+				if others == 0 {
+					alone = got
+					continue
+				}
+				if !maps.Equal(got.calls, alone.calls) || !slices.Equal(got.answers, alone.answers) {
+					t.Errorf("with %d policies for write: calls %v, answers %q; without them: calls %v, answers %q",
+						others, got.calls, got.answers, alone.calls, alone.answers)
+				}
+			}
+		})
+	}
+}

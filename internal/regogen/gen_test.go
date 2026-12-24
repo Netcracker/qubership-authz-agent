@@ -5233,7 +5233,7 @@ func JSONPathRecord(doc jsonvalue.Value, path string) (*ast.Term, error) {
 // into permit: inlining all of them into one rule makes OPA build a quadratic
 // rule index over their references. A single policy still inlines its
 // condition, and conditions that read only one input reference stay inline.
-func TestMultiRefConditionsStayFactoredInLargeRules(t *testing.T) {
+func TestOnlyAConditionThatComparesTwoOperandsIsARuleOfItsOwn(t *testing.T) {
 	buildSet := func(n int, condFn func(int) string, pips string) *policyir.Tree {
 		var b strings.Builder
 		b.WriteString(`{"policySets": [{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [`)
@@ -5348,20 +5348,6 @@ func TestMultiRefConditionsStayFactoredInLargeRules(t *testing.T) {
 		}
 	})
 
-	t.Run("single policy comparing two attributes still inlines at ProductLimit", func(t *testing.T) {
-		opt := DefaultOptions()
-		opt.ProductLimit = 13 // exact clause count of resource.a1 == resource.b1
-		m, err := Generate(buildSet(1, func(i int) string { return fmt.Sprintf("resource.a%d == resource.b%d", i, i) }, ""), table(t), opt)
-		if err != nil {
-			t.Fatalf("Generate: %v", err)
-		}
-		for name := range ruleClauses(m.Text) {
-			if strings.HasPrefix(name, prefixAnd+"_") {
-				t.Errorf("single policy has helper rule %s, want none (should stay inline)", name)
-			}
-		}
-	})
-
 	t.Run("many policies comparing one attribute with a literal stay inline", func(t *testing.T) {
 		const n = 20
 		m, err := Generate(buildSet(n, func(i int) string { return fmt.Sprintf("resource.a%d == 'v'", i) }, ""), table(t), DefaultOptions())
@@ -5382,8 +5368,8 @@ func TestMultiRefConditionsStayFactoredInLargeRules(t *testing.T) {
 	t.Run("many policies with single-ref multi-clause conditions past SharedClauses stay inline", func(t *testing.T) {
 		const n = 20
 		// Each policy's condition has 6 clauses (> SharedClauses = 4), so it is
-		// factored by product, but reads only one reference (resource.aN), so once
-		// still inlines it even when len(d)*len(f) > ProductLimit.
+		// factored by product, but compares resource.aN with literals only, so once
+		// still inlines it, however many clauses the policies have together.
 		m, err := Generate(buildSet(n, func(i int) string {
 			return fmt.Sprintf("resource.a%d == 'v1' OR resource.a%d == 'v2' OR resource.a%d == 'v3'", i, i, i)
 		}, ""), table(t), DefaultOptions())
@@ -5404,7 +5390,7 @@ func TestMultiRefConditionsStayFactoredInLargeRules(t *testing.T) {
 	t.Run("single clause with two factors respects ProductLimit on their product", func(t *testing.T) {
 		// One policy whose target and condition are each 6-clause single-ref
 		// disjunctions (> SharedClauses = 4). Neither exceeds ProductLimit (16)
-		// alone (len(d)*len(f) == 6), but their product (36) does, so once keeps
+		// alone, but their product (36) does, so once keeps
 		// the second factor as a helper rule.
 		cond := "resource.a == 'v1' OR resource.a == 'v2' OR resource.a == 'v3'"
 		target := "resource.b == 'w1' OR resource.b == 'w2' OR resource.b == 'w3'"

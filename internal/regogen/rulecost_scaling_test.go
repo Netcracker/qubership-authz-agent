@@ -51,6 +51,9 @@ func TestRequestCostIsLinearInTheThreeValuedRulesItsTargetsAdmit(t *testing.T) {
 		{"two PIPs and subject", func(i int) string {
 			return fmt.Sprintf("subject.g == 'x' AND subject.h == 'y' AND subject.roles CONTAINS 'r%d'", i)
 		}},
+		{"two attributes and subject", func(i int) string {
+			return fmt.Sprintf("resource.a == subject.g AND subject.roles CONTAINS 'r%d'", i)
+		}},
 	}
 	for _, c := range conds {
 		for _, e := range []struct{ effect, algorithm string }{{"ALLOW", "DENY_UNLESS_PERMIT"}, {"DENY", "DENY_OVERRIDES"}} {

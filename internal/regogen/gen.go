@@ -54,7 +54,8 @@ type Options struct {
 	// rule that every product of the module over the same clauses reads. It
 	// does not bound the copies: a product keeps a longer factor inline where
 	// only that factor has clauses the rule index can use, and [gen.once]
-	// writes back a rule that few clauses read.
+	// writes back a rule that few clauses read. A condition that compares two
+	// operands is a rule below the threshold too ([gen.ruleRail]).
 	SharedClauses int
 	// AliasClauses is the most clauses of a rule that other clauses reference
 	// directly; a larger rule gets a one-clause alias.
@@ -299,8 +300,7 @@ type gen struct {
 	// bounds memoizes [gen.ruleBound]; [gen.finish], which rewrites the rules,
 	// starts it anew.
 	bounds map[boundKey]ruleBound
-	// factors names the rules that hold a factor of [gen.product] over
-	// SharedClauses.
+	// factors names the rules [gen.factor] returns a reference to.
 	factors map[string]bool
 	// elements holds, for a set or a function of a number, what follows the
 	// name in the head of each clause.
@@ -2258,8 +2258,8 @@ func (g *gen) product(a, b dnf) dnf {
 }
 
 // factor returns d as a reference to a rule that every product over the same
-// clauses reads ([Options.SharedClauses]); [gen.once] writes the clauses in
-// place of the reference where few read it.
+// clauses reads; [gen.once] writes the clauses in place of the reference where
+// few read it.
 func (g *gen) factor(d dnf) dnf {
 	g.stats.Materialized++
 	ref := g.refRule(d, prefixAnd, false)
@@ -2268,12 +2268,12 @@ func (g *gen) factor(d dnf) dnf {
 }
 
 // ruleRail is the product of the rails target and condition of a policy rule.
-// A multi-clause condition that reads several references, or any condition of
-// a rule without a target past SharedClauses, is factored so that [gen.once]
-// can keep it as a rule of its own when many policies combine into one rule
-// (preventing a quadratic OPA rule index over their references).
+// A condition of several clauses that compares two operands is a rule of its
+// own, which [gen.once] keeps. A condition of more than SharedClauses clauses
+// is a factor as well where the rule has no target: the rules of many policies
+// may hold the same one.
 func (g *gen) ruleRail(target, condition dnf) dnf {
-	if len(condition) > 1 && multiRef(condition) {
+	if len(condition) > 1 && g.comparesOperands(condition) {
 		condition = g.factor(condition)
 	} else if target.isTrue() && len(condition) > g.opt.SharedClauses {
 		return g.factor(condition)
@@ -2281,19 +2281,22 @@ func (g *gen) ruleRail(target, condition dnf) dnf {
 	return g.product(target, condition)
 }
 
-// multiRef reports whether the clauses of d read more than one reference.
-func multiRef(d dnf) bool {
-	var first string
+// comparesOperands reports whether d holds a comparison of two operands, such
+// as two attributes, rather than of an operand with a literal: an expression
+// that reads two records.
+func (g *gen) comparesOperands(d dnf) bool {
 	for _, c := range d {
 		for _, e := range c {
-			ref := e.reads.ref
-			if ref == "" {
+			if e.reads.ref != "" || e.rule != "" {
 				continue
 			}
-			if first == "" {
-				first = ref
-			} else if ref != first {
-				return true
+			first := ""
+			reads := g.readsOf(e.text)
+			for _, r := range slices.Concat(reads.fields, reads.sources) {
+				if first != "" && r.ref != first {
+					return true
+				}
+				first = r.ref
 			}
 		}
 	}
@@ -2728,6 +2731,11 @@ func minimize(want map[combo]bool) [][]literalVar {
 // of its reference, where the clauses stay within ProductLimit. A rule saves
 // memory only where many products read it, and costs a request an evaluation
 // that the rule index would skip.
+//
+// A factor that compares two operands ([gen.comparesOperands]) stays a rule
+// whatever d holds: the index of a rule with the clauses of many such factors
+// costs a request the square of their number. Were it to depend on the other
+// clauses of d, they would decide which sources a request calls.
 func (g *gen) once(d dnf, used map[string]int) dnf {
 	out := make(dnf, 0, len(d))
 	for _, c := range d {
@@ -2735,8 +2743,7 @@ func (g *gen) once(d dnf, used map[string]int) dnf {
 		for _, e := range c {
 			f := g.rules[e.rule]
 			if !g.factors[e.rule] || used[e.rule] > 2 || e.text != g.call(e.rule) ||
-				len(body)*len(f) > g.opt.ProductLimit ||
-				len(d)*len(f) > g.opt.ProductLimit && multiRef(f) {
+				len(body)*len(f) > g.opt.ProductLimit || g.comparesOperands(f) {
 				continue
 			}
 			without := slices.DeleteFunc(slices.Clone(rest), func(x expr) bool { return x.rule == e.rule })
