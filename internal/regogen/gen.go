@@ -1242,9 +1242,9 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 // no rail of a leaf over r holds. It reads the negation of one rule that holds
 // at each point, so a request evaluates it once. It is false for an operand
 // of the request body, whose record outside its domain fails the request
-// ([record]), unless knownOutsideDomain keeps a state of its kind.
+// ([record]).
 func (g *gen) outside(c *cond, r *Ref) dnf {
-	if resourceOperand(r) && !keepsOutsideState(r.Kind) {
+	if resourceOperand(r) {
 		return dnfFalse
 	}
 	k := outsideKey{r.ID, g.pass}

@@ -23,8 +23,6 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// An entry of knownOutsideDomain that no resolver reaches any more fails the
-// test, so a fix of the defect it names removes the entry too.
 func TestResolvedStatesStayInTheDomainOfTheirKind(t *testing.T) {
 	tab := table(t)
 	const pips = `{"name": "subject.tok", "pipType": "TOKEN", "claim": "c"},
@@ -46,7 +44,6 @@ func TestResolvedStatesStayInTheDomainOfTheirKind(t *testing.T) {
 		"subject.entitledResources.of('T').as('r') CONTAINS resource.id",
 	}
 	claimSets := []string{`{}`, `{"c": "x"}`, `{"c": null}`, `{"c": [1, {"a": 2}]}`}
-	reached := map[kindState]bool{}
 	for _, cond := range conditions {
 		for _, claims := range claimSets {
 			t.Run(cond+" with claims "+claims, func(t *testing.T) {
@@ -73,22 +70,9 @@ func TestResolvedStatesStayInTheDomainOfTheirKind(t *testing.T) {
 					if slices.Contains(dom.States, v.State) {
 						continue
 					}
-					ks := kindState{r.Kind, v.State}
-					if reason, known := knownOutsideDomain[ks]; known {
-						reached[ks] = true
-						t.Logf("known defect: ResolveSubject set %s (kind %s) to %s, outside its domain %v: %s",
-							r.Key, r.Kind, v.State, dom.States, reason)
-						continue
-					}
 					t.Errorf("ResolveSubject set %s (kind %s) to %s, outside its domain %v", r.Key, r.Kind, v.State, dom.States)
 				}
 			})
-		}
-	}
-	for ks, reason := range knownOutsideDomain {
-		if !reached[ks] {
-			t.Errorf("remove the entry for kind %s and state %s from knownOutsideDomain: no resolver gives it any more (%s)",
-				ks.kind, ks.state, reason)
 		}
 	}
 }

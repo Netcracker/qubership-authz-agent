@@ -611,39 +611,11 @@ func fromSource(r *Ref) bool {
 // request body lies in the domain of its kind.
 var errOutsideDomain = errors.New("a resolver of the agent gave an operand a state or a class its kind does not hold; report it as a defect of the agent")
 
-// kindState is a state of an operand of a kind.
-type kindState struct {
-	kind  spectables.Kind
-	state spectables.State
-}
-
-// knownOutsideDomain lists the states outside the domain of a kind that a
-// resolver gives on purpose until the defect named beside each is fixed;
-// record keeps such a state rather than failing the request, and the module
-// reads where such a record lies ([gen.outside]).
-// TestResolvedStatesStayInTheDomainOfTheirKind fails on an entry no resolver
-// gives any more.
-var knownOutsideDomain = map[kindState]string{}
-
-// keepsOutsideState reports whether knownOutsideDomain lists a state of kind.
-func keepsOutsideState(kind spectables.Kind) bool {
-	for ks := range knownOutsideDomain {
-		if ks.kind == kind {
-			return true
-		}
-	}
-	return false
-}
-
 // inDomain reports whether r may hold state s: s is a state of the domain
-// of r's kind, or knownOutsideDomain lists it. A reference the generator did
-// not create may have no domain and then holds any state.
+// of r's kind. A reference the generator did not create may have no domain
+// and then holds any state.
 func inDomain(r *Ref, s spectables.State) bool {
-	if len(r.domain.States) == 0 || slices.Contains(r.domain.States, s) {
-		return true
-	}
-	_, known := knownOutsideDomain[kindState{r.Kind, s}]
-	return known
+	return len(r.domain.States) == 0 || slices.Contains(r.domain.States, s)
 }
 
 // checkValue applies the state and size checks that need no indexes.
