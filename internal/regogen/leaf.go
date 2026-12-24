@@ -662,24 +662,11 @@ func failedCells(cells [][]spectables.Cell, L *side, lps []point, R *side, rps [
 	return failedL, failedR
 }
 
-// failed reports whether the side at p is a source that failed: the ERROR
-// state of a GENERAL or FILTERED PIP and of subject.entitledResources, whose
-// call failed, and of a resource path without a dot at its end, whose
-// selection stopped as too large.
+// failed reports whether the side at p has no value because its source failed:
+// it is in state ERROR. A path that ends in a dot is in that state by the knob
+// trailing_dot_path, with no source that failed.
 func (s *side) failed(p point) bool {
-	if s.ref == nil || p.st != spectables.StateError {
-		return false
-	}
-	if s.ref.refusedDefault {
-		return true
-	}
-	switch s.ref.Kind {
-	case spectables.KindPIPGeneral, spectables.KindPIPFiltered, spectables.KindEntitled:
-		return true
-	case spectables.KindResPath, spectables.KindResNested, spectables.KindResJSONPath:
-		return s.ref.dotState == ""
-	}
-	return false
+	return s.ref != nil && p.st == spectables.StateError && s.ref.dotState == ""
 }
 
 // joinClasses replaces each set of clauses of d that are equal except for the

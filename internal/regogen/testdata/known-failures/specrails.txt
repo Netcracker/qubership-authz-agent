@@ -1,7 +1,0 @@
-# Comparisons whose outcome departs from the specification today, by behavior. Each line: the key the check prints,
-# a tab, and the behavior.
-#
-# A DENY rule with MATCH or NOT MATCH over a TOKEN PIP whose claim could not be read does not apply: the comparison
-# is false where the failed source leaves it unknown.
-MATCH pip:TOKEN/ERROR pattern/string U->F	MATCH over a TOKEN PIP in state ERROR is false, not unknown
-NOT_MATCH pip:TOKEN/ERROR pattern/string U->F	MATCH over a TOKEN PIP in state ERROR is false, not unknown
