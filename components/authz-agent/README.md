@@ -459,6 +459,13 @@ another source. For example, adding a policy for documents that reads the permis
 for users unchanged. In a bulk request that includes both users and documents, the documents can still require that
 call. This assumes the tenant's shared declarations stay the same.
 
+Only targets rule a policy out by the resource type or the operation: the target of the rule, of its policy, and of the
+sets above them. A condition does not count. A rule with the target `true` and the condition
+`resourceType == 'doc' AND resource.b == 'z'` can apply to a request for the type `user`, so for that request the agent
+checks `resource.b` against the [limits on a value](#the-limits-on-the-size-of-a-value), and may call the sources that
+the condition reads. To keep a rule out of requests for other types or operations, put the resource type and the
+operation in a target.
+
 When a target might apply, the agent checks the values its conditions may read. Reordering alternatives of an `OR`
 does not let a request bypass a [value limit](#the-limits-on-the-size-of-a-value).
 
