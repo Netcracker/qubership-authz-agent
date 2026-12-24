@@ -31,6 +31,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -39,8 +40,13 @@ import (
 // subject.g declared by pip, and prepares its allow.
 func bulkAnswerModule(t *testing.T, condition, pip string) (*Module, rego.PreparedEvalQuery) {
 	t.Helper()
-	m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pip), table(t),
-		DefaultOptions())
+	return allowModule(t, tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pip))
+}
+
+// allowModule returns the module of tree and the prepared query of its allow.
+func allowModule(t *testing.T, tree *policyir.Tree) (*Module, rego.PreparedEvalQuery) {
+	t.Helper()
+	m, err := Generate(tree, table(t), DefaultOptions())
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -124,6 +130,35 @@ func TestTheItemsOfABulkRequestReadTheAnswerToTheirOwnCall(t *testing.T) {
 	}
 }
 
+// The pass matches only the answer to the call of the item with resource.a r1,
+// so the items do not share the search of the passes.
+func TestTheItemsOfABulkRequestSearchThePassesByTheAnswerToTheirOwnCall(t *testing.T) {
+	pip, h := echoPIP(t, func(a string) string { return `["k` + a[1:] + `"]` })
+	m, pq := allowModule(t, iterateTreeOf(t, "DENY_UNLESS_PERMIT", "ALLOW",
+		"subject.permissionScope.domain CONTAINS ANY subject.g", pip))
+	b, err := NewBulk(m, Request{Scope: &Scope{Passes: []map[string]Resolved{
+		{`["subj","permissionScope.domain"]`: resolved(t, "VALUE", `["k1"]`)}}}})
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	if err := b.SharePasses(prepareSharedPasses(t, m)); err != nil {
+		t.Fatalf("SharePasses: %v", err)
+	}
+	ctx := h.Context(regobuiltins.WithCalls(context.Background()))
+	for _, tc := range []struct {
+		a    string
+		want bool
+	}{
+		{"r1", true},
+		{"r2", false},
+	} {
+		body := fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"a": %q}}`, tc.a)
+		if got := evalBulkItem(t, pq, b, ctx, body); got != tc.want {
+			t.Errorf("allow of the item %s = %v, want %v", body, got, tc.want)
+		}
+	}
+}
+
 // Each item that reads the shared answer of a failed source notes the
 // source as failed, under its own cache of calls, whether or not an
 // earlier item built the record: the entitlements service answers with ids
@@ -153,10 +188,19 @@ func TestEachItemThatReadsTheSharedAnswerOfAFailedSourceNotesIt(t *testing.T) {
 	}
 }
 
-// echoBulk returns the module of condition over the GENERAL PIP subject.g,
-// whose call sends resource.a, and the bulk request of the service account,
-// with a server that answers each call with answer(resource.a).
+// echoBulk returns the module of condition over the PIP of [echoPIP], and the
+// bulk request of the service account.
 func echoBulk(t *testing.T, condition string, answer func(a string) string) (*Bulk, rego.PreparedEvalQuery, *regobuiltins.HTTP) {
+	t.Helper()
+	pip, h := echoPIP(t, answer)
+	m, pq := bulkAnswerModule(t, condition, pip)
+	return serviceBulk(t, m, ""), pq, h
+}
+
+// echoPIP returns the declaration of the GENERAL PIP subject.g, whose call
+// sends resource.a, and the client of a server that answers each call with
+// answer(resource.a).
+func echoPIP(t *testing.T, answer func(a string) string) (string, *regobuiltins.HTTP) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -169,9 +213,8 @@ func echoBulk(t *testing.T, condition string, answer func(a string) string) (*Bu
 		_, _ = w.Write([]byte(answer(body.RequestAttributes.R)))
 	}))
 	t.Cleanup(srv.Close)
-	m, pq := bulkAnswerModule(t, condition,
-		`{"name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`", "requestAttributes": {"r": "${resource.a}"}}`)
-	return serviceBulk(t, m, ""), pq, &regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
+	return `{"name": "subject.g", "pipType": "GENERAL", "url": "` + srv.URL + `", "requestAttributes": {"r": "${resource.a}"}}`,
+		&regobuiltins.HTTP{Transport: srv.Client().Transport, Token: own}
 }
 
 // The items of a bulk request whose calls differ but get equal bodies share

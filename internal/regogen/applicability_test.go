@@ -78,43 +78,56 @@ func pathsOf(in *Input) int {
 
 func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 	const pip = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","requestAttributes":{"key":"${resource.a}"}}`
+	const condition = "resource.a[0] == 'x' AND subject.g == 'ok' AND resource.a IS NOT NULL"
 	body, err := ReadBody([]byte(`{"type":"user","operation":"read","resource":{"a":["x"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, typ, op string
-		reads         int
+	simplified, err := policyir.FromRegular([]byte(`{"policySets": [`+inappSimplified("s1", condition)+`]}`),
+		[]byte(`{"pips": [`+strings.Replace(pip, "{", `{"tenantId":"t1",`, 1)+`]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []struct {
+		name string
+		tree *policyir.Tree
 	}{
-		{"another type", "user", "read", 0}, {"another operation", "doc", "write", 0}, {"matching", "doc", "read", 1},
+		{"regular", tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pip)},
+		{"simplified", simplified.Trees["t1"]},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.a[0] == 'x' AND subject.g == 'ok' AND resource.a IS NOT NULL", pip)
-			m, err := Generate(tree, table(t), agentOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			body.ResourceType, body.Operation = tc.typ, tc.op
-			req := Request{Body: body, Values: map[string]Resolved{}}
-			m.Resolve(body, req.Values)
-			if got := len(req.Values); got != tc.reads {
-				t.Errorf("resolved resource operands = %d, want %d", got, tc.reads)
-			}
-			in, err := Project(m, req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := pathsOf(in); got != tc.reads {
-				t.Errorf("path selections = %d, want %d", got, tc.reads)
-			}
-			calls := 0
-			if in.calls != nil {
-				calls = in.calls.Len()
-			}
-			if calls != tc.reads {
-				t.Errorf("prepared calls = %d, want %d", calls, tc.reads)
-			}
-		})
+		m, err := Generate(form.tree, table(t), agentOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name, typ, op string
+			reads         int
+		}{
+			{"another type", "user", "read", 0}, {"another operation", "doc", "write", 0}, {"matching", "doc", "read", 1},
+		} {
+			t.Run(form.name+"/"+tc.name, func(t *testing.T) {
+				body.ResourceType, body.Operation = tc.typ, tc.op
+				req := Request{Body: body, Values: map[string]Resolved{}}
+				m.Resolve(body, req.Values)
+				if got := len(req.Values); got != tc.reads {
+					t.Errorf("resolved resource operands = %d, want %d", got, tc.reads)
+				}
+				in, err := Project(m, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := pathsOf(in); got != tc.reads {
+					t.Errorf("path selections = %d, want %d", got, tc.reads)
+				}
+				calls := 0
+				if in.calls != nil {
+					calls = in.calls.Len()
+				}
+				if calls != tc.reads {
+					t.Errorf("prepared calls = %d, want %d", calls, tc.reads)
+				}
+			})
+		}
 	}
 }
 
