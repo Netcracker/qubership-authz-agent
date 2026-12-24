@@ -101,7 +101,7 @@ func TestAnItemOfABulkRequestIsDecidedAsARequestOfItsOwn(t *testing.T) {
 			for i := w; i < trees; i += workers {
 				d := &itemTree{childTree: &childTree{Rand: rand.New(rand.NewPCG(seed, uint64(i)))}}
 				sets := d.sets()
-				if diff := compareItems(t, sets); diff != "" {
+				if diff := compareItems(t, inappLoad(t, sets), nil); diff != "" {
 					t.Errorf("seed %d, tree %d: %s\n%s", seed, i, diff, strings.Join(sets, "\n"))
 				}
 			}
@@ -109,13 +109,13 @@ func TestAnItemOfABulkRequestIsDecidedAsARequestOfItsOwn(t *testing.T) {
 	}
 }
 
-// compareItems returns the first item that the bulk requests over sets decide
+// compareItems returns the first item that the bulk requests to m decide
 // otherwise than a request for it alone, or for which they hold other calls,
-// and "" for none.
-func compareItems(t *testing.T, sets []string) string {
+// and "" for none. It counts the bulk requests that fail in failed, and a nil
+// failed admits no failure.
+func compareItems(t *testing.T, m *inappModule, failed *int) string {
 	t.Helper()
-	m := inappLoad(t, sets)
-	r := inappRequest{claims: inappClaims, answer: `["x", "p1"]`,
+	r := inappRequest{claims: inappClaims, answer: `["x", "p1"]`, mayFail: failed != nil,
 		entitled: `{"entitlements": [{"resourceType": "doc", "references": [{"name": "owner", "resources": [{"resourceId": "r1"}]}]}]}`}
 	const resource = `{"id": "i1", "a": ["x"]}`
 	for _, op := range []string{"ask", "read", "write"} {
@@ -138,7 +138,12 @@ func compareItems(t *testing.T, sets []string) string {
 		}
 		for range r.items {
 			got := m.answer(t, mode, r)
-			for k, item := range r.items {
+			answered := len(r.items)
+			if k := slices.IndexFunc(got.answers, func(a string) bool { return strings.HasPrefix(a, "error: ") }); k >= 0 && failed != nil {
+				answered = k
+				*failed++
+			}
+			for k, item := range r.items[:answered] {
 				want := alone[name(item)]
 				if got.answers[k] != want.answers[0] {
 					return fmt.Sprintf("%s, item %d, %s = %s, alone = %s", mode, k, name(item), got.answers[k], want.answers[0])
@@ -242,8 +247,6 @@ func TestItemsShareASearchOfPassesThatReadsNothingInWhichTheyDiffer(t *testing.T
 	}
 }
 
-// The search holds the calls of the sources in its list alone, so a source
-// missing from the list has no value in it.
 func TestASharedSearchOfPassesListsTheSourcesItsRulesRead(t *testing.T) {
 	const trees = 64
 	seed := rand.Uint64()
@@ -286,6 +289,34 @@ func TestASharedSearchOfPassesListsTheSourcesItsRulesRead(t *testing.T) {
 	}
 	if nested == 0 {
 		t.Errorf("no shared search of %d trees reads a source through another rule, want at least one", trees)
+	}
+}
+
+func TestASharedSearchOfPassesFailsOnASourceMissingFromItsList(t *testing.T) {
+	const trees = 64
+	seed := rand.Uint64()
+	t.Logf("seed %d", seed)
+	failed := 0
+	for i := range trees {
+		d := &itemTree{childTree: &childTree{Rand: rand.New(rand.NewPCG(seed, uint64(i)))}}
+		sets := d.sets()
+		m := inappLoad(t, sets)
+		if m.check.shared == nil {
+			continue
+		}
+		rules, sources := readsOfModule(t, m.check.shared.text)
+		for name, list := range m.check.shared.reads {
+			m.check.shared.reads[name] = slices.DeleteFunc(list, func(r *Ref) bool {
+				return !slices.ContainsFunc(rules[name], func(rule string) bool { return sources[rule] == r.ID })
+			})
+		}
+		if diff := compareItems(t, m, &failed); diff != "" {
+			t.Errorf("seed %d, tree %d, the lists without what a rule reads through another: %s\n%s", seed, i, diff,
+				strings.Join(sets, "\n"))
+		}
+	}
+	if failed == 0 {
+		t.Errorf("no bulk request over %d trees fails, want at least one", trees)
 	}
 }
 

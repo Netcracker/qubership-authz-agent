@@ -216,6 +216,7 @@ type inappRequest struct {
 	entitled string // the entitlements answer, and "" for one with no entitlement
 	answer   string // the answer of each PIP, and "" for ["x"]
 	scope    string // the values of k in the first pass, and "" for one value
+	mayFail  bool   // an evaluation that fails is an answer, not a failure of the test
 }
 
 func inappItem(t *testing.T, operation, resource string) Body {
@@ -275,7 +276,9 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	eval := func(q rego.PreparedEvalQuery, in *Input) (any, error) {
 		rs, err := q.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value()), rego.EvalQueryTracer(&seen.work))
 		if err != nil {
-			t.Errorf("%s: the evaluation failed: %v", mode, err)
+			if !r.mayFail {
+				t.Errorf("%s: the evaluation failed: %v", mode, err)
+			}
 			return nil, err
 		}
 		return rs[0].Expressions[0].Value, nil

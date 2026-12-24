@@ -489,12 +489,15 @@ type sharedPass struct {
 	holds, complete bool
 }
 
-// passHolds decides the shared pass rule name for the item in. The evaluation
-// holds the calls of [Input.readsOfPass] and no other, and the items that read
-// the same share the decision, so it does not depend on which of them asks
-// first.
+// passHolds decides the shared pass rule name for the item in. The items that
+// read the same of the sources of the rule share the decision, so it does not
+// depend on which of them asks first: a source of the rule that in does not
+// read is undefined, and a rule that reads any other source of the bulk request
+// halts, since the evaluation holds its call and not the operand
+// ([answerRecord]).
 func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, error) {
-	reads := in.readsOfPass(b.m.shared.reads[name])
+	sources := b.m.shared.reads[name]
+	reads := in.readsOfPass(sources)
 	key := append([]byte(name), 0)
 	for _, r := range reads {
 		key = binary.AppendUvarint(binary.AppendUvarint(key, uint64(r.order)), uint64(r.read))
@@ -502,8 +505,14 @@ func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, err
 	return b.pass(ctx, string(key), func() (bool, error) {
 		v := ast.NewObjectWithCapacity(b.passInput.Len() + 2)
 		b.passInput.Foreach(v.Insert)
-		if calls := b.sharedCalls(reads); calls != nil {
-			v.Insert(strTerm(memberPIPRequests), ast.NewTerm(calls))
+		if calls := b.in.calls; calls != nil {
+			unread := ast.NewObject()
+			for _, s := range sources {
+				if _, ok := readOf(reads, s); !ok {
+					unread.Insert(strTerm(s.ID), ast.NullTerm())
+				}
+			}
+			v.Insert(strTerm(memberPIPRequests), ast.NewTerm(calls.Diff(unread)))
 		}
 		v.Insert(strTerm(memberSharedPass), strTerm(name))
 		shared := *b.in
