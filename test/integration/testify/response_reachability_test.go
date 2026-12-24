@@ -92,7 +92,6 @@ var reachabilityWhitelist = map[responseTriple]string{
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 503}: defaultTenantUnresolved,
 	{Method: "POST", Path: "/preview/v2/check/resource/bulk/operations", Status: 503}: defaultTenantUnresolved,
 
-	// The 503 of /preview bulk/operations is listed above.
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 200}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 400}: previewBulkOperationsUnexercised,
 	{Method: "POST", Path: "/preview/v1/check/resource/bulk/operations", Status: 401}: previewBulkOperationsUnexercised,
