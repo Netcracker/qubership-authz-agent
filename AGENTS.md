@@ -41,9 +41,10 @@ cut shortens the name of its MAPPING PIP or its key, a SHA-256 suffix of the who
 would still read the same, so two such faults do not merge. A bulk request whose iterate over the permission scope
 compares the pass with the item's resource costs its items times the passes: with one bulk worker, 50 items and 32
 passes take about 15 ms against the 5 ms budget. An index of the passes by value would remove that cost (#421). A bulk
-request costs its items times the different resource attributes that the applicable policies compare with a literal or
-with an attribute of the subject: with one bulk worker, 50 items and 100 policy sets that each compare another attribute
-with `subject.id` take 25 to 50 ms.
+request costs its items times the different resource attributes that the applicable policies compare with a literal,
+with an attribute of the subject, or with each other: with one bulk worker, 50 items and 100 policy sets that each
+compare another attribute with `subject.id` take up to 65 ms, and 100 policies such as `resource.a1 == resource.b1`
+take about 70 ms.
 
 Until the pull requests on tokens merge (#175, #329, #330, #332, #338), a review of another pull request leaves out
 findings about the subject's token, the agent's token, and M2M: those pull requests change how a token is verified and
