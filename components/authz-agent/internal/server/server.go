@@ -108,6 +108,7 @@ func Register(app *fiber.App, eng *engine.Engine, opts Options) *Server {
 	if opts.Log == nil {
 		opts.Log = discardLogger{}
 	}
+	opts.Log = lineLogger{opts.Log}
 	s := &Server{engine: eng, opts: opts, panics: prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: panicsName,
 		Help: "Panics of a request handler, which the server answered with 500, by surface (internal or public) " +
@@ -262,7 +263,7 @@ func (s *Server) recoverPanic(surface string) fiber.Handler {
 				} else {
 					s.opts.Log.ErrorC(c.UserContext(), "%s %s panicked at %s, answered 500: %v; later panics there "+
 						"are counted in %s{surface=%q,route=%q} and logged at debug without a stack\n%s",
-						c.Method(), c.Path(), p.Site, p.Value, panicsName, surface, route, p.Stack)
+						c.Method(), c.Path(), p.Site, p.Value, panicsName, surface, route, stackTrace(p.Stack))
 				}
 				err = opaError(c, http.StatusInternalServerError, "internal_error", "internal error")
 			}

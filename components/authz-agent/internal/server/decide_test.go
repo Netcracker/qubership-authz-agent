@@ -127,6 +127,44 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 	}
 }
 
+func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
+	const doc = `{"type":"doc","operation":"read","resource":{}}`
+	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`)
+	untranslated := Options{Snapshots: reg, DefaultTenantResolved: func() bool { return false },
+		DefaultTenant: func() string { return "a\nb" }}
+	for _, tc := range []struct {
+		name, path string
+		opts       Options
+		want       string
+	}{
+		{"a check with a line feed", "/access/v1/check/resource?tenant_id=x%0Ay", Options{Snapshots: reg},
+			`debug: decision path=authorize tenant=x\ny decisions=1 denied=1 reason="no policies are published for tenant x\ny"`},
+		{"a check with a carriage return, an escape sequence, a line separator, and a byte that is not UTF-8",
+			"/access/v1/check/resource?tenant_id=x%0D%1B[1m%E2%80%A8%FF", Options{Snapshots: reg},
+			`debug: decision path=authorize tenant=x\r\x1b[1m\u2028\xff decisions=1 denied=1 ` +
+				`reason="no policies are published for tenant x\r\x1b[1m\u2028\xff"`},
+		{"a check with an accented letter, a quote, a backslash, and a replacement character",
+			"/access/v1/check/resource?tenant_id=%C3%A9%22%5C%EF%BF%BD", Options{Snapshots: reg},
+			`debug: decision path=authorize tenant=é"\� decisions=1 denied=1 ` +
+				`reason="no policies are published for tenant é\"\\�"`},
+		{"a request refused before policy evaluation", "/access/v1/check/resource", untranslated,
+			`debug: request refused path=/access/v1/check/resource tenant=a\nb reason=DEFAULT_TENANT_NOT_TRANSLATED`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reported := &levels{}
+			tc.opts.Log = reported
+			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, tc.opts)
+
+			call(t, app, http.MethodPost, tc.path, doc,
+				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer ok"})
+
+			if want := []string{tc.want}; !slices.Equal(reported.lines, want) {
+				t.Errorf("lines = %q, want %q", reported.lines, want)
+			}
+		})
+	}
+}
+
 func TestTheDebugLineQuotesFourDistinctReasonsAndCountsTheOthers(t *testing.T) {
 	denied := func(reasons ...string) []snapshot.Result {
 		out := []snapshot.Result{{Allowed: true}}
@@ -752,7 +790,7 @@ func TestFailed_AnErrorOfTheAgentIsAnInternalErrorLoggedAsAnError(t *testing.T) 
 	srv := Register(fiber.New(), nil, Options{Log: reported})
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/agent", func(c *fiber.Ctx) error {
-		return srv.failed(c, "decision", "a", errors.New("tenant a: evaluate allow: boom"))
+		return srv.failed(c, "decision", "a\nb", errors.New("tenant a: evaluate allow: boom"))
 	})
 	app.Get("/caller", func(c *fiber.Ctx) error {
 		return srv.failed(c, "decision", "a", fmt.Errorf("tenant a: %w", &badrequest.Error{Message: "too big"}))
@@ -778,6 +816,9 @@ func TestFailed_AnErrorOfTheAgentIsAnInternalErrorLoggedAsAnError(t *testing.T) 
 			}
 			if got := len(reported.at("error")); got != tc.errors {
 				t.Errorf("GET %s logged %d errors, want %d: %q", tc.path, got, tc.errors, reported.lines)
+			}
+			if strings.Contains(strings.Join(reported.lines, ""), "\n") {
+				t.Errorf("GET %s logged %q, want no line break in a line", tc.path, reported.lines)
 			}
 		})
 	}

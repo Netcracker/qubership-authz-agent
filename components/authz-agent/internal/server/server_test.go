@@ -367,8 +367,8 @@ func TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite(t *testing.T) {
 		t.Fatalf("error lines %q, want one for each of the two panics", errs)
 	}
 	for _, e := range errs {
-		if strings.Count(e, " [running]:") != 1 || !strings.Contains(e, "TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite") {
-			t.Errorf("error line %q, want the stack of the panic once, through the function that panicked", e)
+		if strings.Count(e, " [running]:\n") != 1 || !strings.Contains(e, "TestRegister_APanicIsCountedAndItsStackLoggedOncePerSite") {
+			t.Errorf("error line %q, want the stack of the panic once, with its line breaks, through the function that panicked", e)
 		}
 	}
 	debugs := reported.at("debug")

@@ -122,6 +122,9 @@ For check/filter it carries `result` in place of the numbers, and `reason` where
 the filter is [over its size limit](#the-size-of-a-filter); for a refused caller, the `status` of the answer. It holds
 no claim, no header, and no value of the resource.
 
+The lines about a request write an unprintable character of its tenant or its path escaped, such as a line break as
+`\n`, so a request cannot start a line of its own in the log.
+
 A request whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`,
 labeled with the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic
 raised at a place in the code is logged at error with its stack; later panics there are logged at `debug`, without a
