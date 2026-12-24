@@ -74,18 +74,29 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: '{{ .Values.SERVICE_NAME }}-data'
-        # The base image's entrypoint writes to these at every start: the CA
-        # certificates of /tmp/cert to /usr/local/share/ca-certificates, the
-        # rebuilt trust store to /etc/ssl/certs, and, for a uid with no passwd
-        # entry, a passwd file to /app/nss. They are mounted whatever the root
-        # file system: in the image those directories are writable only by uid
-        # 10001 and the root group, and not every container runtime makes the
-        # image's VOLUMEs writable under a read-only root file system.
-        - name: ca-certificates
+        # Provides an empty read-only /tmp/cert directory inside the /tmp
+        # emptyDir, so the base image's entrypoint finds /tmp/cert when it
+        # scans it at start.
+        - name: tmp-cert
+          emptyDir: {}
+        # Writable paths that the qubership-core-base usage guide lists
+        # (/tmp, /etc/env, /app/nss, /app/ncdiag, /etc/ssl/certs) plus
+        # /usr/local/share/ca-certificates, where the base entrypoint copies CA
+        # files for update-ca-certificates
+        # (Netcracker/qubership-core-base-images#388). Mounted regardless of
+        # readOnlyRootFilesystem so the entrypoint can write them under any
+        # container runtime and non-root UID.
+        - name: tmp
+          emptyDir: {}
+        - name: env
+          emptyDir: {}
+        - name: nss
+          emptyDir: {}
+        - name: ncdiag
           emptyDir: {}
         - name: certs
           emptyDir: {}
-        - name: nss
+        - name: ca-certificates
           emptyDir: {}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
@@ -107,12 +118,21 @@ spec:
           volumeMounts:
             - name: data
               mountPath: '{{ .Values.AUTHZ_POLICY_ADMIN_DATA_DIR }}'
-            - name: ca-certificates
-              mountPath: /usr/local/share/ca-certificates
-            - name: certs
-              mountPath: /etc/ssl/certs
+            - name: tmp
+              mountPath: /tmp
+            - name: tmp-cert
+              mountPath: /tmp/cert
+              readOnly: true
+            - name: env
+              mountPath: /etc/env
             - name: nss
               mountPath: /app/nss
+            - name: ncdiag
+              mountPath: /app/ncdiag
+            - name: certs
+              mountPath: /etc/ssl/certs
+            - name: ca-certificates
+              mountPath: /usr/local/share/ca-certificates
           # An unwritable volume makes the process exit at startup. The startup
           # probe turns that into a fast, obvious CrashLoopBackOff instead of a
           # liveness-driven restart storm.
@@ -151,7 +171,9 @@ spec:
             {{- end }}
             # Read-only on Kubernetes only, as on the platform's charts. The
             # stub writes only to its data volume, and the base image's
-            # entrypoint only to the ca-certificates, certs, and nss volumes.
+            # entrypoint only to the writable emptyDir volumes listed by the
+            # qubership-core-base usage guide and
+            # /usr/local/share/ca-certificates.
             readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
             seccompProfile:
               type: RuntimeDefault

@@ -138,22 +138,33 @@ spec:
         # files in /tmp/cert to the system trust store before the agent starts.
         - name: ssl-secret
           secret:
-            secretName: '{{ .Values.SSL_SECRET }}'
+            secretName: {{ .Values.SSL_SECRET | quote }}
             defaultMode: 292
+        {{- else }}
+        # Provides an empty read-only /tmp/cert directory inside the /tmp
+        # emptyDir, so the base image's entrypoint finds /tmp/cert when it
+        # scans it at start.
+        - name: tmp-cert
+          emptyDir: {}
         {{- end }}
-        # The base image's entrypoint writes to these at every start
-        # (ADR-0106 R8): the CA certificates of /tmp/cert to
-        # /usr/local/share/ca-certificates, the rebuilt trust store to
-        # /etc/ssl/certs, and, for a uid with no passwd entry, a passwd file to
-        # /app/nss. They are mounted whatever the root file system: in the image
-        # those directories are writable only by uid 10001 and the root group,
-        # and not every container runtime makes the image's VOLUMEs writable
-        # under a read-only root file system.
-        - name: ca-certificates
+        # Writable paths that the qubership-core-base usage guide lists
+        # (ADR-0106 R8: /tmp, /etc/env, /app/nss, /app/ncdiag, /etc/ssl/certs)
+        # plus /usr/local/share/ca-certificates, where the base entrypoint
+        # copies CA files for update-ca-certificates
+        # (Netcracker/qubership-core-base-images#388). Mounted regardless of
+        # readOnlyRootFilesystem so the entrypoint can write them under any
+        # container runtime and non-root UID.
+        - name: tmp
+          emptyDir: {}
+        - name: env
+          emptyDir: {}
+        - name: nss
+          emptyDir: {}
+        - name: ncdiag
           emptyDir: {}
         - name: certs
           emptyDir: {}
-        - name: nss
+        - name: ca-certificates
           emptyDir: {}
       containers:
         - name: '{{ .Values.SERVICE_NAME }}'
@@ -234,8 +245,8 @@ spec:
             {{- if .Values.SSL_SECRET }}
             # An upgrade that passes a new CERTIFICATE_BUNDLE_MD5SUM changes the
             # Pod template, so the Pods are recreated and trust the new bundle.
-            - name: 'CERTIFICATE_BUNDLE_{{ .Values.SSL_SECRET }}_MD5SUM'
-              value: '{{ .Values.CERTIFICATE_BUNDLE_MD5SUM }}'
+            - name: {{ printf "CERTIFICATE_BUNDLE_%v_MD5SUM" .Values.SSL_SECRET | quote }}
+              value: {{ .Values.CERTIFICATE_BUNDLE_MD5SUM | default "" | quote }}
             {{- end }}
           volumeMounts:
             - name: trusted-providers
@@ -252,17 +263,27 @@ spec:
               mountPath: /var/run/secrets/tokens
               readOnly: true
             {{- end }}
+            - name: tmp
+              mountPath: /tmp
             {{- if .Values.SSL_SECRET }}
             - name: ssl-secret
               mountPath: /tmp/cert
               readOnly: true
+            {{- else }}
+            - name: tmp-cert
+              mountPath: /tmp/cert
+              readOnly: true
             {{- end }}
-            - name: ca-certificates
-              mountPath: /usr/local/share/ca-certificates
-            - name: certs
-              mountPath: /etc/ssl/certs
+            - name: env
+              mountPath: /etc/env
             - name: nss
               mountPath: /app/nss
+            - name: ncdiag
+              mountPath: /app/ncdiag
+            - name: certs
+              mountPath: /etc/ssl/certs
+            - name: ca-certificates
+              mountPath: /usr/local/share/ca-certificates
           # /health answers once the trusted providers meet the bootstrap
           # rules, and /ready once the policies have loaded as well, so a Pod
           # waiting for its policy source is held out of the Service instead
@@ -294,8 +315,10 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             # Read-only on Kubernetes only, as on the platform's charts. The
-            # base image's entrypoint writes only to the ca-certificates, certs,
-            # and nss volumes, and the agent writes nothing.
+            # base image's entrypoint writes only to the writable emptyDir
+            # volumes listed by the qubership-core-base usage guide (ADR-0106
+            # R8) and /usr/local/share/ca-certificates, and the agent writes
+            # nothing.
             readOnlyRootFilesystem: {{ and .Values.READONLY_CONTAINER_FILE_SYSTEM_ENABLED (eq .Values.PAAS_PLATFORM "KUBERNETES") }}
             seccompProfile:
               type: RuntimeDefault
