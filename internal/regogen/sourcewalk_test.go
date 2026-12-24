@@ -32,11 +32,11 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// loadClean says how the load of the tenant of [sourceTreeOf] goes: "" where
+// loadClean says how the load of the tenant of [sourceTreeOfSets] goes: "" where
 // it loads with no failure and no rejection, and otherwise what it did.
-func loadClean(t *testing.T, set, rule, pips string) string {
+func loadClean(t *testing.T, sets, pips string) string {
 	t.Helper()
-	tree, err := sourceTreeOf(t, set, rule, pips)
+	tree, err := sourceTreeOfSets(t, sets, pips)
 	if err != nil {
 		return fmt.Sprintf("the export reader fails the tenant: %v", err)
 	}
@@ -63,16 +63,17 @@ func failed(source string) loadOutcome  { return loadOutcome{source: source} }
 
 var clean loadOutcome
 
-// loadGives says how the load of the tenant of [sourceTreeOf] with set
+// loadGives says how the load of the tenant of [sourceTreeOfSets] with sets
 // differs from want: "" where it gives want. For clean that is no failure and
 // no rejection; for a source, a rejection or a failure that names it, beside
-// any others.
-func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
+// any others. rule holds the texts of sets that a message may quote
+// ([namesOutsideRule]).
+func loadGives(t *testing.T, sets, rule, pips string, want loadOutcome) string {
 	t.Helper()
 	if want == clean {
-		return loadClean(t, set, rule, pips)
+		return loadClean(t, sets, pips)
 	}
-	tree, err := sourceTreeOf(t, set, rule, pips)
+	tree, err := sourceTreeOfSets(t, sets, pips)
 	if err != nil {
 		return fmt.Sprintf("the export reader fails the tenant: %v, want %+v", err, want)
 	}
@@ -119,9 +120,11 @@ func loadGives(t *testing.T, set, rule, pips string, want loadOutcome) string {
 // the type of the resource, whose declarations decide nothing about a value
 // or decide one the place reads as failed.
 //
-// The places are the operand of a condition, a placeholder of a filter
-// predicate, a parameter of a customPredicate, a placeholder of the
-// requestAttributes of a PIP, the key of a MAPPING PIP's table read by a
+// The places are the operand of a condition, the target of a set, a policy,
+// and a rule, a condition and a predicate of a simplified policy, a
+// placeholder of a filter predicate, a parameter of a customPredicate, a placeholder of the
+// requestAttributes of a PIP read by a condition or a predicate, the key of a
+// MAPPING PIP's table read by a
 // condition, by a predicate, and by the requestAttributes of a PIP, and the
 // permission scope of an iterate. A place names the fault of the source it
 // reads, which can differ from the source it names:
@@ -168,10 +171,15 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 			"customMapping": {"subject.roles": {"admin": ["p"]}}}`}
 		scopeKey = fault{name: "a permission scope key outside an iterate", expr: "subject.permissionScope.k",
 			pips: `{"name": "subject.s", "pipType": "PERMISSION_SCOPE", "url": "http://s"}`}
-		resType = fault{name: "the type of the resource", expr: "resourceType"}
+		resType    = fault{name: "the type of the resource", expr: "resourceType"}
+		bigDefault = fault{name: "a TOKEN PIP whose defaultValue a limit refuses", pips: `{"name": "subject.x", "pipType": "TOKEN",
+			"claim": "z", "defaultValue": "` + strings.Repeat("d", maxTextBytes+1) + `"}`}
+		highPort = fault{name: "a GENERAL PIP whose url has a port above 65535", pips: `{"name": "subject.x", "pipType": "GENERAL", "url": "http://g:65536/x"}`}
 	)
 	type site struct {
-		name, set, rule, pips string
+		name, rule, pips string
+		// level is what rule is, as [sourceSets] reads it
+		level string
 		// body is set where only requestAttributes read the source, which
 		// put a value in state ERROR into the call as null
 		body bool
@@ -194,6 +202,13 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 				"requestAttributes": {"a": "${subject.permissions}"}}`}
 		keyBodyPred = site{name: "a mapping key read by requestAttributes for a predicate",
 			rule: `"rsqlPredicate": "c==${subject.g}"`, pips: keyBody.pips, body: true}
+		attrsPred = site{name: "a placeholder of requestAttributes for a predicate", rule: `"rsqlPredicate": "c==${subject.g}"`,
+			body: true, pips: attrs.pips}
+		setTarget    = site{name: "the target of a set", level: "set", rule: `"target": "subject.x == 'x'"`}
+		policyTarget = site{name: "the target of a policy", level: "policy", rule: `"target": "subject.x == 'x'"`}
+		ruleTarget   = site{name: "the target of a rule", rule: `"target": "subject.x == 'x'"`}
+		simplified   = site{name: "the condition of a simplified policy", level: "simplified", rule: condition.rule}
+		simplePred   = site{name: "a predicate of a simplified policy", level: "simplified", rule: predicate.rule}
 	)
 	for _, tc := range []struct {
 		fault fault
@@ -307,6 +322,44 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 		{resType, keyCond, clean},
 		{resType, keyPred, clean},
 		{resType, keyBody, clean},
+
+		{fit, attrsPred, clean},
+		{fit, setTarget, clean},
+		{fit, policyTarget, clean},
+		{fit, ruleTarget, clean},
+		{fit, simplified, clean},
+		{fit, simplePred, clean},
+
+		{claimOut, attrsPred, refused("subject.x")},
+		{claimOut, setTarget, refused("subject.x")},
+		{claimOut, policyTarget, refused("subject.x")},
+		{claimOut, ruleTarget, refused("subject.x")},
+		{claimOut, simplified, refused("subject.x")},
+		{claimOut, simplePred, refused("subject.x")},
+
+		{ftp, setTarget, failed("subject.x")},
+		{ftp, policyTarget, failed("subject.x")},
+		{ftp, ruleTarget, failed("subject.x")},
+		{ftp, simplified, failed("subject.x")},
+		{ftp, simplePred, failed("subject.x")},
+
+		{undeclared, attrsPred, clean},
+		{undeclared, simplePred, failed("subject.x")},
+
+		{bigDefault, condition, failed("subject.x")},
+		{bigDefault, predicate, failed("subject.x")},
+		{bigDefault, param, failed("subject.x")},
+		{bigDefault, setTarget, failed("subject.x")},
+		{bigDefault, simplified, failed("subject.x")},
+		{bigDefault, keyCond, failed("subject.permissions")},
+		{bigDefault, keyPred, failed("subject.permissions")},
+
+		{highPort, condition, failed("subject.x")},
+		{highPort, predicate, failed("subject.x")},
+		{highPort, param, failed("subject.x")},
+		{highPort, attrs, clean},
+		{highPort, setTarget, failed("subject.x")},
+		{highPort, keyCond, failed("subject.permissions")},
 	} {
 		t.Run(tc.fault.name+" read by "+tc.site.name, func(t *testing.T) {
 			rule, sitePIPs := tc.site.rule, tc.site.pips
@@ -318,10 +371,12 @@ func TestEveryPlaceThatReadsASourceNamesItsFaultAtLoad(t *testing.T) {
 			if sitePIPs != "" {
 				pips = strings.TrimPrefix(pips+", "+sitePIPs, ", ")
 			}
-			if got := loadGives(t, tc.site.set, rule, pips, tc.want); got != "" {
+			sets := sourceSets(tc.site.level, "", rule)
+			if got := loadGives(t, sets, rule, pips, tc.want); got != "" {
 				t.Error(got)
 			}
-			request, load, read, failedDecision, refused := requestFails(t, tc.site.set, rule, pips, tc.site.body)
+			request, load, read, failedDecision, refused := requestFails(t, sets, rule, pips, tc.site.body)
+
 			if refused {
 				return
 			}
@@ -379,7 +434,7 @@ func TestARequestAttributeIsCheckedOnlyWhereTheCallSendsIt(t *testing.T) {
 			"${resource.a[(@.length-1)]}"), clean},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := loadGives(t, "", rule, tc.pips, tc.want); got != "" {
+			if got := loadGives(t, sourceSets("", "", rule), rule, tc.pips, tc.want); got != "" {
 				t.Error(got)
 			}
 		})
@@ -397,7 +452,7 @@ func TestAMappingKeyOverAPermissionScopeKeyIsNamedAtLoad(t *testing.T) {
 		`"rsqlPredicate": "c=in=(${subject.permissions})"`,
 	} {
 		t.Run(rule, func(t *testing.T) {
-			if got := loadGives(t, "", rule, pips, failed("subject.permissions")); got != "" {
+			if got := loadGives(t, sourceSets("", "", rule), rule, pips, failed("subject.permissions")); got != "" {
 				t.Error(got)
 			}
 		})
@@ -420,7 +475,7 @@ func TestAProductMappingKeyIsCheckedOnlyWhereNoCustomMappingIsRead(t *testing.T)
 			"customMapping": {"subject.roles": {"a": ["p"]}}}`, clean},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := loadGives(t, "", rule, tc.pips, tc.want); got != "" {
+			if got := loadGives(t, sourceSets("", "", rule), rule, tc.pips, tc.want); got != "" {
 				t.Error(got)
 			}
 		})
@@ -449,7 +504,7 @@ func TestAnIterateWhoseScopeCannotBeReadIsNamedAtLoad(t *testing.T) {
 		{"a PERMISSION_SCOPE PIP whose url a call reaches", scope(`, "url": "http://scope"`), clean},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := loadGives(t, iterate, rule, tc.pips, tc.want); got != "" {
+			if got := loadGives(t, sourceSets("", iterate, rule), rule, tc.pips, tc.want); got != "" {
 				t.Error(got)
 			}
 		})
@@ -632,7 +687,7 @@ func TestOnlyARequiredLookupCanRefuseTheIndexOfADefault(t *testing.T) {
 		{`"rsqlPredicate": "c=in=(${subject.permissions})"`, mapping},
 		{`"condition": "subject.g == 'x'"`, call},
 	} {
-		if got := loadClean(t, "", tc.rule, pip+","+tc.reader); got != "" {
+		if got := loadClean(t, sourceSets("", "", tc.rule), pip+","+tc.reader); got != "" {
 			t.Errorf("%s: %s", tc.rule, got)
 		}
 	}
@@ -846,9 +901,9 @@ func TestMappingKeyFaultsWithALongCommonPrefixAreTwoDetails(t *testing.T) {
 // check. The subject u1 has the claim a, the header X-H, and the role admin,
 // and every PIP the module calls answers "x". It returns refused for a
 // tenant the load refuses, where no request is answered.
-func requestFails(t *testing.T, set, rule, pips string, body bool) (request, load, read []string, failedDecision, refused bool) {
+func requestFails(t *testing.T, sets, rule, pips string, body bool) (request, load, read []string, failedDecision, refused bool) {
 	t.Helper()
-	tree, err := sourceTreeOf(t, set, rule, pips)
+	tree, err := sourceTreeOfSets(t, sets, pips)
 	if err != nil {
 		return nil, nil, nil, false, true
 	}
@@ -872,7 +927,7 @@ func requestFails(t *testing.T, set, rule, pips string, body bool) (request, loa
 			load = append(load, f.PIP.String())
 		}
 	}
-	claims := mustDecode(t, `{"sub": "u1", "a": "x", "roles": ["admin"]}`).(*jsonvalue.Object)
+	claims := mustDecode(t, `{"sub": "u1", "a": "x", "realm_access": {"roles": ["admin"]}}`).(*jsonvalue.Object)
 	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Claims: claims,
 		Headers: map[string]string{"x-h": "x"}}
 	SubjectOf(claims, false, DefaultSubjectRules).Apply(&req)

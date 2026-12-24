@@ -39,11 +39,39 @@ func sourceTree(t *testing.T, rule, pips string) (*policyir.Tree, error) {
 // members such as an iterate, added to the set s1.
 func sourceTreeOf(t *testing.T, set, rule, pips string) (*policyir.Tree, error) {
 	t.Helper()
-	sets := `{"policySets": [{` + set + `"policySetId": "s1", "name": "s1", "status": "ACTIVE",
-		"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
-		"policies": [{"policyId": "p1", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT",
-			"tenantId": "t1", "rules": [{"ruleId": "r1", "target": "true", "effect": "ALLOW", "tenantId": "t1", ` +
+	return sourceTreeOfSets(t, sourceSets("", set, rule), pips)
+}
+
+// sourceSets is the export of the policy set s1 of the tenant t1. level says
+// what rule is: the members of the rule (""), the target of the set ("set") or
+// of its policy ("policy"), or the members of the rule of a simplified policy
+// ("simplified").
+func sourceSets(level, set, rule string) string {
+	setTarget, policyTarget, ruleTarget := `"target": "resourceType == 'doc'"`, `"target": "true"`, `"target": "true",`
+	kind := ""
+	switch level {
+	case "set":
+		setTarget, rule = rule, `"condition": "true"`
+	case "policy":
+		policyTarget, rule = rule, `"condition": "true"`
+	case "simplified":
+		kind = `"type": "SIMPLIFIED", `
+		ruleTarget = `"target": "subject.roles CONTAINS ANY 'admin'",`
+	}
+	if strings.Contains(rule, `"target"`) {
+		ruleTarget = ""
+	}
+	return `{"policySets": [{` + set + kind + `"policySetId": "s1", "name": "s1", "status": "ACTIVE",
+		` + setTarget + `, "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1",
+		"policies": [{"policyId": "p1", ` + policyTarget + `, "combiningAlgorithm": "DENY_UNLESS_PERMIT",
+			"tenantId": "t1", "rules": [{"ruleId": "r1", ` + ruleTarget + ` "effect": "ALLOW", "tenantId": "t1", ` +
 		rule + `}]}]}]}`
+}
+
+// sourceTreeOfSets is the tree of the tenant t1 of the export sets with the
+// PIPs pips, or the error that fails the tenant.
+func sourceTreeOfSets(t *testing.T, sets, pips string) (*policyir.Tree, error) {
+	t.Helper()
 	pips = strings.ReplaceAll(pips, `{"name"`, `{"tenantId": "t1", "name"`)
 	exp, err := policyir.FromRegular([]byte(sets), []byte(`{"pips": [`+pips+`]}`))
 	if err != nil {
