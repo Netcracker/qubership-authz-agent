@@ -142,7 +142,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | Legacy v1 endpoint mapping | `P0` | `/access/v1/check/resource`, `/access/v1/check/resource/bulk`, `/access/v1/check/filter` request mapping, response remapping, stable error shape, `tenant_id` and `Tenant` selecting the tenant, `403` for a caller outside its tenant | Go tests of `components/authz-agent/internal/server` plus runtime checks |
 | Runtime auth compatibility | `P0` | Keycloak-issued token flow, OIDC discovery bootstrap, `Authorization` admission token and `Incoming-Token` subject token, admission `401` mapping, deterministic DENY reasons, policies pulled from the policy source | the kind harness under `test/k8s/` via `make e2e` |
 | Public route wiring | `P1` | Per-route request and response translation, public non-exposure of `/authorize` and `/access/v1/authorize`, malformed body handling, query/header propagation | Runtime stack checks on kind (`test/k8s/`) |
-| Simplified policy compatibility | `P1` | Policies without a condition, explicit-role wildcard targets `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL`, malformed entries | Go tests of `internal/regogen` |
+| Simplified policy compatibility | `P1` | Policies without a condition, explicit-role wildcard targets `ALL/ALL` and `<resourceType>/ALL`, the refusal of `ALL/<operation>`, malformed entries | Go tests of `internal/regogen` |
 | Bulk operations and preview | `P1` | Both versions of `/access` and `/preview` map each resource and operation to a decision | Go tests of `components/authz-agent/internal/server` and runtime checks |
 | Legacy v2 and API version | `P1` | Resource and filter requests, static response of `GET /api-version` | Runtime route checks |
 | Large-input and resilience checks | `P2` | Large bulk payloads, large simplified policy import, duplicate IDs, empty optional resource objects, startup failure when authn data is missing | Dedicated regression suite |
@@ -208,9 +208,12 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 ### 5. Simplified Policy Compatibility
 
 - A policy with only `roles/resourceType/operation` allows its target with no condition.
-- Explicit-role wildcard policies `ALL/ALL`, `ALL/<operation>`, and `<resourceType>/ALL` remain supported and produce
-  unconditional access within their declared scope.
-- A malformed simplified policy is left out of its tenant and listed under `dropped` in the internal `/health`.
+- `ALL/ALL` is the only form of resource type `ALL`: the policy has component `ALL` and no condition or predicates, and
+  the stub refuses any other with 400. An export that holds one, such as `ALL/<operation>`, rejects its tenant, listed
+  under `rejected` in the internal `/health` at stage `export`.
+- A `<resourceType>/ALL` policy covers every operation of its type, and its condition and predicates still apply.
+- A simplified policy whose condition does not parse rejects its tenant, listed under `rejected` at stage
+  `unsupported`.
 - Real sample fixtures (from the internal source repository) stay loadable.
 
 ### 6. Runtime and Deployment Wiring
