@@ -21,26 +21,26 @@
 # the layout a Secret volume has (a key ending in .crt that links through
 # ..data into a timestamped directory).
 #
-# Three checks:
+# Four checks:
 #
 #   - The image sets neither SSL_CERT_FILE nor SSL_CERT_DIR (ADR-0106 R5).
-#   - Behind the base image's entrypoint, the agent loads both required
-#     providers (private-ca signed by the test CA, and public-ca at a public
-#     HTTPS endpoint) and /health answers 200.
+#   - Behind the base image's entrypoint, the agent loads the required
+#     private-ca provider (signed by the test CA) and /health answers 200.
+#   - In that running container, /etc/ssl/certs/ca-certificates.crt (the bundle
+#     Go's crypto/x509 reads first on Linux) retains every PEM certificate from
+#     the unmodified image's bundle plus the injected private CA.
 #   - With --entrypoint /usr/local/bin/authz-agent (bypassing the base image's
-#     entrypoint), public-ca loads, private-ca fails, and /health does not
-#     answer 200: the default run passes because the base entrypoint built the
-#     trust store.
+#     entrypoint), private-ca fails and /health does not answer 200: the
+#     default run passes because the base entrypoint built the trust store.
 #
 # Usage: test/scripts/test-image-ca.sh [image]   (default: local/authz-agent:ci)
-# Needs docker, openssl, and python3, and network access to
-# https://www.googleapis.com.
+# Needs docker, openssl, and python3. No external network access is required
+# after the images are present locally.
 
 set -euo pipefail
 
 IMAGE="${1:-local/authz-agent:ci}"
 NGINX_IMAGE="nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de"
-PUBLIC_JWKS_URI="https://www.googleapis.com/oauth2/v3/certs"
 WAIT_SECONDS=60
 
 require_cmd() {
@@ -107,10 +107,9 @@ server {
 }
 EOF
 
-cat >"${work}/authz/trusted-providers.json" <<EOF
+cat >"${work}/authz/trusted-providers.json" <<'EOF'
 {"providers": [
-  {"id": "private-ca", "jwksUri": "https://jwks:8443/jwks.json", "required": true},
-  {"id": "public-ca", "jwksUri": "${PUBLIC_JWKS_URI}", "required": true}
+  {"id": "private-ca", "jwksUri": "https://jwks:8443/jwks.json", "required": true}
 ]}
 EOF
 
@@ -134,6 +133,16 @@ else
   fail "${IMAGE} sets ${ssl_env}, expected neither SSL_CERT_FILE nor SSL_CERT_DIR (ADR-0106 R5)"
 fi
 
+# Read the unmodified image's CA bundle from the path Go's crypto/x509 reads
+# first on Linux, so the runtime bundle check can verify that the base
+# entrypoint keeps every public root of the image without reaching an external
+# host.
+image_bundle_ok=true
+if ! docker run --rm --entrypoint cat "${IMAGE}" /etc/ssl/certs/ca-certificates.crt >"${work}/image-bundle.crt"; then
+  fail "${IMAGE}: could not read /etc/ssl/certs/ca-certificates.crt from the unmodified image"
+  image_bundle_ok=false
+fi
+
 docker network create "${network}" >/dev/null
 jwks="$(docker run -d --name "jwks-${network}" --network "${network}" --network-alias jwks \
   -v "${work}/tls:/etc/nginx/tls:ro" -v "${work}/tls/default.conf:/etc/nginx/conf.d/default.conf:ro" \
@@ -153,9 +162,9 @@ until docker exec "${jwks}" curl -sk -o /dev/null https://localhost:8443/jwks.js
 done
 
 # run_agent <label> [docker run options...]: starts the agent under the
-# chart's restrictions and prints the container id. The three writable tmpfs
-# paths are passed by the entrypoint run, not by the bypass run, because an
-# empty tmpfs on /etc/ssl/certs without the base entrypoint shadows the image's
+# chart's restrictions and prints the container id. The writable tmpfs paths
+# are passed by the entrypoint run, not by the bypass run, because an empty
+# tmpfs on /etc/ssl/certs without the base entrypoint shadows the image's
 # built-in CA bundle.
 run_agent() {
   local label="$1"
@@ -215,37 +224,88 @@ health() {
   echo none
 }
 
-BOTH="trusted providers: 2 of 2 providers bootstrapped"
-ONE="trusted providers: 1 of 2 providers bootstrapped"
+LOADED="trusted providers: 1 of 1 providers bootstrapped"
+NONE="trusted providers: 0 of 1 providers bootstrapped"
 
 # Behind the base image's entrypoint, as the image runs by default, with the
-# three writable mounts the chart provides under a read-only root file system.
+# writable mounts the chart provides under a read-only root file system.
 agent="$(run_agent entrypoint \
-  --tmpfs /usr/local/share/ca-certificates:mode=1777 \
+  --tmpfs /tmp:mode=1777 \
+  --tmpfs /etc/env:mode=1777 \
+  --tmpfs /app/nss:mode=1777 \
+  --tmpfs /app/ncdiag:mode=1777 \
   --tmpfs /etc/ssl/certs:mode=1777 \
-  --tmpfs /app/nss:mode=1777)"
+  --tmpfs /usr/local/share/ca-certificates:mode=1777)"
 containers+=("${agent}")
 line="$(bootstrap_line "${agent}")"
 status="$(health "${agent}")"
-if [[ "${line}" == "${BOTH}" && "${status}" == 200 ]]; then
-  pass "${IMAGE} trusts the CA under /tmp/cert and the public CAs of its image"
+if [[ "${line}" == "${LOADED}" && "${status}" == 200 ]]; then
+  pass "${IMAGE} trusts the CA under /tmp/cert"
 else
-  fail "${IMAGE} under the chart's restrictions logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}' and /health answered ${status}, expected 2 of 2 providers and 200. A provider that failed to load is named in the log below; 'private-ca' means the CA under /tmp/cert did not reach the trust store, 'public-ca' that the image's own CAs did not or ${PUBLIC_JWKS_URI} is unreachable. Check that the image runs the base image's entrypoint (docker inspect --format '{{.Config.Entrypoint}} {{.Config.Cmd}}' ${IMAGE}) and look for 'Error updating CA certificates store' in the log:"
+  fail "${IMAGE} under the chart's restrictions logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}' and /health answered ${status}, expected 1 of 1 providers and 200. Check that the image runs the base image's entrypoint (docker inspect --format '{{.Config.Entrypoint}} {{.Config.Cmd}}' ${IMAGE}) and look for 'Error updating CA certificates store' in the log:"
   docker logs "${agent}" 2>&1 | tail -40 >&2
 fi
 
+# Verify locally that the bundle Go reads in the running container retains
+# every PEM certificate from the unmodified image plus the injected private CA.
+if [[ "${image_bundle_ok}" == true ]]; then
+  if docker exec "${agent}" cat /etc/ssl/certs/ca-certificates.crt >"${work}/runtime-bundle.crt"; then
+    if bundle_report="$(python3 -I - "${work}/image-bundle.crt" "${work}/runtime-bundle.crt" "${work}/ca.crt" <<'PY'
+import re, sys
+
+def certs(path):
+    with open(path, "r", encoding="ascii", errors="replace") as f:
+        text = f.read()
+    blocks = re.findall(
+        r"-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----",
+        text,
+    )
+    return {"".join(b.split()) for b in blocks}
+
+image_certs = certs(sys.argv[1])
+runtime_certs = certs(sys.argv[2])
+private_certs = certs(sys.argv[3])
+
+if not image_certs:
+    print("the unmodified image's /etc/ssl/certs/ca-certificates.crt holds 0 PEM certificates")
+    sys.exit(1)
+if len(private_certs) != 1:
+    print(f"expected 1 test private CA certificate in {sys.argv[3]}, got {len(private_certs)}")
+    sys.exit(1)
+missing = image_certs - runtime_certs
+if missing:
+    print(f"runtime /etc/ssl/certs/ca-certificates.crt is missing {len(missing)} of {len(image_certs)} image CA certificates")
+    sys.exit(1)
+if not private_certs.issubset(runtime_certs):
+    print("runtime /etc/ssl/certs/ca-certificates.crt does not hold the injected private CA")
+    sys.exit(1)
+if private_certs.issubset(image_certs):
+    print("the unmodified image already contained the generated test private CA")
+    sys.exit(1)
+print(f"runtime /etc/ssl/certs/ca-certificates.crt holds all {len(image_certs)} image CA certificates plus the injected private CA ({len(runtime_certs)} total)")
+PY
+    )"; then
+      pass "${IMAGE}: ${bundle_report}"
+    else
+      fail "${IMAGE}: ${bundle_report}"
+    fi
+  else
+    fail "${IMAGE}: could not read /etc/ssl/certs/ca-certificates.crt from the running container"
+  fi
+fi
+
 # The same run with the binary as the entrypoint. Without the base image's
-# entrypoint nothing builds the trust store, so private-ca must fail while
-# public-ca still loads, and /health must not answer 200.
+# entrypoint nothing builds the trust store, so private-ca must fail and
+# /health must not answer 200.
 bypass="$(run_agent bypass --entrypoint /usr/local/bin/authz-agent)"
 containers+=("${bypass}")
 line="$(bootstrap_line "${bypass}")"
 failed="$(failed_providers "${bypass}")"
 status="$(health "${bypass}")"
-if [[ "${line}" == "${ONE}" && "${failed}" == private-ca && "${status}" != 200 ]]; then
+if [[ "${line}" == "${NONE}" && "${failed}" == private-ca && "${status}" != 200 ]]; then
   pass "the same run without the base image's entrypoint fails private-ca and does not become healthy"
 else
-  fail "the same run with --entrypoint /usr/local/bin/authz-agent logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}', failed providers '${failed}', and /health answered ${status}, expected 1 of 2, private-ca, and not 200:"
+  fail "the same run with --entrypoint /usr/local/bin/authz-agent logged '${line:-no bootstrap line within ${WAIT_SECONDS}s}', failed providers '${failed}', and /health answered ${status}, expected 0 of 1, private-ca, and not 200:"
   docker logs "${bypass}" 2>&1 | tail -40 >&2
 fi
 

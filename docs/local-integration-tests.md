@@ -188,8 +188,8 @@ go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 make parity                    # see test/parity/README.md
 ```
 
-Image CA check: runs the agent image the way the chart runs it and checks that a CA under `/tmp/cert` is trusted. It
-needs the image that `make e2e-images` builds, `openssl`, `python3`, and HTTPS access to `www.googleapis.com`:
+Image CA check: runs the agent image the way the chart runs it and checks that a CA under `/tmp/cert` is trusted
+alongside the image's public roots. It needs Docker, `openssl`, `python3`, and the image that `make e2e-images` builds:
 
 ```bash
 test/scripts/test-image-ca.sh local/authz-agent:ci

@@ -223,8 +223,8 @@ go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 
 ### Private CA in the agent image
 
-Runs the agent image the way the chart runs it and checks that a CA under `/tmp/cert` is trusted. Needs Docker,
-`openssl`, `python3`, HTTPS access to `www.googleapis.com`, and the image `make e2e-images` builds.
+Runs the agent image the way the chart runs it and checks that a CA under `/tmp/cert` is trusted alongside the
+image's public roots. Needs Docker, `openssl`, `python3`, and the image `make e2e-images` builds.
 
 ```sh
 bash test/scripts/test-image-ca.sh local/authz-agent:ci
