@@ -129,8 +129,8 @@ func relTemplate(op spectables.Operator, L, R *side, b *tb) (tpl, bool) {
 		test: relTest(co, L, R), cell: cell(co)}})}
 	for _, s := range []*side{L, R} {
 		if s.ref != nil {
-			out.f = append(out.f, conj(bind, clause{{cls: c, text: "not " + s.field(fieldNumber), fact: vfact(s),
-				test: refTest(s, &test{kind: "nonum"})}}))
+			out.f = append(out.f, conj(bind, clause{s.check(fieldNumber, "not %s", vfact(s),
+				refTest(s, &test{kind: "nonum"}))}))
 		}
 	}
 	return out, true

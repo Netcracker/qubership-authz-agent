@@ -15,9 +15,180 @@
 package regogen
 
 import (
+	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"authz-agent/internal/policyir"
+	"authz-agent/internal/regogen/spectables"
 )
+
+// rowForms are the forms in which a comparison reads the row: a column, the
+// whole resource, and a path that ends in a dot.
+var rowForms = []string{"resource.a", "resource", "resource.a."}
+
+// rowComparisons are the comparisons of each operand of inappOperands with a
+// column, the whole resource, and a path that ends in a dot, on each side the
+// grammar admits.
+func rowComparisons() []string {
+	var out []string
+	for _, kind := range spectables.Kinds {
+		// the scope has a value only in an iterate, which reads it by the pass
+		if o := inappOperands[kind]; o != "" && !strings.HasPrefix(o, "resource") && kind != spectables.KindSubjPermissionScope {
+			for _, op := range policyir.Operators() {
+				for _, row := range rowForms {
+					out = append(out, o+" "+operatorSpelling(op)+" "+row, row+" "+operatorSpelling(op)+" "+o)
+				}
+			}
+		}
+	}
+	return slices.DeleteFunc(out, func(c string) bool { return !inappParses(c) })
+}
+
+// fieldsInText are the fields of the record of s that the expressions of ds
+// name.
+func fieldsInText(s *side, ds ...dnf) fieldSet {
+	c := s.unread()
+	var out fieldSet
+	for _, f := range recordFields {
+		named := regexp.MustCompile(regexp.QuoteMeta(c.field(f)) + `(?:\W|$)`)
+		for _, d := range ds {
+			for _, cl := range d {
+				if slices.ContainsFunc(cl, func(e expr) bool { return named.MatchString(e.text) }) {
+					out |= fieldBit(f)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// operandsRead builds condition for one of the two endpoints and returns its
+// leaf and the operands the request prepares for it.
+func operandsRead(t *testing.T, condition string, filter bool) (leafRails, []*side) {
+	t.Helper()
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+inappAllow("s1", "true", condition)+`]}`), []byte(inappPIPs))
+	if err != nil {
+		t.Fatalf("FromRegular(%s): %v", condition, err)
+	}
+	g, err := newGen(exp.Trees["t1"], table(t), agentOptions())
+	if err != nil {
+		t.Fatalf("newGen(%s): %v", condition, err)
+	}
+	g.filter = filter
+	c := exp.Trees["t1"].Sets[0].Policies[0].Rules[0].Condition
+	built, err := g.cond(c, spectables.PlaceRuleCondition, policyir.EffectAllow)
+	if err != nil {
+		t.Fatalf("cond(%s): %v", condition, err)
+	}
+	return built.groups[0][0], g.operands[c]
+}
+
+// The mark of a list on the left of IS SUBSET stands in no expression, so the
+// comparison of the check says where the request needs it.
+func TestTheFilterPreparesTheFieldsItsComparisonsRead(t *testing.T) {
+	marks := 0
+	for _, condition := range rowComparisons() {
+		_, ofCheck := operandsRead(t, condition, false)
+		marked := map[string]bool{}
+		for _, s := range ofCheck {
+			marked[s.ref.Key] = s.read.has(fieldSubsetLeft)
+		}
+		leaf, operands := operandsRead(t, condition, true)
+		for _, s := range operands {
+			want := fieldsInText(s, leaf.t, leaf.f, leaf.failed)
+			if want != 0 && marked[s.ref.Key] {
+				want |= fieldBit(fieldSubsetLeft)
+				marks++
+			}
+			if got := s.read &^ fieldsKnown; got != want {
+				t.Errorf("%s: the filter prepares %q of %s, want %q", condition, fieldNames(got), s.ref.Key, fieldNames(want))
+			}
+		}
+	}
+	if marks == 0 {
+		t.Error("no comparison marks a list on the left of IS SUBSET")
+	}
+}
+
+func fieldNames(fs fieldSet) []string {
+	return slices.DeleteFunc(slices.Clone(recordFields), func(f string) bool { return fs&fieldBit(f) == 0 })
+}
+
+// spelledZeros is a list of n strings that spell 0 differently, as the text of
+// a default value.
+func spelledZeros(n int) string {
+	return strings.NewReplacer("[", "", "]", "", `"`, "").Replace(crowdedOf(n, asItIs))
+}
+
+// A list of one element fewer than the limit shows that the limit decides.
+func TestAListTooBigForTheLeftOfIsSubsetDeniesTheFilterAsTheCheck(t *testing.T) {
+	sources := []struct {
+		name, operand string
+		clients       bool // the value comes from the client, whose request fails
+	}{
+		{"a GENERAL PIP", "subject.g", false},
+		{"a FILTERED PIP", "subject.f", false},
+		{"the permissions", "subject.permissions", false},
+		{"the default of a HEADER PIP", "subject.hdrDefault", false},
+		{"the default of a TOKEN PIP", "subject.tokDefault", false},
+		{"the entitled resources", "subject.entitledResources.of('order').as('owner')", false},
+		{"a pass of the permission scope", "subject.permissionScope.k", false},
+		{"a claim of the token", "subject.tok", true},
+	}
+	nodes := []struct{ name, set string }{
+		{"an ALLOW rule with a predicate", `{"policySetId": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+			"combiningAlgorithm": "DENY_OVERRIDES", "policies": [{"policyId": "p1", "tenantId": "t1", "target": "true",
+			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [{"ruleId": "r1", "tenantId": "t1", "target": "true",
+			"condition": %q, "effect": "ALLOW", "rsqlPredicate": "a==\"x\""}]}]}`},
+		{"a DENY rule beside a policy that allows", `{"policySetId": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+			"combiningAlgorithm": "DENY_OVERRIDES", "policies": [{"policyId": "p0", "tenantId": "t1", "target": "true",
+			"combiningAlgorithm": "PERMIT_UNLESS_DENY", "rules": []}, {"policyId": "p1", "tenantId": "t1", "target": "true",
+			"combiningAlgorithm": "DENY_OVERRIDES", "rules": [{"ruleId": "r1", "tenantId": "t1", "target": "true",
+			"condition": %q, "effect": "DENY", "rsqlPredicate": "a==\"x\""}]}]}`},
+	}
+	for _, n := range []int{maxLookup - 1, maxLookup} {
+		zeros := crowdedOf(n, asItIs)
+		ids := crowdedOf(n, func(v string) string { return `{"id": ` + v + `}` })
+		pips := strings.NewReplacer(`["p1", "p2"]`, zeros, "/${resource.id}", "").Replace(strings.TrimSuffix(inappPIPs, "]}")) + fmt.Sprintf(`,
+			{"tenantId": "t1", "name": "subject.hdrDefault", "pipType": "HEADER", "header": "X-Absent", "defaultValue": %q},
+			{"tenantId": "t1", "name": "subject.tokDefault", "pipType": "TOKEN", "claim": "absent", "defaultValue": %[1]q}]}`,
+			spelledZeros(n))
+		r := inappRequest{claims: strings.Replace(inappClaims, `"c": "t"`, `"c": `+zeros, 1), answer: zeros, scope: ids,
+			entitled: `{"entitlements": [{"resourceType": "order", "references": [{"name": "owner", "resources": ` +
+				strings.ReplaceAll(ids, `"id"`, `"resourceId"`) + `}]}]}`,
+			items: []Body{inappItem(t, "read", `{"id": "i", "a": ["z"]}`)}}
+		for _, src := range sources {
+			for _, op := range []string{"IS SUBSET resource.a", "IS NOT SUBSET resource.a", "IS SUBSET resource", "IS NOT SUBSET resource"} {
+				for _, node := range nodes {
+					t.Run(fmt.Sprintf("%s %s in %s, %d elements", src.name, op, node.name, n), func(t *testing.T) {
+						set := fmt.Sprintf(node.set, src.operand+" "+op)
+						if src.operand == "subject.permissionScope.k" {
+							set = inappIterate(set)
+						}
+						m := inappLoadWith(t, pips, []string{set})
+						check, filter := m.answer(t, inappCheck, r).answers[0], m.answer(t, inappFilter, r).answers[0]
+						want := "{Result:" + FilterCondition + " "
+						switch {
+						case n == maxLookup && src.clients:
+							want = "error: "
+						case n == maxLookup:
+							want = "{Result:" + FilterDeny + " "
+						}
+						if !strings.HasPrefix(filter, want) {
+							t.Errorf("filter = %s, want the prefix %q", filter, want)
+						}
+						if n == maxLookup && check == "allow" {
+							t.Error("the check allows, want a denial or an error")
+						}
+					})
+				}
+			}
+		}
+	}
+}
 
 // A comparison with the scope outside an iterate is false in a target, so
 // beside a type that matches it leaves the request as the type alone does.

@@ -49,6 +49,9 @@ type expr struct {
 	// product can drop a clause that requires two states, or classes that no
 	// value has at once, of it.
 	fact fact
+	// reads are the fields that an expression over one record reads
+	// ([side.check]); the zero value where the expression does not list them.
+	reads fieldReads
 	// test is the expression as a subject-group test, or nil when the group
 	// evaluator does not know it.
 	test *test
@@ -61,6 +64,12 @@ type expr struct {
 	// comparisons it holds; for a comparison of a number with a literal, the
 	// literal's number.
 	cell string
+}
+
+// fieldReads are fields of the record of the reference ref.
+type fieldReads struct {
+	ref    string
+	fields fieldSet
 }
 
 // fact is the requirement an expression puts on a reference: a state, a class

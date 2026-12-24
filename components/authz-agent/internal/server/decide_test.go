@@ -644,12 +644,10 @@ func TestDecide_ABulkItemCanCompareSixteenSpellingsOfTheSameValue(t *testing.T) 
 	}
 }
 
-// A filter request has no resource, so a claim of 16 spellings of 0 on the
-// left of IS SUBSET resource.a, which a check request refuses, is looked up
-// in nothing there: the route answers 200. Against the operation, which
-// differs per item and which the filter request names, it looks the value up
-// and answers 400.
-func TestDecide_AFilterHasTheLimitOnlyWhereItKnowsTheRight(t *testing.T) {
+// A claim of 16 spellings of 0 on the left of IS SUBSET is the caller's error
+// in a filter request too, whether the right is the resource, which a filter
+// request does not hold, or the operation, which it names.
+func TestDecide_AFilterRefusesAValueTooBigToLookUpAsABadRequest(t *testing.T) {
 	const stub = `package authorize_internals
 
 import rego.v1
@@ -658,22 +656,18 @@ admission := {"tokenPayload": {"sub": "u1", "b": SPELLINGS}}
 `
 	pips := `{"pips": [{"tenantId": "a", "name": "subject.b", "pipType": "TOKEN", "claim": "b"}]}`
 	const path = "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read"
-	for _, tc := range []struct {
-		condition string
-		want      int
-	}{
-		{"subject.b IS SUBSET resource.a", http.StatusOK},
-		{"subject.b IS SUBSET operation", http.StatusBadRequest},
-	} {
-		t.Run(tc.condition, func(t *testing.T) {
-			app := newPublicAppOver(t,
-				map[string]string{"internals.rego": strings.Replace(stub, "SPELLINGS", spellings(16), 1)},
-				Options{Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", tc.condition)+`]}`, pips),
-					DefaultTenant: func() string { return "a" }})
-			if code, got, _ := call(t, app, http.MethodPost, path, "", admin); code != tc.want {
-				t.Errorf("POST %s = %d %s, want %d", path, code, got, tc.want)
-			}
-		})
+	for _, condition := range []string{"subject.b IS SUBSET resource.a", "subject.b IS SUBSET operation"} {
+		for n, want := range map[int]int{15: http.StatusOK, 16: http.StatusBadRequest} {
+			t.Run(fmt.Sprintf("%s, %d spellings", condition, n), func(t *testing.T) {
+				app := newPublicAppOver(t,
+					map[string]string{"internals.rego": strings.Replace(stub, "SPELLINGS", spellings(n), 1)},
+					Options{Snapshots: registryWithPIPs(t, `{"policySets": [`+tenantSet("a", condition)+`]}`, pips),
+						DefaultTenant: func() string { return "a" }})
+				if code, got, _ := call(t, app, http.MethodPost, path, "", admin); code != want {
+					t.Errorf("POST %s = %d %s, want %d", path, code, got, want)
+				}
+			})
+		}
 	}
 }
 

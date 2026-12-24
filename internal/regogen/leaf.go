@@ -144,6 +144,13 @@ func (s *side) field(f string) string {
 	return "input." + f + refIndex(s.ref.ID)
 }
 
+// check is an expression that reads the field f of the side and no other field
+// of a record: format holds the place of the field.
+func (s *side) check(f, format string, about fact, t *test) expr {
+	return expr{cls: s.cls(clsCheck), text: fmt.Sprintf(format, s.field(f)), fact: about,
+		reads: fieldReads{s.ref.ID, fieldBit(f)}, test: t}
+}
+
 // bind is the clause that binds the record of a network PIP or of a lazily
 // read resource path, empty for any other side.
 func (s *side) bind() clause {
@@ -199,12 +206,12 @@ func (s *side) at(p point) clause {
 		return nil
 	}
 	if p.st != spectables.StateValue {
-		return conj(s.bind(), clause{{cls: s.cls(clsCheck), text: fmt.Sprintf("%s == %q", s.field(fieldState), p.st),
-			fact: fact{ref: s.ref.ID, field: factState, val: string(p.st)},
-			test: refTest(s, &test{kind: "state", val: string(p.st)})}})
+		return conj(s.bind(), clause{s.check(fieldState, fmt.Sprintf("%%s == %q", p.st),
+			fact{ref: s.ref.ID, field: factState, val: string(p.st)},
+			refTest(s, &test{kind: "state", val: string(p.st)}))})
 	}
-	return conj(s.bind(), clause{{cls: s.cls(clsCheck), text: fmt.Sprintf("%s == %q", s.field(fieldClass), p.cl),
-		fact: fact{ref: s.ref.ID, field: factClass, val: string(p.cl)}, test: refTest(s, &test{kind: "cls", val: string(p.cl)})}})
+	return conj(s.bind(), clause{s.check(fieldClass, fmt.Sprintf("%%s == %q", p.cl),
+		fact{ref: s.ref.ID, field: factClass, val: string(p.cl)}, refTest(s, &test{kind: "cls", val: string(p.cl)}))})
 }
 
 // compare builds the rails of a comparison. In check/filter a comparison over
@@ -346,12 +353,14 @@ func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectabl
 		failed = dnfTrue
 	}
 	out := leafRails{threeValued: true, row: true, failed: failed}
-	for _, s := range []*side{L, R} {
+	use := func(s, read *side) {
 		if s != nil && s.ref != nil && !s.row {
-			s.useIn(failed)
+			s.useOf(read, failed)
 			out.operands = append(out.operands, s)
 		}
 	}
+	use(L, l)
+	use(R, r)
 	return out, nil
 }
 
@@ -366,18 +375,31 @@ func (s *side) unread() *side {
 	return &c
 }
 
-// useIn tracks the fields of s that the expressions of d read, and any field
-// whose name such a field begins with.
-func (s *side) useIn(d dnf) {
-	c := s.unread()
-	for _, f := range recordFields {
-		read := c.field(f)
-		if slices.ContainsFunc(d, func(c clause) bool {
-			return slices.ContainsFunc(c, func(e expr) bool { return strings.Contains(e.text, read) })
-		}) {
-			s.use(f)
+// useOf tracks the fields of s that the rails ds, which are built over the copy
+// of it that [side.unread] returned, read. An expression that does not list the
+// fields it reads counts as one that reads every field the copy has read. The
+// mark of a list on the left of IS SUBSET, which no expression reads, comes
+// with any field, since it decides whether the list has a record at all.
+func (s *side) useOf(of *side, ds ...dnf) {
+	var read fieldSet
+	for _, d := range ds {
+		for _, c := range d {
+			for _, e := range c {
+				switch {
+				case e.cls == clsPath || e.cls == clsBuiltin:
+				case e.reads.fields == 0:
+					read |= of.read
+				case e.reads.ref == s.ref.ID:
+					read |= e.reads.fields
+				}
+			}
 		}
 	}
+	if read != 0 {
+		read |= of.read & fieldBit(fieldSubsetLeft)
+	}
+	s.read |= read
+	s.ref.read |= read
 }
 
 // valuePoints are the points of s where a row holds a value, rather than
@@ -526,8 +548,7 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 		if i := slices.Index(lps, point{spectables.StateValue, spectables.ClassScalar}); i >= 0 {
 			if o, ok := constant(cells[i]); ok {
 				coveredL[i] = true
-				add(o, conj(L.at(lps[i]), L.bind(), clause{{cls: L.cls(clsCheck),
-					text: "not " + L.field(fieldBeyondDouble), fact: vfact(L)}}))
+				add(o, conj(L.at(lps[i]), L.bind(), clause{L.check(fieldBeyondDouble, "not %s", vfact(L), nil)}))
 				matchBeyondDouble(&rails, op == spectables.OpNotMatch, L, R, lps[i])
 			}
 		}
@@ -727,8 +748,10 @@ func joinClasses(d dnf, s *side) dnf {
 		}
 		slices.Sort(j.classes)
 		c := slices.Clone(out[k])
-		c[j.at] = expr{cls: c[j.at].cls, text: s.field(fieldClass) + " in " + setLit(j.classes),
-			fact: fact{ref: s.ref.ID, field: factClass, vals: j.classes}, test: refTest(s, &test{kind: "clsin", set: j.classes})}
+		cls := c[j.at].cls
+		c[j.at] = s.check(fieldClass, "%s in "+setLit(j.classes), fact{ref: s.ref.ID, field: factClass, vals: j.classes},
+			refTest(s, &test{kind: "clsin", set: j.classes}))
+		c[j.at].cls = cls
 		out[k] = c
 	}
 	return out
@@ -811,8 +834,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		}
 		// the guard reads the odd list in its own state, so it states no
 		// fact of state VALUE, which would contradict that state
-		g2 := conj(oddSide.bind(), clause{{cls: oddSide.cls(clsCheck), text: "not " + oddSide.field(fieldHasNull),
-			test: refTest(oddSide, &test{kind: "non0"})}})
+		g2 := conj(oddSide.bind(), clause{oddSide.check(fieldHasNull, "not %s", fact{},
+			refTest(oddSide, &test{kind: "non0"}))})
 		at := conj(L.at(lps[i]), rightAt(R, rps[j]))
 		c := conj(at, g2)
 		if rest[0] == spectables.OutcomeT {
@@ -821,8 +844,7 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 			rails.f = union(rails.f, dnf{c})
 		}
 		rails.threeValued = true
-		rails.failed = union(rails.failed, dnf{conj(at, oddSide.bind(), clause{{cls: oddSide.cls(clsCheck),
-			text: oddSide.field(fieldHasNull)}})})
+		rails.failed = union(rails.failed, dnf{conj(at, oddSide.bind(), clause{oddSide.check(fieldHasNull, "%s", fact{}, nil)})})
 		if pipListR {
 			return "single_odd against a PIP list", nil
 		}
@@ -833,8 +855,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleEq {
 		// a right operand in a special state whose cell evaluates the values
 		// is read as an empty list, and a string equals it by the text []
-		eq := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldKey) + ` == "[]"`, fact: vfact(L)}})
-		ne := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldKey) + ` != "[]"`, fact: vfact(L)}})
+		eq := conj(L.bind(), clause{L.check(fieldKey, `%s == "[]"`, vfact(L), nil)})
+		ne := conj(L.bind(), clause{L.check(fieldKey, `%s != "[]"`, vfact(L), nil)})
 		if op == spectables.OpNE {
 			eq, ne = ne, eq
 		}
@@ -848,8 +870,8 @@ func (g *gen) byValue(rails *leafRails, op spectables.Operator, L, R *side, cell
 		len(cell.ValueRule) == 1 && cell.ValueRule[0] == spectables.RuleListEq {
 		// the same reading with a list on the left, which equals the empty
 		// list as a set only when it has no element
-		eq := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldLength) + " == 0", fact: vfact(L)}})
-		ne := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldLength) + " > 0", fact: vfact(L)}})
+		eq := conj(L.bind(), clause{L.check(fieldLength, "%s == 0", vfact(L), nil)})
+		ne := conj(L.bind(), clause{L.check(fieldLength, "%s > 0", vfact(L), nil)})
 		if op == spectables.OpNE {
 			eq, ne = ne, eq
 		}
@@ -1188,8 +1210,8 @@ func (g *gen) rightListScalarOps(tp *tpl, R *side, rp point) error {
 	if !ok {
 		return fmt.Errorf("knob right_list_scalar_ops is %q, not an outcome", knob)
 	}
-	long := conj(R.bind(), clause{{cls: R.cls(clsCheck), text: R.field(fieldLength) + " > 1", fact: vfact(R)}})
-	short := conj(R.bind(), clause{{cls: R.cls(clsCheck), text: R.field(fieldLength) + " <= 1", fact: vfact(R)}})
+	long := conj(R.bind(), clause{R.check(fieldLength, "%s > 1", vfact(R), nil)})
+	short := conj(R.bind(), clause{R.check(fieldLength, "%s <= 1", vfact(R), nil)})
 	tp.t = prod(dnf{short}, tp.t)
 	tp.f = prod(dnf{short}, tp.f)
 	tp.u = prod(dnf{short}, tp.u)

@@ -229,13 +229,12 @@ func (t *tpl) endOnNull(op spectables.Operator, L, R *side, cl, cr spectables.Cl
 	if ends == nil || ends.ref == nil {
 		return
 	}
-	g := dnf{conj(ends.bind(), clause{{cls: ends.cls(clsCheck), text: "not " + ends.field(fieldHasNull),
-		fact: vfact(ends), test: refTest(ends, &test{kind: "non0"})}})}
+	g := dnf{conj(ends.bind(), clause{ends.check(fieldHasNull, "not %s", vfact(ends),
+		refTest(ends, &test{kind: "non0"}))})}
 	u := hasNull(ends)
 	if unlessNull != nil && unlessNull.ref != nil {
 		g = append(g, hasNull(unlessNull))
-		u = conj(u, unlessNull.bind(), clause{{cls: unlessNull.cls(clsCheck),
-			text: "not " + unlessNull.field(fieldHasNull), fact: vfact(unlessNull)}})
+		u = conj(u, unlessNull.bind(), clause{unlessNull.check(fieldHasNull, "not %s", vfact(unlessNull), nil)})
 		markHasNull(*t, unlessNull)
 	}
 	t.t = prod(g, t.t)
@@ -255,7 +254,7 @@ func markHasNull(t tpl, s *side) {
 
 // hasNull is the clause where list s holds a null element.
 func hasNull(s *side) clause {
-	return conj(s.bind(), clause{{cls: s.cls(clsCheck), text: s.field(fieldHasNull), fact: vfact(s)}})
+	return conj(s.bind(), clause{s.check(fieldHasNull, "%s", vfact(s), nil)})
 }
 
 // template returns the rows of a comparison between a value of class cl on the
@@ -284,8 +283,8 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 	if (op == spectables.OpIsEmpty || op == spectables.OpIsNotEmpty) && L.ref != nil && isListClass(cl) {
 		// a list in state VALUE is empty by its length: the whole resource
 		// [], or a subject list (rule empty)
-		empty := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldLength) + " == 0", fact: vfact(L)}})
-		full := conj(L.bind(), clause{{cls: L.cls(clsCheck), text: L.field(fieldLength) + " > 0", fact: vfact(L)}})
+		empty := conj(L.bind(), clause{L.check(fieldLength, "%s == 0", vfact(L), nil)})
+		full := conj(L.bind(), clause{L.check(fieldLength, "%s > 0", vfact(L), nil)})
 		if op == spectables.OpIsNotEmpty {
 			empty, full = full, empty
 		}

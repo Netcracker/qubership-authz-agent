@@ -648,9 +648,9 @@ A list has no such limit against a literal, against a value that changes only to
 the same resource, on the right of `IS SUBSET`, and under any other operator.
 
 The 400 answers `check/resource` in each version and bulk form, where it refuses the whole request, and `check/filter`,
-where a condition can compare a token claim or a header with the operation, the resource type, or a pass. The agent
-logs it at `debug`, as it does a malformed body. The `message` names the operand and up to four of the spellings that
-compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in
+where a condition can compare a token claim or a header with the resource, the operation, the resource type, or a pass.
+The agent logs it at `debug`, as it does a malformed body. The `message` names the operand and up to four of the
+spellings that compare equal, each once and cut to 40 bytes, then the count of the other spellings, as in
 `the value of subject.t, whose elements "1", "1.0", "01", "1e0", and 12 more compare equal to one value:`, and goes on
 with:
 
