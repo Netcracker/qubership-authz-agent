@@ -765,10 +765,11 @@ const aSourceValue = "a value of the source "
 var refusedIndex = aSourceValue + indexWords
 
 // refusedIndexEnd says what fails where a value of a source other than the
-// permission scope is refused for [regobuiltins.RefusedIndex]: another
-// decision of the request reads the value without its index.
-const refusedIndexEnd = ", so the source fails for each decision whose policies compare it with IS SUBSET or " +
-	"IS NOT SUBSET; "
+// permission scope is refused for [regobuiltins.RefusedIndex]: a decision
+// that looks nothing up in the list, such as one whose policies read it on the
+// right of IS SUBSET, reads the value without its index.
+const refusedIndexEnd = ", so the source fails for each decision that needs this lookup, which a list on the left of " +
+	"IS SUBSET or IS NOT SUBSET can need; "
 
 // refusedValue is the warning of a value of a source refused for
 // [regobuiltins.RefusedTooBigValue] by each limit of recordLimits, after the

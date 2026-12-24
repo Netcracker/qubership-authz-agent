@@ -152,21 +152,23 @@ func TestBulkSharesTheSourceButOnlyReadNeedsItsIndex(t *testing.T) {
 	const values = `["0e0","0e1","0e2","0e3","0e4","0e5","0e6","0e7","0e8","0e9","0e10","0e11","0e12","0e13","0e14","0e15"]`
 	srv, calls := pipServer(t, http.StatusOK, values)
 	for _, tc := range []struct {
-		name, pip string
-		calls     int32
+		name, write, pip string
+		calls            int32
 	}{
-		{"subject.permissions", `{"tenantId":"a","name":"subject.permissions","pipType":"MAPPING","customMapping":{"subject.roles":{"R":` + values + `}}}`, 0},
-		{"subject.g", generalPIP(srv.URL, ""), 1},
+		{"subject.permissions", "subject.permissions CONTAINS '0e1'", `{"tenantId":"a","name":"subject.permissions","pipType":"MAPPING","customMapping":{"subject.roles":{"R":` + values + `}}}`, 0},
+		{"subject.g", "subject.g CONTAINS '0e1'", generalPIP(srv.URL, ""), 1},
+		{"subject.g", "resource.a IS SUBSET subject.g", generalPIP(srv.URL, ""), 1},
+		{"subject.g", "subject.g IS NOT SUBSET '0e1'", generalPIP(srv.URL, ""), 1},
 	} {
 		r := New(Config{BulkWorkers: 4, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
-		write := strings.Replace(set("a", tc.name+" CONTAINS '0e1'"), "operation == 'read'", "operation == 'write'", 1)
+		write := strings.Replace(set("a", tc.write), "operation == 'read'", "operation == 'write'", 1)
 		read := strings.NewReplacer("s-a", "other", `"p"`, `"p2"`, `"r"`, `"r2"`).Replace(set("a", tc.name+" IS SUBSET resource.a"))
 		load(t, r, tc.pip, write, read)
 		for _, ops := range [][]string{{"write", "read"}, {"read", "write"}} {
 			req := readDoc(t, "a", "x", len(ops))
 			for i, op := range ops {
 				req.Entries[i].Ops = []*regogen.Key{regogen.NewKey(op)}
-				req.Entries[i].Resource = mustObject(t, `{"a":["x"]}`)
+				req.Entries[i].Resource = mustObject(t, `{"a":["0e1"]}`)
 			}
 			before := calls.Load()
 			for i, got := range decide(t, r, req) {
@@ -175,11 +177,11 @@ func TestBulkSharesTheSourceButOnlyReadNeedsItsIndex(t *testing.T) {
 					want = Result{Reason: ReasonUnknown + ": " + tc.name}
 				}
 				if got != want {
-					t.Errorf("%s %v item %d = %+v, want %+v", tc.name, ops, i, got, want)
+					t.Errorf("write %q, %v item %d = %+v, want %+v", tc.write, ops, i, got, want)
 				}
 			}
 			if n := calls.Load() - before; n != tc.calls {
-				t.Errorf("%s %v calls = %d, want %d", tc.name, ops, n, tc.calls)
+				t.Errorf("write %q, %v calls = %d, want %d", tc.write, ops, n, tc.calls)
 			}
 		}
 	}

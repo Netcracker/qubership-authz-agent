@@ -203,7 +203,8 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 					if tc.pip == "subject.permissions" {
 						remedy = "write equal permissions the same way in the tables of the MAPPING PIP"
 					}
-					want := "so the source fails for each decision whose policies compare it with IS SUBSET or IS NOT SUBSET; " + remedy
+					want := "so the source fails for each decision that needs this lookup, which a list on the left of IS SUBSET " +
+						"or IS NOT SUBSET can need; " + remedy
 					if strings.Count(strings.Join(log, "\n"), want) != 1 {
 						t.Errorf("warnings = %q, want one with %q", log, want)
 					}

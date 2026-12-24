@@ -263,8 +263,8 @@ func NewPIPLog(log Logger) *PIPLog {
 				"(a list of equal elements written differently is too big to look up in linear time), or " +
 				"too_big_value (too many elements or too many bytes in strings, member keys and numbers, " +
 				"individually or in total). A refusal fails the source for the decision request, except that index " +
-				"fails a source other than the permission scope only for the decisions whose policies compare it " +
-				"with IS SUBSET or IS NOT SUBSET.",
+				"fails a source other than the permission scope only for the decisions that need this lookup, which a " +
+				"list on the left of IS SUBSET or IS NOT SUBSET can need.",
 		}, []string{"tenant", "pip", "reason"}),
 		redirects: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "authz_agent_pip_redirects_total",

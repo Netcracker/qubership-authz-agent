@@ -306,15 +306,17 @@ would take what the decision request keeps past its limit, see [Limits](#limits)
 see [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number)), and
 `too_big_value` (too many elements or too many bytes in strings, member keys and numbers, individually or in total, see
 [The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal fails the source for the decision
-request, except that `index` fails a source other than the permission scope only for the decisions whose policies
-compare it with `IS SUBSET` or `IS NOT SUBSET`; the other items of a bulk request read the value. A refusal counts once
-for each call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be
-`subject.permissions`, the mapping tables, which make no call. A source whose calls count `ok` while this counter grows
-answers, and the agent cannot use what it answers. A refusal writes a warning at most once per interval for each source
-and reason, and leaves the state of the source as it was, so the next `ok` call writes no informational record:
+request, except that `index` fails a source other than the permission scope only for the decisions that need the lookup
+in this list, which a list on the left of `IS SUBSET` or `IS NOT SUBSET` can need
+([the table](#the-limit-on-looking-up-spellings-of-one-number) says when); the other items of a bulk request read the
+value. A refusal counts once for each call whose answer the agent refused, and a call that failed counts none. Its `pip`
+can also be `subject.permissions`, the mapping tables, which make no call. A source whose calls count `ok` while this
+counter grows answers, and the agent cannot use what it answers. A refusal writes a warning at most once per interval
+for each source and reason, and leaves the state of the source as it was, so the next `ok` call writes no informational
+record:
 
 ```text
-PIP "subject.g" of tenant "default": a value of the source holds a list whose elements are equal and written differently, such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps, so the source fails for each decision whose policies compare it with IS SUBSET or IS NOT SUBSET; make the source write equal elements the same way
+PIP "subject.g" of tenant "default": a value of the source holds a list whose elements are equal and written differently, such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps, so the source fails for each decision that needs this lookup, which a list on the left of IS SUBSET or IS NOT SUBSET can need; make the source write equal elements the same way
 ```
 
 The log tells PIPs apart by their name and tenant. The first failure of a PIP by a status other than 200, a body that is
