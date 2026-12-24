@@ -562,10 +562,13 @@ func (g *gen) mappingIndex() *mappingIndex {
 
 // readScope checks the permission scope that the iterate of the set set
 // reads: where [scopeFault] gives a reason, it is a failure of
-// subject.permissionScope under set.
+// subject.permissionScope under set. The failure is no part of the condition
+// the generator translates: a copy of the tree for subject allowed holds the
+// iterates of every resource type, and [Project] names the scope in the reason
+// of a denial only where an iterate may apply to the request.
 func (g *gen) readScope(set string) {
 	if why, _ := scopeFault(scopePIPOf(g.tree.PIPs)); why != "" {
-		g.failAt(readSite{set: set}, ScopePIP, policyir.Excerpt(why))
+		g.record(Failure{Set: policyir.Clip(set), PIP: policyir.Clip(ScopePIP), Reason: policyir.Excerpt(why)})
 	}
 }
 

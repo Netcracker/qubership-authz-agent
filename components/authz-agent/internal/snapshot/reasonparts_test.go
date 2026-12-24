@@ -116,6 +116,38 @@ func TestTheReasonNamesOnlyThePartsOfSimplifiedPoliciesThatMayApply(t *testing.T
 	}
 }
 
+func TestTheReasonNamesTheScopeOnlyWhereAnIterateMayApply(t *testing.T) {
+	asks := docSet("s-doc", "resourceType == 'doc'", "subject.u == 'v' OR subject allowed 'write' on resource")
+	iterate := func(target string) string {
+		return strings.Replace(docSet("s-it", target, "subject.id == 'x'"), `"policies":`,
+			`"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_UNLESS_PERMIT"}, "policies":`, 1)
+	}
+	for _, tc := range []struct{ target, want string }{
+		{"resourceType == 'other'", "PIP resolution failed: subject.u"},
+		{"resourceType == 'doc'", "PIP resolution failed: subject.permissionScope, subject.u"},
+		// the operation that subject allowed asks about
+		{"resourceType == 'doc' AND operation == 'write'", "PIP resolution failed: subject.permissionScope, subject.u"},
+	} {
+		for _, sets := range [][]string{{asks, iterate(tc.target)}, {iterate(tc.target), asks}} {
+			r := refusedRegistry(t, &bodies{})
+			policySets, pips := documents("", sets...)
+			if err := r.LoadSnapshots(t.Context(), policySets, pips); err != nil {
+				t.Fatalf("LoadSnapshots: %v", err)
+			}
+			for items := 1; items <= 2; items++ {
+				for i, got := range decide(t, r, readDoc(t, "t", "x", items)) {
+					if got.Reason != tc.want {
+						t.Errorf("an iterate with the target %s: reason of item %d of %d = %q, want %q", tc.target, i, items, got.Reason, tc.want)
+					}
+				}
+			}
+			if th, _ := tenantHealth(r, "t"); !strings.Contains(fmt.Sprint(th.Failures), "subject.permissionScope") {
+				t.Errorf("an iterate with the target %s: /health lists %v, want the missing permission scope PIP", tc.target, th.Failures)
+			}
+		}
+	}
+}
+
 // A part stays in the reason where the policy that reads it may apply: an
 // isolated set or policy, the missing scope of an iterate, a mapping table
 // that a second rule of a set reads under another operation, and a policy of
