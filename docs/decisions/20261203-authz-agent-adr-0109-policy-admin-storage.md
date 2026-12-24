@@ -20,6 +20,9 @@ kichasov
   configuration, and the rule that a request changes one tenant configuration at most (R9).
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   the top-level policy sets and the PIP declarations of a tenant, which this record stores.
+- ADR-0112 in [#441](https://github.com/Netcracker/qubership-authz-agent/pull/441):
+  write-time limits and forbidden values referenced in Consequences (ADR-0112 R13, ADR-0112 R16, ADR-0112 R18, and
+  ADR-0112 R21).
 
 ## Context
 
@@ -35,8 +38,8 @@ schema with `github.com/uptrace/bun/migrate`.
 ## Decision
 
 We will keep the state of authz-policy-admin in one PostgreSQL database that the service reaches only through the
-DBaaS Go client, store each top-level policy set as one JSON document, and change the schema with bun migrations
-that the service applies at start, as R1 to R15 and R19 state.
+DBaaS Go client, store each top-level policy set as one JSON document, and apply versioned schema migrations at start
+so an interrupted rollout recovers safely, as R1 to R15 and R19 state.
 
 ### Terms
 
@@ -47,8 +50,8 @@ that the service applies at start, as R1 to R15 and R19 state.
   a database.
 - **top-level policy set**: a policy set of a tenant configuration that no other policy set of that configuration
   contains.
-- **schema migration**: a migration of `github.com/uptrace/bun/migrate` that the binary of authz-policy-admin embeds.
-- **schema version**: the newest schema migration that a binary of authz-policy-admin embeds.
+- **schema migration**: a versioned change to the database schema shipped with authz-policy-admin.
+- **schema version**: the newest schema migration shipped with a release of authz-policy-admin.
 
 ### Rules
 
@@ -78,28 +81,35 @@ that the service applies at start, as R1 to R15 and R19 state.
   obligations of one domain of a tenant are one row whose key is the tenant and the domain. Each of these rows holds
   its PIP declaration or its obligations as one value of the PostgreSQL type `jsonb`.
 - **R6** (`policy-admin`). Every table that holds an element of a tenant configuration has the tenant in its primary
-  key, and every statement that reads or writes such a table selects its rows by tenant. Reads for a route of ADR-0108
-  R3 that returns every tenant, installation-wide limit checks, schema migrations, and configuration migrations that a
-  later record decides need not select their rows by tenant.
-- **R7** (`policy-admin`). All the changes of one request commit together or not at all, and a request that only
-  reads sees either all the changes of another request or none.
+  key. Key equality for tenant, PIP name, and domain is byte equality in UTF-8, and two spellings of one 128-bit UUID
+  identify one top-level policy set. Every statement that reads or writes such a table selects its rows by tenant,
+  except reads for a route of ADR-0108 R3 that returns every tenant, installation-wide limit checks, schema migrations,
+  and configuration migrations that a later record decides.
+- **R7** (`policy-admin`). All the changes of one write request commit together or not at all. Each read request
+  observes one committed database snapshot (such as a PostgreSQL `REPEATABLE READ` transaction), seeing either all the
+  changes of another request or none across every table and metadata row it reads.
 - **R8** (`policy-admin`). Two requests that change one tenant configuration take effect one after the other, the
   second on what the first committed, so neither loses a change of the other.
 
 #### Schema
 
-- **R9** (`policy-admin`). Only schema migrations change the schema of the database, apart from the tables in which
-  bun/migrate keeps its own records. authz-policy-admin applies the schema migrations itself at start, before it serves
-  a route of ADR-0108 R2 or R3.
+- **R9** (`policy-admin`). Only schema migrations change the application schema of the database. authz-policy-admin
+  checks and applies pending schema migrations itself at start, before it serves a route of ADR-0108 R2 or ADR-0108 R3.
+  Replicas of the same release and of adjacent releases share one migration history table, one set of migration
+  identities, and one order of application.
 - **R10** (`policy-admin`). Replicas of the same release and of adjacent releases apply schema migrations one at a time
   under a shared session-scoped PostgreSQL lock that PostgreSQL releases automatically when the holding session ends,
   such as a session-level advisory lock on a fixed key kept across releases. The wait for that lock is bounded so it
   outlasts a release's schema migrations while staying shorter than the installation's rollout timeout; a replica that
   does not obtain the lock before the bound expires stops the start with an error that names the lock.
-- **R11** (`policy-admin`). Each schema migration makes all its changes in one transaction, and is recorded as applied
-  only after that transaction commits.
-- **R12** (`policy-admin`). Every schema migration is idempotent: run again after its transaction committed, it changes
-  nothing that its first run changed.
+- **R11** (`policy-admin`). Each schema migration executes all its schema and data changes in one PostgreSQL
+  transaction. Either the migration records itself as applied inside that same transaction, or every migration is
+  idempotent under R12 and is recorded only after the transaction commits. No replica observes a migration as applied
+  without its changes or skips it after a failed transaction.
+- **R12** (`policy-admin`). A restart after an interruption, including loss of a commit acknowledgement, completes
+  pending migrations without repeating the effect of a committed migration. Where R11 records a migration after its
+  transaction commits, that migration is idempotent: run again after its transaction committed, it changes nothing that
+  its first run changed.
 - **R13** (`policy-admin`). A replica whose schema migration fails runs no down migration and stops the start with an
   error that names the migration.
 - **R14** (`policy-admin`). A replica answers its readiness probe as not ready until the database holds every schema
@@ -111,10 +121,12 @@ that the service applies at start, as R1 to R15 and R19 state.
 ### Implementation notes
 
 Adds no requirement. On Kubernetes the chart asks DBaaS for the database through its custom resources and mounts the
-Secret that DBaaS writes; the kind clusters of CI name a Secret of their own. The service runs the migrator of
-bun/migrate under the lock of R10, not the client's own migration support, which takes no lock. The operational lock
-wait bound of R10 is kept in code and documented under `## Limits` in `components/authz-policy-admin/README.md`. The
-chart moves from the `Recreate` strategy to a rolling update.
+Secret that DBaaS writes; the kind clusters of CI name a Secret of their own. Running `github.com/uptrace/bun/migrate`
+under the lock of R10 (rather than the DBaaS client's own migration support, which takes no lock) with idempotent
+migrations is one option; recording success inside the same transaction as the schema change also closes the gap
+between commit and recording (R10, R11, and R12). The operational lock wait bound of R10 is kept in code and documented
+under `## Limits` in `components/authz-policy-admin/README.md`. The chart moves from the `Recreate` strategy to a
+rolling update.
 
 ### Justification
 
@@ -136,8 +148,6 @@ release wrote (R13).
   Rejected by R2: it is a second code path that Kubernetes installations never run.
 - **A3. Store policy sets, policies, rules, targets, and conditions in tables of their own.** Rejected by R4:
   rebuilding a set from many tables adds joins and schema migrations for no route.
-- **A4. Change the schema with `golang-migrate` or `goose`.** Rejected by R9: the platform's Go services use bun
-  migrations with the DBaaS Go client.
 - **A5. Let the DBaaS Go client apply the schema migrations.** Rejected by R10 and R13: the client applies them with no
   lock between replicas and runs down migrations after a failure.
 - **A6. Lock the migrations with a row in a lock table.** Rejected by R10: a replica that dies while it holds the row
@@ -168,7 +178,8 @@ Negative:
   with a large exponent would expand to its digits up to the limit of ADR-0112 R18 (R4, R5).
 - A replica on a database whose encoding is not `UTF8` stops the start (R19).
 - Writes to one tenant configuration run one at a time (R8).
-- A write to one tenant configuration can wait for or conflict with a write to another (ADR-0112 R13, ADR-0112 R16).
+- A write to one tenant configuration can wait for or conflict with a write to another (ADR-0112 R13, ADR-0112 R16,
+  and ADR-0112 R21).
 - A schema migration cannot use a statement that PostgreSQL refuses inside a transaction, such as
   `CREATE INDEX CONCURRENTLY` (R11).
 - Cross-release schema compatibility and unknown-key preservation during rolling updates or rollbacks are not governed
