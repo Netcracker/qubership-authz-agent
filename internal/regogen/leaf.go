@@ -977,7 +977,7 @@ func (g *gen) literalCell(op spectables.Operator, L, R *side, lp, rp point, cell
 	if err != nil {
 		return false, err
 	}
-	e := &groupEval{sets: make([]map[string]struct{}, 2*slotsPerRef+1)}
+	e := &groupEval{sets: make([]map[string]struct{}, 3)}
 	index := map[string]int{}
 	for _, s := range []struct{ conv, orig *side }{{l, L}, {r, R}} {
 		if s.conv.ref != nil {
@@ -1002,7 +1002,7 @@ func (g *gen) literalCell(op spectables.Operator, L, R *side, lp, rp point, cell
 				}
 				t := *x.test
 				t.refIndex, t.rightRefIndex = refIndex(t.ref), refIndex(t.rightRef)
-				t.slot, t.rightSlot = listSlot(t.refIndex, t.field), listSlot(t.rightRefIndex, t.rightField)
+				t.slot, t.rightSlot = listSlot(t.refIndex), listSlot(t.rightRefIndex)
 				if !t.holds(e) {
 					all = false
 				}

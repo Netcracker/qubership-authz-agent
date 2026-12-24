@@ -49,8 +49,7 @@ type test struct {
 	rx *regexp.Regexp
 	// refIndex and rightRefIndex number ref and rightRef among the references
 	// of the module's groups, -1 for none and for folded_roles, and slot and
-	// rightSlot number the lists of ref and rightRef that field and rightField
-	// name (listSlot).
+	// rightSlot number their lists (listSlot).
 	// [newGroupIndex] sets them for the tests of the factors it holds.
 	refIndex, rightRefIndex, slot, rightSlot int
 }
@@ -363,7 +362,7 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 				for _, c := range f {
 					for _, t := range c {
 						t.refIndex, t.rightRefIndex = refID(t.ref), refID(t.rightRef)
-						t.slot, t.rightSlot = listSlot(t.refIndex, t.field), listSlot(t.rightRefIndex, t.rightField)
+						t.slot, t.rightSlot = listSlot(t.refIndex), listSlot(t.rightRefIndex)
 					}
 					for _, t := range c {
 						if k, ok := t.key(); ok {
@@ -424,7 +423,7 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 	ix.pool.New = func() any {
 		return &groupEval{seen: make([]bool, len(ix.ids)), factors: make([]int8, len(ix.factors)),
 			recs: make([]Record, len(ix.refs)), loaded: make([]int8, len(ix.refs)),
-			sets: make([]map[string]struct{}, slotsPerRef*len(ix.refs)+1), cands: make([][]int, len(ix.factors))}
+			sets: make([]map[string]struct{}, len(ix.refs)+1), cands: make([][]int, len(ix.factors))}
 	}
 	return ix
 }
@@ -528,18 +527,9 @@ func (e *groupEval) contains(slot int, keys []string, k string) bool {
 	return ok
 }
 
-// listSlot numbers the list a test reads: the field of the record that
-// refIndex numbers, or the subject's roles.
-func listSlot(refIndex int, field string) int {
-	switch {
-	case refIndex < 0:
-		return 0
-	}
-	return slotsPerRef*refIndex + 1
-}
-
-// slotsPerRef is the number of lists of a record listSlot numbers.
-const slotsPerRef = 1
+// listSlot numbers the list a test reads: the list of the record that
+// refIndex numbers, or the subject's roles for -1.
+func listSlot(refIndex int) int { return refIndex + 1 }
 
 func (e *groupEval) groupHolds(fs []int) bool {
 	for _, f := range fs {

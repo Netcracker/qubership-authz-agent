@@ -384,9 +384,7 @@ var errIndexTooBig = fmt.Errorf("a list holds too many elements that are equal a
 	"everywhere, stays below it", maxLookup)
 
 // maxValueElements bounds the total number of list elements and object
-// members at all levels of one value. With all indexes in use, a record
-// and its Rego value for 10000 distinct numeric strings such as "0.0"
-// through "9999.0" kept about 26 MiB. A subject's 1200 permissions fit
+// members at all levels of one value. A subject's 1200 permissions fit
 // well below this limit. [maxTextBytes] and [maxValueText] bound the
 // size of the texts in the record.
 //
