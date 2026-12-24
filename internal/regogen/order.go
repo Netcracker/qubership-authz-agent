@@ -14,7 +14,11 @@
 
 package regogen
 
-import "slices"
+import (
+	"slices"
+
+	"authz-agent/internal/regogen/spectables"
+)
 
 // ordered returns the expressions of c in the order a body runs them.
 func (g *gen) ordered(c clause) clause {
@@ -158,13 +162,42 @@ func (g *gen) boundOf(d dnf, upper bool) dnf {
 	return union(out)
 }
 
+// requestPart returns where, as far as the request alone tells, one of the
+// clauses d may hold in some pass of the iterate it is under.
+func (g *gen) requestPart(d dnf) dnf {
+	var out dnf
+	for _, c := range g.boundOf(d, true) {
+		out = append(out, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return g.exprReadsPass(e.text) }))
+	}
+	return union(out)
+}
+
+// needsChild reports whether n has no decision, whatever its target gives,
+// where none of its children applies: n is a set or a policy whose algorithm
+// gives none over children that do not apply. An iterate reads its scope, and
+// a simplified group or a node the agent never executes decides, without
+// one.
+func (g *gen) needsChild(n *node) bool {
+	return (n.kind == kindSet || n.kind == kindPolicy) &&
+		g.nodes.Algorithms[string(n.alg)].None == spectables.NodeNotApplicable
+}
+
+// targetRegion returns where the target of n may change a decision, above the
+// targets of whose nodes reach is not false: where reach holds and, as far as
+// the request alone tells, n has a decision once its target holds. Whatever
+// a module makes of the target of a node beside the decision of the node
+// itself, such as a count of the targets that are unknown, holds only there:
+// [gen.readIndex] leaves the operands of the target out of the input of the
+// other requests.
+func (g *gen) targetRegion(n *node, reach dnf) dnf { return g.product(reach, g.childrenApply(n)) }
+
 // childrenApply returns where, as far as the request alone tells, the node n
-// may have a decision once its target holds: everywhere for a node that has
-// one by itself, and otherwise where a child of n may have one. It is not
-// limited by what a child reads of a pass, so n has one status in all passes
-// where its own target has.
+// may have a decision once its target holds: everywhere for a node that needs
+// no child for one ([gen.needsChild]), and otherwise where a child of n may
+// have one. It is not limited by what a child reads of a pass, so n has one
+// status in all passes where its own target has.
 func (g *gen) childrenApply(n *node) dnf {
-	if n.kind != kindSet && n.kind != kindPolicy || g.decidesAlone(n) {
+	if !g.needsChild(n) {
 		return dnfTrue
 	}
 	if d, ok := g.applies[n]; ok {
@@ -172,11 +205,7 @@ func (g *gen) childrenApply(n *node) dnf {
 	}
 	var out dnf
 	for _, kid := range n.kids {
-		var target dnf
-		for _, c := range g.boundOf(kid.tgt.notF(), true) {
-			target = append(target, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return g.exprReadsPass(e.text) }))
-		}
-		out = append(out, g.product(union(target), g.childrenApply(kid))...)
+		out = append(out, g.product(g.requestPart(kid.tgt.notF()), g.childrenApply(kid))...)
 	}
 	out = union(out)
 	if len(out) > g.opt.SharedClauses {
@@ -184,4 +213,11 @@ func (g *gen) childrenApply(n *node) dnf {
 	}
 	g.applies[n] = out
 	return out
+}
+
+// childrenReadItem reports whether [gen.childrenApply] of n may read an operand
+// that differs between the items of a bulk request.
+func (g *gen) childrenReadItem(n *node) bool {
+	return g.needsChild(n) &&
+		slices.ContainsFunc(n.kids, func(k *node) bool { return k.tgt.item || g.childrenReadItem(k) })
 }

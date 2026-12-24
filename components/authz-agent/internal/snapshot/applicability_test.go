@@ -20,6 +20,7 @@ import (
 	"net/http"
 
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,5 +209,68 @@ func TestFilterChecksTheOperationBeforeReadingScope(t *testing.T) {
 	}
 	if n := len(calls()); n != 1 {
 		t.Errorf("scope calls after valid filter = %d, want 1", n)
+	}
+}
+
+// deniesAnUnknownTarget holds a set that denies every request for a document,
+// and one that denies where its target holds, a target over a PIP that the
+// tenant does not declare.
+var deniesAnUnknownTarget = []string{set("a", "false"),
+	strings.NewReplacer("s-a", "s-u", "resourceType == 'doc'", "subject.missing == 'x'").Replace(set("a", "false"))}
+
+func TestABulkRequestDecidesAnOperationThatASetWithADynamicTargetDoesNotHold(t *testing.T) {
+	srv, _ := pipServer(t, http.StatusOK, `["x"]`)
+	r := pipRegistry(t)
+	load(t, r, generalPIP(srv.URL, ""), append(slices.Clone(deniesAnUnknownTarget),
+		strings.NewReplacer("s-a", "s-w", "resourceType == 'doc'", "subject.g CONTAINS 'x'", "DENY_UNLESS_PERMIT", "DENY_OVERRIDES",
+			"operation == 'read'", "operation == 'write'").Replace(set("a", "true")))...)
+	read, write := bulkElement{`"doc"`, `"read"`, "{}"}, bulkElement{`"doc"`, `"write"`, "{}"}
+	allowed := map[bulkElement]bool{read: false, write: true}
+	for _, elements := range [][]bulkElement{{read}, {write}, {read, write}, {write, read}} {
+		for _, form := range bulkForms {
+			req := form.parse(t, elements)
+			req.Subject = readDoc(t, "a", "x", 1).Subject
+			for i, got := range decide(t, r, req) {
+				if got.Allowed != allowed[elements[i]] {
+					t.Errorf("%s of %v: element %d = %+v, want allowed %t", form.name, elements, i, got, allowed[elements[i]])
+				}
+			}
+		}
+	}
+}
+
+func TestSubjectDeniedIsDecidedBesideASetForAnotherOperation(t *testing.T) {
+	ask := strings.NewReplacer("s-a", "s-q", "operation == 'read'", "operation == 'ask'").
+		Replace(set("a", "subject denied 'read' on resource"))
+	other := func(operation, algorithm string) string {
+		return strings.NewReplacer("s-a", "s-w", "resourceType == 'doc'", "subject.missing2 == 'y'", "DENY_UNLESS_PERMIT", algorithm,
+			"operation == 'read'", "operation == '"+operation+"'").Replace(set("a", "true"))
+	}
+	for _, tc := range []struct {
+		name, set string
+		allowed   bool
+		filter    string
+	}{
+		{"a rule for write under DENY_OVERRIDES", other("write", "DENY_OVERRIDES"), true, regogen.FilterAllow},
+		{"a rule for read under DENY_OVERRIDES", other("read", "DENY_OVERRIDES"), false, regogen.FilterDeny},
+		{"a rule for write under DENY_UNLESS_PERMIT", other("write", "DENY_UNLESS_PERMIT"), false, regogen.FilterDeny},
+	} {
+		for _, sets := range [][]string{
+			append(slices.Clone(deniesAnUnknownTarget), ask, tc.set),
+			append([]string{tc.set, ask}, deniesAnUnknownTarget...),
+		} {
+			r := pipRegistry(t)
+			load(t, r, "", sets...)
+			req := readDoc(t, "a", "x", 1)
+			req.Entries[0].Ops[0] = regogen.NewKey("ask")
+			if got := decide(t, r, req)[0]; got.Allowed != tc.allowed {
+				t.Errorf("%s: Decide(ask) = %+v, want allowed %t", tc.name, got, tc.allowed)
+			}
+			op := "ask"
+			f, err := r.Filter(t.Context(), FilterRequest{Subject: req.Subject, ResourceType: "doc", Operation: &op})
+			if err != nil || f.Result != tc.filter {
+				t.Errorf("%s: Filter(ask) = %+v, %v, want %s", tc.name, f, err, tc.filter)
+			}
+		}
 	}
 }

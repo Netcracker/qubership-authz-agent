@@ -384,12 +384,6 @@ func (x *readIndex) matching(parts keyParts, p keyPair, e *guardEval) *readSet {
 	return unionAll(all)
 }
 
-// decidesAlone reports whether the set or the policy n has a decision where
-// none of its children applies.
-func (g *gen) decidesAlone(n *node) bool {
-	return g.nodes.Algorithms[string(n.alg)].None != spectables.NodeNotApplicable
-}
-
 // readSetBuilder collects a readSet from conditions that repeat operands.
 type readSetBuilder struct {
 	refs                 map[*Ref]Read
@@ -460,8 +454,8 @@ func (g *gen) selectReads(m *Module, tops []*node) {
 
 // readIndex files what the module reads of each condition at or below tops
 // under the requests in which the node of the condition may apply. The target
-// of a node that has no decision where none of its children applies goes under
-// the requests of the children: without one of them, no value of the target
+// of a node that needs a child for a decision ([gen.needsChild]) goes under
+// the requests of its children: without one of them, no value of the target
 // changes the decision. The index keeps no pointer to a condition or to the
 // policy tree.
 func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
@@ -543,12 +537,12 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		keys := g.under(parents, n.tgt.owner.condition)
 		applies := keys
 		if n.kind == kindSet || n.kind == kindPolicy {
-			applies = nil
+			var below []readSiteKey
 			for _, kid := range n.kids {
-				applies = append(applies, visit(keys, kid)...)
+				below = append(below, visit(keys, kid)...)
 			}
-			if g.decidesAlone(n) {
-				applies = keys
+			if g.needsChild(n) {
+				applies = below
 			}
 		}
 		seen := map[readSiteKey]bool{}

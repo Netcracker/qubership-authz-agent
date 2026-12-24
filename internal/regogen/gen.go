@@ -1420,9 +1420,9 @@ func (g *gen) unknownBelow(n *node) bool {
 }
 
 // manyFailedTargets returns where two or more nodes at or below n have a
-// target unknown through a failed source and sit under targets that are not
-// false, and one of them may deny on the request ([gen.denyRegion]). Below an
-// iterate, a node whose target's own value reads the pass counts once for
+// target unknown through a failed source that may change a decision
+// ([gen.targetRegion]), and one of them may deny on the request
+// ([gen.denyRegion]). Below an iterate, a node whose target's own value reads the pass counts once for
 // each pass where this holds, so that one such node in two passes counts as
 // two. The bounds read each such target in two cases, as ADR-0099 R10 reads
 // it and as false, and all of them in the same case; where several are
@@ -1502,8 +1502,8 @@ func (g *gen) manyFailedTargets(n *node) dnf {
 }
 
 // failedTarget is a target of a node that reads a failed source. at is where
-// the target is unknown through the failed source and the targets above it
-// are not false. own is where the target is unknown through the failed
+// the target is unknown through the failed source and may change a decision
+// ([gen.targetRegion]). own is where the target is unknown through the failed
 // source, whatever the targets above it are. deny is where the node may deny
 // on the request ([gen.denyRegion]); below an iterate, at and deny read the
 // passes, and the product of at and deny holds where some pass has both.
@@ -1518,7 +1518,8 @@ type failedTarget struct {
 // target reads a failed source; reach is where the targets above n are not
 // false, and item is set where they read an operand that differs between the
 // items of a bulk request or call a source. Below an iterate, at is where the
-// target is unknown in some pass of the iterate, and twice holds, for each
+// target is unknown in some pass of the iterate, with what that requires of the
+// request beside the search of the passes, and twice holds, for each
 // such target whose own value reads the pass, where it is unknown in two or
 // more passes. A target whose own value reads no pass has one value in every
 // pass that reaches it. A bulk request decides a search of the passes once
@@ -1528,8 +1529,9 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 	if n.tgt != nil {
 		item = item || n.tgt.item
 		if n.tgt.fails {
-			out = append(out, failedTarget{at: g.product(reach, n.tgt.failedU()), own: n.tgt.failedU(),
-				deny: g.denyRegion(n), item: item, denyItem: item || g.regionItem(n)})
+			atItem := item || g.childrenReadItem(n)
+			out = append(out, failedTarget{at: g.product(g.targetRegion(n, reach), n.tgt.failedU()), own: n.tgt.failedU(),
+				deny: g.denyRegion(n), item: atItem, denyItem: atItem || g.regionItem(n)})
 		}
 		reach = g.product(reach, n.tgt.notF())
 		if len(reach) > 1 {
@@ -1540,7 +1542,9 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 		g.pass = true
 		inner, _ := g.failedTargets(n.kids[0], dnfTrue, false)
 		fns, denyFns := make([]string, len(inner)), make([]string, len(inner))
+		applies := make([]dnf, len(inner))
 		for i, u := range inner {
+			applies[i] = g.product(reach, g.requestPart(u.at))
 			fns[i] = g.rule(fmt.Sprintf("%s_failed_%d_pass", n.id, i), u.at)
 			if !u.deny.isFalse() {
 				denyFns[i] = g.rule(fmt.Sprintf("%s_failed_%d_deny_pass", n.id, i), g.product(u.at, u.deny))
@@ -1558,7 +1562,7 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 					{cls: clsWalk, text: "some p in input." + memberScopePasses},
 					{cls: clsWalk, text: g.call(denyFns[i]), rule: denyFns[i]}}, !u.denyItem)
 			}
-			out = append(out, failedTarget{at: g.product(reach, some), own: some, deny: deny,
+			out = append(out, failedTarget{at: g.product(applies[i], some), own: some, deny: deny,
 				item: item || u.item, denyItem: item || u.denyItem})
 			if !g.valueReadsPass(u.own) {
 				// the target has one value in every pass that reaches it, so
@@ -1567,7 +1571,7 @@ func (g *gen) failedTargets(n *node, reach dnf, item bool) (out []failedTarget, 
 			}
 			// a rule stops at its first solution: at the second pass where
 			// the target is unknown, without reading the rest
-			twice = append(twice, g.product(reach, g.passRule(fmt.Sprintf("%s_failed_%d_twice", n.id, i), clause{
+			twice = append(twice, g.product(applies[i], g.passRule(fmt.Sprintf("%s_failed_%d_twice", n.id, i), clause{
 				{cls: clsWalk, text: "some i, p in input." + memberScopePasses},
 				{cls: clsWalk, text: g.call(fn), rule: fn},
 				{cls: clsWalk, text: "some j, q in input." + memberScopePasses},

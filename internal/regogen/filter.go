@@ -244,7 +244,7 @@ func (fg *filterGen) simplified(n *node, sg *policyir.SimplifiedGroup) []*fnode 
 // targets prefix.
 func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 	g := fg.g
-	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", g.product(prefix, g.childrenApply(n)), n.tgt),
+	f := &fnode{kind: n.kind, alg: n.alg, setID: s.ID, tgt: fg.status(n.id+".t", g.targetRegion(n, prefix), n.tgt),
 		own: n.own, vetoes: n.own != nil && n.own.failed}
 	switch n.kind {
 	case kindUnknown:
@@ -297,9 +297,9 @@ func (fg *filterGen) setKids(n *node, s *policyir.PolicySet, prefix dnf) *fnode 
 // policy returns the node of policy n, translated from p.
 func (fg *filterGen) policy(n *node, p *policyir.Policy, prefix dnf) *fnode {
 	if n.kind == kindUnknown {
-		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", prefix, n.tgt), own: n.own}
+		return &fnode{kind: kindUnknown, tgt: fg.status(n.id+".t", fg.g.targetRegion(n, prefix), n.tgt), own: n.own}
 	}
-	f := &fnode{kind: kindPolicy, alg: n.alg, tgt: fg.status(n.id+".t", fg.g.product(prefix, fg.g.childrenApply(n)), n.tgt)}
+	f := &fnode{kind: kindPolicy, alg: n.alg, tgt: fg.status(n.id+".t", fg.g.targetRegion(n, prefix), n.tgt)}
 	inner := fg.g.product(prefix, n.tgt.notF())
 	for j, k := range n.kids {
 		r := p.Rules[j]
