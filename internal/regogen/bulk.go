@@ -652,6 +652,11 @@ func (k *keyRecord) built(t *lists) *builtRecord {
 	return &k.builtRecord
 }
 
+// ApplicableParts is [Module.ApplicableParts] of the reads of item alone.
+func (item *PreparedItem) ApplicableParts() ([]string, bool) {
+	return item.module.ApplicableParts()
+}
+
 // Input builds the records and calls of a checked item. The operations of an
 // entry share the records of its resource and the terms emitted to Rego.
 func (item *PreparedItem) Input() (*Input, error) {

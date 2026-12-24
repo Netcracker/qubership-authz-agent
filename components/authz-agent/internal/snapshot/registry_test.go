@@ -1111,7 +1111,7 @@ func TestTheReasonOfAnUnknownDenialLeavesOutTheFailuresOfTheFilter(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Snapshot{Module: &regogen.Module{Failures: tc.failures}}
-			if got := unknownReason(context.Background(), s, nil); got != tc.want {
+			if got := unknownReason(context.Background(), nil, s.failingParts()); got != tc.want {
 				t.Errorf("unknownReason(%+v) = %q, want %q", tc.failures, got, tc.want)
 			}
 		})
@@ -1126,7 +1126,7 @@ func TestTheReasonOfAnUnknownDenialSortsTheSourcesOfTheRequestAmongThePartsUnder
 		{Policy: policyir.Textf("p"), Reason: policyir.Textf("a list")}, {PIP: policyir.Textf("subject.a"), Reason: policyir.Textf("not declared")}, {Set: policyir.Textf("s"), Reason: policyir.Textf("isolated")}}}}
 	unread := []string{"subject.z", "subject.a", "entitlements"}
 	want := ReasonUnknown + ": entitlements, policy p, set s, subject.a, subject.z"
-	if got := unknownReason(context.Background(), s, unread); got != want {
+	if got := unknownReason(context.Background(), unread, s.failingParts()); got != want {
 		t.Errorf("unknownReason(%q) = %q, want %q", unread, got, want)
 	}
 }
@@ -1137,10 +1137,10 @@ func TestTheReasonOfADenialOnThePartsUnderFailuresAlone(t *testing.T) {
 	s := &Snapshot{Module: &regogen.Module{Failures: []regogen.Failure{
 		{Set: policyir.Textf("s"), Reason: policyir.Textf("isolated")}, {Policy: policyir.Textf("p"), Reason: policyir.Textf("a list")}}}}
 	want := ReasonUnknown + ": policy p, set s"
-	if got := unknownReason(context.Background(), s, nil); got != want {
+	if got := unknownReason(context.Background(), nil, s.failingParts()); got != want {
 		t.Fatalf("unknownReason = %q, want %q", got, want)
 	}
-	if got := unknownReason(context.Background(), &Snapshot{Module: &regogen.Module{}}, nil); got != ReasonUnknown {
+	if got := unknownReason(context.Background(), nil, (&Snapshot{Module: &regogen.Module{}}).failingParts()); got != ReasonUnknown {
 		t.Errorf("unknownReason with no part under failures = %q, want %q", got, ReasonUnknown)
 	}
 }

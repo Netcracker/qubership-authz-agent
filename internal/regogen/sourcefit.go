@@ -433,6 +433,7 @@ func (g *gen) readMappings(s readSite) []Rejection {
 		if !s.filter {
 			for _, i := range listed.detail {
 				g.failures[i].Filter = false
+				g.note(g.failures[i])
 			}
 		}
 	}

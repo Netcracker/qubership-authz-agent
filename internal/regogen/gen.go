@@ -171,6 +171,10 @@ type Module struct {
 	// shared holds the rules over iterate passes that the items of a bulk
 	// request share; nil for none.
 	shared *sharedPasses
+	// narrowed is set on a view that [Module.forPairs] selected, whose
+	// failing holds [Module.ApplicableParts].
+	narrowed bool
+	failing  []string
 }
 
 // Stats counts what the generator produced. Clauses, AllowClauses,
@@ -215,6 +219,9 @@ type node struct {
 	// allowed or denied that the node's target or condition reads, and
 	// dependsOnUnknown carries that unknown value up.
 	underFailed bool
+	// failing is the [Failure.Part] of an isolated set or policy, empty for
+	// any other node.
+	failing string
 }
 
 // ownFailure holds where a node's decision is an unknown value by itself, and
@@ -402,6 +409,11 @@ type gen struct {
 	// reads its output. probing is set in it.
 	probe   *gen
 	probing bool
+	// failing holds the parts that [gen.note] appended and no condition has
+	// taken yet. condFailing holds the parts that the translation of each
+	// condition noted.
+	failing     []string
+	condFailing map[*policyir.Condition][]string
 }
 
 // Generate translates the policy tree of a tenant into one Rego module that
@@ -960,8 +972,12 @@ func (g *gen) set(s *policyir.PolicySet, label, parent string) (*node, error) {
 	g.underFailed = savedUnder || tgt.fails
 	defer func() { g.underFailed = savedUnder }()
 	if reason != "" {
-		g.fail(Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)})
-		return &node{kind: kindUnknown, id: id, tgt: tgt, own: unknownAlways, underFailed: g.underFailed}, nil
+		f := Failure{Set: policyir.Clip(s.ID), Reason: policyir.Excerpt(reason)}
+		// the part belongs to this node, not to the condition whose subject
+		// allowed translates it
+		g.record(f)
+		return &node{kind: kindUnknown, id: id, tgt: tgt, own: unknownAlways, underFailed: g.underFailed,
+			failing: f.Part()}, nil
 	}
 	n := &node{kind: kindSet, id: id, alg: g.alg(s.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	if s.Iterate != nil {
@@ -1058,8 +1074,12 @@ func (g *gen) policy(p *policyir.Policy, label, parent string) (*node, error) {
 	g.underFailed = savedUnder || tgt.fails
 	defer func() { g.underFailed = savedUnder }()
 	if reason != "" {
-		g.fail(Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)})
-		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: unknownAlways, underFailed: g.underFailed}, nil
+		f := Failure{Set: policyir.Clip(set), Policy: policyir.Clip(p.ID), Reason: policyir.Excerpt(reason)}
+		// the part belongs to this node, not to the condition whose subject
+		// allowed translates it
+		g.record(f)
+		return &node{kind: kindUnknown, id: g.nodeID(label), tgt: tgt, own: unknownAlways, underFailed: g.underFailed,
+			failing: f.Part()}, nil
 	}
 	n := &node{kind: kindPolicy, id: g.nodeID(label), alg: g.alg(p.Algorithm), tgt: tgt, underFailed: g.underFailed}
 	for j, r := range p.Rules {
@@ -1145,6 +1165,9 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	cc := &cond{owner: groupOwner{condition: c}, g: g, text: condText(c), split: true}
 	g.where.place = place
+	// subject allowed translates a copy of the tree inside a leaf, and each
+	// condition of the copy takes its own parts off the end of g.failing
+	mark := len(g.failing)
 	for _, d := range c.Disjuncts {
 		var leaves []leafRails
 		for _, a := range d {
@@ -1180,6 +1203,13 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			leaves = append(leaves, l)
 		}
 		cc.groups = append(cc.groups, leaves)
+	}
+	if len(g.failing) > mark {
+		if g.condFailing == nil {
+			g.condFailing = map[*policyir.Condition][]string{}
+		}
+		g.condFailing[c] = append(g.condFailing[c], g.failing[mark:]...)
+		g.failing = g.failing[:mark]
 	}
 	if cc.three {
 		g.stats.ThreeValuedConds++

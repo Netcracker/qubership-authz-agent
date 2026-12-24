@@ -86,10 +86,10 @@ func TestEachKindOfRefusedValueWarnsOnce(t *testing.T) {
 	}
 }
 
-// A policy whose target excludes the request leaves the reason of a denial as
-// it is, whatever it reads through a defaultValue that a limit refuses, and
-// /health lists that default.
-func TestAnInapplicablePolicyOverARefusedDefaultKeepsTheReason(t *testing.T) {
+// A request that brings its own value does not need the defaultValue that a
+// limit refuses, so the reason of a denial does not name the source, and
+// /health lists the default.
+func TestARefusedDefaultThatTheRequestDoesNotNeedKeepsTheReason(t *testing.T) {
 	long := listOf(refusalcases.Numbered(10001))
 	general := func(attribute string) string {
 		return `, {"tenantId": "t", "name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
@@ -111,9 +111,10 @@ func TestAnInapplicablePolicyOverARefusedDefaultKeepsTheReason(t *testing.T) {
 			// subject.z gets no call, since its url takes a subject.id that
 			// the request's sub cannot give
 			load(t, r, tc.pips+`, {"tenantId": "t", "name": "subject.z", "pipType": "GENERAL", "url": "http://z/${subject.id}"}`,
-				set("t", "subject.z CONTAINS 'y'")+", "+otherTypeSet(tc.condition))
+				set("t", "subject.z CONTAINS 'y'")+", "+secondSet("s-second", tc.condition))
 			req := readDoc(t, "t", "x", 1)
-			req.Claims = mustObject(t, `{"sub": "a/b"}`).(*jsonvalue.Object)
+			req.Claims = mustObject(t, `{"sub": "a/b", "k": ["q"]}`).(*jsonvalue.Object)
+			req.Headers["x-h"] = "q"
 
 			got := decide(t, r, req)[0].Reason
 
@@ -140,13 +141,14 @@ func TestTheCountOfMappingFaultsOfASecondSetKeepsTheReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := refusedRegistry(t, &bodies{})
-			second := strings.ReplaceAll(otherTypeSet("subject.permissions CONTAINS 'p1'"), "s-other", "s-second")
 			load(t, r, fmt.Sprintf(tokenK, "k", long)+blankClaim+
 				`, {"tenantId": "t", "name": "subject.m", "pipType": "MAPPING", "customMapping": {`+tc.table+`}}`+
 				`, {"tenantId": "t", "name": "subject.z", "pipType": "GENERAL", "url": "http://z/${subject.id}"}`,
-				set("t", "subject.z CONTAINS 'y'")+", "+otherTypeSet("subject.permissions CONTAINS 'p1'")+", "+second)
+				set("t", "subject.z CONTAINS 'y'")+", "+secondSet("s-second", "subject.permissions CONTAINS 'p1'")+", "+
+					secondSet("s-third", "subject.permissions CONTAINS 'p1'"))
 			req := readDoc(t, "t", "x", 1)
-			req.Claims = mustObject(t, `{"sub": "a/b"}`).(*jsonvalue.Object)
+			req.Claims = mustObject(t, `{"sub": "a/b", "k": ["q"]}`).(*jsonvalue.Object)
+			req.Headers["x-h"] = "q"
 
 			got := decide(t, r, req)[0].Reason
 
@@ -180,8 +182,7 @@ func TestADenialThatNeedsARefusedDefaultNamesItsSource(t *testing.T) {
 	}
 }
 
-// otherTypeSet is [set] of tenant t whose target excludes a request for a doc.
-func otherTypeSet(condition string) string {
-	return strings.NewReplacer("resourceType == 'doc'", "resourceType == 'other'", "s-t", "s-other").
-		Replace(set("t", condition))
+// secondSet is [set] of tenant t under the ID id.
+func secondSet(id, condition string) string {
+	return strings.ReplaceAll(set("t", condition), "s-t", id)
 }

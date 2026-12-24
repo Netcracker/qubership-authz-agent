@@ -131,10 +131,43 @@ type Failure struct {
 	Default bool
 }
 
-// fail records a failure once and returns its index in g.failures. A part
+// Static reports whether every check request that may reach the part finds it
+// failing: it is not one only check/filter reads ([Failure.Filter]), nor one
+// that only a request needing a defaultValue fails at ([Failure.Default]).
+// The reason of a denial names such a part where a policy that reads it may
+// apply ([Module.ApplicableParts]).
+func (f Failure) Static() bool { return !f.Filter && !f.Default }
+
+// Part is the name the reason of a denial gives the failing part: a PIP by its
+// name, a policy as "policy <id>", and a set as "set <id>".
+func (f Failure) Part() string {
+	switch {
+	case f.PIP != (policyir.Text{}):
+		return f.PIP.String()
+	case f.Policy != (policyir.Text{}):
+		return "policy " + f.Policy.String()
+	}
+	return "set " + f.Set.String()
+}
+
+// note appends the part of a static f to g.failing, from which [gen.cond]
+// takes the parts of the condition whose leaves recorded them.
+func (g *gen) note(f Failure) {
+	if f.Static() {
+		g.failing = append(g.failing, f.Part())
+	}
+}
+
+// fail notes the part of f and records f.
+func (g *gen) fail(f Failure) int {
+	g.note(f)
+	return g.record(f)
+}
+
+// record records a failure once and returns its index in g.failures. A part
 // that check/resource reads as well as check/filter is one failure, not
 // marked Filter.
-func (g *gen) fail(f Failure) int {
+func (g *gen) record(f Failure) int {
 	key := f
 	key.Filter = false
 	if i, ok := g.failureAt[key]; ok {

@@ -91,51 +91,27 @@ type Snapshot struct {
 	// unchanged keeps the snapshot without generating it again.
 	treeKey policyir.Key
 	q       *queries
-	// failing names the parts of Module that the agent cannot evaluate and
-	// a check request reads, sorted, and failingReason is the reason of a
-	// denial that rests on them alone; failingOnce builds both at the first
-	// denial that needs them.
-	failing       []string
-	failingReason string
-	failingOnce   sync.Once
+	// failing is [Snapshot.failingParts], which failingOnce builds at the
+	// first denial that needs it.
+	failing     []string
+	failingOnce sync.Once
 }
 
-// failingParts returns the names [unknownReason] gives the parts of
-// s.Module that the agent cannot evaluate, as /health lists them under
-// failures: a PIP by its name, a policy as "policy <id>", and a set as
-// "set <id>", sorted and without duplicates. A part only check/filter
-// reads is not among them, and neither is one that fails only a request that
-// needs a defaultValue ([regogen.Failure.Default]). The slice is shared and must not be changed.
+// failingParts returns the parts that [unknownReason] names where the request
+// narrows none of them ([regogen.Module.ApplicableParts]): the static
+// failures of s.Module ([regogen.Failure.Static]), sorted and without
+// duplicates. The slice is shared and must not be changed.
 func (s *Snapshot) failingParts() []string {
 	s.failingOnce.Do(func() {
 		for _, f := range s.Module.Failures {
-			switch {
-			case f.Filter, f.Default:
-				// only check/filter reads it, or the request that reads it
-				// records it
-			case f.PIP != (policyir.Text{}):
-				s.failing = append(s.failing, f.PIP.String())
-			case f.Policy != (policyir.Text{}):
-				s.failing = append(s.failing, "policy "+f.Policy.String())
-			case f.Set != (policyir.Text{}):
-				s.failing = append(s.failing, "set "+f.Set.String())
+			if f.Static() {
+				s.failing = append(s.failing, f.Part())
 			}
 		}
 		slices.Sort(s.failing)
 		s.failing = slices.Compact(s.failing)
-		s.failingReason = ReasonUnknown
-		if len(s.failing) > 0 {
-			s.failingReason += ": " + strings.Join(s.failing, ", ")
-		}
 	})
 	return s.failing
-}
-
-// onlyFailingReason returns the reason [unknownReason] gives a denial whose
-// request adds no source of its own to [Snapshot.failingParts].
-func (s *Snapshot) onlyFailingReason() string {
-	s.failingParts()
-	return s.failingReason
 }
 
 // queries are the prepared queries of one module text.

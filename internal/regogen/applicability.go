@@ -248,6 +248,9 @@ type readSet struct {
 	placeholders   []string
 	iterate, roles bool
 	groups         []*groupSet
+	// failing holds the [Failure.Part]s that the nodes and the conditions
+	// fail for.
+	failing []string
 }
 
 // union returns what a and b read together. It changes neither.
@@ -265,6 +268,7 @@ func (a *readSet) union(b *readSet) *readSet {
 		iterate:      a.iterate || b.iterate,
 		roles:        a.roles || b.roles,
 		groups:       slices.Concat(a.groups, b.groups),
+		failing:      sortedUnion(a.failing, b.failing),
 	}
 	x, y := a.refs, b.refs
 	for len(x) > 0 && len(y) > 0 {
@@ -392,6 +396,7 @@ type readSetBuilder struct {
 	access, placeholders map[string]bool
 	iterate, roles       bool
 	groups               map[string]bool
+	failing              []string
 }
 
 func (b *readSetBuilder) add(r *Ref, read, input fieldSet) {
@@ -422,6 +427,8 @@ func (b *readSetBuilder) build(m *Module) *readSet {
 	}
 	s := &readSet{access: slices.Sorted(maps.Keys(b.access)), placeholders: slices.Sorted(maps.Keys(b.placeholders)),
 		iterate: b.iterate, roles: b.roles}
+	slices.Sort(b.failing)
+	s.failing = slices.Compact(b.failing)
 	for _, r := range b.refs {
 		s.refs = append(s.refs, r)
 	}
@@ -482,6 +489,7 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		addAll(&dst.groups, slices.Collect(maps.Keys(g.groupUses[owner])))
 	}
 	add := func(dst *readSetBuilder, c *policyir.Condition) {
+		dst.failing = append(dst.failing, g.condFailing[c]...)
 		if !g.read[c] {
 			return
 		}
@@ -543,6 +551,9 @@ func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
 		if len(applies) > 0 {
 			dst := at(applies)
 			add(dst, n.tgt.owner.condition)
+			if n.failing != "" {
+				dst.failing = append(dst.failing, n.failing)
+			}
 			switch n.kind {
 			case kindRule:
 				add(dst, n.cond.owner.condition)
@@ -619,6 +630,19 @@ func (g *gen) keyReadSet(m *Module, rails *railReads) *readSet {
 	return b.build(m)
 }
 
+// ApplicableParts returns the [Failure.Part]s of the static failures
+// ([Failure.Static]) that the policies which may apply to the requests of a
+// view of m read, sorted and without duplicates, and true. A policy may apply
+// where the type and the operation of the request allow it, or where subject
+// allowed or denied in such a policy asks about its operation, as for the reads
+// of the view. The missing scope of an iterate is not among them: the
+// projection of a request records it wherever an iterate may apply. It returns
+// false for a module that is not such a view, where every part may apply. The
+// slice must not be changed.
+func (m *Module) ApplicableParts() ([]string, bool) {
+	return m.failing, m.narrowed
+}
+
 // ForEntries returns m with only the reads that the operations of entries may
 // need, so that a bulk request resolves the subject for their union;
 // [PrepareBulk] selects the reads of each operation again. It returns m itself
@@ -680,5 +704,6 @@ func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
 	s := ks.closure(m.index, pairs)
 	view := *m
 	view.Refs, view.placeholders, view.Iterates, view.readsRoles, view.groupSets = s.refs, s.placeholders, s.iterate, s.roles, s.groups
+	view.narrowed, view.failing = true, s.failing
 	return &view
 }

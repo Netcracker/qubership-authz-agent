@@ -133,9 +133,12 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	errs := make([]error, n)
 	unknown := make([]bool, n)
 	failures := make([][]string, n)
+	parts := make([][]string, n)
 	evaluate := func(ctx context.Context, i int) {
 		in := single
+		applicable := m.ApplicableParts
 		if items != nil {
+			applicable = items[i].ApplicableParts
 			in, errs[i] = items[i].Input()
 			items[i] = nil
 			if errs[i] != nil {
@@ -145,6 +148,10 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		out[i], unknown[i], errs[i] = r.evalItem(ctx, s, in)
 		if unknown[i] {
 			failures[i] = in.FailedSources()
+			var narrowed bool
+			if parts[i], narrowed = applicable(); !narrowed {
+				parts[i] = s.failingParts()
+			}
 		}
 	}
 	if n <= 1 || r.cfg.BulkWorkers <= 1 {
@@ -197,18 +204,33 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	}
 	// The reasons are written once every item is done, so that each names
 	// every PIP call of the request that failed, whichever order the
-	// workers ran the items in. Items whose own sources failed alike share
-	// one reason, built once.
-	reasons := map[string]string{}
+	// workers ran the items in. Items whose own sources and applicable parts
+	// are alike share one reason, built once. Items of one type and
+	// operation share the slice of their parts, which is joined once.
+	type reasonKey struct{ sources, parts string }
+	type partsSlice struct {
+		first *string
+		n     int
+	}
+	reasons, joined := map[reasonKey]string{}, map[partsSlice]string{}
 	for i, u := range unknown {
 		if !u {
 			continue
 		}
+		var of partsSlice
+		if len(parts[i]) > 0 {
+			of = partsSlice{&parts[i][0], len(parts[i])}
+		}
+		names, ok := joined[of]
+		if !ok {
+			names = strings.Join(parts[i], "\x00")
+			joined[of] = names
+		}
 		sources := slices.Concat(unread, failures[i])
-		key := strings.Join(sources, "\x00")
+		key := reasonKey{strings.Join(sources, "\x00"), names}
 		reason, ok := reasons[key]
 		if !ok {
-			reason = unknownReason(ctx, s, sources)
+			reason = unknownReason(ctx, sources, parts[i])
 			reasons[key] = reason
 		}
 		out[i].Reason = reason
@@ -243,23 +265,20 @@ func (r *Registry) evalItem(ctx context.Context, s *Snapshot, in *regogen.Input)
 
 // unknownReason names the sources a denial may rest on, in one sorted list
 // without duplicates: the PIPs whose call failed anywhere in this decision
-// request, the parts of the snapshot that the agent cannot evaluate, except
-// those only check/filter reads, and the sources in unread, which failed
-// before evaluation. unread holds the missing entitlements URL, a missing
-// PERMISSION_SCOPE PIP, a failed read of the scope, and the sources
+// request, parts, the sorted static failures of the policies that may apply to
+// the item ([regogen.Module.ApplicableParts]), and the sources in unread,
+// which failed before evaluation. unread holds the missing entitlements URL, a
+// missing PERMISSION_SCOPE PIP, a failed read of the scope, and the sources
 // [regogen.Input.FailedSources] names. Called after every item of a bulk
 // request is done, it gives each item denied on an unknown operand the same
-// PIPs, whether or not that item read them. After the names, separated by
-// semicolons, come the causes of the calls that failed with an answer
-// ([regobuiltins.FailureCauses]).
-func unknownReason(ctx context.Context, s *Snapshot, unread []string) string {
+// PIPs that a call failed for, whether or not that item read them. After the
+// names, separated by semicolons, come the causes of the calls that failed
+// with an answer ([regobuiltins.FailureCauses]).
+func unknownReason(ctx context.Context, unread, parts []string) string {
 	names := slices.Concat(regobuiltins.FailedPIPs(ctx), unread)
 	causes := regobuiltins.FailureCauses(ctx)
-	if len(names) == 0 && len(causes) == 0 {
-		return s.onlyFailingReason()
-	}
 	slices.Sort(names)
-	names = mergeSorted(slices.Compact(names), s.failingParts())
+	names = mergeSorted(slices.Compact(names), parts)
 	if len(names) == 0 {
 		return ReasonUnknown
 	}
