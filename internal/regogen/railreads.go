@@ -93,7 +93,7 @@ func readsOfExpr(x *ast.Expr) exprReads {
 		out.pass = out.pass || v == passVar
 		return out.pass
 	})
-	if x.IsCall() && x.Operator().String() == BulkPassDecl.Name {
+	if x.IsCall() && x.Operator().Equal(BulkPassDecl.Ref()) {
 		name, _ := x.Operand(0).Value.(ast.String)
 		out.sharedPass = string(name)
 	}
