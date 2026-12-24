@@ -33,7 +33,7 @@ installation with 100 tenants. This covers cost only: a correctness defect, such
 another, stays in scope. A count that a caller or a PIP controls, such as the items of a bulk request, the bytes of a
 PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound at any size.
 
-Three known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose ids
+Six known limits stay out of a review. The `failures` list of `/health` cuts each id to 64 bytes, so two sets whose ids
 share their first 64 bytes show as one entry; a `policySetId` in the export is a 36-character UUID, so only ids legacy
 never writes can collide. The same merging by the text cut to 64 bytes holds for the other failures of that list, such
 as two undeclared PIPs whose names share their first 64 bytes. A fault of a mapping table is the exception: where the
@@ -45,6 +45,15 @@ request costs its items times the different resource attributes that the applica
 with an attribute of the subject, or with each other: with one bulk worker, 50 items and 100 policy sets that each
 compare another attribute with `subject.id` take up to 65 ms, and 100 policies such as `resource.a1 == resource.b1`
 take about 70 ms.
+
+The other three concern a policy set with an iterate. A bulk request searches the passes also for the items whose
+operation or resource type rules the set out, when the target of the set reads a PIP: once per different combination of
+PIP fields the items read, so 50 items and 32 passes take up to 10 ms, and up to 60 ms when every item reads another
+combination (#530). The remaining two are exceptions to the rule above on a policy that provably cannot apply, for a
+policy inside an iterate. Such a policy, with a target over a failed PIP and a rule that reads a value of the pass, can
+leave `subject allowed` or `subject denied` over its operation unknown, and the request that asks is denied (#528). It
+can also change which PIPs a check or filter request calls (#529). A request that such a policy allows, or a bulk item
+whose decision differs from its single check, stays in scope.
 
 Until the pull requests on tokens merge (#175, #329, #330, #332, #338), a review of another pull request leaves out
 findings about the subject's token, the agent's token, and M2M: those pull requests change how a token is verified and
