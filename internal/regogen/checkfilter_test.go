@@ -60,8 +60,9 @@ var diffFold = map[string]*genCond{
 }
 
 // diffRow is one row: the columns a, b, and c hold the values the predicates
-// compare in lower case, so the comparison of the check, which ignores case,
-// and that of a store agree; d, which only conditions read, may be absent.
+// compare and one more each, in lower case, so the comparison of the check,
+// which ignores case, and that of a store agree; d, which only conditions read,
+// may be absent.
 type diffRow struct {
 	name string
 	cols map[string]string
@@ -71,7 +72,7 @@ var diffRows = func() []diffRow {
 	var out []diffRow
 	for _, a := range []string{"y", "z"} {
 		for _, b := range []string{"y", "n"} {
-			for _, c := range []string{"x", "q"} {
+			for _, c := range []string{"x", "q", "z"} {
 				for _, d := range []string{"y", "z", ""} {
 					cols := map[string]string{"a": a, "b": b, "c": c}
 					name := fmt.Sprintf("a=%s b=%s c=%s", a, b, c)
@@ -501,6 +502,8 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 		{"pairs", checkFilterPairs(), []diffSubject{newDiffSubject(t, "x", "x", "x")}},
 		{"layered", layeredCheckFilterCases(1, 5*trees), diffSubjects(t)},
 		{"scope", scopeCheckFilterCases(), scopeSubjects(t)},
+		{"scope of nested sets", nestedScopeCheckFilterCases(), scopeSubjects(t)},
+		{"empty policies", emptyPolicyCheckFilterCases(), diffSubjects(t)},
 		{"operators", operatorCheckFilterCases(), valueSubjects(t)},
 		{"predicates of one text", sameTextCheckFilterCases(), []diffSubject{sameTextSubject(t)}},
 	} {
@@ -518,6 +521,7 @@ func TestTheFilterAdmitsTheRowsTheCheckAllows(t *testing.T) {
 		return
 	}
 	for _, prefix := range []string{"named/", "generated/", "pairs/", "layered/", "iterate/", "scope outside iterate/",
+		"nested sets/", "empty policy/",
 		"operators/", "predicates of one text/"} {
 		known.checkListed(t, prefix)
 	}

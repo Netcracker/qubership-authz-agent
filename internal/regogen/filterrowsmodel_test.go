@@ -189,7 +189,7 @@ func rowsByRule(t *testing.T, tr *genTree, checks []diffCheck, s diffSubject, ro
 	m := &rowModel{t: t, checks: checks, s: s, rows: rows, dialect: dialect, resource: tr.reads("resource."), out: &out}
 	var sets []nodeRows
 	for _, set := range tr.sets {
-		sets = append(sets, m.set(set, false))
+		sets = append(sets, m.set(set, -1, false))
 	}
 	out.admitted = m.combine("DENY_UNLESS_PERMIT", sets).a[:len(rows)]
 	if m.denyAll {
@@ -237,10 +237,12 @@ func (m *rowModel) under(target string, pass int, below bool, body func(below bo
 	return m.narrowed(ruleR9, m.noRows())
 }
 
-func (m *rowModel) set(s *genSet, below bool) nodeRows {
-	return m.under(s.target, -1, below, func(below bool) nodeRows {
+// set gives the rows of s inside pass of the iterate that encloses it. The
+// target of a set with iterate reads that pass and none of its own.
+func (m *rowModel) set(s *genSet, pass int, below bool) nodeRows {
+	return m.under(s.target, pass, below, func(below bool) nodeRows {
 		if s.iterate == "" {
-			return m.children(s, -1, below)
+			return m.children(s, pass, below)
 		}
 		over, alg := iterateOf(m.t, s.iterate)
 		switch {
@@ -269,7 +271,7 @@ func (m *rowModel) children(s *genSet, pass int, below bool) nodeRows {
 		}))
 	}
 	for _, n := range s.nested {
-		kids = append(kids, m.set(n, below))
+		kids = append(kids, m.set(n, pass, below))
 	}
 	return m.combine(s.alg, kids)
 }
@@ -597,11 +599,12 @@ func checkFilterPairs() []checkFilterCase {
 	return cases
 }
 
-// layered draws a set whose nested sets hold policies, with an algorithm drawn
-// at each of the three levels and a predicate on nearly every rule. With
-// unknowns, targets and conditions are drawn too, among them the condition
-// that equals the predicate of its rule; without, the algorithms alone decide
-// the rows, so rows pass through all three levels.
+// layered draws a set whose nested sets hold policies, and some of them sets of
+// their own, with an algorithm drawn at each level and a predicate on nearly
+// every rule. A few policies have no rule. With unknowns, targets and
+// conditions are drawn too, among them the condition that equals the predicate
+// of its rule; without, the algorithms alone decide the rows, so rows pass
+// through every level.
 func layered(g *treeGen, unknowns bool) *genTree {
 	target := func() string {
 		if !unknowns {
@@ -619,7 +622,11 @@ func layered(g *treeGen, unknowns bool) *genTree {
 	policies := func(n int) (ps []*genPolicy) {
 		for range n {
 			p := &genPolicy{id: g.next("p"), target: target(), alg: pick(g, genAlgorithms)}
-			for range g.rnd.IntN(2) + 1 {
+			rules := g.rnd.IntN(2) + 1
+			if g.rnd.IntN(10) == 0 {
+				rules = 0
+			}
+			for range rules {
 				r := &genRule{id: g.next("r"), target: target(), effect: pick(g, []string{"ALLOW", "ALLOW", "DENY"}),
 					cond: cond()}
 				if g.rnd.IntN(8) > 0 {
@@ -636,8 +643,12 @@ func layered(g *treeGen, unknowns bool) *genTree {
 		s.policies = policies(1)
 	}
 	for range g.rnd.IntN(3)/2 + 1 {
-		s.nested = append(s.nested, &genSet{id: g.next("s"), target: target(), alg: pick(g, genAlgorithms),
-			policies: policies(g.rnd.IntN(2) + 1)})
+		n := &genSet{id: g.next("s"), target: target(), alg: pick(g, genAlgorithms), policies: policies(g.rnd.IntN(2) + 1)}
+		if g.rnd.IntN(4) == 0 {
+			n.nested = []*genSet{{id: g.next("s"), target: target(), alg: pick(g, genAlgorithms),
+				policies: policies(g.rnd.IntN(2) + 1)}}
+		}
+		s.nested = append(s.nested, n)
 	}
 	return &genTree{sets: []*genSet{s}}
 }
@@ -718,6 +729,62 @@ func scopeCheckFilterCases() []checkFilterCase {
 					{id: "p0", target: "true", alg: "DENY_UNLESS_PERMIT", rules: []*genRule{{id: "r0", target: "true", effect: "ALLOW"}}},
 					{id: "p1", target: "true", alg: "DENY_OVERRIDES", rules: []*genRule{
 						{id: "r1", target: target, effect: "DENY", pred: pred}}}}})
+		}
+	}
+	return cases
+}
+
+// nestedScopeCheckFilterCases are the trees of a set with iterate over the
+// permission scope whose nested set reads a pass, for every algorithm of the
+// iterate and of the nested set, keyed nested sets/<algorithm of the iterate>
+// over <algorithm of the nested set>. The nested set reads the pass in its
+// target, in the target of its policy, in a condition, and in a predicate.
+func nestedScopeCheckFilterCases() []checkFilterCase {
+	const holdsY = "subject.permissionScope.k CONTAINS 'y'"
+	var cases []checkFilterCase
+	for _, over := range genAlgorithms {
+		for _, alg := range genAlgorithms {
+			for _, tc := range []struct {
+				set, policy string
+				rule        genRule
+			}{
+				{holdsY, "true", genRule{effect: "ALLOW", pred: &genPredicates[0]}},
+				{holdsY, "true", genRule{effect: "DENY", pred: &genPredicates[0]}},
+				{"true", holdsY, genRule{effect: "ALLOW", pred: &genPredicates[0]}},
+				{"true", "true", genRule{effect: "DENY", cond: genAtom(holdsY)}},
+				{"true", "true", genRule{effect: "ALLOW", pred: &scopePredicate}},
+				{"true", "true", genRule{effect: "DENY", pred: &scopePredicate}},
+			} {
+				r := tc.rule
+				r.id, r.target = "r", "true"
+				inner := &genSet{id: "i", target: tc.set, alg: alg,
+					policies: []*genPolicy{{id: "p", target: tc.policy, alg: alg, rules: []*genRule{&r}}}}
+				cases = append(cases, checkFilterCase{key: fmt.Sprintf("nested sets/%s over %s", over, alg), named: true,
+					tree: &genTree{sets: []*genSet{{id: "s", target: "resourceType == 'doc'", alg: "DENY_UNLESS_PERMIT",
+						nested: []*genSet{{id: "n", target: "true", alg: over,
+							iterate: fmt.Sprintf(`{"foreach": "subject.permissionScope", "combiningAlgorithm": %q}`, over),
+							nested:  []*genSet{inner}}}}}}})
+			}
+		}
+	}
+	return cases
+}
+
+// emptyPolicyCheckFilterCases are the trees of a policy without rules beside a
+// policy that allows the rows of a predicate, for every algorithm of the set
+// and of the policy and under each kind of target, keyed empty
+// policy/<algorithm of the policy> under <algorithm of the set>.
+func emptyPolicyCheckFilterCases() []checkFilterCase {
+	var cases []checkFilterCase
+	for _, outer := range genAlgorithms {
+		for _, alg := range genAlgorithms {
+			for _, target := range []string{"true", "operation == 'write'", "subject.g == 'x'", "resource.d == 'y'"} {
+				cases = append(cases, checkFilterCase{key: fmt.Sprintf("empty policy/%s under %s", alg, outer), named: true,
+					tree: &genTree{sets: []*genSet{{id: "s", target: "resourceType == 'doc'", alg: outer, policies: []*genPolicy{
+						{id: "p0", target: "true", alg: "PERMIT_OVERRIDES",
+							rules: []*genRule{{id: "r0", target: "true", effect: "ALLOW", pred: &genPredicates[0]}}},
+						{id: "p1", target: target, alg: alg}}}}}})
+			}
 		}
 	}
 	return cases

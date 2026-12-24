@@ -1112,13 +1112,16 @@ func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
 				if len(examples) == 0 {
 					return
 				}
-				answers := specAnswers(t, p, cases, examples)
+				rails, negated := specAnswers(t, p, cases, examples, false), specAnswers(t, p, cases, examples, true)
 				mu.Lock()
 				defer mu.Unlock()
 				for x, e := range examples {
 					for y, c := range e.cases {
 						decided++
-						got, want := answers[x][y].outcome(), string(e.want[y])
+						got, want, ans := rails[x][y].outcome(), string(e.want[y]), rails[x][y]
+						if got == want {
+							got, ans = negated[x][y].outcome(), negated[x][y]
+						}
 						outcomes[string(cases[c].op)+" "+got] = true
 						if got == want {
 							continue
@@ -1133,7 +1136,7 @@ func TestEveryComparisonDecidesAsTheSpecification(t *testing.T) {
 						}
 						if _, dup := failures[key]; !dup {
 							failures[key] = fmt.Sprintf("%s is %s with %s, want %s; the policy sets %s allow %+v, the PIPs are %s",
-								cases[c], got, e, want, specFlat(specSets(c, cases[c], specSelector)...), answers[x][y],
+								cases[c], got, e, want, specFlat(specSets(c, cases[c], specSelector)...), ans,
 								specFlat(specPIPsOf(p.perItem)))
 						}
 					}
@@ -1202,13 +1205,14 @@ func (r *specRequest) context() context.Context {
 	return regobuiltins.WithCalls(h.Context(context.Background()))
 }
 
-// specAnswers decides the examples with the module of the cases.
-func specAnswers(t *testing.T, p specPair, cases []specCase, examples []specExample) [][]specAnswer {
+// specAnswers decides the examples with the module of the cases. The DENY
+// rule of a three-valued comparison reads where it is not false from the rails
+// of its leaves, as the agent does, or with negate from the negation of its
+// false rail.
+func specAnswers(t *testing.T, p specPair, cases []specCase, examples []specExample, negate bool) [][]specAnswer {
 	t.Helper()
 	opt := agentOptions()
-	// the DENY rule of a three-valued comparison reads its false rail rather
-	// than the negation of the other two
-	opt.negateNotF, opt.Decision = true, false
+	opt.negateNotF, opt.Decision = negate, false
 	m, err := Generate(specTree(t, cases, p.perItem, specSelector), table(t), opt)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -1430,7 +1434,8 @@ func specFilterPair(t *testing.T, known *knownFailures, rowKind, kind spectables
 // A comparison of the permission scope outside an iterate is false in a
 // target, and the rest of the target keeps its value (ADR-0098 R21). The
 // target stands on a node of a DENY rule beside a policy that allows
-// everything, under DENY_OVERRIDES.
+// everything, under DENY_OVERRIDES. A set with iterate over the permission
+// scope does not enclose its own target.
 func TestAScopeComparisonLeavesTheRestOfATargetItsValue(t *testing.T) {
 	known := loadKnownFailures(t, "specrails")
 	comparisons := map[spectables.Operator][]string{}
@@ -1466,7 +1471,8 @@ func TestAScopeComparisonLeavesTheRestOfATargetItsValue(t *testing.T) {
 		{"OR an attribute that makes it false", "%s OR " + resourceText, `["z"]`, "z", true, FilterDeny},
 		{"AND an attribute that makes it true", "%s AND " + resourceText, `["z"]`, "y", true, FilterAllow},
 	}
-	places := []string{"rule", "policy", "set"}
+	const iterating = "set with iterate"
+	places := []string{"rule", "policy", "set", iterating}
 	type asked struct {
 		place, text string
 		rest        int
@@ -1479,15 +1485,20 @@ func TestAScopeComparisonLeavesTheRestOfATargetItsValue(t *testing.T) {
 				for _, cmp := range comparisons[op] {
 					text := fmt.Sprintf(r.rest, cmp)
 					targets := map[string]string{"rule": "true", "policy": "true", "set": "true", place: text}
+					iterate := ""
+					if place == iterating {
+						targets["set"] = text
+						iterate = `"iterate": {"foreach": "subject.permissionScope", "combiningAlgorithm": "DENY_OVERRIDES"},`
+					}
 					sets = append(sets, fmt.Sprintf(`{"policySetId": "s%[1]d", "status": "ACTIVE", "target": "operation == '%[1]d'",
 						"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "policies": [{"policyId": "any%[1]d", "target": "true",
 						"combiningAlgorithm": "PERMIT_OVERRIDES", "tenantId": "t1",
 						"rules": [{"ruleId": "any", "target": "true", "effect": "ALLOW", "tenantId": "t1"}]}],
 						"policySets": [{"policySetId": "n%[1]d", "status": "ACTIVE", "target": %[2]s,
-						"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", "policies": [{"policyId": "p%[1]d", "target": %[3]s,
+						"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1", %[5]s "policies": [{"policyId": "p%[1]d", "target": %[3]s,
 						"combiningAlgorithm": "DENY_OVERRIDES", "tenantId": "t1",
 						"rules": [{"ruleId": "r", "target": %[4]s, "effect": "DENY", "tenantId": "t1"}]}]}]}`,
-						len(cases), genJSON(targets["set"]), genJSON(targets["policy"]), genJSON(targets["rule"])))
+						len(cases), genJSON(targets["set"]), genJSON(targets["policy"]), genJSON(targets["rule"]), iterate))
 					cases = append(cases, asked{place, text, x})
 				}
 			}
