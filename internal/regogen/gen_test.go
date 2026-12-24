@@ -5216,3 +5216,14 @@ func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
 // hiBoundRule matches a rule of the hi bound of a node, mayPermit or
 // sureDeny, and not the same bound with failed targets read as false.
 var hiBoundRule = regexp.MustCompile(`_(mayPermit|sureDeny)(_|\b)`)
+
+// JSONPathRecord returns the record of path over the resource doc, nil for a
+// request without one, with every field.
+func JSONPathRecord(doc jsonvalue.Value, path string) (*ast.Term, error) {
+	p, err := regobuiltins.CompilePath(path)
+	if err != nil {
+		return nil, err
+	}
+	r := Read{Ref: &Ref{Kind: spectables.KindResJSONPath}}
+	return pathRecord(nil, record(r, selection(doc, p)), "resource path "+path)
+}

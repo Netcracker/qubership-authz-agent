@@ -58,18 +58,13 @@ func pipText(r *Ref) string {
 		lit(r.ID), memberPIPRequests, lit(r.ID))
 }
 
-// pipPath returns the path nc.pip.record selects from the body of the
-// response of decl, without the $: the jsonPath of a declaration of type JSON
-// (jsonpath_types=JSON), where a path without $ starts at the root
-// (jsonpath_no_dollar=ROOT) and a leading ['key'] step selects the member
-// key ([jsonpath.CompileRootKey]); [rootPath] for the jsonPath $, which
-// selects the whole body; "" for a declaration whose body is the value. It
-// fails for a path outside the subset [jsonpath] accepts.
-func pipPath(decl *policyir.PIP) (string, error) {
-	jp, _, err := compileReplyPath(decl)
-	return jp, err
-}
-
+// compileReplyPath returns the path nc.pip.record selects from the body of the
+// response of decl, without the $, as text and compiled: the jsonPath of a
+// declaration of type JSON (jsonpath_types=JSON), where a path without $ starts
+// at the root (jsonpath_no_dollar=ROOT) and a leading ['key'] step selects the
+// member key ([jsonpath.CompileRootKey]); [rootPath] for the jsonPath $, which
+// selects the whole body; "" and nil for a declaration whose body is the value.
+// It fails for a path outside the subset [jsonpath] accepts.
 func compileReplyPath(decl *policyir.PIP) (string, *jsonpath.Path, error) {
 	jp := decl.JSONPath
 	if jp == "" || decl.ReturnType != "JSON" {
@@ -90,7 +85,7 @@ func compileReplyPath(decl *policyir.PIP) (string, *jsonpath.Path, error) {
 	return jp, path, nil
 }
 
-// rootPath is the path of [pipPath] that selects the whole body. Any other
+// rootPath is the path of [compileReplyPath] that selects the whole body. Any other
 // path starts with a step, . or [.
 const rootPath = "$"
 

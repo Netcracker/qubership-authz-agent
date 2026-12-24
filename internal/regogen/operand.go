@@ -68,7 +68,7 @@ type Ref struct {
 	// set: nc.resource_path(ID) returns its record.
 	Path string
 	// pip is the declaration of a GENERAL or FILTERED PIP, whose record the
-	// function pip_<Var> of the module returns, pipPath the path [pipPath]
+	// function pip_<Var> of the module returns, pipPath the path [compileReplyPath]
 	// gives for it, and plan the plan of its call ([gen.plan]).
 	pip     *policyir.PIP
 	pipPath string
@@ -613,7 +613,7 @@ func (g *gen) splitList(raw string) ([]jsonvalue.Value, error) {
 // its own. With ERROR, a bounded path without the dot ([jsonpath.Path.Bounded])
 // loses ERROR from its domain: the other states the specification adds to a
 // path kind, of a path through null and of a path that starts with a
-// bracket, are ABSENT, as [JSONPathRecord] reads them too. Any other path
+// bracket, are ABSENT, as [selection] reads them too. Any other path
 // keeps ERROR, which [selection] gives a selection stopped as too large. Any
 // other value of the knob is an error.
 func (g *gen) pathDomain(dom spectables.Domain, dot, bounded bool) (spectables.Domain, error) {

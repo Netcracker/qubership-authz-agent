@@ -22,9 +22,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/types"
 
-	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
-	"authz-agent/internal/regogen/spectables"
 )
 
 // The projection checks every selected value before evaluation. A clause
@@ -93,25 +91,4 @@ func Capabilities() *ast.Capabilities {
 	c := regobuiltins.Capabilities()
 	c.Builtins = append(c.Builtins, JSONPathDecl, PIPRecordDecl, EntRecordDecl, ListCompareDecl, BulkPassDecl)
 	return c
-}
-
-// JSONPathRecord returns the value record of path over the resource doc, in
-// the state [selection] gives it. doc is nil for a request without a resource
-// or with a null one, and the record is then ABSENT. A selection too large
-// is ERROR, which the domain of every path that can stop that way keeps
-// (pathDomain), so a comparison over it is unknown, as over a failed source.
-// The record holds every field.
-func JSONPathRecord(doc jsonvalue.Value, path string) (*ast.Term, error) {
-	return jsonPathRecord(doc, path, 0)
-}
-
-// jsonPathRecord is [JSONPathRecord] with the fields read, every field for a
-// read without fieldsKnown.
-func jsonPathRecord(doc jsonvalue.Value, path string, read fieldSet) (*ast.Term, error) {
-	p, err := regobuiltins.CompilePath(path)
-	if err != nil {
-		return nil, err
-	}
-	r := Read{Ref: &Ref{Kind: spectables.KindResJSONPath}, read: read}
-	return pathRecord(nil, record(r, selection(doc, p)), "resource path "+path)
 }

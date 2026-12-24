@@ -301,7 +301,7 @@ type pipFit struct {
 // is refused where it gives an error. A GENERAL or FILTERED PIP fails where
 // [planCall] refuses every call or [callURL] refuses the url whatever the
 // subject's id, and is refused for a jsonPath outside the subset
-// ([pipPath]). The placeholders of its requestAttributes are checked only
+// ([compileReplyPath]). The placeholders of its requestAttributes are checked only
 // where a call sends them ([callPlan].body), through [bodySource], the half
 // [placeholderValue] reads them by: a resource path outside the subset is
 // refused where the request carries a resource, a TOKEN claim outside the

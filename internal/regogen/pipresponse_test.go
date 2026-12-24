@@ -516,3 +516,9 @@ func checkKnown(t *testing.T, name string, known map[string]string, seen map[str
 		}
 	}
 }
+
+// pipPath is the path of [compileReplyPath] alone.
+func pipPath(decl *policyir.PIP) (string, error) {
+	jp, _, err := compileReplyPath(decl)
+	return jp, err
+}
