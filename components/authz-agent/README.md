@@ -209,7 +209,11 @@ URL must also pass the check the agent makes before every call. It refuses a spa
 hex digits do not follow. It refuses `[` and `]` in the path, and before the path anywhere but around an IP address that
 is the whole host. The reason under `failures` says what it refused, as in
 `the url holds "\u00a0", which a url may not hold`.
-`requestAttributes` are not limited this way: their values go into the JSON body of the request.
+`requestAttributes` are not limited this way: their values go into the JSON body of the request. Where a limit refuses
+a value that they read, the agent makes no call and the PIP fails, instead of sending `null`. This covers a jsonPath
+selection over the claims or the resource that stops at the [work limit](#limits), and a `defaultValue` of a HEADER or
+TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value) on a request that needs the default, also through a
+mapping key that `${subject.permissions}` reads. A value the agent does not have still goes in as `null`.
 
 The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
 A URL it refuses fails the permission scope of every request.
@@ -277,8 +281,9 @@ request ended first, cancelled or past its deadline, is not counted. The outcome
 body or one JSON value), `status` (any other status), `body` (status 200 with a body that is not JSON, or a permission
 scope of a shape the agent cannot read), `timeout`, `transport`, `too_big` (a body over the limit of a PIP response, one
 whose estimated memory would exceed the budget of the decision request, or a permission scope with too many
-policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`, or
-`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)). Every outcome but `ok` fails the source, and the
+policies, see [Limits](#limits)), `redirect` (a redirect not followed), `no_token`,
+`url` (no call made, see [The url of a PIP](#the-url-of-a-pip)), or `request_attributes` (no call made, because a limit
+refuses a value that `requestAttributes` read). Every outcome but `ok` fails the source, and the
 warning for a permission scope names what is at fault.
 
 `authz_agent_pip_answers_refused_total` counts by `tenant`, `pip`, and `reason` the values of a source that the agent
@@ -537,7 +542,7 @@ body of a response bounds one answer, and the memory of one request bounds how m
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
 | Steps of looking a value up among the elements of a list on the left of `IS SUBSET` that a condition compares with several values | 16 | 400 for a value the request carries; the source fails for a value a source gives, counted under `authz_agent_pip_answers_refused_total` with the reason `index`: [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number) | `internal/regogen.maxLookup` |
-| Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed` | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
+| Work of one jsonPath selection over the resource: a multiple of the weight of the resource, one for each value plus the length of each string, member key, and number, and an amount added to it | 4; 4096 | The path reads as a failed source, so a resource whose decision depends on it is denied with a reason that starts with `PIP resolution failed`. A PIP whose `requestAttributes` read it is not called | `internal/jsonpath.budgetFactor`, `internal/jsonpath.budgetFloor` |
 
 **The shape of what the agent reads.** These limits refuse a document nested too deep to be a real one.
 
@@ -686,8 +691,9 @@ counts under `authz_agent_pip_answers_refused_total` with the reason `too_big_va
 the limit.
 
 The agent checks the `defaultValue` of a HEADER or TOKEN PIP at load. If it exceeds a size or lookup limit, the
-internal `/health` lists the fault. A default over a size limit fails the source whenever the request uses that
-default. If the default exceeds just the lookup limit, only items that need the lookup see a failure. For example,
+internal `/health` lists the fault, also where only a mapping key that `${subject.permissions}` in `requestAttributes`
+reads uses the PIP. A default over a size limit fails the source whenever the request uses that default, and a PIP
+whose `requestAttributes` read it is not called. If the default exceeds just the lookup limit, only items that need the lookup see a failure. For example,
 a bulk operation that checks only `IS NOT NULL` can still use the default when another operation compares it by
 `IS SUBSET`. An explicit header or claim within the limits still works. Shorten the default in the
 declaration to restore the fallback.

@@ -369,10 +369,10 @@ type gen struct {
 	// resolves as it does those of the PIPs a condition reads.
 	filterPIPs     []*policyir.PIP
 	predicateCalls map[predicateID][]*policyir.PIP
-	// mapDetail holds the indices in failures of the faults of mapFit's keys
-	// once a place lists them, under the set mapSet ([gen.readMappings]).
-	mapDetail []int
-	mapSet    string
+	// mapListed and mapListedByBody hold the faults of mapFit's keys once a
+	// place lists them, the second for places that read requestAttributes
+	// ([gen.readMappings]).
+	mapListed, mapListedByBody mappingListing
 	// mapIx indexes the tenant's mapping tables ([gen.mappingIndex]).
 	mapIx *mappingIndex
 	// hasMapping caches [gen.mapped].

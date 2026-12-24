@@ -47,7 +47,16 @@ type Resolved struct {
 	// FILTERED list holds two or more values of any type, or, where the
 	// answer repeats one list, that list's elements, however many.
 	PIPList bool
+	// refusedBy says which limit stopped the read of a value in state ERROR,
+	// and is "" for a value the agent does not have. A call whose
+	// requestAttributes read such a value is not made ([bodyValue]). It names
+	// a PIP or a key of a declaration, and no value of the caller.
+	refusedBy string
 }
+
+// refusedByWork is the [Resolved.refusedBy] of a jsonPath selection that
+// stopped at the work limit ([jsonpath.KindTooLarge]).
+const refusedByWork = "its jsonPath selection stopped at the work limit"
 
 // Request is what the projection reads of a check/resource request: the
 // body, which gives the operation, the resource type, and the document a

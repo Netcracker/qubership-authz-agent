@@ -54,7 +54,8 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 			if rec := record(ref.whole(), src.fallback); rec.TooBig {
 				src.refusal = rec.refusal().reason
 				if src.failsWithoutLookup() {
-					src.fallback = Resolved{State: spectables.StateError}
+					src.fallback = Resolved{State: spectables.StateError,
+						refusedBy: "its defaultValue exceeds a value limit (" + src.refusal + ")"}
 				} else {
 					src.fallback.indexRefused = true
 				}

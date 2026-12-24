@@ -181,7 +181,8 @@ func typeOf(decl *policyir.PIP) policyir.PIPType {
 // the source goes under, where a rejection is placed, whether only
 // check/filter reads it ([Failure.Filter]), and whether it puts the value
 // into the body of a call. A source without a value goes into a body as
-// null and the call is made, so a body site records no failure.
+// null and the call is made, so a body site lists only what a limit refuses
+// ([gen.readMappings]).
 type readSite struct {
 	predicate predicateID
 	set       string
@@ -195,12 +196,8 @@ func (g *gen) conditionSite() readSite {
 	return readSite{set: g.where.set, where: g.whereText()}
 }
 
-// failAt records a failure of the source named pip at s, none at a body
-// site.
+// failAt records a failure of the source named pip at s.
 func (g *gen) failAt(s readSite, pip string, why policyir.Text) {
-	if s.body {
-		return
-	}
 	g.fail(Failure{Set: policyir.Clip(s.set), PIP: policyir.Clip(pip), Reason: why, Filter: s.filter})
 }
 
@@ -286,10 +283,14 @@ type pipFit struct {
 	// refused joins the parts outside the subset package jsonpath reads by
 	// "; ".
 	refused policyir.Text
-	// fails lists the failures of the PIP itself, with only PIP and Reason
-	// set: a PIP its requestAttributes read goes into the body as null where
-	// it has no value, so it fails nothing.
+	// fails lists the failures of the PIP itself and of a PIP its
+	// requestAttributes read whose defaultValue a limit refuses, with only
+	// PIP and Reason set. A PIP they read that has no value goes into the body
+	// as null, so it fails nothing.
 	fails []Failure
+	// limited is the part of fails that a limit refuses, which a place that
+	// reads requestAttributes lists too. Only fitMappings sets it.
+	limited []Failure
 	// permissions is set where its requestAttributes read
 	// ${subject.permissions}.
 	permissions bool
@@ -305,7 +306,8 @@ type pipFit struct {
 // [placeholderValue] reads them by: a resource path outside the subset is
 // refused where the request carries a resource, a TOKEN claim outside the
 // subset is refused, and a source that gives no value fails nothing, since it
-// goes in as null and the call is made.
+// goes in as null and the call is made. A defaultValue over a limit is a
+// failure of its PIP: a request that needs it makes no call.
 func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 	var out pipFit
 	var refused []policyir.Text
@@ -387,7 +389,9 @@ func (g *gen) mapped() bool {
 // a key whose state makes subject.permissions fail on every request
 // ([mappingErrorStates]) is a failure of the MAPPING PIP whose table holds
 // it. A refused default is a fault of the same key, though a request can
-// still supply its value. A TOKEN claim outside the subset is a rejection
+// still supply its value. A place that reads requestAttributes lists only the
+// faults a limit makes, since a key without a value goes into the body as
+// null. A TOKEN claim outside the subset is a rejection
 // that names that PIP. The tables are checked once, whatever the
 // number of places.
 //
@@ -402,24 +406,28 @@ func (g *gen) readMappings(s readSite) []Rejection {
 	if g.mapFit == nil {
 		g.mapFit = g.fitMappings()
 	}
-	if fails := g.mapFit.fails; len(fails) > 0 && !s.body {
+	fails, listed := g.mapFit.fails, &g.mapListed
+	if s.body {
+		fails, listed = g.mapFit.limited, &g.mapListedByBody
+	}
+	if len(fails) > 0 {
 		switch {
-		case g.mapDetail == nil:
-			g.mapSet = s.set
+		case listed.detail == nil:
+			listed.set = s.set
 			for _, f := range fails {
-				g.mapDetail = append(g.mapDetail, g.fail(Failure{Set: policyir.Clip(s.set), PIP: f.PIP,
+				listed.detail = append(listed.detail, g.fail(Failure{Set: policyir.Clip(s.set), PIP: f.PIP,
 					Reason: f.Reason, Filter: s.filter}))
 			}
-		case g.mapSet != s.set:
+		case listed.set != s.set:
 			unit := "faults"
 			if len(fails) == 1 {
 				unit = "fault"
 			}
 			g.failAt(s, pipNamePermissions, policyir.Textf("%d %s of keys of its mapping tables, listed under set %s",
-				len(fails), unit, policyir.Quote(g.mapSet)))
+				len(fails), unit, policyir.Quote(listed.set)))
 		}
 		if !s.filter {
-			for _, i := range g.mapDetail {
+			for _, i := range listed.detail {
 				g.failures[i].Filter = false
 			}
 		}
@@ -442,14 +450,14 @@ func (g *gen) fitMappings() *pipFit {
 		if !read {
 			continue
 		}
-		fail := func(why policyir.Text) {
+		fail := func(why policyir.Text, limited bool) {
 			for _, owner := range ix.owners[i] {
-				faults = append(faults, mappingFault{owner, attr, why})
+				faults = append(faults, mappingFault{owner, attr, why, limited})
 			}
 		}
 		if fit.state != "" {
 			if mappingErrorStates[fit.state] {
-				fail(fit.why)
+				fail(fit.why, false)
 			}
 			continue
 		}
@@ -459,15 +467,20 @@ func (g *gen) fitMappings() *pipFit {
 				refused = append(refused, policyir.Excerpt(err.Error()))
 				continue
 			case path == nil:
-				fail(policyir.Textf("the claim is blank"))
+				fail(policyir.Textf("the claim is blank"), false)
 				continue
 			}
 		}
 		if src := g.locals[fit.decl]; src.failsWithoutLookup() {
-			fail(src.fault())
+			fail(src.fault(), true)
 		}
 	}
 	out.fails = mappingFailures(faults)
+	for i, f := range faults {
+		if f.limited {
+			out.limited = append(out.limited, out.fails[i])
+		}
+	}
 	out.refused = policyir.Join("; ", refused...)
 	return out
 }
@@ -477,6 +490,15 @@ func (g *gen) fitMappings() *pipFit {
 type mappingFault struct {
 	owner, attr string
 	why         policyir.Text
+	// limited is set where a limit refuses the value of the key.
+	limited bool
+}
+
+// mappingListing is the faults of the keys that the places of one kind have
+// listed: their indices in failures, and the set they are listed under.
+type mappingListing struct {
+	detail []int
+	set    string
 }
 
 // mappingFailures returns the failure of each of faults, one per pair of a

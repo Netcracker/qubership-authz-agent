@@ -53,6 +53,9 @@ const (
 	// outcomeURL is a call not made because its url is refused: a value
 	// of a placeholder the url may not hold, or a url [CheckURL] refuses.
 	outcomeURL = "url"
+	// outcomeAttributes is a call not made because a limit refuses a value
+	// its requestAttributes read.
+	outcomeAttributes = "request_attributes"
 )
 
 // Reasons the agent refuses a value of a source, after a call that counted
@@ -245,8 +248,9 @@ func NewPIPLog(log Logger) *PIPLog {
 				"scope of a shape the agent cannot read), timeout, transport (no connection or a broken response), " +
 				"too_big (a body over its size limit, an answer over the memory budget of the decision request, " +
 				"or a permission scope with too many policies), redirect (a redirect not followed), " +
-				"no_token (the agent has no token to present), or url (no call made, for a url or a value in it the " +
-				"agent refuses). Every outcome but ok fails the source; what the agent refuses of an ok answer " +
+				"no_token (the agent has no token to present), url (no call made, for a url or a value in it the " +
+				"agent refuses), or request_attributes (no call made, because a limit refuses a value that " +
+				"requestAttributes read). Every outcome but ok fails the source; what the agent refuses of an ok answer " +
 				"is counted in authz_agent_pip_answers_refused_total. Equal calls of one decision request count " +
 				"once; a call whose decision request ended first, cancelled or past its deadline, is not counted.",
 		}, []string{"tenant", "pip", "outcome"}),
@@ -519,22 +523,22 @@ func (r *PIPLog) body(src source, at httpclient.At) {
 	})
 }
 
-// refusedURL counts a call of src not made because its url, or a value put
-// into it, is refused for why, and warns the first time it sees src refused
-// for a reason of that kind, whatever character of the value it quotes. why
-// quotes at most one character of the value, which comes from the caller,
-// or the whole value where it is . or ..; of the url, it quotes what
-// [CheckURL] does.
-func (r *PIPLog) refusedURL(src source, why string) {
+// notMade counts a call of src not made for why, in outcome, and warns the
+// first time it sees src refused for a reason of that kind, whatever
+// character of a value it quotes. For [outcomeURL], why quotes at most one
+// character of the value, which comes from the caller, or the whole value
+// where it is . or ..; of the url, it quotes what [CheckURL] does. For
+// [outcomeAttributes], why quotes no value.
+func (r *PIPLog) notMade(src source, outcome, why string) {
 	if r == nil {
 		return
 	}
-	r.count(src, outcomeURL)
+	r.count(src, outcome)
 	// the warning is remembered by why up to its first quote: a quoted part
 	// is a character of the caller's value, and remembering each would let
 	// callers fill the bound on remembered warnings
 	class, _, _ := strings.Cut(why, `"`)
-	if r.log == nil || !r.first(warnedKey{src, outcomeURL, class}) {
+	if r.log == nil || !r.first(warnedKey{src, outcome, class}) {
 		return
 	}
 	r.log.Warnf("%s: call not made (%s), so the PIP fails", src, why)
@@ -550,6 +554,16 @@ func (r *PIPLog) refusedURL(src source, why string) {
 // For two refused calls to differ where the calls they stand for differ,
 // call carries their [CallDigest].
 func NoteRefused(ctx context.Context, call *ast.Term, pip, why string) {
+	noteRefused(ctx, call, pip, outcomeURL, why)
+}
+
+// NoteRefusedBody is [NoteRefused] for a call not made because a limit
+// refuses a value that its requestAttributes read, as why says.
+func NoteRefusedBody(ctx context.Context, call *ast.Term, pip, why string) {
+	noteRefused(ctx, call, pip, outcomeAttributes, why)
+}
+
+func noteRefused(ctx context.Context, call *ast.Term, pip, outcome, why string) {
 	c, ok := ctx.Value(callsKey{}).(*calls)
 	if ok && pip != "" {
 		// a refused call is not one its query abandons, so it names its PIP
@@ -560,7 +574,7 @@ func NoteRefused(ctx context.Context, call *ast.Term, pip, why string) {
 		return
 	}
 	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
-		h.Log.refusedURL(sourceOf(ctx, pip), why)
+		h.Log.notMade(sourceOf(ctx, pip), outcome, why)
 	}
 }
 

@@ -735,7 +735,7 @@ func do(ctx context.Context, req sendRequest, timeout time.Duration) (*ast.Term,
 	}
 	src := sourceOf(ctx, req.PIP)
 	if err := CheckURL(req.URL); err != nil {
-		h.Log.refusedURL(src, err.Error())
+		h.Log.notMade(src, outcomeURL, err.Error())
 		return nil, true, codeURL, err
 	}
 	token, err := h.Token()
