@@ -421,7 +421,7 @@ func TestTheOperationsThatDoNotReadARefusedValueShareTheRecordsAndThePassesOfThe
 
 func TestAPathReadLazilyBuildsTheSameRecordBesideAPolicyThatCannotApply(t *testing.T) {
 	set := equivalenceSet("s", "operation == 'read'", "ALLOW", "resource.a[0] CONTAINS 'x'")
-	other := equivalenceSet("o", "operation == 'write'", "ALLOW", "resource.a[0] IS SUBSET resource.b[0]")
+	other := equivalenceSet("o", "operation == 'write'", "ALLOW", "resource.a[0] IS SUBSET resource.b[0] OR resource.a[0] < 5")
 	body := equivalenceEntry(t, `{"a": [["x", "y"]], "b": [["x"]]}`, "read").Body(0)
 	recordsOf := func(sets ...string) []string {
 		m := equivalenceModule(t, sets...)
