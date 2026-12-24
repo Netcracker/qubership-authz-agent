@@ -102,15 +102,21 @@ changes tenant configurations as R6 to R9 state.
 
 - **R4** (`policy-admin`). authz-policy-admin serves `GET /api-version`.
 - **R5** (`policy-admin`). authz-policy-admin registers no route under `/access/` or `/template/` other than the routes
-  of R2 and R3, and `HEAD` on a path that R2 or R3 lists with `GET`. Any other request under `/access/` or `/template/`,
-  on any port that authz-policy-admin opens, changes no tenant configuration and gets an HTTP error status: `404` when
-  no route registered on that port matches the path, `405` when the request uses an unlisted method that the HTTP server
-  supports on a path that matches a route registered on that port, or an HTTP error status returned before routing by
-  the HTTP server or middleware (such as `401` or `503` from token verification as the record on access to the routes
-  decides, or `400`, `413`, `415`, `431`, or `501` from the HTTP server).
-- **R10** (`policy-admin`). The OpenAPI document of authz-policy-admin in this repository states the request and
-  response formats of the routes of R2, R3, and R4, and contract tests check the responses of authz-policy-admin against
-  it.
+  of R2 and R3, and `HEAD` on a path that R2 or R3 lists with `GET`. A `HEAD` request applies the full access, refusal,
+  and polling-slot rules of the access and distribution records for that `GET` route and returns no response body. Any
+  other request under `/access/` or `/template/`, on any port that authz-policy-admin opens, changes no tenant
+  configuration and gets an HTTP error status: `404` when no route registered on that port matches the path, `405` when
+  the request uses an unlisted method that the HTTP server supports on a path that matches a route registered on that
+  port, or an HTTP error status returned before routing by the HTTP server or middleware (such as `401` or `503` from
+  token verification as the record on access to the routes decides, or `400`, `413`, `415`, `431`, or `501` from the
+  HTTP server).
+- **R10** (`policy-admin`). The OpenAPI document of authz-policy-admin and its companion operation contract tests in
+  this repository state the wire formats of the routes of R2, R3, and R4, including tenant-identifier and `{domain}`
+  syntax, query and header parameters, defaults, normalization, generated identifiers, error payloads, response headers
+  (including snapshot metadata), and upper bounds on variable response metadata and query-parameter counts. For every
+  write operation, they define which stored elements are created, preserved, replaced, or removed across absent, `null`,
+  and empty inputs, existing keys, missing targets, and status transitions, and check both the HTTP response and
+  subsequent reads. R5 governs requests rejected before dispatch.
 
 #### Tenant configuration
 
