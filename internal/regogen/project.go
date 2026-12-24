@@ -29,6 +29,7 @@ import (
 	"authz-agent/internal/badrequest"
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/legacyvalue"
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
 )
@@ -47,16 +48,48 @@ type Resolved struct {
 	// FILTERED list holds two or more values of any type, or, where the
 	// answer repeats one list, that list's elements, however many.
 	PIPList bool
-	// refusedBy says which limit stopped the read of a value in state ERROR,
-	// and is "" for a value the agent does not have. A call whose
-	// requestAttributes read such a value is not made ([bodyValue]). It names
-	// a PIP or a key of a declaration, and no value of the caller.
-	refusedBy string
+	// refusedBy is the limit that stopped the read of a value in state ERROR,
+	// and the zero value for a value the agent does not have. A call whose
+	// requestAttributes read such a value is not made ([bodyValue]).
+	refusedBy readRefusal
 }
 
-// refusedByWork is the [Resolved.refusedBy] of a jsonPath selection that
-// stopped at the work limit ([jsonpath.KindTooLarge]).
-const refusedByWork = "its jsonPath selection stopped at the work limit"
+// readRefusal is a limit that refused the read of a value. It names at most a key of a
+// declaration, and no value of the caller.
+type readRefusal struct {
+	kind refusalKind
+	// words says which limit a defaultValue is over, after the name of the
+	// value ([localSource]); "" for another kind.
+	words string
+	// key is the mapping key whose value was refused, "" where the value was
+	// not read as one.
+	key string
+}
+
+// refusalKind is the kind of a limit that refuses a value, "" for no refusal.
+// A warning about a call not made is written once per PIP and kind.
+type refusalKind string
+
+const (
+	// refusedWork is a jsonPath selection that stopped at the work limit
+	// ([jsonpath.KindTooLarge]).
+	refusedWork refusalKind = "jsonpath_work"
+	// refusedDefault is a defaultValue over a value limit.
+	refusedDefault refusalKind = "default_value"
+)
+
+// text says why r refused the value. Only the key is cut, so the text names
+// the kind however long the key is.
+func (r readRefusal) text() policyir.Text {
+	why := policyir.Textf("its jsonPath selection stopped at the work limit")
+	if r.kind == refusedDefault {
+		why = policyir.Textf("its defaultValue %s", policyir.Excerpt(r.words))
+	}
+	if r.key != "" {
+		return policyir.Textf("the mapping key %s: %s", r.key, why)
+	}
+	return why
+}
 
 // Request is what the projection reads of a check/resource request: the
 // body, which gives the operation, the resource type, and the document a

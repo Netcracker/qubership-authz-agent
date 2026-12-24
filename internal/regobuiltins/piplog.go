@@ -528,21 +528,16 @@ func (r *PIPLog) body(src source, at httpclient.At) {
 }
 
 // notMade counts a call of src not made for why, in outcome, and warns the
-// first time it sees src refused for a reason of that kind, whatever
-// character of a value it quotes. For [outcomeURL], why quotes at most one
-// character of the value, which comes from the caller, or the whole value
-// where it is . or ..; of the url, it quotes what [CheckURL] does. For
-// [outcomeAttributes], why quotes no value.
-func (r *PIPLog) notMade(src source, outcome, why string) {
+// first time it sees src refused in outcome for kind. For [outcomeURL], why
+// quotes at most one character of the value, which comes from the caller, or
+// the whole value where it is . or ..; of the url, it quotes what [CheckURL]
+// does. For [outcomeAttributes], why quotes no value.
+func (r *PIPLog) notMade(src source, outcome, kind, why string) {
 	if r == nil {
 		return
 	}
 	r.count(src, outcome)
-	// the warning is remembered by why up to its first quote: a quoted part
-	// is a character of the caller's value, and remembering each would let
-	// callers fill the bound on remembered warnings
-	class, _, _ := strings.Cut(why, `"`)
-	if r.log == nil || !r.first(warnedKey{src, outcome, class}) {
+	if r.log == nil || !r.first(warnedKey{src, outcome, kind}) {
 		return
 	}
 	r.log.Warnf("%s: call not made (%s), so the PIP fails", src, why)
@@ -558,16 +553,25 @@ func (r *PIPLog) notMade(src source, outcome, why string) {
 // For two refused calls to differ where the calls they stand for differ,
 // call carries their [CallDigest].
 func NoteRefused(ctx context.Context, call *ast.Term, pip, why string) {
-	noteRefused(ctx, call, pip, outcomeURL, why)
+	noteRefused(ctx, call, pip, outcomeURL, urlKind(why), why)
+}
+
+// urlKind returns the kind of the refusal why of a url: why up to its first
+// quote. A quoted part is a character of the caller's value, and remembering
+// a warning for each would let callers fill the bound on remembered warnings.
+func urlKind(why string) string {
+	kind, _, _ := strings.Cut(why, `"`)
+	return kind
 }
 
 // NoteRefusedBody is [NoteRefused] for a call not made because a limit
-// refuses a value that its requestAttributes read, as why says.
-func NoteRefusedBody(ctx context.Context, call *ast.Term, pip, why string) {
-	noteRefused(ctx, call, pip, outcomeAttributes, why)
+// refuses a value that its requestAttributes read, as why says. It warns once
+// per pip and kind of the limit, one of a closed set.
+func NoteRefusedBody(ctx context.Context, call *ast.Term, pip, kind, why string) {
+	noteRefused(ctx, call, pip, outcomeAttributes, kind, why)
 }
 
-func noteRefused(ctx context.Context, call *ast.Term, pip, outcome, why string) {
+func noteRefused(ctx context.Context, call *ast.Term, pip, outcome, kind, why string) {
 	c, ok := ctx.Value(callsKey{}).(*calls)
 	if ok && pip != "" {
 		// a refused call is not one its query abandons, so it names its PIP
@@ -578,7 +582,7 @@ func noteRefused(ctx context.Context, call *ast.Term, pip, outcome, why string) 
 		return
 	}
 	if h, ok := ctx.Value(httpKey{}).(*HTTP); ok {
-		h.Log.notMade(sourceOf(ctx, pip), outcome, why)
+		h.Log.notMade(sourceOf(ctx, pip), outcome, kind, why)
 	}
 }
 

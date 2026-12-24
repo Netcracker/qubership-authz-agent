@@ -188,7 +188,7 @@ func selectedToken(decl *policyir.PIP, sel jsonpath.Result, ok bool, source *loc
 	case jsonpath.KindOne:
 		missing = sel.Value == nil
 	case jsonpath.KindTooLarge:
-		return Resolved{State: spectables.StateError, refusedBy: refusedByWork}
+		return Resolved{State: spectables.StateError, refusedBy: readRefusal{kind: refusedWork}}
 	default:
 		return Resolved{State: spectables.StateError}
 	}

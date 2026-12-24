@@ -41,7 +41,7 @@ import (
 // the whole value ERROR, and so does a key subject.permissionScope.<key>, which
 // has no value outside an iterate (SCOPE_OUTSIDE). Any other key without a
 // value grants nothing. Where a limit refused the value of a key, the result
-// holds the first such refusal in refusedBy.
+// holds the first such refusal, with its key.
 //
 // The knobs of the agent profile this follows: assigned_grants=mapping (the
 // export lists assigned permissions as MAPPING), mapping_names=any,
@@ -59,15 +59,16 @@ func (m *Module) permissions(req *Request) Resolved {
 		return Resolved{State: spectables.StateAbsent}
 	}
 	failed := false
-	refused := ""
+	var refused readRefusal
 	var perms []jsonvalue.Value
 	seen := map[string]bool{}
 	var hits []mappingHit
 	for _, attr := range m.mapIx.attrs {
 		vals, fail, by := m.mappingKeyValues(attr, req)
 		failed = failed || fail
-		if by != "" && refused == "" {
-			refused = "the mapping key " + attr + ": " + by
+		if by.kind != "" && refused.kind == "" {
+			refused = by
+			refused.key = attr
 		}
 		hits = append(hits, m.mapIx.match(attr, vals)...)
 	}
@@ -226,10 +227,10 @@ var mappingErrorStates = map[spectables.State]bool{
 // [mappingKeySource] leaves the state to the request, a built-in attribute
 // of the subject is read from the subject, and a TOKEN or HEADER PIP from its
 // claim or header.
-func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool, string) {
+func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, bool, readRefusal) {
 	fit, read := mappingKeySource(key, m.pips)
 	if !read {
-		return nil, false, ""
+		return nil, false, readRefusal{}
 	}
 	name := strings.TrimPrefix(key, "subject.")
 	v := Resolved{State: fit.state}
@@ -253,11 +254,11 @@ func (m *Module) mappingKeyValues(key string, req *Request) ([]jsonvalue.Value, 
 	switch v.State {
 	case spectables.StateValue:
 		if l, ok := v.Value.([]jsonvalue.Value); ok {
-			return l, false, ""
+			return l, false, readRefusal{}
 		}
-		return []jsonvalue.Value{v.Value}, false, ""
+		return []jsonvalue.Value{v.Value}, false, readRefusal{}
 	case spectables.StateEmptyColl:
-		return nil, false, ""
+		return nil, false, readRefusal{}
 	}
 	return nil, mappingErrorStates[v.State], v.refusedBy
 }

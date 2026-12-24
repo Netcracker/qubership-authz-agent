@@ -240,7 +240,9 @@ is the whole host. The reason under `failures` says what it refused, as in
 a value that they read, the agent makes no call and the PIP fails, instead of sending `null`. This covers a jsonPath
 selection over the claims or the resource that stops at the [work limit](#limits), and a `defaultValue` of a HEADER or
 TOKEN PIP over a [value limit](#the-limits-on-the-size-of-a-value) on a request that needs the default, also through a
-mapping key that `${subject.permissions}` reads. A value the agent does not have still goes in as `null`.
+mapping key that `${subject.permissions}` reads. A value the agent does not have still goes in as `null`. The agent
+warns of such a refusal once for each PIP and kind of limit, the work limit or the `defaultValue`, for as long as the
+process runs. Neither the interval of the other PIP warnings nor the record of a later `ok` call applies to it.
 
 The agent appends the path of its call to the `url` of a PERMISSION_SCOPE PIP, so that URL may hold no `?` and no `#`.
 A URL it refuses fails the permission scope of every request.
@@ -370,9 +372,9 @@ A change inside that interval is written by the first call of the PIP after it. 
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
 `another_port`, `another_scheme`, `method`, or `too_many`. The agent keeps a bounded list of the PIPs whose failures it
-warns of, and one bounded list for the warnings of followed redirects and refused URLs together. Past a bound it writes
-no warning for a new one, and the counters still count; [Limits](#limits) gives both bounds and the interval between
-warnings. A PIP that redirects at all should have its url set to the final address, the one that answers 200. The
+warns of, and one bounded list for the warnings of followed redirects, refused URLs, and refused `requestAttributes`
+together. Past a bound it writes no warning for a new one, and the counters still count; [Limits](#limits) gives both
+bounds and the interval between warnings. A PIP that redirects at all should have its url set to the final address, the one that answers 200. The
 entitlements service and the permission scope service take a base URL, to which the agent appends
 its own path: `AUTHZ_ENTITLEMENTS_URL`, and the url of the `PERMISSION_SCOPE` PIP. Their warnings name that setting and
 ask for a base URL.
@@ -613,7 +615,7 @@ how often the agent warns. Nothing fails over them.
 | A url in a warning of a PIP, or the origin of a redirect in a warning or an error | 256 bytes | The rest is left out, and `...` follows the url | `internal/httpclient.MaxURLText` |
 | Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The start and end remain, with `…` between them | `internal/regogen.maxElementText` |
-| PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
+| PIPs whose failures the agent warns of, and the warnings it writes once, counted together: of followed redirects, refused urls, and refused `requestAttributes` | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
 | Distinct reasons of denials that the `debug` line of one request quotes | 4 | The others are counted, as in `and 2 more` | `components/authz-agent/internal/server.maxLoggedReasons` |
 | Time between two warnings of one PIP that fails the same way | 60 s | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
 | Time between two warnings of one tenant about a filter over its size limit | 60 s | The warning waits for the first such filter after the interval; the counter still counts | `components/authz-agent/internal/snapshot.filterWarnInterval` |

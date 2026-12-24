@@ -61,7 +61,7 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 				}
 				if src.failsWithoutLookup() {
 					src.fallback = Resolved{State: spectables.StateError,
-						refusedBy: "its defaultValue " + src.why}
+						refusedBy: readRefusal{kind: refusedDefault, words: src.why}}
 				} else {
 					src.fallback.indexRefused = true
 				}

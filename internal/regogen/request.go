@@ -95,8 +95,8 @@ func (b *Body) resolvePath(r *Ref) Resolved {
 // An index past the end is INDEX_OOB. A path that may select several values
 // is EMPTY_SEL where it selects none. A selected value that is null is NULL,
 // and one that is an empty list is EMPTY_COLL. A selection the package stops
-// as too large, which the specification does not have, is ERROR, with
-// refusedByWork.
+// as too large, which the specification does not have, is ERROR, refused as
+// refusedWork.
 func selection(doc jsonvalue.Value, p *jsonpath.Path) Resolved {
 	if doc == nil {
 		return Resolved{State: spectables.StateAbsent}
@@ -123,7 +123,7 @@ func selection(doc jsonvalue.Value, p *jsonpath.Path) Resolved {
 		}
 		return Resolved{State: spectables.StateValue, Value: r.Value}
 	case jsonpath.KindTooLarge:
-		return Resolved{State: spectables.StateError, refusedBy: refusedByWork}
+		return Resolved{State: spectables.StateError, refusedBy: readRefusal{kind: refusedWork}}
 	}
 	return Resolved{State: spectables.StateError}
 }
