@@ -50,9 +50,11 @@ type Options struct {
 	// RefFanout is the most clauses a reference to a node's rule is copied
 	// into; a larger product moves the other factor into a helper rule.
 	RefFanout int
-	// SharedClauses is the most clauses a product copies into each clause of
-	// the other factor; a factor of more is a rule that every product of the
-	// module over the same clauses reads.
+	// SharedClauses is the threshold over which a factor of a product becomes a
+	// rule that every product of the module over the same clauses reads. It
+	// does not bound the copies: a product keeps a longer factor inline where
+	// only that factor has clauses the rule index can use, and [gen.once]
+	// writes back a rule that few clauses read.
 	SharedClauses int
 	// AliasClauses is the most clauses of a rule that other clauses reference
 	// directly; a larger rule gets a one-clause alias.
