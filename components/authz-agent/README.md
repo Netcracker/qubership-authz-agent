@@ -369,12 +369,11 @@ and one informational record per interval. This bounds the log even when a PIP a
 A change inside that interval is written by the first call of the PIP after it. The counter is not limited this way.
 
 `authz_agent_pip_redirects_total` counts the redirects by `tenant`, `pip`, and `outcome`: `followed`, `another_host`,
-`another_port`, `another_scheme`, `method`, or `too_many`. The first redirect of a PIP to an origin (a scheme, host,
-and port) that the call follows writes a warning with the original URL stripped of user information, query and
-fragment. For the target it shows only the origin. The agent limits how many followed redirects, refused URLs and
-failing PIPs it remembers. Once a limit is reached, it stops warning about new ones in that category. [Limits](#limits)
-gives the interval and both bounds. A PIP that redirects at all should have its url set to the final address, the one
-that answers 200. The entitlements service and the permission scope service take a base URL, to which the agent appends
+`another_port`, `another_scheme`, `method`, or `too_many`. The agent keeps a bounded list of the PIPs whose failures it
+warns of, and one bounded list for the warnings of followed redirects and refused URLs together. Past a bound it writes
+no warning for a new one, and the counters still count; [Limits](#limits) gives both bounds and the interval between
+warnings. A PIP that redirects at all should have its url set to the final address, the one that answers 200. The
+entitlements service and the permission scope service take a base URL, to which the agent appends
 its own path: `AUTHZ_ENTITLEMENTS_URL`, and the url of the `PERMISSION_SCOPE` PIP. Their warnings name that setting and
 ask for a base URL.
 
