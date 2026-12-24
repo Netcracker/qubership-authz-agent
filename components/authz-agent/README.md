@@ -48,7 +48,7 @@ The chart assembles the agent Pod as this one container.
 | `AUTHZ_PAP_CLIENT_PULL_INTERVAL` | `30` | No | Seconds between pulls; `0` disables the pull |
 | `AUTHZ_DEFAULT_TENANT` | `default` | No | Display name of the tenant a check request is decided in when it names none in the `tenant_id` parameter or the `Tenant` header ([The tenant of a request](#the-tenant-of-a-request)); resolved to the tenant ID through `AUTHZ_TENANT_MANAGER_URL`. White space around the name is ignored. An empty name stops the start |
 | `AUTHZ_PIP_TIMEOUT` | `2` | No | Seconds a policy waits for one call of a PIP, at least `1`; a call that takes longer is a failed PIP, as is a response whose status is other than 200 ([Status codes and redirects of a PIP](#status-codes-and-redirects-of-a-pip)), whose body exceeds the limit of a PIP response or would take the answers of the decision request past their memory limit ([Limits](#limits)), or whose body is not empty and is not one JSON value, such as an HTML page or truncated JSON. A request may wait for several calls in turn: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) |
-| `AUTHZ_ENTITLEMENTS_URL` | empty | No | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied with the reason `PIP resolution failed: subject.entitledResources` |
+| `AUTHZ_ENTITLEMENTS_URL` | empty | No | Base URL of the entitlements service, which a condition on `subject.entitledResources` calls with a GET of `/api/v3/user-entitlements/user/<subject id>` and the tenant of the decision in the `Tenant` header, once per decision request, within `AUTHZ_PIP_TIMEOUT` and without retries. Empty makes such a condition's operand fail, and the item is denied; the `debug` line of the decision gives the reason `PIP resolution failed: subject.entitledResources` |
 | `M2M_AUTH_MODE` | `legacy` | No | `legacy`, `hybrid`, or `k8s`. Chooses the token that the agent sends ([ADR-0096](../../docs/decisions/20261105-authz-agent-adr-0096-token-the-agent-sends.md) R2); in `hybrid` the agent logs its choice at the start (R21) |
 | `AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL` | empty | In `legacy`, and in `hybrid` while no file is present at `/var/run/secrets/tokens/netcracker/token` at the start | Token endpoint of the agent's client credentials token (ADR-0096 R20), a URL. Empty is the same as unset: while the Required condition holds, the start stops with a message that names `IDENTITY_PROVIDER_URL`, from which the chart builds it (R19), and says that a run without the chart sets it whole; otherwise the agent does not use it |
 | `AUTHZ_CLIENT_CREDENTIALS_CLIENT_ID_FILE` | `/etc/secret/username` | No | The file that holds the client id; empty takes the default. While the agent sends its client credentials token, a file that it cannot use stops the start (ADR-0096 R20) |
@@ -111,7 +111,15 @@ whose candidate is rejected as `stale` where it keeps its previous snapshot, and
 
 At the default level the service reports what it could not do: a policy that failed to evaluate or a document it
 could not store. `debug` adds a line per decision, per rejected legacy request, per unmatched route and per policy
-load. A decision that denies its caller is not reported at either level: it is the answer the policy gave. A request
+load. A decision that denies is not a failure of the agent, so only its `debug` line reports it. The line carries the
+tenant, the number of decisions, how many of them deny, and the reasons of the denials, the only place that gives them:
+
+```text
+decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resolution failed: subject.g; PIP \"subject.g\" answered 204; only 200 is read"
+```
+
+For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token was refused; for a
+refused caller, the `status` of the answer. It holds no claim, no header, and no value of the resource. A request
 whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`, labeled with
 the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic raised at a
 place in the code is logged at error with its stack; later panics there are logged at `debug`, without a stack.
@@ -224,7 +232,8 @@ A PIP, the entitlements service, and the permission scope are read only from an 
 fails the source, 204 and every other 2xx included: a DENY rule over a failed PIP applies, an operand on
 `subject.entitledResources` fails, and so does an iterate over the permission scope. The agent records an internal
 reason for a denial, for example `PIP resolution failed: subject.g; PIP "subject.g" answered 204; only 200 is read`.
-The resource check and bulk APIs return the decision without that reason. To diagnose a source failure, check the
+The resource check and bulk APIs return the decision without that reason; the `debug` line of the decision gives it.
+To diagnose a source failure, check the
 PIP counters and warnings. A warning shows the URL without its user information, query or fragment and cuts it to the
 length in [Limits](#limits). The agent shows a URL as `<hidden: may hold a password>` if it has an `@` outside its user
 information or names a user under a scheme other than `http` and `https`.
@@ -408,8 +417,8 @@ tenant. Any other token may name only the tenant of its `tenant-id` claim, or th
 such claim or an empty one; a claim that is not a string matches no tenant. A request that names another tenant is
 answered 403 with an empty body. A request admitted without a token in `Authorization` may name any tenant.
 
-A tenant with no published policies, such as an ID the policy source does not know, denies every item with the reason
-`no policies are published for tenant <id>`: `check/resource` answers `false`, a bulk route allows no id, and
+A tenant with no published policies, such as an ID the policy source does not know, denies every item, for the
+reason `no policies are published for tenant <id>` in the `debug` line: `check/resource` answers `false`, a bulk route allows no id, and
 `check/filter` answers `DENY`. Until tenant-manager resolves the name of the default tenant, a request that names no
 tenant, and a request whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id` claim, are
 answered 503, as described under `/ready` above.
@@ -568,7 +577,7 @@ how often the agent warns. Nothing fails over them.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |
-| A condition, a jsonPath, or an error that a reason or a form quotes | 512 bytes | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
+| A condition, a jsonPath, or an error that a reason or a form quotes, and a reason in the `debug` line of a decision | 512 bytes | The start and the end are kept, with ` … ` between them | `internal/policyir.maxExcerpt` |
 | The reason of a failure or the text of a form | 4096 bytes | The start and end remain, with ` … ` between them | `internal/policyir.MaxText` |
 | An ID or a name in `/health` or in a warning of a load | 64 bytes | The rest is left out, and `…` follows. Where a failure names a MAPPING PIP or a key of its table, ` (sha256 ` and the first 8 hex digits of the SHA-256 of the whole name or key follow, more digits where two faults would still read the same, so two of them the cut makes equal stay apart | `internal/policyir.maxQuoted` |
 | Body of a policy source answer other than 2xx that the error of the pull quotes | 256 bytes | The rest is left out, and `and more` follows the quote | `components/authz-agent/internal/pull.maxErrorBody` |
@@ -576,6 +585,7 @@ how often the agent warns. Nothing fails over them.
 | Spellings of equal elements that the 400 of a lookup names | 4 | The others are counted, as in `and 12 more` | `internal/regogen.maxNamedElements` |
 | Bytes of each spelling that the 400 of a lookup quotes | 40 bytes | The start and end remain, with `…` between them | `internal/regogen.maxElementText` |
 | PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
+| Distinct reasons of denials that the `debug` line of one request quotes | 4 | The others are counted, as in `and 2 more` | `components/authz-agent/internal/server.maxLoggedReasons` |
 | Time between two warnings of one PIP that fails the same way | 60 s | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
 | Ways of failing of one PIP that get an interval of their own | 8 | The further ways share one interval | `internal/regobuiltins.maxWays` |
 | Ways a failing lookup of `AUTHZ_DEFAULT_TENANT` is warned of | 16 | A new way of failing logs at `debug` instead of a warning | `components/authz-agent.maxWarnedStates` |

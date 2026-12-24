@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -26,6 +27,7 @@ import (
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/badrequest"
+	"authz-agent/internal/policyir"
 	"authz-agent/internal/regogen"
 )
 
@@ -70,7 +72,7 @@ func (s *Server) decide(c *fiber.Ctx, req snapshot.Request, shape func(result an
 		}
 	}
 	result := legacyResult(req.Entries, results)
-	s.log(c, input)
+	s.log(c, tenant, decided(results))
 	return sendJSON(c, http.StatusOK, shape(result))
 }
 
@@ -86,7 +88,8 @@ func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 	ctx := c.UserContext()
 	tenant := input["tenant"].(string)
 	answer := regogen.FilterAnswer{Result: regogen.FilterDeny}
-	if _, refused := admission["subjectError"]; !refused && s.opts.Snapshots != nil {
+	reason, refused := admission["subjectError"]
+	if !refused && s.opts.Snapshots != nil {
 		sub, err := subject(c, tenant, admission)
 		if err != nil {
 			s.opts.Log.DebugC(ctx, "legacy request rejected path=%s: %v", c.Path(), err)
@@ -102,7 +105,7 @@ func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 	if err != nil {
 		return opaError(c, http.StatusInternalServerError, "internal_error", err.Error())
 	}
-	s.log(c, input)
+	s.log(c, tenant, filtered{result: answer.Result, reason: reason})
 	return sendJSON(c, http.StatusOK, body)
 }
 
@@ -146,8 +149,8 @@ func (s *Server) admit(c *fiber.Ctx) (input, admission map[string]any, answered 
 	tenant, named := s.tenant(c)
 	input["tenant"] = tenant
 	if raw, refused := admission["authError"]; refused {
-		s.log(c, input)
 		status, body, _ := legacy.AuthError(map[string]any{"authError": raw})
+		s.log(c, tenant, refusedCaller(status))
 		return nil, nil, func() error { return sendJSON(c, status, body) }
 	}
 	claims, hasCaller := admission["callerClaims"].(map[string]any)
@@ -245,10 +248,74 @@ func (s *Server) defaultTenant() string {
 	return ""
 }
 
-// log reports a decision at debug. The line carries the tenant and no part
-// of the input, which holds the caller's token and claims.
-func (s *Server) log(c *fiber.Ctx, input map[string]any) {
-	s.opts.Log.DebugC(c.UserContext(), "decision path=authorize tenant=%v", input["tenant"])
+// log reports a decision at debug: the tenant and the outcome, which the
+// logger formats only where it writes the line. The line carries no part of the
+// input, which holds the caller's token and claims, and it is the only place
+// that gives the reason of a denial.
+func (s *Server) log(c *fiber.Ctx, tenant string, outcome fmt.Stringer) {
+	s.opts.Log.DebugC(c.UserContext(), "decision path=authorize tenant=%s %s", tenant, outcome)
+}
+
+// refusedCaller is the outcome of a request that a check of its caller refused
+// with this status.
+type refusedCaller int
+
+func (r refusedCaller) String() string { return fmt.Sprintf("status=%d", int(r)) }
+
+// filtered is the outcome of a check/filter request: its result, and the reason
+// the subject's token was refused for, nil where it was not.
+type filtered struct {
+	result string
+	reason any
+}
+
+func (f filtered) String() string {
+	if f.reason == nil {
+		return "result=" + f.result
+	}
+	return "result=" + f.result + " reason=" + quotedReason(fmt.Sprint(f.reason))
+}
+
+// decided is the outcome of a check/resource request of any form: the number of
+// decisions, how many of them deny, and the distinct reasons of those.
+type decided []snapshot.Result
+
+// maxLoggedReasons is how many distinct reasons the debug line of one
+// request quotes; it counts the others.
+//
+// The Limits section of components/authz-agent/README.md lists this limit.
+const maxLoggedReasons = 4
+
+func (d decided) String() string {
+	denied, reasons, seen := 0, []string(nil), map[string]bool{}
+	for _, r := range d {
+		if r.Allowed {
+			continue
+		}
+		denied++
+		if seen[r.Reason] {
+			continue
+		}
+		seen[r.Reason] = true
+		if len(reasons) < maxLoggedReasons {
+			reasons = append(reasons, quotedReason(r.Reason))
+		}
+	}
+	line := fmt.Sprintf("decisions=%d denied=%d", len(d), denied)
+	if denied == 0 {
+		return line
+	}
+	line += " reason=" + strings.Join(reasons, ", ")
+	if more := len(seen) - len(reasons); more > 0 {
+		line += fmt.Sprintf(", and %d more", more)
+	}
+	return line
+}
+
+// quotedReason is reason as a debug line quotes it: cut as
+// [policyir.Excerpt] cuts it, with a line break escaped.
+func quotedReason(reason string) string {
+	return strconv.Quote(policyir.Excerpt(reason).String())
 }
 
 // admission evaluates the caller and subject checks of the embedded
@@ -290,22 +357,17 @@ func subject(c *fiber.Ctx, tenant string, admission map[string]any) (snapshot.Su
 }
 
 // legacyResult is the decision in the shape the response builders of
-// package legacy read: results with resourceType, operation, isAllowed, and
-// the reason of a denial.
+// package legacy read: results with resourceType, operation, and isAllowed.
+// The response has no field for the reason of a denial ([Server.log]).
 func legacyResult(entries []regogen.Entry, results []snapshot.Result) map[string]any {
 	list := make([]any, 0, len(results))
 	for _, e := range entries {
 		for _, op := range e.Ops {
-			r := results[len(list)]
-			item := map[string]any{
+			list = append(list, map[string]any{
 				"resourceType": e.Type.Value(),
 				"operation":    op.Value(),
-				"isAllowed":    r.Allowed,
-			}
-			if !r.Allowed {
-				item["reason"] = r.Reason
-			}
-			list = append(list, item)
+				"isAllowed":    results[len(list)].Allowed,
+			})
 		}
 	}
 	return map[string]any{"rlsIgnored": false, "results": list}

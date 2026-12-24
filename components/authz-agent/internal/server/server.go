@@ -42,8 +42,8 @@ const LegacyAPIVersion = `{"specs":[{"specRootUrl":"/access","major":3,"minor":0
 // as request_id, so a line here can be matched with the caller's own line for
 // the same request.
 //
-// The decision itself is not written here, because its input carries the
-// caller's token and claims.
+// A line about a decision carries its outcome and not its input, which holds
+// the caller's token and claims.
 type Logger interface {
 	DebugC(ctx context.Context, format string, args ...any)
 	ErrorC(ctx context.Context, format string, args ...any)

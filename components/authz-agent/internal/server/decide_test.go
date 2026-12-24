@@ -22,11 +22,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
 
+	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/badrequest"
 	"authz-agent/internal/jsonvalue"
 )
@@ -68,6 +70,87 @@ func newDecideApp(t *testing.T) *fiber.App {
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`,`+tenantSet("b", "false")+`]}`)
 	return newPublicAppOver(t, map[string]string{"internals.rego": admissionStub},
 		Options{Snapshots: reg, DefaultTenant: func() string { return "b" }})
+}
+
+func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.T) {
+	const doc = `"resource": {"a": "secret-value"}`
+	const noPolicy = `reason="no policy of the tenant allows the operation on the resource"`
+	const failed = `reason="PIP resolution failed: subject.g"`
+	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.a IS NOT NULL")+`,`+tenantSet("p", "subject.g == 'x'")+`]}`)
+	for _, tc := range []struct{ name, token, path, body, want string }{
+		{"an allowed check", "ok", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
+			"tenant=a decisions=1 denied=0"},
+		{"a check no policy allows", "ok", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"write",` + doc + `}`,
+			"tenant=a decisions=1 denied=1 " + noPolicy},
+		{"a check that depends on a failed source", "ok", "/access/v1/check/resource?tenant_id=p", `{"type":"doc","operation":"read",` + doc + `}`,
+			"tenant=p decisions=1 denied=1 " + failed},
+		{"a v2 check", "ok", "/access/v2/check/resource?tenant_id=p", `{"type":"doc","operation":"read",` + doc + `}`,
+			"tenant=p decisions=1 denied=1 " + failed},
+		{"a bulk request with one denied item", "ok", "/access/v1/check/resource/bulk?tenant_id=a",
+			`[{"type":"doc","operation":"read",` + doc + `},{"type":"doc","operation":"write",` + doc + `}]`,
+			"tenant=a decisions=2 denied=1 " + noPolicy},
+		{"a bulk/operations request with one denied operation", "ok", "/access/v1/check/resource/bulk/operations?tenant_id=a",
+			`[{"type":"doc","operations":["read","write"],` + doc + `}]`,
+			"tenant=a decisions=2 denied=1 " + noPolicy},
+		{"a refused subject token", "expired", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
+			`tenant=a decisions=1 denied=1 reason="token expired"`},
+		{"a filter", "ok", "/access/v1/check/filter?tenant_id=a&resourceType=other&operation=read", "", "tenant=a result=DENY"},
+		{"a filter with a refused subject token", "expired", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
+			`tenant=a result=DENY reason="token expired"`},
+		{"a refused caller", "", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
+			"tenant=a status=403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reported := &levels{}
+			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Log: reported, Snapshots: reg})
+			headers := map[string]string{}
+			if tc.token != "" {
+				headers["Authorization"], headers["Incoming-Token"] = "Bearer m2m", "Bearer "+tc.token
+			}
+			method := http.MethodPost
+			if tc.body == "" {
+				method = http.MethodGet
+			}
+
+			_, got, _ := call(t, app, method, tc.path, tc.body, headers)
+
+			if want := []string{"debug: decision path=authorize " + tc.want}; !slices.Equal(reported.lines, want) {
+				t.Errorf("lines = %q, want %q", reported.lines, want)
+			}
+			if strings.Contains(got, "reason") {
+				t.Errorf("response = %s, want no reason", got)
+			}
+		})
+	}
+}
+
+func TestTheDebugLineQuotesFourDistinctReasonsAndCountsTheOthers(t *testing.T) {
+	denied := func(reasons ...string) []snapshot.Result {
+		out := []snapshot.Result{{Allowed: true}}
+		for _, r := range reasons {
+			out = append(out, snapshot.Result{Reason: r})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		results []snapshot.Result
+		want    string
+	}{
+		{"one reason of two decisions", denied("a", "a"), `decisions=3 denied=2 reason="a"`},
+		{"four reasons", denied("a", "b", "c", "d"), `decisions=5 denied=4 reason="a", "b", "c", "d"`},
+		{"five reasons", denied("a", "b", "c", "d", "e"), `decisions=6 denied=5 reason="a", "b", "c", "d", and 1 more`},
+		{"six reasons, one repeated", denied("a", "b", "c", "d", "e", "f", "f"), `decisions=8 denied=7 reason="a", "b", "c", "d", and 2 more`},
+		{"a line break", denied("a\nb"), `decisions=2 denied=1 reason="a\nb"`},
+		{"a reason over 512 bytes", denied(strings.Repeat("x", 600)),
+			`decisions=2 denied=1 reason="` + strings.Repeat("x", 253) + " … " + strings.Repeat("x", 253) + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decided(tc.results).String(); got != tc.want {
+				t.Errorf("line = %s, want %s", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestDecide_TheTenantComesFromTheQueryThenTheHeaderThenTheDefault(t *testing.T) {

@@ -248,8 +248,8 @@ func (l *levels) at(level string) []string {
 
 // TestDecide_ReportsTheDecisionAtDebug: the decision is the line a policy
 // author asks for, and it names the document and the tenant. It is debug
-// because every request writes one, and it carries neither the input nor
-// the result, because those hold the caller's token and claims.
+// because every request writes one, and it does not carry the input, which
+// holds the caller's token and claims.
 func TestDecide_ReportsTheDecisionAtDebug(t *testing.T) {
 	reported := &levels{}
 	app := newPublicAppWithLog(t, reported)
