@@ -1015,7 +1015,7 @@ func stringElementKeys(l []jsonvalue.Value, keys []string) []string {
 func (rec *Record) list(r *Ref, v jsonvalue.Value) {
 	if r.reads(fieldList) {
 		rec.List = newList(v)
-		rec.List.item = !r.Pass && perItem(r)
+		rec.List.owner = ownerOf(r)
 		if r.Pass {
 			rec.List.pass = jsonvalue.Encode(v)
 		}

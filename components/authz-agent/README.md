@@ -489,8 +489,10 @@ The other limits bound the time of a decision, the shape of what the agent reads
 
 **A request.** The body bounds the memory of the decoded request: a body of many small objects takes up to about 60
 times its size once decoded. The agent checks the values of all items in a bulk request before deciding any item.
-It builds the records for those decisions a few items at a time. The index of a list that a condition compares, and the
-answers of the comparisons, stay for the whole request, so a list that several items compare is indexed once.
+It builds the records for those decisions a few items at a time. The index of a list that a condition compares stays
+for the whole request, so a list that several items compare is indexed once. The answer of a comparison stays as long,
+except for a comparison with a value of a pass of `iterate` in a bulk request: the answer for a value of the resource
+stays until the operations on that resource are decided, and the answer for the operation or the type is not kept.
 
 | Limit | Value | Over the limit | Constant |
 | --- | --- | --- | --- |

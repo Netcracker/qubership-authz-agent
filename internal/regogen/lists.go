@@ -28,6 +28,7 @@ import (
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/legacyvalue"
+	"authz-agent/internal/regogen/spectables"
 )
 
 // list is a value read as a list, as nc.list.compare compares it. Its index
@@ -40,9 +41,9 @@ type list struct {
 	// rightOnly is set for a scalar answer that only the right side of IS
 	// SUBSET reads as a list.
 	rightOnly bool
-	// item is set for a value that may differ between the items of a bulk
-	// request, that of a pass aside.
-	item bool
+	// owner is what the value belongs to in a bulk request. It is ofRequest
+	// for the value of a pass too, which pass marks.
+	owner owner
 	// pass is the JSON text of the value of a pass, empty for any other.
 	pass string
 	// number is the number [lists.term] has given the list, nil before.
@@ -52,6 +53,26 @@ type list struct {
 	ix   *listIndex
 	eq   sync.Once
 	raw  []int32
+}
+
+// owner tells how many items of a bulk request read one value.
+type owner uint8
+
+const (
+	ofRequest   owner = iota // every item
+	ofResource               // the operations of one resource
+	ofOperation              // one operation of a resource
+)
+
+// ownerOf returns the owner of the values of r.
+func ownerOf(r *Ref) owner {
+	switch {
+	case r.Pass || !perItem(r):
+		return ofRequest
+	case r.Kind == spectables.KindOperation || r.Kind == spectables.KindResourceType:
+		return ofOperation
+	}
+	return ofResource
 }
 
 func newList(v jsonvalue.Value) *list { return &list{v: v} }
@@ -129,9 +150,12 @@ func (t *lists) get(n int) *list {
 }
 
 // answer returns the answer of the comparison k from the map kept, and
-// computes and keeps it where the map has none. Two goroutines that miss at
-// once compute it twice.
+// computes and keeps it where the map has none. A nil kept keeps nothing. Two
+// goroutines that miss at once compute the answer twice.
 func (t *lists) answer(kept *map[comparison]bool, k comparison, compute func() (bool, error)) (bool, error) {
+	if kept == nil {
+		return compute()
+	}
 	t.mu.Lock()
 	holds, ok := (*kept)[k]
 	t.mu.Unlock()
@@ -152,13 +176,20 @@ func (t *lists) answer(kept *map[comparison]bool, k comparison, compute func() (
 }
 
 // answersOf returns the map that keeps the answer of a comparison of a and b
-// for the input in; b is nil for MATCH. The operations of a bulk entry share the
-// value of a resource, so the answer for it and the value of a pass stays with
-// the view of the resource. Any other answer serves every item. The answers
-// that last as long as the request therefore grow with the sum of the items
-// and the passes.
+// for the input in, nil for an answer nothing keeps; b is nil for MATCH. An
+// answer for the value of a pass lasts as long as what the other value belongs
+// to: with the view of a resource, whose operations read it again, and not at
+// all for an operation or a type, one string that costs a lookup to compare.
+// Any other answer lasts as long as the request. The answers a request keeps
+// therefore grow with the sum of its items and passes.
 func (t *lists) answersOf(in *Input, a, b *list) *map[comparison]bool {
-	if in.view != nil && b != nil && (a.item && b.pass != "" || a.pass != "" && b.item) {
+	if in.view == nil || b == nil || a.pass == "" && b.pass == "" {
+		return &t.answers
+	}
+	switch max(a.owner, b.owner) {
+	case ofOperation:
+		return nil
+	case ofResource:
 		return &in.view.compared
 	}
 	return &t.answers

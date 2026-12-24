@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/rego"
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/legacyvalue"
@@ -483,5 +484,51 @@ func TestABulkRequestKeepsNoAnswerForAnItemAndAPass(t *testing.T) {
 	}
 	if got := len(b.records.lists.answers); got > items+passes {
 		t.Errorf("answers kept for %d items and %d passes = %d, want at most %d", items, passes, got, items+passes)
+	}
+}
+
+func TestTheOperationsOfOneResourceKeepAnAnswerForAPassOnlyWhereTheResourceIsCompared(t *testing.T) {
+	const operations, passes = 20, 30
+	var ops, domains []string
+	for i := range operations {
+		ops = append(ops, fmt.Sprintf("read%d", i))
+	}
+	for i := range passes {
+		domains = append(domains, fmt.Sprintf(`["d%d"]`, i))
+	}
+	for _, tc := range []struct {
+		condition string
+		want      int
+	}{
+		{"operation IS SUBSET subject.permissionScope.domain", 0},
+		{"subject.permissionScope.domain CONTAINS ANY operation", 0},
+		{"resourceType IS SUBSET subject.permissionScope.domain", 0},
+		{"resource.a IS SUBSET subject.permissionScope.domain", passes},
+		{"subject.permissionScope.domain CONTAINS ANY resource.a", passes},
+	} {
+		t.Run(tc.condition, func(t *testing.T) {
+			m, err := Generate(iterateTree(t, "DENY_UNLESS_PERMIT", tc.condition), table(t), DefaultOptions())
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			bodies := equivalenceBodies(t, `{"a": ["r"]}`, ops...)
+			b, items, err := PrepareBulk(m, Request{Scope: scopeOf(t, domains...)}, bodies)
+			if err != nil {
+				t.Fatalf("PrepareBulk: %v", err)
+			}
+			pq, ctx := allowQuery(t, m), regobuiltins.WithCalls(context.Background())
+			for i, item := range items {
+				in, err := item.Input()
+				if err != nil {
+					t.Fatalf("Input of %s: %v", ops[i], err)
+				}
+				if _, err := pq.Eval(in.Context(ctx), rego.EvalParsedInput(in.Value())); err != nil {
+					t.Fatalf("Eval of %s: %v", ops[i], err)
+				}
+			}
+			if got := len(b.records.lists.answers) + len(items[0].view.compared); got != tc.want {
+				t.Errorf("answers kept after %d operations over %d passes = %d, want %d", operations, passes, got, tc.want)
+			}
+		})
 	}
 }
