@@ -34,11 +34,12 @@ import (
 )
 
 // Bulk shares source calls, subject values, and the permission scope across
-// a bulk request. If the left of IS SUBSET refuses a value ([maxLookup]), items
-// that do not read it there share a separate projection with its own subject
-// groups and pass results. A [PreparedItem] adds the operation, resource type,
-// and resource operands of one item. Call [Bulk.SharePasses] before building
-// any items. After that the items may be built concurrently.
+// a bulk request. If the left of IS SUBSET refuses a value of a source or a
+// defaultValue ([maxLookup]), items that do not read it there share a separate
+// projection with its own subject groups and pass results. A [PreparedItem]
+// adds the operation, resource type, and resource operands of one item. Call
+// [Bulk.SharePasses] before building any items. After that the items may be
+// built concurrently.
 type Bulk struct {
 	in *Input
 	// fields holds the maps of [fieldMaps] over the shared records, and top
@@ -275,9 +276,15 @@ func perItem(r *Ref) bool {
 // permission scope, and returns one item per operation, in the order of the
 // entries. req holds the resolved value of each operand the module reads that
 // is not the operation, the resource type, or an operand of the resource; its
-// Body is not read. PrepareBulk fails as [Project] does on a missing value.
-// Items share source calls and successful records. If the left of IS SUBSET
-// refuses a value, items that do not read it there share a separate projection.
+// Body is not read.
+//
+// PrepareBulk fails as [Project] does: on a missing value, and with a
+// [badrequest.Error] on a value of the request that Project refuses, whose
+// message names the entry where the value is one entry's. A value of a source
+// or a defaultValue whose index is too big for the left of IS SUBSET
+// ([maxLookup]) does not fail the call: the items that do not read it there
+// share a separate projection. Items share source calls and successful
+// records.
 func PrepareBulk(m *Module, req Request, entries []Entry) (*Bulk, []*PreparedItem, error) {
 	b := newBulk(m)
 	items, err := b.prepare(entries)

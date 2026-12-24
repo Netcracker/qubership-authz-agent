@@ -30,17 +30,30 @@ type keyPart struct {
 	set   bool
 }
 
+// folded is the constraint that a part of a key equals s after
+// [legacyvalue.Fold], so that the case of s does not matter.
 func folded(s string) keyPart { return keyPart{legacyvalue.Fold(s), true} }
 
+// A readKey is the resource type and the operation of a request, or what a
+// condition requires of them.
 type readKey struct{ typ, op keyPart }
 
+// A restriction is what one disjunct of a target requires of a request: key,
+// and that no clause of falseClauses holds, since each proves the disjunct
+// false.
 type restriction struct {
 	key          readKey
 	falseClauses [][]*test
 }
 
-// A guard keeps alternatives with exclusions together. Expanding the
-// exclusions across nested ORs could multiply the number of index entries.
+// A guard decides for which requests the index files a read. It admits a
+// request where it and each of its parents have an alternative whose key
+// matches the request and none of whose falseClauses hold ([guard.allows]); a
+// nil guard admits every request.
+//
+// The alternatives of one target, with their exclusions, stay together in one
+// guard: expanding the exclusions across nested ORs could multiply the number
+// of index entries.
 type guard struct {
 	parent       *guard
 	alternatives []restriction
@@ -606,10 +619,12 @@ func (g *gen) keyReadSet(m *Module, rails *railReads) *readSet {
 	return b.build(m)
 }
 
-// ForEntries selects the reads that the operations of entries may need, before
-// the subject is resolved. A bulk request resolves the subject for their union,
-// and [PrepareBulk] selects the reads of each operation again. A type or an
-// operation that is not a string keeps the whole module.
+// ForEntries returns m with only the reads that the operations of entries may
+// need, so that a bulk request resolves the subject for their union;
+// [PrepareBulk] selects the reads of each operation again. It returns m itself
+// where a type or an operation is not a string. The module it returns lacks
+// what a request of another resource type or operation reads, so do not project
+// one through it.
 //
 // Bulks prepared with the returned module share what it read of the types and
 // the operations, so they may not be prepared at the same time.
@@ -632,8 +647,8 @@ func (m *Module) ForEntries(entries []Entry) *Module {
 	return view
 }
 
-// ForBody selects the reads that the request b alone may need, as
-// [Module.ForEntries] does for a bulk request.
+// ForBody is [Module.ForEntries] for the one request b. A module it narrows
+// to b is not narrowed again by a second ForBody.
 func (m *Module) ForBody(b Body) *Module {
 	if m.index == nil {
 		return m
