@@ -696,8 +696,8 @@ internal `/health` lists the fault, also where only a mapping key that `${subjec
 reads uses the PIP. A default over a size limit fails the source whenever the request uses that default, and a PIP
 whose `requestAttributes` read it is not called. If the default exceeds just the lookup limit, only items that need the lookup see a failure. For example,
 a bulk operation that checks only `IS NOT NULL` can still use the default when another operation compares it by
-`IS SUBSET`. An explicit header or claim within the limits still works. Shorten the default in the
-declaration to restore the fallback.
+`IS SUBSET`. An explicit header or claim within the limits still works. The fault names the limit. To restore the
+fallback, shorten the default in the declaration, or, over the lookup limit, write its equal elements the same way.
 
 ### The size of a filter
 

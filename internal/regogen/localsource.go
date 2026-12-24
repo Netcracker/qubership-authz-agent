@@ -30,7 +30,10 @@ type localSource struct {
 	claim      *jsonpath.Path
 	fallback   Resolved
 	hasDefault bool
-	refusal    string
+	// refusal is the reason the fallback is refused for, one of the Refused
+	// constants of regobuiltins, and "" for one within the limits; why says
+	// which limit it is over, after the name of the value.
+	refusal, why string
 }
 
 func prepareLocalSources(decls []*policyir.PIP) localSources {
@@ -52,10 +55,13 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 		if src.fallback.State == spectables.StateValue {
 			ref := &Ref{read: fieldsKnown | fieldBit(fieldSubsetLeft)}
 			if rec := record(ref.whole(), src.fallback); rec.TooBig {
-				src.refusal = rec.refusal().reason
+				src.refusal, src.why = rec.refusal().reason, indexWords
+				if words, ok := limitWords[rec.tooBig.over]; ok {
+					src.why = words
+				}
 				if src.failsWithoutLookup() {
 					src.fallback = Resolved{State: spectables.StateError,
-						refusedBy: "its defaultValue exceeds a value limit (" + src.refusal + ")"}
+						refusedBy: "its defaultValue " + src.why}
 				} else {
 					src.fallback.indexRefused = true
 				}
@@ -108,8 +114,15 @@ func (g *gen) comparisonCell(k spectables.Key) (spectables.Cell, error) {
 	return g.tab.Lookup(k)
 }
 
+// fault is the entry of /health for the refused fallback: the limit it is over,
+// and what to change.
 func (src *localSource) fault() policyir.Text {
-	return policyir.Textf("defaultValue exceeds a value limit (%s). Shorten the defaultValue or supply the value in the request.", src.refusal)
+	if src.refusal == regobuiltins.RefusedIndex {
+		return policyir.Excerpt("defaultValue " + src.why + ". Write equal elements of the defaultValue the same way, " +
+			"or supply the value in the request.")
+	}
+	return policyir.Excerpt("defaultValue " + src.why + "; the limit bounds the memory that comparing a value takes. " +
+		"Shorten the defaultValue, or supply the value in the request.")
 }
 
 func (src *localSource) failsWithoutLookup() bool {

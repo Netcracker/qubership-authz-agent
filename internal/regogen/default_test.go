@@ -90,6 +90,39 @@ func TestTheLoadChecksTheListAndLookupLimitsOfADefault(t *testing.T) {
 	}
 }
 
+func TestTheFaultOfADefaultNamesTheLimitItIsOverAndTheRemedy(t *testing.T) {
+	numbered := func(n int, format string) string {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = fmt.Sprintf(format, i)
+		}
+		return strings.Join(items, ",")
+	}
+	const shorten = "; the limit bounds the memory that comparing a value takes. Shorten the defaultValue, or supply the value in the request."
+	for _, tc := range []struct{ name, value, want string }{
+		{"a list too big to look up", numbered(16, "0e%d"), `defaultValue holds a list whose elements are equal and written differently, ` +
+			`such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps. ` +
+			`Write equal elements of the defaultValue the same way, or supply the value in the request.`},
+		{"too many elements", numbered(10001, "%d"), "defaultValue holds more than 10000 elements, " +
+			"counting the elements of nested lists and the members of objects" + shorten},
+		{"a string too long", strings.Repeat("x", 65537),
+			"defaultValue holds a string, a member key, or a number of more than 65536 bytes" + shorten},
+		{"too much text in all", numbered(17, strings.Repeat("x", 65000)+"%d"),
+			"defaultValue holds more than 1 MiB (1048576 bytes) of strings, member keys, and numbers in all" + shorten},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pip := fmt.Sprintf(`{"name":"subject.h","pipType":"HEADER","header":"X-H","defaultValue":%q}`, tc.value)
+			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "subject.h IS SUBSET resource.a", pip), table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.Failures) != 1 || m.Failures[0].Reason.String() != tc.want {
+				t.Errorf("failures = %v, want one with the reason %q", m.Failures, tc.want)
+			}
+		})
+	}
+}
+
 func TestALookupLimitOnADefaultDependsOnTheComparison(t *testing.T) {
 	numbers := make([]string, maxLookup)
 	for i := range numbers {

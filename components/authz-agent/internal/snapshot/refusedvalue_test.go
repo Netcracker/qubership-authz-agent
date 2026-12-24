@@ -157,7 +157,7 @@ func checkRefused(t *testing.T, lim refusedLimit, place refusedPlace) {
 	var faults []string
 	th, _ := tenantHealth(r, "t")
 	for _, f := range th.Failures {
-		if strings.Contains(f.Reason, "defaultValue exceeds a value limit") {
+		if strings.Contains(f.Reason, "defaultValue holds ") {
 			faults = append(faults, f.PIP)
 		}
 	}
@@ -193,7 +193,7 @@ func TestAMappingReadByRequestAttributesAndAConditionListsEveryFault(t *testing.
 			th, _ := tenantHealth(r, "t")
 
 			listed := fmt.Sprint(th.Failures)
-			for _, want := range []string{"the claim is blank", "defaultValue exceeds a value limit"} {
+			for _, want := range []string{"the claim is blank", "defaultValue holds more than 10000 elements"} {
 				if !strings.Contains(listed, want) {
 					t.Errorf("/health lists %s, want a fault with %q", listed, want)
 				}
