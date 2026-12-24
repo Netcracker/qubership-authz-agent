@@ -11,8 +11,9 @@ the process.
 
 With the tenant's shared declarations unchanged, adding a policy that provably cannot apply to a request must leave
 the result, the calls to sources, and the amount of data prepared for that request unchanged. This applies to check,
-bulk, and filter requests. When applicability is uncertain, keep the dependencies and check the values before
-evaluation, whichever order the alternatives of an OR appear in.
+bulk, and filter requests. Only the targets of a node and of the nodes above it decide that a policy cannot apply; a
+condition does not. When applicability is uncertain, keep the dependencies and check the values before evaluation,
+whichever order the alternatives of an OR appear in.
 
 The fields of a record (`internal/regogen`) take every string and integer they hold from the record's `termPool`, so a
 text that several fields hold is one term, not a copy per field. Read through every field, the record of a list of
