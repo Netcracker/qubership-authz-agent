@@ -61,7 +61,7 @@ func (m *Module) permissions(req *Request) Resolved {
 	failed := false
 	var refused readRefusal
 	var perms []jsonvalue.Value
-	seen := map[string]bool{}
+	seen := map[int]bool{}
 	var hits []mappingHit
 	for _, attr := range m.mapIx.attrs {
 		vals, fail, by := m.mappingKeyValues(attr, req)
@@ -75,9 +75,9 @@ func (m *Module) permissions(req *Request) Resolved {
 	slices.SortFunc(hits, compareHits)
 	for _, h := range hits {
 		for _, g := range m.mapIx.tables[h.table][h.key][h.pos] {
-			if pk := pyKey(g); !seen[pk] {
-				seen[pk] = true
-				perms = append(perms, g)
+			if !seen[g.id] {
+				seen[g.id] = true
+				perms = append(perms, g.value)
 			}
 		}
 	}
@@ -97,7 +97,7 @@ func (m *Module) permissions(req *Request) Resolved {
 // the permissions each of its values grants, in the order the table lists
 // the values, nil where the table gives no list.
 type mappingIndex struct {
-	tables [][][][]jsonvalue.Value
+	tables [][][][]grant
 	// attrs lists each subject attribute a key names, once, and owners
 	// the names of the MAPPING PIPs whose tables hold each, in the order of
 	// the export.
@@ -106,6 +106,13 @@ type mappingIndex struct {
 	// byAttr finds, by attribute and folded text, the values with that text
 	// of every key that names the attribute.
 	byAttr map[string]map[string][]mappingHit
+}
+
+// grant is one permission a mapping table lists. Two grants of one [pyKey]
+// have one id, so that a request drops repeats without building keys.
+type grant struct {
+	value jsonvalue.Value
+	id    int
 }
 
 // mappingHit is one value of a mapping table: the position of the table,
@@ -131,6 +138,8 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 	ix := &mappingIndex{byAttr: map[string]map[string][]mappingHit{}}
 	// at finds the position of an attribute in attrs.
 	at := map[string]int{}
+	// ids gives each distinct [pyKey] of a permission a number.
+	ids := map[string]int{}
 	for d, s := range sources {
 		tables := s[:1]
 		if !hasCustom {
@@ -141,7 +150,7 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 			if !ok {
 				continue
 			}
-			var keys [][][]jsonvalue.Value
+			var keys [][][]grant
 			for _, attr := range obj.Keys() {
 				byText, ok := ix.byAttr[attr]
 				if !ok {
@@ -154,13 +163,23 @@ func newMappingIndex(decls []*policyir.PIP) *mappingIndex {
 				if i := at[attr]; !slices.Contains(ix.owners[i], decls[d].Name) {
 					ix.owners[i] = append(ix.owners[i], decls[d].Name)
 				}
-				var grants [][]jsonvalue.Value
+				var grants [][]grant
 				t, _ := obj.Get(attr)
 				if table, ok := t.(*jsonvalue.Object); ok {
 					for i, val := range table.Keys() {
 						granted, _ := table.Get(val)
 						list, _ := granted.([]jsonvalue.Value)
-						grants = append(grants, list)
+						of := make([]grant, len(list))
+						for j, p := range list {
+							k := pyKey(p)
+							id, ok := ids[k]
+							if !ok {
+								id = len(ids)
+								ids[k] = id
+							}
+							of[j] = grant{p, id}
+						}
+						grants = append(grants, of)
 						f := legacyvalue.Fold(val)
 						byText[f] = append(byText[f], mappingHit{len(ix.tables), len(keys), i})
 					}
