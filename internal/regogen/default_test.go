@@ -158,7 +158,7 @@ func TestBulkRefusesTheDefaultOnlyForItemsThatNeedItsIndex(t *testing.T) {
 			for _, op := range ops {
 				bodies = append(bodies, Body{ResourceType: "doc", Operation: op, HasResource: true, Resource: mustDecode(t, `{"a":["x"]}`)})
 			}
-			mm := m.ForBodies(bodies)
+			mm := m.ForEntries(entriesOf(bodies...))
 			req := Request{}
 			mm.ResolveSubject(&req)
 			bulk, err := NewBulk(mm, req)

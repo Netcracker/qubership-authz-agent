@@ -43,14 +43,13 @@ func TestTheTextOfATypeIsReadOnceForTheOperationsOfAnEntry(t *testing.T) {
 	// costs are the bytes allocated to check the operations and to build their
 	// inputs, for one entry of the type typ
 	costs := func(typ string) (check, build int) {
-		bodies := equivalenceBodies(t, `{"a": ["x"]}`, ops...)
-		for i := range bodies {
-			bodies[i].ResourceType = typ
-		}
+		entry := equivalenceEntry(t, `{"a": ["x"]}`, ops...)
+		entry.Type = NewKey(typ)
+		entries := []Entry{entry}
 		var items []*PreparedItem
 		check = allocated(func() {
 			var err error
-			if _, items, err = PrepareBulk(m, Request{}, bodies); err != nil {
+			if _, items, err = PrepareBulk(m.ForEntries(entries), Request{}, entries); err != nil {
 				t.Fatalf("PrepareBulk: %v", err)
 			}
 		})

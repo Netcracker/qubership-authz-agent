@@ -240,7 +240,7 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	src := &inappSources{calls: map[string]int{}, entitled: cmp.Or(r.entitled, `{"entitlements": []}`),
 		answer: cmp.Or(r.answer, `["x"]`)}
 	ctx := regobuiltins.WithCalls((&regobuiltins.HTTP{Transport: src, Token: own}).Context(t.Context()))
-	view := mod.ForBodies(items)
+	view := mod.ForEntries(entriesOf(items...))
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),
 		Headers: map[string]string{"x-h": "hh"}, Entitlements: "http://s"}
 	SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
@@ -281,7 +281,7 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	err := func() error {
 		switch mode {
 		case inappBulk:
-			b, prepared, err := PrepareBulk(view, req, items)
+			b, prepared, err := PrepareBulk(view, req, entriesOf(items...))
 			if err != nil {
 				return err
 			}

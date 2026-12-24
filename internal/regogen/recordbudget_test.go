@@ -36,7 +36,7 @@ func TestAStringListThatFitsIsNeverRefusedEarly(t *testing.T) {
 		fields := []string{fieldList, fieldElementKeys, fieldElementStringKeys, fieldTextKey}
 		v := resolved(t, "VALUE", raw)
 		for mask := 0; mask < 1<<len(fields); mask++ {
-			r := &Ref{read: fieldsKnown}
+			r := Read{Ref: &Ref{}, read: fieldsKnown}
 			for i, f := range fields {
 				if mask&(1<<i) != 0 {
 					r.read |= fieldBit(f)
@@ -59,7 +59,7 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 	ctx := regobuiltins.WithCalls(t.Context())
 	left, _ := regobuiltins.RemainingAnswerBudget(ctx)
 	regobuiltins.Charge(ctx, left)
-	r := &Ref{read: fieldsKnown | fieldBit(fieldList) | fieldBit(fieldSubsetLeft)}
+	r := Read{Ref: &Ref{}, read: fieldsKnown | fieldBit(fieldList) | fieldBit(fieldSubsetLeft)}
 	for _, tc := range []struct {
 		name string
 		v    Resolved
@@ -69,12 +69,11 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 		{"index", resolved(t, "VALUE", tooBigSpellings(func(s string) string { return s })), regobuiltins.RefusedIndex},
 		{"failed", Resolved{State: "ERROR"}, ""},
 	} {
-		ref := *r
-		if cannotFitRecord(ctx, &ref, tc.v) {
+		if cannotFitRecord(ctx, r, tc.v) {
 			t.Fatalf("early refusal of %s", tc.name)
 		}
 		var why string
-		sourceRecord(&ref, tc.v, func() {}, func(rr refusal) { why = rr.reason })
+		sourceRecord(r, tc.v, func() {}, func(rr refusal) { why = rr.reason })
 		if why != tc.want {
 			t.Errorf("%s reason %q, want %q", tc.name, why, tc.want)
 		}
@@ -84,7 +83,7 @@ func TestTheRecordBudgetDoesNotHideAnotherRefusal(t *testing.T) {
 		l[i] = fmt.Sprint(i)
 	}
 	v := Resolved{State: "VALUE", Value: l, PIPList: true}
-	r = &Ref{read: fieldsKnown | fieldBit(fieldList)}
+	r = Read{Ref: &Ref{}, read: fieldsKnown | fieldBit(fieldList)}
 	if !cannotFitRecord(ctx, r, v) {
 		t.Error("did not skip a record with no room left")
 	}

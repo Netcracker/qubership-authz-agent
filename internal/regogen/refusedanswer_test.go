@@ -483,7 +483,7 @@ func TestASourceValueOverEachSizeLimitIsRefusedAsATooBigValue(t *testing.T) {
 		t.Helper()
 		var got []refusal
 		failed := false
-		sourceRecord(&Ref{}, resolved(t, "VALUE", value), func() { failed = true }, func(r refusal) { got = append(got, r) })
+		sourceRecord((&Ref{}).whole(), resolved(t, "VALUE", value), func() { failed = true }, func(r refusal) { got = append(got, r) })
 		return got, failed
 	}
 	for _, tc := range []struct{ name, value string }{

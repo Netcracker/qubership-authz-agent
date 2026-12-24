@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/ast"
 
+	"authz-agent/internal/badrequest"
 	"authz-agent/internal/policyir"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen/spectables"
@@ -72,37 +74,34 @@ func equivalenceSet(id, target, effect, condition string) string {
 		"effect": %[4]q, "condition": %[5]q}]}]}`, id, target, algorithm, effect, condition)
 }
 
-// equivalenceBodies are the bodies of the operations ops of one entry of a
-// bulk request, whose resource is the JSON text resource, or absent where it
-// is empty.
-func equivalenceBodies(t *testing.T, resource string, ops ...string) []Body {
+// equivalenceEntry is one entry of a bulk request with the operations ops,
+// whose resource is the JSON text resource, or absent where it is empty.
+func equivalenceEntry(t *testing.T, resource string, ops ...string) Entry {
 	t.Helper()
-	entry := 0
-	b := Body{ResourceType: "doc", BulkItem: &entry}
+	e := Entry{Type: NewKey("doc")}
 	if resource != "" {
-		b.Resource, b.HasResource = mustDecode(t, resource), true
+		e.Resource, e.HasResource = mustDecode(t, resource), true
 	}
-	bodies := make([]Body, len(ops))
-	for i, op := range ops {
-		bodies[i] = b
-		bodies[i].Operation = op
+	for _, op := range ops {
+		e.Ops = append(e.Ops, NewKey(op))
 	}
-	return bodies
+	return e
 }
 
-// decideInOrder decides bodies as the items of one bulk request of m, whose
-// inputs it builds in the order given.
-func decideInOrder(t *testing.T, m *Module, bodies []Body, order []int) []any {
+// decideInOrder decides the operations of e, the one entry of a bulk request of
+// m, whose inputs it builds in the order given.
+func decideInOrder(t *testing.T, m *Module, e Entry, order []int) []any {
 	t.Helper()
-	_, items, err := PrepareBulk(m.ForBodies(bodies), Request{}, bodies)
+	entries := []Entry{e}
+	_, items, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
 	if err != nil {
 		t.Fatalf("PrepareBulk: %v", err)
 	}
-	out := make([]any, len(bodies))
+	out := make([]any, len(items))
 	for _, i := range order {
 		in, err := items[i].Input()
 		if err != nil {
-			t.Fatalf("Input of %s: %v", bodies[i].Operation, err)
+			t.Fatalf("Input of %s: %v", e.Ops[i].Value(), err)
 		}
 		out[i] = evalInput(t, m, in, "decision")
 	}
@@ -112,7 +111,7 @@ func decideInOrder(t *testing.T, m *Module, bodies []Body, order []int) []any {
 // decideAlone decides body as a request of its own.
 func decideAlone(t *testing.T, m *Module, body Body) any {
 	t.Helper()
-	view := m.ForBodies([]Body{body})
+	view := m.ForBody(body)
 	req := Request{Body: body, Values: map[string]Resolved{}}
 	view.Resolve(body, req.Values)
 	in, err := Project(view, req)
@@ -152,10 +151,10 @@ func TestTheItemsOfABulkRequestDecideAlikeInAnyOrderAndBesideAPolicyThatCannotAp
 		for _, effect := range []string{"ALLOW", "DENY"} {
 			set := equivalenceSet("s", doc, effect, tc.condition)
 			lone, beside := equivalenceModule(t, set), equivalenceModule(t, set, tc.beside)
-			bodies := equivalenceBodies(t, tc.resource, "read", "write", "list")
-			want := make([]any, len(bodies))
-			for i, b := range bodies {
-				want[i] = decideAlone(t, lone, b)
+			entry := equivalenceEntry(t, tc.resource, "read", "write", "list")
+			want := make([]any, len(entry.Ops))
+			for i := range entry.Ops {
+				want[i] = decideAlone(t, lone, entry.Body(i))
 			}
 			for _, arm := range []struct {
 				name string
@@ -164,13 +163,14 @@ func TestTheItemsOfABulkRequestDecideAlikeInAnyOrderAndBesideAPolicyThatCannotAp
 				name := effect + " on " + tc.name + ", " + arm.name
 				t.Run(name, func(t *testing.T) {
 					var failures []string
-					for i, b := range bodies {
+					for i := range entry.Ops {
+						b := entry.Body(i)
 						if got := decideAlone(t, arm.m, b); got != want[i] {
 							failures = append(failures, fmt.Sprintf("the request of %s alone decides %v, want %v", b.Operation, got, want[i]))
 						}
 					}
 					for _, order := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
-						if got := decideInOrder(t, arm.m, bodies, order); !slices.Equal(got, want) {
+						if got := decideInOrder(t, arm.m, entry, order); !slices.Equal(got, want) {
 							failures = append(failures, fmt.Sprintf("the inputs built in the order %v decide %v, want %v", order, got, want))
 						}
 					}
@@ -186,21 +186,55 @@ func TestTheItemsOfABulkRequestDecideAlikeInAnyOrderAndBesideAPolicyThatCannotAp
 	known.checkListed(t, "order/")
 }
 
-// prepareInputs builds the inputs of bodies, the items of one bulk request of
-// m whose header X-H is x and which sends no header X-S.
-func prepareInputs(t *testing.T, m *Module, bodies []Body) []*Input {
+// The operations of one entry read the same operands through operators that
+// need other fields of them, and the other policy, which reads more fields than
+// either, applies to neither.
+func TestTheOperationsThatReadOneOperandDifferentlyDecideAlikeInAnyOrder(t *testing.T) {
+	const both, one = `{"a": ["x"], "b": ["x"]}`, `{"a": "x", "b": ["x", "y"]}`
+	for _, tc := range []struct{ name, read, write, resource string }{
+		{"IS SUBSET and CONTAINS ANY", "resource.a IS SUBSET resource.b", "resource.a CONTAINS ANY resource.b", both},
+		{"== and CONTAINS", "resource.a == resource.b", "resource.b CONTAINS 'x'", both},
+		{"IS NOT NULL and MATCH", "resource.a IS NOT NULL", "resource.a MATCH x*", one},
+		{"a path read lazily", "resource.b[0] IS NOT NULL", "resource.b[0] IN resource.b", one},
+	} {
+		for _, effect := range []string{"ALLOW", "DENY"} {
+			t.Run(effect+" on "+tc.name, func(t *testing.T) {
+				m := equivalenceModule(t, equivalenceSet("r", "operation == 'read'", effect, tc.read),
+					equivalenceSet("w", "operation == 'write'", effect, tc.write),
+					equivalenceSet("o", "operation == 'other'", effect, "resource.a MATCH x/* AND resource.a CONTAINS 'x' AND "+
+						"resource.b IS SUBSET resource.a AND resource.b[0] IS SUBSET resource.a"))
+				entry := equivalenceEntry(t, tc.resource, "read", "write")
+				want := []any{"permit", "permit"}
+				if effect == "DENY" {
+					want = []any{"deny", "deny"}
+				}
+				for _, order := range [][]int{{0, 1}, {1, 0}} {
+					if got := decideInOrder(t, m, entry, order); !slices.Equal(got, want) {
+						t.Errorf("read where %s and write where %s on %s: the inputs built in the order %v decide %v, want %v",
+							tc.read, tc.write, tc.resource, order, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// prepareInputs builds the inputs of the operations of e, the one entry of a
+// bulk request of m whose header X-H is x and which sends no header X-S.
+func prepareInputs(t *testing.T, m *Module, e Entry) []*Input {
 	t.Helper()
 	req := Request{Tenant: "t1", Headers: map[string]string{"x-h": "x"}}
 	SubjectOf(claimsOf(t, serviceClaims), false, DefaultSubjectRules).Apply(&req)
 	m.ResolveSubject(&req)
-	_, items, err := PrepareBulk(m.ForBodies(bodies), req, bodies)
+	entries := []Entry{e}
+	_, items, err := PrepareBulk(m.ForEntries(entries), req, entries)
 	if err != nil {
 		t.Fatalf("PrepareBulk: %v", err)
 	}
 	inputs := make([]*Input, len(items))
 	for i, item := range items {
 		if inputs[i], err = item.Input(); err != nil {
-			t.Fatalf("Input of %s: %v", bodies[i].Operation, err)
+			t.Fatalf("Input of %s: %v", e.Ops[i].Value(), err)
 		}
 	}
 	return inputs
@@ -244,6 +278,75 @@ func buildsOf(t *testing.T, m *Module, inputs []*Input) map[string]int {
 	return builds
 }
 
+func TestTheEntriesOfABulkRequestDecideByTheirOwnTypeAndOperation(t *testing.T) {
+	m := equivalenceModule(t, equivalenceSet("d", "resourceType MATCH d* AND operation == 'read'", "ALLOW", "resource.a == 'x'"),
+		equivalenceSet("r", "resourceType == 'read' AND operation == 'read'", "ALLOW", "operation == resourceType"))
+	entry := func(typ string) Entry {
+		e := equivalenceEntry(t, `{"a": "x"}`, "read")
+		e.Type = NewKey(typ)
+		return e
+	}
+	for _, tc := range []struct {
+		types []string
+		want  []any
+	}{
+		{[]string{"doc", "user"}, []any{"permit", "deny"}},
+		{[]string{"user", "doc"}, []any{"deny", "permit"}},
+		{[]string{"read", "doc"}, []any{"permit", "permit"}},
+	} {
+		t.Run(strings.Join(tc.types, " then "), func(t *testing.T) {
+			entries := []Entry{entry(tc.types[0]), entry(tc.types[1])}
+			_, items, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+			if err != nil {
+				t.Fatalf("PrepareBulk: %v", err)
+			}
+			for i, item := range items {
+				in, err := item.Input()
+				if err != nil {
+					t.Fatalf("Input of the entry of type %s: %v", tc.types[i], err)
+				}
+				if got := evalInput(t, m, in, "decision"); got != tc.want[i] {
+					t.Errorf("read of the type %s decides %v, want %v", tc.types[i], got, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestAListThatOneOperationLooksUpIsRefusedWhicheverOperationReadsItFirst(t *testing.T) {
+	m := equivalenceModule(t, equivalenceSet("r", "operation == 'read'", "ALLOW", "resource.a CONTAINS 'x'"),
+		equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.a IS SUBSET operation"))
+	for _, ops := range [][]string{{"read", "write"}, {"write", "read"}} {
+		entries := []Entry{equivalenceEntry(t, `{"a": `+crowdedOf(16, asItIs)+`}`, ops...)}
+		_, _, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+		var bad *badrequest.Error
+		if !errors.As(err, &bad) || !strings.HasPrefix(bad.Message, "bulk item 0: the value of resource.a,") {
+			t.Errorf("PrepareBulk of %v = %v, want a refusal of resource.a of bulk item 0", ops, err)
+		}
+	}
+}
+
+func TestTheOperationsThatReadOneOperandDifferentlyShareItsList(t *testing.T) {
+	m := equivalenceModule(t, equivalenceSet("r", "operation == 'read'", "ALLOW", "resource.a CONTAINS 'x'"),
+		equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.a CONTAINS 'x' AND resource.a MATCH x*"))
+	entries := []Entry{equivalenceEntry(t, `{"a": ["x", "y"]}`, "read", "write")}
+	_, items, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+	if err != nil {
+		t.Fatalf("PrepareBulk: %v", err)
+	}
+	var lists []*list
+	for i, item := range items {
+		in, err := item.Input()
+		if err != nil {
+			t.Fatalf("Input of item %d: %v", i, err)
+		}
+		lists = append(lists, in.Records["resource.a"].List)
+	}
+	if lists[0] == nil || lists[0] != lists[1] {
+		t.Errorf("lists of resource.a = %p and %p, want one list", lists[0], lists[1])
+	}
+}
+
 func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 	known := loadKnownFailures(t, "bulk-equivalence")
 	every := equivalenceSet("s", "true", "ALLOW", "resource IS NOT NULL AND resource.a == subject.f")
@@ -264,6 +367,8 @@ func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 			[]string{every, equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.b == 'x'")}, []string{whole, a, f}},
 		{"the resource type", `{"a": ["x"]}`,
 			[]string{equivalenceSet("s", "true", "ALLOW", "resource.a CONTAINS resourceType")}, []string{typ, a}},
+		{"the resource type as a list", `{"a": ["x"]}`,
+			[]string{equivalenceSet("s", "true", "ALLOW", "resource.a CONTAINS ANY resourceType")}, []string{typ, a}},
 		{"a header beside a value one operation refuses", `{"a": ["x"]}`,
 			[]string{equivalenceSet("s", "true", "ALLOW", "subject.header CONTAINS resource.a"),
 				equivalenceSet("w", "operation == 'write'", "ALLOW", "subject.spellings IS SUBSET resource.a"),
@@ -272,7 +377,7 @@ func TestTheOperationsOfOneEntryBuildEachRecordOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := equivalenceModule(t, tc.sets...)
-			got := buildsOf(t, m, prepareInputs(t, m, equivalenceBodies(t, tc.resource, "read", "write", "list", "delete")))
+			got := buildsOf(t, m, prepareInputs(t, m, equivalenceEntry(t, tc.resource, "read", "write", "list", "delete")))
 			var failures []string
 			for _, key := range tc.operands {
 				if got[key] != 1 {
@@ -296,7 +401,7 @@ func TestTheOperationsThatDoNotReadARefusedValueShareTheRecordsAndThePassesOfThe
 	m := equivalenceModule(t, equivalenceSet("s", "true", "ALLOW", "subject.header CONTAINS resource.a"),
 		equivalenceSet("w", "operation == 'write'", "ALLOW", "subject.spellings IS SUBSET resource.a"),
 		equivalenceSet("o", "operation != 'write'", "ALLOW", "subject.spellings CONTAINS resource.a"))
-	in := prepareInputs(t, m, equivalenceBodies(t, `{"a": ["x"]}`, "read", "write", "list"))
+	in := prepareInputs(t, m, equivalenceEntry(t, `{"a": ["x"]}`, "read", "write", "list"))
 	read, write, list := in[0], in[1], in[2]
 	if len(read.failed) != 0 || !slices.Equal(write.failed, []string{"subject.spellings"}) {
 		t.Fatalf("failed sources of read = %q and of write = %q, want none and subject.spellings", read.failed, write.failed)
@@ -321,10 +426,10 @@ func TestTheOperationsThatDoNotReadARefusedValueShareTheRecordsAndThePassesOfThe
 func TestAPathReadLazilyBuildsTheSameRecordBesideAPolicyThatCannotApply(t *testing.T) {
 	set := equivalenceSet("s", "operation == 'read'", "ALLOW", "resource.a[0] CONTAINS 'x'")
 	other := equivalenceSet("o", "operation == 'write'", "ALLOW", "resource.a[0] IS SUBSET resource.b[0]")
-	body := equivalenceBodies(t, `{"a": [["x", "y"]], "b": [["x"]]}`, "read")[0]
+	body := equivalenceEntry(t, `{"a": [["x", "y"]], "b": [["x"]]}`, "read").Body(0)
 	recordsOf := func(sets ...string) []string {
 		m := equivalenceModule(t, sets...)
-		view := m.ForBodies([]Body{body})
+		view := m.ForBody(body)
 		req := Request{Body: body, Values: map[string]Resolved{}}
 		view.Resolve(body, req.Values)
 		in, err := Project(view, req)
@@ -335,8 +440,10 @@ func TestAPathReadLazilyBuildsTheSameRecordBesideAPolicyThatCannotApply(t *testi
 			t.Fatalf("decision = %v, want permit", got)
 		}
 		var out []string
-		for k := range in.paths.m {
-			out = append(out, fmt.Sprintf("%s with the fields %b", k.path, k.read))
+		for r := range in.view.records {
+			if r.Path != "" {
+				out = append(out, fmt.Sprintf("%s with the fields %b", r.ID, r.read))
+			}
 		}
 		slices.Sort(out)
 		return out
@@ -388,7 +495,7 @@ func TestARecordThatDoesNotFitIsNotKeptByTheRequest(t *testing.T) {
 	if refusedFree != cost-1 {
 		t.Errorf("%d bytes are free after the refused record, want %d, the room it did not fit in", refusedFree, cost-1)
 	}
-	if empty := termCost(record(&Ref{}, Resolved{State: spectables.StateError}).term(nil)); refusedCost != empty {
+	if empty := termCost(record(Read{Ref: &Ref{}}, Resolved{State: spectables.StateError}).term(nil)); refusedCost != empty {
 		t.Errorf("the request keeps a record of %d bytes for the refused one of %d, want the empty record of %d", refusedCost, cost, empty)
 	}
 }

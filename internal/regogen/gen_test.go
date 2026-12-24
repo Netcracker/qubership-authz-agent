@@ -4187,7 +4187,7 @@ func TestALazyPathRecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	i := slices.IndexFunc(m.Refs, func(r *Ref) bool { return r.Path != "" })
+	i := slices.IndexFunc(m.Refs, func(r Read) bool { return r.Path != "" })
 	if i < 0 {
 		t.Fatalf("the module reads no lazy path:\n%s", m.Text)
 	}
@@ -4476,8 +4476,8 @@ func TestASubjectGroupReadsTheFieldsItsRecordsHold(t *testing.T) {
 				Values: map[string]Resolved{`["subj","permissions"]`: v}}
 			got := EvalGroups(m, mustProject(t, m, req))
 			whole := mustProject(t, m, req)
-			r := m.Refs[slices.IndexFunc(m.Refs, func(r *Ref) bool { return r.ID == "subject.permissions" })]
-			whole.Records[r.ID] = record(&Ref{Kind: r.Kind}, v)
+			r := m.Refs[slices.IndexFunc(m.Refs, func(r Read) bool { return r.ID == "subject.permissions" })]
+			whole.Records[r.ID] = record((&Ref{Kind: r.Kind}).whole(), v)
 			if want := EvalGroups(m, whole); !slices.Equal(got, want) {
 				t.Errorf("%s with subject.permissions = %s: groups %v, from records of every field %v", condition,
 					value, got, want)

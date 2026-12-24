@@ -54,7 +54,7 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 		return deny, nil
 	}
 	body := regogen.Body{Operation: op, ResourceType: req.ResourceType}
-	m := s.Filter.ForBodies([]regogen.Body{body})
+	m := s.Filter.ForBody(body)
 	in, _, ctx := r.prepare(ctx, m, req.Subject, subj)
 	if m.Iterates {
 		in.LoadScope = func() *regogen.Scope {

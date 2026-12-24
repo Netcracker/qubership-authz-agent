@@ -27,8 +27,6 @@ import (
 // value the request sent, so an operation that is a number or absent reaches
 // the module as that number or as null.
 type Body struct {
-	// BulkItem identifies the source entry before an operation list is expanded.
-	BulkItem     *int
 	Operation    jsonvalue.Value
 	ResourceType jsonvalue.Value
 	// Resource is the member resource; HasResource tells a body without
@@ -43,9 +41,9 @@ type Body struct {
 // that ends in a dot. A path of kind res:jsonpath without that dot is read
 // lazily, and Resolve leaves it out.
 func (m *Module) Resolve(b Body, values map[string]Resolved) {
-	for _, r := range m.ForBodies([]Body{b}).Refs {
-		if resourceOperand(r) {
-			values[r.Key] = b.resolve(r)
+	for _, r := range m.ForBody(b).Refs {
+		if resourceOperand(r.Ref) {
+			values[r.Key] = b.resolve(r.Ref)
 		}
 	}
 }

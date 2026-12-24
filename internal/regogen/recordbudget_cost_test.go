@@ -31,23 +31,23 @@ import (
 func TestAnAnswerWithNoBudgetSkipsTheRecordBuild(t *testing.T) {
 	const pip = "subject.g"
 	q := ast.MustParseTerm(`{"pip":"subject.g"}`)
-	r := &Ref{read: fieldsKnown | fieldBit(fieldList)}
+	r := Read{Ref: &Ref{ID: pip}, read: fieldsKnown | fieldBit(fieldList)}
 	l := make([]jsonvalue.Value, 256)
 	for i := range l {
 		l[i] = fmt.Sprint(i)
 	}
 	v := Resolved{State: "VALUE", Value: l, PIPList: true}
-	resolve := func() (Resolved, error) { return v, nil }
+	resolve := func(Read) (Resolved, error) { return v, nil }
 	cost := recordCost(record(r, v))
 	allocations := func(bytes int) float64 {
 		return testing.AllocsPerRun(3, func() {
-			in := &Input{records: &records{}}
+			in := &Input{records: &records{}, refs: []Read{r}, module: &Module{network: map[string]*Ref{pip: r.Ref}}}
 			ctx := in.Context(regobuiltins.WithCalls(t.Context()))
 			left, _ := regobuiltins.RemainingAnswerBudget(ctx)
 			if !regobuiltins.Charge(ctx, left-bytes) {
 				t.Fatal("failed to set remaining bytes")
 			}
-			_, err := answerRecord(rego.BuiltinContext{Context: ctx}, PIPRecordDecl.Name, q, entAnswer(200, "[]"), ast.ObjectTerm(), r, resolve)
+			_, err := answerRecord(rego.BuiltinContext{Context: ctx}, PIPRecordDecl.Name, q, entAnswer(200, "[]"), ast.StringTerm(pip), resolve)
 			if err != nil {
 				t.Fatal(err)
 			}

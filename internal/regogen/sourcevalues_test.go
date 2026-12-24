@@ -82,7 +82,7 @@ func TestARecordStopsAtTheFirstDistinctElementPastTheLimit(t *testing.T) {
 						}
 					}
 					var why string
-					sourceRecord(&Ref{}, got, func() {}, func(r refusal) { why = r.reason })
+					sourceRecord((&Ref{}).whole(), got, func() {}, func(r refusal) { why = r.reason })
 					if why != regobuiltins.RefusedTooBigValue {
 						t.Errorf("reason = %q, want too_big_value", why)
 					}

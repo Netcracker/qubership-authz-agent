@@ -37,7 +37,7 @@ func TestALocalPIPGivesOnlyTheClassesOfItsKind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Generate: %v", err)
 		}
-		i := slices.IndexFunc(m.Refs, func(r *Ref) bool { return r.Key == `["subj","p"]` })
+		i := slices.IndexFunc(m.Refs, func(r Read) bool { return r.Key == `["subj","p"]` })
 		if i < 0 {
 			t.Fatalf("the module has no reference of subject.p")
 		}

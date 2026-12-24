@@ -63,22 +63,11 @@ func NewSubject(tenant string, headers map[string][]string, payload any) (Subjec
 		RequestID: legacy.Header(headers, "X-Request-Id")}, nil
 }
 
-// NewRequest is the check request of sub with one item per resource: the
-// type and the operation as the text [legacy.Resource] holds, and the
-// resource as the request wrote it, absent where the request left it out.
-func NewRequest(sub Subject, resources []legacy.Resource) Request {
-	req := Request{Subject: sub, Items: make([]regogen.Body, 0, len(resources))}
-	for _, r := range resources {
-		req.Items = append(req.Items, body(r))
-	}
-	return req
-}
-
 // NewFilterRequest is the check/filter request of sub for the resource type
-// and the operation of r as the query sent them, an empty operation as none.
-func NewFilterRequest(sub Subject, r legacy.Resource) FilterRequest {
-	req := FilterRequest{Subject: sub, ResourceType: r.ResourceType}
-	if op := r.Operation; op != "" {
+// and the operation of q as the query sent them, an empty operation as none.
+func NewFilterRequest(sub Subject, q legacy.FilterQuery) FilterRequest {
+	req := FilterRequest{Subject: sub, ResourceType: q.ResourceType}
+	if op := q.Operation; op != "" {
 		req.Operation = &op
 	}
 	return req
@@ -100,13 +89,6 @@ func claimsOf(payload any) (*jsonvalue.Object, error) {
 		claims = jsonvalue.NewObject()
 	}
 	return claims, nil
-}
-
-// body is the item of one resource. The resource is the one r carries,
-// which the operations of a bulk/operations item share.
-func body(r legacy.Resource) regogen.Body {
-	return regogen.Body{BulkItem: r.BulkItem, Resource: r.Resource, HasResource: len(r.RawResource) > 0,
-		ResourceType: r.ResourceType, Operation: r.Operation}
 }
 
 // subjectOf is the subject that the claims of sub name.

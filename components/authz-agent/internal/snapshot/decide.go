@@ -30,11 +30,23 @@ import (
 	"authz-agent/internal/regogen"
 )
 
-// Request is one check request: the [Subject] and one item per resource
-// and operation, in the order of the answers.
+// Request is one check request: the [Subject] and the entries it asks about.
+// Each operation of an entry is an item with an answer of its own.
 type Request struct {
 	Subject
-	Items []regogen.Body
+	Entries []regogen.Entry
+	// Bulk is set for a request of a bulk route, whose refusals name the
+	// entry they refuse. Any other request has one entry with one operation.
+	Bulk bool
+}
+
+// Items returns the number of answers to req.
+func (req Request) Items() int {
+	n := 0
+	for _, e := range req.Entries {
+		n += len(e.Ops)
+	}
+	return n
 }
 
 // Result is the answer for one item. Reason says why an item is denied.
@@ -60,16 +72,17 @@ const (
 	ReasonUnknown = "PIP resolution failed"
 )
 
-// Decide answers each item of req with the snapshot of req.Tenant. A
-// subject whose roles the agent refuses, and then a tenant without a
-// snapshot, deny every item. A GENERAL or FILTERED PIP the
-// items read is called once per distinct request across all items. The
-// error is not a denial. An error that wraps a badrequest.Error fails the
+// Decide answers each item of req with the snapshot of req.Tenant, in the order
+// of the entries and of the operations of each. A subject whose roles the agent
+// refuses, and then a tenant without a snapshot, deny every item. A GENERAL or
+// FILTERED PIP the items read is called once per distinct request across all
+// items. The error is not a denial. An error that wraps a badrequest.Error fails the
 // whole request because a value the request carries, of the subject or of
 // one item, is too big to compare. Any other error is a failure of the
 // agent: a defect of the projection or the evaluation.
 func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
-	out := make([]Result, len(req.Items))
+	n := req.Items()
+	out := make([]Result, n)
 	subj := subjectOf(req.Subject)
 	if subj.RolesRefused {
 		for i := range out {
@@ -84,7 +97,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		}
 		return out, nil
 	}
-	m := s.Module.ForBodies(req.Items)
+	m := s.Module.ForEntries(req.Entries)
 	base, unread, ctx := r.prepare(ctx, m, req.Subject, subj)
 	if m.Iterates {
 		base.LoadScope = func() *regogen.Scope {
@@ -97,9 +110,9 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 	}
 	var single *regogen.Input
 	var items []*regogen.PreparedItem
-	if len(req.Items) == 1 && req.Items[0].BulkItem == nil {
+	if !req.Bulk && n == 1 {
 		one := base
-		one.Body = req.Items[0]
+		one.Body = req.Entries[0].Body(0)
 		one.Values = maps.Clone(base.Values)
 		m.Resolve(one.Body, one.Values)
 		in, err := regogen.Project(m, one)
@@ -107,8 +120,8 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 			return nil, fmt.Errorf("tenant %s: project the request: %w", req.Tenant, err)
 		}
 		single = in
-	} else if len(req.Items) > 0 {
-		bulk, prepared, err := regogen.PrepareBulk(m, base, req.Items)
+	} else if n > 0 {
+		bulk, prepared, err := regogen.PrepareBulk(m, base, req.Entries)
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: project the bulk request: %w", req.Tenant, err)
 		}
@@ -117,9 +130,9 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		}
 		items = prepared
 	}
-	errs := make([]error, len(req.Items))
-	unknown := make([]bool, len(req.Items))
-	failures := make([][]string, len(req.Items))
+	errs := make([]error, n)
+	unknown := make([]bool, n)
+	failures := make([][]string, n)
 	evaluate := func(ctx context.Context, i int) {
 		in := single
 		if items != nil {
@@ -134,8 +147,8 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 			failures[i] = in.FailedSources()
 		}
 	}
-	if len(req.Items) <= 1 || r.cfg.BulkWorkers <= 1 {
-		for i := range req.Items {
+	if n <= 1 || r.cfg.BulkWorkers <= 1 {
+		for i := range n {
 			evaluate(ctx, i)
 		}
 	} else {
@@ -150,7 +163,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 		next := make(chan int)
 		var wg sync.WaitGroup
 		var panicked atomic.Pointer[panics.Recovered]
-		for range min(r.cfg.BulkWorkers, len(req.Items)) {
+		for range min(r.cfg.BulkWorkers, n) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -168,7 +181,7 @@ func (r *Registry) Decide(ctx context.Context, req Request) ([]Result, error) {
 				}
 			}()
 		}
-		for i := range req.Items {
+		for i := range n {
 			next <- i
 		}
 		close(next)

@@ -182,10 +182,16 @@ func readDocAs(t *testing.T, sub, tenant, a string, items int) Request {
 	}
 	req := Request{Subject: Subject{Tenant: tenant, Claims: claims.(*jsonvalue.Object), Headers: map[string]string{}}}
 	for range items {
-		req.Items = append(req.Items, regogen.Body{Operation: "read", ResourceType: "doc",
-			Resource: mustObject(t, `{"a": "`+a+`"}`), HasResource: true})
+		req.Entries = append(req.Entries, readEntry(t, `{"a": "`+a+`"}`))
 	}
 	return req
+}
+
+// readEntry asks to read the doc res.
+func readEntry(t *testing.T, res string) regogen.Entry {
+	t.Helper()
+	return regogen.Entry{Resource: mustObject(t, res), HasResource: true, Type: regogen.NewKey("doc"),
+		Ops: []*regogen.Key{regogen.NewKey("read")}}
 }
 
 func mustObject(t *testing.T, s string) jsonvalue.Value {
@@ -331,12 +337,10 @@ func TestItemsThatShareAResourceAreDecidedOnIt(t *testing.T) {
 		{"a list", `[{"secret": 1}]`, `[{}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := readDoc(t, "a", "x", 9)
-			shared := mustObject(t, tc.shared)
-			for i := range req.Items {
-				req.Items[i].Resource = shared
-			}
-			req.Items[4].Resource = mustObject(t, tc.own)
+			req := readDoc(t, "a", "", 0)
+			shared := readEntry(t, tc.shared)
+			shared.Ops = slices.Repeat(shared.Ops, 4)
+			req.Entries = []regogen.Entry{shared, readEntry(t, tc.own), shared}
 			got := decide(t, r, req)
 			for i := range got {
 				if i != 4 && got[i] != (Result{Allowed: true}) {
@@ -368,7 +372,7 @@ func TestADenyOverASelectionTooLargeDenies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := readDoc(t, "a", "x", 1)
-			req.Items[0].Resource = mustObject(t, tc.resource)
+			req.Entries[0].Resource = mustObject(t, tc.resource)
 			if got := decide(t, r, req); got[0] != tc.want {
 				t.Errorf("Decide(resource %.40s) = %+v, want %+v", tc.resource, got[0], tc.want)
 			}
@@ -1033,7 +1037,7 @@ func TestTheItemsOfABulkRequestDeniedOnAFailedPIPShareOneReason(t *testing.T) {
 			load(t, r, pip("subject.f")+","+pip("subject.s"),
 				set("a", "resource.a == '1' AND subject.f == 'x' OR resource.a == '2' AND subject.s == 'x'"))
 			req := readDoc(t, "a", "1", 1)
-			req.Items = append(req.Items, readDoc(t, "a", "2", 1).Items...)
+			req.Entries = append(req.Entries, readEntry(t, `{"a": "2"}`))
 
 			got := namedSources(decide(t, r, req))
 
@@ -1609,7 +1613,7 @@ func TestAFailedValueDeniesUnlessAKnownOperandSettlesIt(t *testing.T) {
 			r := pipRegistry(t)
 			load(t, r, generalPIP(srv.URL, ""), besideAllow("DENY_OVERRIDES", "true", "true", "ALLOW", tc.condition))
 			req := readDoc(t, "a", "x", 1)
-			req.Items[0].Resource = mustObject(t, `{"a": "x", "b": "yes"}`)
+			req.Entries[0].Resource = mustObject(t, `{"a": "x", "b": "yes"}`)
 			if got := namedSources(decide(t, r, req)); got[0] != tc.want {
 				t.Errorf("Decide(%s, PIP status %d) = %+v, want %+v", tc.condition, tc.status, got[0], tc.want)
 			}
@@ -1662,8 +1666,7 @@ func TestAFailedPIPDeniesOnlyTheItemWhoseConditionDependsOnIt(t *testing.T) {
 	load(t, r, generalPIP(srv.URL, ""), besideAllow("DENY_OVERRIDES", "true", "true", "ALLOW",
 		"resource.a == 'x' OR subject.g == 'y'"))
 	req := readDoc(t, "a", "x", 1)
-	req.Items = append(req.Items, regogen.Body{Operation: "read", ResourceType: "doc",
-		Resource: mustObject(t, `{"a": "z"}`), HasResource: true})
+	req.Entries = append(req.Entries, readEntry(t, `{"a": "z"}`))
 	got := namedSources(decide(t, r, req))
 	want := []Result{{Allowed: true}, {Reason: "PIP resolution failed: subject.g"}}
 	if !slices.Equal(got, want) {
@@ -1762,8 +1765,7 @@ func TestAMappedPermissionTooBigToCompareFailsItsSource(t *testing.T) {
 			req := readDoc(t, "a", "", 0)
 			// the first is allowed by the permissions alone, the second by its b alone
 			for _, res := range []string{`{"a": [0], "b": "n"}`, `{"a": [], "b": "y"}`} {
-				req.Items = append(req.Items, regogen.Body{Operation: "read", ResourceType: "doc",
-					Resource: mustObject(t, res), HasResource: true})
+				req.Entries = append(req.Entries, readEntry(t, res))
 			}
 			if got := decide(t, r, req); !slices.Equal(got, tc.want) {
 				t.Errorf("Decide = %+v, want %+v", got, tc.want)

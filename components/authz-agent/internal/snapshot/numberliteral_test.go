@@ -66,7 +66,7 @@ func TestANumberLiteralWithLeadingZerosIsComparedByItsValue(t *testing.T) {
 		t.Run(tc.condition+" of "+tc.a, func(t *testing.T) {
 			src := &bulkSources{}
 			r := bulkRegistry(t, src, 1, "", set("a", tc.condition))
-			got := decideResources(t, r, src, checkAlone(t, bulkElement{`"doc"`, `"read"`, `{"a":` + tc.a + `}`}))
+			got := decideAs(t, r, src, checkAlone(t, bulkElement{`"doc"`, `"read"`, `{"a":` + tc.a + `}`}))
 			if allowed := got.results[0].Allowed; allowed != tc.want {
 				t.Errorf("Allowed = %t, want %t", allowed, tc.want)
 			}

@@ -39,7 +39,7 @@ func decideOverSource(t *testing.T, condition, answer, row string) (allowed bool
 	load(t, r, `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "`+srv.URL+`", "httpMethod": "GET"}`,
 		set("a", condition))
 	req := readDoc(t, "a", "", 0)
-	req.Items = []regogen.Body{{Operation: "read", ResourceType: "doc", Resource: mustObject(t, row), HasResource: true}}
+	req.Entries = []regogen.Entry{readEntry(t, row)}
 	allowed = decide(t, r, req)[0].Allowed
 	return allowed, n.Load()
 }

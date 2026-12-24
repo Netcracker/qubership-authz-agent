@@ -61,13 +61,11 @@ type Ref struct {
 	// subject.entitledResources, which come from a network call, and a
 	// lazily read resource path ([Ref.Path]).
 	Network bool
-	// Segments is set when a MATCH guard reads the path segments of the value.
-	Segments bool
 	// Pass is set for a value an iterate's pass binds: its record is in each
 	// pass of input.scope_passes, not in the input itself.
 	Pass bool
 	// Path is the resource path of a reference read lazily, with Network
-	// set: nc.resource_path(Path, read) returns its record.
+	// set: nc.resource_path(ID) returns its record.
 	Path string
 	// pip is the declaration of a GENERAL or FILTERED PIP, whose record the
 	// function pip_<Var> of the module returns, pipPath the path [pipPath]
@@ -75,9 +73,6 @@ type Ref struct {
 	pip     *policyir.PIP
 	pipPath string
 	plan    *callPlan
-	// itemCall is set where nc.pip.record builds the record of a PIP whose
-	// call reads the resource ([pipReadsItem]) from its options.
-	itemCall bool
 	// ent is the operand of subject.entitledResources whose record the
 	// function ent_<Var> of the module returns.
 	ent *policyir.Entitled
@@ -100,6 +95,44 @@ type Ref struct {
 	dotState spectables.State
 }
 
+// Read is an operand and the fields of its record that the comparisons a
+// request may reach read. Requests that read other fields share the Ref.
+type Read struct {
+	*Ref
+	read fieldSet
+}
+
+// whole returns the read of every field the module reads of r.
+func (r *Ref) whole() Read { return Read{r, r.read} }
+
+// emit returns the fields of the record that the input carries.
+func (r Read) emit() fieldSet {
+	if r.read == r.Ref.read {
+		return r.Ref.emit
+	}
+	return r.Ref.emit & r.read
+}
+
+// reads reports whether the module reads one of the fields fs of r's record,
+// and is true for a reference the generator did not create.
+func (r Read) reads(fs ...string) bool { return r.read.has(fs...) }
+
+// parts are the parts of the legacyvalue record of a list that the fields
+// the module reads of r come from.
+func (r Read) parts() legacyvalue.Parts {
+	if r.read&fieldsKnown == 0 {
+		return legacyvalue.AllParts
+	}
+	var p legacyvalue.Parts
+	if r.reads(fieldTextKey) {
+		p |= legacyvalue.PartKey
+	}
+	if r.reads(fieldElementKeys, fieldElementStringKeys) {
+		p |= legacyvalue.PartKeys
+	}
+	return p
+}
+
 // litVal is a literal operand with its record.
 type litVal struct {
 	kind  spectables.Kind
@@ -120,12 +153,11 @@ type litVal struct {
 // side is one operand of a comparison: a literal, a pattern, a reference, or a
 // value the generator knows to be in one state.
 type side struct {
-	read     fieldSet
-	segments bool
-	kind     spectables.Kind
-	lit      *litVal
-	pattern  string
-	ref      *Ref
+	read    fieldSet
+	kind    spectables.Kind
+	lit     *litVal
+	pattern string
+	ref     *Ref
 	// fixed is the only state the operand can be in at this leaf, when the
 	// generator knows it: subject.permissionScope outside a pass of iterate.
 	fixed spectables.State

@@ -15,7 +15,6 @@
 package regogen
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -33,7 +32,7 @@ import (
 // module, ent_<Var>, whose value is the operand's record; a clause that reads
 // the operand binds the record from it, as it does for a GENERAL PIP:
 //
-//	ent_<Var> := nc.ent.record(q, pip_send(q), {...}) if q := input.pip_requests[<ID>]
+//	ent_<Var> := nc.ent.record(q, pip_send(q), <ID>) if q := input.pip_requests[<ID>]
 //
 // Go builds q before the query ([entCall]): the GET of the entitlements
 // service for the subject, or {"state": "ERROR", "pip": "subject.entitledResources"}
@@ -44,10 +43,8 @@ import (
 
 // entText returns the function of the entitlements operand of r.
 func entText(r *Ref) string {
-	as, _ := json.Marshal(r.ent.As)
-	return fmt.Sprintf("ent_%s := nc.ent.record(q, pip_send(q), {\"read\": %d, \"seg\": %t, "+
-		"\"jp\": null, \"type\": %s, \"as\": %s}) if q := input.%s[%s]\n\n", r.Var, r.read, r.Segments,
-		lit(r.ent.ResourceType), as, memberPIPRequests, lit(r.ID))
+	return fmt.Sprintf("ent_%s := nc.ent.record(q, pip_send(q), %s) if q := input.%s[%s]\n\n", r.Var,
+		lit(r.ID), memberPIPRequests, lit(r.ID))
 }
 
 // entitlementsPIP is the name a failed call of the entitlements service
@@ -66,34 +63,15 @@ func entCall(req *Request) *ast.Term {
 var EntRecordDecl = &ast.Builtin{
 	Name: "nc.ent.record",
 	Decl: types.NewFunction(types.Args(
-		types.Named("q", types.A), types.Named("response", types.A), types.Named("opts", types.A)),
+		types.Named("q", types.A), types.Named("response", types.A), types.Named("id", types.S)),
 		types.Named("record", types.NewObject(nil, types.NewDynamicProperty(types.S, types.A)))),
 }
 
 func entRecordFunction() func(*rego.Rego) {
 	return rego.Function3(&rego.Function{Name: EntRecordDecl.Name, Decl: EntRecordDecl.Decl},
-		func(bctx rego.BuiltinContext, q, resp, opts *ast.Term) (*ast.Term, error) {
-			r, _, err := pipOptions(opts)
-			if err != nil {
-				return nil, err
-			}
-			o := opts.Value.(ast.Object)
-			typ, ok := o.Get(ast.StringTerm("type")).Value.(ast.String)
-			if !ok {
-				return nil, fmt.Errorf("nc.ent.record: the type in %v is not a string", opts)
-			}
-			var as []string
-			if err := ast.As(o.Get(ast.StringTerm("as")).Value, &as); err != nil {
-				return nil, fmt.Errorf("nc.ent.record: the names in %v: %w", opts, err)
-			}
-			if st, ok, err := callState(q); err != nil {
-				return nil, fmt.Errorf("nc.ent.record: %w", err)
-			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(nil), nil
-			}
-			r.Key = specKey("ent", string(typ), as)
-			return answerRecord(bctx, EntRecordDecl.Name, q, resp, opts, r, func() (Resolved, error) {
-				return entResolve(bctx, resp, string(typ), as), nil
+		func(bctx rego.BuiltinContext, q, resp, id *ast.Term) (*ast.Term, error) {
+			return answerRecord(bctx, EntRecordDecl.Name, q, resp, id, func(r Read) (Resolved, error) {
+				return entResolve(bctx, resp, r.ent.ResourceType, r.ent.As), nil
 			})
 		})
 }

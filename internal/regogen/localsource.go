@@ -51,7 +51,7 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 		}
 		if src.fallback.State == spectables.StateValue {
 			ref := &Ref{read: fieldsKnown | fieldBit(fieldSubsetLeft)}
-			if rec := record(ref, src.fallback); rec.TooBig {
+			if rec := record(ref.whole(), src.fallback); rec.TooBig {
 				src.refusal = rec.refusal().reason
 				if src.failsWithoutLookup() {
 					src.fallback = Resolved{State: spectables.StateError}

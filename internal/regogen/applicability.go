@@ -48,7 +48,7 @@ func (k readKey) matches(b readKey) bool {
 	return (!k.typ.set || k.typ == b.typ) && (!k.op.set || k.op == b.op)
 }
 
-func (g *guard) allows(b readKey, e *groupEval) bool {
+func (g *guard) allows(b readKey, e *guardEval) bool {
 	for ; g != nil; g = g.parent {
 		if !slices.ContainsFunc(g.alternatives, func(r restriction) bool {
 			return r.key.matches(b) && !slices.ContainsFunc(r.falseClauses, e.clauseHolds)
@@ -182,13 +182,8 @@ func (g *gen) under(parents []readSiteKey, c *policyir.Condition) []readSiteKey 
 
 type predicateID struct{ set, policy, rule string }
 
-type fieldsUsed struct {
-	read     fieldSet
-	segments bool
-}
-
 type reads struct {
-	fields         map[*Ref]fieldsUsed
+	fields         map[*Ref]fieldSet
 	refs           []*Ref
 	access         []string
 	placeholders   []string
@@ -225,13 +220,13 @@ func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 	for _, r := range m.Refs {
 		switch r.Kind {
 		case spectables.KindResourceType:
-			m.keyRefs[0] = r
+			m.keyRefs[0] = r.Ref
 		case spectables.KindOperation:
-			m.keyRefs[1] = r
+			m.keyRefs[1] = r.Ref
 		default:
 			continue
 		}
-		all.refs = append(all.refs, r)
+		all.refs = append(all.refs, r.Ref)
 	}
 	m.groupReads = map[string][]*reads{}
 	addGroups := func(dst *reads, owner groupOwner) {
@@ -247,14 +242,14 @@ func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 		addGroups(dst, groupOwner{condition: c})
 		for _, side := range g.operands[c] {
 			if dst.fields == nil {
-				dst.fields = map[*Ref]fieldsUsed{}
+				dst.fields = map[*Ref]fieldSet{}
 			}
 			r := side.ref
 			use, seen := dst.fields[r]
 			if !seen {
 				dst.refs = append(dst.refs, r)
 			}
-			dst.fields[r] = fieldsUsed{use.read | side.read, use.segments || side.segments}
+			dst.fields[r] = use | side.read
 		}
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
@@ -335,60 +330,83 @@ func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 	return idx
 }
 
-type requestKeys struct{ typ, op string }
-
-// evaluator binds the two slots of keyClauses once for all guards.
-// Keep the original spelling for comparisons that read the text.
-func (k requestKeys) evaluator(refs [2]*Ref) groupEval {
-	e := groupEval{recs: make([]Record, len(refs)), loaded: []int8{1, 1}}
-	for i, value := range [...]string{k.typ, k.op} {
-		if r := refs[i]; r != nil {
-			e.recs[i] = record(r, Resolved{State: spectables.StateValue, Value: value})
-		}
-	}
-	return e
-}
-
-// ForBodies selects the reads a request may need before it resolves the
-// subject. A bulk request shares the union. An item selects its own resource
-// reads again. Non-string keys keep the whole plan.
-func (m *Module) ForBodies(bodies []Body) *Module {
+// ForEntries selects the reads that the operations of entries may need, before
+// the subject is resolved. A bulk request resolves the subject for their union,
+// and [PrepareBulk] selects the reads of each operation again. A type or an
+// operation that is not a string keeps the whole module.
+//
+// Bulks prepared with the returned module share what it read of the types and
+// the operations, so they may not be prepared at the same time.
+func (m *Module) ForEntries(entries []Entry) *Module {
 	if m.index == nil {
 		return m
+	}
+	ks := newKeyReads(m.keyRefs)
+	var pairs []keyPair
+	for _, e := range entries {
+		typ := ks.of(0, e.Type)
+		for _, op := range e.Ops {
+			pairs = append(pairs, keyPair{typ, ks.of(1, op)})
+		}
+	}
+	view := m.forPairs(ks, pairs)
+	if view != m {
+		view.keys = ks
+	}
+	return view
+}
+
+// ForBody selects the reads that the request b alone may need, as
+// [Module.ForEntries] does for a bulk request.
+func (m *Module) ForBody(b Body) *Module {
+	if m.index == nil {
+		return m
+	}
+	ks := newKeyReads(m.keyRefs)
+	return m.forPair(ks, keyPair{ks.ofValue(0, b.ResourceType), ks.ofValue(1, b.Operation)})
+}
+
+// forPair is [Module.forPairs] of one pair, which has nothing left to select.
+func (m *Module) forPair(ks *keyReads, p keyPair) *Module {
+	if m.index == nil {
+		return m
+	}
+	view := m.forPairs(ks, []keyPair{p})
+	if view != m {
+		view.index = nil
+	}
+	return view
+}
+
+// forPairs returns m with the reads of the decisions of pairs alone, or m
+// itself where a type or an operation is not a string.
+func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
+	for _, p := range pairs {
+		if !p[0].text || !p[1].text {
+			return m
+		}
 	}
 	view := *m
 	if m.ix != nil {
 		view.selected = map[*reads]bool{}
 	}
-	view.Refs, view.placeholders, view.narrowed = nil, nil, nil
+	view.Refs, view.placeholders = nil, nil
 	view.Iterates, view.readsRoles = false, false
-	selected := map[*Ref]fieldsUsed{}
-
-	visited := map[requestKeys]bool{}
-	var queue []requestKeys
-	for _, b := range bodies {
-		typ, tok := b.ResourceType.(string)
-		op, ook := b.Operation.(string)
-		if !tok || !ook {
-			return m
-		}
-		queue = append(queue, requestKeys{typ, op})
-	}
-	for len(queue) > 0 {
-		raw := queue[0]
+	selected := map[*Ref]fieldSet{}
+	var refs []*Ref
+	visited := map[keyPair]bool{}
+	for queue := pairs; len(queue) > 0; {
+		p := queue[0]
 		queue = queue[1:]
-		if visited[raw] {
+		if visited[p] {
 			continue
 		}
-		visited[raw] = true
-		k := readKey{exact(raw.typ), exact(raw.op)}
-		var e groupEval
+		visited[p] = true
+		k := p.key()
+		e := ks.guards(p)
 		for _, key := range []readKey{{}, {typ: k.typ}, {op: k.op}, k} {
 			for filter, d := range m.index[key] {
-				if filter != nil && e.recs == nil {
-					e = raw.evaluator(m.keyRefs)
-				}
-				if !filter.allows(k, &e) {
+				if !filter.allows(k, e) {
 					continue
 				}
 				if view.selected != nil {
@@ -399,10 +417,9 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 				for _, r := range d.refs {
 					use, seen := selected[r]
 					if !seen {
-						view.Refs = append(view.Refs, r)
+						refs = append(refs, r)
 					}
-					fields := d.fields[r]
-					selected[r] = fieldsUsed{use.read | fields.read, use.segments || fields.segments}
+					selected[r] = use | d.fields[r]
 				}
 				for _, p := range d.placeholders {
 					if !slices.Contains(view.placeholders, p) {
@@ -410,36 +427,20 @@ func (m *Module) ForBodies(bodies []Body) *Module {
 					}
 				}
 				for _, op := range d.access {
-					queue = append(queue, requestKeys{raw.typ, op})
+					queue = append(queue, keyPair{p[0], ks.ofValue(1, op)})
 				}
 			}
 		}
 	}
-	for i, r := range view.Refs {
-		use := selected[r]
-		// The operation and resource type are always present. Other
-		// references need only the fields of applicable comparisons.
-		if use.read == 0 || use.read == r.read && use.segments == r.Segments {
-			continue
+	slices.SortFunc(refs, func(a, b *Ref) int { return a.order - b.order })
+	for _, r := range refs {
+		read := r.whole()
+		// The operation and the resource type stand in the index with no
+		// fields, since every request has both.
+		if use := selected[r]; use != 0 {
+			read.read = use
 		}
-		item := *r
-		item.read, item.Segments = use.read, use.segments
-		item.emit &= use.read | fieldsKnown
-		view.Refs[i] = &item
-		if r.Network {
-			if view.narrowed == nil {
-				view.narrowed = map[string]fieldSet{}
-			}
-			key := r.ID
-			if r.ent != nil {
-				key = r.Key
-			}
-			view.narrowed[key] = use.read
-		}
-	}
-	slices.SortFunc(view.Refs, func(a, b *Ref) int { return a.order - b.order })
-	if len(bodies) == 1 {
-		view.index = nil
+		view.Refs = append(view.Refs, read)
 	}
 	return &view
 }

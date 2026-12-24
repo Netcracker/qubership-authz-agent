@@ -38,7 +38,7 @@ import (
 // value is the PIP's record; a clause that reads the PIP binds the record
 // from it:
 //
-//	pip_<Var> := nc.pip.record(q, pip_send(q), {...}) if q := input.pip_requests[<ID>]
+//	pip_<Var> := nc.pip.record(q, pip_send(q), <ID>) if q := input.pip_requests[<ID>]
 //
 // Go builds q before the query: the request nc.http.send sends, or {"state":
 // <state>} where the agent makes no call, so the network is reached only from a
@@ -54,16 +54,8 @@ const pipSendText = "pip_send(q) := null if q." + queryState + "\n\npip_send(q) 
 
 // pipText returns the function of the PIP of r.
 func pipText(r *Ref) string {
-	jp := "null"
-	if r.pipPath != "" {
-		jp = lit(r.pipPath)
-	}
-	item := ""
-	if pipReadsItem(r.plan) {
-		item = ", \"item\": true"
-	}
-	return fmt.Sprintf("pip_%s := nc.pip.record(q, pip_send(q), {\"read\": %d, \"seg\": %t, \"jp\": %s%s}) "+
-		"if q := input.%s[%s]\n\n", r.Var, r.read, r.Segments, jp, item, memberPIPRequests, lit(r.ID))
+	return fmt.Sprintf("pip_%s := nc.pip.record(q, pip_send(q), %s) if q := input.%s[%s]\n\n", r.Var,
+		lit(r.ID), memberPIPRequests, lit(r.ID))
 }
 
 // pipPath returns the path nc.pip.record selects from the body of the
@@ -946,108 +938,62 @@ func jsonTerm(v jsonvalue.Value) *ast.Term {
 var PIPRecordDecl = &ast.Builtin{
 	Name: "nc.pip.record",
 	Decl: types.NewFunction(types.Args(
-		types.Named("q", types.A), types.Named("response", types.A), types.Named("opts", types.A)),
+		types.Named("q", types.A), types.Named("response", types.A), types.Named("id", types.S)),
 		types.Named("record", types.NewObject(nil, types.NewDynamicProperty(types.S, types.A)))),
 }
 
 func pipRecordFunction() func(*rego.Rego) {
 	return rego.Function3(&rego.Function{Name: PIPRecordDecl.Name, Decl: PIPRecordDecl.Decl},
-		func(bctx rego.BuiltinContext, q, resp, opts *ast.Term) (*ast.Term, error) {
-			r, jp, err := pipOptions(opts)
-			if err != nil {
-				return nil, err
-			}
-			if st, ok, err := callState(q); err != nil {
-				return nil, fmt.Errorf("nc.pip.record: %w", err)
-			} else if ok {
-				return sourceRecord(r, Resolved{State: st}, failedCall(bctx, q), func(refusal) {}).term(nil), nil
-			}
-			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, opts, r, func() (Resolved, error) {
-				return pipResolve(bctx, resp, jp)
+		func(bctx rego.BuiltinContext, q, resp, id *ast.Term) (*ast.Term, error) {
+			return answerRecord(bctx, PIPRecordDecl.Name, q, resp, id, func(r Read) (Resolved, error) {
+				return pipResolve(bctx, resp, r.pipPath)
 			})
 		})
 }
 
-// answerRecord returns the record for the value resolve reads from resp, the
-// answer to the call q, read with opts by the built-in fn. The record is
+// answerRecord returns the record of the operand id for the value resolve
+// reads from resp, the answer to the call q, by the built-in fn. The record is
 // kept for the input, and for an item of a bulk request shared with the
 // items whose calls get one answer ([records.answer]); it counts against the
 // memory of the decision request. Each item notes the failure of a shared
 // record for itself. A refusal counts once for each distinct call.
-func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, opts *ast.Term,
-	r *Ref, resolve func() (Resolved, error)) (*ast.Term, error) {
+func answerRecord(bctx rego.BuiltinContext, fn string, q, resp, id *ast.Term,
+	resolve func(Read) (Resolved, error)) (*ast.Term, error) {
+	in, r, err := operandOf(bctx, fn, id)
+	if err != nil {
+		return nil, err
+	}
+	if r.Ref == nil {
+		return nil, rego.NewHaltError(fmt.Errorf("%s(%v) of an operand the request does not read", fn, id))
+	}
 	failed := failedCall(bctx, q)
+	if st, ok, err := callState(q); err != nil {
+		return nil, fmt.Errorf("%s: %w", fn, err)
+	} else if ok {
+		return sourceRecord(r, Resolved{State: st}, failed, func(refusal) {}).term(nil), nil
+	}
 	var pip ast.String
 	if t := q.Get(ast.StringTerm("pip")); t != nil {
 		pip, _ = t.Value.(ast.String)
 	}
-	in, _ := bctx.Context.Value(inputKey{}).(*Input)
-	if in != nil && in.module != nil && in.module.narrowed != nil {
-		key := r.Key
-		if key == "" {
-			key = string(pip)
-		}
-		if fields, ok := in.module.narrowed[key]; ok {
-			r.read = fields
-		}
-	}
-	var rs *records
-	if in != nil {
-		rs = in.records
-	}
 	build := func(failed func(), refused func(refusal)) (Record, error) {
-		v, err := resolve()
+		v, err := resolve(r)
 		if err != nil {
-			var empty Record
-			return empty, err
+			return Record{}, err
 		}
-		if rs != nil && cannotFitRecord(bctx.Context, r, v) {
+		if cannotFitRecord(bctx.Context, r, v) {
 			refused(refusal{reason: regobuiltins.RefusedTooBigRecord})
 			failed()
 			return record(r, Resolved{State: spectables.StateError}), nil
 		}
 		return sourceRecord(r, v, failed, refused), nil
 	}
-	if rs == nil {
-		rec, err := build(failed, func(r refusal) { r.note(bctx.Context, string(pip)) })
-		if err != nil {
-			return nil, err
-		}
-		return rec.term(nil), nil
-	}
-	key, body := recordKey(fn, resp, opts)
-	if in.module != nil && in.module.narrowed != nil {
-		key += fmt.Sprintf("/%d", r.read)
-	}
-	return rs.answer(bctx.Context, key, regobuiltins.CallKey(bctx.Context, q), body, string(pip), failed, build)
+	key, body := recordKey(fn, resp, r)
+	return in.records.answer(bctx.Context, key, regobuiltins.CallKey(bctx.Context, q), body, string(pip), failed, build)
 }
 
-// pipOptions reads the options of nc.pip.record: the fields read and seg of
-// the reference whose record it builds, jp, the path of [pipPath] or null, and
-// item where the call reads the resource.
-func pipOptions(opts *ast.Term) (*Ref, string, error) {
-	o, ok := opts.Value.(ast.Object)
-	if !ok {
-		return nil, "", fmt.Errorf("nc.pip.record: the options %v are not an object", opts)
-	}
-	r := &Ref{}
-	if n, ok := o.Get(ast.StringTerm("read")).Value.(ast.Number); ok {
-		i, ok := n.Int64()
-		if !ok {
-			return nil, "", fmt.Errorf("nc.pip.record: read %v is not an integer", n)
-		}
-		r.read = fieldSet(i)
-	}
-	if b, ok := o.Get(ast.StringTerm("seg")).Value.(ast.Boolean); ok {
-		r.Segments = bool(b)
-	}
-	r.itemCall = o.Get(ast.StringTerm("item")) != nil
-	jp, _ := o.Get(ast.StringTerm("jp")).Value.(ast.String)
-	return r, string(jp), nil
-}
-
-// replyPath uses the path the module compiled at load. A stand-alone
-// call of the built-in has no module and carries the path in its options.
+// replyPath returns the path jp as the module compiled it at load, and compiles
+// it where the evaluation has no module.
 func replyPath(bctx rego.BuiltinContext, jp string) (*jsonpath.Path, error) {
 	if bctx.Context != nil {
 		if in, ok := bctx.Context.Value(inputKey{}).(*Input); ok && in.module != nil {

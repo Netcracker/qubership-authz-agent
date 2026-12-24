@@ -271,8 +271,8 @@ func answerBundle(b bundle, o options) ([]record, timings) {
 			}
 			t := time.Now()
 			res, err := decide(r, context.Background(), snapshot.Request{Subject: req.Subject,
-				Items: []regogen.Body{{Operation: op,
-					ResourceType: req.ResourceType, Resource: jsonvalue.NewObject(), HasResource: true}}})
+				Entries: []regogen.Entry{{Type: regogen.NewKey(req.ResourceType),
+					Ops: []*regogen.Key{regogen.NewKey(op)}, Resource: jsonvalue.NewObject(), HasResource: true}}})
 			tm.check += time.Since(t)
 			tm.checked++
 			switch {

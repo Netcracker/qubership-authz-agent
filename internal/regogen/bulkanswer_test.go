@@ -361,7 +361,7 @@ func (w warnCounter) Warnf(format string, _ ...any) {
 
 // TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body checks which
 // answers share a record by the identity of their body: an answer of status
-// 200 with a body that is not empty, for the same built-in and options.
+// 200 with a body that is not empty, for the same built-in and read.
 // Every other answer is keyed by its text, so equal answers share a record
 // and different ones do not.
 func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) {
@@ -372,47 +372,51 @@ func TestTheRecordOfAnAnswerIsKeyedByItsBodyOnlyForAStatus200Body(t *testing.T) 
 		return ast.NewTerm(o)
 	}
 	ok := resp(`"status_code": 200`)
-	opts := ast.MustParseTerm(`{"read": "subject.g"}`)
+	fields := fieldsKnown | fieldBit(fieldElementKeys)
+	g := Read{Ref: &Ref{pipPath: "$.g"}, read: fields}
 
-	k1, text := recordKey("nc.pip.record", ok, opts)
+	k1, text := recordKey("nc.pip.record", ok, g)
 	if text != body {
 		t.Fatalf("body of the key of a status 200 answer = %q, want %q", text, body)
 	}
-	if k2, _ := recordKey("nc.pip.record", resp(`"status_code": 200`), opts); k2 != k1 {
+	if k2, _ := recordKey("nc.pip.record", resp(`"status_code": 200`), g); k2 != k1 {
 		t.Errorf("keys of two answers with one status 200 body = %q and %q, want equal", k1, k2)
 	}
 	for _, tc := range []struct {
 		name   string
 		fn     string
 		resp   string
-		opts   string
+		read   Read
 		byBody bool
 	}{
-		{"other options", "nc.pip.record", `"status_code": 200`, `{"read": "subject.h"}`, true},
-		{"another builtin", "nc.ent.record", `"status_code": 200`, `{"read": "subject.g"}`, true},
-		{"status 500", "nc.pip.record", `"status_code": 500`, `{"read": "subject.g"}`, false},
-		{"an error member", "nc.pip.record", `"status_code": 200, "error": {"code": "x"}`, `{"read": "subject.g"}`, false},
+		{"another path of the answer", "nc.pip.record", `"status_code": 200`, Read{Ref: &Ref{pipPath: "$.h"}, read: fields}, true},
+		{"other fields", "nc.pip.record", `"status_code": 200`, Read{Ref: g.Ref, read: fields | fieldBit(fieldList)}, true},
+		{"the segments of a MATCH", "nc.pip.record", `"status_code": 200`, Read{Ref: g.Ref, read: fields | fieldBit(fieldSegments)}, true},
+		{"a value that differs between the items", "nc.pip.record", `"status_code": 200`,
+			Read{Ref: &Ref{pipPath: "$.g", Pass: true}, read: fields}, true},
+		{"another builtin", "nc.ent.record", `"status_code": 200`, g, true},
+		{"status 500", "nc.pip.record", `"status_code": 500`, g, false},
+		{"an error member", "nc.pip.record", `"status_code": 200, "error": {"code": "x"}`, g, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := ast.MustParseTerm(tc.opts)
-			k, text := recordKey(tc.fn, resp(tc.resp), o)
+			k, text := recordKey(tc.fn, resp(tc.resp), tc.read)
 			if k == k1 {
-				t.Errorf("key = %q, the key of the status 200 answer with the options %v", k, opts)
+				t.Errorf("key = %q, the key of the status 200 answer read at $.g", k)
 			}
 			if got := text != ""; got != tc.byBody {
 				t.Errorf("keyed by body = %v, want %v (key %q)", got, tc.byBody, k)
 			}
-			if k2, _ := recordKey(tc.fn, resp(tc.resp), o); k2 != k {
+			if k2, _ := recordKey(tc.fn, resp(tc.resp), tc.read); k2 != k {
 				t.Errorf("keys of two equal answers = %q and %q, want equal", k, k2)
 			}
 		})
 	}
 	empty := ast.MustParseTerm(`{"status_code": 200, "raw_body": ""}`)
-	k, text := recordKey("nc.pip.record", empty, opts)
+	k, text := recordKey("nc.pip.record", empty, g)
 	if text != "" {
 		t.Errorf("an empty body is keyed by body: %q", k)
 	}
-	if k500, _ := recordKey("nc.pip.record", ast.MustParseTerm(`{"status_code": 500, "raw_body": ""}`), opts); k500 == k {
+	if k500, _ := recordKey("nc.pip.record", ast.MustParseTerm(`{"status_code": 500, "raw_body": ""}`), g); k500 == k {
 		t.Errorf("keys of status 200 and status 500 with no body = %q, want different", k)
 	}
 }
@@ -577,6 +581,25 @@ func TestTermCostCountsReferencesAndChargesTheNumberOnce(t *testing.T) {
 	}
 	if got, want := termCost(ast.ArrayTerm(n, ast.NumberTerm("12345"))), 64+2*64+2*(64+5); got != want {
 		t.Errorf("two distinct terms cost %d bytes, want %d", got, want)
+	}
+}
+
+func TestTheEntitlementsOfTwoTypesInOneAnswerAreTwoRecords(t *testing.T) {
+	srv, calls := entServer(t)
+	m, pq := bulkAnswerModule(t, "subject.entitledResources.of('order').as('owner') CONTAINS resource.id AND "+
+		"subject.entitledResources.of('invoice').as('owner') NOT CONTAINS resource.id", "")
+	req := Request{Entitlements: srv.URL, Tenant: "t1", Values: map[string]Resolved{keySubjID: resolved(t, "VALUE", `"u1"`)}}
+	m.ResolveSubject(&req)
+	b, err := NewBulk(m, req)
+	if err != nil {
+		t.Fatalf("NewBulk: %v", err)
+	}
+	ctx := requestContext(&regobuiltins.HTTP{Token: own})
+	if !evalBulkItem(t, pq, b, ctx, `{"operation": "read", "type": "doc", "resource": {"id": "o1"}}`) {
+		t.Errorf("allow for o1, granted as an order and not as an invoice, = false, want true")
+	}
+	if got := len(calls()); got != 1 {
+		t.Errorf("got %d calls, want 1", got)
 	}
 }
 

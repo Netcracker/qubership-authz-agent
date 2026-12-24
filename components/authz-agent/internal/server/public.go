@@ -143,22 +143,22 @@ func countTenants(h *snapshot.Health) *TenantCounts {
 
 func (s *Server) checkResource(v2 bool) func(*fiber.Ctx, []byte) error {
 	return func(c *fiber.Ctx, body []byte) error {
-		resources, err := legacy.CheckResource(body)
+		entries, err := legacy.CheckResource(body)
 		if err != nil {
 			return s.refuse(c, err)
 		}
-		return s.decide(c, resources, func(result any) []byte {
+		return s.decide(c, snapshot.Request{Entries: entries}, func(result any) []byte {
 			return legacy.CheckResourceResponse(result, v2)
 		})
 	}
 }
 
 func (s *Server) checkResourceBulk(c *fiber.Ctx, body []byte) error {
-	resources, ids, err := legacy.CheckResourceBulk(body)
+	entries, ids, err := legacy.CheckResourceBulk(body)
 	if err != nil {
 		return s.refuse(c, err)
 	}
-	return s.decide(c, resources, func(result any) []byte {
+	return s.decide(c, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
 		return legacy.CheckResourceBulkResponse(result, ids)
 	})
 }
@@ -170,17 +170,17 @@ func (s *Server) checkResourceBulkOperations(v2 bool) func(*fiber.Ctx, []byte) e
 		parse = legacy.CheckResourceBulkOperationsV2
 	}
 	return func(c *fiber.Ctx, body []byte) error {
-		resources, entries, err := parse(body)
+		entries, asked, err := parse(body)
 		if err != nil {
 			return s.refuse(c, err)
 		}
-		if len(resources) == 0 {
+		if len(entries) == 0 {
 			// A request without a single operation has nothing to decide;
 			// the Lua filter answered it without calling OPA.
 			return sendJSON(c, http.StatusOK, legacy.CheckResourceBulkOperationsResponse(nil, nil, v2))
 		}
-		return s.decide(c, resources, func(result any) []byte {
-			return legacy.CheckResourceBulkOperationsResponse(result, entries, v2)
+		return s.decide(c, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
+			return legacy.CheckResourceBulkOperationsResponse(result, asked, v2)
 		})
 	}
 }

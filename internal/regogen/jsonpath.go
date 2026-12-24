@@ -16,7 +16,7 @@ package regogen
 
 import (
 	"fmt"
-	"sync"
+	"slices"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -34,8 +34,7 @@ import (
 // JSONPathDecl declares nc.resource_path as generated modules call it.
 var JSONPathDecl = &ast.Builtin{
 	Name: "nc.resource_path",
-	Decl: types.NewFunction(types.Args(types.Named("path", types.S),
-		types.Named("read", types.N)),
+	Decl: types.NewFunction(types.Args(types.Named("id", types.S)),
 		types.Named("record", types.NewObject(nil, types.NewDynamicProperty(types.S, types.A)))),
 }
 
@@ -48,87 +47,53 @@ func Builtins() []func(*rego.Rego) {
 // pathText returns the rule that holds the record of the lazily read
 // resource path of r.
 func pathText(r *Ref) string {
-	return fmt.Sprintf("path_%s := r if r := nc.resource_path(%s, %d)\n\n", r.Var,
-		lit(r.Path), r.read)
+	return fmt.Sprintf("path_%s := r if r := nc.resource_path(%s)\n\n", r.Var, lit(r.ID))
 }
 
 // jsonPathFunction builds each requested record once across the queries
-// for one resource, including the operations that share a bulk view.
+// for one resource, including the operations that share a bulk view. The call
+// is undefined for a path that the request does not read.
 func jsonPathFunction() func(*rego.Rego) {
-	return rego.Function2(&rego.Function{Name: JSONPathDecl.Name, Decl: JSONPathDecl.Decl},
-		func(bctx rego.BuiltinContext, path, read *ast.Term) (*ast.Term, error) {
-			p, ok := path.Value.(ast.String)
-			if !ok {
-				return nil, errNotAPath
+	return rego.Function1(&rego.Function{Name: JSONPathDecl.Name, Decl: JSONPathDecl.Decl},
+		func(bctx rego.BuiltinContext, id *ast.Term) (*ast.Term, error) {
+			in, r, err := operandOf(bctx, JSONPathDecl.Name, id)
+			if err != nil || r.Ref == nil {
+				return nil, err
 			}
-			n, ok := read.Value.(ast.Number)
-			if !ok {
-				return nil, errNotAFieldSet
-			}
-			fs, ok := n.Int64()
-			if !ok {
-				return nil, errNotAFieldSet
-			}
-			in, ok := bctx.Context.Value(inputKey{}).(*Input)
-			if !ok {
-				return nil, rego.NewHaltError(pathError("nc.resource_path: missing projection"))
-			}
-			sel, selected := in.selections[string(p)]
-			if !selected {
-				return nil, nil
-			}
-			readFields := fieldSet(fs)
-			if in.module != nil && in.module.narrowed != nil {
-				if fields, ok := in.module.narrowed["resource"+string(p)]; ok {
-					readFields = fields
-				}
-			}
-			return in.path(sel, string(p), readFields)
+			b := in.view.record(&in.records.lists, r)
+			return b.term, b.err
 		})
 }
 
-// pathRecords holds the records nc.resource_path built of the lazily read
-// paths of one request; mu guards m. A copy of the [Input] shares it.
-type pathRecords struct {
-	mu sync.Mutex
-	m  map[pathKey]*ast.Term
-}
-
-// path returns the record of the lazily read path p, whose value sel the
-// projection selected, as read reads it, built at its first call.
-func (in *Input) path(sel Resolved, p string, read fieldSet) (*ast.Term, error) {
-	c := in.paths
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	k := pathKey{p, read}
-	if r, ok := c.m[k]; ok {
-		return r, nil
+// operandOf returns the projection of the evaluation and the operand of the
+// module that id, an argument of the built-in fn, names, as the request reads
+// it. The operand has no Ref where the request does not read it. A call outside
+// the evaluation of a projection halts it.
+func operandOf(bctx rego.BuiltinContext, fn string, id *ast.Term) (*Input, Read, error) {
+	name, ok := id.Value.(ast.String)
+	in, _ := bctx.Context.Value(inputKey{}).(*Input)
+	if !ok || in == nil {
+		return nil, Read{}, rego.NewHaltError(fmt.Errorf("%s(%v) outside the evaluation of a request", fn, id))
 	}
-	r, err := selectedPathRecord(&in.records.lists, sel, p, read)
-	if err == nil {
-		c.m[k] = r
+	ref := in.module.network[string(name)]
+	if ref == nil {
+		return nil, Read{}, rego.NewHaltError(fmt.Errorf("%s(%v) names no operand of the module", fn, id))
 	}
-	return r, err
+	i, found := slices.BinarySearchFunc(in.refs, ref.order, func(r Read, order int) int { return r.order - order })
+	if !found {
+		return in, Read{}, nil
+	}
+	return in, in.refs[i], nil
 }
 
 // Capabilities returns the capabilities of [regobuiltins] with
 // nc.resource_path, nc.pip.record, nc.ent.record, nc.list.compare, and
-// nc.bulk.pass added,
-// for a compiler that checks generated modules.
+// nc.bulk.pass added, for a compiler that checks generated modules.
 func Capabilities() *ast.Capabilities {
 	c := regobuiltins.Capabilities()
 	c.Builtins = append(c.Builtins, JSONPathDecl, PIPRecordDecl, EntRecordDecl, ListCompareDecl, BulkPassDecl)
 	return c
 }
-
-type pathError string
-
-func (e pathError) Error() string { return string(e) }
-
-const (
-	errNotAPath     = pathError("nc.resource_path: the path is not a string")
-	errNotAFieldSet = pathError("nc.resource_path: the fields read are not an integer")
-)
 
 // JSONPathRecord returns the value record of path over the resource doc, in
 // the state [selection] gives it. doc is nil for a request without a resource
@@ -147,10 +112,6 @@ func jsonPathRecord(doc jsonvalue.Value, path string, read fieldSet) (*ast.Term,
 	if err != nil {
 		return nil, err
 	}
-	return selectedPathRecord(nil, selection(doc, p), path, read)
-}
-
-// selectedPathRecord is [jsonPathRecord] of sel, the value selected at path.
-func selectedPathRecord(t *lists, sel Resolved, path string, read fieldSet) (*ast.Term, error) {
-	return pathRecord(t, &Ref{Kind: spectables.KindResJSONPath, read: read}, "resource path "+path, sel)
+	r := Read{&Ref{Kind: spectables.KindResJSONPath}, read}
+	return pathRecord(nil, record(r, selection(doc, p)), "resource path "+path)
 }

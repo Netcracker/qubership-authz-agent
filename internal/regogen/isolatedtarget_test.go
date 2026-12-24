@@ -280,10 +280,10 @@ func TestARefusedTargetOfAnUnevaluatedSetLeavesTheModuleAsTheTargetTrue(t *testi
 }
 
 // refsDump prints each reference with its fields, unexported ones included.
-func refsDump(refs []*Ref) string {
+func refsDump(refs []Read) string {
 	var b strings.Builder
 	for _, r := range refs {
-		fmt.Fprintf(&b, "\n\t%+v", *r)
+		fmt.Fprintf(&b, "\n\t%+v fields %b", *r.Ref, r.read)
 	}
 	return b.String()
 }

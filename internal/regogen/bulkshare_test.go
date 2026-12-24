@@ -39,20 +39,26 @@ func TestTheOperationsOfABulkItemShareTheRecordsOfAResourceThatIsAList(t *testin
 		t.Fatalf("ReadBody: %v", err)
 	}
 	decide := func(ops int) {
+		entry := entriesOf(read)[0]
+		for i := range ops - 1 {
+			entry.Ops = append(entry.Ops, NewKey([]string{"write", "read"}[i%2]))
+		}
 		b := serviceBulk(t, m, "")
-		for i := range ops {
-			// the bodies of one item's operations share the decoded resource
-			body := read
-			if i%2 == 1 {
-				body.Operation = "write"
+		items, err := b.prepare([]Entry{entry})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		for i, item := range items {
+			in, err := item.Input()
+			if err != nil {
+				t.Fatalf("Input: %v", err)
 			}
-			in := bulkItem(t, b, body)
 			rs, err := pq.Eval(in.Context(context.Background()), rego.EvalParsedInput(in.Value()))
 			if err != nil {
 				t.Fatalf("Eval: %v", err)
 			}
-			if got := len(rs) == 1 && rs[0].Expressions[0].Value == true; got != (body.Operation == "read") {
-				t.Fatalf("allow of %s over the list = %v, want %v", body.Operation, got, !got)
+			if got := len(rs) == 1 && rs[0].Expressions[0].Value == true; got != (i%2 == 0) {
+				t.Fatalf("allow of %s over the list = %v, want %v", entry.Ops[i].Value(), got, !got)
 			}
 		}
 	}

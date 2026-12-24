@@ -16,7 +16,8 @@ package regogen
 
 import (
 	"context"
-	"strings"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -53,27 +54,20 @@ func TestALazyPathIsBuiltOnceForTheQueriesOfARequest(t *testing.T) {
 	if eval() {
 		t.Fatalf("allow over a = [[\"x\"]] and b = [[\"y\"]] = true, want false")
 	}
-	if len(in.paths.m) != 2 {
-		t.Fatalf("the request kept the records of %d paths, want 2", len(in.paths.m))
+	paths := map[string]*builtRecord{}
+	for r, b := range in.view.records {
+		if r.Path != "" {
+			paths[r.ID] = b
+		}
+	}
+	a, b := paths["resource.a[0]"], paths["resource.b[0]"]
+	if len(paths) != 2 || a == nil || b == nil {
+		t.Fatalf("the request kept the records of the paths %v, want resource.a[0] and resource.b[0]", slices.Sorted(maps.Keys(paths)))
 	}
 	// the record of a[0] is replaced with one of the value of b[0], so a
 	// second query that reads the kept record allows, and one that builds
 	// the record again does not
-	for k := range in.paths.m {
-		if k.path == "$.a[0]" || strings.HasSuffix(k.path, ".a[0]") {
-			var b Resolved
-			for p, v := range in.selections {
-				if strings.HasSuffix(p, ".b[0]") {
-					b = v
-				}
-			}
-			r, err := selectedPathRecord(&in.records.lists, b, k.path, k.read)
-			if err != nil {
-				t.Fatalf("selectedPathRecord: %v", err)
-			}
-			in.paths.m[k] = r
-		}
-	}
+	a.term = b.term
 	if !eval() {
 		t.Errorf("allow after the record of a[0] was replaced = false, want true: the second query built the record again")
 	}

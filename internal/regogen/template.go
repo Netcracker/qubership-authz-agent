@@ -393,10 +393,7 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 			fact: vfact(L), test: refTest(L, &test{kind: "match", rx: re})}
 		t := conj(L.bind(), clause{call})
 		if !L.ref.Network {
-			if guards := segmentGuards(R.pattern, L); len(guards) > 0 {
-				L.ref.Segments, L.segments = true, true
-				t = conj(guards, t)
-			}
+			t = conj(segmentGuards(R.pattern, L), t)
 		}
 		f := conj(L.bind(), clause{{cls: L.cls(clsCheck),
 			text: regoNotCompare(compareMatch, text, lit(rx)), fact: vfact(L),

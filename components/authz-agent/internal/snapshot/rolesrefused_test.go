@@ -64,8 +64,8 @@ func TestATokenWhoseRolesTheAgentRefusesIsDeniedWithoutAPIPCall(t *testing.T) {
 			if tc.refused {
 				wantItem, wantFilter, wantCalls = Result{Reason: ReasonRolesRefused}, deny, 0
 			}
-			if len(got) != len(req.Items) {
-				t.Fatalf("Decide(roles %s) = %d results, want %d", tc.roles, len(got), len(req.Items))
+			if len(got) != req.Items() {
+				t.Fatalf("Decide(roles %s) = %d results, want %d", tc.roles, len(got), req.Items())
 			}
 			for i, g := range got {
 				if g != wantItem {

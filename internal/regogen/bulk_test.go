@@ -78,7 +78,9 @@ func checkBulk(t *testing.T, m *Module, shared Request, bodies ...string) {
 		}
 		expected.records = item.records
 		maps.Copy(expected.Records, bulk.in.Records)
-		expected.refs = append(slices.Clone(want.refs), slices.DeleteFunc(slices.Clone(bulk.in.refs), func(r *Ref) bool { return slices.Contains(want.refs, r) })...)
+		expected.refs = append(slices.Clone(want.refs), slices.DeleteFunc(slices.Clone(bulk.in.refs), func(r Read) bool {
+			return slices.ContainsFunc(want.refs, func(w Read) bool { return w.Ref == r.Ref })
+		})...)
 		expected.FoldedRoles = bulk.in.FoldedRoles
 		expected.Passes, expected.ScopeFailed, expected.SubjectGroups = bulk.in.Passes, bulk.in.ScopeFailed, bulk.in.SubjectGroups
 		if got, want := withListTexts(item, withoutSharedPasses(item.Value())), withListTexts(expected, expected.Value()); got.Compare(want) != 0 {
@@ -957,8 +959,8 @@ func TestABulkItemChecksEachSelectedValueBeforeBuildingRecords(t *testing.T) {
 					t.Fatalf("Item error = %v, want the element limit", err)
 				}
 			}
-			if items, err := b.Prepare([]Body{good, bad}); items != nil || !errors.Is(err, errTooManyElements) {
-				t.Fatalf("Prepare returned %d items and %v, want no items and the element limit", len(items), err)
+			if items, err := b.prepare(entriesOf(good, bad)); items != nil || !errors.Is(err, errTooManyElements) {
+				t.Fatalf("prepare returned %d items and %v, want no items and the element limit", len(items), err)
 			}
 		})
 	}
@@ -978,11 +980,13 @@ func TestOnlyReadersKeepABulkResourceAlive(t *testing.T) {
 	first := Body{Resource: mustDecode(t, `{"a":["x","y"]}`), HasResource: true, ResourceType: "doc", Operation: "read"}
 	second := first
 	second.Resource = mustDecode(t, `{"a":["z"]}`)
-	items, err := b.Prepare([]Body{first, first, second})
+	entries := entriesOf(first, second)
+	entries[0].Ops = append(entries[0].Ops, NewKey("write"))
+	items, err := b.prepare(entries)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items[0].view.records != nil || items[2].view.records != nil {
+	if len(items[0].view.records) != 0 || len(items[2].view.records) != 0 {
 		t.Fatal("preparation built a record")
 	}
 	a, err := items[0].Input()
@@ -993,10 +997,10 @@ func TestOnlyReadersKeepABulkResourceAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.view.fields) == 0 || &a.view.fields[0] != &other.view.fields[0] {
-		t.Fatal("operations built separate fields")
+	if a.view != other.view {
+		t.Fatal("the operations of one entry read two views of its resource")
 	}
-	if items[2].view.records != nil {
+	if len(items[2].view.records) != 0 {
 		t.Fatal("an unrelated record is already live")
 	}
 	w := weak.Make(a.view)

@@ -47,7 +47,7 @@ func TestRecordReadsTheTextKey(t *testing.T) {
 			if err != nil {
 				t.Fatalf("jsonvalue.Decode(%s): %v", tc.value, err)
 			}
-			rec := record(&Ref{}, Resolved{State: spectables.StateValue, Value: v})
+			rec := record((&Ref{}).whole(), Resolved{State: spectables.StateValue, Value: v})
 			tk := ""
 			if rec.TextKey != nil {
 				tk = *rec.TextKey
@@ -159,13 +159,13 @@ func TestARecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 			if !ok {
 				t.Fatalf("the input holds no record of %s", id)
 			}
-			whole := record(&Ref{}, values[key])
-			i := slices.IndexFunc(m.Refs, func(r *Ref) bool { return r.ID == id })
+			whole := record((&Ref{}).whole(), values[key])
+			i := slices.IndexFunc(m.Refs, func(r Read) bool { return r.ID == id })
 			if i < 0 {
 				t.Fatalf("the module has no reference %s", id)
 			}
 			// a copy, so that reading the expressions marks no field
-			r := *m.Refs[i]
+			r := *m.Refs[i].Ref
 			s := &side{ref: &r}
 			for f, has := range map[string][2]bool{fieldElementKeys: {rec.ElementKeys != nil, whole.ElementKeys != nil},
 				fieldTextKey: {rec.TextKey != nil, whole.TextKey != nil}, fieldList: {rec.List != nil, whole.List != nil}} {
@@ -259,7 +259,7 @@ func TestAReferenceReadsASourceWhereNoRequestCarriesItsValue(t *testing.T) {
 	got := map[string]bool{}
 	for _, r := range m.Refs {
 		if _, ok := want[r.ID]; ok {
-			got[r.ID] = fromSource(r)
+			got[r.ID] = fromSource(r.Ref)
 		}
 	}
 	if !maps.Equal(got, want) {
@@ -776,7 +776,7 @@ func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Generate: %v", err)
 			}
-			if !slices.ContainsFunc(m.Refs, func(r *Ref) bool { return r.Key == tc.key }) {
+			if !slices.ContainsFunc(m.Refs, func(r Read) bool { return r.Key == tc.key }) {
 				t.Fatalf("the module of %s has no reference %s", tc.condition, tc.key)
 			}
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc", HasResource: true},

@@ -30,7 +30,7 @@ import (
 func TestMembershipKeysPreserveTheListTheyIndex(t *testing.T) {
 	const raw = `["Read","1",null,"READ","01","1",1,"Read"]`
 	v := resolved(t, "VALUE", raw)
-	r := record(&Ref{}, v)
+	r := record((&Ref{}).whole(), v)
 	if got := jsonvalue.Encode(v.Value); got != raw {
 		t.Errorf("value = %s, want %s", got, raw)
 	}

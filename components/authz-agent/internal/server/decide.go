@@ -39,7 +39,7 @@ const tenantHeader = "Tenant"
 // subject's token first: a refused admission token is answered with its
 // authError, and a refused subject token denies every item with its reason.
 // Without a registry, every item is denied as in a tenant without policies.
-func (s *Server) decide(c *fiber.Ctx, resources []legacy.Resource, shape func(result any) []byte) error {
+func (s *Server) decide(c *fiber.Ctx, req snapshot.Request, shape func(result any) []byte) error {
 	input, admission, answered := s.admit(c)
 	if answered != nil {
 		return answered()
@@ -49,12 +49,12 @@ func (s *Server) decide(c *fiber.Ctx, resources []legacy.Resource, shape func(re
 	var results []snapshot.Result
 	switch reason, refused := admission["subjectError"]; {
 	case refused:
-		results = make([]snapshot.Result, len(resources))
+		results = make([]snapshot.Result, req.Items())
 		for i := range results {
 			results[i].Reason = fmt.Sprint(reason)
 		}
 	case s.opts.Snapshots == nil:
-		results = make([]snapshot.Result, len(resources))
+		results = make([]snapshot.Result, req.Items())
 		for i := range results {
 			results[i].Reason = fmt.Sprintf(snapshot.ReasonNoTenant, tenant)
 		}
@@ -64,11 +64,12 @@ func (s *Server) decide(c *fiber.Ctx, resources []legacy.Resource, shape func(re
 			s.opts.Log.DebugC(ctx, "legacy request rejected path=%s: %v", c.Path(), err)
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"message": "bad request"})
 		}
-		if results, err = s.opts.Snapshots.Decide(ctx, snapshot.NewRequest(sub, resources)); err != nil {
+		req.Subject = sub
+		if results, err = s.opts.Snapshots.Decide(ctx, req); err != nil {
 			return s.failed(c, "decision", tenant, err)
 		}
 	}
-	result := legacyResult(resources, results)
+	result := legacyResult(req.Entries, results)
 	s.log(c, input)
 	return sendJSON(c, http.StatusOK, shape(result))
 }
@@ -77,7 +78,7 @@ func (s *Server) decide(c *fiber.Ctx, resources []legacy.Resource, shape func(re
 // request's tenant, after the same checks of the caller and the subject's
 // token as decide: a refused subject token and a service without a registry
 // get DENY.
-func (s *Server) filter(c *fiber.Ctx, r legacy.Resource) error {
+func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 	input, admission, answered := s.admit(c)
 	if answered != nil {
 		return answered()
@@ -91,7 +92,7 @@ func (s *Server) filter(c *fiber.Ctx, r legacy.Resource) error {
 			s.opts.Log.DebugC(ctx, "legacy request rejected path=%s: %v", c.Path(), err)
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"message": "bad request"})
 		}
-		if answer, err = s.opts.Snapshots.Filter(ctx, snapshot.NewFilterRequest(sub, r)); err != nil {
+		if answer, err = s.opts.Snapshots.Filter(ctx, snapshot.NewFilterRequest(sub, q)); err != nil {
 			return s.failed(c, "filter", tenant, err)
 		}
 	}
@@ -291,18 +292,21 @@ func subject(c *fiber.Ctx, tenant string, admission map[string]any) (snapshot.Su
 // legacyResult is the decision in the shape the response builders of
 // package legacy read: results with resourceType, operation, isAllowed, and
 // the reason of a denial.
-func legacyResult(resources []legacy.Resource, results []snapshot.Result) map[string]any {
-	list := make([]any, len(results))
-	for i, r := range results {
-		item := map[string]any{
-			"resourceType": resources[i].ResourceType,
-			"operation":    resources[i].Operation,
-			"isAllowed":    r.Allowed,
+func legacyResult(entries []regogen.Entry, results []snapshot.Result) map[string]any {
+	list := make([]any, 0, len(results))
+	for _, e := range entries {
+		for _, op := range e.Ops {
+			r := results[len(list)]
+			item := map[string]any{
+				"resourceType": e.Type.Value(),
+				"operation":    op.Value(),
+				"isAllowed":    r.Allowed,
+			}
+			if !r.Allowed {
+				item["reason"] = r.Reason
+			}
+			list = append(list, item)
 		}
-		if !r.Allowed {
-			item["reason"] = r.Reason
-		}
-		list[i] = item
 	}
 	return map[string]any{"rlsIgnored": false, "results": list}
 }

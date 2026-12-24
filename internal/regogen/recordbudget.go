@@ -27,7 +27,7 @@ import (
 // cannotFitRecord checks what a list of strings must cost before building
 // its indexes. Leave other values and any possible index or value refusal
 // to sourceRecord. The final charge still uses termCost.
-func cannotFitRecord(ctx context.Context, r *Ref, v Resolved) bool {
+func cannotFitRecord(ctx context.Context, r Read, v Resolved) bool {
 	l, ok := v.Value.([]jsonvalue.Value)
 	if !ok || len(l) == 0 || v.State != spectables.StateValue || r.reads(fieldSubsetLeft) {
 		return false
@@ -69,7 +69,7 @@ type stringListSize struct{ count, bytes int }
 // stringListFloor counts for the list field each distinct string and three of
 // the slots [elementCost] charges it for, and for a set of keys the slots
 // alone, since keys can share their texts with other fields.
-func stringListFloor(r *Ref, exact, folded stringListSize, textBytes int) int {
+func stringListFloor(r Read, exact, folded stringListSize, textBytes int) int {
 	cost := 0
 	if r.reads(fieldList) {
 		cost += exact.count*3*recordElement + exact.bytes

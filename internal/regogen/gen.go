@@ -104,19 +104,21 @@ func DefaultOptions() Options {
 // not modify its fields or the data they refer to. Call [Module.ReleaseSource]
 // before sharing the module if the queries no longer need the source.
 type Module struct {
-	// narrowed holds the fields of network operands whose applicable
-	// comparisons need fewer fields than the generated module names.
-	narrowed   map[string]fieldSet
 	index      readIndex
 	groupReads map[string][]*reads
 	keyRefs    [2]*Ref // resource type and operation, in the order used by keyClauses
-	selected   map[*reads]bool
-	locals     localSources
+	// keys holds what [Module.ForEntries] read of the types and the operations
+	// of its request; nil for a module of [Generate] or [GenerateFilter].
+	keys     *keyReads
+	selected map[*reads]bool
+	// network holds the operands whose record a built-in function returns, by ID.
+	network map[string]*Ref
+	locals  localSources
 	// Text is the Rego source.
 	Text string
 	// Refs are the operands the module reads, in the order they were
 	// assigned.
-	Refs []*Ref
+	Refs []Read
 	// Iterates is set when the module reads the passes of an iterate over
 	// subject.permissionScope, which [Project] takes from [Request.Scope].
 	Iterates bool
@@ -649,11 +651,15 @@ func (g *gen) newModule(tops []*node) *Module {
 		}
 	}
 	lookup := func(name string) (*policyir.PIP, bool) { p, ok := declarations[name]; return p, ok }
-	m := &Module{locals: g.locals, Refs: g.refList, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
+	m := &Module{locals: g.locals, network: map[string]*Ref{}, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: lookup, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
 	var decls []*policyir.PIP
 	for _, r := range g.refList {
+		m.Refs = append(m.Refs, r.whole())
+		if r.Network {
+			m.network[r.ID] = r
+		}
 		if r.pip != nil {
 			decls = append(decls, r.pip)
 		}
@@ -692,7 +698,7 @@ func (g *gen) newModule(tops []*node) *Module {
 // ([gen.readMappings]), as a placeholder of a filter predicate does.
 func (g *gen) readsPermissions(m *Module) bool {
 	return slices.Contains(m.placeholders, keySubjPermissions) || g.filter && g.mapFit != nil ||
-		slices.ContainsFunc(m.Refs, func(r *Ref) bool { return r.Kind == spectables.KindSubjPermissions })
+		slices.ContainsFunc(m.Refs, func(r Read) bool { return r.Kind == spectables.KindSubjPermissions })
 }
 
 // plan returns the plan of the call of decl ([planCall]), made once per

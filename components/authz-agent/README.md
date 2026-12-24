@@ -676,7 +676,8 @@ the value of resource.b holds more than 1 MiB (1048576 bytes) of strings, member
 
 For an oversized value in a bulk item, the message starts with its zero-based position, such as `bulk item 1:`
 followed by a space.
-All operations of one item have the same position. A value shared by the whole request has no item number.
+All operations of one item have the same position. A value shared by the whole request, such as the `type` of a v2
+`bulk/operations` body, has no item number.
 
 A value a source gives over a limit does not fail the request: the condition reads its source as failed, as it does a
 value too big to look up

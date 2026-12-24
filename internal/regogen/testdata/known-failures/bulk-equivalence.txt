@@ -1,21 +1,3 @@
 # Inputs on which the items of a bulk request depart from the request of each item alone, or build a record more
 # than once (bulkequivalence_test.go, bulkequivalence_cost_test.go). Each line: the group and the name of the subtest,
 # a tab, and what is wrong.
-order/ALLOW on a path compared with a literal, beside a policy that cannot apply	an input built after that of a later operation finds no value of the resource, since each operation narrows the operand to a copy of its own
-order/DENY on a path compared with a literal, beside a policy that cannot apply	an input built after that of a later operation finds no value of the resource, since each operation narrows the operand to a copy of its own
-order/ALLOW on a path compared with null, beside a policy that cannot apply	an input built after that of a later operation finds no value of the resource, since each operation narrows the operand to a copy of its own
-order/DENY on a path compared with null, beside a policy that cannot apply	an input built after that of a later operation finds no value of the resource, since each operation narrows the operand to a copy of its own
-order/ALLOW on the whole resource, beside a policy that cannot apply	an input built after that of a later operation finds no value of the resource, since each operation narrows the operand to a copy of its own
-order/DENY on the whole resource, beside a policy that cannot apply	an input built after that of a later operation finds no value of the resource, since each operation narrows the operand to a copy of its own
-order/ALLOW on a path whose text ends another path, compared with a literal, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
-order/DENY on a path whose text ends another path, compared with a literal, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
-order/ALLOW on a path whose text ends another path, compared with an attribute, beside a policy that cannot apply	the record of resource['x'] takes the fields of resource.resource['x'], since a path finds its fields by its text
-records/an empty list	only an object and a list that is not empty share their records between the operations of an entry
-records/a string	only an object and a list that is not empty share their records between the operations of an entry
-records/a number	only an object and a list that is not empty share their records between the operations of an entry
-records/a null	only an object and a list that is not empty share their records between the operations of an entry
-records/no resource	only an object and a list that is not empty share their records between the operations of an entry
-records/an object of which one operation reads one attribute more	operations share the records of a resource only where they read the same operands of it
-records/the resource type	each operation builds the record of the type that its entry holds once
-type cost/checking the operations	each operation folds the case of the text of the type
-type cost/building their inputs	each operation reads and indexes the text of the type

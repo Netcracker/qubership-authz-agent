@@ -154,7 +154,7 @@ func (s *Scope) drop(i int) {
 
 // Record is the value record of a reference, as the module reads it.
 // ElementKeys, ElementStringKeys, TextKey, and List are set only where the
-// module reads them ([Ref.read]).
+// module reads them ([Read.reads]).
 type Record struct {
 	State string
 	Class string
@@ -227,7 +227,7 @@ type Input struct {
 	module *Module
 	// Records holds the record of each reference by its ID, network PIPs
 	// included, pass values and lazy paths not. The input of an item of a
-	// bulk request holds the item's own records only ([Bulk.Item]).
+	// bulk request holds the item's own records only ([PreparedItem.Input]).
 	Records       map[string]Record
 	FoldedRoles   []string
 	M2M           bool
@@ -235,17 +235,14 @@ type Input struct {
 	// Passes holds the maps of the fields read in each scope pass.
 	Passes      []*ast.Term
 	ScopeFailed bool
-	refs        []*Ref
-	// selections holds the value at each lazily read path of resource,
-	// which [Input.checkPaths] selected to count its elements and from which
-	// nc.resource_path builds the record where evaluation reaches it. paths
-	// keeps each record it built, so that the queries of allow and maybe,
-	// each with its own built-in cache, build it once.
-	selections map[string]Resolved
-	paths      *pathRecords
-	// view is what the input of a bulk item shares with the other items that
-	// carry its resource ([Bulk.Item]); nil elsewhere.
+	refs        []Read
+	// view holds the records of the lazily read paths, so that the queries of
+	// allow and maybe, each with its own built-in cache, build each once. The
+	// operations of one entry of a bulk request share a view.
 	view *resourceView
+	// own holds the records of an item of a bulk request, those of its type,
+	// its operation, and the operands of its resource; nil elsewhere.
+	own []*builtRecord
 	// records holds the records of the answers of sources the input of a
 	// single request reads ([Project]); an item of a bulk request uses those
 	// of its [Bulk] instead.
@@ -257,7 +254,7 @@ type Input struct {
 	calls     ast.Object
 	pipValues map[string]Resolved
 	// bulk is set on the input of an item of a bulk request, whose Records
-	// then hold the item's own records only ([Bulk.Item]).
+	// then hold the item's own records only ([PreparedItem.Input]).
 	bulk *Bulk
 	// failed names the sources whose value failed in the projection
 	// ([Input.FailedSources]).
@@ -583,8 +580,8 @@ func keepsOutsideState(kind spectables.Kind) bool {
 }
 
 // inDomain reports whether r may hold state s: s is a state of the domain
-// of r's kind, or knownOutsideDomain lists it. A reference that a built-in
-// function rebuilds from its options carries no domain and holds any state.
+// of r's kind, or knownOutsideDomain lists it. A reference the generator did
+// not create may have no domain and then holds any state.
 func inDomain(r *Ref, s spectables.State) bool {
 	if len(r.domain.States) == 0 || slices.Contains(r.domain.States, s) {
 		return true
@@ -595,8 +592,8 @@ func inDomain(r *Ref, s spectables.State) bool {
 
 // checkValue applies the state and size checks that need no indexes.
 // Bulk preflight and record construction use the same refusal.
-func checkValue(r *Ref, v Resolved) (Record, bool) {
-	if !inDomain(r, v.State) {
+func checkValue(r Read, v Resolved) (Record, bool) {
+	if !inDomain(r.Ref, v.State) {
 		return Record{State: string(v.State), outsideKind: r.Kind}, false
 	}
 	return checkSize(r, v)
@@ -604,7 +601,7 @@ func checkValue(r *Ref, v Resolved) (Record, bool) {
 
 // checkSize applies the limits on the size of a value and on the elements
 // that one element equals ([maxLookup]).
-func checkSize(r *Ref, v Resolved) (Record, bool) {
+func checkSize(r Read, v Resolved) (Record, bool) {
 	if over := overLimits(v.Value, recordLimits); over != withinLimits {
 		big := Record{State: string(v.State), TooBig: true}
 		big.tooBig.over = over
@@ -626,12 +623,12 @@ func checkSize(r *Ref, v Resolved) (Record, bool) {
 // holds the state and the class alone and fails the request ([Record.err]).
 // A value over a limit of recordLimits ([overLimits]) is TooBig before any
 // of its record is built, so the limits hold the memory of the build too.
-func record(r *Ref, v Resolved) Record {
+func record(r Read, v Resolved) Record {
 	if refused, ok := checkValue(r, v); !ok {
 		return refused
 	}
 	rec := buildRecord(r, v)
-	if rec.State == string(spectables.StateValue) && resourceOperand(r) && len(r.domain.Classes) > 0 &&
+	if rec.State == string(spectables.StateValue) && resourceOperand(r.Ref) && len(r.domain.Classes) > 0 &&
 		!slices.Contains(r.domain.Classes, spectables.Class(rec.Class)) {
 		return Record{State: rec.State, Class: rec.Class, outsideKind: r.Kind}
 	}
@@ -701,36 +698,6 @@ func overRoleLimits(roles []string) overLimit {
 	return withinLimits
 }
 
-// pathKey is a lazily read path and the fields the module reads of it.
-type pathKey struct {
-	path string
-	read fieldSet
-}
-
-// checkPaths fails where the value at a lazily read path of the resource is
-// over a limit of recordLimits ([overLimits]). It keeps the selected value of
-// every path, so that nc.resource_path does not select a path again and
-// builds no record that evaluation does not reach. The module reads the
-// record of a path only where evaluation reaches it, so without the check an
-// alternative of an OR ahead of it would decide whether the request fails.
-func (in *Input) checkPaths(resource jsonvalue.Value) error {
-	for _, r := range in.refs {
-		if r.Path == "" {
-			continue
-		}
-		v := selection(resource, r.sel)
-		if big, ok := checkSize(r, v); !ok {
-			return big.err(r.ID)
-		}
-		if in.selections == nil {
-			in.selections = map[string]Resolved{}
-			in.paths = &pathRecords{m: map[pathKey]*ast.Term{}}
-		}
-		in.selections[r.Path] = v
-	}
-	return nil
-}
-
 // sourceRecord is the record of a value a source gave: the tenant's mapping
 // tables, a GENERAL or FILTERED PIP, the entitlements service, or the
 // permission scope. Such a value too big to compare reads as the source's
@@ -740,7 +707,7 @@ func (in *Input) checkPaths(resource jsonvalue.Value) error {
 // usual. Where the record ends in state ERROR, whatever made it so, it calls
 // failed, which names the source in the reason of a denial; where the value
 // was too big, it calls refused first with what made it so ([Record.refusal]).
-func sourceRecord(r *Ref, v Resolved, failed func(), refused func(refusal)) Record {
+func sourceRecord(r Read, v Resolved, failed func(), refused func(refusal)) Record {
 	rec := record(r, v)
 	if rec.TooBig {
 		refused(rec.refusal())
@@ -781,26 +748,26 @@ const refusedValueEnd = ", so the source fails for this decision request; the li
 // or the error of a request with a value too big to compare or a state
 // outside the domain of r's kind. A source whose record ends in state ERROR
 // is added to in's failed sources.
-func (in *Input) projectRecord(r *Ref, v Resolved) (Record, error) {
+func (in *Input) projectRecord(r Read, v Resolved) (Record, error) {
 	var rec Record
 	savePlain := func() {
-		plain := *r
+		plain := r
 		plain.read &^= fieldBit(fieldSubsetLeft)
 		if in.plain == nil {
 			in.plain = map[string]Record{}
 		}
-		in.plain[r.ID] = record(&plain, v)
+		in.plain[r.ID] = record(plain, v)
 	}
 	if v.indexRefused && r.reads(fieldSubsetLeft) {
 		savePlain()
 		v = Resolved{State: spectables.StateError}
 	}
-	if fromSource(r) || r.refusedDefault && v.State == spectables.StateError {
-		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r)) }, func(rf refusal) {
+	if fromSource(r.Ref) || r.refusedDefault && v.State == spectables.StateError {
+		rec = sourceRecord(r, v, func() { in.failSource(sourceName(r.Ref)) }, func(rf refusal) {
 			if rf.reason == regobuiltins.RefusedIndex {
 				savePlain()
 			}
-			in.refused.add(sourceName(r), rf)
+			in.refused.add(sourceName(r.Ref), rf)
 		})
 	} else {
 		rec = record(r, v)
@@ -840,19 +807,17 @@ func (in *Input) FailedSources() []string {
 	return in.failed
 }
 
-// pathRecord is the term of the record nc.resource_path returns where the
-// projection has not built it, as for a caller of [JSONPathRecord]. A
+// pathRecord is the term of rec, the record of the lazily read path name. A
 // builtin's plain error leaves its call undefined, which a negation would
 // read as false, so a record that fails the request halts the evaluation.
-func pathRecord(t *lists, r *Ref, name string, v Resolved) (*ast.Term, error) {
-	rec := record(r, v)
+func pathRecord(t *lists, rec Record, name string) (*ast.Term, error) {
 	if err := rec.err(name); err != nil {
 		return nil, rego.NewHaltError(err)
 	}
 	return rec.term(t), nil
 }
 
-func buildRecord(r *Ref, v Resolved) Record {
+func buildRecord(r Read, v Resolved) Record {
 	rec := Record{State: string(v.State)}
 	if v.State == spectables.StateSingleOdd {
 		// a one-element GENERAL list of null, a boolean, or an object: the
@@ -934,7 +899,7 @@ func buildRecord(r *Ref, v Resolved) Record {
 	}
 	if s, ok := v.Value.(string); ok {
 		rec.Text = &s
-		if r.Segments {
+		if r.reads(fieldSegments, fieldSegmentsFromEnd, fieldSegmentCount) {
 			rec.Segments = strings.Split(s, "/")
 		}
 	}
@@ -974,7 +939,7 @@ func literalRecord(l *litVal) Record {
 
 // elementKeys sets ElementKeys and ElementStringKeys, where the module reads them, for a list, an object, or a SINGLE_ODD value
 // v; lv is its record.
-func (rec *Record) elementKeys(r *Ref, v jsonvalue.Value, lv legacyvalue.Record) {
+func (rec *Record) elementKeys(r Read, v jsonvalue.Value, lv legacyvalue.Record) {
 	if !r.reads(fieldElementKeys, fieldElementStringKeys) {
 		return
 	}
@@ -1010,10 +975,10 @@ func stringElementKeys(l []jsonvalue.Value, keys []string) []string {
 }
 
 // list sets List, where the module reads it.
-func (rec *Record) list(r *Ref, v jsonvalue.Value) {
+func (rec *Record) list(r Read, v jsonvalue.Value) {
 	if r.reads(fieldList) {
 		rec.List = newList(v)
-		rec.List.owner = ownerOf(r)
+		rec.List.owner = ownerOf(r.Ref)
 		if r.Pass {
 			rec.List.pass = jsonvalue.Encode(v)
 		}
@@ -1028,8 +993,9 @@ func (rec *Record) list(r *Ref, v jsonvalue.Value) {
 // too big to look up, fails it with a [badrequest.Error], the caller's error
 // ([Record.err]).
 func Project(m *Module, req Request) (*Input, error) {
-	m = m.ForBodies([]Body{req.Body})
+	m = m.ForBody(req.Body)
 	in := &Input{module: m, Records: map[string]Record{}, M2M: req.M2M, refs: m.Refs,
+		view:    newResourceView(req.Body),
 		refused: &refusals{},
 		records: &records{}}
 	if m.readsRoles {
@@ -1068,7 +1034,7 @@ func Project(m *Module, req Request) (*Input, error) {
 		}
 		in.Records[r.ID] = rec
 	}
-	if err := in.checkPaths(req.Body.Resource); err != nil {
+	if err := in.view.checkPaths(m.Refs); err != nil {
 		return nil, err
 	}
 	if m.Iterates {
@@ -1081,8 +1047,8 @@ func Project(m *Module, req Request) (*Input, error) {
 		in.ScopeFailed = req.Scope.Failed
 		// the records of the passes count against the memory of the
 		// answers of the request once, here, and the items of a bulk
-		// request share them ([NewBulk])
-		var refs []*Ref
+		// request share them ([PrepareBulk])
+		var refs []Read
 		for _, r := range m.Refs {
 			if r.Pass {
 				refs = append(refs, r)
@@ -1124,10 +1090,10 @@ func Project(m *Module, req Request) (*Input, error) {
 
 // projectPass emits each field once. Only the term survives the pass, so
 // the charge includes the field maps even when all their entries are absent.
-func projectPass(t *lists, refs []*Ref, fields []string, values map[string]Resolved) (*ast.Term, *refusal, error) {
+func projectPass(t *lists, refs []Read, fields []string, values map[string]Resolved) (*ast.Term, *refusal, error) {
 	var err error
 	var refused *refusal
-	o := fieldMaps(t, refs, fields, func(r *Ref) (Record, bool) {
+	o := fieldMaps(t, refs, fields, func(r Read) (Record, bool) {
 		if err != nil || refused != nil {
 			return Record{}, false
 		}
@@ -1170,7 +1136,7 @@ func (in *Input) setCalls(m *Module, req *Request) error {
 			in.calls.Insert(strTerm(r.ID), entCall(req))
 			continue
 		}
-		in.calls.Insert(strTerm(r.ID), pipCall(r, req))
+		in.calls.Insert(strTerm(r.ID), pipCall(r.Ref, req))
 		if v, ok := req.Values[r.Key]; ok {
 			in.pipValues[r.ID] = v
 		}
@@ -1207,7 +1173,7 @@ func (in *Input) Value() ast.Value {
 	if in.bulk != nil {
 		return in.bulk.value(in)
 	}
-	o := fieldMaps(&in.records.lists, in.refs, recordFields, func(r *Ref) (Record, bool) {
+	o := fieldMaps(&in.records.lists, in.refs, recordFields, func(r Read) (Record, bool) {
 		rec, ok := in.Records[r.ID]
 		return rec, ok && !r.Network && !r.Pass
 	})
@@ -1234,7 +1200,7 @@ func (in *Input) subjectMembers() [][2]*ast.Term {
 
 // fieldMaps returns the object of the maps named fields from a reference ID
 // to a field of its record, for each reference whose record rec gives.
-func fieldMaps(t *lists, refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) ast.Object {
+func fieldMaps(t *lists, refs []Read, fields []string, rec func(Read) (Record, bool)) ast.Object {
 	o := ast.NewObject()
 	for f, v := range fieldObjects(t, refs, fields, rec) {
 		o.Insert(strTerm(f), ast.NewTerm(v))
@@ -1318,10 +1284,6 @@ func (fs fieldSet) has(f ...string) bool {
 	return false
 }
 
-// reads reports whether the module reads one of the fields fs of r's record,
-// and is true for a reference the generator did not create.
-func (r *Ref) reads(fs ...string) bool { return r.read.has(fs...) }
-
 // fieldReadRE matches a read of a record field in the text of a module:
 // input.<field> or p.<field>, the record of a pass value, then the index of
 // the reference where the text names one.
@@ -1353,24 +1315,8 @@ func markEmitted(refs []*Ref, texts ...string) {
 	}
 }
 
-// parts are the parts of the legacyvalue record of a list that the fields
-// the module reads of r come from.
-func (r *Ref) parts() legacyvalue.Parts {
-	if r.read&fieldsKnown == 0 {
-		return legacyvalue.AllParts
-	}
-	var p legacyvalue.Parts
-	if r.reads(fieldTextKey) {
-		p |= legacyvalue.PartKey
-	}
-	if r.reads(fieldElementKeys, fieldElementStringKeys) {
-		p |= legacyvalue.PartKeys
-	}
-	return p
-}
-
 // fieldObjects returns the maps of [fieldMaps] by their names.
-func fieldObjects(t *lists, refs []*Ref, fields []string, rec func(*Ref) (Record, bool)) map[string]ast.Object {
+func fieldObjects(t *lists, refs []Read, fields []string, rec func(Read) (Record, bool)) map[string]ast.Object {
 	out := make(map[string]ast.Object, len(fields))
 	for _, f := range fields {
 		out[f] = ast.NewObject()
@@ -1378,7 +1324,7 @@ func fieldObjects(t *lists, refs []*Ref, fields []string, rec func(*Ref) (Record
 	for _, r := range refs {
 		if rec, ok := rec(r); ok {
 			id := strTerm(r.ID)
-			rec.fields(t, r.emit, func(f string, v *ast.Term) {
+			rec.fields(t, r.emit(), func(f string, v *ast.Term) {
 				if o, ok := out[f]; ok {
 					o.Insert(id, v)
 				}
@@ -1392,10 +1338,10 @@ func fieldObjects(t *lists, refs []*Ref, fields []string, rec func(*Ref) (Record
 // at least one of refs ([markEmitted]). A field the module reads with no
 // index is emitted for every reference, so the module finds every entry of
 // refs it reads in the map of such a field.
-func emittedFields(refs []*Ref) []string {
+func emittedFields(refs []Read) []string {
 	var out []string
 	for _, f := range recordFields {
-		if slices.ContainsFunc(refs, func(r *Ref) bool { return r.emit.has(f) }) {
+		if slices.ContainsFunc(refs, func(r Read) bool { return r.emit().has(f) }) {
 			out = append(out, f)
 		}
 	}

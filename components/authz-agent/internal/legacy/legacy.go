@@ -38,6 +38,7 @@ import (
 
 	"authz-agent/internal/badrequest"
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/regogen"
 )
 
 // RequestError is the error this package gives a request the legacy API
@@ -221,28 +222,13 @@ func required(field string, raw json.RawMessage) *RequestError {
 	return nil
 }
 
-// Resource is one item a request asks about, or one operation of a
-// bulk/operations item. The type and the operation are text on every
-// route, as legacy binds them: a string as it is, and a number or a
-// boolean as the JSON text the request wrote, so 7501 is "7501" and true
-// is "true".
-type Resource struct {
-	// BulkItem is the zero-based index in the original array, shared by
-	// its operations. A single-resource request has no index.
-	BulkItem     *int
+// FilterQuery is what a check/filter request asks about, as the query sent it.
+type FilterQuery struct {
 	ResourceType string
 	Operation    string
-	// Resource is the resource decoded once per item of the request: the
-	// Resources of the operations of one bulk/operations item share it, so
-	// it must not be modified. It is nil where the request left the resource
-	// out or sent null.
-	Resource jsonvalue.Value
-	// RawResource is the JSON text of the resource as the request wrote
-	// it, empty where the request left the resource out.
-	RawResource json.RawMessage
 }
 
-// Entry is the legacy id and operation behind one Resource of a
+// Entry is the legacy id and one operation of an entry of a
 // bulk/operations request. The response groups the allowed ids by
 // operation and keeps the order of the entries within each operation.
 type Entry struct {
@@ -282,7 +268,11 @@ type v2Entry struct {
 }
 
 // CheckResource parses the body of the check/resource routes: an object
-// with type and operation, and an optional resource.
+// with type and operation, and an optional resource. The result holds one entry
+// with one operation. The type and the operation of an entry are text on every
+// route, as legacy binds them: a string as it is, and a number or a
+// boolean as the JSON text the request wrote, so 7501 is "7501" and true
+// is "true".
 //
 // A body it cannot read is refused as [malformed] says. An empty body, and
 // any other value that is neither an object nor null, is refused as "bad
@@ -290,7 +280,7 @@ type v2Entry struct {
 // [required] with the name of the field, so a null body is refused for its
 // type. Only the top-level fields count: a type inside the resource is not
 // the type.
-func CheckResource(body []byte) ([]Resource, *RequestError) {
+func CheckResource(body []byte) ([]regogen.Entry, *RequestError) {
 	if len(trimJSONSpace(body)) == 0 {
 		return nil, errBadRequest
 	}
@@ -298,66 +288,65 @@ func CheckResource(body []byte) ([]Resource, *RequestError) {
 	if err := decode(body, &it); err != nil {
 		return nil, malformed(body)
 	}
-	r, err := it.resource()
+	e, err := it.entry()
 	if err != nil {
 		return nil, err
 	}
-	return []Resource{r}, nil
+	return []regogen.Entry{e}, nil
 }
 
 // CheckResourceBulk parses the body of check/resource/bulk: an array of
 // check/resource objects, each with an optional id. The ids come back in
-// the order of the resources, "" for an entry without one, for
+// the order of the entries, "" for an entry without one, for
 // [CheckResourceBulkResponse]. Two entries with the same id are refused.
-func CheckResourceBulk(body []byte) ([]Resource, []string, *RequestError) {
+func CheckResourceBulk(body []byte) ([]regogen.Entry, []string, *RequestError) {
 	items, err := array(body, maxItems)
 	if err != nil {
 		return nil, nil, err
 	}
-	resources := make([]Resource, 0, len(items))
+	entries := make([]regogen.Entry, 0, len(items))
 	ids := make([]string, 0, len(items))
 	rawIDs := make([]json.RawMessage, 0, len(items))
-	for i, raw := range items {
+	for _, raw := range items {
 		var it checkItem
 		if err := decode(raw, &it); err != nil {
 			return nil, nil, malformed(raw)
 		}
-		r, err := it.resource()
+		e, err := it.entry()
 		if err != nil {
 			return nil, nil, err
 		}
-		r.BulkItem = &i
-		resources = append(resources, r)
+		entries = append(entries, e)
 		ids = append(ids, text(it.ID))
 		rawIDs = append(rawIDs, it.ID)
 	}
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
 	}
-	return resources, ids, nil
+	return entries, ids, nil
 }
 
 // CheckResourceBulkOperations parses the body of the v1 bulk/operations
 // routes: an array of objects with type, a non-empty operations array, and
-// an optional id and resource. Every operation of an item becomes one
-// Resource, paired with an Entry for [CheckResourceBulkOperationsResponse];
+// an optional id and resource. Each item becomes one [regogen.Entry],
+// and each of its operations an Entry for [CheckResourceBulkOperationsResponse];
 // an empty string is decided like any other operation, and an id that is null
 // counts as absent. Two items with the same id are refused. An operation that
 // is null refuses the whole request as "bad request", as legacy does, after
 // every other refusal of the body.
-func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestError) {
+func CheckResourceBulkOperations(body []byte) ([]regogen.Entry, []Entry, *RequestError) {
 	items, err := array(body, maxItems)
 	if err != nil {
 		return nil, nil, err
 	}
-	var resources []Resource
-	var entries []Entry
+	var entries []regogen.Entry
+	var asked []Entry
 	var nullOperation bool
 	// seen counts the operations read so far, null ones included, against
 	// maxItems
 	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
-	for i, raw := range items {
+	for _, raw := range items {
 		var it operationsItem
 		if err := decode(raw, &it); err != nil {
 			return nil, nil, malformed(raw)
@@ -371,22 +360,22 @@ func CheckResourceBulkOperations(body []byte) ([]Resource, []Entry, *RequestErro
 		}
 		seen += len(ops)
 		var null bool
-		resources, entries, null, err = expand(resources, entries, &i, it.Type, ops, it.Resource, text(it.ID))
+		entries, asked, null, err = appendEntry(entries, asked, nil, it.Type, ops, it.Resource, text(it.ID))
 		if err != nil {
 			return nil, nil, err
 		}
 		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, it.ID)
 	}
-	return finishOperations(resources, entries, rawIDs, nullOperation)
+	return finishOperations(entries, asked, rawIDs, nullOperation)
 }
 
 // CheckResourceBulkOperationsV2 parses the body of the v2 bulk/operations
 // routes: an object with type and an entries array, each entry with a
 // non-empty operations array and an optional id and resource. The
-// resources and entries follow the v1 rules of [CheckResourceBulkOperations]
+// results follow the v1 rules of [CheckResourceBulkOperations]
 // with the one type shared.
-func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestError) {
+func CheckResourceBulkOperationsV2(body []byte) ([]regogen.Entry, []Entry, *RequestError) {
 	if len(trimJSONSpace(body)) == 0 {
 		return nil, nil, errBadRequest
 	}
@@ -397,9 +386,12 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	if err := required("type", b.Type); err != nil {
 		return nil, nil, err
 	}
-	if _, err := scalar(b.Type); err != nil {
+	typ, err := scalar(b.Type)
+	if err != nil {
 		return nil, nil, err
 	}
+	// one key, which every entry shares
+	key := regogen.NewBodyKey(typ)
 	if err := required("entries", b.Entries); err != nil {
 		return nil, nil, err
 	}
@@ -407,14 +399,14 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 	if err != nil {
 		return nil, nil, err
 	}
-	var resources []Resource
-	var entries []Entry
+	var entries []regogen.Entry
+	var asked []Entry
 	var nullOperation bool
 	// seen counts the operations read so far, null ones included, against
 	// maxItems
 	seen := 0
 	rawIDs := make([]json.RawMessage, 0, len(items))
-	for i, raw := range items {
+	for _, raw := range items {
 		var e v2Entry
 		if err := decode(raw, &e); err != nil {
 			return nil, nil, malformed(raw)
@@ -425,25 +417,25 @@ func CheckResourceBulkOperationsV2(body []byte) ([]Resource, []Entry, *RequestEr
 		}
 		seen += len(ops)
 		var null bool
-		resources, entries, null, err = expand(resources, entries, &i, b.Type, ops, e.Resource, text(e.ID))
+		entries, asked, null, err = appendEntry(entries, asked, key, nil, ops, e.Resource, text(e.ID))
 		if err != nil {
 			return nil, nil, err
 		}
 		nullOperation = nullOperation || null
 		rawIDs = append(rawIDs, e.ID)
 	}
-	return finishOperations(resources, entries, rawIDs, nullOperation)
+	return finishOperations(entries, asked, rawIDs, nullOperation)
 }
 
 // finishOperations applies to a whole bulk/operations request the refusals
 // that both versions of the route make after they read every item: a repeated
 // id, [errTooManyIDBytes], and an operation that is null, in this order.
-func finishOperations(resources []Resource, entries []Entry, rawIDs []json.RawMessage, nullOperation bool) ([]Resource, []Entry, *RequestError) {
+func finishOperations(entries []regogen.Entry, asked []Entry, rawIDs []json.RawMessage, nullOperation bool) ([]regogen.Entry, []Entry, *RequestError) {
 	if err := uniqueIDs(rawIDs); err != nil {
 		return nil, nil, err
 	}
 	size := 0
-	for _, e := range entries {
+	for _, e := range asked {
 		if size += len(e.ID); size > maxOperationIDBytes {
 			return nil, nil, errTooManyIDBytes
 		}
@@ -451,50 +443,59 @@ func finishOperations(resources []Resource, entries []Entry, rawIDs []json.RawMe
 	if nullOperation {
 		return nil, nil, errBadRequest
 	}
-	return resources, entries, nil
+	return entries, asked, nil
 }
 
-// CheckFilter builds the resource of the check/filter routes from the query
+// CheckFilter builds the question of the check/filter routes from the query
 // parameters. Neither parameter is required: both values are kept as sent,
 // spaces included, and a parameter the request left out is empty, so the
 // policies decide a request without resourceType for the empty type, as the
 // specification's model of legacy does.
-func CheckFilter(resourceType, operation string) Resource {
-	return Resource{ResourceType: resourceType, Operation: operation}
+func CheckFilter(resourceType, operation string) FilterQuery {
+	return FilterQuery{ResourceType: resourceType, Operation: operation}
 }
 
-// resource validates the item and converts it.
-func (it checkItem) resource() (Resource, *RequestError) {
+// entry validates the item and converts it.
+func (it checkItem) entry() (regogen.Entry, *RequestError) {
 	if err := required("type", it.Type); err != nil {
-		return Resource{}, err
+		return regogen.Entry{}, err
 	}
 	if err := required("operation", it.Operation); err != nil {
-		return Resource{}, err
+		return regogen.Entry{}, err
 	}
-	return newResource(it.Type, it.Operation, it.Resource)
+	e, err := newEntry(nil, it.Type, it.Resource)
+	if err != nil {
+		return regogen.Entry{}, err
+	}
+	op, err := scalar(it.Operation)
+	if err != nil {
+		return regogen.Entry{}, err
+	}
+	e.Ops = []*regogen.Key{regogen.NewKey(op)}
+	return e, nil
 }
 
-// newResource converts the raw fields. A type or operation that is a list
-// or an object is a bad request: the policies compare both as text, and a
-// structure has no text a caller could mean.
-func newResource(typ, op, res json.RawMessage) (Resource, *RequestError) {
-	t, err := scalar(typ)
-	if err != nil {
-		return Resource{}, err
+// newEntry converts the raw fields of an entry without its operations. Its
+// type is key, or where key is nil the text of typ. A type or an operation
+// that is a list or an object is a bad request: the policies compare both as
+// text, and a structure has no text a caller could mean.
+func newEntry(key *regogen.Key, typ, res json.RawMessage) (regogen.Entry, *RequestError) {
+	if key == nil {
+		t, err := scalar(typ)
+		if err != nil {
+			return regogen.Entry{}, err
+		}
+		key = regogen.NewKey(t)
 	}
-	o, err := scalar(op)
-	if err != nil {
-		return Resource{}, err
-	}
-	r := Resource{ResourceType: t, Operation: o, RawResource: res}
-	if len(res) > 0 {
+	e := regogen.Entry{Type: key, HasResource: len(res) > 0}
+	if e.HasResource {
 		v, err := jsonvalue.Decode(res)
 		if err != nil {
-			return Resource{}, errBadRequest
+			return regogen.Entry{}, errBadRequest
 		}
-		r.Resource = v
+		e.Resource = v
 	}
-	return r, nil
+	return e, nil
 }
 
 // scalar is the text of a type or an operation, as [text] gives it, ""
@@ -519,40 +520,35 @@ func structure(v any) bool {
 	return false
 }
 
-// expand appends one Resource and Entry per operation of a bulk/operations
-// item, and reports whether an operation of the item is null, which it skips:
+// appendEntry appends to entries the bulk/operations item with the operations
+// ops, and to asked its id with each of them, and reports whether an operation
+// of the item is null, which it skips:
 // the caller refuses the request for it once the rest of the body is checked.
 // An empty operation is decided like any other, so the answer lists it, with
 // the ids it allows. An operation that is a list or an object is a bad
-// request, as in [newResource]. The type and the resource are decoded once,
-// at the first operation that is not null, and the Resources of the item
-// share them.
-func expand(resources []Resource, entries []Entry, index *int, typ json.RawMessage, ops []json.RawMessage, res json.RawMessage, id string) ([]Resource, []Entry, bool, *RequestError) {
-	var item *Resource
+// request, as in [newEntry], which reads key, typ, and res at the first
+// operation that is not null.
+func appendEntry(entries []regogen.Entry, asked []Entry, key *regogen.Key, typ json.RawMessage, ops []json.RawMessage, res json.RawMessage, id string) ([]regogen.Entry, []Entry, bool, *RequestError) {
+	var entry regogen.Entry
 	var null bool
-	for _, op := range ops {
-		if string(bytes.TrimSpace(op)) == "null" {
+	for _, raw := range ops {
+		if string(bytes.TrimSpace(raw)) == "null" {
 			null = true
 			continue
 		}
-		if _, err := scalar(op); err != nil {
+		op, err := scalar(raw)
+		if err != nil {
 			return nil, nil, false, err
 		}
-		if item == nil {
-			r, err := newResource(typ, nil, res)
-			if err != nil {
+		if entry.Type == nil {
+			if entry, err = newEntry(key, typ, res); err != nil {
 				return nil, nil, false, err
 			}
-			item = &r
 		}
-		r := *item
-		r.BulkItem = index
-		name := text(op)
-		r.Operation = name
-		resources = append(resources, r)
-		entries = append(entries, Entry{ID: id, Operation: name})
+		entry.Ops = append(entry.Ops, regogen.NewKey(op))
+		asked = append(asked, Entry{ID: id, Operation: op})
 	}
-	return resources, entries, null, nil
+	return append(entries, entry), asked, null, nil
 }
 
 // array splits a JSON array into its elements, of which it keeps at most

@@ -16,8 +16,7 @@
 // path of the service: each bundle is loaded into a registry of its own
 // ([snapshot.Registry.Load]), and each of its requests is projected from the
 // headers, the claims, and the body it carries as the service projects an
-// HTTP request ([snapshot.NewSubject], [snapshot.NewRequest]) and decided
-// ([snapshot.Registry.Decide]).
+// HTTP request ([snapshot.NewSubject]) and decided ([snapshot.Registry.Decide]).
 //
 // A request is compared with the answer of the agent profile unless its
 // module reads a GENERAL or FILTERED PIP, whose answers the bundle does not
@@ -135,26 +134,27 @@ func newRegistry(tab *spectables.Table, bulkWorkers int, tr http.RoundTripper) *
 			Token: func() (string, error) { return "own", nil }}}, tab, quiet{})
 }
 
-// toRequest is the decision request of q in tenant with the resources
-// given, projected as the service projects the HTTP request ([corpus.Subject]).
-func toRequest(q request, tenant string, resources ...legacy.Resource) (snapshot.Request, error) {
+// toRequest is the decision request of q in tenant with the entries given, a
+// bulk one where there are several, projected as the service projects the HTTP
+// request ([corpus.Subject]).
+func toRequest(q request, tenant string, entries ...regogen.Entry) (snapshot.Request, error) {
 	sub, err := corpus.Subject(tenant, q.Headers, q.Claims, q.Anonymous)
 	if err != nil {
 		return snapshot.Request{}, err
 	}
-	return snapshot.NewRequest(sub, resources), nil
+	return snapshot.Request{Subject: sub, Entries: entries, Bulk: len(entries) > 1}, nil
 }
 
-// resources parses the body of q as the check/resource route does.
-func resources(q request) ([]legacy.Resource, error) {
+// entries parses the body of q as the check/resource route does.
+func entries(q request) ([]regogen.Entry, error) {
 	if q.Body == nil {
 		return nil, fmt.Errorf("%s: the bundle carries no body", q.ID)
 	}
-	rs, err := legacy.CheckResource([]byte(*q.Body))
+	es, err := legacy.CheckResource([]byte(*q.Body))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", q.ID, err)
 	}
-	return rs, nil
+	return es, nil
 }
 
 // comparable reports whether m reads only sources whose answers the bundle
@@ -204,12 +204,12 @@ func run(b bundle, tab *spectables.Table, reps int) outcome {
 		}
 	}
 	for _, q := range b.Requests {
-		rs, err := resources(q)
+		es, err := entries(q)
 		if err != nil {
 			o.errors = append(o.errors, err.Error())
 			continue
 		}
-		req, err := toRequest(q, b.Tenant, rs...)
+		req, err := toRequest(q, b.Tenant, es...)
 		if err != nil {
 			o.errors = append(o.errors, q.ID+": "+err.Error())
 			continue
@@ -294,15 +294,15 @@ func bulk(b bundle, tab *spectables.Table, n, workers, reps int) ([]float64, err
 	if _, err := r.Load(context.Background(), b.PolicySets, b.PIPs); err != nil {
 		return nil, err
 	}
-	var items []legacy.Resource
+	var items []regogen.Entry
 	for len(items) < n {
 		for _, q := range b.Requests {
-			rs, err := resources(q)
+			es, err := entries(q)
 			if err != nil {
 				return nil, err
 			}
 			if len(items) < n {
-				items = append(items, rs...)
+				items = append(items, es...)
 			}
 		}
 	}
@@ -330,11 +330,11 @@ func underLoad(probe, big bundle, tab *spectables.Table, rounds int, load bool) 
 	}
 	var reqs []snapshot.Request
 	for _, q := range probe.Requests {
-		rs, err := resources(q)
+		es, err := entries(q)
 		if err != nil {
 			return nil, err
 		}
-		req, err := toRequest(q, probe.Tenant, rs...)
+		req, err := toRequest(q, probe.Tenant, es...)
 		if err != nil {
 			return nil, err
 		}

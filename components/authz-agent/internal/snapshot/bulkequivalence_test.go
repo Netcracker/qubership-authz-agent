@@ -56,25 +56,27 @@ func (e bulkElement) member() string {
 	return `,"resource":` + e.resource
 }
 
-// checkAlone parses e as the body of check/resource.
-func checkAlone(t *testing.T, e bulkElement) []legacy.Resource {
+// checkAlone parses e as the body of check/resource. The request has no
+// subject.
+func checkAlone(t *testing.T, e bulkElement) Request {
 	t.Helper()
 	body := `{"type":` + e.typ + `,"operation":` + e.op + e.member() + `}`
 	got, err := legacy.CheckResource([]byte(body))
 	if err != nil {
 		t.Fatalf("CheckResource(%s): %v", body, err)
 	}
-	return got
+	return Request{Entries: got}
 }
 
-// bulkForm writes elements as the body of one bulk route and parses it.
+// bulkForm writes elements as the body of one bulk route and parses it to a
+// request with no subject.
 type bulkForm struct {
 	name  string
-	parse func(t *testing.T, elements []bulkElement) []legacy.Resource
+	parse func(t *testing.T, elements []bulkElement) Request
 }
 
 var bulkForms = []bulkForm{
-	{"bulk", func(t *testing.T, elements []bulkElement) []legacy.Resource {
+	{"bulk", func(t *testing.T, elements []bulkElement) Request {
 		t.Helper()
 		var items []string
 		for _, e := range elements {
@@ -84,24 +86,24 @@ var bulkForms = []bulkForm{
 		if err != nil {
 			t.Fatalf("CheckResourceBulk: %v", err)
 		}
-		return got
+		return Request{Entries: got, Bulk: true}
 	}},
-	{"v1 bulk/operations", func(t *testing.T, elements []bulkElement) []legacy.Resource {
+	{"v1 bulk/operations", func(t *testing.T, elements []bulkElement) Request {
 		t.Helper()
 		got, _, err := legacy.CheckResourceBulkOperations([]byte("[" + entriesOf(elements, true) + "]"))
 		if err != nil {
 			t.Fatalf("CheckResourceBulkOperations: %v", err)
 		}
-		return got
+		return Request{Entries: got, Bulk: true}
 	}},
-	{"v2 bulk/operations", func(t *testing.T, elements []bulkElement) []legacy.Resource {
+	{"v2 bulk/operations", func(t *testing.T, elements []bulkElement) Request {
 		t.Helper()
 		body := `{"type":` + elements[0].typ + `,"entries":[` + entriesOf(elements, false) + "]}"
 		got, _, err := legacy.CheckResourceBulkOperationsV2([]byte(body))
 		if err != nil {
 			t.Fatalf("CheckResourceBulkOperationsV2: %v", err)
 		}
-		return got
+		return Request{Entries: got, Bulk: true}
 	}},
 }
 
@@ -126,9 +128,12 @@ func entriesOf(elements []bulkElement, typed bool) string {
 }
 
 // bulkSources is the network of a decision request: it answers the sources of
-// bulkPIPs from memory and counts each call by its method, url, and body.
+// bulkPIPs from memory and counts each call by its method, url, headers, and
+// body.
 type bulkSources struct {
-	// answer, where it is set, replaces the answers of bulkPIPs.
+	// answer, where it is set, replaces the answers of bulkPIPs. path is that
+	// of the url with the text of the header X-H, which one PIP forwards,
+	// after it.
 	answer func(path, body string) (int, string)
 
 	mu    sync.Mutex
@@ -148,14 +153,14 @@ func (s *bulkSources) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.calls == nil {
 		s.calls = map[string]int{}
 	}
-	s.calls[r.Method+" "+r.URL.String()+" "+string(body)]++
+	s.calls[fmt.Sprintf("%s %s %v %s", r.Method, r.URL, r.Header, body)]++
 	s.ctx = r.Context()
 	s.mu.Unlock()
 	answer := s.answer
 	if answer == nil {
 		answer = answerOfSource
 	}
-	status, text := answer(r.URL.Path, string(body))
+	status, text := answer(r.URL.Path+r.Header.Get("X-H"), string(body))
 	return &http.Response{StatusCode: status, Status: http.StatusText(status), Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
 		Header: http.Header{"Content-Type": {"application/json"}}, ContentLength: int64(len(text)),
 		Body: io.NopCloser(strings.NewReader(text)), Request: r}, nil
@@ -189,6 +194,8 @@ func answerOfSource(path, body string) (int, string) {
 	switch {
 	case path == "/g":
 		return http.StatusOK, `["x","y"]`
+	case path == "/gx":
+		return http.StatusOK, `["y","z"]`
 	case path == "/failing":
 		return http.StatusInternalServerError, `{}`
 	case path == "/failing-by-resource" && strings.Contains(body, `"x"`):
@@ -207,6 +214,8 @@ func answerOfSource(path, body string) (int, string) {
 }
 
 const bulkPIPs = `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "http://pip/g", "httpMethod": "GET"},
+	{"tenantId": "a", "name": "subject.forwarding", "pipType": "GENERAL", "url": "http://pip/g", "httpMethod": "GET",
+		"headers": "X-H"},
 	{"tenantId": "a", "name": "subject.r", "pipType": "GENERAL", "url": "http://pip/r", "httpMethod": "POST",
 		"requestAttributes": {"a": "${resource.a}"}},
 	{"tenantId": "a", "name": "subject.f", "pipType": "FILTERED", "url": "http://pip/f", "httpMethod": "POST",
@@ -263,6 +272,8 @@ func bulkConditions() []string {
 		"subject.failingByResource IS NULL OR resource IS NULL",
 		"subject.header == resource.a",
 		"subject.token != resource.a",
+		"subject.g CONTAINS 'x' AND subject.forwarding CONTAINS 'z'",
+		"subject.forwarding CONTAINS resource.a",
 		"subject.roles CONTAINS resource.a",
 		"subject.entitledResources.of('order').as('owner') CONTAINS resource.a",
 		"subject.permissions IS EMPTY OR resource.a == 'x'",
@@ -328,17 +339,17 @@ func bulkRegistry(t *testing.T, src *bulkSources, workers int, pips string, sets
 	return r
 }
 
-// decideResources decides resources for the subject u1 of tenant a.
-func decideResources(t *testing.T, r *Registry, src *bulkSources, resources []legacy.Resource) decision {
+// decideAs decides what req asks for the subject u1 of tenant a.
+func decideAs(t *testing.T, r *Registry, src *bulkSources, req Request) decision {
 	t.Helper()
 	src.mu.Lock()
 	src.calls, src.ctx = nil, nil
 	src.mu.Unlock()
-	sub := readDoc(t, "a", "", 0).Subject
-	sub.Headers["x-h"] = "x"
-	got, err := r.Decide(context.Background(), NewRequest(sub, resources))
+	req.Subject = readDoc(t, "a", "", 0).Subject
+	req.Headers["x-h"] = "x"
+	got, err := r.Decide(context.Background(), req)
 	if err != nil {
-		t.Fatalf("Decide(%d resources): %v", len(resources), err)
+		t.Fatalf("Decide(%d items): %v", req.Items(), err)
 	}
 	d := decision{results: got, calls: src.calls}
 	if src.ctx != nil {
@@ -377,7 +388,7 @@ func bulkReason(alone string, failed, causes []string) string {
 func checkBulkAgainstAlone(t *testing.T, r *Registry, src *bulkSources, form bulkForm, elements []bulkElement,
 	alone map[bulkElement]decision, conditions []string) {
 	t.Helper()
-	got := decideResources(t, r, src, form.parse(t, elements))
+	got := decideAs(t, r, src, form.parse(t, elements))
 	if len(got.results) != len(elements) {
 		t.Fatalf("%s: %d results for %d elements", form.name, len(got.results), len(elements))
 	}
@@ -457,7 +468,7 @@ func TestABulkRequestDecidesEachElementAsItsRequestAlone(t *testing.T) {
 							e := bulkElement{`"doc"`, operationOf(op), res}
 							elements = append(elements, e)
 							if _, ok := alone[e]; !ok {
-								alone[e] = decideResources(t, lone, src, checkAlone(t, e))
+								alone[e] = decideAs(t, lone, src, checkAlone(t, e))
 							}
 						}
 					}
@@ -474,24 +485,34 @@ func TestABulkRequestDecidesEachElementAsItsRequestAlone(t *testing.T) {
 					checkBulkAgainstAlone(t, beside, src, v2, reversed, alone, tree.conditions)
 					checkBulkAgainstAlone(t, beside, src, v1, repeated, alone, tree.conditions)
 					checkBulkAgainstAlone(t, parallel, src, bulk, shuffled, alone, tree.conditions)
+					checkBulkAgainstAlone(t, parallel, src, v1, elements, alone, tree.conditions)
+					checkBulkAgainstAlone(t, parallel, src, v2, reversed, alone, tree.conditions)
 				}
 			})
 		}
 	}
 }
 
-// Four workers decide the operations of one entry side by side. Every operation
-// reads the same fields of the same operands here, since the inputs of
-// operations that differ in them depend on the order in which the workers build
-// them; internal/regogen compares each such order.
+// Four workers decide the operations of one entry side by side.
 func TestABulkRequestDecidesTheOperationsOfAnEntrySideBySideAsAlone(t *testing.T) {
-	for _, condition := range []string{
-		"resource.a IS SUBSET resource.b OR resource.n.a == 'x'",
-		"resource == subject.f OR subject.r CONTAINS ANY resource.b",
-		"resource.a[0] == 'x' OR subject.failingByResource == 'x' OR subject.g CONTAINS resource.a",
+	subset, equal, match := "resource.a IS SUBSET resource.b", "resource.a == resource.b OR resource.b CONTAINS 'x'",
+		"resource.a MATCH x* AND resource.b CONTAINS resource.a"
+	for _, tc := range []struct {
+		name       string
+		conditions []string
+	}{
+		{"comparisons of attributes", []string{subset + " OR resource.n.a == 'x'"}},
+		{"the whole resource and two PIPs that read it", []string{"resource == subject.f OR subject.r CONTAINS ANY resource.b"}},
+		{"a path read lazily and a PIP that fails",
+			[]string{"resource.a[0] == 'x' OR subject.failingByResource == 'x' OR subject.g CONTAINS resource.a"}},
+		{"operators that read other fields of the same operands", []string{subset, "resource.a CONTAINS ANY resource.b", equal, match,
+			"resource.a IS NOT NULL", "subject.f CONTAINS ANY resource.a", "resource.a IS SUBSET subject.f", "subject.f IS NOT EMPTY"}},
 	} {
-		t.Run(condition, func(t *testing.T) {
-			conditions := slices.Repeat([]string{condition}, 20)
+		t.Run(tc.name, func(t *testing.T) {
+			var conditions []string
+			for len(conditions) < 20 {
+				conditions = append(conditions, tc.conditions...)
+			}
 			src := &bulkSources{}
 			set := conditionsSet("s", "doc", "DENY_UNLESS_PERMIT", "ALLOW", "", conditions)
 			lone, parallel := bulkRegistry(t, src, 1, bulkPIPs, set), bulkRegistry(t, src, 4, bulkPIPs, set)
@@ -501,7 +522,7 @@ func TestABulkRequestDecidesTheOperationsOfAnEntrySideBySideAsAlone(t *testing.T
 				for op := range conditions {
 					e := bulkElement{`"doc"`, operationOf(op), res}
 					elements = append(elements, e)
-					alone[e] = decideResources(t, lone, src, checkAlone(t, e))
+					alone[e] = decideAs(t, lone, src, checkAlone(t, e))
 				}
 			}
 			for _, form := range bulkForms {
@@ -511,14 +532,55 @@ func TestABulkRequestDecidesTheOperationsOfAnEntrySideBySideAsAlone(t *testing.T
 	}
 }
 
-// checkMessage decides the resources that parse returns on r and returns the
-// text of the 400 it answers with.
-func checkMessage(t *testing.T, r *Registry, resources []legacy.Resource) string {
+// A body may write one type in several ways: in another case, or as a number
+// or a boolean, which the routes read as its text.
+func TestABulkRequestReadsEachTypeAndOperationAsTheRequestAlone(t *testing.T) {
+	conditions := []string{"resourceType == 'DOC'", "resourceType MATCH 7*", "resourceType == resource.a", "operation == 'op3'",
+		"resource.a CONTAINS resourceType OR resourceType IS SUBSET resource.b", "resourceType != 'true'"}
+	sets := []string{inapplicableSet}
+	for _, typ := range []string{"doc", "75", "true"} {
+		sets = append(sets, conditionsSet("s"+typ, typ, "DENY_UNLESS_PERMIT", "ALLOW", "", conditions))
+	}
+	src := &bulkSources{}
+	lone, parallel := bulkRegistry(t, src, 1, bulkPIPs, sets...), bulkRegistry(t, src, 4, bulkPIPs, sets...)
+	alone := map[bulkElement]decision{}
+	var all []bulkElement
+	for _, typ := range []string{`"doc"`, `"DOC"`, `75`, `"75"`, `7.5e1`, `true`, `"True"`} {
+		var elements []bulkElement
+		for _, res := range []string{`{"a":"doc","b":["DOC"]}`, `{"a":75,"b":["true"]}`, `null`} {
+			for op := range conditions {
+				for _, name := range []string{operationOf(op), strings.ToUpper(operationOf(op))} {
+					e := bulkElement{typ, name, res}
+					elements = append(elements, e)
+					alone[e] = decideAs(t, lone, src, checkAlone(t, e))
+				}
+			}
+		}
+		all = append(all, elements...)
+		checkBulkAgainstAlone(t, parallel, src, bulkForms[2], elements, alone, conditions)
+	}
+	allowed := 0
+	for _, d := range alone {
+		if d.results[0].Allowed {
+			allowed++
+		}
+	}
+	if allowed == 0 || allowed == len(alone) {
+		t.Fatalf("%d of %d elements are allowed alone, want some of them", allowed, len(alone))
+	}
+	checkBulkAgainstAlone(t, parallel, src, bulkForms[0], all, alone, conditions)
+	checkBulkAgainstAlone(t, parallel, src, bulkForms[1], all, alone, conditions)
+}
+
+// checkMessage decides req on r and returns the text of the 400 it answers
+// with.
+func checkMessage(t *testing.T, r *Registry, req Request) string {
 	t.Helper()
-	_, err := r.Decide(context.Background(), NewRequest(readDoc(t, "a", "", 0).Subject, resources))
+	req.Subject = readDoc(t, "a", "", 0).Subject
+	_, err := r.Decide(context.Background(), req)
 	var bad *badrequest.Error
 	if !errors.As(err, &bad) {
-		t.Fatalf("Decide(%d resources) = %v, want a refused value", len(resources), err)
+		t.Fatalf("Decide(%d items) = %v, want a refused value", req.Items(), err)
 	}
 	return bad.Message
 }
@@ -530,6 +592,7 @@ func TestARefusedValueOfABulkRequestNamesTheEntryThatHoldsIt(t *testing.T) {
 	long := `"` + strings.Repeat("T", 1<<16+1) + `"`
 	plain := bulkElement{`"doc"`, operationOf(0), `{"b":"x"}`}
 	longType := bulkElement{long, operationOf(0), `{"b":"x"}`}
+	longOperation := bulkElement{`"doc"`, long, `{"b":"y"}`}
 	longValue := bulkElement{`"doc"`, operationOf(0), `{"b":` + long + `}`}
 	for _, tc := range []struct {
 		name     string
@@ -540,7 +603,9 @@ func TestARefusedValueOfABulkRequestNamesTheEntryThatHoldsIt(t *testing.T) {
 	}{
 		{"the type of the second entry of a v1 body", bulkForms[1], []bulkElement{plain, longType}, longType, "bulk item 1: "},
 		{"a value of the second entry of a v2 body", bulkForms[2], []bulkElement{plain, longValue}, longValue, "bulk item 1: "},
+		{"an operation of the second entry of a v2 body", bulkForms[2], []bulkElement{plain, longOperation}, longOperation, "bulk item 1: "},
 		{"the one type of a v2 body", bulkForms[2], []bulkElement{longType, longType}, longType, ""},
+		{"the one type of a v2 body of one entry", bulkForms[2], []bulkElement{longType}, longType, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := tc.entry + checkMessage(t, r, checkAlone(t, tc.refused))
@@ -570,11 +635,12 @@ func TestABulkBodyDecodesEachTypeItHoldsOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			texts := map[*byte]bool{}
-			for _, r := range tc.form.parse(t, tc.elements) {
-				if r.ResourceType != name {
-					t.Fatalf("resource type = %q, want %q", r.ResourceType, name)
+			for _, e := range tc.form.parse(t, tc.elements).Entries {
+				typ, ok := e.Type.Value().(string)
+				if !ok || typ != name {
+					t.Fatalf("resource type = %v, want %q", e.Type.Value(), name)
 				}
-				texts[unsafe.StringData(r.ResourceType)] = true
+				texts[unsafe.StringData(typ)] = true
 			}
 			failure := ""
 			if len(texts) != 1 {
@@ -596,7 +662,7 @@ func TestABulkRequestHoldsTheMemoryOfItsDistinctAnswers(t *testing.T) {
 	}
 	doc := set("doc", "subject.g CONTAINS resource.b AND subject.h CONTAINS 'x'")
 	user := set("user", "subject.g CONTAINS resource.b")
-	third := set("third", "resource.c IS SUBSET subject.h")
+	third := set("third", "subject.h IS EMPTY")
 	docX, userX := bulkElement{`"doc"`, op, `{"b":"x"}`}, bulkElement{`"user"`, op, `{"b":"x"}`}
 	for _, tc := range []struct {
 		name     string
@@ -604,7 +670,7 @@ func TestABulkRequestHoldsTheMemoryOfItsDistinctAnswers(t *testing.T) {
 		elements []bulkElement
 	}{
 		{"two types that read one answer alike", []string{doc, user}, []bulkElement{docX, userX}},
-		{"two types that read one answer alike, beside a type that reads another answer in more ways",
+		{"two types that read one answer alike, beside a type that reads another answer in another way",
 			[]string{doc, user, third}, []bulkElement{docX, userX}},
 		{"one element many times", []string{doc, user, third}, []bulkElement{docX, docX, docX, docX}},
 	} {
@@ -612,10 +678,10 @@ func TestABulkRequestHoldsTheMemoryOfItsDistinctAnswers(t *testing.T) {
 			src := &bulkSources{answer: func(string, string) (int, string) { return http.StatusOK, `["x","y"]` }}
 			r := bulkRegistry(t, src, 1, pips, tc.sets...)
 			// docX reads every answer that the other elements read
-			decideResources(t, r, src, checkAlone(t, docX))
+			decideAs(t, r, src, checkAlone(t, docX))
 			want := src.held(t)
 			failure := ""
-			got := decideResources(t, r, src, bulkForms[0].parse(t, tc.elements))
+			got := decideAs(t, r, src, bulkForms[0].parse(t, tc.elements))
 			for i, res := range got.results {
 				if !res.Allowed {
 					t.Errorf("element %d is denied (%s), want it allowed", i, res.Reason)
@@ -652,15 +718,15 @@ func TestARequestWhoseSourceFailsHoldsNoRecord(t *testing.T) {
 			r := bulkRegistry(t, src, 1, bulkPIPs,
 				conditionsSet("s", "doc", "DENY_UNLESS_PERMIT", "ALLOW", tc.extra, []string{tc.condition}))
 			e := bulkElement{`"doc"`, operationOf(0), `{"b":"x"}`}
-			for _, resources := range [][]legacy.Resource{checkAlone(t, e), bulkForms[0].parse(t, []bulkElement{e, e, e})} {
-				got := decideResources(t, r, src, resources)
+			for _, req := range []Request{checkAlone(t, e), bulkForms[0].parse(t, []bulkElement{e, e, e})} {
+				got := decideAs(t, r, src, req)
 				for i, res := range got.results {
 					if res.Allowed || !strings.HasPrefix(res.Reason, ReasonUnknown) {
-						t.Errorf("result %d of %d = %+v, want a denial for the failed source", i, len(resources), res)
+						t.Errorf("result %d of %d = %+v, want a denial for the failed source", i, req.Items(), res)
 					}
 				}
 				if held := src.held(t); held != tc.held {
-					t.Errorf("a request of %d resources holds %d bytes after it, want %d", len(resources), held, tc.held)
+					t.Errorf("a request of %d items holds %d bytes after it, want %d", req.Items(), held, tc.held)
 				}
 			}
 		})
@@ -677,7 +743,9 @@ func TestARequestCanceledDuringACallHoldsNoMemory(t *testing.T) {
 	r := bulkRegistry(t, src, 1, bulkPIPs,
 		conditionsSet("s", "doc", "DENY_UNLESS_PERMIT", "ALLOW", "", []string{"subject.g CONTAINS 'x'"}))
 	e := bulkElement{`"doc"`, operationOf(0), `{"b":"x"}`}
-	got, err := r.Decide(ctx, NewRequest(readDoc(t, "a", "", 0).Subject, bulkForms[0].parse(t, []bulkElement{e, e})))
+	req := bulkForms[0].parse(t, []bulkElement{e, e})
+	req.Subject = readDoc(t, "a", "", 0).Subject
+	got, err := r.Decide(ctx, req)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("Decide = %+v, %v; want a denial or context.Canceled", got, err)
 	}

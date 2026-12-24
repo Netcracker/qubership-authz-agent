@@ -19,10 +19,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/regogen"
 )
 
 // doc is the JSON text s decoded; it panics on text that is not JSON.
@@ -55,29 +57,29 @@ func TestCheckResource(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
-		want []Resource
+		want []regogen.Body
 		err  string
 	}{
 		{"type, operation, and resource as sent", `{"type":"ORDER","operation":"READ","resource":{"id":1}}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"id":1}`)}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"id":1}`), HasResource: true}}, ""},
 		{"an absent resource is nil", `{"type":"ORDER","operation":"READ"}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "READ"}}, ""},
 		{"a null resource stays null", `{"type":"ORDER","operation":"READ","resource":null}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "READ", Resource: nil}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "READ", Resource: nil, HasResource: true}}, ""},
 		{"a type that is a number is its text", `{"type":7501,"operation":"READ"}`,
-			[]Resource{{ResourceType: "7501", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: "7501", Operation: "READ"}}, ""},
 		{"a number keeps the text the request wrote", `{"type":1.50,"operation":-0}`,
-			[]Resource{{ResourceType: "1.50", Operation: "-0"}}, ""},
+			[]regogen.Body{{ResourceType: "1.50", Operation: "-0"}}, ""},
 		{"a type that is a boolean is its text", `{"type":true,"operation":"READ"}`,
-			[]Resource{{ResourceType: "true", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: "true", Operation: "READ"}}, ""},
 		{"a type that is a list is a bad request", `{"type":["ORDER"],"operation":"READ"}`, nil, "bad request"},
 		{"a type that is an object is a bad request", `{"type":{"a":1},"operation":"READ"}`, nil, "bad request"},
 		{"an operation that is a list is a bad request", `{"type":"ORDER","operation":["DELETE"]}`, nil, "bad request"},
 		{"an operation that is an object is a bad request", `{"type":"ORDER","operation":{"a":1}}`, nil, "bad request"},
 		{"an operation that is a number is its text", `{"type":"ORDER","operation":5}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "5"}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "5"}}, ""},
 		{"an operation that is a boolean is its text", `{"type":"ORDER","operation":false}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "false"}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "false"}}, ""},
 		{"an empty body is a bad request", ``, nil, "bad request"},
 		{"a blank body is a bad request", " \n\t", nil, "bad request"},
 		{"an array body is a bad request", `[{"type":"ORDER","operation":"READ"}]`, nil, "bad request"},
@@ -92,23 +94,23 @@ func TestCheckResource(t *testing.T) {
 		{"a type inside the resource is not the type", `{"resource":{"type":"X"},"operation":"READ"}`, nil, "The request 'type' cannot be empty"},
 		{"an empty operation is missing", `{"type":"ORDER","operation":""}`, nil, "The request 'operation' cannot be empty"},
 		{"a blank type is present", `{"type":" ","operation":"READ"}`,
-			[]Resource{{ResourceType: " ", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: " ", Operation: "READ"}}, ""},
 		{"keys in upper case are not the type and the operation", `{"TYPE":"ORDER","OPERATION":"READ"}`, nil,
 			"The request 'type' cannot be empty"},
 		{"a key in upper case is not the operation", `{"type":"ORDER","OPERATION":"READ"}`, nil,
 			"The request 'operation' cannot be empty"},
 		{"a capitalized Type after the type is ignored", `{"type":"ORDER","operation":"READ","Type":"SECRET"}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "READ"}}, ""},
 		{"a capitalized Type before the type is ignored", `{"Type":"SECRET","type":"ORDER","operation":"READ"}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "READ"}}, ""},
 		{"a repeated key is refused for the repeat", `{"type":"ORDER","type":"SECRET","operation":"READ"}`, nil,
 			errRepeatedKey.Message},
 		{"a repeated key inside the resource is refused for the repeat",
 			`{"type":"ORDER","operation":"READ","resource":{"k":1,"k":2}}`, nil, errRepeatedKey.Message},
 		{"the same key in the resource is not a repeat", `{"type":"ORDER","operation":"READ","resource":{"type":"X"}}`,
-			[]Resource{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"type":"X"}`)}}, ""},
+			[]regogen.Body{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"type":"X"}`), HasResource: true}}, ""},
 		{"a surrogate pair spells one character", `{"type":"\ud83d\ude00","operation":"READ"}`,
-			[]Resource{{ResourceType: "😀", Operation: "READ"}}, ""},
+			[]regogen.Body{{ResourceType: "😀", Operation: "READ"}}, ""},
 		{"surrogate escapes in reverse order", `{"type":"\udc00\ud800","operation":"READ"}`, nil, errInvalidText.Message},
 		{"an unpaired surrogate is refused as invalid text", `{"type":"\ud800","operation":"READ"}`, nil,
 			errInvalidText.Message},
@@ -122,7 +124,7 @@ func TestCheckResource(t *testing.T) {
 			if reason(err) != tc.err {
 				t.Fatalf("CheckResource(%s) error = %q, want %q", tc.body, message(err), tc.err)
 			}
-			if got := decoded(got); !reflect.DeepEqual(got, tc.want) {
+			if got := slices.Concat(bodies(got)...); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("CheckResource(%s) = %#v, want %#v", tc.body, got, tc.want)
 			}
 		})
@@ -195,14 +197,16 @@ func TestCheckResourceBulkOperations_ExpandsOperations(t *testing.T) {
 		t.Fatalf("CheckResourceBulkOperations(%s) error = %q", body, err.Message)
 	}
 	kv := doc(`{"k":"v"}`)
-	wantResources := []Resource{
-		{BulkItem: new(0), ResourceType: "ORDER", Operation: "READ", Resource: kv},
-		{BulkItem: new(0), ResourceType: "ORDER", Operation: "5", Resource: kv},
-		{BulkItem: new(0), ResourceType: "ORDER", Operation: "", Resource: kv},
-		{BulkItem: new(1), ResourceType: "DOC", Operation: "WRITE"},
+	wantBodies := [][]regogen.Body{
+		{
+			{ResourceType: "ORDER", Operation: "READ", Resource: kv, HasResource: true},
+			{ResourceType: "ORDER", Operation: "5", Resource: kv, HasResource: true},
+			{ResourceType: "ORDER", Operation: "", Resource: kv, HasResource: true},
+		},
+		{{ResourceType: "DOC", Operation: "WRITE"}},
 	}
-	if got := decoded(resources); !reflect.DeepEqual(got, wantResources) {
-		t.Errorf("resources = %#v, want %#v", got, wantResources)
+	if got := bodies(resources); !reflect.DeepEqual(got, wantBodies) {
+		t.Errorf("the requests of each entry = %#v, want %#v", got, wantBodies)
 	}
 	wantEntries := []Entry{{ID: "a", Operation: "READ"}, {ID: "a", Operation: "5"}, {ID: "a", Operation: ""},
 		{ID: "", Operation: "WRITE"}}
@@ -256,8 +260,8 @@ func TestCheckResourceBulkOperations_Refusals(t *testing.T) {
 			if reason(err) != tc.err {
 				t.Fatalf("CheckResourceBulkOperations(%s) error = %q, want %q", tc.body, message(err), tc.err)
 			}
-			if len(resources) != tc.n {
-				t.Errorf("CheckResourceBulkOperations(%s) = %d resources, want %d", tc.body, len(resources), tc.n)
+			if decisions(resources) != tc.n {
+				t.Errorf("CheckResourceBulkOperations(%s) = %d decisions, want %d", tc.body, decisions(resources), tc.n)
 			}
 		})
 	}
@@ -271,13 +275,12 @@ func TestCheckResourceBulkOperationsV2_SharesTheType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckResourceBulkOperationsV2(%s) error = %q", body, err.Message)
 	}
-	wantResources := []Resource{
-		{BulkItem: new(0), ResourceType: "ORDER", Operation: "READ"},
-		{BulkItem: new(0), ResourceType: "ORDER", Operation: "WRITE"},
-		{BulkItem: new(1), ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"o":1}`)},
+	wantBodies := [][]regogen.Body{
+		{{ResourceType: "ORDER", Operation: "READ"}, {ResourceType: "ORDER", Operation: "WRITE"}},
+		{{ResourceType: "ORDER", Operation: "READ", Resource: doc(`{"o":1}`), HasResource: true}},
 	}
-	if got := decoded(resources); !reflect.DeepEqual(got, wantResources) {
-		t.Errorf("resources = %#v, want %#v", got, wantResources)
+	if got := bodies(resources); !reflect.DeepEqual(got, wantBodies) {
+		t.Errorf("the requests of each entry = %#v, want %#v", got, wantBodies)
 	}
 	wantEntries := []Entry{{ID: "a", Operation: "READ"}, {ID: "a", Operation: "WRITE"}, {ID: "", Operation: "READ"}}
 	if !reflect.DeepEqual(entries, wantEntries) {
@@ -448,12 +451,12 @@ func TestCheckFilter(t *testing.T) {
 	cases := []struct {
 		name                    string
 		resourceType, operation string
-		want                    Resource
+		want                    FilterQuery
 	}{
-		{"an absent operation stays empty", "ORDER", "", Resource{ResourceType: "ORDER", Operation: ""}},
-		{"values keep their spaces", " ORDER ", " READ", Resource{ResourceType: " ORDER ", Operation: " READ"}},
-		{"a blank resource type is kept", " ", "READ", Resource{ResourceType: " ", Operation: "READ"}},
-		{"an absent resource type stays empty", "", "LIST", Resource{ResourceType: "", Operation: "LIST"}},
+		{"an absent operation stays empty", "ORDER", "", FilterQuery{ResourceType: "ORDER", Operation: ""}},
+		{"values keep their spaces", " ORDER ", " READ", FilterQuery{ResourceType: " ORDER ", Operation: " READ"}},
+		{"a blank resource type is kept", " ", "READ", FilterQuery{ResourceType: " ", Operation: "READ"}},
+		{"an absent resource type stays empty", "", "LIST", FilterQuery{ResourceType: "", Operation: "LIST"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -638,42 +641,41 @@ func TestCheckResourceBulkOperationsResponse(t *testing.T) {
 	}
 }
 
-// decoded returns rs without their raw resource, which
-// TestTheRawResourceKeepsTheTextOfTheRequest checks on its own.
-func decoded(rs []Resource) []Resource {
-	if rs == nil {
-		return nil
-	}
-	out := make([]Resource, len(rs))
-	for i, r := range rs {
-		r.RawResource = nil
-		out[i] = r
+// bodies returns the request of each operation of each entry.
+func bodies(entries []regogen.Entry) [][]regogen.Body {
+	out := make([][]regogen.Body, len(entries))
+	for i, e := range entries {
+		for op := range e.Ops {
+			out[i] = append(out[i], e.Body(op))
+		}
 	}
 	return out
 }
 
-func TestTheRawResourceKeepsTheTextOfTheRequest(t *testing.T) {
+// decisions returns how many decisions entries ask for.
+func decisions(entries []regogen.Entry) int {
+	return len(slices.Concat(bodies(entries)...))
+}
+
+func TestTheResourceKeepsTheTextOfItsNumbersAndTheOrderOfItsMembers(t *testing.T) {
 	got, err := CheckResource([]byte(`{"type":"ORDER","operation":"READ","resource":{"b":1.50,"a":2}}`))
 	if err != nil {
 		t.Fatalf("CheckResource: %v", err)
 	}
-	if want := `{"b":1.50,"a":2}`; string(got[0].RawResource) != want {
-		t.Errorf("CheckResource raw resource = %s, want %s", got[0].RawResource, want)
+	if got, want := jsonvalue.Encode(got[0].Resource), `{"b":1.50,"a":2}`; got != want {
+		t.Errorf("CheckResource resource = %s, want %s", got, want)
 	}
+}
 
-	got, _, err = CheckResourceBulkOperations([]byte(`[{"id":"a","type":7501,"operations":["READ",5,true]}]`))
+func TestATypeAndOperationsThatAreNoStringsAreTheirTextWithoutAResource(t *testing.T) {
+	got, _, err := CheckResourceBulkOperations([]byte(`[{"id":"a","type":7501,"operations":["READ",5,true]}]`))
 	if err != nil {
 		t.Fatalf("CheckResourceBulkOperations: %v", err)
 	}
-	var ops []string
-	for _, r := range got {
-		if r.ResourceType != "7501" || r.RawResource != nil {
-			t.Errorf("CheckResourceBulkOperations resource = %+v, want type \"7501\" and no resource", r)
-		}
-		ops = append(ops, r.Operation)
-	}
-	if want := []string{"READ", "5", "true"}; !reflect.DeepEqual(ops, want) {
-		t.Errorf("CheckResourceBulkOperations operations = %q, want %q", ops, want)
+	want := [][]regogen.Body{{{ResourceType: "7501", Operation: "READ"}, {ResourceType: "7501", Operation: "5"},
+		{ResourceType: "7501", Operation: "true"}}}
+	if got := bodies(got); !reflect.DeepEqual(got, want) {
+		t.Errorf("the requests of each entry = %#v, want %#v", got, want)
 	}
 }
 
@@ -686,15 +688,15 @@ func repeat(elem string, n int) string {
 func TestACheckRequestOfMoreThanMaxItemsIsRefused(t *testing.T) {
 	bulk := func(body string) (int, *RequestError) {
 		r, _, err := CheckResourceBulk([]byte(body))
-		return len(r), err
+		return decisions(r), err
 	}
 	v1 := func(body string) (int, *RequestError) {
 		r, _, err := CheckResourceBulkOperations([]byte(body))
-		return len(r), err
+		return decisions(r), err
 	}
 	v2 := func(body string) (int, *RequestError) {
 		r, _, err := CheckResourceBulkOperationsV2([]byte(body))
-		return len(r), err
+		return decisions(r), err
 	}
 	const tooMany = "The request asks for more than 1000 decisions: one for each element of a check/resource/bulk " +
 		"body, or one for each operation of every item or entry of a bulk/operations body. The limit bounds the " +

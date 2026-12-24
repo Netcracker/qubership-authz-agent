@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
 
@@ -61,6 +62,17 @@ func TestOnlyValuesOfApplicableRulesCanFailARequest(t *testing.T) {
 	}
 }
 
+// pathsOf returns how many lazily read paths in holds the value of.
+func pathsOf(in *Input) int {
+	n := 0
+	for r := range in.view.values {
+		if r.Path != "" {
+			n++
+		}
+	}
+	return n
+}
+
 func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 	const pip = `{"name":"subject.g","pipType":"GENERAL","url":"http://g","requestAttributes":{"key":"${resource.a}"}}`
 	body, err := ReadBody([]byte(`{"type":"user","operation":"read","resource":{"a":["x"]}}`))
@@ -89,7 +101,7 @@ func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(in.selections); got != tc.reads {
+			if got := pathsOf(in); got != tc.reads {
 				t.Errorf("path selections = %d, want %d", got, tc.reads)
 			}
 			calls := 0
@@ -118,7 +130,7 @@ func TestFilterPreparesOnlyThePlaceholdersOfApplicablePredicates(t *testing.T) {
 	for _, typ := range []string{"user", "doc"} {
 		b := Body{ResourceType: typ, Operation: "read"}
 		req := Request{Body: b}
-		m.ForBodies([]Body{b}).ResolveSubject(&req)
+		m.ForBody(b).ResolveSubject(&req)
 		if _, got := req.Values[keySubjPermissions]; got != (typ == "doc") {
 			t.Errorf("%s resolved permissions = %t", typ, got)
 		}
@@ -161,6 +173,32 @@ func TestAnAlternativeTargetKeepsTheReadIfItCouldApply(t *testing.T) {
 		if got, want := len(values), tc.read; (got != 0) != want {
 			t.Errorf("%s resolved %d paths, want a read: %t", tc.target, got, want)
 		}
+	}
+}
+
+func TestATypeOrAnOperationThatIsNoStringKeepsTheRead(t *testing.T) {
+	resource := mustDecode(t, `{"b": "y"}`)
+	for _, tc := range []struct {
+		name, target string
+		body         Body
+	}{
+		{"a number as the type", "resourceType == '5'", Body{ResourceType: jsonvalue.Number("5"), Operation: "read"}},
+		{"a number as the operation", "operation == '5'", Body{ResourceType: "doc", Operation: jsonvalue.Number("5")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := policyir.FromRegular([]byte(strings.Replace(setForReadTest, "TARGET", tc.target, 1)), []byte(`{"pips":[]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := Generate(tree.Trees["t1"], table(t), agentOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.body.Resource, tc.body.HasResource = resource, true
+			if view := m.ForBody(tc.body); !slices.ContainsFunc(view.Refs, func(r Read) bool { return r.ID == "resource.b" }) {
+				t.Errorf("ForBody of the target %s reads %v, want resource.b among them", tc.target, refsDump(view.Refs))
+			}
+		})
 	}
 }
 
@@ -216,7 +254,7 @@ func TestTheApplicableComparisonChoosesTheLookupIndex(t *testing.T) {
 		if _, err := Project(m, req); !errors.Is(err, tc.want) {
 			t.Errorf("Project %s: %v, want %v", tc.op, err, tc.want)
 		}
-		if _, err := NewBulk(m.ForBodies([]Body{b, b}), req); !errors.Is(err, tc.want) {
+		if _, err := NewBulk(m.ForEntries(entriesOf(b, b)), req); !errors.Is(err, tc.want) {
 			t.Errorf("bulk %s: %v, want %v", tc.op, err, tc.want)
 		}
 	}
@@ -247,7 +285,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		}
 		b := Body{Operation: "read", ResourceType: "user", HasResource: true, Resource: mustDecode(t, `{"b":["y"]}`)}
 		req := Request{Body: b}
-		filter.ForBodies([]Body{b}).ResolveSubject(&req)
+		filter.ForBody(b).ResolveSubject(&req)
 		_, hasPermissions := req.Values[keySubjPermissions]
 		tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.b[0] == 'y' AND subject.g == 'ok'", pips)
 		tree.Sets[0].Target = tr.Sets[0].Target
@@ -256,7 +294,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		req = Request{Body: b}
-		m.ForBodies([]Body{b}).ResolveSubject(&req)
+		m.ForBody(b).ResolveSubject(&req)
 		in, err := Project(m, req)
 		if err != nil {
 			t.Fatal(err)
@@ -265,8 +303,8 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		if in.calls != nil {
 			calls = in.calls.Len()
 		}
-		if hasPermissions != (tc.want == 1) || len(in.selections) != tc.want || calls != tc.want {
-			t.Errorf("%s: filter permissions=%t, paths=%d, GENERAL calls=%d, want %t, %d, %d", target, hasPermissions, len(in.selections), calls, tc.want == 1, tc.want, tc.want)
+		if hasPermissions != (tc.want == 1) || pathsOf(in) != tc.want || calls != tc.want {
+			t.Errorf("%s: filter permissions=%t, paths=%d, GENERAL calls=%d, want %t, %d, %d", target, hasPermissions, pathsOf(in), calls, tc.want == 1, tc.want, tc.want)
 		}
 	}
 }

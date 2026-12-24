@@ -26,6 +26,7 @@ import (
 	"authz-agent/internal/badrequest"
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/regogen"
 )
 
 func TestAnInapplicableSetDoesNotReadThePermissionScope(t *testing.T) {
@@ -35,12 +36,12 @@ func TestAnInapplicableSetDoesNotReadThePermissionScope(t *testing.T) {
 	pips := `{"tenantId":"a","name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"` + srv.URL + `"}`
 	user := strings.NewReplacer("s-a", "userSet", "'doc'", "'user'").Replace(set("a", "true"))
 	req := readDoc(t, "a", "y", 2)
-	for i := range req.Items {
-		req.Items[i].ResourceType = "user"
+	for i := range req.Entries {
+		req.Entries[i].Type = regogen.NewKey("user")
 	}
 	read := func() []any {
 		single := req
-		single.Items = req.Items[:1]
+		single.Entries = req.Entries[:1]
 		f, err := r.Filter(t.Context(), FilterRequest{Subject: req.Subject, ResourceType: "user"})
 		if err != nil {
 			t.Fatal(err)
@@ -60,7 +61,7 @@ func TestAnInapplicableSetDoesNotReadThePermissionScope(t *testing.T) {
 		}
 	}
 	before := len(calls())
-	req.Items[1].ResourceType = "doc"
+	req.Entries[1].Type = regogen.NewKey("doc")
 	if got := decide(t, r, req); !got[0].Allowed || !got[1].Allowed {
 		t.Errorf("mixed bulk = %+v, want both allowed", got)
 	}
@@ -77,12 +78,12 @@ func TestAnInvalidLastItemStopsTheWholeBulkBeforeTheFirstPIPCall(t *testing.T) {
 				r := New(Config{BulkWorkers: workers, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 				load(t, r, generalPIP(srv.URL, ""), set("a", "subject.g == 'x' OR "+path+" == 'x'"))
 				req := readDoc(t, "a", "y", 20)
-				good := req.Items[19]
+				good := req.Entries[19]
 				v := "\"" + strings.Repeat("x", 65537) + "\""
 				if path == "resource.a[0]" {
 					v = "[" + v + "]"
 				}
-				req.Items[19].Resource = mustObject(t, `{"a":`+v+`}`)
+				req.Entries[19].Resource = mustObject(t, `{"a":`+v+`}`)
 				got, err := r.Decide(t.Context(), req)
 				var bad *badrequest.Error
 				if got != nil || !errors.As(err, &bad) {
@@ -91,7 +92,7 @@ func TestAnInvalidLastItemStopsTheWholeBulkBeforeTheFirstPIPCall(t *testing.T) {
 				if n := calls.Load(); n != 0 {
 					t.Fatalf("made %d calls before checking the last item", n)
 				}
-				req.Items[19] = good
+				req.Entries[19] = good
 				if ok := decide(t, r, req); len(ok) != 20 || !ok[19].Allowed || calls.Load() != 1 {
 					t.Fatalf("valid request returned %v after %d calls", ok, calls.Load())
 				}
@@ -109,8 +110,8 @@ func TestAnIndexFailureInReadLeavesWriteAllowed(t *testing.T) {
 	for _, ops := range [][]string{{"write"}, {"read"}, {"write", "write"}, {"read", "write"}, {"write", "read"}} {
 		req := readDoc(t, "a", "x", len(ops))
 		for i, op := range ops {
-			req.Items[i].Operation = op
-			req.Items[i].Resource = mustObject(t, `{"a":["x"]}`)
+			req.Entries[i].Ops = []*regogen.Key{regogen.NewKey(op)}
+			req.Entries[i].Resource = mustObject(t, `{"a":["x"]}`)
 		}
 		for i, got := range decide(t, r, req) {
 			want := Result{Allowed: true}
@@ -136,7 +137,7 @@ func TestAnInvalidLastItemStopsTheBulkBeforeReadingScope(t *testing.T) {
 	pips := `{"tenantId":"a","name":"subject.permissionScope","pipType":"PERMISSION_SCOPE","url":"` + srv.URL + `"}`
 	load(t, r, pips, scopeSet("a"), strings.Replace(set("a", "resource.b == 'x'"), "s-a", "plain", 1))
 	req := readDoc(t, "a", "x", 20)
-	req.Items[19].Resource = mustObject(t, `{"b":"`+strings.Repeat("x", 65537)+`"}`)
+	req.Entries[19].Resource = mustObject(t, `{"b":"`+strings.Repeat("x", 65537)+`"}`)
 	got, err := r.Decide(t.Context(), req)
 	var bad *badrequest.Error
 	if got != nil || !errors.As(err, &bad) {
@@ -164,8 +165,8 @@ func TestBulkSharesTheSourceButOnlyReadNeedsItsIndex(t *testing.T) {
 		for _, ops := range [][]string{{"write", "read"}, {"read", "write"}} {
 			req := readDoc(t, "a", "x", len(ops))
 			for i, op := range ops {
-				req.Items[i].Operation = op
-				req.Items[i].Resource = mustObject(t, `{"a":["x"]}`)
+				req.Entries[i].Ops = []*regogen.Key{regogen.NewKey(op)}
+				req.Entries[i].Resource = mustObject(t, `{"a":["x"]}`)
 			}
 			before := calls.Load()
 			for i, got := range decide(t, r, req) {

@@ -190,8 +190,7 @@ func TestADenialNamesTheSourceThatFailed(t *testing.T) {
 			r := New(Config{Entitlements: tc.entitlements, HTTP: &regobuiltins.HTTP{Token: func() (string, error) { return "own", nil }}}, tab(t), quiet{})
 			load(t, r, tc.pips, tc.set)
 			req := readDoc(t, "a", "", 0)
-			req.Items = []regogen.Body{{Operation: "read", ResourceType: "doc", Resource: mustObject(t, `{"a": [["z"]]}`),
-				HasResource: true}}
+			req.Entries = []regogen.Entry{readEntry(t, `{"a": [["z"]]}`)}
 			got := decide(t, r, req)[0]
 			failure := ""
 			names, _ := strings.CutPrefix(namedSources([]Result{got})[0].Reason, ReasonUnknown+": ")
