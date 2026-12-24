@@ -515,6 +515,31 @@ func TestModuleCostIsLinearInThePolicies(t *testing.T) {
 	}
 }
 
+// A rule that subject allowed reads may come from every policy of the tenant,
+// and the generator finds the innermost of their labels each time a clause
+// refers to such a rule.
+func TestFindingTheInnermostLabelsIsLinearInTheClauses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		label func(i int) string
+	}{
+		{"no label below another", func(i int) string { return fmt.Sprintf("set_a_p%d", i) }},
+		{"every label below the next shorter one", func(i int) string {
+			return fmt.Sprintf("set_a%d%s", i/8, strings.Repeat("_s1", i%8))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkGrowth(t, 8192, 3, moduleBudget, true, func(n int) func() {
+				d := make(dnf, n)
+				for i := range d {
+					d[i] = clause{{src: &exprSrc{node: tc.label(i)}}}
+				}
+				return func() { dnfNodes(d) }
+			})
+		})
+	}
+}
+
 // The bytes that generating one condition's modules and preparing their
 // queries allocate grow linearly in the number of atoms an OR or
 // an AND joins. AND multiplies the true rails of its atoms and OR their false

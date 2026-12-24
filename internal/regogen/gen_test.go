@@ -2600,11 +2600,28 @@ func TestALabelReadsBackToTheSetID(t *testing.T) {
 			t.Errorf("setLabel(%q) = %s, want %s", id, got, want)
 		}
 	}
-	if isBelow("set_a__p1", "set_a") {
-		t.Errorf("set_a__p1, the set of ID a_p1, is below set_a")
-	}
-	if !isBelow("set_a_p1_r2", "set_a_p1") {
-		t.Errorf("set_a_p1_r2 is not below set_a_p1")
+}
+
+// A comment names the innermost of the nodes its clauses come from. The set of
+// ID a_p1 is not below the set of ID a, although its label extends the other.
+func TestTheNodesOfClausesLeaveOutTheNodesAboveAnother(t *testing.T) {
+	for _, tc := range []struct{ labels, want []string }{
+		{[]string{"set_a", "set_a__p1"}, []string{"set_a", "set_a__p1"}},
+		{[]string{"set_a_p1_r2", "set_a_p1"}, []string{"set_a_p1_r2"}},
+		{[]string{"set_a", "set_a_s1_p2_r3"}, []string{"set_a_s1_p2_r3"}},
+		{[]string{"set_a_p1", "set_a_p10", "set_a_p1"}, []string{"set_a_p1", "set_a_p10"}},
+		{[]string{"set_a", "set_a_s0"}, []string{"set_a_s0"}},
+		{[]string{"set_a", "set_a_r9"}, []string{"set_a_r9"}},
+		// the sets of IDs a_p, abs1, and a followed by the digest of a long ID
+		{[]string{"set_a", "set_a__p"}, []string{"set_a", "set_a__p"}},
+		{[]string{"set_a", "set_abs1"}, []string{"set_a", "set_abs1"}},
+		{[]string{"set_a", "set_a_h12"}, []string{"set_a", "set_a_h12"}},
+		{[]string{"set_h", "set_c", "", "set_g", "set_a", "set_f", "set_b", "set_e", "set_d"},
+			[]string{"set_a", "set_b", "set_c", "set_d", "set_e", "set_f", "set_g", "set_h"}},
+	} {
+		if got := dnfNodes(dnf{{{src: &exprSrc{node: tc.labels[0], nodes: tc.labels[1:]}}}}); !slices.Equal(got, tc.want) {
+			t.Errorf("nodes of %q = %q, want %q", tc.labels, got, tc.want)
+		}
 	}
 }
 

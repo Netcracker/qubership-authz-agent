@@ -214,20 +214,28 @@ func stamp(d dnf, src *exprSrc) dnf {
 // clauseNodes returns the labels of the innermost nodes the expressions of c
 // came from: a label that another one extends is left out.
 func clauseNodes(c clause) []string {
-	var labels []string
+	labels, above := map[string]bool{}, map[string]bool{}
+	add := func(l string) {
+		if l == "" || labels[l] {
+			return
+		}
+		labels[l] = true
+		for _, a := range labelsAbove(l) {
+			above[a] = true
+		}
+	}
 	for _, e := range c {
 		if e.src == nil {
 			continue
 		}
-		for _, l := range append([]string{e.src.node}, e.src.nodes...) {
-			if l != "" && !slices.Contains(labels, l) {
-				labels = append(labels, l)
-			}
+		add(e.src.node)
+		for _, l := range e.src.nodes {
+			add(l)
 		}
 	}
-	out := labels[:0:0]
-	for _, l := range labels {
-		if !slices.ContainsFunc(labels, func(o string) bool { return isBelow(o, l) }) {
+	var out []string
+	for l := range labels {
+		if !above[l] {
 			out = append(out, l)
 		}
 	}
@@ -235,15 +243,20 @@ func clauseNodes(c clause) []string {
 	return out
 }
 
-// isBelow reports whether the node with label o is below the node with label
-// l: o extends l by _ and a step _sK, _pK, or _rK. Of two full labels
-// ([fullLabel]), the one whose ID extends the other's is not below it: the _
+// labelsAbove returns the labels of the nodes above the node with label l:
+// what precedes each _ that a step sK, pK, or rK follows. Of two full labels
+// ([fullLabel]), the one whose ID the other's extends is not above it: the _
 // after the shorter label is doubled, opens a _<hex code>_, whose first
 // character is a hex digit, or opens the _h of the digest, and so is never
 // followed by s, p, or r.
-func isBelow(o, l string) bool {
-	rest, ok := strings.CutPrefix(o, l+"_")
-	return ok && len(rest) > 1 && strings.ContainsRune("spr", rune(rest[0])) && rest[1] >= '0' && rest[1] <= '9'
+func labelsAbove(l string) []string {
+	var out []string
+	for i := 0; i+2 < len(l); i++ {
+		if l[i] == '_' && strings.IndexByte("spr", l[i+1]) >= 0 && l[i+2] >= '0' && l[i+2] <= '9' {
+			out = append(out, l[:i])
+		}
+	}
+	return out
 }
 
 // dnfNodes returns the labels of the innermost nodes the clauses of d came
