@@ -100,7 +100,7 @@ verified from a clean clone on public images.
 ### Unit tests — Go
 
 ```sh
-# Root module (four binaries + shared packages): 249 tests
+# Root module (four binaries + shared packages)
 go test -count=1 ./...
 
 # Parity replay module
@@ -218,7 +218,6 @@ The test fails on an answer that differs from Jayway's unless `internal/jsonpath
 ### Unit tests — Rego
 
 ```sh
-# 352 policy tests
 opa test policies/
 ```
 
