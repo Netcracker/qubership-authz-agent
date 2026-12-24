@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -97,5 +98,70 @@ func TestADenialOfEachItemNamesTheSourceThatFailedInAPassTheItemsShare(t *testin
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("calls of subject.g = %d, want 1", got)
+	}
+}
+
+// The rules of the iterate read nothing of the item, so the items share their
+// passes. Reading an answer on the left of IS SUBSET refuses a list too big to
+// look up, whichever condition of the item reads it there.
+func TestARefusedLookupInAPassTheItemsShareFailsOnlyTheItemsThatNeedIt(t *testing.T) {
+	const general, owners = "subject.g", "subject.entitledResources.of('doc').as('owner')"
+	entries := func(n int, format string) string {
+		list := make([]string, n)
+		for i := range list {
+			list[i] = fmt.Sprintf(format, i)
+		}
+		return "[" + strings.Join(list, ",") + "]"
+	}
+	for _, source := range []struct{ operand, name string }{{general, general}, {owners, "subject.entitledResources"}} {
+		for _, target := range []struct{ name, text string }{
+			{"the iterate applies to one operation", "operation == 'write'"},
+			{"the iterate applies to both operations", "resourceType == 'doc'"},
+		} {
+			for _, spellings := range []int{15, 16} {
+				t.Run(fmt.Sprintf("%s/%s/%d spellings of a number", source.name, target.name, spellings), func(t *testing.T) {
+					src := &bulkSources{answer: func(path, _ string) (int, string) {
+						switch {
+						case path == "/g":
+							return http.StatusOK, entries(spellings, `"0e%d"`)
+						case strings.HasPrefix(path, "/ent"):
+							return http.StatusOK, `{"entitlements": [{"resourceType": "doc", "references": [{"name": "owner",
+								"resources": ` + entries(spellings, `{"resourceId": "0e%d"}`) + `}]}]}`
+						}
+						return http.StatusOK, `{"permissionScope": [{"policies": [{"scopeItems": [{"key": "domain",
+							"values": [{"id": "0e1"}]}]}]}]}`
+					}}
+					iterate := `{"policySetId": "it", "name": "it", "status": "ACTIVE", "tenantId": "a", "target": "` + target.text + `",
+						"combiningAlgorithm": "DENY_UNLESS_PERMIT"` + iterateScope + `,
+						"policies": [{"policyId": "p", "target": "true", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "a",
+							"rules": [{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "a",
+								"condition": "subject.permissionScope.domain CONTAINS ANY ` + source.operand + `"}]}]}`
+					r := bulkRegistry(t, src, 1, bulkPIPs, iterate, set("a", source.operand+" IS SUBSET resource.a"))
+					read := bulkElement{`"doc"`, `"read"`, `{"a": [0]}`}
+					write := bulkElement{`"doc"`, `"write"`, `{"a": [0]}`}
+					refused := Result{Reason: ReasonUnknown + ": " + source.name}
+					want := map[bulkElement]Result{write: {Allowed: true}, read: refused}
+					if spellings == 15 {
+						// the number 0 equals every spelling of it
+						want[read] = Result{Allowed: true}
+					}
+					for _, elements := range [][]bulkElement{{write, read}, {read, write}, {write, read, write, read}} {
+						for _, form := range bulkForms {
+							got := decideAs(t, r, src, form.parse(t, elements))
+							for i, e := range elements {
+								if got.results[i] != want[e] {
+									t.Errorf("%s: element %d of %v = %+v, want %+v", form.name, i, elements, got.results[i], want[e])
+								}
+							}
+							for call, n := range got.calls {
+								if n != 1 {
+									t.Errorf("%s of %v makes the call %s %d times, want once", form.name, elements, call, n)
+								}
+							}
+						}
+					}
+				})
+			}
+		}
 	}
 }

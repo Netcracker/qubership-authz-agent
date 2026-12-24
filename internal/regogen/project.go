@@ -298,6 +298,11 @@ type Input struct {
 	// bulk is set on the input of an item of a bulk request, whose Records
 	// then hold the item's own records only ([PreparedItem.Input]).
 	bulk *Bulk
+	// subsetLefts names the sources the module calls whose value an item of a
+	// bulk request shares with the others and reads on the left of IS SUBSET,
+	// where a list may be refused ([maxLookup]). Items that differ in it may
+	// read one answer as a value and as a failure.
+	subsetLefts string
 	// failed names the sources whose value failed in the projection
 	// ([Input.FailedSources]).
 	failed []string

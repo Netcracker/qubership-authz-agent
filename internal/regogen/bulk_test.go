@@ -435,7 +435,8 @@ func TestBulkItemsRunningAtOnceDecideEachSharedPassOnce(t *testing.T) {
 		if i%4 == 3 {
 			typ = "other"
 		}
-		bodies[i] = Body{Operation: "read", ResourceType: typ, HasResource: true,
+		operation := []string{"read", "write"}[i%2]
+		bodies[i] = Body{Operation: operation, ResourceType: typ, HasResource: true,
 			Resource: object(t, fmt.Sprintf(`{"a": "v%d"}`, i))}
 		alone := shared
 		alone.Body = bodies[i]

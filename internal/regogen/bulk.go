@@ -70,7 +70,8 @@ type Bulk struct {
 	variants map[string]*Bulk
 	// passQuery decides a shared pass rule over the passInput of this
 	// projection ([Bulk.SharePasses]). Under mu, passes holds the answer
-	// of each rule an item of this projection has read.
+	// of each rule an item of this projection has read, by the rule and
+	// [Input.subsetLefts] of the item.
 	passQuery *rego.PreparedEvalQuery
 	passInput ast.Object
 	passes    map[string]*sharedPass
@@ -433,8 +434,8 @@ func (b *Bulk) sharedValue() ast.Object {
 // iterate and read nothing that differs between the items of a bulk request,
 // the answers of the PIPs whose call reads the item included: <node>_any_<flag>
 // ([gen.anyPass]) and the searches for a target unknown through a failed source
-// ([gen.passRule]), so that a bulk request decides each once rather than in
-// every item, over every pass.
+// ([gen.passRule]), so that a bulk request decides each once for the items
+// of one [Input.subsetLefts] rather than in every item, over every pass.
 type sharedPasses struct {
 	names []string
 	// query binds held to the value of the rule that input.shared_pass
@@ -456,10 +457,10 @@ func (m *Module) SharedPassesQuery() (query, text string) {
 // SharePasses lets the items of b share the rules over iterate passes that
 // read no part of an item. q is the prepared query of
 // [Module.SharedPassesQuery]. The first item that reads such a rule decides
-// it with q, and the other items read its answer; without SharePasses each
-// item walks the passes itself, with the same outcome. For a module that
-// shares no pass SharePasses does nothing and q may be nil; for any other it
-// fails on a nil q and on a second call.
+// it with q, and the other items of the same [Input.subsetLefts] read its
+// answer; without SharePasses each item walks the passes itself, with the same
+// outcome. For a module that shares no pass SharePasses does nothing and q may
+// be nil; for any other it fails on a nil q and on a second call.
 func (b *Bulk) SharePasses(q *rego.PreparedEvalQuery) error {
 	if b.m.shared == nil {
 		return nil
@@ -489,13 +490,16 @@ type sharedPass struct {
 	holds, complete bool
 }
 
-func (b *Bulk) passHolds(ctx context.Context, name string) (bool, error) {
-	return b.pass(ctx, name, func() (bool, error) {
+// passHolds decides the shared pass rule name for the item in, which reads the
+// records of the sources that in reads. The items of one [Input.subsetLefts]
+// share the decision.
+func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, error) {
+	return b.pass(ctx, name+"\x00"+in.subsetLefts, func() (bool, error) {
 		v := ast.NewObjectWithCapacity(b.passInput.Len() + 1)
 		b.passInput.Foreach(v.Insert)
 		v.Insert(strTerm(memberSharedPass), strTerm(name))
 		shared := *b.in
-		shared.bulk = b
+		shared.bulk, shared.refs = b, in.refs
 		rs, err := b.passQuery.Eval(shared.Context(ctx), rego.EvalParsedInput(v))
 		if err != nil {
 			return false, fmt.Errorf("decide the shared pass %s: %w", name, err)
@@ -543,8 +547,7 @@ func (b *Bulk) pass(ctx context.Context, name string, eval func() (bool, error))
 }
 
 // BulkPassDecl declares nc.bulk.pass as generated modules call it: whether
-// the rule it names, one of [sharedPasses], holds for every item of the bulk
-// request.
+// the rule it names, one of [sharedPasses], holds for the item.
 var BulkPassDecl = &ast.Builtin{
 	Name: "nc.bulk.pass",
 	Decl: types.NewFunction(types.Args(types.Named("rule", types.S)), types.Named("holds", types.B)),
@@ -563,7 +566,7 @@ func bulkPassFunction() func(*rego.Rego) {
 				return nil, rego.NewHaltError(fmt.Errorf("%s(%v) outside a bulk request whose items share passes",
 					BulkPassDecl.Name, rule))
 			}
-			holds, err := in.bulk.passHolds(bctx.Context, string(name))
+			holds, err := in.bulk.passHolds(bctx.Context, in, string(name))
 			if err != nil {
 				return nil, rego.NewHaltError(err)
 			}
@@ -684,7 +687,11 @@ func (item *PreparedItem) Input() (*Input, error) {
 			return nil, err
 		}
 	}
+	var subsetLefts []byte
 	for _, r := range refs {
+		if r.Network && !perItem(r.Ref) && r.reads(fieldSubsetLeft) {
+			subsetLefts = binary.AppendUvarint(subsetLefts, uint64(r.order))
+		}
 		if resourceOperand(r.Ref) {
 			if err := add(r.Ref, v.record(&b.records.lists, r)); err != nil {
 				return nil, err
@@ -701,6 +708,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 		}
 		in.calls.Insert(strTerm(r.ID), v.call(b.req, r.Ref))
 	}
+	in.subsetLefts = string(subsetLefts)
 	return in, nil
 }
 
