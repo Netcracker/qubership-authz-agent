@@ -25,9 +25,10 @@ kichasov
   the checks of a Kubernetes token and the installation namespaces (R17).
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   the form of a refusal (R6 to R14, R17).
-- [authz-agent-ADR-0096: Choose the token the agent sends with a setting of its own](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
-  the token settings and token sent to tenant-manager (R1 to R7, R10) and the token that `authz-agent` sends to PIP
-  endpoints configured through routes this record governs (R10).
+- [authz-agent-ADR-0096: Choose the token the agent sends by `M2M_AUTH_MODE`](20261105-authz-agent-adr-0096-token-the-agent-sends.md):
+  the token settings and token sent to tenant-manager (ADR-0096 R1, ADR-0096 R2, ADR-0096 R3, ADR-0096 R10, and
+  ADR-0096 R20) and the token that `authz-agent` sends to PIP endpoints configured through routes this record governs
+  (ADR-0096 R10).
 - [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
   the providers that issue the tokens.
 - [authz-agent-ADR-0108: Serve a fixed set of routes from authz-policy-admin and change a tenant configuration only on a write request](20261202-authz-agent-adr-0108-policy-admin-scope.md):
@@ -95,13 +96,14 @@ lists, as R1 and R3 to R9 state.
   tenant of the request, and stores every element it writes, nested elements included, with that tenant as its tenant,
   whatever tenant its body names.
 - **R5** (`policy-admin`). authz-policy-admin takes the default tenant from the same settings and in the same way as the
-  agent does under ADR-0093 R10 to R14. Until it has the default tenant, it is not ready and answers with 503 and
-  `DEFAULT_TENANT_NOT_TRANSLATED` any request that passes R1 and R3 and requires the default tenant:
-  `GET /access/v1/technical/defaultTenant` from an M2M token or a tenant administrator (R6), an M2M request to a route
-  of ADR-0108 R2 whose tenant of the request falls back to the default tenant under R3, and a request from a tenant
-  administrator (R6) to a route of ADR-0108 R3. Only with an address in `AUTHZ_TENANT_MANAGER_URL` does
-  authz-policy-admin read the settings of the token that ADR-0096 gives the agent, and it sends that token only to the
-  operator-configured `AUTHZ_TENANT_MANAGER_URL`. `GET /access/v1/technical/defaultTenant` returns the default tenant.
+  agent does under ADR-0093 R10 to ADR-0093 R14. Until it has the default tenant, it is not ready and answers with `503`
+  and `DEFAULT_TENANT_NOT_TRANSLATED` any request that passes R1, R3, and R8's caller-class check and requires the
+  default tenant: `GET /access/v1/technical/defaultTenant` from an M2M token or a tenant administrator (R6), an M2M
+  request to a route of ADR-0108 R2 whose caller class R8 admits for that route and whose tenant of the request falls
+  back to the default tenant under R3, and a request from a tenant administrator (R6) to a route of ADR-0108 R3. Only
+  with an address in `AUTHZ_TENANT_MANAGER_URL` does authz-policy-admin read the settings of the token that ADR-0096
+  gives the agent, and it sends that token only to the operator-configured `AUTHZ_TENANT_MANAGER_URL`.
+  `GET /access/v1/technical/defaultTenant` returns the default tenant.
 
 #### Roles
 
@@ -117,8 +119,10 @@ lists, as R1 and R3 to R9 state.
 
 #### Routes
 
-- **R8** (`policy-admin`). After R1, R3, and R5 pass in their order, a request is allowed when its caller is in the
-  row of its route:
+- **R8** (`policy-admin`). After R1 and R3 pass, a request whose caller class is not in the row of its route gets `403`
+  with `CALLER_NOT_ALLOWED` before R5 runs (for example, an M2M caller that is not a policy manager on a write route of
+  ADR-0108 R2, or a caller that is neither an M2M token nor a tenant administrator under R6). After R5 passes where
+  required, a request is allowed when its caller satisfies the row of its route:
 
   | Routes | Allowed callers |
   | --- | --- |
@@ -127,11 +131,15 @@ lists, as R1 and R3 to R9 state.
   | `GET /access/v1/technical/defaultTenant` | an M2M token; a tenant administrator |
   | Every other route of ADR-0108 R2 | a tenant administrator; a policy manager |
 
-  A tenant administrator of the default tenant is one whose tenant of the request is the default tenant. A request
-  whose caller is not in the row of its route gets 403 with `CALLER_NOT_ALLOWED`.
-- **R9** (`policy-admin`). A request that R1, R3 (other than its 400 for conflicting or syntactically invalid tenant
+  A tenant administrator of the default tenant is one whose tenant of the request is the default tenant. A tenant
+  administrator on a route of ADR-0108 R3 whose tenant of the request is not the default tenant gets `403` with
+  `CALLER_NOT_ALLOWED`.
+- **R9** (`policy-admin`). A request that R1, R3 (other than its `400` for conflicting or syntactically invalid tenant
   parameters or headers), R5, or R8 refuses gets the status and the reason code that the rule names, and the refusal
-  takes the form that ADR-0095 R6 to R14 and R17 give a refusal of the agent.
+  takes the form that ADR-0095 R6 to ADR-0095 R14 and ADR-0095 R17 give a refusal of the agent. A `400` under R3 for
+  conflicting or syntactically invalid `tenant_id` parameters or `Tenant` headers uses the `400` JSON error payload
+  schema of ADR-0108 R10 (consistent with the `FORMAT_INVALID` refusal payload of the validation record) on both read
+  and write routes.
 
 ### Implementation notes
 
