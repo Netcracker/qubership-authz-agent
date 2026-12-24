@@ -77,11 +77,18 @@ func operandOf(bctx rego.BuiltinContext, fn string, id *ast.Term) (*Input, Read,
 	if ref == nil {
 		return nil, Read{}, rego.NewHaltError(fmt.Errorf("%s(%v) names no operand of the module", fn, id))
 	}
-	i, found := slices.BinarySearchFunc(in.refs, ref.order, func(r Read, order int) int { return r.order - order })
+	r, _ := readOf(in.refs, ref)
+	return in, r, nil
+}
+
+// readOf returns the read of ref among reads, which are in the order of the
+// references, and whether there is one.
+func readOf(reads []Read, ref *Ref) (Read, bool) {
+	i, found := slices.BinarySearchFunc(reads, ref.order, func(r Read, order int) int { return r.order - order })
 	if !found {
-		return in, Read{}, nil
+		return Read{}, false
 	}
-	return in, in.refs[i], nil
+	return reads[i], true
 }
 
 // Capabilities returns the capabilities of [regobuiltins] with

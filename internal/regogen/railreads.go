@@ -16,6 +16,7 @@ package regogen
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 
@@ -66,6 +67,9 @@ type exprReads struct {
 	// sharedPass is the rule that a call of nc.bulk.pass names, empty for any
 	// other expression.
 	sharedPass string
+	// source is the Var of the source whose record the expression binds
+	// ([side.bind]), empty for any other expression.
+	source string
 }
 
 // readsOf returns what the expression text reads, as a parse of it finds: a
@@ -91,7 +95,12 @@ func readsOfExpr(x *ast.Expr) exprReads {
 	var out exprReads
 	ast.WalkVars(x, func(v ast.Var) bool {
 		out.pass = out.pass || v == passVar
-		return out.pass
+		for _, rule := range []string{"pip_", "ent_"} {
+			if source, ok := strings.CutPrefix(string(v), rule); ok {
+				out.source = source
+			}
+		}
+		return false
 	})
 	if x.IsCall() && x.Operator().Equal(BulkPassDecl.Ref()) {
 		name, _ := x.Operand(0).Value.(ast.String)

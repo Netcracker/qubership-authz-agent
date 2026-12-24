@@ -16,10 +16,13 @@ package regogen
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/open-policy-agent/opa/v1/ast"
 )
 
 // itemTree draws targets that read a source or a pass before the comparison of
@@ -195,17 +198,27 @@ func TestAnItemReadsTheSharedSearchOfPassesOverItsOwnSources(t *testing.T) {
 	}
 }
 
-func TestItemsShareAPassWhereOnlyTheOperandsOfTheItemDiffer(t *testing.T) {
+func TestItemsShareASearchOfPassesThatReadsNothingInWhichTheyDiffer(t *testing.T) {
 	const pips = `{"pips": [
 		{"tenantId": "t1", "name": "subject.own", "pipType": "GENERAL", "url": "http://s/own", "requestAttributes": {"r": "${resource.b}"}},
+		{"tenantId": "t1", "name": "subject.byType", "pipType": "GENERAL", "httpMethod": "GET", "url": "http://s/type"},
+		{"tenantId": "t1", "name": "subject.byOperation", "pipType": "GENERAL", "httpMethod": "GET", "url": "http://s/operation"},
 		{"tenantId": "t1", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://s"}]}`
-	for _, condition := range []string{"subject.roles CONTAINS 'zz'", "resource.b == 'zz'", "resource.b == 'zz' AND subject.own CONTAINS 'zz'"} {
-		t.Run(condition, func(t *testing.T) {
+	for _, tc := range []struct{ name, ofCat, ofAsk string }{
+		{"an attribute of the subject", "subject.roles CONTAINS 'zz'", "subject.roles CONTAINS 'yy'"},
+		{"an attribute of the resource", "resource.b == 'zz'", "resource.c == 'zz'"},
+		{"a source called with an attribute of the resource", "resource.b == 'zz' AND subject.own CONTAINS 'zz'",
+			"resource.c == 'zz' AND subject.own CONTAINS 'yy'"},
+		{"a source for the type and one for the operation", "subject.byType CONTAINS 'zz'", "subject.byOperation CONTAINS 'zz'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			m := inappLoadWith(t, pips, []string{
 				inappIterate(inappSet("s1", "true", inappPO, inappPolicy("p1", "true", inappPO,
 					inappRule("r1", "true", "subject.permissionScope.k CONTAINS 'q'", "ALLOW")))),
 				inappSet("s2", "resourceType == 'cat'", inappPO, inappPolicy("p2", "true", inappPO,
-					inappRule("r2", "true", condition, "ALLOW")))})
+					inappRule("r2", "true", tc.ofCat, "ALLOW"))),
+				inappSet("s3", "operation == 'ask'", inappPO, inappPolicy("p3", "true", inappPO,
+					inappRule("r3", "true", tc.ofAsk, "ALLOW")))})
 			bulk, err := NewBulk(m.check, Request{Claims: claimsOf(t, inappClaims),
 				Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["r1"]`)},
 				Scope:  &Scope{Passes: []map[string]Resolved{{`["subj","permissionScope.k"]`: resolved(t, "VALUE", `["v1"]`)}}}})
@@ -216,13 +229,93 @@ func TestItemsShareAPassWhereOnlyTheOperandsOfTheItemDiffer(t *testing.T) {
 				t.Fatalf("SharePasses: %v", err)
 			}
 			for _, resourceType := range []string{"doc", "cat"} {
-				body := inappItem(t, "read", `{"b": "b1"}`)
-				body.ResourceType = resourceType
-				evalInput(t, m.check, bulkItem(t, bulk, body), "allow")
+				for _, operation := range []string{"read", "ask"} {
+					body := inappItem(t, operation, `{"b": "b1"}`)
+					body.ResourceType = resourceType
+					evalInput(t, m.check, bulkItem(t, bulk, body), "allow")
+				}
 			}
 			if n := len(bulk.passes); n != 1 {
-				t.Errorf("an item of doc and one of cat decided %d searches of the passes of s1, want 1", n)
+				t.Errorf("read and ask of doc and of cat decided %d searches of the passes of s1, want 1: %q", n, slices.Collect(maps.Keys(bulk.passes)))
 			}
 		})
 	}
+}
+
+// The search holds the calls of the sources in its list alone, so a source
+// missing from the list has no value in it.
+func TestASharedSearchOfPassesListsTheSourcesItsRulesRead(t *testing.T) {
+	const trees = 64
+	seed := rand.Uint64()
+	t.Logf("seed %d", seed)
+	nested := 0
+	for i := range trees {
+		d := &itemTree{childTree: &childTree{Rand: rand.New(rand.NewPCG(seed, uint64(i)))}}
+		sets := d.sets()
+		m := inappLoad(t, sets).check
+		if m.shared == nil {
+			continue
+		}
+		rules, sources := readsOfModule(t, m.shared.text)
+		for _, name := range m.shared.names {
+			want := map[string]bool{}
+			seen := map[string]bool{name: true}
+			for todo := []string{name}; len(todo) > 0; todo = todo[1:] {
+				if id := sources[todo[0]]; id != "" {
+					want[id] = true
+					if !slices.Contains(rules[name], todo[0]) {
+						nested++
+					}
+				}
+				for _, next := range rules[todo[0]] {
+					if !seen[next] {
+						seen[next] = true
+						todo = append(todo, next)
+					}
+				}
+			}
+			var got []string
+			for _, r := range m.shared.reads[name] {
+				got = append(got, r.ID)
+			}
+			slices.Sort(got)
+			if want := slices.Sorted(maps.Keys(want)); !slices.Equal(got, want) {
+				t.Errorf("seed %d, tree %d: the list of %s = %q, want %q\n%s", seed, i, name, got, want, strings.Join(sets, "\n"))
+			}
+		}
+	}
+	if nested == 0 {
+		t.Errorf("no shared search of %d trees reads a source through another rule, want at least one", trees)
+	}
+}
+
+// readsOfModule returns, for each rule of the module text, the rules it names
+// and the id of the source whose record it builds, "" for none.
+func readsOfModule(t *testing.T, text string) (rules map[string][]string, sources map[string]string) {
+	t.Helper()
+	mod, err := ast.ParseModule("shared.rego", text)
+	if err != nil {
+		t.Fatalf("ParseModule: %v\n%s", err, text)
+	}
+	rules, sources = map[string][]string{}, map[string]string{}
+	for _, r := range mod.Rules {
+		rules[r.Head.Ref()[0].String()] = nil
+	}
+	for _, r := range mod.Rules {
+		name := r.Head.Ref()[0].String()
+		ast.WalkTerms(r, func(x *ast.Term) bool {
+			switch v := x.Value.(type) {
+			case ast.Var:
+				if _, ok := rules[string(v)]; ok && string(v) != name {
+					rules[name] = append(rules[name], string(v))
+				}
+			case ast.Call:
+				if f := v[0].String(); f == PIPRecordDecl.Name || f == EntRecordDecl.Name {
+					sources[name] = string(v[3].Value.(ast.String))
+				}
+			}
+			return false
+		})
+	}
+	return rules, sources
 }

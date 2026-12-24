@@ -38,6 +38,8 @@ package regogen
 // ([gen.passRule]).
 
 import (
+	"slices"
+
 	"authz-agent/internal/policyir"
 )
 
@@ -145,9 +147,12 @@ func (g *gen) sharedPassesOf(m *Module) *sharedPasses {
 		called[g.readsOf(text).sharedPass] = true
 	}
 	var names []string
+	reads := map[string][]*Ref{}
+	byID := g.refsByID()
 	for _, n := range g.sharedPasses {
 		if called[n] {
 			names = append(names, n)
+			reads[n] = g.sourcesOf(n, byID)
 		}
 	}
 	if len(names) == 0 {
@@ -157,6 +162,30 @@ func (g *gen) sharedPassesOf(m *Module) *sharedPasses {
 	if m.DecisionText != "" {
 		pkg, text = g.opt.Package+"_decision", m.DecisionText
 	}
-	return &sharedPasses{names: names, text: text,
+	return &sharedPasses{names: names, reads: reads, text: text,
 		query: "held := data." + pkg + "[input." + memberSharedPass + "]"}
+}
+
+// sourcesOf returns the sources whose records the rule name may read, itself
+// or through the rules it reads, in the order of the references.
+func (g *gen) sourcesOf(name string, byID map[string]*Ref) []*Ref {
+	var out []*Ref
+	seen := map[string]bool{}
+	for todo := []string{name}; len(todo) > 0; {
+		rule := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, c := range g.rules[rule] {
+			for _, e := range c {
+				if v := g.readsOf(e.text).source; v != "" {
+					out = append(out, byID[g.vars[v]])
+				}
+				if !seen[e.rule] {
+					seen[e.rule] = true
+					todo = append(todo, e.rule)
+				}
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b *Ref) int { return a.order - b.order })
+	return slices.Compact(out)
 }
