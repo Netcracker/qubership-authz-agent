@@ -426,18 +426,24 @@ func checkBulkAgainstAlone(t *testing.T, r *Registry, src *bulkSources, form bul
 }
 
 // bulkResources are the resources of the entries: each kind of JSON value, an
-// absent resource, and one resource in two entries.
+// absent resource, one resource in two entries, and lists that spell one number
+// in several ways, beside the same lists with the spellings of the operands
+// swapped.
 var bulkResources = []string{
 	`{"a":"x","b":["x","y"],"n":{"a":"x"}}`,
 	`{"a":["x","y"],"b":"x","n":{"a":["y"]}}`,
 	`{"a":null,"b":[]}`,
 	`"x"`, `5`, `true`, `null`, `[]`, `["x","y"]`, "",
 	`{"a":"x","b":["x","y"],"n":{"a":"x"}}`,
+	`{"a":[1,2.50],"b":[1.0,25e-1],"n":{"a":1e0}}`,
+	`{"a":[1.0,25e-1],"b":[1,2.50],"n":{"a":1}}`,
+	`{"a":1.0,"b":[1,"1.0",100e-2],"n":{"a":[1,1.0]}}`,
+	`{"a":["1","1.0",1],"b":1e0,"n":{"a":"1"}}`,
 }
 
 func TestABulkRequestDecidesEachElementAsItsRequestAlone(t *testing.T) {
 	tab(t)                // before the subtests, which run in parallel and share the table
-	const operations = 45 // twice with each of bulkResources, within the 1000 decisions of one request
+	const operations = 33 // twice with each of bulkResources, within the 1000 decisions of one request
 	for _, tree := range []struct {
 		name, extra string
 		conditions  []string
