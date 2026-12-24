@@ -720,11 +720,13 @@ components:
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
         A request value over one of these limits is refused with 400.
 
-        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
-        list on the left (such as a claim) when the right operand can vary
-        by resource, such as a resource attribute or the operation.
-        This happens if at least 16 distinct elements of the shared list,
-        ignoring case, can equal the same value. For example, the strings
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
         `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
       content:
         application/json:
@@ -760,11 +762,13 @@ components:
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
         A request value over one of these limits is refused with 400.
 
-        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
-        list on the left (such as a claim) when the right operand can vary
-        by resource, such as a resource attribute or the operation.
-        This happens if at least 16 distinct elements of the shared list,
-        ignoring case, can equal the same value. For example, the strings
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
         `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
       content:
         application/json:
@@ -803,11 +807,13 @@ components:
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
         A request value over one of these limits is refused with 400.
 
-        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
-        list on the left (such as a claim) when the right operand can vary
-        by resource, such as a resource attribute or the operation.
-        This happens if at least 16 distinct elements of the shared list,
-        ignoring case, can equal the same value. For example, the strings
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
         `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
       content:
         application/json:
@@ -875,11 +881,13 @@ components:
         at most 65536 bytes, and together at most 1048576 bytes (1 MiB).
         A request value over one of these limits is refused with 400.
 
-        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a shared
-        list on the left (such as a claim) when the right operand can vary
-        by resource, such as a resource attribute or the operation.
-        This happens if at least 16 distinct elements of the shared list,
-        ignoring case, can equal the same value. For example, the strings
+        For `IS SUBSET` and `IS NOT SUBSET`, the agent can reject a list on
+        the left when the right operand can take several values while the
+        list stays the same: a claim against a resource attribute or the
+        operation, or a resource attribute against the operation or a value
+        of the permission scope.
+        This happens if at least 16 distinct elements of the list on the
+        left, ignoring case, can equal the same value. For example, the strings
         `"1"`, `"1.0"` and `"01"` all compare equal to the number `1`.
       content:
         application/json:

@@ -50,10 +50,12 @@ The other three concern a policy set with an iterate. A bulk request searches th
 operation or resource type rules the set out, when the target of the set reads a PIP: once per different combination of
 PIP fields the items read, so 50 items and 32 passes take up to 10 ms, and up to 60 ms when every item reads another
 combination (#530). The remaining two are exceptions to the rule above on a policy that provably cannot apply, for a
-policy inside an iterate. Such a policy, with a target over a failed PIP and a rule that reads a value of the pass, can
-leave `subject allowed` or `subject denied` over its operation unknown, and the request that asks is denied (#528). It
-can also change which PIPs a check or filter request calls (#529). A request that such a policy allows, or a bulk item
-whose decision differs from its single check, stays in scope.
+policy inside an iterate. With a target over a failed PIP and a rule that reads a value of the pass, such a policy can
+leave `subject allowed` or `subject denied` unknown for an operation that the policy rules out, and the request that
+asks is denied (#528). A policy whose target compares a value of the pass and a PIP before the operation or the type
+that rules it out can make a check or filter request call that PIP, and any such policy can change the order in which
+the applicable policies are evaluated, and with it which of their own PIPs are called (#529). A request that such a
+policy allows, or a bulk item whose decision differs from its single check, stays in scope.
 
 Until the pull requests on tokens merge (#175, #329, #330, #332, #338), a review of another pull request leaves out
 findings about the subject's token, the agent's token, and M2M: those pull requests change how a token is verified and

@@ -45,7 +45,8 @@ The stub checks a subset of access-control's rules:
   `jsonPath` for `type` `JSON`; a `GENERAL` PIP calls with `GET` or `POST`, and
   no PIP reads or forwards the `Authorization` or `Tenant` header;
 - a PIP has no `query`, `body`, `timeoutSeconds`, or `response`, in any letter case, unless the value is `null`.
-  access-control does not have these fields, and the agent refuses a PIP that has one. Write the query parameters into the `url`, send a body
+  access-control does not have these fields, and the agent rejects the policies of the whole tenant when a PIP
+  has one. Write the query parameters into the `url`, send a body
   with `requestAttributes`, set the timeout with `AUTHZ_PIP_TIMEOUT` on the agent, and read a part of the answer with
   `"type": "JSON"` and a `jsonPath`;
 - a `${subject.<name>}` reference in a PIP names what access-control resolves.

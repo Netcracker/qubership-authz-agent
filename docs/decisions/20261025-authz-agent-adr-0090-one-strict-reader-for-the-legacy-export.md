@@ -79,7 +79,7 @@ follows five rules.
    A field legacy stores that no decision reads is known, and the reader skips it: `description` and `deprecated`
    everywhere, `uiTarget` on a set, a policy, and a rule, `previousStatus` on a set, and `uiCondition` on a rule. The
    agent defines no input field of its own. A PIP declaration with `query`, `body`, `timeoutSeconds`, or `response`,
-   which legacy does not store, is listed in the unsupported forms, so the agent never calls that PIP without them.
+   which legacy does not store, is listed in the unsupported forms, so the agent rejects the tenant's policies.
    Changing either list takes a change to this record. The reader drops an unknown key, as the PAP does, and lists it
    in `Export.Dropped`, except in a top-level set isolated as rule 2 says, whose other keys the reader does not read.
 2. **Legacy invariants are checked once, when the export is read.** A top-level set or a PIP declaration without a
