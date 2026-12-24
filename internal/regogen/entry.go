@@ -129,7 +129,7 @@ func (ks *keyReads) ofValue(i int, v jsonvalue.Value) *keyRead {
 	}
 	r := ks.byText[i][s]
 	if r == nil {
-		r = &keyRead{value: v, text: true, folded: exact(s)}
+		r = &keyRead{value: v, text: true, folded: folded(s)}
 		if ks.index != nil {
 			r.number = ks.index.number(i, r.folded)
 		}

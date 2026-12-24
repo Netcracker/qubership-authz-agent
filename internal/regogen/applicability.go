@@ -30,7 +30,7 @@ type keyPart struct {
 	set   bool
 }
 
-func exact(s string) keyPart { return keyPart{legacyvalue.Fold(s), true} }
+func folded(s string) keyPart { return keyPart{legacyvalue.Fold(s), true} }
 
 type readKey struct{ typ, op keyPart }
 
@@ -134,9 +134,9 @@ func keyEquality(c policyir.Compare) (readKey, bool) {
 	}
 	switch field.(type) {
 	case policyir.Operation:
-		return readKey{op: exact(lit.Value)}, true
+		return readKey{op: folded(lit.Value)}, true
 	case policyir.ResourceType:
-		return readKey{typ: exact(lit.Value)}, true
+		return readKey{typ: folded(lit.Value)}, true
 	}
 	return readKey{}, false
 }

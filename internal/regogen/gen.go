@@ -875,9 +875,9 @@ func (g *gen) simplified(sg *policyir.SimplifiedGroup, label string) (*node, err
 				return nil, err
 			}
 		}
-		keys := readKey{typ: exact(sg.ResourceType)}
+		keys := readKey{typ: folded(sg.ResourceType)}
 		if op != "ALL" {
-			keys.op = exact(op)
+			keys.op = folded(op)
 		}
 		n.simp = append(n.simp, simpKid{match: m, roles: roles, c: c, keys: keys, pred: predicateID{sg.ID, p.ID, ""}})
 	}
