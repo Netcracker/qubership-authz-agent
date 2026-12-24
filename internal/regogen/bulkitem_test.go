@@ -203,23 +203,52 @@ func TestAnItemReadsTheSharedSearchOfPassesOverItsOwnSources(t *testing.T) {
 	}
 }
 
+// The 16 elements of subject.g equal one another as numbers, so the agent
+// refuses the list where IS SUBSET compares it with many values, which only the
+// item for read does. No text of a rule names that mark of a read.
+func TestASharedSearchOfPassesIsUnknownOnlyForTheItemWhoseListIsRefused(t *testing.T) {
+	m := inappLoad(t, []string{
+		inappIterate(inappSet("s1", "true", inappDO, inappPolicy("p1", "true", inappDO,
+			inappRule("r1", "true", "subject.permissionScope.k CONTAINS ANY subject.g", "ALLOW")))),
+		inappSet("s2", "operation == 'read' AND subject.g IS SUBSET resource.a", inappDO, inappPolicy("p2", "true", inappDO,
+			inappRule("r2", "true", "true", "ALLOW")))})
+	want := map[string]string{"read": "unknown, sources []", "write": "allow"}
+	for _, mode := range []string{inappBulk, inappOperations} {
+		for _, operations := range [][]string{{"read", "write"}, {"write", "read"}} {
+			r := inappRequest{claims: inappClaims, scope: `[{"id": "0e1"}]`,
+				answer: `["0e0", "0e1", "0e2", "0e3", "0e4", "0e5", "0e6", "0e7", "0e8", "0e9", "0e10", "0e11", "0e12", "0e13", "0e14", "0e15"]`}
+			for _, operation := range operations {
+				r.items = append(r.items, inappItem(t, operation, `{"a": ["0"]}`))
+			}
+			for i, got := range m.answer(t, mode, r).answers[:len(operations)] {
+				if got != want[operations[i]] {
+					t.Errorf("%s of %q: %s = %q, want %q", mode, operations, operations[i], got, want[operations[i]])
+				}
+			}
+		}
+	}
+}
+
 func TestItemsShareASearchOfPassesThatReadsNothingInWhichTheyDiffer(t *testing.T) {
 	const pips = `{"pips": [
 		{"tenantId": "t1", "name": "subject.own", "pipType": "GENERAL", "url": "http://s/own", "requestAttributes": {"r": "${resource.b}"}},
 		{"tenantId": "t1", "name": "subject.byType", "pipType": "GENERAL", "httpMethod": "GET", "url": "http://s/type"},
 		{"tenantId": "t1", "name": "subject.byOperation", "pipType": "GENERAL", "httpMethod": "GET", "url": "http://s/operation"},
 		{"tenantId": "t1", "name": "subject.permissionScope", "pipType": "PERMISSION_SCOPE", "url": "http://s"}]}`
-	for _, tc := range []struct{ name, ofCat, ofAsk string }{
-		{"an attribute of the subject", "subject.roles CONTAINS 'zz'", "subject.roles CONTAINS 'yy'"},
-		{"an attribute of the resource", "resource.b == 'zz'", "resource.c == 'zz'"},
-		{"a source called with an attribute of the resource", "resource.b == 'zz' AND subject.own CONTAINS 'zz'",
+	const literal = "subject.permissionScope.k CONTAINS 'q'"
+	for _, tc := range []struct{ name, search, ofCat, ofAsk string }{
+		{"an attribute of the subject", literal, "subject.roles CONTAINS 'zz'", "subject.roles CONTAINS 'yy'"},
+		{"an attribute of the resource", literal, "resource.b == 'zz'", "resource.c == 'zz'"},
+		{"a source called with an attribute of the resource", literal, "resource.b == 'zz' AND subject.own CONTAINS 'zz'",
 			"resource.c == 'zz' AND subject.own CONTAINS 'yy'"},
-		{"a source for the type and one for the operation", "subject.byType CONTAINS 'zz'", "subject.byOperation CONTAINS 'zz'"},
+		{"a source for the type and one for the operation", literal, "subject.byType CONTAINS 'zz'", "subject.byOperation CONTAINS 'zz'"},
+		{"fields of the source that the search reads", "subject.permissionScope.k CONTAINS ANY subject.byType",
+			"subject.byType == 'zz'", "subject.byType MATCH z/* OR subject.byType IS EMPTY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := inappLoadWith(t, pips, []string{
 				inappIterate(inappSet("s1", "true", inappPO, inappPolicy("p1", "true", inappPO,
-					inappRule("r1", "true", "subject.permissionScope.k CONTAINS 'q'", "ALLOW")))),
+					inappRule("r1", "true", tc.search, "ALLOW")))),
 				inappSet("s2", "resourceType == 'cat'", inappPO, inappPolicy("p2", "true", inappPO,
 					inappRule("r2", "true", tc.ofCat, "ALLOW"))),
 				inappSet("s3", "operation == 'ask'", inappPO, inappPolicy("p3", "true", inappPO,
@@ -247,7 +276,7 @@ func TestItemsShareASearchOfPassesThatReadsNothingInWhichTheyDiffer(t *testing.T
 	}
 }
 
-func TestASharedSearchOfPassesListsTheSourcesItsRulesRead(t *testing.T) {
+func TestASharedSearchOfPassesListsTheFieldsOfTheSourcesItsRulesRead(t *testing.T) {
 	const trees = 64
 	seed := rand.Uint64()
 	t.Logf("seed %d", seed)
@@ -259,11 +288,14 @@ func TestASharedSearchOfPassesListsTheSourcesItsRulesRead(t *testing.T) {
 		if m.shared == nil {
 			continue
 		}
-		rules, sources := readsOfModule(t, m.shared.text)
+		rules, sources, fields := readsOfModule(t, m.shared.text)
 		for _, name := range m.shared.names {
 			want := map[string]bool{}
 			seen := map[string]bool{name: true}
 			for todo := []string{name}; len(todo) > 0; todo = todo[1:] {
+				for _, field := range fields[todo[0]] {
+					want[field] = true
+				}
 				if id := sources[todo[0]]; id != "" {
 					want[id] = true
 					if !slices.Contains(rules[name], todo[0]) {
@@ -280,6 +312,14 @@ func TestASharedSearchOfPassesListsTheSourcesItsRulesRead(t *testing.T) {
 			var got []string
 			for _, r := range m.shared.reads[name] {
 				got = append(got, r.ID)
+				for _, f := range recordFields {
+					if f != fieldSubsetLeft && r.read&fieldBit(f) != 0 {
+						got = append(got, r.ID+"."+f)
+					}
+				}
+				if r.read&fieldsKnown == 0 || r.read&fieldBit(fieldSubsetLeft) == 0 {
+					t.Errorf("seed %d, tree %d: the list of %s has %s without the marks every source has", seed, i, name, r.ID)
+				}
 			}
 			slices.Sort(got)
 			if want := slices.Sorted(maps.Keys(want)); !slices.Equal(got, want) {
@@ -304,9 +344,9 @@ func TestASharedSearchOfPassesFailsOnASourceMissingFromItsList(t *testing.T) {
 		if m.check.shared == nil {
 			continue
 		}
-		rules, sources := readsOfModule(t, m.check.shared.text)
+		rules, sources, _ := readsOfModule(t, m.check.shared.text)
 		for name, list := range m.check.shared.reads {
-			m.check.shared.reads[name] = slices.DeleteFunc(list, func(r *Ref) bool {
+			m.check.shared.reads[name] = slices.DeleteFunc(list, func(r Read) bool {
 				return !slices.ContainsFunc(rules[name], func(rule string) bool { return sources[rule] == r.ID })
 			})
 		}
@@ -320,15 +360,17 @@ func TestASharedSearchOfPassesFailsOnASourceMissingFromItsList(t *testing.T) {
 	}
 }
 
-// readsOfModule returns, for each rule of the module text, the rules it names
-// and the id of the source whose record it builds, "" for none.
-func readsOfModule(t *testing.T, text string) (rules map[string][]string, sources map[string]string) {
+// readsOfModule returns, for each rule of the module text, the rules it names,
+// the id of the source whose record it builds, "" for none, and the fields it
+// reads of the records it binds, each after the id of the source and a dot.
+// "*" stands for a record that the rule reads in any other way.
+func readsOfModule(t *testing.T, text string) (rules map[string][]string, sources map[string]string, fields map[string][]string) {
 	t.Helper()
 	mod, err := ast.ParseModule("shared.rego", text)
 	if err != nil {
 		t.Fatalf("ParseModule: %v\n%s", err, text)
 	}
-	rules, sources = map[string][]string{}, map[string]string{}
+	rules, sources, fields = map[string][]string{}, map[string]string{}, map[string][]string{}
 	for _, r := range mod.Rules {
 		rules[r.Head.Ref()[0].String()] = nil
 	}
@@ -348,5 +390,43 @@ func readsOfModule(t *testing.T, text string) (rules map[string][]string, source
 			return false
 		})
 	}
-	return rules, sources
+	for _, r := range mod.Rules {
+		name := r.Head.Ref()[0].String()
+		bound := map[ast.Var]string{}
+		ast.WalkExprs(r, func(x *ast.Expr) bool {
+			if x.IsAssignment() {
+				if id := sources[x.Operand(1).String()]; id != "" {
+					bound[x.Operand(0).Value.(ast.Var)] = id
+				}
+			}
+			return false
+		})
+		// a use of the variable that is not the head of a reference to a field
+		uses := map[ast.Var]int{}
+		ast.WalkTerms(r, func(x *ast.Term) bool {
+			switch v := x.Value.(type) {
+			case ast.Var:
+				uses[v]++
+			case ast.Ref:
+				if id := bound[headOf(v)]; id != "" {
+					if field, ok := v[1].Value.(ast.String); ok {
+						uses[headOf(v)]--
+						fields[name] = append(fields[name], id+"."+string(field))
+					}
+				}
+			}
+			return false
+		})
+		for v, id := range bound {
+			if uses[v] != 1 { // the assignment that binds it
+				fields[name] = append(fields[name], id+".*")
+			}
+		}
+	}
+	return rules, sources, fields
+}
+
+func headOf(r ast.Ref) ast.Var {
+	v, _ := r[0].Value.(ast.Var)
+	return v
 }

@@ -438,8 +438,9 @@ func (b *Bulk) sharedValue() ast.Object {
 // of one [Input.readsOfPass] rather than in every item, over every pass.
 type sharedPasses struct {
 	names []string
-	// reads holds the sources that each rule may read ([gen.sourcesOf]).
-	reads map[string][]*Ref
+	// reads holds the sources that each rule may read, and the fields of
+	// their records ([gen.sourcesOf]).
+	reads map[string][]Read
 	// query binds held to the value of the rule that input.shared_pass
 	// names. text is the module the query reads: the decision module where
 	// there is one, else the module itself.
@@ -490,10 +491,10 @@ type sharedPass struct {
 }
 
 // passHolds decides the shared pass rule name for the item in. The items that
-// read the same of the sources of the rule share the decision, so it does not
-// depend on which of them asks first: a source of the rule that in does not
-// read is undefined, and a rule that reads any other source of the bulk request
-// halts, since the evaluation holds its call and not the operand
+// read the same of what the rule reads of its sources share the decision, so it
+// does not depend on which of them asks first: a source of the rule that in
+// does not read is undefined, and a rule that reads any other source of the
+// bulk request halts, since the evaluation holds its call and not the operand
 // ([answerRecord]).
 func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, error) {
 	sources := b.m.shared.reads[name]
@@ -508,7 +509,7 @@ func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, err
 		if calls := b.in.calls; calls != nil {
 			unread := ast.NewObject()
 			for _, s := range sources {
-				if _, ok := readOf(reads, s); !ok {
+				if _, ok := readOf(reads, s.Ref); !ok {
 					unread.Insert(strTerm(s.ID), ast.NullTerm())
 				}
 			}
@@ -525,13 +526,15 @@ func (b *Bulk) passHolds(ctx context.Context, in *Input, name string) (bool, err
 	})
 }
 
-// readsOfPass returns what the item in reads of sources, the sources of a
-// shared pass rule: a source that in does not read is left out.
-func (in *Input) readsOfPass(sources []*Ref) []Read {
+// readsOfPass returns what the item in reads of sources, which are what a
+// shared pass rule reads: a source that in does not read is left out, and so is
+// a field that either of the two does not read.
+func (in *Input) readsOfPass(sources []Read) []Read {
 	var out []Read
 	for _, s := range sources {
-		if r, ok := readOf(in.refs, s); ok {
-			out = append(out, r)
+		if r, ok := readOf(in.refs, s.Ref); ok {
+			fields := r.read & s.read
+			out = append(out, Read{s.Ref, fields, fields})
 		}
 	}
 	return out

@@ -67,9 +67,10 @@ type exprReads struct {
 	// sharedPass is the rule that a call of nc.bulk.pass names, empty for any
 	// other expression.
 	sharedPass string
-	// source is the Var of the source whose record the expression binds
-	// ([side.bind]), empty for any other expression.
-	source string
+	// sources are the reads of the records of sources, whose ref is the Var of
+	// the source rather than the ID: fieldsKnown where the expression binds the
+	// record ([side.bind]), and each field it reads of a record bound before.
+	sources []fieldReads
 }
 
 // readsOf returns what the expression text reads, as a parse of it finds: a
@@ -97,7 +98,7 @@ func readsOfExpr(x *ast.Expr) exprReads {
 		out.pass = out.pass || v == passVar
 		for _, rule := range []string{"pip_", "ent_"} {
 			if source, ok := strings.CutPrefix(string(v), rule); ok {
-				out.source = source
+				out.sources = append(out.sources, fieldReads{source, fieldsKnown})
 			}
 		}
 		return false
@@ -107,6 +108,12 @@ func readsOfExpr(x *ast.Expr) exprReads {
 		out.sharedPass = string(name)
 	}
 	ast.WalkRefs(x, func(r ast.Ref) bool {
+		if v, ok := r[0].Value.(ast.Var); ok && len(r) > 1 {
+			if source, ok := strings.CutPrefix(string(v), "p_"); ok {
+				field, _ := r[1].Value.(ast.String)
+				out.sources = append(out.sources, fieldReads{source, fieldBit(string(field))})
+			}
+		}
 		if len(r) < 3 || !r[0].Equal(ast.InputRootDocument) && r[0].Value.Compare(passVar) != 0 {
 			return false
 		}

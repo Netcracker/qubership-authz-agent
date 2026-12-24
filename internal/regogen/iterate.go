@@ -147,7 +147,7 @@ func (g *gen) sharedPassesOf(m *Module) *sharedPasses {
 		called[g.readsOf(text).sharedPass] = true
 	}
 	var names []string
-	reads := map[string][]*Ref{}
+	reads := map[string][]Read{}
 	byID := g.refsByID()
 	for _, n := range g.sharedPasses {
 		if called[n] {
@@ -167,17 +167,20 @@ func (g *gen) sharedPassesOf(m *Module) *sharedPasses {
 }
 
 // sourcesOf returns the sources whose records the rule name may read, itself
-// or through the rules it reads, in the order of the references.
-func (g *gen) sourcesOf(name string, byID map[string]*Ref) []*Ref {
-	var out []*Ref
+// or through the rules it reads, in the order of the references, each with the
+// fields that those rules read. Each has fieldSubsetLeft too: no rule reads
+// that mark, but where any policy of the item compares the source on the left of
+// IS SUBSET, it can turn the whole record into a failure ([checkSize]).
+func (g *gen) sourcesOf(name string, byID map[string]*Ref) []Read {
+	found := refFields{}
 	seen := map[string]bool{}
 	for todo := []string{name}; len(todo) > 0; {
 		rule := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
 		for _, c := range g.rules[rule] {
 			for _, e := range c {
-				if v := g.readsOf(e.text).source; v != "" {
-					out = append(out, byID[g.vars[v]])
+				for _, s := range g.readsOf(e.text).sources {
+					found[byID[g.vars[s.ref]]] |= s.fields | fieldBit(fieldSubsetLeft)
 				}
 				if !seen[e.rule] {
 					seen[e.rule] = true
@@ -186,6 +189,10 @@ func (g *gen) sourcesOf(name string, byID map[string]*Ref) []*Ref {
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b *Ref) int { return a.order - b.order })
-	return slices.Compact(out)
+	out := make([]Read, 0, len(found))
+	for r, fields := range found {
+		out = append(out, Read{r, fields, fields})
+	}
+	slices.SortFunc(out, func(a, b Read) int { return a.order - b.order })
+	return out
 }
