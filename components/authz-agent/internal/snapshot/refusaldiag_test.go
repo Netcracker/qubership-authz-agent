@@ -85,3 +85,103 @@ func TestEachKindOfRefusedValueWarnsOnce(t *testing.T) {
 		}
 	}
 }
+
+// A policy whose target excludes the request leaves the reason of a denial as
+// it is, whatever it reads through a defaultValue that a limit refuses, and
+// /health lists that default.
+func TestAnInapplicablePolicyOverARefusedDefaultKeepsTheReason(t *testing.T) {
+	long := listOf(refusalcases.Numbered(10001))
+	general := func(attribute string) string {
+		return `, {"tenantId": "t", "name": "subject.g", "pipType": "GENERAL", "url": "http://g", "httpMethod": "POST",
+			"requestAttributes": {"p": ` + attribute + `}}`
+	}
+	for _, tc := range []struct{ name, pips, condition string }{
+		{"a condition over a TOKEN PIP", fmt.Sprintf(tokenK, "k", long), "subject.k CONTAINS 'y'"},
+		{"a condition over a HEADER PIP", fmt.Sprintf(headerH, long), "subject.h == 'y'"},
+		{"a condition over a mapping key", fmt.Sprintf(tokenK, "k", long) + mappingK, "subject.permissions CONTAINS 'p1'"},
+		{"requestAttributes over a TOKEN PIP", fmt.Sprintf(tokenK, "k", long) + general(`"${subject.k}"`),
+			"subject.g CONTAINS 'y'"},
+		{"requestAttributes over a HEADER PIP", fmt.Sprintf(headerH, long) + general(`"${subject.h}"`),
+			"subject.g CONTAINS 'y'"},
+		{"requestAttributes over a mapping key", fmt.Sprintf(tokenK, "k", long) + mappingK + general(`"${subject.permissions}"`),
+			"subject.g CONTAINS 'y'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := refusedRegistry(t, &bodies{})
+			// subject.z gets no call, since its url takes a subject.id that
+			// the request's sub cannot give
+			load(t, r, tc.pips+`, {"tenantId": "t", "name": "subject.z", "pipType": "GENERAL", "url": "http://z/${subject.id}"}`,
+				set("t", "subject.z CONTAINS 'y'")+", "+otherTypeSet(tc.condition))
+			req := readDoc(t, "t", "x", 1)
+			req.Claims = mustObject(t, `{"sub": "a/b"}`).(*jsonvalue.Object)
+
+			got := decide(t, r, req)[0].Reason
+
+			if want := "PIP resolution failed: subject.z"; got != want {
+				t.Errorf("reason = %q, want %q", got, want)
+			}
+			if th, _ := tenantHealth(r, "t"); !strings.Contains(fmt.Sprint(th.Failures), "defaultValue holds more than 10000 elements") {
+				t.Errorf("/health lists %v, want the refused default", th.Failures)
+			}
+		})
+	}
+}
+
+// Where a second set reads the mapping tables, the count of their faults it
+// lists stays out of the reason only when a defaultValue that a limit refuses
+// is behind every one of them.
+func TestTheCountOfMappingFaultsOfASecondSetKeepsTheReason(t *testing.T) {
+	long := listOf(refusalcases.Numbered(10001))
+	const blankClaim = `, {"tenantId": "t", "name": "subject.b", "pipType": "TOKEN", "claim": " "}`
+	for _, tc := range []struct{ name, table, want string }{
+		{"every fault is a refused default", `"subject.k": {"r": ["p1"]}`, "PIP resolution failed: subject.z"},
+		{"a fault of another kind is among them", `"subject.k": {"r": ["p1"]}, "subject.b": {"r": ["p2"]}`,
+			"PIP resolution failed: subject.m, subject.permissions, subject.z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := refusedRegistry(t, &bodies{})
+			second := strings.ReplaceAll(otherTypeSet("subject.permissions CONTAINS 'p1'"), "s-other", "s-second")
+			load(t, r, fmt.Sprintf(tokenK, "k", long)+blankClaim+
+				`, {"tenantId": "t", "name": "subject.m", "pipType": "MAPPING", "customMapping": {`+tc.table+`}}`+
+				`, {"tenantId": "t", "name": "subject.z", "pipType": "GENERAL", "url": "http://z/${subject.id}"}`,
+				set("t", "subject.z CONTAINS 'y'")+", "+otherTypeSet("subject.permissions CONTAINS 'p1'")+", "+second)
+			req := readDoc(t, "t", "x", 1)
+			req.Claims = mustObject(t, `{"sub": "a/b"}`).(*jsonvalue.Object)
+
+			got := decide(t, r, req)[0].Reason
+
+			if got != tc.want {
+				t.Errorf("reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A denial that needs a defaultValue over a limit names the source that
+// failed for it.
+func TestADenialThatNeedsARefusedDefaultNamesItsSource(t *testing.T) {
+	long := listOf(refusalcases.Numbered(10001))
+	for _, tc := range []struct{ name, pips, condition, want string }{
+		{"a condition over a TOKEN PIP", fmt.Sprintf(tokenK, "k", long), "subject.k CONTAINS 'y'", "subject.k"},
+		{"a condition over a HEADER PIP", fmt.Sprintf(headerH, long), "subject.h == 'y'", "subject.h"},
+		{"a condition over a mapping key", fmt.Sprintf(tokenK, "k", long) + mappingK, "subject.permissions CONTAINS 'p1'",
+			"subject.permissions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := refusedRegistry(t, &bodies{})
+			load(t, r, tc.pips, set("t", tc.condition))
+
+			got := decide(t, r, readDoc(t, "t", "x", 1))[0].Reason
+
+			if want := "PIP resolution failed: " + tc.want; got != want {
+				t.Errorf("reason = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// otherTypeSet is [set] of tenant t whose target excludes a request for a doc.
+func otherTypeSet(condition string) string {
+	return strings.NewReplacer("resourceType == 'doc'", "resourceType == 'other'", "s-t", "s-other").
+		Replace(set("t", condition))
+}

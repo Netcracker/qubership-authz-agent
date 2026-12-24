@@ -124,6 +124,11 @@ type Failure struct {
 	// R9 gives a condition unknown on every row, and the algorithms combine
 	// them with its siblings'.
 	Filter bool
+	// Default is set where the part fails only a request that needs the
+	// defaultValue of a PIP, which a limit refuses. A denial names such a
+	// part only where the request read it and it failed, so that a policy
+	// that cannot apply leaves the reason alone.
+	Default bool
 }
 
 // fail records a failure once and returns its index in g.failures. A part

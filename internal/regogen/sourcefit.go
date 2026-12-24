@@ -250,7 +250,7 @@ func (g *gen) pipSourceOf(decl *policyir.PIP, s readSite, resource bool) []Rejec
 		g.pipFits[key] = fit
 	}
 	for _, f := range fit.fails {
-		g.failAt(s, f.PIP.String(), f.Reason)
+		g.fail(Failure{Set: policyir.Clip(s.set), PIP: f.PIP, Reason: f.Reason, Filter: s.filter, Default: f.Default})
 	}
 	if s.filter && decl.Type != policyir.PIPToken {
 		if g.predicateCalls == nil {
@@ -343,7 +343,8 @@ func (g *gen) fitPIP(decl *policyir.PIP, resource bool) pipFit {
 			seen[expr] = true
 			ph := plan.sources[expr]
 			if src := g.locals[ph.fit.decl]; src.failsWithoutLookup() {
-				fail(ph.fit.decl.Name, src.fault())
+				out.fails = append(out.fails,
+					Failure{PIP: policyir.Clip(ph.fit.decl.Name), Reason: src.fault(), Default: true})
 			}
 			switch {
 			case ph.kind == bodySubject:
@@ -416,15 +417,18 @@ func (g *gen) readMappings(s readSite) []Rejection {
 			listed.set = s.set
 			for _, f := range fails {
 				listed.detail = append(listed.detail, g.fail(Failure{Set: policyir.Clip(s.set), PIP: f.PIP,
-					Reason: f.Reason, Filter: s.filter}))
+					Reason: f.Reason, Filter: s.filter, Default: f.Default}))
 			}
 		case listed.set != s.set:
 			unit := "faults"
 			if len(fails) == 1 {
 				unit = "fault"
 			}
-			g.failAt(s, pipNamePermissions, policyir.Textf("%d %s of keys of its mapping tables, listed under set %s",
-				len(fails), unit, policyir.Quote(listed.set)))
+			g.fail(Failure{Set: policyir.Clip(s.set), PIP: policyir.Clip(pipNamePermissions),
+				Reason: policyir.Textf("%d %s of keys of its mapping tables, listed under set %s",
+					len(fails), unit, policyir.Quote(listed.set)),
+				Filter:  s.filter,
+				Default: !slices.ContainsFunc(fails, func(f Failure) bool { return !f.Default })})
 		}
 		if !s.filter {
 			for _, i := range listed.detail {
@@ -476,9 +480,9 @@ func (g *gen) fitMappings() *pipFit {
 		}
 	}
 	out.fails = mappingFailures(faults)
-	for i, f := range faults {
-		if f.limited {
-			out.limited = append(out.limited, out.fails[i])
+	for _, f := range out.fails {
+		if f.Default {
+			out.limited = append(out.limited, f)
 		}
 	}
 	out.refused = policyir.Join("; ", refused...)
@@ -517,7 +521,8 @@ func mappingFailures(faults []mappingFault) []Failure {
 		same := map[Failure][]int{}
 		for i, f := range faults {
 			out[i] = Failure{PIP: distinctName(f.owner, digits[i]),
-				Reason: policyir.Textf("the key %s of its table: %s", distinctName(f.attr, digits[i]), f.why)}
+				Reason:  policyir.Textf("the key %s of its table: %s", distinctName(f.attr, digits[i]), f.why),
+				Default: f.limited}
 			same[out[i]] = append(same[out[i]], i)
 		}
 		longer := false

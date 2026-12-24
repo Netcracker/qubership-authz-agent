@@ -395,7 +395,8 @@ The internal reason starts with `PIP resolution failed`, followed, where it has 
 sorted list of the sources the denial may rest on: the PIPs whose call failed during the request, the sources that
 failed before evaluation, such as `subject.entitledResources` when no entitlements URL is set and no call is made, and
 every part under `failures` that a check request reads, a policy as `policy <id>` and a set as `set <id>`, as in `PIP
-resolution failed: policy p, subject.g`. A part marked `"filter": true`, such as a parameter of a customPredicate, is
+resolution failed: policy p, subject.g`. A part that fails only on a request that needs a `defaultValue` over a value
+limit is left out of that list: the source is named only where the request needed the default. A part marked `"filter": true`, such as a parameter of a customPredicate, is
 read only by check/filter, and a check request neither depends on it nor names it in its reason. A filter request that
 reaches its rule under targets that hold answers DENY. Where a target on the rule's path is unknown, the rule counts as
 one whose condition is unknown, and the combining algorithms combine it with its siblings.

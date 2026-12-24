@@ -104,13 +104,15 @@ type Snapshot struct {
 // s.Module that the agent cannot evaluate, as /health lists them under
 // failures: a PIP by its name, a policy as "policy <id>", and a set as
 // "set <id>", sorted and without duplicates. A part only check/filter
-// reads is not among them. The slice is shared and must not be changed.
+// reads is not among them, and neither is one that fails only a request that
+// needs a defaultValue ([regogen.Failure.Default]). The slice is shared and must not be changed.
 func (s *Snapshot) failingParts() []string {
 	s.failingOnce.Do(func() {
 		for _, f := range s.Module.Failures {
 			switch {
-			case f.Filter:
-				// only check/filter reads it
+			case f.Filter, f.Default:
+				// only check/filter reads it, or the request that reads it
+				// records it
 			case f.PIP != (policyir.Text{}):
 				s.failing = append(s.failing, f.PIP.String())
 			case f.Policy != (policyir.Text{}):

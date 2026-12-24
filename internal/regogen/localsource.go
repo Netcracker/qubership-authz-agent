@@ -72,9 +72,16 @@ func prepareLocalSources(decls []*policyir.PIP) localSources {
 	return out
 }
 
+// failDefault records at s the failure of the PIP named pip, whose
+// defaultValue a limit refuses ([Failure.Default]).
+func (g *gen) failDefault(s readSite, pip string, src *localSource) {
+	g.fail(Failure{Set: policyir.Clip(s.set), PIP: policyir.Clip(pip), Reason: src.fault(), Filter: s.filter,
+		Default: true})
+}
+
 func (g *gen) checkDefault(site readSite, p *policyir.PIP) {
 	if src := g.locals[p]; src.failsWithoutLookup() {
-		g.failAt(site, p.Name, src.fault())
+		g.failDefault(site, p.Name, src)
 	}
 }
 

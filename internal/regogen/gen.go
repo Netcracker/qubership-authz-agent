@@ -1187,7 +1187,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	for _, s := range g.operands[c] {
 		if s.ref.refusedDefault && s.read.has(fieldSubsetLeft) {
 			decl, _ := g.tree.PIP(pipName(s.ref.Key))
-			g.failAt(g.conditionSite(), decl.Name, g.locals[decl].fault())
+			g.failDefault(g.conditionSite(), decl.Name, g.locals[decl])
 		}
 	}
 	if targetPlaces[place] && g.fixedOp == nil {
