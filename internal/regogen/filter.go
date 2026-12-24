@@ -253,7 +253,7 @@ func (fg *filterGen) set(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
 		inner := g.product(prefix, n.tgt.notF())
 		saved := g.pass
 		g.pass = true
-		f.kids = []*fnode{fg.setKids(n.kids[0], s, inner)}
+		f.kids = []*fnode{fg.set(n.kids[0], s, inner)}
 		g.pass = saved
 		f.inheritVetoes()
 		return f
@@ -275,23 +275,6 @@ func (f *fnode) inheritVetoes() {
 	for _, k := range f.kids {
 		f.vetoes = f.vetoes || k.vetoes
 	}
-}
-
-// setKids returns the node of the set n that one pass of an iterate
-// evaluates, translated from s.
-func (fg *filterGen) setKids(n *node, s *policyir.PolicySet, prefix dnf) *fnode {
-	f := &fnode{kind: kindSet, alg: n.alg, setID: s.ID, tgt: status{konst: true}}
-	for i, k := range n.kids {
-		if i < len(s.Policies) {
-			f.kids = append(f.kids, fg.policy(k, s.Policies[i], prefix))
-		} else {
-			f.kids = append(f.kids, fg.set(k, s.Sets[i-len(s.Policies)], prefix))
-		}
-	}
-	for _, k := range f.kids {
-		f.vetoes = f.vetoes || k.vetoes
-	}
-	return f
 }
 
 // policy returns the node of policy n, translated from p.
