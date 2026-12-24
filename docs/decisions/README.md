@@ -1,7 +1,8 @@
 # Architecture decision records
 
 The records in this directory state what the agent must do and why. Records from ADR-0091 on use numbered rules, so that
-a person or an agent can check a change against each rule. Earlier records are prose and stay as they were accepted.
+a person or an agent can check a change against each rule. ADR-0083 has numbered rules too. The other earlier records
+are prose and stay as they were accepted.
 
 ## Read a record with numbered rules
 
@@ -25,7 +26,8 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `handler` | Each request before policy evaluation, and the responses of the check routes | `components/authz-agent/internal/server`, `api/openapi.yaml` |
 | `startup` | Settings read at start, readiness, and liveness | `components/authz-agent/internal/` packages, `components/authz-agent/main.go` and `config.go`, and the `## Configuration` section of `components/authz-agent/README.md` |
 | `client` | Outgoing calls, the policy pull, and the agent's token | `components/authz-agent/internal/{m2m,pull}`, `internal/regobuiltins` |
-| `policy` | The policies and the input they read | `policies/` |
+| `translate` | Reading the policies of a tenant, generating its Rego, and comparing values | `internal/policyir`, `internal/regogen`, `internal/legacyvalue` |
+| `policy` | The checks of the caller and of the subject's token, and the input they read | `policies/` |
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |
