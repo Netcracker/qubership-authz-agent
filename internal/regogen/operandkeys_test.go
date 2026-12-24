@@ -14,7 +14,13 @@
 
 package regogen
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	"authz-agent/internal/jsonvalue"
+	"authz-agent/internal/policyir"
+)
 
 // A key with a slash, a right side with a comma, and an index list with
 // spaces decide as the parity goldens of legacy record: resource.x/y reads
@@ -45,6 +51,29 @@ func TestASlashACommaAndAnIndexListWithSpacesDecideAsLegacy(t *testing.T) {
 			`{"operation": "read", "type": "doc", "resource": `+tc.resource+`}`)
 		if got != tc.want {
 			t.Errorf("%s: allow of %s over %s = %v, want %v", tc.golden, tc.condition, tc.resource, got, tc.want)
+		}
+	}
+}
+
+func TestANumberLiteralIsHeldAsAJSONNumber(t *testing.T) {
+	for text, want := range map[string]string{
+		"0": "0", "000": "0", "005": "5", "0.5": "0.5", "00.5": "0.5", "001.10": "1.10", "-0.5": "-0.5", "100": "100",
+	} {
+		for _, o := range []struct {
+			operand policyir.Operand
+			want    string
+		}{
+			{policyir.Number{Text: text}, want},
+			{policyir.List{Items: []policyir.Literal{policyir.Number{Text: text}}}, "[" + want + "]"},
+		} {
+			l, err := literal(o.operand)
+			if err != nil {
+				t.Errorf("literal(%#v): %v", o.operand, err)
+				continue
+			}
+			if got := jsonvalue.Encode(l.value); got != o.want || !json.Valid([]byte(got)) {
+				t.Errorf("literal(%#v) = %s, want %s", o.operand, got, o.want)
+			}
 		}
 	}
 }

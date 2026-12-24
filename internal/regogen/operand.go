@@ -193,6 +193,16 @@ func SpecKey(o policyir.Operand) (string, bool) {
 	return "", false
 }
 
+// jsonNumberOf returns the number literal n as JSON and Rego write its value:
+// 005 as 5, and 001.10 as 1.10.
+func jsonNumberOf(n policyir.Number) jsonvalue.Number {
+	text := n.Text
+	for len(text) > 1 && text[0] == '0' && text[1] != '.' {
+		text = text[1:]
+	}
+	return jsonvalue.Number(text)
+}
+
 // literal returns the record of a literal operand.
 func literal(o policyir.Operand) (*litVal, error) { return literalSplit(o, nil) }
 
@@ -205,7 +215,7 @@ func literalSplit(o policyir.Operand, split func(raw string) ([]jsonvalue.Value,
 	case policyir.String:
 		v, kind = o.Value, spectables.KindLitStr
 	case policyir.Number:
-		v, kind = jsonvalue.Number(o.Text), spectables.KindLitNum
+		v, kind = jsonNumberOf(o), spectables.KindLitNum
 	case policyir.Bool:
 		v, kind = o.Value, spectables.KindLitBool
 	case policyir.List:
@@ -216,7 +226,7 @@ func literalSplit(o policyir.Operand, split func(raw string) ([]jsonvalue.Value,
 			case policyir.String:
 				items[i], num = it.Value, false
 			case policyir.Number:
-				items[i] = jsonvalue.Number(it.Text)
+				items[i] = jsonNumberOf(it)
 			case policyir.Bool:
 				items[i], num = it.Value, false
 			}
