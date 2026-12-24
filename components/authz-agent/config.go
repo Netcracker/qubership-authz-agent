@@ -383,9 +383,6 @@ func urlProblem(raw string) string {
 	// The form above is that of a base url. A call of a url built on it also
 	// has to pass the check of every call.
 	if err := regobuiltins.CheckURL(raw); err != nil {
-		if secret {
-			return "does not parse as a URL"
-		}
 		return "is not a URL the agent calls: " + err.Error()
 	}
 	return ""

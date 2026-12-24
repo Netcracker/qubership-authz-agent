@@ -213,10 +213,12 @@ type sourceState struct {
 // record per [recordInterval], so a PIP that keeps switching between failing
 // and answering writes a bounded number of records. A change of state that
 // falls inside that interval is recorded by the next call of the PIP after
-// it, where the state still differs from the last record. A redirect the
-// call follows, and a url refused for the value of a placeholder, warn once
-// per PIP and origin, or per PIP and kind of reason, for the life of the
-// process.
+// it, where the state still differs from the last record.
+//
+// Two warnings are written once for the life of the process: of a redirect
+// the call follows, per PIP and origin, and of a call that is not made
+// because of the values in its url or its requestAttributes, per PIP and
+// kind of reason.
 //
 // A PIPLog is a [prometheus.Collector]; a nil *PIPLog records nothing.
 type PIPLog struct {

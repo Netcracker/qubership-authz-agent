@@ -53,11 +53,11 @@ import (
 
 var logger logging.Logger
 
-// maxRequestBody is the largest body of a request to either surface, 4 MiB
-// (4194304 bytes) on the wire and after each decoding step. The server
-// answers a longer one with 413 before parsing the JSON. The agent
-// decodes the whole body before it reads a value, which takes up to about 60
-// times its size for a body of many small objects.
+// maxRequestBody is the largest body of a request to either surface on the
+// wire, 4 MiB (4194304 bytes), and of a request to a public check route after
+// each decoding step. The server answers a longer one with 413 before parsing
+// the JSON. The agent decodes the whole body before it reads a value, which
+// takes up to about 60 times its size for a body of many small objects.
 //
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxRequestBody = 4 << 20

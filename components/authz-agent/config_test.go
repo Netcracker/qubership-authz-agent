@@ -303,7 +303,7 @@ func TestLoadConfig_RefusesAnInvalidValue(t *testing.T) {
 		{"a URL with a user that does not parse", "AUTHZ_TENANT_MANAGER_URL", "http://svc:s3cret@[::1",
 			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL` + eachURL},
 		{"brackets in the path of a URL with an @", "AUTHZ_TENANT_MANAGER_URL", "http://tenant-manager:8080/a@[x]",
-			`AUTHZ_TENANT_MANAGER_URL does not parse as a URL` + eachURL},
+			`AUTHZ_TENANT_MANAGER_URL is not a URL the agent calls: the url holds "[" in its path, where a url may not hold it` + eachURL},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := refusal(t, map[string]string{tt.key: tt.value}); got != tt.want {
