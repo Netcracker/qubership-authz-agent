@@ -36,7 +36,8 @@ import (
 // admissionStub stands in for the caller and token checks of the embedded
 // policies: a request without a subject is refused with an authError, and
 // a subject token Bearer expired is refused, and any other one is admitted
-// with the claims of the user u1.
+// with the claims of the user u1, whose roles Bearer odd-roles holds as false.
+// Bearer of-b has a caller of the tenant b.
 const admissionStub = `package authorize_internals
 
 import rego.v1
@@ -45,7 +46,11 @@ admission := {"authError": {"status": 403, "message": "no subject"}} if input.su
 
 admission := {"subjectError": "token expired"} if input.subject == "Bearer expired"
 
-admission := {"tokenPayload": {"sub": "u1"}} if not input.subject in {"", "Bearer expired"}
+admission := {"tokenPayload": {"sub": "u1", "realm_access": {"roles": false}}} if input.subject == "Bearer odd-roles"
+
+admission := {"tokenPayload": {"sub": "u1"}, "callerClaims": {"tenant-id": "b"}} if input.subject == "Bearer of-b"
+
+admission := {"tokenPayload": {"sub": "u1"}} if not input.subject in {"", "Bearer expired", "Bearer odd-roles", "Bearer of-b"}
 `
 
 type quietLoader struct{}
@@ -77,7 +82,10 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 	const noPolicy = `reason="no policy of the tenant allows the operation on the resource"`
 	const failed = `reason="PIP resolution failed: subject.g"`
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.a IS NOT NULL")+`,`+tenantSet("p", "subject.g == 'x'")+`,`+
-		strings.Replace(tenantSet("f", "true"), `"effect"`, `"sqlPredicate": "`+strings.Repeat("x", 1<<20+1)+`", "effect"`, 1)+`]}`)
+		strings.Replace(tenantSet("f", "true"), `"effect"`, `"sqlPredicate": "`+strings.Repeat("x", 1<<20+1)+`", "effect"`, 1)+`,`+
+		strings.Replace(tenantSet("q", "true"), `"effect"`, `"sqlPredicate": "a = ${subject.g}", "effect"`, 1)+`]}`)
+	const oddRoles = `reason="realm_access.roles of the subject token is a string, a number, a boolean, an object, or a list ` +
+		`with a null, a list, or an object element"`
 	for _, tc := range []struct{ name, token, path, body, want string }{
 		{"an allowed check", "ok", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
 			"tenant=a decisions=1 denied=0"},
@@ -100,6 +108,16 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 		{"a filter", "ok", "/access/v1/check/filter?tenant_id=a&resourceType=other&operation=read", "", "tenant=a result=DENY"},
 		{"a filter with a refused subject token", "expired", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
 			`tenant=a result=DENY reason="token expired"`},
+		{"a filter of a tenant without policies", "ok", "/access/v1/check/filter?tenant_id=x&resourceType=doc&operation=read", "",
+			`tenant=x result=DENY reason="no policies are published for tenant x"`},
+		{"a filter with roles the agent refuses", "odd-roles", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
+			"tenant=a result=DENY " + oddRoles},
+		{"a filter with roles the agent refuses and a tenant without policies", "odd-roles",
+			"/access/v1/check/filter?tenant_id=x&resourceType=doc&operation=read", "", "tenant=x result=DENY " + oddRoles},
+		{"a filter with a predicate that reads a failed source", "ok", "/access/v1/check/filter?tenant_id=q&resourceType=doc&operation=read", "",
+			"tenant=q result=DENY " + failed},
+		{"a filter with a condition that reads a failed source", "ok", "/access/v1/check/filter?tenant_id=p&resourceType=doc&operation=read", "",
+			"tenant=p result=DENY"},
 		{"a refused caller", "", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
 			"tenant=a status=403"},
 	} {
@@ -127,6 +145,58 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 	}
 }
 
+func TestTheDebugLineOfAServiceWithoutPoliciesGivesTheReason(t *testing.T) {
+	const reason = `reason="no policies are published for tenant a"`
+	for _, tc := range []struct{ method, path, body, want string }{
+		{http.MethodPost, "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read","resource":{}}`,
+			"tenant=a decisions=1 denied=1 " + reason},
+		{http.MethodGet, "/access/v1/check/filter?tenant_id=a&resourceType=doc", "", "tenant=a result=DENY " + reason},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			reported := &levels{}
+			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, Options{Log: reported})
+
+			call(t, app, tc.method, tc.path, tc.body,
+				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer ok"})
+
+			if want := []string{"debug: decision path=authorize " + tc.want}; !slices.Equal(reported.lines, want) {
+				t.Errorf("lines = %q, want %q", reported.lines, want)
+			}
+		})
+	}
+}
+
+func TestTheDebugLineOfARequestRefusedBeforeItsPoliciesGivesTheStatus(t *testing.T) {
+	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`)
+	for _, tc := range []struct {
+		name, token, query string
+		opts               Options
+		status             int
+		want               string
+	}{
+		{"a caller of another tenant", "of-b", "?tenant_id=a", Options{Snapshots: reg}, http.StatusForbidden,
+			"tenant=a status=403 reason=CALLER_TENANT_MISMATCH"},
+		{"a default tenant without its ID", "ok", "",
+			Options{Snapshots: reg, DefaultTenant: func() string { return "a" }, DefaultTenantResolved: func() bool { return false }},
+			http.StatusServiceUnavailable, "tenant=a status=503 reason=DEFAULT_TENANT_NOT_TRANSLATED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reported := &levels{}
+			tc.opts.Log = reported
+			app := newPublicAppOver(t, map[string]string{"internals.rego": admissionStub}, tc.opts)
+
+			status, _, _ := call(t, app, http.MethodPost, "/access/v1/check/resource"+tc.query,
+				`{"type":"doc","operation":"read","resource":{}}`,
+				map[string]string{"Authorization": "Bearer m2m", "Incoming-Token": "Bearer " + tc.token})
+
+			want := []string{"debug: request refused path=/access/v1/check/resource " + tc.want}
+			if status != tc.status || !slices.Equal(reported.lines, want) {
+				t.Errorf("status = %d, lines = %q, want %d, %q", status, reported.lines, tc.status, want)
+			}
+		})
+	}
+}
+
 func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
 	const doc = `{"type":"doc","operation":"read","resource":{}}`
 	reg := registry(t, `{"policySets": [`+tenantSet("a", "true")+`]}`)
@@ -148,7 +218,7 @@ func TestATenantOfTheRequestCannotBreakALineOfTheLog(t *testing.T) {
 			`debug: decision path=authorize tenant=é"\� decisions=1 denied=1 ` +
 				`reason="no policies are published for tenant é\"\\�"`},
 		{"a request refused before policy evaluation", "/access/v1/check/resource", untranslated,
-			`debug: request refused path=/access/v1/check/resource tenant=a\nb reason=DEFAULT_TENANT_NOT_TRANSLATED`},
+			`debug: request refused path=/access/v1/check/resource tenant=a\nb status=503 reason=DEFAULT_TENANT_NOT_TRANSLATED`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := &levels{}

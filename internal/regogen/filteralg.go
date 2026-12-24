@@ -87,6 +87,14 @@ var (
 // whose predicate it cannot write gets the rows of ADR-0099 R9 instead.
 var errDenyAll = errors.New("filter: deny all")
 
+// failedSource is the errDenyAll of a predicate whose placeholder, which it
+// holds, reads a source that failed.
+type failedSource string
+
+func (e failedSource) Error() string { return "PIP resolution failed: " + string(e) }
+
+func (failedSource) Is(target error) bool { return target == errDenyAll }
+
 // unionRows is the union of xs, without the repeats of a group. Its cost
 // follows the groups of xs.
 func unionRows(xs ...rows) rows {

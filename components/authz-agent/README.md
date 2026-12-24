@@ -118,9 +118,18 @@ tenant, the number of decisions, how many of them deny, and the reasons of the d
 decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resolution failed: subject.g; PIP \"subject.g\" answered 204; only 200 is read"
 ```
 
-For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token was refused or
-the filter is [over its size limit](#the-size-of-a-filter); for a refused caller, the `status` of the answer. It holds
-no claim, no header, and no value of the resource.
+For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token or its roles were
+refused, the tenant has no published policies, a predicate reads a source that failed, or the filter is
+[over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
+reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. For a refused caller, the line
+carries the `status` of the answer. It holds no claim, no header, and no value of the resource.
+
+A request refused because its caller may not name the tenant, or because the default tenant has no ID yet, writes this
+line instead:
+
+```text
+request refused path=/access/v1/check/resource tenant=default status=403 reason=CALLER_TENANT_MISMATCH
+```
 
 The lines about a request write an unprintable character of its tenant or its path escaped, such as a line break as
 `\n`, so a request cannot start a line of its own in the log.
@@ -425,17 +434,17 @@ such claim or an empty one; a claim that is not a string matches no tenant. A re
 answered 403 with an empty body. A request admitted without a token in `Authorization` may name any tenant.
 
 A tenant with no published policies, such as an ID the policy source does not know, denies every item, for the
-reason `no policies are published for tenant <id>` in the `debug` line: `check/resource` answers `false`, a bulk route allows no id, and
-`check/filter` answers `DENY`. Until tenant-manager resolves the name of the default tenant, a request that names no
-tenant, and a request whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id` claim, are
-answered 503, as described under `/ready` above.
+reason `no policies are published for tenant <id>` in the `debug` line: `check/resource` answers `false`, a bulk route
+allows no id, and `check/filter` answers `DENY`. Until tenant-manager resolves the name of the default tenant, a request
+that names no tenant, and a request whose token in `Authorization` is not an M2M token and has no non-empty `tenant-id`
+claim, are answered 503, as described under `/ready` above.
 
 A subject token whose `realm_access.roles` claim is a string, a number, a boolean, an object, or a list with a `null`, a
 list, or an object among its elements denies every item, whatever the policies of the tenant allow, and the agent calls
 no PIP for it (R18 and R19 of
 [ADR-0095](../../docs/decisions/20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md), as #226 amends it):
 `check/resource` answers `false`, a bulk route allows no id, and `check/filter` answers `DENY`.
-Each item gets the reason `realm_access.roles of the subject token is a string, a number, a boolean, an object, or a
+Each item, and the filter, gets the reason `realm_access.roles of the subject token is a string, a number, a boolean, an object, or a
 list with a null, a list, or an object element`, also in a tenant without published policies. A missing claim, or one
 whose value is `null`, reads as a subject without roles. The subject token is the `Incoming-Token`, or the token in
 `Authorization` when the request has no `Incoming-Token` or names an anonymous subject. The agent does not yet check the

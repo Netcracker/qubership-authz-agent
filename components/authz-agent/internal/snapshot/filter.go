@@ -34,10 +34,10 @@ type FilterRequest struct {
 // Filter answers req with the snapshot of req.Tenant: the rows of
 // req.ResourceType the subject may read with the operation, READ where the
 // request names none. A subject whose roles the agent refuses
-// ([regogen.Subject.RolesRefused]), the operation ALL, and a tenant without
-// a snapshot give DENY. A filter over a limit gives DENY too, with
-// [regogen.FilterAnswer.Refused], and Filter counts it and logs a warning. The
-// error is not a denial. An error that wraps a badrequest.Error fails the
+// ([regogen.Subject.RolesRefused]), and then a tenant without a snapshot, give
+// DENY with the reason that [Registry.Decide] gives. The operation ALL gives
+// DENY. A filter over its size limit gives DENY too, and Filter counts it and
+// logs a warning. The error is not a denial. An error that wraps a badrequest.Error fails the
 // request because a value of the subject that the request carries is too big to
 // compare. Any other error is a failure of the agent: a defect of the
 // projection or the evaluation.
@@ -47,12 +47,15 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	if req.Operation != nil && *req.Operation != "" {
 		op = *req.Operation
 	}
-	s, ok := r.Snapshot(req.Tenant)
-	if !ok || op == "ALL" {
-		return deny, nil
-	}
 	subj := subjectOf(req.Subject)
 	if subj.RolesRefused {
+		return regogen.FilterAnswer{Result: regogen.FilterDeny, Reason: ReasonRolesRefused}, nil
+	}
+	s, ok := r.Snapshot(req.Tenant)
+	if !ok {
+		return regogen.FilterAnswer{Result: regogen.FilterDeny, Reason: fmt.Sprintf(ReasonNoTenant, req.Tenant)}, nil
+	}
+	if op == "ALL" {
 		return deny, nil
 	}
 	body := regogen.Body{Operation: op, ResourceType: req.ResourceType}
@@ -90,11 +93,11 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	if err != nil {
 		return deny, fmt.Errorf("tenant %s: %w", req.Tenant, err)
 	}
-	if a.Refused != "" && r.refusedFilters.add(req.Tenant) {
+	if a.OverLimit() && r.refusedFilters.add(req.Tenant) {
 		r.log.Warnf("policies: tenant %s: check/filter answers DENY in place of the rows the policies allow: %s; "+
 			"the limit bounds the memory of the answer, so shorten the predicates of the tenant's policies, or "+
 			"make the claims and PIPs they read hold fewer or shorter values; authz_agent_filters_refused_total "+
-			"counts such answers", req.Tenant, a.Refused)
+			"counts such answers", req.Tenant, a.Reason)
 	}
 	return a, nil
 }

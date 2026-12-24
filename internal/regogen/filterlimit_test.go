@@ -226,8 +226,8 @@ func TestAFilterDeniesAPredicateOverAPIPListLongerThanOneMiB(t *testing.T) {
 		{"a custom parameter", `"customPredicate": {"predicate": "q", "params": {"v": "subject.p"}}`},
 	} {
 		for _, list := range []struct {
-			bytes         int
-			want, refused string
+			bytes        int
+			want, reason string
 		}{{500 << 10, FilterCondition, ""}, {600 << 10, FilterDeny, "the filter text exceeds 1 MiB (1048576 bytes)"}} {
 			t.Run(fmt.Sprintf("%s over two items of %d bytes", tc.name, list.bytes), func(t *testing.T) {
 				set := docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT",
@@ -238,8 +238,31 @@ func TestAFilterDeniesAPredicateOverAPIPListLongerThanOneMiB(t *testing.T) {
 					t.Errorf("filter = %s, RSQL %.60q, custom condition %.100s, want %s",
 						got.Result, got.Text[policyir.DialectRSQL], customText(got), list.want)
 				}
-				if got.Refused != list.refused {
-					t.Errorf("Refused = %q, want %q", got.Refused, list.refused)
+				if got.Reason != list.reason {
+					t.Errorf("Reason = %q, want %q", got.Reason, list.reason)
+				}
+			})
+		}
+	}
+}
+
+func TestAFilterDeniedForAFailedSourceOfAPredicateNamesTheSource(t *testing.T) {
+	for _, tc := range []struct{ name, predicate string }{
+		{"a text", `"rsqlPredicate": "o=in=(${subject.p})"`},
+		{"a custom parameter", `"customPredicate": {"predicate": "q", "params": {"v": "subject.p"}}`},
+	} {
+		for _, answer := range []struct {
+			status       int
+			want, reason string
+		}{{200, FilterCondition, ""}, {500, FilterDeny, "PIP resolution failed: subject.p"}} {
+			t.Run(fmt.Sprintf("%s, status %d", tc.name, answer.status), func(t *testing.T) {
+				set := docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT",
+					`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", `+tc.predicate+`}`)})
+				got, _ := filterCalls(t, set, pipsAtHosts("p"), "doc", "read",
+					map[string]fixedAnswer{"p": {answer.status, `["x"]`}})
+				if got.Result != answer.want || got.Reason != answer.reason || got.OverLimit() {
+					t.Errorf("filter = %s, reason %q, over limit %t, want %s, reason %q, over limit false",
+						got.Result, got.Reason, got.OverLimit(), answer.want, answer.reason)
 				}
 			})
 		}

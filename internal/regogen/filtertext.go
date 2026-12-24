@@ -713,11 +713,14 @@ type FilterAnswer struct {
 	Result string
 	Text   map[policyir.Dialect]string
 	Custom *jsonvalue.Object
-	// Refused names the limit that made Result [FilterDeny] in place of the
-	// rows the policies allow, "" where none did. It is for the operator:
+	// Reason says what made Result [FilterDeny] in place of the rows the
+	// policies allow, "" where the agent names nothing. It is for the operator:
 	// MarshalJSON leaves it out.
-	Refused string
+	Reason string
 }
+
+// OverLimit reports whether the filter was denied for its size.
+func (a FilterAnswer) OverLimit() bool { return a.Reason == tooLongFilter.Reason }
 
 // The values of [FilterAnswer.Result].
 const (

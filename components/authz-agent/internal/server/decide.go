@@ -88,8 +88,12 @@ func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 	ctx := c.UserContext()
 	tenant := input["tenant"].(string)
 	answer := regogen.FilterAnswer{Result: regogen.FilterDeny}
-	reason, refused := admission["subjectError"]
-	if !refused && s.opts.Snapshots != nil {
+	switch reason, refused := admission["subjectError"]; {
+	case refused:
+		answer.Reason = fmt.Sprint(reason)
+	case s.opts.Snapshots == nil:
+		answer.Reason = fmt.Sprintf(snapshot.ReasonNoTenant, tenant)
+	default:
 		sub, err := subject(c, tenant, admission)
 		if err != nil {
 			s.opts.Log.DebugC(ctx, "legacy request rejected path=%s: %v", c.Path(), err)
@@ -98,9 +102,6 @@ func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 		if answer, err = s.opts.Snapshots.Filter(ctx, snapshot.NewFilterRequest(sub, q)); err != nil {
 			return s.failed(c, "filter", tenant, err)
 		}
-		if answer.Refused != "" {
-			reason = answer.Refused
-		}
 	}
 	// json.Marshal would escape <, >, and & in what MarshalJSON writes, and
 	// the answer writes them as they are
@@ -108,7 +109,7 @@ func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 	if err != nil {
 		return opaError(c, http.StatusInternalServerError, "internal_error", err.Error())
 	}
-	s.log(c, tenant, filtered{result: answer.Result, reason: reason})
+	s.log(c, tenant, filtered(answer))
 	return sendJSON(c, http.StatusOK, body)
 }
 
@@ -186,9 +187,9 @@ var (
 const retryAfterSeconds = "60"
 
 // reject answers c with r: its status, an empty body, and Retry-After on a
-// 503. The debug line names the reason code.
+// 503. The debug line names the status and the reason code.
 func (s *Server) reject(c *fiber.Ctx, r refusal, tenant string) error {
-	s.opts.Log.DebugC(c.UserContext(), "request refused path=%s tenant=%s reason=%s", c.Path(), tenant, r.code)
+	s.opts.Log.DebugC(c.UserContext(), "request refused path=%s tenant=%s status=%d reason=%s", c.Path(), tenant, r.status, r.code)
 	if r.status == http.StatusServiceUnavailable {
 		c.Set(fiber.HeaderRetryAfter, retryAfterSeconds)
 	}
@@ -265,18 +266,15 @@ type refusedCaller int
 
 func (r refusedCaller) String() string { return fmt.Sprintf("status=%d", int(r)) }
 
-// filtered is the outcome of a check/filter request: its result, and the reason
-// the subject's token or the filter was refused for, nil where neither was.
-type filtered struct {
-	result string
-	reason any
-}
+// filtered is the outcome of a check/filter request: its result, and the
+// reason of a denial that has one.
+type filtered regogen.FilterAnswer
 
 func (f filtered) String() string {
-	if f.reason == nil {
-		return "result=" + f.result
+	if f.Reason == "" {
+		return "result=" + f.Result
 	}
-	return "result=" + f.result + " reason=" + quotedReason(fmt.Sprint(f.reason))
+	return "result=" + f.Result + " reason=" + quotedReason(f.Reason)
 }
 
 // decided is the outcome of a check/resource request of any form: the number of

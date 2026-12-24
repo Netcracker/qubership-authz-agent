@@ -523,6 +523,9 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 	e := &filterEval{m: m, req: req, st: st, approx: m.filter.approx,
 		sub: &substituter{m: m, ctx: ctx, req: req, general: map[string]sourceValue{}}}
 	a, err := e.top(m.filter)
+	if failed, ok := errors.AsType[failedSource](err); ok {
+		return FilterAnswer{Result: FilterDeny, Reason: failed.Error()}, nil
+	}
 	if errors.Is(err, errDenyAll) {
 		return FilterAnswer{Result: FilterDeny}, nil
 	}

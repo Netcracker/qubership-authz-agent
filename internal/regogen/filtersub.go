@@ -17,6 +17,7 @@ package regogen
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -74,7 +75,7 @@ const maxFilterBytes = 1 << 20
 var errFilterTooLong = fmt.Errorf("the filter text exceeds %d MiB (%d bytes)", maxFilterBytes>>20, maxFilterBytes)
 
 // tooLongFilter is the answer to a filter over maxFilterBytes.
-var tooLongFilter = FilterAnswer{Result: FilterDeny, Refused: errFilterTooLong.Error()}
+var tooLongFilter = FilterAnswer{Result: FilterDeny, Reason: errFilterTooLong.Error()}
 
 // valueKind is how a source's value renders.
 type valueKind int
@@ -311,7 +312,8 @@ func (s *substituter) text(name string, d policyir.Dialect, pass, left int) (str
 	return out, err
 }
 
-// source returns the value of the placeholder expr.
+// source returns the value of the placeholder expr. A source that fails the
+// filter is a [failedSource].
 func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	if v, ok := s.values[expr]; ok {
 		return v, nil
@@ -322,6 +324,8 @@ func (s *substituter) source(expr string, pass int) (sourceValue, error) {
 	}
 	v, err := s.resolve(expr, pass)
 	switch {
+	case errors.Is(err, errDenyAll):
+		err = failedSource(expr)
 	case err != nil:
 	case readsScopeKey(expr):
 		if s.scoped == nil {
