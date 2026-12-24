@@ -56,10 +56,26 @@ type leafRails struct {
 	// noValue is set where a call of nc.list.compare in a rail may have no
 	// value, which leaves the leaf on no rail ([gen.maybeNoValue]).
 	noValue bool
-	// refs are the references the operands of a comparison read; nil for a
-	// leaf that reads none, and for one over the resource in check/filter,
-	// which is unknown on every row whatever its operands hold.
-	refs []*Ref
+	// operands are the sides of a comparison that read a reference of the
+	// request; nil for a leaf that is decided whatever the request holds.
+	operands []*side
+}
+
+// decided reports whether the leaf has one outcome for every request.
+func (l leafRails) decided() bool { return l.t.isTrue() || l.f.isTrue() || l.failed.isTrue() }
+
+// refs are the references whose record may leave a comparison on no rail; nil
+// for one over the resource in check/filter, which is unknown wherever no rail
+// holds.
+func (l leafRails) refs() []*Ref {
+	if l.row {
+		return nil
+	}
+	var out []*Ref
+	for _, s := range l.operands {
+		out = append(out, s.ref)
+	}
+	return out
 }
 
 // undefined reports whether a request may leave the leaf neither true nor
@@ -329,12 +345,14 @@ func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectabl
 	if slices.ContainsFunc(failed, func(c clause) bool { return len(c) == 0 }) {
 		failed = dnfTrue
 	}
+	out := leafRails{threeValued: true, row: true, failed: failed}
 	for _, s := range []*side{L, R} {
 		if s != nil && s.ref != nil && !s.row {
 			s.useIn(failed)
+			out.operands = append(out.operands, s)
 		}
 	}
-	return leafRails{threeValued: true, row: true, failed: failed}, nil
+	return out, nil
 }
 
 // unread is a copy of s over a copy of its reference, neither of which has a
@@ -488,6 +506,10 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 	if g.opt.Report {
 		templates = map[[2]int]string{}
 	}
+	if o, ok := constant(slices.Concat(cells...)); ok && o != spectables.OutcomeU {
+		add(o, nil)
+		return rails, cause, templates, nil
+	}
 	coveredL := make([]bool, len(lps))
 	coveredR := make([]bool, len(rps))
 	for j := range rps {
@@ -548,8 +570,8 @@ func (g *gen) rails(op spectables.Operator, L, R *side, cells [][]spectables.Cel
 	}
 	rails.subjectOnly = sideSubjectOnly(L) && (R == nil || sideSubjectOnly(R))
 	for _, s := range []*side{L, R} {
-		if s != nil && s.ref != nil {
-			rails.refs = append(rails.refs, s.ref)
+		if s != nil && s.ref != nil && !s.row {
+			rails.operands = append(rails.operands, s)
 		}
 	}
 	rails.noValue = g.maybeNoValue(rails)
@@ -565,7 +587,7 @@ func (g *gen) maybeNoValue(l leafRails) bool {
 	if !l.comparesLists() || g.opt.Groups && l.grouped() {
 		return false
 	}
-	return !g.filter || l.threeValued || slices.ContainsFunc(l.refs, func(r *Ref) bool {
+	return !g.filter || l.threeValued || slices.ContainsFunc(l.refs(), func(r *Ref) bool {
 		return r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType
 	})
 }

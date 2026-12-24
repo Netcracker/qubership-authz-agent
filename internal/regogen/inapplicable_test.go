@@ -46,6 +46,8 @@ type inappSources struct {
 	entitled string
 	// answer is the body of the answer of a PIP.
 	answer string
+	// scope is the values of the key k in the first pass of the scope.
+	scope string
 }
 
 func (s *inappSources) count() int {
@@ -67,7 +69,7 @@ func (s *inappSources) RoundTrip(r *http.Request) (*http.Response, error) {
 	case r.URL.Path == "/bad":
 		status, body = http.StatusInternalServerError, ""
 	case strings.Contains(r.URL.Path, "permission-scope"):
-		body = `{"permissionScope": [{"policies": [{"scopeItems": [{"key": "k", "values": [{"id": "v1"}]}]}]},
+		body = `{"permissionScope": [{"policies": [{"scopeItems": [{"key": "k", "values": ` + cmp.Or(s.scope, `[{"id": "v1"}]`) + `}]}]},
 			{"policies": [{"scopeItems": [{"key": "k", "values": [{"id": "v2"}]}]}]}]}`
 	case strings.Contains(r.URL.Path, "entitlements"):
 		body = s.entitled
@@ -170,7 +172,12 @@ type inappModule struct {
 
 func inappLoad(t *testing.T, sets []string) *inappModule {
 	t.Helper()
-	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`), []byte(inappPIPs))
+	return inappLoadWith(t, inappPIPs, sets)
+}
+
+func inappLoadWith(t *testing.T, pips string, sets []string) *inappModule {
+	t.Helper()
+	exp, err := policyir.FromRegular([]byte(`{"policySets": [`+strings.Join(sets, ",\n")+`]}`), []byte(pips))
 	if err != nil {
 		t.Fatalf("FromRegular: %v\n%s", err, strings.Join(sets, "\n"))
 	}
@@ -208,6 +215,7 @@ type inappRequest struct {
 	items    []Body
 	entitled string // the entitlements answer, and "" for one with no entitlement
 	answer   string // the answer of each PIP, and "" for ["x"]
+	scope    string // the values of k in the first pass, and "" for one value
 }
 
 func inappItem(t *testing.T, operation, resource string) Body {
@@ -238,7 +246,7 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 		mod, items = m.filter, []Body{{Operation: items[0].Operation, ResourceType: items[0].ResourceType}}
 	}
 	src := &inappSources{calls: map[string]int{}, entitled: cmp.Or(r.entitled, `{"entitlements": []}`),
-		answer: cmp.Or(r.answer, `["x"]`)}
+		answer: cmp.Or(r.answer, `["x"]`), scope: r.scope}
 	ctx := regobuiltins.WithCalls((&regobuiltins.HTTP{Transport: src, Token: own}).Context(t.Context()))
 	view := mod.ForEntries(entriesOf(items...))
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),

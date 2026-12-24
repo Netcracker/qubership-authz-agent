@@ -555,9 +555,6 @@ func (g *gen) side(o policyir.Operand) (*side, error) {
 		return nil, err
 	}
 	s := &side{kind: kind, ref: r, read: fieldsKnown}
-	if g.current != nil && r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType {
-		g.operands[g.current] = append(g.operands[g.current], s)
-	}
 	if p, ok := o.(policyir.PIPRef); ok && r.pip == nil &&
 		(kind == spectables.KindPIPGeneral || kind == spectables.KindPIPFiltered) {
 		r.pip, _ = g.tree.PIP(p.Name)

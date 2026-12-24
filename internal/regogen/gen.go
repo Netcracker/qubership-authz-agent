@@ -270,7 +270,6 @@ type gen struct {
 	targets   map[*policyir.Condition][][]leafRails
 	groupUses map[groupOwner]map[string]bool
 	locals    localSources
-	current   *policyir.Condition
 	operands  map[*policyir.Condition][]*side
 	tab       *spectables.Table
 	tree      *policyir.Tree
@@ -1115,11 +1114,6 @@ type cond struct {
 
 func (g *gen) constCond(v bool) *cond { return &cond{g: g, isTrue: &v} }
 
-// constRails reports whether every rail of ds is true or false.
-func constRails(ds ...dnf) bool {
-	return !slices.ContainsFunc(ds, func(d dnf) bool { return !d.isTrue() && !d.isFalse() })
-}
-
 func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyir.Effect) (*cond, error) {
 	if c == nil {
 		return g.constCond(g.nodes.AbsentExpression == spectables.OutcomeT), nil
@@ -1139,9 +1133,6 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	if effect == policyir.EffectDeny {
 		ctx.Effect = spectables.EffectDeny
 	}
-	saved := g.current
-	g.current = c
-	defer func() { g.current = saved }()
 	cc := &cond{owner: groupOwner{condition: c}, g: g, text: condText(c), split: true}
 	g.where.place = place
 	for _, d := range c.Disjuncts {
@@ -1165,13 +1156,18 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			g.stats.Leaves++
 			cc.three = cc.three || l.threeValued
 			cc.undefined = cc.undefined || l.undefined()
-			// a leaf whose rails are constant, such as one over an undeclared
-			// PIP, reads no operand
-			if !constRails(l.t, l.f, l.failed) {
+			// a decided leaf, such as one over an undeclared PIP, reads no
+			// operand
+			if !l.decided() {
 				cc.item = cc.item || g.atomReadsItem(a)
+				for _, s := range l.operands {
+					if s.kind != spectables.KindOperation && s.kind != spectables.KindResourceType {
+						g.operands[c] = append(g.operands[c], s)
+					}
+				}
 			}
 			// a pass's value has a record for each pass
-			cc.split = cc.split && !slices.ContainsFunc(l.refs, func(r *Ref) bool { return r.Pass })
+			cc.split = cc.split && !slices.ContainsFunc(l.refs(), func(r *Ref) bool { return r.Pass })
 			cc.failed = union(cc.failed, l.failed)
 			cc.fails = !cc.failed.isFalse()
 			leaves = append(leaves, l)
@@ -1927,7 +1923,7 @@ func (c *cond) decidedWithoutFailure() dnf {
 				continue
 			}
 			u := union(l.t, l.f, l.undecidedAt(g, false))
-			for _, r := range l.refs {
+			for _, r := range l.refs() {
 				u = union(u, g.outside(c, r))
 			}
 			off = append(off, g.refRule(u, prefixAnd, false))
@@ -1964,7 +1960,7 @@ func (c *cond) notFRails(failed bool) dnf {
 			if failed {
 				u = union(u, l.failed)
 			}
-			for _, r := range l.refs {
+			for _, r := range l.refs() {
 				u = union(u, g.outside(c, r))
 			}
 			if len(u) > 1 {
