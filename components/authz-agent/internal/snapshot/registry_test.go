@@ -596,7 +596,30 @@ func (w *warnings) Warnf(format string, args ...any) {
 // cannotEvaluate opens the warning of a part of a published snapshot of
 // tenant a that the agent cannot evaluate.
 const cannotEvaluate = `policies: tenant a: the agent cannot evaluate a part, listed under failures in /health; ` +
-	`a decision that depends on it denies with a reason that starts with "PIP resolution failed": `
+	`a check that depends on it denies, and its debug line gives a reason that starts with "PIP resolution failed": `
+
+// cannotFilter opens that warning for a part that only check/filter reads.
+const cannotFilter = `policies: tenant a: the agent cannot evaluate a part that only check/filter reads, listed under ` +
+	`failures in /health; a filter that depends on it answers DENY where the rule of the part applies: `
+
+func TestTheWarningOfAPartNamesTheRequestsThatReadIt(t *testing.T) {
+	predicate := strings.Replace(set("a", "true"), `"effect": "ALLOW"`,
+		`"effect": "ALLOW", "customPredicate": {"predicate": "owner", "params": {"x": "subject.g"}}`, 1)
+	for _, tc := range []struct{ name, set, want string }{
+		{"a condition", set("a", "subject.g == 'x'"), cannotEvaluate + "policy set s-a: PIP subject.g: not declared"},
+		{"a parameter of a customPredicate", predicate, cannotFilter + "policy set s-a: PIP subject.g: not declared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &warnings{}
+			r := New(Config{}, tab(t), w)
+			loadUnchecked(t, r, ``, tc.set)
+			loadUnchecked(t, r, ``, tc.set, set("b", "true"))
+			if want := []string{tc.want}; !slices.Equal(w.lines, want) {
+				t.Errorf("warnings of two loads = %q, want %q", w.lines, want)
+			}
+		})
+	}
+}
 
 // A load warns of each element the export leaves out, each element that
 // names no tenant, and each part of a published snapshot that the agent

@@ -682,9 +682,16 @@ func (r *Registry) warnNew(prev, next *state) {
 			}
 		}
 		for _, f := range th.Failures {
-			if !slices.Contains(old.Failures, f) {
+			switch {
+			case slices.Contains(old.Failures, f):
+			case f.Filter:
+				r.log.Warnf("policies: tenant %s: the agent cannot evaluate a part that only check/filter reads, "+
+					"listed under failures in /health; a filter that depends on it answers DENY where the rule of the "+
+					"part applies: %s", t, f)
+			default:
 				r.log.Warnf("policies: tenant %s: the agent cannot evaluate a part, listed under failures in /health; "+
-					"a decision that depends on it denies with a reason that starts with %q: %s", t, ReasonUnknown, f)
+					"a check that depends on it denies, and its debug line gives a reason that starts with %q: %s",
+					t, ReasonUnknown, f)
 			}
 		}
 		for _, w := range newElements(prev.warnings[t], next.warnings[t]) {
