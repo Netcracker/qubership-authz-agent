@@ -287,8 +287,9 @@ type Input struct {
 	// single request reads ([Project]); an item of a bulk request uses those
 	// of its [Bulk] instead.
 	records *records
-	// calls holds the q of each GENERAL or FILTERED PIP by reference ID,
-	// the member pip_requests of the input; nil for a module without one.
+	// calls holds the q of each GENERAL or FILTERED PIP and of each operand
+	// of the entitlements service by reference ID, the member pip_requests of
+	// the input; nil for a request that reads none.
 	// pipValues holds the values [Request.Values] gave those PIPs, by
 	// reference ID, for a replay of their calls.
 	calls     ast.Object
@@ -296,11 +297,12 @@ type Input struct {
 	// bulk is set on the input of an item of a bulk request, whose Records
 	// then hold the item's own records only ([PreparedItem.Input]).
 	bulk *Bulk
-	// subsetLefts names the sources the module calls whose value an item of a
-	// bulk request shares with the others and reads on the left of IS SUBSET,
-	// where a list may be refused ([maxLookup]). Items that differ in it may
-	// read one answer as a value and as a failure.
-	subsetLefts string
+	// sharedReads names the sources the module calls whose value an item of a
+	// bulk request shares with the others, each with the fields the item reads
+	// ([Read]). Items that differ in it may read different records of one
+	// answer: one item may read no record of it, and the left of IS SUBSET may
+	// refuse a list ([maxLookup]) that another item reads as a value.
+	sharedReads string
 	// failed names the sources whose value failed in the projection
 	// ([Input.FailedSources]).
 	failed []string
