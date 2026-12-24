@@ -208,7 +208,9 @@ func (d *childTree) excluded() string {
 
 // The calls stay out of the comparison: the order of the expressions in a body
 // decides which of the sources in the input an evaluation still calls once the
-// answer is known, and the added set may change that order.
+// answer is known, and the added set may change that order. So does the request
+// of a source that the other sets name: the generator leaves out a read that
+// changes no answer, and the added set can make it keep that read.
 func TestARandomSetThatCannotApplyLeavesTheDecisionsUnchanged(t *testing.T) {
 	const trees, workers = 160, 8
 	seed := rand.Uint64()
@@ -227,8 +229,16 @@ func TestARandomSetThatCannotApplyLeavesTheDecisionsUnchanged(t *testing.T) {
 				added := d.excluded()
 				without, with := inappLoad(t, base), inappLoad(t, slices.Insert(slices.Clone(base), d.IntN(3), added))
 				changes := map[string]string{}
+				named := strings.Join(base, "\n")
 				for _, mode := range inappModes {
-					for k, v := range inappDiffer(decided(without, mode), decided(with, mode)) {
+					want, got := decided(without, mode), decided(with, mode)
+					for _, prepared := range slices.Concat(want.prepared, got.prepared) {
+						maps.DeleteFunc(prepared, func(k, _ string) bool {
+							source, ok := strings.CutPrefix(k, `pip_requests["`)
+							return ok && strings.Contains(named, strings.TrimSuffix(source, `"]`))
+						})
+					}
+					for k, v := range inappDiffer(want, got) {
 						changes[mode+" | "+k] = v
 					}
 				}
