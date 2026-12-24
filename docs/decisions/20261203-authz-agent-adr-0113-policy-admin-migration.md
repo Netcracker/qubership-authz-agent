@@ -113,14 +113,20 @@ distribution routes of both services, and copy it back the same way for a rollba
 
 #### Verify and roll back
 
-- **R10** (`policy-admin`). A `verify` writes nothing. It compares the response of every collection route with no
-  `resource_types` filter from the source service and from authz-policy-admin, after it applies ADR-0110 R13 to each
-  `target` and `condition` in the responses of the source service to `GET /access/v3/config/policySets` and
-  `GET /access/v1/config/export/all/active`. It ignores the order of keys, the way a number of equal value is written,
-  the order of the top-level elements of each collection, the hash, the times and authors of a change, and the PIP
-  declarations that the source service returns only merged. It exits with a non-zero status on any other difference
-  unless an entry in the allowed differences names that collection route and JSON path, cites a numbered ADR rule, and
-  its checkable condition holds for that difference.
+- **R10** (`policy-admin`). A `verify` writes nothing. Before it reads from either service, it validates the allowed
+  differences file and every entry in it, and stops with a non-zero status if the file cannot be read or parsed or any
+  entry is invalid, so an invalid entry fails `verify` even when the two services have no differences. An entry is
+  invalid when it omits or leaves blank any of the five fields of the allowed differences term, names a route that is
+  not a collection route, does not cite a numbered ADR rule in the form `ADR-NNNN Rn`, or gives a JSON path or checkable
+  condition that `verify` cannot parse or compile for comparison. `verify` checks only the syntax of the ADR rule
+  citation; verifying that the cited rule exists and authorizes the difference belongs to review of the file, not to the
+  binary at run time. `verify` compares the response of every collection route with no `resource_types` filter from the
+  source service and from authz-policy-admin, after it applies ADR-0110 R13 to each `target` and `condition` in the
+  responses of the source service to `GET /access/v3/config/policySets` and `GET /access/v1/config/export/all/active`.
+  It ignores the order of keys, the way a number of equal value is written, the order of the top-level elements of each
+  collection, the hash, the times and authors of a change, and the PIP declarations that the source service returns only
+  merged. It exits with a non-zero status on any other difference unless an entry in the allowed differences names that
+  collection route and JSON path and its checkable condition holds for that difference.
 - **R11** (`policy-admin`). A `reverse` writes back every tenant that authz-policy-admin stores, through routes of the
   source service. For each tenant, it first removes every customization layer of the tenant's policy sets and PIP
   declarations in the source service. It then replaces the tenant's policy sets and PIP declarations there with the
@@ -145,10 +151,12 @@ part of its configuration would get other decisions than in the source service (
 than `UTF8` would refuse some tenants after others were written (R3, ADR-0109 R19). PostgreSQL `jsonb` returns a number
 in `numeric` form, such as `100` for `1e2` (ADR-0109 R4, R5), and the source service may write it in another (R10).
 Requiring each allowed-differences entry to cite a numbered ADR rule and a checkable condition prevents `verify` from
-silently masking unintended regressions under a broad JSON-path ignore (R10). A copy after the switch would erase the
-writes made since (R5). A tenant-manager or a source route that does not answer would silently skip tenants (R6). The
-distribution routes are what policy decision points read (R10). The layers that the source service keeps would apply a
-second time on top of a copied-back configuration (R11).
+silently masking unintended regressions under a broad JSON-path ignore. Validating the file and compiling every entry's
+path and condition before reading from either service catches broken entries even when the two services have no
+differences, while limiting the binary's ADR check to citation syntax avoids embedding an ADR index in the binary
+(R10). A copy after the switch would erase the writes made since (R5). A tenant-manager or a source route that does not
+answer would silently skip tenants (R6). The distribution routes are what policy decision points read (R10). The layers
+that the source service keeps would apply a second time on top of a copied-back configuration (R11).
 
 ### Alternatives considered
 
@@ -192,5 +200,3 @@ Follow-ups:
   before the switch; then stop writes, run `copy` and `verify`, and move the routes; for a rollback, stop writes, run
   `reverse` and `verify`, and move the routes back.
 - The allowed differences, citing the governing ADR rules and checkable conditions (R10).
-- The compatibility-principles record governing observable-contract parity, parity golden discipline, and intentional
-  departures from the source service.
