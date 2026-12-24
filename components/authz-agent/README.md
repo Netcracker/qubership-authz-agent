@@ -122,7 +122,8 @@ For check/filter it carries `result` in place of the numbers, and `reason` where
 refused, the tenant has no published policies, a predicate reads a source that failed, or the filter is
 [over its size limit](#the-size-of-a-filter). Any other `DENY` carries `result` alone, including one where a condition
 reads a source that failed; `authz_agent_pip_calls_total` counts such a failed call. For a refused caller, the line
-carries the `status` of the answer. It holds no claim, no header, and no value of the resource.
+carries the `status` of the answer. The tenant is the value of the `tenant_id` parameter or of the `Tenant` header, or
+the default tenant. The line holds no claim, no other header, and no value of the resource.
 
 A request refused because its caller may not name the tenant, or because the default tenant has no ID yet, writes this
 line instead:

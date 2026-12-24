@@ -253,9 +253,9 @@ func (s *Server) defaultTenant() string {
 }
 
 // log reports a decision at debug: the tenant and the outcome, which the
-// logger formats only where it writes the line. The line carries no part of the
-// input, which holds the caller's token and claims, and it is the only place
-// that gives the reason of a denial.
+// logger formats only where it writes the line. Of the input, which holds the
+// caller's token and claims, the line carries the tenant alone. It is the only
+// place that gives the reason of a denial.
 func (s *Server) log(c *fiber.Ctx, tenant string, outcome fmt.Stringer) {
 	s.opts.Log.DebugC(c.UserContext(), "decision path=authorize tenant=%s %s", tenant, outcome)
 }
