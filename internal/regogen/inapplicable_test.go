@@ -139,10 +139,10 @@ type inappSeen struct {
 	work     inappWork
 }
 
-// inappInput is the input in by member and operand. It leaves out the records
-// of the type and the operation, which the selection of policies itself
-// reads, and the mark that the items share the passes, which a module has or
-// has not whatever the request.
+// inappInput is the input in by member and operand. It leaves out the fields of
+// the type and the operation by which a policy does not apply, and keeps those
+// as long as the text, its segments. It leaves out the mark that the items
+// share the passes, which a module has or has not whatever the request.
 func inappInput(in *Input) map[string]string {
 	out := map[string]string{}
 	withListTexts(in, in.Value()).(ast.Object).Foreach(func(k, v *ast.Term) {
@@ -154,7 +154,7 @@ func inappInput(in *Input) map[string]string {
 			out[member] = v.String()
 		default:
 			o.Foreach(func(operand, v *ast.Term) {
-				if !inappKeyOperand(operand) {
+				if !inappKeyOperand(operand) || strings.HasPrefix(member, "segment") {
 					out[member+"["+operand.String()+"]"] = v.String()
 				}
 			})
@@ -342,20 +342,21 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 
 // inappChanges names what differs from base, the request without the added
 // policies, in one, the request with one of them, and what differs from one in
-// three, with three of them. The answer, the calls, the input, and the memory
+// five, with five of them. The answer, the calls, the input, and the memory
 // have to stay as they are without the policy. The reads and the statuses have
-// to be the same for one policy as for three, since one more set may change how
-// the rules over the others are combined.
-func inappChanges(base, one, three inappSeen) map[string]string {
+// to be the same for five policies as for nine: by five, the clauses that the
+// policies share are past [Options.SharedClauses], so the module holds them in
+// a rule, which a request evaluates once whatever the number of policies.
+func inappChanges(base, one, five, nine inappSeen) map[string]string {
 	out := inappDiffer(base, one)
-	for k, v := range inappDiffer(one, three) {
-		out[k+" of three"] = v
+	for k, v := range inappDiffer(one, five) {
+		out[k+" of five"] = v
 	}
-	if three.work.reads > one.work.reads {
-		out["reads"] = fmt.Sprintf("%d with three added policies, want %d as with one", three.work.reads, one.work.reads)
+	if nine.work.reads > five.work.reads {
+		out["reads"] = fmt.Sprintf("%d with nine added policies, want %d as with five", nine.work.reads, five.work.reads)
 	}
-	if three.statuses > one.statuses {
-		out["statuses"] = fmt.Sprintf("%d with three added policies, want %d as with one", three.statuses, one.statuses)
+	if nine.statuses > five.statuses {
+		out["statuses"] = fmt.Sprintf("%d with nine added policies, want %d as with five", nine.statuses, five.statuses)
 	}
 	return out
 }
@@ -396,12 +397,14 @@ func inappDiffer(want, got inappSeen) map[string]string {
 	return out
 }
 
-func inappCompare(t *testing.T, base, one, three []string, r inappRequest) map[string]string {
+// inappCompare returns the changes of inappChanges to the answer of r in each
+// mode. sets returns the policies with n added ones.
+func inappCompare(t *testing.T, sets func(n int) []string, r inappRequest) map[string]string {
 	t.Helper()
-	b, o, th := inappLoad(t, base), inappLoad(t, one), inappLoad(t, three)
+	base, one, five, nine := inappLoad(t, sets(0)), inappLoad(t, sets(1)), inappLoad(t, sets(5)), inappLoad(t, sets(9))
 	out := map[string]string{}
 	for _, mode := range inappModes {
-		for k, v := range inappChanges(b.answer(t, mode, r), o.answer(t, mode, r), th.answer(t, mode, r)) {
+		for k, v := range inappChanges(base.answer(t, mode, r), one.answer(t, mode, r), five.answer(t, mode, r), nine.answer(t, mode, r)) {
 			out[mode+" | "+k] = v
 		}
 	}
@@ -677,14 +680,7 @@ func inappBase(a inappAdded, target, alg, policyTarget, policyAlg, rule string, 
 
 // inappKnown lists the changes an inapplicable policy makes today, by the
 // request, what changes, and the place of the excluding target.
-var inappKnown = map[string]string{
-	"check | input | a target of its own":     "the fields of an operand two policies compare come from the comparisons of both",
-	"check | input | a target with AND or OR": "the fields of an operand two policies compare come from the comparisons of both",
-	"bulk | input | a target of its own":      "the fields of an operand two policies compare come from the comparisons of both",
-	"bulk | input | a target with AND or OR":  "the fields of an operand two policies compare come from the comparisons of both",
-	"check | reads | a target with AND or OR": "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
-	"bulk | reads | a target with AND or OR":  "a target that the sets share becomes a rule at five clauses, whatever their number, and is evaluated once",
-}
+var inappKnown = map[string]string{}
 
 // inappExample is a case that shows a change: the policies of the base, the
 // added ones, and what changed.
@@ -700,10 +696,9 @@ type inappExample struct {
 func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.T) {
 	const rounds, workers = 10, 8
 	type example struct {
-		group      string
-		base       []string
-		one, three []string
-		request    inappRequest
+		group   string
+		sets    func(n int) []string
+		request inappRequest
 	}
 	exclusions, reads := inappExclusions(t), inappReads(t)
 	algorithms := []string{inappDO, inappPO, inappDUP, inappPUD}
@@ -722,9 +717,13 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 					e = exclusions[0]
 				}
 				alg := algorithms[rnd.IntN(len(algorithms))]
-				add := func(id string) inappAdded { return way.build(id, e.target, r, alg) }
-				cases = append(cases, example{way.group, base.build(r, inappAdded{}), base.build(r, add("s8")),
-					base.build(r, add("s7").with(add("s8")).with(add("s9"))), e.request})
+				cases = append(cases, example{way.group, func(n int) []string {
+					var added inappAdded
+					for i := range n {
+						added = added.with(way.build(fmt.Sprintf("s%d", 5+i), e.target, r, alg))
+					}
+					return base.build(r, added)
+				}, e.request})
 			}
 		}
 	}
@@ -736,9 +735,9 @@ func TestAPolicyTheTypeOrTheOperationExcludesLeavesARequestUnchanged(t *testing.
 				t.Parallel()
 				for i := w; i < len(cases); i += workers {
 					c := cases[i]
-					for change, detail := range inappCompare(t, c.base, c.one, c.three, c.request) {
+					for change, detail := range inappCompare(t, c.sets, c.request) {
 						key := change + " | " + c.group
-						text := "without:\n" + strings.Join(c.base, "\n") + "\nwith:\n" + strings.Join(c.one, "\n")
+						text := "without:\n" + strings.Join(c.sets(0), "\n") + "\nwith:\n" + strings.Join(c.sets(1), "\n")
 						mu.Lock()
 						was, ok := found[key]
 						if !ok || len(text) < len(was.policies) || len(text) == len(was.policies) && text < was.policies {
@@ -785,10 +784,7 @@ func inappBeside(condition string) []string {
 // inappReportedKnown lists what the rows of
 // TestAnExcludedSetLeavesARequestUnchanged change today, by the row, the
 // request, and what changes.
-var inappReportedKnown = map[string]string{
-	"the type, a subset the decision does not depend on | check | input": "the index of the subset is built for a comparison no rule makes",
-	"the type, a subset the decision does not depend on | bulk | input":  "the index of the subset is built for a comparison no rule makes",
-}
+var inappReportedKnown = map[string]string{}
 
 func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 	const never = "subject.permissionScope.k CONTAINS 'x'"
@@ -876,7 +872,7 @@ func TestAnExcludedSetLeavesARequestUnchanged(t *testing.T) {
 		for _, a := range []string{"x", "n"} {
 			items := []Body{inappItem(t, "read", `{"id": "i", "a": "`+a+`", "b": `+tc.b+`, "c": "z"}`),
 				inappItem(t, "read", `{"id": "j", "a": "n", "b": "y", "c": "z"}`)}
-			maps.Copy(changes, inappCompare(t, tc.sets(0), tc.sets(1), tc.sets(3), inappRequest{claims: inappClaims, items: items}))
+			maps.Copy(changes, inappCompare(t, tc.sets, inappRequest{claims: inappClaims, items: items}))
 		}
 		for _, k := range slices.Sorted(mapKeys(changes)) {
 			seen[tc.name+" | "+k] = []string{changes[k]}

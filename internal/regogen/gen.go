@@ -106,13 +106,11 @@ func DefaultOptions() Options {
 // not modify its fields or the data they refer to. Call [Module.ReleaseSource]
 // before sharing the module if the queries no longer need the source.
 type Module struct {
-	index      readIndex
-	groupReads map[string][]*reads
-	keyRefs    [2]*Ref // resource type and operation, in the order used by keyClauses
+	index   *readIndex
+	keyRefs [2]*Ref // resource type and operation, in the order used by keyClauses
 	// keys holds what [Module.ForEntries] read of the types and the operations
 	// of its request; nil for a module of [Generate] or [GenerateFilter].
-	keys     *keyReads
-	selected map[*reads]bool
+	keys *keyReads
 	// network holds the operands whose record a built-in function returns, by ID.
 	network map[string]*Ref
 	locals  localSources
@@ -154,6 +152,8 @@ type Module struct {
 	// built with the module, so a request only reads them.
 	mapIx *mappingIndex
 	ix    *groupIndex
+	// groupSets hold the groups of ix that a request may read.
+	groupSets []*groupSet
 	// readsRoles is set where a simplified policy of the module names a role:
 	// the module then reads the roles of the request, and [Project] checks
 	// them ([checkRoles]).
@@ -390,6 +390,11 @@ type gen struct {
 	// passRules memoizes [gen.ruleReadsPass]
 	passRules map[string]bool
 
+	// taken holds the rails that the module reads of each condition
+	// ([cond.takes]), and excluding the clauses of [gen.excludes].
+	taken     map[*policyir.Condition][]dnf
+	excluding []dnf
+
 	// filter is set while the generator translates the tree for
 	// check/filter, where a comparison that reads the resource is unknown.
 	filter bool
@@ -479,12 +484,12 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 	if g.collision != nil {
 		return &Module{Stats: g.stats}, g.collision
 	}
-	m := g.newModule(tops)
+	m := g.newModule()
 	if g.opt.Decision {
 		m.DecisionText, g.stats.DecisionClauses = g.module(g.opt.Package+"_decision", allow, maybe, true)
 	}
 	m.Text, g.stats.Clauses = g.module(g.opt.Package, allow, nil, false)
-	markEmitted(g.refList, m.Text, m.DecisionText)
+	g.selectReads(m, tops)
 	m.shared = g.sharedPassesOf(m)
 	g.stats.Bytes = len(m.Text)
 	g.stats.AllowClauses = len(allow)
@@ -501,7 +506,7 @@ func Generate(tree *policyir.Tree, tab *spectables.Table, opt Options) (*Module,
 // when the tree holds a form the agent cannot execute; the generator then
 // carries only its statistics.
 func newGen(tree *policyir.Tree, tab *spectables.Table, opt Options) (*gen, error) {
-	g := &gen{targets: map[*policyir.Condition][][]leafRails{},
+	g := &gen{taken: map[*policyir.Condition][]dnf{}, targets: map[*policyir.Condition][][]leafRails{},
 		groupUses: map[groupOwner]map[string]bool{}, operands: map[*policyir.Condition][]*side{}, tab: tab, tree: tree, opt: opt, refs: map[string]*Ref{}, vars: map[string]string{}, rules: map[string]dnf{}, classes: map[string]int{}, bounds: map[boundKey]ruleBound{}, factors: map[string]bool{}, elements: map[string][]string{},
 		memo: map[string]string{}, counters: map[string]int{}, anyBodies: map[string]dnf{},
 		condMemo: map[string]*cond{}, outsides: map[outsideKey]outsideRead{}, applies: map[*node]dnf{}, read: map[*policyir.Condition]bool{}, decNames: map[string]string{}, decRoots: map[string]*node{},
@@ -640,8 +645,9 @@ func (g *gen) decisions() error {
 }
 
 // newModule returns the module of the references the generator assigned,
-// without its text. tops are the top-level nodes of the tree.
-func (g *gen) newModule(tops []*node) *Module {
+// without its text and without what a request reads of them
+// ([gen.selectReads]).
+func (g *gen) newModule() *Module {
 	tree := g.tree
 	// Keep the first declaration of each name, as Tree.PIP does. A method
 	// value of tree.PIP would keep every policy alive after compilation.
@@ -655,6 +661,9 @@ func (g *gen) newModule(tops []*node) *Module {
 	m := &Module{locals: g.locals, network: map[string]*Ref{}, Iterates: g.stats.Iterates > 0, Groups: g.groups, Report: g.report,
 		Failures: g.failures, pips: lookup, mappings: mappingPIPs(tree.PIPs), scopePIP: scopePIPOf(tree.PIPs),
 		ix: newGroupIndex(g.groups), readsRoles: g.readsRoles}
+	if m.ix != nil {
+		m.groupSets = []*groupSet{m.ix.whole()}
+	}
 	var decls []*policyir.PIP
 	for _, r := range g.refList {
 		m.Refs = append(m.Refs, r.whole())
@@ -688,7 +697,6 @@ func (g *gen) newModule(tops []*node) *Module {
 			m.replyPaths[plan.jp] = plan.reply
 		}
 	}
-	m.index = g.readIndex(m, tops)
 	return m
 }
 
@@ -1151,6 +1159,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 				}
 				return nil, fmt.Errorf("%s: %w", policyir.FormatCondition(c), err)
 			}
+			l.f = provable(l.f)
 			atom := atomText(a)
 			l.t = stamp(l.t, &exprSrc{node: g.where.label, atom: atom, outcome: spectables.OutcomeT})
 			l.f = stamp(l.f, &exprSrc{node: g.where.label, atom: atom, outcome: spectables.OutcomeF})
@@ -1162,11 +1171,7 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 			// operand
 			if !l.decided() {
 				cc.item = cc.item || g.atomReadsItem(a)
-				for _, s := range l.operands {
-					if s.kind != spectables.KindOperation && s.kind != spectables.KindResourceType {
-						g.operands[c] = append(g.operands[c], s)
-					}
-				}
+				g.operands[c] = append(g.operands[c], l.operands...)
 			}
 			// a pass's value has a record for each pass
 			cc.split = cc.split && !slices.ContainsFunc(l.refs(), func(r *Ref) bool { return r.Pass })
@@ -1187,6 +1192,15 @@ func (g *gen) cond(c *policyir.Condition, place spectables.Place, effect policyi
 	}
 	if targetPlaces[place] && g.fixedOp == nil {
 		g.targets[c] = cc.groups
+	}
+	for _, l := range slices.Concat(cc.groups...) {
+		g.excludes(l.f)
+		if g.filter {
+			// check/filter answers the rails of each leaf over the rows
+			cc.takes(l.t)
+			cc.takes(l.f)
+			cc.takes(l.failed)
+		}
 	}
 	g.condMemo[k] = cc
 	return cc, nil
@@ -1212,9 +1226,7 @@ func (g *gen) outside(c *cond, r *Ref) dnf {
 		o.at = g.refRule(at, prefixAnd, true)
 		g.outsides[k] = o
 	}
-	if r.Kind != spectables.KindOperation && r.Kind != spectables.KindResourceType {
-		g.operands[c.owner.condition] = append(g.operands[c.owner.condition], o.side)
-	}
+	g.operands[c.owner.condition] = append(g.operands[c.owner.condition], o.side)
 	return o.at
 }
 
@@ -1785,6 +1797,7 @@ func (c *cond) T() dnf {
 	if !c.done {
 		c.build()
 	}
+	c.takes(c.t)
 	return c.t
 }
 
@@ -1800,6 +1813,7 @@ func (c *cond) F() dnf {
 	if !c.done {
 		c.build()
 	}
+	c.takes(c.f)
 	return c.f
 }
 
@@ -1893,6 +1907,7 @@ func (c *cond) notFalse(r failedReading) dnf {
 		d = union(parts...)
 	}
 	c.nf[r] = d
+	c.takes(d)
 	return d
 }
 
@@ -2081,6 +2096,7 @@ func (c *cond) failedU() dnf {
 	if len(c.groups) > 1 {
 		d = g.product(d, c.railRule(c.T(), spectables.OutcomeT))
 	}
+	c.takes(d)
 	return d
 }
 

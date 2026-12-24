@@ -15,6 +15,8 @@
 package regogen
 
 import (
+	"encoding/binary"
+	"maps"
 	"slices"
 
 	"authz-agent/internal/legacyvalue"
@@ -42,6 +44,49 @@ type restriction struct {
 type guard struct {
 	parent       *guard
 	alternatives []restriction
+	// parts are the keys that the guard and its parents read.
+	parts keyParts
+}
+
+func newGuard(parent *guard, alternatives []restriction) *guard {
+	g := &guard{parent: parent, alternatives: alternatives}
+	if parent != nil {
+		g.parts = parent.parts
+	}
+	for _, r := range alternatives {
+		g.parts |= r.key.parts()
+		for _, c := range r.falseClauses {
+			for _, t := range c {
+				for _, i := range []int{t.refIndex, t.rightRefIndex} {
+					if i >= 0 {
+						g.parts |= 1 << i
+					}
+				}
+			}
+		}
+	}
+	return g
+}
+
+// keyParts is a set of the keys of a request: the resource type, the
+// operation, both, or neither.
+type keyParts uint8
+
+const (
+	partType keyParts = 1 << iota
+	partOperation
+	allKeyParts = partType | partOperation
+)
+
+func (k readKey) parts() keyParts {
+	var p keyParts
+	if k.typ.set {
+		p |= partType
+	}
+	if k.op.set {
+		p |= partOperation
+	}
+	return p
 }
 
 func (k readKey) matches(b readKey) bool {
@@ -165,7 +210,7 @@ func (g *gen) under(parents []readSiteKey, c *policyir.Condition) []readSiteKey 
 	}
 	filter := parents[0].guard
 	if exclusions {
-		filter = &guard{filter, alternatives}
+		filter = newGuard(filter, alternatives)
 	}
 	var keys []readSiteKey
 	seen := map[readKey]bool{}
@@ -182,24 +227,144 @@ func (g *gen) under(parents []readSiteKey, c *policyir.Condition) []readSiteKey 
 
 type predicateID struct{ set, policy, rule string }
 
-type reads struct {
-	fields         map[*Ref]fieldSet
-	refs           []*Ref
+// A readSet is what the conditions of some nodes read: the operands in the
+// order of [Module.Refs], and the rest as sorted sets.
+type readSet struct {
+	refs           []Read
 	access         []string
 	placeholders   []string
 	iterate, roles bool
+	groups         []*groupSet
 }
 
-type readIndex map[readKey]map[*guard]*reads
+// union returns what a and b read together. It changes neither.
+func (a *readSet) union(b *readSet) *readSet {
+	switch {
+	case a == nil || a == b:
+		return b
+	case b == nil:
+		return a
+	}
+	out := &readSet{
+		refs:         make([]Read, 0, len(a.refs)+len(b.refs)),
+		access:       sortedUnion(a.access, b.access),
+		placeholders: sortedUnion(a.placeholders, b.placeholders),
+		iterate:      a.iterate || b.iterate,
+		roles:        a.roles || b.roles,
+		groups:       slices.Concat(a.groups, b.groups),
+	}
+	x, y := a.refs, b.refs
+	for len(x) > 0 && len(y) > 0 {
+		switch {
+		case x[0].order < y[0].order:
+			out.refs, x = append(out.refs, x[0]), x[1:]
+		case x[0].order > y[0].order:
+			out.refs, y = append(out.refs, y[0]), y[1:]
+		default:
+			out.refs = append(out.refs, x[0].with(y[0].read, y[0].input))
+			x, y = x[1:], y[1:]
+		}
+	}
+	out.refs = append(append(out.refs, x...), y...)
+	return out
+}
 
-func (idx readIndex) at(k readSiteKey) *reads {
-	if idx[k.readKey] == nil {
-		idx[k.readKey] = map[*guard]*reads{}
+// unionAll halves the list, so that a set is copied at most as many times as the
+// logarithm of the length of the list.
+func unionAll(all []*readSet) *readSet {
+	switch len(all) {
+	case 0:
+		return nil
+	case 1:
+		return all[0]
 	}
-	if idx[k.readKey][k.guard] == nil {
-		idx[k.readKey][k.guard] = &reads{}
+	h := len(all) / 2
+	return unionAll(all[:h]).union(unionAll(all[h:]))
+}
+
+func sortedUnion(a, b []string) []string {
+	if len(a) == 0 {
+		return b
 	}
-	return idx[k.readKey][k.guard]
+	if len(b) == 0 {
+		return a
+	}
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// indexSite is where the index files read sets: under the requests that guard
+// allows.
+type indexSite struct {
+	guard *guard
+	reads []*readSet
+}
+
+// numberedKey is a readKey by the numbers of its texts in the index, 0 for a
+// part that is not set.
+type numberedKey struct{ typ, op int32 }
+
+// unknownText numbers a text that no key of the index holds.
+const unknownText = -1
+
+// A readIndex holds what the conditions of the module read, by the requests in
+// which they may apply. Conditions that may apply in the same requests share
+// one read set, however many keys those requests have.
+type readIndex struct {
+	// texts numbers the resource types and the operations of the keys.
+	texts [2]map[string]int32
+	// sites holds the sites by the parts of a request that decide whether a
+	// site applies, its key and its guard together, then by the key.
+	sites [allKeyParts + 1]map[numberedKey][]*indexSite
+	// always is what every request reads.
+	always *readSet
+}
+
+func (x *readIndex) number(i int, k keyPart) int32 {
+	if !k.set {
+		return 0
+	}
+	if n, ok := x.texts[i][k.value]; ok {
+		return n
+	}
+	return unknownText
+}
+
+// matching returns what the sites read whose requests parts decide, for the
+// pair p. e evaluates their guards.
+func (x *readIndex) matching(parts keyParts, p keyPair, e *guardEval) *readSet {
+	sites := x.sites[parts]
+	if len(sites) == 0 {
+		return nil
+	}
+	keys := []numberedKey{{}}
+	if parts&partType != 0 {
+		keys = append(keys, numberedKey{typ: p[0].number})
+	}
+	if parts&partOperation != 0 {
+		for _, k := range keys {
+			k.op = p[1].number
+			keys = append(keys, k)
+		}
+	}
+	k := p.key()
+	seen := map[*readSet]bool{}
+	var all []*readSet
+	for _, key := range keys {
+		for _, s := range sites[key] {
+			if !s.guard.allows(k, e) {
+				continue
+			}
+			for _, r := range s.reads {
+				if !seen[r] {
+					seen[r] = true
+					all = append(all, r)
+				}
+			}
+		}
+	}
+	return unionAll(all)
 }
 
 // decidesAlone reports whether the set or the policy n has a decision where
@@ -208,64 +373,126 @@ func (g *gen) decidesAlone(n *node) bool {
 	return g.nodes.Algorithms[string(n.alg)].None != spectables.NodeNotApplicable
 }
 
-// readIndex files the operands that the module reads of each condition at or
-// below tops under the requests in which the node of the condition may apply.
-// The target of a node that has no decision where none of its children applies
-// goes under the requests of the children: without one of them, no value of
-// the target changes the decision. It keeps no pointer to a condition or to
-// the policy tree.
-func (g *gen) readIndex(m *Module, tops []*node) readIndex {
-	idx := readIndex{}
-	all := idx.at(readSiteKey{})
-	for _, r := range m.Refs {
-		switch r.Kind {
-		case spectables.KindResourceType:
-			m.keyRefs[0] = r.Ref
-		case spectables.KindOperation:
-			m.keyRefs[1] = r.Ref
-		default:
-			continue
-		}
-		all.refs = append(all.refs, r.Ref)
+// readSetBuilder collects a readSet from conditions that repeat operands.
+type readSetBuilder struct {
+	refs                 map[*Ref]Read
+	access, placeholders map[string]bool
+	iterate, roles       bool
+	groups               map[string]bool
+}
+
+func (b *readSetBuilder) add(r *Ref, read, input fieldSet) {
+	if b.refs == nil {
+		b.refs = map[*Ref]Read{}
 	}
-	m.groupReads = map[string][]*reads{}
-	addGroups := func(dst *reads, owner groupOwner) {
-		for id := range g.groupUses[owner] {
-			m.groupReads[id] = append(m.groupReads[id], dst)
+	have, ok := b.refs[r]
+	if !ok {
+		have = Read{Ref: r, read: fieldsKnown, input: fieldsKnown}
+	}
+	b.refs[r] = have.with(read, input)
+}
+
+func addAll(set *map[string]bool, values []string) {
+	if *set == nil && len(values) > 0 {
+		*set = map[string]bool{}
+	}
+	for _, v := range values {
+		(*set)[v] = true
+	}
+}
+
+func (b *readSetBuilder) build(m *Module) *readSet {
+	for r := range b.refs {
+		if r.pip != nil {
+			addAll(&b.placeholders, pipPlaceholders(r.pip, r.plan, m.pips))
 		}
 	}
-	add := func(k readSiteKey, c *policyir.Condition) {
+	s := &readSet{access: slices.Sorted(maps.Keys(b.access)), placeholders: slices.Sorted(maps.Keys(b.placeholders)),
+		iterate: b.iterate, roles: b.roles}
+	for _, r := range b.refs {
+		s.refs = append(s.refs, r)
+	}
+	slices.SortFunc(s.refs, func(a, b Read) int { return a.order - b.order })
+	if len(b.groups) > 0 {
+		s.groups = []*groupSet{m.ix.set(b.groups)}
+	}
+	return s
+}
+
+// selectReads sets which operands, and which fields of their records, the
+// requests of m read, once m holds its text. tops are the top-level nodes of
+// the tree.
+func (g *gen) selectReads(m *Module, tops []*node) {
+	markEmitted(g.refList, m.Text, m.DecisionText)
+	for i, r := range m.Refs {
+		m.Refs[i] = r.whole()
+	}
+	m.index = g.readIndex(m, tops)
+}
+
+// readIndex files what the module reads of each condition at or below tops
+// under the requests in which the node of the condition may apply. The target
+// of a node that has no decision where none of its children applies goes under
+// the requests of the children: without one of them, no value of the target
+// changes the decision. The index keeps no pointer to a condition or to the
+// policy tree.
+func (g *gen) readIndex(m *Module, tops []*node) *readIndex {
+	rails := newRailReads(g)
+	numbers := map[readSiteKey]uint32{}
+	var keys []readSiteKey
+	builders := map[string]*readSetBuilder{}
+	// at returns the builder of what the requests of all sites read.
+	at := func(sites []readSiteKey) *readSetBuilder {
+		ids := make([]uint32, len(sites))
+		for i, k := range sites {
+			n, ok := numbers[k]
+			if !ok {
+				n = uint32(len(keys))
+				numbers[k] = n
+				keys = append(keys, k)
+			}
+			ids[i] = n
+		}
+		slices.Sort(ids)
+		var name []byte
+		for _, n := range ids {
+			name = binary.BigEndian.AppendUint32(name, n)
+		}
+		b := builders[string(name)]
+		if b == nil {
+			b = &readSetBuilder{}
+			builders[string(name)] = b
+		}
+		return b
+	}
+	addGroups := func(dst *readSetBuilder, owner groupOwner) {
+		addAll(&dst.groups, slices.Collect(maps.Keys(g.groupUses[owner])))
+	}
+	add := func(dst *readSetBuilder, c *policyir.Condition) {
 		if !g.read[c] {
 			return
 		}
-		dst := idx.at(k)
 		addGroups(dst, groupOwner{condition: c})
 		for _, side := range g.operands[c] {
-			if dst.fields == nil {
-				dst.fields = map[*Ref]fieldSet{}
-			}
-			r := side.ref
-			use, seen := dst.fields[r]
-			if !seen {
-				dst.refs = append(dst.refs, r)
-			}
-			dst.fields[r] = use | side.read
+			dst.add(side.ref, side.read, 0)
+		}
+		for r, input := range rails.conditions[c] {
+			dst.add(r, input, input)
 		}
 		for _, d := range c.Disjuncts {
 			for _, a := range d {
 				if access, ok := a.(policyir.Access); ok {
-					dst.access = append(dst.access, access.Operation)
+					addAll(&dst.access, []string{access.Operation})
 				}
 			}
 		}
 	}
-	predicate := func(k readSiteKey, id predicateID) {
+	predicate := func(dst *readSetBuilder, id predicateID) {
 		if !g.filter {
 			return
 		}
 		for _, p := range g.predicateCalls[id] {
-			dst := idx.at(k)
-			dst.placeholders = append(dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips)...)
+			addAll(&dst.placeholders, pipPlaceholders(p, g.plan(p), m.pips))
 		}
 	}
 	// visit files what n and the nodes below it read, and returns the keys
@@ -274,13 +501,13 @@ func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 	visit = func(parents []readSiteKey, n *node) []readSiteKey {
 		if n.kind == kindSimplified {
 			for _, s := range n.simp {
-				k := readSiteKey{readKey: s.keys}
+				dst := at([]readSiteKey{{readKey: s.keys}})
 				if len(s.roles) > 0 {
-					idx.at(k).roles = true
-					addGroups(idx.at(k), groupOwner{roles: s.c.owner.roles})
+					dst.roles = true
+					addGroups(dst, groupOwner{roles: s.c.owner.roles})
 				}
-				add(k, s.c.owner.condition)
-				predicate(k, s.pred)
+				add(dst, s.c.owner.condition)
+				predicate(dst, s.pred)
 			}
 			return parents
 		}
@@ -300,14 +527,15 @@ func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 			defer func() { seen[k] = true }()
 			return seen[k]
 		})
-		for _, k := range applies {
-			add(k, n.tgt.owner.condition)
+		if len(applies) > 0 {
+			dst := at(applies)
+			add(dst, n.tgt.owner.condition)
 			switch n.kind {
 			case kindRule:
-				add(k, n.cond.owner.condition)
-				predicate(k, n.pred)
+				add(dst, n.cond.owner.condition)
+				predicate(dst, n.pred)
 			case kindIterate:
-				idx.at(k).iterate = true
+				dst.iterate = true
 			}
 		}
 		if n.kind == kindIterate {
@@ -318,16 +546,64 @@ func (g *gen) readIndex(m *Module, tops []*node) readIndex {
 	for _, n := range tops {
 		visit([]readSiteKey{{}}, n)
 	}
-	for _, bucket := range idx {
-		for _, d := range bucket {
-			for _, r := range d.refs {
-				if r.pip != nil {
-					d.placeholders = append(d.placeholders, pipPlaceholders(r.pip, r.plan, m.pips)...)
-				}
-			}
+
+	idx := &readIndex{texts: [2]map[string]int32{{}, {}}}
+	number := func(i int, k keyPart) int32 {
+		if k.set && idx.texts[i][k.value] == 0 {
+			idx.texts[i][k.value] = int32(len(idx.texts[i]) + 1)
+		}
+		return idx.number(i, k)
+	}
+	sites := make([]*indexSite, len(keys))
+	for i, k := range keys {
+		sites[i] = &indexSite{guard: k.guard}
+		parts := k.parts()
+		if k.guard != nil {
+			parts |= k.guard.parts
+		}
+		if idx.sites[parts] == nil {
+			idx.sites[parts] = map[numberedKey][]*indexSite{}
+		}
+		at := numberedKey{number(0, k.typ), number(1, k.op)}
+		idx.sites[parts][at] = append(idx.sites[parts][at], sites[i])
+	}
+	for name, b := range builders {
+		s := b.build(m)
+		for ids := []byte(name); len(ids) > 0; ids = ids[4:] {
+			site := sites[binary.BigEndian.Uint32(ids)]
+			site.reads = append(site.reads, s)
 		}
 	}
+	idx.always = idx.matching(0, keyPair{&keyRead{}, &keyRead{}}, nil).union(g.keyReadSet(m, rails))
 	return idx
+}
+
+// keyReadSet sets m.keyRefs and returns what every request reads: the type
+// and the operation, with the fields that show that a policy does not apply,
+// and each field that the text of m reads outside a condition.
+func (g *gen) keyReadSet(m *Module, rails *railReads) *readSet {
+	var b readSetBuilder
+	kept := refFields{}
+	for _, d := range g.excluding {
+		kept.add(rails.clauses(d))
+	}
+	for _, r := range m.Refs {
+		left := r.input &^ rails.all[r.Ref] &^ fieldsKnown
+		switch r.Kind {
+		case spectables.KindResourceType:
+			m.keyRefs[0] = r.Ref
+		case spectables.KindOperation:
+			m.keyRefs[1] = r.Ref
+		default:
+			if left != 0 {
+				b.add(r.Ref, left, left)
+			}
+			continue
+		}
+		fields := left | kept[r.Ref]
+		b.add(r.Ref, fields, fields&r.input)
+	}
+	return b.build(m)
 }
 
 // ForEntries selects the reads that the operations of entries may need, before
@@ -341,7 +617,7 @@ func (m *Module) ForEntries(entries []Entry) *Module {
 	if m.index == nil {
 		return m
 	}
-	ks := newKeyReads(m.keyRefs)
+	ks := newKeyReads(m)
 	var pairs []keyPair
 	for _, e := range entries {
 		typ := ks.of(0, e.Type)
@@ -362,7 +638,7 @@ func (m *Module) ForBody(b Body) *Module {
 	if m.index == nil {
 		return m
 	}
-	ks := newKeyReads(m.keyRefs)
+	ks := newKeyReads(m)
 	return m.forPair(ks, keyPair{ks.ofValue(0, b.ResourceType), ks.ofValue(1, b.Operation)})
 }
 
@@ -386,61 +662,30 @@ func (m *Module) forPairs(ks *keyReads, pairs []keyPair) *Module {
 			return m
 		}
 	}
-	view := *m
-	if m.ix != nil {
-		view.selected = map[*reads]bool{}
-	}
-	view.Refs, view.placeholders = nil, nil
-	view.Iterates, view.readsRoles = false, false
-	selected := map[*Ref]fieldSet{}
-	var refs []*Ref
+	all := []*readSet{m.index.always}
+	seen := map[*readSet]bool{nil: true, m.index.always: true}
 	visited := map[keyPair]bool{}
-	for queue := pairs; len(queue) > 0; {
+	for queue := slices.Clone(pairs); len(queue) > 0; queue = queue[1:] {
 		p := queue[0]
-		queue = queue[1:]
 		if visited[p] {
 			continue
 		}
 		visited[p] = true
-		k := p.key()
-		e := ks.guards(p)
-		for _, key := range []readKey{{}, {typ: k.typ}, {op: k.op}, k} {
-			for filter, d := range m.index[key] {
-				if !filter.allows(k, e) {
-					continue
-				}
-				if view.selected != nil {
-					view.selected[d] = true
-				}
-				view.Iterates = view.Iterates || d.iterate
-				view.readsRoles = view.readsRoles || d.roles
-				for _, r := range d.refs {
-					use, seen := selected[r]
-					if !seen {
-						refs = append(refs, r)
-					}
-					selected[r] = use | d.fields[r]
-				}
-				for _, p := range d.placeholders {
-					if !slices.Contains(view.placeholders, p) {
-						view.placeholders = append(view.placeholders, p)
-					}
-				}
-				for _, op := range d.access {
-					queue = append(queue, keyPair{p[0], ks.ofValue(1, op)})
-				}
+		for _, s := range ks.readSets(m.index, p) {
+			if s == nil {
+				continue
+			}
+			for _, op := range s.access {
+				queue = append(queue, keyPair{p[0], ks.ofValue(1, op)})
+			}
+			if !seen[s] {
+				seen[s] = true
+				all = append(all, s)
 			}
 		}
 	}
-	slices.SortFunc(refs, func(a, b *Ref) int { return a.order - b.order })
-	for _, r := range refs {
-		read := r.whole()
-		// The operation and the resource type stand in the index with no
-		// fields, since every request has both.
-		if use := selected[r]; use != 0 {
-			read.read = use
-		}
-		view.Refs = append(view.Refs, read)
-	}
+	s := unionAll(all)
+	view := *m
+	view.Refs, view.placeholders, view.Iterates, view.readsRoles, view.groupSets = s.refs, s.placeholders, s.iterate, s.roles, s.groups
 	return &view
 }

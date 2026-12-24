@@ -2102,6 +2102,59 @@ func TestASubjectGroupIsAnsweredForEachInputAlone(t *testing.T) {
 	wg.Wait()
 }
 
+// The module has more than maxPlainGroups groups, and "long" a factor of more
+// than maxPlainClauses clauses, so both are found by the keys of the input.
+func TestEvalGroupsFindsEachGroupByTheKeysOfTheInput(t *testing.T) {
+	role := func(k string) *test { return &test{kind: "has", ref: "subject.roles", val: k} }
+	permission := func(k string) *test { return &test{kind: "has", ref: "subject.permissions", val: k} }
+	notBanned := &test{kind: "nothas", ref: "subject.permissions", val: "banned"}
+	factors := map[string][][]*test{
+		"1":      {{role("r1")}},
+		"1 or 2": {{role("r1")}, {role("r2")}},
+		"2":      {{role("r2")}},
+		"3":      {{role("r3")}},
+		"4":      {{role("r4")}},
+		"5":      {{role("r5")}},
+		"open":   {{notBanned}},
+		"read":   {{permission("read")}},
+		"long": {{role("m5")}, {role("m4")}, {permission("m3")}, {notBanned, role("m2")},
+			{role("m1"), permission("p1")}, {role("m1"), permission("p2")}},
+	}
+	groups := map[string]Group{}
+	for id, f := range factors {
+		groups[id] = Group{Factors: [][][]*test{f}, factorIDs: []int{len(groups)}}
+	}
+	ix := newGroupIndex(groups)
+	m := &Module{ix: ix, groupSets: []*groupSet{ix.whole()}}
+	for _, tc := range []struct {
+		name               string
+		roles, permissions []string
+		want               []string
+	}{
+		{"no keys", nil, nil, []string{"open"}},
+		{"a key of no group", []string{"x"}, nil, []string{"open"}},
+		{"a key of two groups", []string{"r1"}, nil, []string{"1", "1 or 2", "open"}},
+		{"both keys of a group", []string{"r1", "r2"}, nil, []string{"1", "1 or 2", "2", "open"}},
+		{"the last key", []string{"r5"}, nil, []string{"5", "open"}},
+		{"a key of the other list", nil, []string{"read", "r1"}, []string{"open", "read"}},
+		{"the first of two clauses with one key", []string{"m1"}, []string{"p1"}, []string{"long", "open"}},
+		{"the second of two clauses with one key", []string{"m1"}, []string{"p2"}, []string{"long", "open"}},
+		{"neither of two clauses with one key", []string{"m1"}, []string{"p3"}, []string{"open"}},
+		{"a clause whose key is not its first test", []string{"m2"}, nil, []string{"long", "open"}},
+		{"that clause with its first test false", []string{"m2"}, []string{"banned"}, []string{}},
+		{"a clause of the other list", nil, []string{"m3"}, []string{"long", "open"}},
+		{"the key of that clause in the wrong list", []string{"m3"}, nil, []string{"open"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &Input{Records: map[string]Record{"subject.roles": {ElementKeys: tc.roles},
+				"subject.permissions": {ElementKeys: tc.permissions}}}
+			if got := EvalGroups(m, in); !slices.Equal(got, tc.want) {
+				t.Errorf("EvalGroups with roles %q and permissions %q = %q, want %q", tc.roles, tc.permissions, got, tc.want)
+			}
+		})
+	}
+}
+
 func mustProject(t *testing.T, m *Module, req Request) *Input {
 	t.Helper()
 	in, err := Project(m, req)

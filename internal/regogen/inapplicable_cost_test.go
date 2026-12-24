@@ -32,7 +32,7 @@ import (
 // a process of its own.
 const inappCostEnv = "INAPPLICABLE_COST"
 
-// inappCost is a bulk request to read Items items of type doc, answered Times
+// inappCost is a bulk request over Items items of type doc, answered Times
 // times, over Policies policies of the row Row.
 type inappCost struct {
 	Row                    string
@@ -46,23 +46,31 @@ type inappCostRow struct {
 	// equality is set where the target compares the type with one value,
 	// so an index by the type leaves the set out.
 	equality bool
-	build    func(id string, i int) string
+	// operations is set where each item names an operation of its own.
+	operations bool
+	build      func(id string, i int) string
 }
 
 var inappCostRows = []inappCostRow{
-	{"a type", true, func(id string, i int) string {
+	{"a type", true, false, func(id string, i int) string {
 		return inappAllow(id, fmt.Sprintf("resourceType == 't%d'", i), "resource.b == 'x'")
 	}},
-	{"a type and a role", true, func(id string, i int) string {
+	{"a type and a role", true, false, func(id string, i int) string {
 		return inappAllow(id, fmt.Sprintf("resourceType == 'other' AND subject.roles NOT CONTAINS 'q%d'", i), "resource.b == 'x'")
 	}},
-	{"a list of types", false, func(id string, i int) string {
+	{"a list of types", false, false, func(id string, i int) string {
 		return inappAllow(id, fmt.Sprintf("resourceType IN 't%d', 'u%[1]d'", i), "resource.b == 'x'")
 	}},
-	{"any type but the request's", false, func(id string, i int) string {
+	{"any type but the request's", false, false, func(id string, i int) string {
 		return inappAllow(id, fmt.Sprintf("resourceType != 'doc' AND resource.a != 'a%d'", i), "resource.b == 'x'")
 	}},
-	{"an access check of one operation", false, func(id string, i int) string {
+	{"a list of types, an operation for each item", false, true, func(id string, i int) string {
+		return inappAllow(id, fmt.Sprintf("resourceType IN 't%d', 'u%[1]d'", i), "resource.b == 'x'")
+	}},
+	{"any type but the request's, an operation for each item", false, true, func(id string, i int) string {
+		return inappAllow(id, "resourceType != 'doc'", fmt.Sprintf("resource.b == 'x%d'", i))
+	}},
+	{"an access check of one operation", false, false, func(id string, i int) string {
 		return inappAllow(id, "operation == 'read'", fmt.Sprintf("resource.b == 'x%d' OR subject allowed 'write' on resource", i))
 	}},
 }
@@ -77,7 +85,11 @@ func (c inappCost) answer(t *testing.T) {
 	m := inappLoad(t, sets)
 	r := inappRequest{claims: inappClaims}
 	for i := range c.Items {
-		r.items = append(r.items, inappItem(t, "read", fmt.Sprintf(`{"id": "i%d", "a": "x", "b": "y"}`, i)))
+		operation := "read"
+		if inappCostRows[row].operations {
+			operation = fmt.Sprintf("op%d", i)
+		}
+		r.items = append(r.items, inappItem(t, operation, fmt.Sprintf(`{"id": "i%d", "a": "x", "b": "y"}`, i)))
 	}
 	for range c.Times {
 		m.answer(t, inappBulk, r)
@@ -109,16 +121,12 @@ func inappStatements(t *testing.T, profile string) int {
 
 // inappCostKnown lists the rows of
 // TestTheSelectionOfPoliciesIsNotRepeatedForEachItem that fail today.
-var inappCostKnown = map[string]string{
-	"a type and a role | one item":                "the groups of the subject are tested for the policies of every type",
-	"a list of types | 50 items":                  "the selection tests the target of each policy again for each item",
-	"any type but the request's | 50 items":       "the selection tests the target of each policy again for each item",
-	"an access check of one operation | 50 items": "the selection queues the operation once per policy for each item",
-}
+var inappCostKnown = map[string]string{}
 
-// Every item has the same type and operation, so one selection of the
-// policies serves them all. The cost is the number of statements of this
-// package that the answer runs, which a binary built with -cover counts.
+// The items share the type, and the operation too where a row does not give
+// each its own, so what depends on the type alone is decided once. The cost is
+// the number of statements of this package that the answer runs, which a binary
+// built with -cover counts.
 func TestTheSelectionOfPoliciesIsNotRepeatedForEachItem(t *testing.T) {
 	if text := os.Getenv(inappCostEnv); text != "" {
 		var c inappCost

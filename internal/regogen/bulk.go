@@ -55,6 +55,10 @@ type Bulk struct {
 	// keyRecords the record of each.
 	keys       *keyReads
 	keyRecords map[*keyRead]*keyRecord
+	// keyRefs are the reads of the type and the operation that the items
+	// share, and views the selections of the pairs of the items.
+	keyRefs []Read
+	views   map[keyPair]*Module
 	// mu guards variants and passes.
 	mu sync.Mutex
 	// records holds the record of each answer of a source the items have
@@ -289,9 +293,15 @@ func PrepareBulk(m *Module, req Request, entries []Entry) (*Bulk, []*PreparedIte
 func newBulk(m *Module) *Bulk {
 	keys := m.keys
 	if keys == nil {
-		keys = newKeyReads(m.keyRefs)
+		keys = newKeyReads(m)
 	}
-	return &Bulk{m: m, keys: keys, keyRecords: map[*keyRead]*keyRecord{}}
+	b := &Bulk{m: m, keys: keys, keyRecords: map[*keyRead]*keyRecord{}, views: map[keyPair]*Module{}}
+	for _, r := range m.Refs {
+		if r.Ref == m.keyRefs[0] || r.Ref == m.keyRefs[1] {
+			b.keyRefs = append(b.keyRefs, r)
+		}
+	}
+	return b
 }
 
 func (b *Bulk) project(req Request) error {
@@ -568,7 +578,7 @@ type PreparedItem struct {
 // holds its text reads.
 type keyRecord struct {
 	builtRecord
-	ref   *Ref
+	ref   Read
 	value jsonvalue.Value
 }
 
@@ -581,7 +591,10 @@ func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 		for _, op := range e.Ops {
 			item := &PreparedItem{bulk: b, view: view}
 			pair := keyPair{b.keys.of(0, e.Type), b.keys.of(1, op)}
-			item.module = b.m.forPair(b.keys, pair)
+			if item.module = b.views[pair]; item.module == nil {
+				item.module = b.m.forPair(b.keys, pair)
+				b.views[pair] = item.module
+			}
 			refs := item.module.Refs
 			if err := view.checkPaths(refs); err != nil {
 				return nil, inEntry(i, err)
@@ -589,16 +602,12 @@ func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 			if err := view.checkOperands(refs); err != nil {
 				return nil, inEntry(i, err)
 			}
-			for _, r := range refs {
+			for _, r := range b.keyRefs {
 				k, read := e.Type, pair[0]
-				switch r.Kind {
-				case spectables.KindOperation:
+				if r.Ref == b.m.keyRefs[1] {
 					k, read = op, pair[1]
-				case spectables.KindResourceType:
-				default:
-					continue
 				}
-				rec, err := b.keyRecord(r.Ref, read)
+				rec, err := b.keyRecord(r, read)
 				if err != nil && !k.whole {
 					err = inEntry(i, err)
 				}
@@ -615,12 +624,12 @@ func (b *Bulk) prepare(entries []Entry) ([]*PreparedItem, error) {
 
 // keyRecord returns the record of read, the value of r, or the error of a
 // value that a request may not carry.
-func (b *Bulk) keyRecord(r *Ref, read *keyRead) (*keyRecord, error) {
+func (b *Bulk) keyRecord(r Read, read *keyRead) (*keyRecord, error) {
 	if rec := b.keyRecords[read]; rec != nil {
 		return rec, nil
 	}
 	rec := &keyRecord{ref: r, value: read.value}
-	if refused, ok := checkValue(r.whole(), Resolved{State: spectables.StateValue, Value: read.value}); !ok {
+	if refused, ok := checkValue(r, Resolved{State: spectables.StateValue, Value: read.value}); !ok {
 		return nil, refused.err(r.ID)
 	}
 	b.keyRecords[read] = rec
@@ -631,8 +640,7 @@ func (b *Bulk) keyRecord(r *Ref, read *keyRead) (*keyRecord, error) {
 // module reads. t numbers its list.
 func (k *keyRecord) built(t *lists) *builtRecord {
 	k.once.Do(func() {
-		r := k.ref.whole()
-		k.build(t, r, record(r, Resolved{State: spectables.StateValue, Value: k.value}))
+		k.build(t, k.ref, record(k.ref, Resolved{State: spectables.StateValue, Value: k.value}))
 	})
 	return &k.builtRecord
 }
@@ -660,7 +668,7 @@ func (item *PreparedItem) Input() (*Input, error) {
 		return nil
 	}
 	for _, k := range item.keys {
-		if err := add(k.ref, k.built(&b.records.lists)); err != nil {
+		if err := add(k.ref.Ref, k.built(&b.records.lists)); err != nil {
 			return nil, err
 		}
 	}

@@ -148,9 +148,9 @@ func GenerateFilter(tree *policyir.Tree, tab *spectables.Table, opt Options) (*M
 	for _, n := range plan.tops {
 		readsPassBelow(n, plan.perPass)
 	}
-	m := g.newModule(tops)
+	m := g.newModule()
 	m.Text = fg.module(opt.Package, plan.perPass)
-	markEmitted(g.refList, m.Text)
+	g.selectReads(m, tops)
 	g.stats.Bytes = len(m.Text)
 	m.Stats = g.stats
 	m.filter = plan

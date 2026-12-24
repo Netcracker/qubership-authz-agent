@@ -286,6 +286,7 @@ var notListed = map[string]string{
 	"internal/regobuiltins.maxPaths":                           "a cache of compiled paths that empties when full; nothing fails",
 	"internal/regogen.maxEscaped":                              "an ID in a comment of the generated module",
 	"internal/regogen.maxPlainClauses":                         "a choice of how the generated module evaluates a factor; nothing fails",
+	"internal/regogen.maxPlainGroups":                          "a choice of how Go finds the groups an input satisfies; nothing fails",
 	"internal/regogen/spectables.maxProblems":                  "the problems one load of the embedded specification table reports",
 	"internal/tenant.maxResponseBytes":                         "a package no binary imports",
 	"internal/tenant.maxNameBytes":                             "a package no binary imports",

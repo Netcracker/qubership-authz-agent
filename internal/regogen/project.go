@@ -1364,7 +1364,7 @@ func fieldObjects(t *lists, refs []Read, fields []string, rec func(Read) (Record
 	for _, r := range refs {
 		if rec, ok := rec(r); ok {
 			id := strTerm(r.ID)
-			rec.fields(t, r.emit(), func(f string, v *ast.Term) {
+			rec.fields(t, r.input, func(f string, v *ast.Term) {
 				if o, ok := out[f]; ok {
 					o.Insert(id, v)
 				}
@@ -1381,7 +1381,7 @@ func fieldObjects(t *lists, refs []Read, fields []string, rec func(Read) (Record
 func emittedFields(refs []Read) []string {
 	var out []string
 	for _, f := range recordFields {
-		if slices.ContainsFunc(refs, func(r Read) bool { return r.emit().has(f) }) {
+		if slices.ContainsFunc(refs, func(r Read) bool { return r.input.has(f) }) {
 			out = append(out, f)
 		}
 	}

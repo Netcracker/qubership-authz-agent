@@ -67,6 +67,12 @@ type keyRead struct {
 	// of applicability, from any other value.
 	text   bool
 	folded keyPart
+	// number is the number of folded in the index.
+	number int32
+	// selected is what the module reads whatever the other key is, once done
+	// is set.
+	selected *readSet
+	done     bool
 	// rec is the record the guards of the index read, built at the first one,
 	// and matched the answer of each of their MATCH.
 	rec     *Record
@@ -74,19 +80,32 @@ type keyRead struct {
 }
 
 // keyReads holds the reads of the types, at index 0, and of the operations, at
-// index 1, of one request; refs are their operands, nil for one the module
-// does not read. It is not safe for concurrent use.
+// index 1, of one request; refs are their operands, of a nil Ref for one the
+// module does not read, with the fields the guards read. It is not safe for
+// concurrent use.
 type keyReads struct {
-	refs  [2]*Ref
+	index *readIndex
+	refs  [2]Read
 	byKey [2]map[*Key]*keyRead
+	// pairs holds what the module reads for both keys together.
+	pairs map[keyPair]*readSet
 	// byText shares the read of a text that several keys hold.
 	byText [2]map[string]*keyRead
 	// lists is the table of the comparisons of the guards.
 	lists lists
 }
 
-func newKeyReads(refs [2]*Ref) *keyReads {
-	ks := &keyReads{refs: refs}
+func newKeyReads(m *Module) *keyReads {
+	ks := &keyReads{index: m.index, pairs: map[keyPair]*readSet{}}
+	if m.index != nil {
+		for _, r := range m.index.always.refs {
+			for i := range ks.refs {
+				if r.Ref == m.keyRefs[i] {
+					ks.refs[i] = r
+				}
+			}
+		}
+	}
 	for i := range ks.byKey {
 		ks.byKey[i], ks.byText[i] = map[*Key]*keyRead{}, map[string]*keyRead{}
 	}
@@ -111,6 +130,9 @@ func (ks *keyReads) ofValue(i int, v jsonvalue.Value) *keyRead {
 	r := ks.byText[i][s]
 	if r == nil {
 		r = &keyRead{value: v, text: true, folded: exact(s)}
+		if ks.index != nil {
+			r.number = ks.index.number(i, r.folded)
+		}
 		ks.byText[i][s] = r
 	}
 	return r
@@ -128,7 +150,22 @@ type guardEval struct {
 	eval *groupEval
 }
 
-func (ks *keyReads) guards(p keyPair) *guardEval { return &guardEval{ks: ks, pair: p} }
+// readSets returns what the module reads for the pair p beside
+// [readIndex.always]: by the type, by the operation, and by both.
+func (ks *keyReads) readSets(x *readIndex, p keyPair) [3]*readSet {
+	e := &guardEval{ks: ks, pair: p}
+	for i, parts := range []keyParts{partType, partOperation} {
+		if !p[i].done {
+			p[i].selected, p[i].done = x.matching(parts, p, e), true
+		}
+	}
+	both, ok := ks.pairs[p]
+	if !ok {
+		both = x.matching(allKeyParts, p, e)
+		ks.pairs[p] = both
+	}
+	return [3]*readSet{p[0].selected, p[1].selected, both}
+}
 
 func (g *guardEval) clauseHolds(c []*test) bool {
 	for _, t := range c {
@@ -161,11 +198,11 @@ func (g *guardEval) groupEval() *groupEval {
 	if g.eval == nil {
 		g.eval = &groupEval{recs: make([]Record, len(g.pair)), loaded: []int8{1, 1}, lists: &g.ks.lists}
 		for i, r := range g.pair {
-			if g.ks.refs[i] == nil {
+			if g.ks.refs[i].Ref == nil {
 				continue
 			}
 			if r.rec == nil {
-				rec := record(g.ks.refs[i].whole(), Resolved{State: spectables.StateValue, Value: r.value})
+				rec := record(g.ks.refs[i], Resolved{State: spectables.StateValue, Value: r.value})
 				r.rec = &rec
 			}
 			g.eval.recs[i] = *r.rec
@@ -310,7 +347,7 @@ func (b *builtRecord) build(t *lists, r Read, rec Record) {
 	}
 	b.rec = rec
 	id := strTerm(r.ID)
-	rec.fields(t, r.emit(), func(f string, term *ast.Term) { b.fields = append(b.fields, fieldEntry{f, id, term}) })
+	rec.fields(t, r.input, func(f string, term *ast.Term) { b.fields = append(b.fields, fieldEntry{f, id, term}) })
 }
 
 // call returns the request of the PIP r, whose call reads the resource. req

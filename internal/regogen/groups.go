@@ -15,6 +15,7 @@
 package regogen
 
 import (
+	"cmp"
 	"maps"
 	"regexp"
 	"slices"
@@ -220,110 +221,203 @@ func (c *cond) tWithSubject(subj dnf) dnf {
 	for i, grp := range c.groups {
 		ts[i] = c.groupedT(grp, subj)
 	}
-	return union(ts...)
+	d := union(ts...)
+	c.takes(d)
+	return d
 }
 
-// EvalGroups returns the IDs of the module's groups the input satisfies.
+// EvalGroups returns the IDs of the module's groups the input satisfies, of
+// those that the requests of m may read.
 func EvalGroups(m *Module, in *Input) []string {
 	ix := m.ix
+	out := []string{}
 	if ix == nil {
-		return []string{}
+		return out
 	}
 	e := ix.pool.Get().(*groupEval)
 	defer e.release(ix)
 	e.in, e.ix = in, ix
-	out := []string{}
-	try := func(gs []int) {
+	try := func(gs []int32) {
 		for _, g := range gs {
 			if !e.seen[g] {
 				e.seen[g] = true
-				if m.selected != nil && !slices.ContainsFunc(m.groupReads[ix.ids[g]], func(d *reads) bool { return m.selected[d] }) {
-					continue
-				}
 				if e.groupHolds(ix.groups[g]) {
 					out = append(out, ix.ids[g])
 				}
 			}
 		}
 	}
-	try(ix.always)
-	for _, r := range in.FoldedRoles {
-		try(ix.byKey["has\x00"+memberFoldedRoles+"\x00"+r])
-	}
-	for id, rec := range in.Records {
-		for _, k := range rec.ElementKeys {
-			try(ix.byKey["has\x00"+id+"\x00"+k])
+	var keys []int32
+	for _, s := range m.groupSets {
+		if s.keys == nil {
+			try(s.always)
+			continue
 		}
-		if rec.Key != nil {
-			try(ix.byKey["eq\x00"+id+"\x00"+*rec.Key])
+		if keys == nil {
+			keys = ix.keysIn(in)
 		}
-		if rec.ValueKey != nil {
-			try(ix.byKey["eq"+fieldValueKey+"\x00"+id+"\x00"+*rec.ValueKey])
+		if len(s.all) <= len(keys) {
+			try(s.all)
+			continue
+		}
+		try(s.always)
+		for _, k := range keys {
+			try(s.under(k))
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
-// groupIndex files each group under the keys of one factor that every
-// satisfying input has: a factor whose every clause requires a key among a
-// list's keys (has) or a scalar's key (eq). A group without such a factor is
-// tried for every input.
+// keysIn returns the numbers of the keys that in has of those the groups are
+// filed under.
+func (ix *groupIndex) keysIn(in *Input) []int32 {
+	keys := []int32{}
+	add := func(prefix, value string) {
+		if n, ok := ix.keys[prefix+value]; ok {
+			keys = append(keys, n)
+		}
+	}
+	for _, r := range in.FoldedRoles {
+		add("has\x00"+memberFoldedRoles+"\x00", r)
+	}
+	for id, rec := range in.Records {
+		for _, k := range rec.ElementKeys {
+			add("has\x00"+id+"\x00", k)
+		}
+		if rec.Key != nil {
+			add("eq\x00"+id+"\x00", *rec.Key)
+		}
+		if rec.ValueKey != nil {
+			add("eq"+fieldValueKey+"\x00"+id+"\x00", *rec.ValueKey)
+		}
+	}
+	return keys
+}
+
+// groupIndex numbers the subject groups of a module.
 //
 // A factor that several groups share is held once, so one evaluation answers
 // it for all of them, and a reference the tests read is numbered, so a test
 // reads its record from a slice rather than from [Input.Records].
-//
-// A factor of more than maxPlainClauses clauses, each of which requires a key
-// among a list's keys, is keyed: its clauses are filed under their keys too,
-// and an evaluation tries only the clauses filed under the keys the input
-// has.
 type groupIndex struct {
 	ids    []string
 	groups [][]int // the factors of each group, as indexes into factors
-	// factors holds the clauses of each distinct factor.
-	factors [][][]*test
-	byKey   map[string][]int
-	always  []int
+	// entries holds, for each group, the numbers of the keys one of which every
+	// input that satisfies the group has, and nil for a group without such
+	// keys: the keys of a factor whose every clause requires a key among a
+	// list's keys (has) or a scalar's key (eq). keys numbers them.
+	entries [][]int32
+	keys    map[string]int32
+	// factors holds each distinct factor.
+	factors []groupFactor
 	// refs lists the references the tests read; test.refIndex and test.rightRefIndex index
 	// it.
 	refs []string
-	// slots holds the slots of clauseKey that the clauses of a keyed factor
-	// require keys in, and nil for any other factor; clauses files the
-	// clauses of keyed factors under their keys, and sources names where an
-	// input's keys of each slot are.
-	slots   [][]int
-	clauses map[clauseKey][]factorClause
-	sources []keySource
-	pool    sync.Pool
+	pool sync.Pool
+}
+
+// groupFactor is a disjunction of clauses.
+type groupFactor struct {
+	clauses [][]*test
+	// filed lists, by [compareKeys], the test of a key among a list's keys
+	// that each clause requires, and slots the lists (listSlot). filed is nil
+	// for a factor of at most maxPlainClauses clauses and for one with a clause
+	// that requires no such key.
+	filed []filedClause
+	slots []int
+}
+
+// filedClause is a clause of a factor and the index of the test it is filed
+// under.
+type filedClause struct{ clause, test int32 }
+
+// filedTest returns the test that c is filed under.
+func (f *groupFactor) filedTest(c filedClause) *test { return f.clauses[c.clause][c.test] }
+
+// compareKeys orders t, a test of a key among a list's keys, against the key k
+// of the list in slot.
+func compareKeys(t *test, slot int, k string) int {
+	return cmp.Or(cmp.Compare(t.slot, slot), cmp.Compare(t.val, k))
 }
 
 // maxPlainClauses is the number of clauses up to which a factor is cheaper to
 // evaluate clause by clause than through the keys of the input.
 const maxPlainClauses = 4
 
-// clauseKey is a key a clause requires among the keys of the list in slot
-// (listSlot).
-type clauseKey struct {
-	slot int
-	val  string
+// groupSet is some of the groups of a groupIndex, with those that have entries
+// filed under them. keys is nil for a set of at most maxPlainGroups groups, all
+// of which are in always.
+type groupSet struct {
+	all, always []int32
+	// keys lists the numbers of the entries in ascending order, and the groups
+	// under keys[i] are filed[ends[i-1]:ends[i]], from 0 for the first.
+	keys, ends, filed []int32
 }
 
-type factorClause struct{ f, c int }
-
-// keySource names where the input's list in one slot is.
-type keySource struct {
-	slot, refIndex int
-	field          string
-}
-
-// key returns the clauseKey of a test that requires a key among a list's
-// keys, and false for any other test.
-func (t *test) key() (clauseKey, bool) {
-	if t.kind == "has" {
-		return clauseKey{t.slot, t.val}, true
+// under returns the groups that s files under the key k.
+func (s *groupSet) under(k int32) []int32 {
+	i, ok := slices.BinarySearch(s.keys, k)
+	if !ok {
+		return nil
 	}
-	return clauseKey{}, false
+	from := int32(0)
+	if i > 0 {
+		from = s.ends[i-1]
+	}
+	return s.filed[from:s.ends[i]]
+}
+
+// maxPlainGroups is the number of groups up to which a set is cheaper to
+// evaluate group by group than through the keys of the input.
+const maxPlainGroups = 8
+
+// set returns the groups whose IDs are the keys of ids.
+func (ix *groupIndex) set(ids map[string]bool) *groupSet {
+	var all []int32
+	for id := range ids {
+		g, _ := slices.BinarySearch(ix.ids, id)
+		all = append(all, int32(g))
+	}
+	slices.Sort(all)
+	return ix.newSet(all)
+}
+
+// whole returns the set of every group.
+func (ix *groupIndex) whole() *groupSet {
+	all := make([]int32, len(ix.ids))
+	for g := range all {
+		all[g] = int32(g)
+	}
+	return ix.newSet(all)
+}
+
+func (ix *groupIndex) newSet(all []int32) *groupSet {
+	s := &groupSet{all: all}
+	if len(s.all) <= maxPlainGroups {
+		s.always = s.all
+		return s
+	}
+	type entry struct{ key, group int32 }
+	var entries []entry
+	for _, g := range s.all {
+		if ix.entries[g] == nil {
+			s.always = append(s.always, g)
+		}
+		for _, k := range ix.entries[g] {
+			entries = append(entries, entry{k, g})
+		}
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Or(cmp.Compare(a.key, b.key), cmp.Compare(a.group, b.group)) })
+	s.keys, s.ends, s.filed = []int32{}, []int32{}, make([]int32, len(entries))
+	for i, e := range entries {
+		if n := len(s.keys); n == 0 || s.keys[n-1] != e.key {
+			s.keys, s.ends = append(s.keys, e.key), append(s.ends, 0)
+		}
+		s.filed[i], s.ends[len(s.ends)-1] = e.group, int32(i+1)
+	}
+	s.keys, s.ends = slices.Clip(s.keys), slices.Clip(s.ends)
+	return s
 }
 
 // newGroupIndex indexes groups, the subject groups of a module, for
@@ -332,7 +426,7 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 	if len(groups) == 0 {
 		return nil
 	}
-	ix := &groupIndex{byKey: map[string][]int{}, clauses: map[clauseKey][]factorClause{}}
+	ix := &groupIndex{keys: map[string]int32{}}
 	ix.ids = slices.Sorted(maps.Keys(groups))
 	factorIDs := map[int]int{}
 	refIDs := map[string]int{}
@@ -348,7 +442,7 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 		}
 		return i
 	}
-	for g, id := range ix.ids {
+	for _, id := range ix.ids {
 		grp := groups[id]
 		fs := make([]int, len(grp.Factors))
 		for i, f := range grp.Factors {
@@ -356,36 +450,13 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 			if !ok {
 				fi = len(ix.factors)
 				factorIDs[grp.factorIDs[i]] = fi
-				ix.factors = append(ix.factors, f)
-				var keys []clauseKey
-				var slots []int
 				for _, c := range f {
 					for _, t := range c {
 						t.refIndex, t.rightRefIndex = refID(t.ref), refID(t.rightRef)
 						t.slot, t.rightSlot = listSlot(t.refIndex), listSlot(t.rightRefIndex)
 					}
-					for _, t := range c {
-						if k, ok := t.key(); ok {
-							keys = append(keys, k)
-							if !slices.Contains(slots, k.slot) {
-								slots = append(slots, k.slot)
-							}
-							if !slices.ContainsFunc(ix.sources, func(s keySource) bool { return s.slot == k.slot }) {
-								ix.sources = append(ix.sources, keySource{k.slot, t.refIndex, t.field})
-							}
-							break
-						}
-					}
 				}
-				if len(f) <= maxPlainClauses || len(keys) < len(f) {
-					slots = nil
-				}
-				ix.slots = append(ix.slots, slots)
-				for c, k := range keys {
-					if slots != nil {
-						ix.clauses[k] = append(ix.clauses[k], factorClause{fi, c})
-					}
-				}
+				ix.factors = append(ix.factors, newGroupFactor(f))
 			}
 			fs[i] = fi
 		}
@@ -412,20 +483,48 @@ func newGroupIndex(groups map[string]Group) *groupIndex {
 				best = keys
 			}
 		}
-		if best == nil {
-			ix.always = append(ix.always, g)
-			continue
+		var numbers []int32
+		for _, k := range best {
+			n, ok := ix.keys[k]
+			if !ok {
+				n = int32(len(ix.keys))
+				ix.keys[k] = n
+			}
+			numbers = append(numbers, n)
 		}
-		for _, k := range slices.Compact(slices.Sorted(slices.Values(best))) {
-			ix.byKey[k] = append(ix.byKey[k], g)
-		}
+		slices.Sort(numbers)
+		ix.entries = append(ix.entries, slices.Compact(numbers))
 	}
 	ix.pool.New = func() any {
 		return &groupEval{seen: make([]bool, len(ix.ids)), factors: make([]int8, len(ix.factors)),
 			recs: make([]Record, len(ix.refs)), loaded: make([]int8, len(ix.refs)),
-			sets: make([]map[string]struct{}, len(ix.refs)+1), cands: make([][]int, len(ix.factors))}
+			sets: make([]map[string]struct{}, len(ix.refs)+1)}
 	}
 	return ix
+}
+
+func newGroupFactor(clauses [][]*test) groupFactor {
+	f := groupFactor{clauses: clauses}
+	if len(clauses) <= maxPlainClauses {
+		return f
+	}
+	filed := make([]filedClause, len(clauses))
+	for i, c := range clauses {
+		j := slices.IndexFunc(c, func(t *test) bool { return t.kind == "has" })
+		if j < 0 {
+			return f
+		}
+		filed[i] = filedClause{int32(i), int32(j)}
+		if slot := c[j].slot; !slices.Contains(f.slots, slot) {
+			f.slots = append(f.slots, slot)
+		}
+	}
+	slices.SortFunc(filed, func(a, b filedClause) int {
+		t := f.filedTest(b)
+		return cmp.Or(compareKeys(f.filedTest(a), t.slot, t.val), cmp.Compare(a.clause, b.clause))
+	})
+	f.filed = filed
+	return f
 }
 
 // groupEval holds what one call of [EvalGroups] has learned about its input:
@@ -441,41 +540,19 @@ type groupEval struct {
 	// sets holds, as a set, each long list a test has looked a key up in,
 	// by listSlot.
 	sets []map[string]struct{}
-	// cands holds the clauses of each keyed factor filed under a key the
-	// input has, in the slots filed lists; touched lists the factors with
-	// any.
-	cands   [][]int
-	filed   []int
-	touched []int
 	// lists is the table of [groupEval.table].
 	lists *lists
 }
 
-// file adds to cands the clauses filed under the input's keys of slot, once
-// per slot.
-func (e *groupEval) file(slot int) {
-	if slices.Contains(e.filed, slot) {
-		return
+// keysOf returns the keys of the list in slot.
+func (e *groupEval) keysOf(slot int) []string {
+	if slot == listSlot(-1) {
+		return e.in.FoldedRoles
 	}
-	e.filed = append(e.filed, slot)
-	add := func(v string) {
-		for _, fc := range e.ix.clauses[clauseKey{slot, v}] {
-			if len(e.cands[fc.f]) == 0 {
-				e.touched = append(e.touched, fc.f)
-			}
-			e.cands[fc.f] = append(e.cands[fc.f], fc.c)
-		}
+	if r, ok := e.rec(slot - listSlot(0)); ok {
+		return r.ElementKeys
 	}
-	s := e.ix.sources[slices.IndexFunc(e.ix.sources, func(s keySource) bool { return s.slot == slot })]
-	var keys []string
-	if s.refIndex < 0 {
-		keys = e.in.FoldedRoles
-	} else if r, ok := e.rec(s.refIndex); ok {
-		keys = r.ElementKeys
-	}
-	for _, v := range keys {
-		add(v)
-	}
+	return nil
 }
 
 func (e *groupEval) release(ix *groupIndex) {
@@ -485,10 +562,6 @@ func (e *groupEval) release(ix *groupIndex) {
 	clear(e.recs)
 	clear(e.loaded)
 	clear(e.sets)
-	for _, f := range e.touched {
-		e.cands[f] = e.cands[f][:0]
-	}
-	e.filed, e.touched = e.filed[:0], e.touched[:0]
 	ix.pool.Put(e)
 }
 
@@ -544,20 +617,35 @@ func (e *groupEval) factorHolds(f int) bool {
 	if a := e.factors[f]; a != 0 {
 		return a == 1
 	}
-	var ok bool
-	if slots := e.ix.slots[f]; slots != nil {
-		for _, s := range slots {
-			e.file(s)
-		}
-		ok = slices.ContainsFunc(e.cands[f], func(c int) bool { return e.clauseHolds(e.ix.factors[f][c]) })
-	} else {
-		ok = slices.ContainsFunc(e.ix.factors[f], e.clauseHolds)
-	}
+	ok := e.anyClauseHolds(e.ix.factors[f])
 	e.factors[f] = 2
 	if ok {
 		e.factors[f] = 1
 	}
 	return ok
+}
+
+// anyClauseHolds evaluates every clause of f, or only those filed under the
+// keys of the input where the input has fewer keys than f has clauses.
+func (e *groupEval) anyClauseHolds(f groupFactor) bool {
+	keys := 0
+	for _, s := range f.slots {
+		keys += len(e.keysOf(s))
+	}
+	if f.filed == nil || keys >= len(f.clauses) {
+		return slices.ContainsFunc(f.clauses, e.clauseHolds)
+	}
+	for _, s := range f.slots {
+		for _, k := range e.keysOf(s) {
+			i, _ := slices.BinarySearchFunc(f.filed, k, func(c filedClause, k string) int { return compareKeys(f.filedTest(c), s, k) })
+			for ; i < len(f.filed) && compareKeys(f.filedTest(f.filed[i]), s, k) == 0; i++ {
+				if e.clauseHolds(f.clauses[f.filed[i].clause]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (e *groupEval) clauseHolds(c []*test) bool {

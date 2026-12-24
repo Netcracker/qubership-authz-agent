@@ -100,18 +100,16 @@ type Ref struct {
 type Read struct {
 	*Ref
 	read fieldSet
+	// input holds the fields the input carries of the record, as [Ref.emit]
+	// does for the whole module.
+	input fieldSet
 }
 
 // whole returns the read of every field the module reads of r.
-func (r *Ref) whole() Read { return Read{r, r.read} }
+func (r *Ref) whole() Read { return Read{r, r.read, r.emit} }
 
-// emit returns the fields of the record that the input carries.
-func (r Read) emit() fieldSet {
-	if r.read == r.Ref.read {
-		return r.Ref.emit
-	}
-	return r.Ref.emit & r.read
-}
+// with returns r with the fields read and input besides its own.
+func (r Read) with(read, input fieldSet) Read { return Read{r.Ref, r.read | read, r.input | input} }
 
 // reads reports whether the module reads one of the fields fs of r's record,
 // and is true for a reference the generator did not create.

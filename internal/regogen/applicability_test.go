@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/ast"
+
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/policyir"
 )
@@ -378,5 +380,221 @@ func TestOnlyGroupsOfApplicableRulesEnterTheInput(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheSegmentsOfTheTypeArePreparedForAPatternThatMayDecide(t *testing.T) {
+	long := "a" + strings.Repeat("/a", 1000)
+	for _, tc := range []struct {
+		target, typ string
+		segments    int
+	}{
+		{"resourceType MATCH x/*/y", long, 0},
+		{"resourceType NOT MATCH a/**", long, 0},
+		{"operation == 'write' AND resourceType MATCH a/**", long, 0},
+		{"operation == 'write' AND resourceType NOT MATCH x/*/y", long, 0},
+		{"resourceType MATCH a/**", long, 1001},
+		{"resourceType MATCH x/*/y", "x/a/y", 3},
+	} {
+		m := inappLoad(t, []string{inappAllow("s1", tc.target, "resource.a == 'x'")})
+		b := inappItem(t, "read", `{"a": "x"}`)
+		b.ResourceType = tc.typ
+		req := func(m *Module) Request {
+			r := Request{Body: b, Values: map[string]Resolved{}}
+			m.ForBody(b).Resolve(b, r.Values)
+			return r
+		}
+		check, err := Project(m.check, req(m.check))
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter, err := Project(m.filter, req(m.filter))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := entriesOf(b, b)
+		bulk, items, err := PrepareBulk(m.check.ForEntries(entries), Request{}, entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bulk.SharePasses(m.shared); err != nil {
+			t.Fatal(err)
+		}
+		item, err := items[1].Input()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, in := range map[string]*Input{"check": check, "filter": filter, "bulk": item} {
+			got := 0
+			if v, err := in.Value().Find(ast.MustParseRef("x." + fieldSegments + ".resourceType")[1:]); err == nil {
+				got = v.(*ast.Array).Len()
+			}
+			if got != tc.segments {
+				t.Errorf("%s of a type of %d bytes under %s carries %d segments, want %d", name, len(tc.typ), tc.target, got, tc.segments)
+			}
+		}
+	}
+}
+
+// A request that carries every field the module reads is the reference: the
+// selection may leave out only fields that decide nothing.
+func TestTheFieldsLeftOutOfARequestDecideNothing(t *testing.T) {
+	rights := []string{"'doc'", "'zzz'", "'doc', 'read'", "'zzz', 'yyy'", "d*", "z*/*", "resource.a", "subject.g", "subject.roles", "5"}
+	shapes := []string{"%s", "%s AND subject.bad == 'x'", "subject.bad == 'x' OR %s", "%s AND resource.a == 'x' OR subject.g == 'x'"}
+	var targets []string
+	for _, key := range []string{"resourceType", "operation"} {
+		for _, op := range policyir.Operators() {
+			for _, right := range rights {
+				if op.Unary() {
+					right = ""
+				}
+				if c := strings.TrimSpace(key + " " + operatorSpelling(op) + " " + right); inappParses(c) && !slices.Contains(targets, c) {
+					targets = append(targets, c)
+				}
+			}
+		}
+	}
+	r := inappRequest{claims: inappClaims, items: []Body{inappItem(t, "read", `{"id": "i", "a": "doc"}`), inappItem(t, "zzz", `{"id": "j", "a": ["read", "x"]}`)}}
+	for i, key := range targets {
+		shape := shapes[i%len(shapes)]
+		target := fmt.Sprintf(shape, key)
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			for _, of := range []struct{ alg, effect string }{{inappDO, "ALLOW"}, {inappPO, "DENY"}, {inappDUP, "ALLOW"}, {inappPUD, "DENY"}} {
+				m := inappLoad(t, []string{inappSet("s1", target, of.alg,
+					inappPolicy("p1", target, of.alg, inappRule("r1", "true", key, of.effect), inappRule("r2", key, "true", of.effect))),
+					inappAllow("s2", key, "resource.a == 'doc'")})
+				inappSameAsWhole(t, m, r, of.alg+", "+of.effect)
+			}
+		})
+	}
+}
+
+// inappSameAsWhole reports each kind of request that m answers otherwise than
+// with every field the module reads. name names the policies in the report.
+func inappSameAsWhole(t *testing.T, m *inappModule, r inappRequest, name string) {
+	t.Helper()
+	whole := *m
+	check, filter := *m.check, *m.filter
+	check.index, filter.index = nil, nil
+	whole.check, whole.filter = &check, &filter
+	for _, mode := range inappModes {
+		got, want := m.answer(t, mode, r).answers, whole.answer(t, mode, r).answers
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, %s: %q, want %q as with every field", mode, name, got, want)
+		}
+	}
+}
+
+// The policies of the type zzz read every field of the operand that some
+// comparison reads, so a field of the policy of the type doc is selected only
+// where its own comparison counts it.
+func TestAPolicyReadsItsFieldsBesideAPolicyThatDoesNotApply(t *testing.T) {
+	items := []Body{inappItem(t, "read", `{"id": "i", "a": "x", "b": "y"}`), inappItem(t, "read", `{"id": "j", "a": ["x", "y"], "b": ["x"]}`),
+		inappItem(t, "read", `{"id": "k", "b": 5}`)}
+	requests := []inappRequest{{claims: inappClaims, items: items}, {claims: `{"sub": "doc", "c": "doc", "realm_access": {"roles": ["doc"]}}`, items: items, answer: `null`}}
+	for _, left := range []string{"resource.a", "subject.g", "subject.roles", "subject.id", "subject.tok", "subject.bad"} {
+		for _, right := range []string{"'x', 'y'", "resource.b", "resourceType"} {
+			var conditions, rules []string
+			for _, op := range policyir.Operators() {
+				c := left + " " + operatorSpelling(op)
+				if !op.Unary() {
+					c += " " + right
+				}
+				if inappParses(c) {
+					conditions = append(conditions, c)
+					rules = append(rules, inappRule(fmt.Sprintf("a%d", len(rules)), "true", c, "ALLOW"), inappRule(fmt.Sprintf("d%d", len(rules)), c, "true", "DENY"))
+				}
+			}
+			other := inappSet("s2", "resourceType == 'zzz'", inappDO, inappPolicy("p2", "true", inappDO, rules...))
+			for _, c := range conditions {
+				t.Run(c, func(t *testing.T) {
+					t.Parallel()
+					subject := inappRule("r2", "true", "subject.id == 'u1'", "ALLOW")
+					for name, set := range map[string]string{
+						"allows":                   inappSet("s1", "resourceType == 'doc'", inappDO, inappPolicy("p1", "true", inappDO, inappRule("r1", "true", c, "ALLOW"))),
+						"denies":                   inappSet("s1", "resourceType == 'doc'", inappDO, inappPolicy("p1", "true", inappDO, inappRule("r1", c, "true", "DENY"), subject)),
+						"permits unless it denies": inappSet("s1", "resourceType == 'doc'", inappPUD, inappPolicy("p1", "true", inappPUD, inappRule("r1", "true", c, "DENY"))),
+						"simplified": fmt.Sprintf(`{"policySetId": "s1", "name": "s1", "status": "ACTIVE", "type": "SIMPLIFIED", "tenantId": "t1",
+							"target": "resourceType == 'doc'", "combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p1", "target": "operation == 'read'",
+							"combiningAlgorithm": "DENY_UNLESS_PERMIT", "tenantId": "t1", "rules": [{"ruleId": "r1", "target": "subject.roles CONTAINS ANY 'r1'",
+							"condition": %q, "effect": "ALLOW", "tenantId": "t1"}]}]}`, c),
+					} {
+						m := inappLoad(t, []string{set, other})
+						for _, r := range requests {
+							inappSameAsWhole(t, m, r, name)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// The items share the type, and a target over the type stands under one over
+// the operation, so what the type alone decides is not all that decides which
+// items the policy applies to.
+func TestEachItemReadsForItsOwnOperationWhereATargetReadsBothKeys(t *testing.T) {
+	for _, tc := range []struct{ name, set, policy string }{
+		{"the operation above the type", "operation != 'read'", "resourceType != 'zzz'"},
+		{"the type above the operation", "resourceType != 'zzz'", "operation != 'read'"},
+		{"both in one target", "true", "resourceType != 'zzz' AND operation != 'read'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := inappLoad(t, []string{inappSet("s1", tc.set, inappDUP, inappPolicy("p1", tc.policy, inappDUP,
+				inappRule("r1", "true", "resource.a == 'x'", "ALLOW")))})
+			for _, tr := range []struct {
+				operations [2]string
+				want       []string
+			}{{[2]string{"read", "write"}, []string{"deny", "allow"}}, {[2]string{"write", "read"}, []string{"allow", "deny"}}} {
+				r := inappRequest{claims: inappClaims}
+				for _, op := range tr.operations {
+					r.items = append(r.items, inappItem(t, op, `{"id": "i", "a": "x"}`))
+				}
+				if got := m.answer(t, inappBulk, r).answers[:2]; !slices.Equal(got, tr.want) {
+					t.Errorf("answers for %q = %q, want %q", tr.operations, got, tr.want)
+				}
+			}
+		})
+	}
+}
+
+// A target of a set that has no decision of its own belongs to the requests of
+// each child. indexed counts the operands in the index, each once per read set
+// that holds it.
+func TestTheOperandsOfASharedTargetAreIndexedOnceForAllItsChildren(t *testing.T) {
+	const attributes = 128
+	var target []string
+	for i := range attributes {
+		target = append(target, fmt.Sprintf("resource.a%d == 'x'", i))
+	}
+	indexed := func(children int) int {
+		policies := make([]string, children)
+		for i := range policies {
+			policies[i] = inappPolicy(fmt.Sprintf("p%d", i), fmt.Sprintf("resourceType == 't%d'", i), inappDUP,
+				inappRule(fmt.Sprintf("r%d", i), "true", "resource.b == 'y'", "ALLOW"))
+		}
+		m := inappLoad(t, []string{inappSet("s1", strings.Join(target, " AND "), inappDO, policies...)}).check
+		seen, n := map[*readSet]bool{}, 0
+		for _, byKey := range m.index.sites {
+			for _, sites := range byKey {
+				for _, s := range sites {
+					for _, r := range s.reads {
+						if !seen[r] {
+							seen[r] = true
+							n += len(r.refs)
+						}
+					}
+				}
+			}
+		}
+		return n
+	}
+	// a child has its type and resource.b
+	const perChild = 2
+	for _, children := range []int{10, 40} {
+		if got, want := indexed(children), attributes+perChild*children; got > want {
+			t.Errorf("%d attributes in the target of a set of %d policies: %d operands indexed, want at most %d", attributes, children, got, want)
+		}
 	}
 }

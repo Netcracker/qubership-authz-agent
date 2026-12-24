@@ -112,6 +112,6 @@ func jsonPathRecord(doc jsonvalue.Value, path string, read fieldSet) (*ast.Term,
 	if err != nil {
 		return nil, err
 	}
-	r := Read{&Ref{Kind: spectables.KindResJSONPath}, read}
+	r := Read{Ref: &Ref{Kind: spectables.KindResJSONPath}, read: read}
 	return pathRecord(nil, record(r, selection(doc, p)), "resource path "+path)
 }
