@@ -151,7 +151,7 @@ func checkUnwritten(t *testing.T, u unwrittenTree, s diffSubject) {
 		allowed[i] = true
 	}
 	for _, cond := range []string{"true", "false"} {
-		checks, ok := checksOf(t, withPredicateRead(tr, cond))
+		checks, ok := checksOf(t, withPredicateRead(tr, cond), nil)
 		if !ok {
 			t.Fatalf("Generate refused the tree with the predicate read as %s\n%s", cond, tr.policySets())
 		}

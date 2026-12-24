@@ -28,8 +28,27 @@ func subsetTemplate(L, R *side, b *tb) (tpl, bool) {
 		b.use(L, fieldSubsetLeft)
 	}
 	t, f := b.compare(compareSubset, L, R, c)
-	return tpl{t: dnf{t}, f: dnf{f}, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}},
+	fs := dnf{f}
+	if R.row && L.ref != nil && !L.row {
+		// a null on the left equals nothing, whatever a row of check/filter
+		// holds on the right
+		b.use(L, fieldHasNull)
+		fs = append(fs, hasNull(L))
+	}
+	fs = append(fs, b.onlyNulls(L, R)...)
+	return tpl{t: dnf{t}, f: fs, fields: b.fields, rules: map[spectables.ValueRule]bool{spectables.RuleSubset: true}},
 		true
+}
+
+// onlyNulls is where R is a list of nulls alone and L a row of check/filter.
+// A null equals nothing, so a comparison that needs an element of R to equal
+// one of L is false there on every row.
+func (b *tb) onlyNulls(L, R *side) dnf {
+	if !L.row || R.ref == nil || R.row {
+		return dnfFalse
+	}
+	b.use(R, fieldList)
+	return dnf{conj(R.bind(), clause{R.check(fieldList, regoCompare(compareEq, "%s", "[null]"), vfact(R), nil)})}
 }
 
 // varies names what the value of the side may differ between in one request:

@@ -25,10 +25,6 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// rowForms are the forms in which a comparison reads the row: a column, the
-// whole resource, and a path that ends in a dot.
-var rowForms = []string{"resource.a", "resource", "resource.a."}
-
 // rowComparisons are the comparisons of each operand of inappOperands with a
 // column, the whole resource, and a path that ends in a dot, on each side the
 // grammar admits.
@@ -232,6 +228,51 @@ func TestAComparisonWithTheScopeInATargetPreparesNothing(t *testing.T) {
 			if got := read.answer(t, mode, r).answers[0]; !strings.HasPrefix(got, "error: ") {
 				t.Errorf("%s of a target that reads resource.b, %s: %s, want an error", place.name, mode, got)
 			}
+		}
+	}
+}
+
+// The rows a predicate selects are the answer only where the comparison of
+// the condition may hold on one of them.
+func TestTheFilterDecidesAComparisonThatHoldsOnNoRow(t *testing.T) {
+	const rule = `{"policySetId": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p1", "tenantId": "t1", "target": "true",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r1", "tenantId": "t1", "target": "true",
+		"condition": %q, "effect": "ALLOW", "rsqlPredicate": "a==\"x\""}]}]}`
+	sources := map[string]Resolved{"answers": resolved(t, "VALUE", `"5"`), "fails": resolved(t, "ERROR", "")}
+	for _, tc := range []struct{ condition, answers, fails string }{
+		{"resource < subject.g", FilterDeny, FilterDeny},
+		{"resource < subject.g AND resource.a == 'x'", FilterDeny, FilterDeny},
+		{"resource.a == 'x' AND subject.g >= resource", FilterDeny, FilterDeny},
+		{"resource < subject.g OR resource.a == 'x'", FilterCondition, FilterCondition},
+		{"resource.a. MATCH x*", FilterDeny, FilterDeny},
+		{"resource.a. NOT MATCH x*", FilterDeny, FilterDeny},
+		{"resource.a < subject.g", FilterCondition, FilterDeny},
+		{"resource.a MATCH x*", FilterCondition, FilterCondition},
+		{"resource MATCH /x**", FilterCondition, FilterCondition},
+	} {
+		for source, want := range map[string]string{"answers": tc.answers, "fails": tc.fails} {
+			got := filterOfRead(t, fmt.Sprintf(rule, tc.condition), map[string]Resolved{`["subj","g"]`: sources[source]})
+			if got.Result != want {
+				t.Errorf("%s where subject.g %s: check/filter = %s, want %s", tc.condition, source, got.Result, want)
+			}
+		}
+	}
+}
+
+// A failed source beside a comparison that is false on every row decides
+// nothing, and beside one that differs from row to row it denies.
+func TestAFailedSourceBesideAComparisonFalseOnEveryRowLeavesTheOtherAlternative(t *testing.T) {
+	const rule = `{"policySetId": "s1", "status": "ACTIVE", "tenantId": "t1", "target": "true",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "policies": [{"policyId": "p1", "tenantId": "t1", "target": "true",
+		"combiningAlgorithm": "DENY_UNLESS_PERMIT", "rules": [{"ruleId": "r1", "tenantId": "t1", "target": "true",
+		"condition": "resource.a < subject.g AND subject.h == 'x' OR resource.a == 'x'", "effect": "ALLOW",
+		"rsqlPredicate": "a==\"x\""}]}]}`
+	for _, tc := range []struct{ g, want string }{{`"word"`, FilterCondition}, {`"5"`, FilterDeny}} {
+		got := filterOfRead(t, rule, map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g),
+			`["subj","h"]`: resolved(t, "ERROR", "")})
+		if got.Result != tc.want {
+			t.Errorf("where subject.g is %s and subject.h fails: check/filter = %s, want %s", tc.g, got.Result, tc.want)
 		}
 	}
 }

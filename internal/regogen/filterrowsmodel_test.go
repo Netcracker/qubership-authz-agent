@@ -17,6 +17,8 @@ package regogen
 import (
 	"encoding/json"
 	"fmt"
+	"math/bits"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -401,10 +403,24 @@ func (m *rowModel) conditionOn(text string, value func(atom string) valueSet) va
 	return out
 }
 
+// witnessRows are rows whose attributes hold the values that a comparison of
+// the trees tells apart, beside those of [diffRows]: every class of a value and
+// the states without one, in the attributes and as the resource itself.
+var witnessRows = func() []diffRow {
+	out := []diffRow{{name: "no attribute", resource: `{}`}}
+	for _, v := range []string{`null`, `""`, `"a"`, `"x"`, `"y"`, `"q"`, `"zz"`, `"3"`, `3`, `4`, `true`, `[]`, `"[]"`, `{}`, `[null]`, `["y"]`,
+		`["y","z"]`, `["w"]`, `[3]`, `[true]`, `["y",null]`} {
+		out = append(out, diffRow{name: "every attribute " + v,
+			resource: fmt.Sprintf(`{"a": %[1]s, "b": %[1]s, "c": %[1]s, "d": %[1]s}`, v)},
+			diffRow{name: "the resource " + v, resource: v})
+	}
+	return out
+}()
+
 // onRows is the values a comparison can have when the attributes of the
-// resource are unknown. One over the resource can hold and can fail unless a
-// failed source leaves it unknown on every row, and one that fails on a row
-// can be failed.
+// resource are unknown. One over the resource can hold and can fail unless it
+// has one value on every row, or a failed source leaves it unknown on every row
+// with a value, and one that fails on a row can be failed.
 func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 	switch {
 	case atom == "true", atom == "operation == 'read'", atom == "resourceType == 'doc'":
@@ -413,7 +429,7 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 		return canFail
 	case strings.Contains(atom, "on resource"):
 		return m.access(atom)
-	case !strings.Contains(atom, "resource."):
+	case !readsRow(atom):
 		return m.probe(atom, target, pass, diffRows[0])
 	}
 	var out valueSet
@@ -422,10 +438,17 @@ func (m *rowModel) onRows(atom string, target bool, pass int) valueSet {
 			out |= m.probe(atom, target, pass, row)
 		}
 	}
-	if out != canBeFailed {
-		out |= canHold | canFail
+	if out == canBeFailed {
+		return out
 	}
-	return out
+	every := out
+	for _, row := range append(slices.Clone(diffRows), witnessRows...) {
+		every |= m.probe(atom, target, pass, row)
+	}
+	if bits.OnesCount8(uint8(every)) == 1 {
+		return every
+	}
+	return out | canHold | canFail
 }
 
 // access is the value of subject allowed or subject denied 'write' on
@@ -552,7 +575,7 @@ func newProbe(t *testing.T, key probeKey) *diffCheck {
 // rowsReadBy are the rows of [diffRows] without those that differ from an
 // earlier one only in columns tr does not read.
 func rowsReadBy(tr *genTree) []diffRow {
-	folded := tr.folded(false)
+	folded := tr.folded(false, nil)
 	var read []string
 	for _, col := range []string{"a", "b", "c", "d"} {
 		if folded.reads("resource." + col) {
@@ -794,23 +817,39 @@ func emptyPolicyCheckFilterCases() []checkFilterCase {
 var operatorText = map[policyir.Operator]string{policyir.OpEQ: "==", policyir.OpNE: "!=", policyir.OpLT: "<",
 	policyir.OpLE: "<=", policyir.OpGT: ">", policyir.OpGE: ">="}
 
-// comparisonsOf are the comparisons of subject.g and of the resource column a
+// rowForms are the forms in which a comparison reads the row: a column, the
+// whole resource, and a path that ends in a dot.
+var rowForms = []string{"resource.a", "resource", "resource.a."}
+
+// comparisonsOf are the comparisons of subject.g and of each of [rowForms]
 // with the operator op, on each side it has.
 func comparisonsOf(op policyir.Operator) []string {
 	text, ok := operatorText[op]
 	if !ok {
 		text = strings.ReplaceAll(string(op), "_", " ")
 	}
+	var out []string
+	add := func(right string) {
+		for _, left := range append([]string{"subject.g"}, rowForms...) {
+			out = append(out, left+" "+text+right)
+		}
+	}
 	switch {
 	case op.Unary():
-		return []string{"subject.g " + text}
+		add("")
+		return out
 	case op == policyir.OpMatch || op == policyir.OpNotMatch:
-		return []string{"subject.g " + text + " ^y$"}
+		add(" ^y$")
+		return out
 	case op.TakesList():
-		return []string{"resource.a " + text + " subject.g", "subject.g " + text + " resource.a",
-			"subject.g " + text + " 'y', 'z'"}
+		out = append(out, "subject.g "+text+" 'y', 'z'")
+	default:
+		out = append(out, "subject.g "+text+" 'y'")
 	}
-	return []string{"resource.a " + text + " subject.g", "subject.g " + text + " resource.a", "subject.g " + text + " 'y'"}
+	for _, row := range rowForms {
+		out = append(out, row+" "+text+" subject.g", "subject.g "+text+" "+row)
+	}
+	return out
 }
 
 // operatorShapes are the places a comparison takes in a tree beside a policy
@@ -833,6 +872,26 @@ var operatorShapes = []func(comparison string) *genSet{
 	},
 }
 
+// besideRowShapes are the conditions of a rule that joins a comparison and
+// one of a column, for each effect, with and without a predicate, beside the
+// places of [operatorShapes]: the comparison alone under an ALLOW rule with a
+// predicate is the first.
+func besideRowShapes(c string) []*genSet {
+	out := []*genSet{oneRuleBeside("DENY_UNLESS_PERMIT", &genPredicates[3], "true", genRule{target: "true", effect: "ALLOW",
+		pred: &genPredicates[0], cond: genAtom(c)})}
+	for _, op := range []string{"and", "or"} {
+		for _, pred := range []*genPredicate{nil, &genPredicates[0]} {
+			cond := &genCond{op: op, l: genAtom(c), r: genAtom("resource.b == 'y'")}
+			out = append(out,
+				oneRuleBeside("DENY_UNLESS_PERMIT", &genPredicates[3], "true",
+					genRule{target: "true", effect: "ALLOW", pred: pred, cond: cond}),
+				oneRuleBeside("DENY_OVERRIDES", nil, "true",
+					genRule{target: "true", effect: "DENY", pred: pred, cond: cond}))
+		}
+	}
+	return out
+}
+
 // oneRuleBeside is a set of the algorithm alg with a policy of the rule r
 // under target, beside a policy that allows the rows of allowed, or every row
 // where it is nil.
@@ -852,6 +911,9 @@ func operatorCheckFilterCases() []checkFilterCase {
 			for _, shape := range operatorShapes {
 				cases = append(cases, checkFilterCase{key: "operators/" + c,
 					tree: &genTree{sets: []*genSet{shape(c)}}, named: true})
+			}
+			for _, set := range besideRowShapes(c) {
+				cases = append(cases, checkFilterCase{key: "operators/" + c, tree: &genTree{sets: []*genSet{set}}, named: true})
 			}
 		}
 	}

@@ -16,11 +16,13 @@ package regogen
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"maps"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +68,9 @@ var diffFold = map[string]*genCond{
 type diffRow struct {
 	name string
 	cols map[string]string
+	// resource is the JSON text of the resource of a row with values other
+	// than the strings of cols; "" for a row that cols gives whole.
+	resource string
 }
 
 var diffRows = func() []diffRow {
@@ -80,7 +85,7 @@ var diffRows = func() []diffRow {
 						cols["d"] = d
 						name += " d=" + d
 					}
-					out = append(out, diffRow{name, cols})
+					out = append(out, diffRow{name: name, cols: cols})
 				}
 			}
 		}
@@ -98,6 +103,20 @@ func (r diffRow) values(t *testing.T) map[string]Resolved {
 		}
 	}
 	return out
+}
+
+// body is the request for operation on the row.
+func (r diffRow) body(t *testing.T, operation string) Body {
+	t.Helper()
+	text := r.resource
+	if text == "" {
+		b, err := json.Marshal(r.cols)
+		if err != nil {
+			t.Fatalf("the resource of row %s: %v", r.name, err)
+		}
+		text = string(b)
+	}
+	return inappItem(t, operation, text)
 }
 
 func (r diffRow) text() textRow {
@@ -169,12 +188,13 @@ func diffSubjects(t *testing.T) []diffSubject {
 // (ADR-0099 R3, R11), so a rule with a predicate keeps of its condition the
 // part over the subject: an atom over the resource reads as true there, which
 // in a condition without negation is the row of R3 for a condition unknown
-// through the resource. With readOnly, a predicate restricts its rule only
-// where the operation asked is read, so a decision for write that subject
-// allowed or subject denied reads ignores it; ADR-0099 does not say which of
-// the two readings a decision for another operation takes, and the
-// comparison holds a filter to the wider.
-func (tr *genTree) folded(readOnly bool) *genTree {
+// through the resource, unless settled, by the effect of the rule, names it as
+// one that the rule reads as false on every row. With readOnly, a predicate
+// restricts its rule only where the operation asked is read, so a decision for
+// write that subject allowed or subject denied reads ignores it; ADR-0099 does
+// not say which of the two readings a decision for another operation takes, and
+// the comparison holds a filter to the wider.
+func (tr *genTree) folded(readOnly bool, settled map[string][]string) *genTree {
 	c := tr.clone()
 	c.eachSet(func(s *genSet) {
 		for _, p := range s.policies {
@@ -190,7 +210,7 @@ func (tr *genTree) folded(readOnly bool) *genTree {
 					f = &genCond{op: "or", l: f, r: genAtom("operation == 'write'")}
 				}
 				if r.cond != nil {
-					f = &genCond{op: "and", l: r.cond.overSubject(), r: f}
+					f = &genCond{op: "and", l: r.cond.overSubject(settled[r.effect]), r: f}
 				}
 				r.cond, r.pred = f, nil
 			}
@@ -199,15 +219,18 @@ func (tr *genTree) folded(readOnly bool) *genTree {
 	return c
 }
 
-// overSubject is c with every atom over the resource replaced by true.
-func (c *genCond) overSubject() *genCond {
+// overSubject is c with every atom over the resource replaced by true, and by
+// false where never holds it.
+func (c *genCond) overSubject(never []string) *genCond {
 	switch {
-	case c.op == "atom" && strings.HasPrefix(c.atom, "resource."):
+	case c.op == "atom" && slices.Contains(never, c.atom):
+		return genAtom("false")
+	case c.op == "atom" && readsRow(c.atom):
 		return genAtom("true")
 	case c.op == "atom":
 		return c
 	}
-	return &genCond{op: c.op, l: c.l.overSubject(), r: c.r.overSubject()}
+	return &genCond{op: c.op, l: c.l.overSubject(never), r: c.r.overSubject(never)}
 }
 
 // reads reports whether some condition or target of tr contains text.
@@ -225,9 +248,56 @@ func (tr *genTree) reads(text string) bool {
 	return found
 }
 
-// checksOf generates check/resource of each folded reading of tr, and reports
-// false where the generator refuses one.
-func checksOf(t *testing.T, tr *genTree) ([]diffCheck, bool) {
+// rowOperand matches the resource or a path of it as an operand.
+var rowOperand = regexp.MustCompile(`\bresource\b`)
+
+// readsRow reports whether the comparison atom reads the row, which the
+// resource of subject allowed 'write' on resource does not name.
+func readsRow(atom string) bool {
+	return rowOperand.MatchString(atom) && !strings.Contains(atom, "on resource")
+}
+
+// settledFalse returns, by the effect of a rule, the comparisons over the
+// resource in the conditions of the rules of tr with a predicate that such a
+// rule reads as false on every row: under ALLOW those that hold on no row, and
+// under DENY those that fail on every row (ADR-0099 R3). A comparison with a
+// pass is left out, since its value differs between the passes.
+func (m *rowModel) settledFalse(tr *genTree) map[string][]string {
+	out := map[string][]string{}
+	tr.eachSet(func(s *genSet) {
+		for _, p := range s.policies {
+			for _, r := range p.rules {
+				if r.pred == nil || r.cond == nil {
+					continue
+				}
+				for _, atom := range r.cond.atoms() {
+					if !readsRow(atom) || strings.Contains(atom, "permissionScope") || slices.Contains(out[r.effect], atom) {
+						continue
+					}
+					v := m.onRows(atom, false, -1)
+					if v == canFail || r.effect == "ALLOW" && v&canHold == 0 {
+						out[r.effect] = append(out[r.effect], atom)
+					}
+				}
+			}
+		}
+	})
+	for _, atoms := range out {
+		slices.Sort(atoms)
+	}
+	return out
+}
+
+func (c *genCond) atoms() []string {
+	if c.op == "atom" {
+		return []string{c.atom}
+	}
+	return append(c.l.atoms(), c.r.atoms()...)
+}
+
+// checksOf generates check/resource of each folded reading of tr with settled
+// ([genTree.folded]), and reports false where the generator refuses one.
+func checksOf(t *testing.T, tr *genTree, settled map[string][]string) ([]diffCheck, bool) {
 	t.Helper()
 	var checks []diffCheck
 	readings := []bool{false}
@@ -235,9 +305,9 @@ func checksOf(t *testing.T, tr *genTree) ([]diffCheck, bool) {
 		readings = append(readings, true)
 	}
 	for _, readOnly := range readings {
-		ft, err := tr.folded(readOnly).export()
+		ft, err := tr.folded(readOnly, settled).export()
 		if err != nil {
-			t.Fatalf("export of the folded tree: %v\n%s", err, tr.folded(readOnly).policySets())
+			t.Fatalf("export of the folded tree: %v\n%s", err, tr.folded(readOnly, settled).policySets())
 		}
 		m, err := Generate(ft, table(t), DefaultOptions())
 		if err != nil {
@@ -276,8 +346,9 @@ func (c diffCheck) allows(t *testing.T, s diffSubject, r diffRow) bool {
 func (c diffCheck) allowsTo(t *testing.T, operation string, s diffSubject, r diffRow) bool {
 	values := r.values(t)
 	maps.Copy(values, s.values)
-	return evalAllow(t, c.m, c.pq, Request{Body: Body{Operation: operation, ResourceType: "doc"}, Values: values,
-		Roles: s.mmSubject.roles, Scope: s.scope})
+	body := r.body(t, operation)
+	c.m.Resolve(body, values)
+	return evalAllow(t, c.m, c.pq, Request{Body: body, Values: values, Roles: s.mmSubject.roles, Scope: s.scope})
 }
 
 // The relations the comparison checks, by the name a known failure lists.
@@ -312,10 +383,8 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 	if err != nil {
 		return nil, false
 	}
-	checks, ok := checksOf(t, tr)
-	if !ok {
-		return nil, false
-	}
+	// the subjects settle few comparisons differently, so few foldings differ
+	folded := map[string][]diffCheck{}
 	fq := prepareFilter(t, filter)
 	rows := rowsReadBy(tr)
 	out := map[string]string{}
@@ -325,6 +394,15 @@ func checkFilterViolations(t *testing.T, tr *genTree, subjects []diffSubject,
 		}
 	}
 	for _, s := range subjects {
+		m := &rowModel{t: t, s: s}
+		settled := m.settledFalse(tr)
+		checks, ok := folded[fmt.Sprint(settled)]
+		if !ok {
+			if checks, ok = checksOf(t, tr, settled); !ok {
+				return nil, false
+			}
+			folded[fmt.Sprint(settled)] = checks
+		}
 		fa := evalFilter(t, filter, fq, Request{Body: Body{Operation: "read", ResourceType: "doc"},
 			Values: s.values, Roles: s.mmSubject.roles, Scope: s.scope})
 		some, all := make([]bool, len(rows)), make([]bool, len(rows))

@@ -237,11 +237,11 @@ func (e *filterEval) inNF(key string, pass int) bool {
 }
 
 // rows is the condition s on the rows by Kleene's logic: a leaf over the
-// resource is true on the rows it matches, a leaf a failed source leaves
-// unknown is failed on every row, and any other leaf has its status on every
-// row: true, false, or unknown. opaque reports a leaf unknown on the request
-// though no source failed, which the check reads as unknown on any resource
-// of the row.
+// resource is true on the rows it matches where no rail decides it, a leaf a
+// failed source leaves unknown is failed on every row, and any other leaf has
+// its status on every row: true, false, or unknown. opaque reports a leaf
+// unknown on the request though no source failed, which the check reads as
+// unknown on any resource of the row.
 func (e *filterEval) rows(s status, pass int) (acc rowsVal, opaque bool) {
 	for i, grp := range s.leaves {
 		var g rowsVal
@@ -250,10 +250,10 @@ func (e *filterEval) rows(s status, pass int) (acc rowsVal, opaque bool) {
 			switch {
 			case l.fails && e.inT(l.key+"e", pass):
 				v.u, v.e = rowsTrue, rowsTrue
-			case l.row:
-				v.t = rowsDepend
-			case e.inT(l.key, pass):
+			case l.key != "" && e.inT(l.key, pass):
 				v.t = rowsTrue
+			case l.row && (l.key == "" || e.inNF(l.key, pass)):
+				v.t = rowsDepend
 			case l.three && e.inNF(l.key, pass):
 				v.u, opaque = rowsTrue, true
 			}

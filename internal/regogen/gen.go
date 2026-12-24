@@ -1994,16 +1994,16 @@ func (c *cond) notFRails(failed bool) dnf {
 }
 
 // undecidedAt is where the leaf is unknown without a failure. A leaf over the
-// resource of check/filter is unknown on every row; where failed is not set,
-// except at its failed rail.
+// resource of check/filter is unknown wherever it is not false on every row
+// and, where failed is not set, has not failed.
 func (l leafRails) undecidedAt(g *gen, failed bool) dnf {
 	switch {
 	case !l.row:
 		return l.unknown
-	case failed || l.failed.isFalse():
-		return dnfTrue
+	case failed:
+		return g.refRule(l.f, prefixRailF, true)
 	}
-	return g.refRule(l.failed, prefixRailF, true)
+	return g.refRule(union(l.f, l.failed), prefixRailF, true)
 }
 
 // railRule returns the negation of a rule that holds the rail d of the

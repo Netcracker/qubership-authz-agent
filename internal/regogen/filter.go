@@ -535,9 +535,10 @@ func (m *Module) Filter(ctx context.Context, st *Statuses, req *Request) (Filter
 	return filterAnswer(a), nil
 }
 
-// leafStatus is the status of one leaf of a condition: a leaf over the
-// resource (row), or keys of the module that hold where the leaf is true,
-// false, and unknown because a value it reads failed.
+// leafStatus is the status of one leaf of a condition: keys of the module that
+// hold where the leaf is true, not false, and unknown because a value it reads
+// failed. A leaf over the resource (row) has its outcome on every row in them,
+// and no key where its outcome differs from row to row for every request.
 type leafStatus struct {
 	row          bool
 	key          string
@@ -564,7 +565,7 @@ func (fg *filterGen) leaves(key string, prefix dnf, c *cond) [][]leafStatus {
 	for i, grp := range c.groups {
 		out[i] = make([]leafStatus, len(grp))
 		for j, l := range grp {
-			if l.row && l.failed.isFalse() {
+			if l.row && l.t.isFalse() && l.f.isFalse() && l.failed.isFalse() {
 				out[i][j] = leafStatus{row: l.row}
 				continue
 			}

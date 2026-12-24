@@ -507,7 +507,7 @@ func template(op spectables.Operator, L, R *side, cl, cr spectables.Class) (tpl,
 			// a literal beside a list of scalars alone takes the clauses below,
 			// which the OPA rule index files
 			t, f := b.compare(compareAny, L, R, c)
-			return out(spectables.RuleContainsAny, dnf{t}, dnf{f})
+			return out(spectables.RuleContainsAny, dnf{t}, append(dnf{f}, b.onlyNulls(L, R)...))
 		}
 		// With literals on one side, each literal gets a clause of its own,
 		// "k" in element_keys, because the OPA rule index files such a clause

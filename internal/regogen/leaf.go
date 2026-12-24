@@ -44,8 +44,9 @@ type leafRails struct {
 	// element, where legacy fails the decision though the source answered.
 	// It is false for a leaf that reads no such value.
 	failed dnf
-	// row is set on a leaf over the resource in check/filter, which is true
-	// on the rows it matches.
+	// row is set on a leaf over the resource in check/filter whose outcome
+	// may differ from row to row: its rails hold what it is on every row, and
+	// where none holds, it is true on the rows it matches.
 	row bool
 	// undecided is set on subject allowed or denied over a decision that
 	// may be unknown (item 4 of ADR-0098): where the leaf is neither true
@@ -326,36 +327,42 @@ func (g *gen) cellsOf(op spectables.Operator, L, R *side, ctx spectables.Context
 }
 
 // compareRows is the leaf of check/filter for a comparison over the resource.
-// Its value on a row is the predicate's to decide, so the leaf is true and
-// false nowhere, and its failed rail holds where the filter denies whatever
-// the row is: where a source that failed, or a value of a source that fails the
-// comparison, leaves it unknown at some point of the row (ADR-0098 R11), and
-// where the comparison is unknown at every point at which the row holds a
-// value.
+// Its rails hold what the comparison gives on every row: true or false where
+// it is so at every point of the row, and failed where a source that failed, or
+// a value of a source that fails the comparison, leaves it unknown at some
+// point of the row (ADR-0098 R11), or where it is unknown at every point at
+// which the row holds a value. Where no rail holds, the outcome differs from
+// row to row and is the predicate's to decide. A comparison that one rail
+// decides for every request is an ordinary leaf.
 func (g *gen) compareRows(op spectables.Operator, L, R *side, cells [][]spectables.Cell) (leafRails, error) {
-	// the rails read every field a value decides by, and the failed rail few
-	// of them, so they are built over copies of the sides, and the source
-	// gets the fields the failed rail reads
+	// the rails of a comparison read fields that the clauses holding on every
+	// row do not, so they are built over copies of the sides, and the request
+	// gets the fields those clauses read
 	l, r := L.unread(), R.unread()
 	rails, cause, _, err := g.rails(op, l, r, cells)
 	if err != nil {
 		return leafRails{}, err
 	}
-	some, every := dnfFalse, []dnf{}
+	onEvery := func(d dnf, points func(*side) []point) dnf {
+		var ds []dnf
+		for _, row := range rowsOf(l, r, points) {
+			ds = append(ds, onRow(d, row))
+		}
+		return allOf(ds)
+	}
+	some := dnfFalse
 	for _, row := range rowsOf(l, r, (*side).points) {
 		some = union(some, onRow(cause, row))
 	}
-	for _, row := range rowsOf(l, r, (*side).valuePoints) {
-		every = append(every, onRow(rails.failed, row))
+	out := leafRails{threeValued: true, row: true,
+		t: onEvery(rails.t, (*side).points), f: onEvery(rails.f, (*side).points),
+		failed: orTrue(union(some, onEvery(rails.failed, (*side).valuePoints)))}
+	if out.t.isTrue() || out.f.isTrue() {
+		return leafRails{t: out.t, f: out.f}, nil
 	}
-	failed := union(some, allOf(every))
-	if slices.ContainsFunc(failed, func(c clause) bool { return len(c) == 0 }) {
-		failed = dnfTrue
-	}
-	out := leafRails{threeValued: true, row: true, failed: failed}
 	use := func(s, read *side) {
 		if s != nil && s.ref != nil && !s.row {
-			s.useOf(read, failed)
+			s.useOf(read, out.t, out.f, out.failed)
 			out.operands = append(out.operands, s)
 		}
 	}
@@ -402,6 +409,14 @@ func (s *side) useOf(of *side, ds ...dnf) {
 	s.ref.read |= read
 }
 
+// orTrue is d, or true where a clause of d asks for nothing.
+func orTrue(d dnf) dnf {
+	if slices.ContainsFunc(d, func(c clause) bool { return len(c) == 0 }) {
+		return dnfTrue
+	}
+	return d
+}
+
 // valuePoints are the points of s where a row holds a value, rather than
 // nothing, null, or an empty collection: all of them where none is.
 func (s *side) valuePoints() []point {
@@ -444,6 +459,8 @@ func onRow(d dnf, row map[string]point) dnf {
 			return false
 		case e.fact.field == factState:
 			return e.fact.val == string(p.st)
+		case e.fact.vals != nil:
+			return slices.Contains(e.fact.vals, string(p.cl))
 		}
 		return e.fact.field == factClass && e.fact.val == string(p.cl)
 	}
@@ -454,7 +471,7 @@ func onRow(d dnf, row map[string]point) dnf {
 		}
 		out = append(out, slices.DeleteFunc(slices.Clone(c), func(e expr) bool { return e.cls == clsRow }))
 	}
-	return union(out)
+	return orTrue(union(out))
 }
 
 // allOf is the conjunction of ds, with the clauses that each of them has kept
@@ -471,7 +488,7 @@ func allOf(ds []dnf) dnf {
 		out = union(common, prod(slices.DeleteFunc(slices.Clone(out), shared(common)),
 			slices.DeleteFunc(slices.Clone(d), shared(common))))
 	}
-	return out
+	return orTrue(out)
 }
 
 // rails builds the rails of a comparison from the specification's cells, which
