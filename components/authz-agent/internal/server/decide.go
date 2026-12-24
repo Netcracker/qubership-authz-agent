@@ -98,6 +98,9 @@ func (s *Server) filter(c *fiber.Ctx, q legacy.FilterQuery) error {
 		if answer, err = s.opts.Snapshots.Filter(ctx, snapshot.NewFilterRequest(sub, q)); err != nil {
 			return s.failed(c, "filter", tenant, err)
 		}
+		if answer.Refused != "" {
+			reason = answer.Refused
+		}
 	}
 	// json.Marshal would escape <, >, and & in what MarshalJSON writes, and
 	// the answer writes them as they are
@@ -263,7 +266,7 @@ type refusedCaller int
 func (r refusedCaller) String() string { return fmt.Sprintf("status=%d", int(r)) }
 
 // filtered is the outcome of a check/filter request: its result, and the reason
-// the subject's token was refused for, nil where it was not.
+// the subject's token or the filter was refused for, nil where neither was.
 type filtered struct {
 	result string
 	reason any

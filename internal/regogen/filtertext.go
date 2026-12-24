@@ -713,6 +713,10 @@ type FilterAnswer struct {
 	Result string
 	Text   map[policyir.Dialect]string
 	Custom *jsonvalue.Object
+	// Refused names the limit that made Result [FilterDeny] in place of the
+	// rows the policies allow, "" where none did. It is for the operator:
+	// MarshalJSON leaves it out.
+	Refused string
 }
 
 // The values of [FilterAnswer.Result].
@@ -758,7 +762,7 @@ func filterAnswer(a rows) FilterAnswer {
 	for _, f := range filterFields {
 		t, ok, err := render(root, f.d)
 		if err != nil {
-			return FilterAnswer{Result: FilterDeny}
+			return tooLongFilter
 		}
 		if ok {
 			out.Text[f.d] = t
@@ -766,7 +770,7 @@ func filterAnswer(a rows) FilterAnswer {
 	}
 	custom, err := customCondition(root)
 	if err != nil {
-		return FilterAnswer{Result: FilterDeny}
+		return tooLongFilter
 	}
 	out.Custom = custom
 	if len(out.Text) == 0 && out.Custom == nil {

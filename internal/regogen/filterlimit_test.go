@@ -226,9 +226,9 @@ func TestAFilterDeniesAPredicateOverAPIPListLongerThanOneMiB(t *testing.T) {
 		{"a custom parameter", `"customPredicate": {"predicate": "q", "params": {"v": "subject.p"}}`},
 	} {
 		for _, list := range []struct {
-			bytes int
-			want  string
-		}{{500 << 10, FilterCondition}, {600 << 10, FilterDeny}} {
+			bytes         int
+			want, refused string
+		}{{500 << 10, FilterCondition, ""}, {600 << 10, FilterDeny, "the filter text exceeds 1 MiB (1048576 bytes)"}} {
 			t.Run(fmt.Sprintf("%s over two items of %d bytes", tc.name, list.bytes), func(t *testing.T) {
 				set := docSet("s", "DENY_UNLESS_PERMIT", "", []string{onePolicy("p", "DENY_UNLESS_PERMIT",
 					`{"ruleId": "r", "target": "true", "effect": "ALLOW", "tenantId": "t1", `+tc.predicate+`}`)})
@@ -237,6 +237,9 @@ func TestAFilterDeniesAPredicateOverAPIPListLongerThanOneMiB(t *testing.T) {
 				if got.Result != list.want {
 					t.Errorf("filter = %s, RSQL %.60q, custom condition %.100s, want %s",
 						got.Result, got.Text[policyir.DialectRSQL], customText(got), list.want)
+				}
+				if got.Refused != list.refused {
+					t.Errorf("Refused = %q, want %q", got.Refused, list.refused)
 				}
 			})
 		}

@@ -182,6 +182,8 @@ type Registry struct {
 
 	load sync.Mutex
 	cur  atomic.Pointer[state]
+
+	refusedFilters refusedFilters
 }
 
 // defaultBulkWorkers is how many items of one bulk request a registry

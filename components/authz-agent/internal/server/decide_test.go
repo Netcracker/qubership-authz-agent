@@ -76,7 +76,8 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 	const doc = `"resource": {"a": "secret-value"}`
 	const noPolicy = `reason="no policy of the tenant allows the operation on the resource"`
 	const failed = `reason="PIP resolution failed: subject.g"`
-	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.a IS NOT NULL")+`,`+tenantSet("p", "subject.g == 'x'")+`]}`)
+	reg := registry(t, `{"policySets": [`+tenantSet("a", "resource.a IS NOT NULL")+`,`+tenantSet("p", "subject.g == 'x'")+`,`+
+		strings.Replace(tenantSet("f", "true"), `"effect"`, `"sqlPredicate": "`+strings.Repeat("x", 1<<20+1)+`", "effect"`, 1)+`]}`)
 	for _, tc := range []struct{ name, token, path, body, want string }{
 		{"an allowed check", "ok", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
 			"tenant=a decisions=1 denied=0"},
@@ -94,6 +95,8 @@ func TestTheDebugLineOfADecisionGivesTheOutcomeAndTheReasonOfADenial(t *testing.
 			"tenant=a decisions=2 denied=1 " + noPolicy},
 		{"a refused subject token", "expired", "/access/v1/check/resource?tenant_id=a", `{"type":"doc","operation":"read",` + doc + `}`,
 			`tenant=a decisions=1 denied=1 reason="token expired"`},
+		{"a filter over its size limit", "ok", "/access/v1/check/filter?tenant_id=f&resourceType=doc&operation=read", "",
+			`tenant=f result=DENY reason="the filter text exceeds 1 MiB (1048576 bytes)"`},
 		{"a filter", "ok", "/access/v1/check/filter?tenant_id=a&resourceType=other&operation=read", "", "tenant=a result=DENY"},
 		{"a filter with a refused subject token", "expired", "/access/v1/check/filter?tenant_id=a&resourceType=doc&operation=read", "",
 			`tenant=a result=DENY reason="token expired"`},

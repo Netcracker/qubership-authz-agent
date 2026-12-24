@@ -37,8 +37,18 @@ var failingDesc = prometheus.NewDesc("authz_agent_policy_tenants_failing",
 		"under failures on the internal /health.",
 	nil, nil)
 
+// refusedFiltersDesc answers whether a tenant's users lose rows of a list to
+// the size limit of a filter, and not to a policy: check/filter answers DENY to
+// both. Its warning says what to change.
+var refusedFiltersDesc = prometheus.NewDesc("authz_agent_filters_refused_total",
+	"Answers of check/filter that are DENY because the filter exceeds its size limit, by tenant. "+
+		"A DENY that the policies give does not count.",
+	[]string{"tenant"}, nil)
+
 // Collector exports the gauges authz_agent_policy_tenants and
-// authz_agent_policy_tenants_failing of a [Registry].
+// authz_agent_policy_tenants_failing and the counter
+// authz_agent_filters_refused_total of a [Registry]. The counter has a series
+// for each tenant with a published snapshot, from 0.
 type Collector struct {
 	r *Registry
 }
@@ -50,13 +60,17 @@ func NewCollector(r *Registry) *Collector { return &Collector{r: r} }
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- tenantsDesc
 	ch <- failingDesc
+	ch <- refusedFiltersDesc
 }
 
 // Collect implements [prometheus.Collector].
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	counts := map[string]float64{"current": 0, "stale": 0, "none": 0}
 	failing := 0.0
-	for _, th := range c.r.cur.Load().tenants {
+	for t, th := range c.r.cur.Load().tenants {
+		if th.Ready {
+			ch <- prometheus.MustNewConstMetric(refusedFiltersDesc, prometheus.CounterValue, c.r.refusedFilters.count(t), t)
+		}
 		if len(th.Failures) > 0 {
 			failing++
 		}

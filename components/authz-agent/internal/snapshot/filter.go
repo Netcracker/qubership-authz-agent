@@ -35,10 +35,12 @@ type FilterRequest struct {
 // req.ResourceType the subject may read with the operation, READ where the
 // request names none. A subject whose roles the agent refuses
 // ([regogen.Subject.RolesRefused]), the operation ALL, and a tenant without
-// a snapshot give DENY. The error is not a denial. An error that wraps a
-// badrequest.Error fails the request because a value of the subject that
-// the request carries is too big to compare. Any other error is a failure
-// of the agent: a defect of the projection or the evaluation.
+// a snapshot give DENY. A filter over a limit gives DENY too, with
+// [regogen.FilterAnswer.Refused], and Filter counts it and logs a warning. The
+// error is not a denial. An error that wraps a badrequest.Error fails the
+// request because a value of the subject that the request carries is too big to
+// compare. Any other error is a failure of the agent: a defect of the
+// projection or the evaluation.
 func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.FilterAnswer, error) {
 	deny := regogen.FilterAnswer{Result: regogen.FilterDeny}
 	op := "READ"
@@ -87,6 +89,12 @@ func (r *Registry) Filter(ctx context.Context, req FilterRequest) (regogen.Filte
 	a, err := m.Filter(ctx, st, &in)
 	if err != nil {
 		return deny, fmt.Errorf("tenant %s: %w", req.Tenant, err)
+	}
+	if a.Refused != "" && r.refusedFilters.add(req.Tenant) {
+		r.log.Warnf("policies: tenant %s: check/filter answers DENY in place of the rows the policies allow: %s; "+
+			"the limit bounds the memory of the answer, so shorten the predicates of the tenant's policies, or "+
+			"make the claims and PIPs they read hold fewer or shorter values; authz_agent_filters_refused_total "+
+			"counts such answers", req.Tenant, a.Refused)
 	}
 	return a, nil
 }

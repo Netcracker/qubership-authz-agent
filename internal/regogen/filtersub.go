@@ -17,7 +17,7 @@ package regogen
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -70,8 +70,11 @@ import (
 // The Limits section of components/authz-agent/README.md lists this limit.
 const maxFilterBytes = 1 << 20
 
-// errFilterTooLong denies the whole filter.
-var errFilterTooLong = errors.New("filter text exceeds 1 MiB")
+// errFilterTooLong denies the whole filter: its answer is [tooLongFilter].
+var errFilterTooLong = fmt.Errorf("the filter text exceeds %d MiB (%d bytes)", maxFilterBytes>>20, maxFilterBytes)
+
+// tooLongFilter is the answer to a filter over maxFilterBytes.
+var tooLongFilter = FilterAnswer{Result: FilterDeny, Refused: errFilterTooLong.Error()}
 
 // valueKind is how a source's value renders.
 type valueKind int

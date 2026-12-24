@@ -118,13 +118,15 @@ tenant, the number of decisions, how many of them deny, and the reasons of the d
 decision path=authorize tenant=default decisions=3 denied=1 reason="PIP resolution failed: subject.g; PIP \"subject.g\" answered 204; only 200 is read"
 ```
 
-For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token was refused; for a
-refused caller, the `status` of the answer. It holds no claim, no header, and no value of the resource. A request
-whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`, labeled with
-the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic raised at a
-place in the code is logged at error with its stack; later panics there are logged at `debug`, without a stack.
-Every line carries the request id under `request_id`, the same id the response carries in `X-Request-Id`. Each call
-of a PIP, the entitlements service, or the permission scope carries it in `X-Request-Id` too.
+For check/filter it carries `result` in place of the numbers, and `reason` where the subject's token was refused or
+the filter is [over its size limit](#the-size-of-a-filter); for a refused caller, the `status` of the answer. It holds
+no claim, no header, and no value of the resource.
+
+A request whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`,
+labeled with the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic
+raised at a place in the code is logged at error with its stack; later panics there are logged at `debug`, without a
+stack. Every line carries the request id under `request_id`, the same id the response carries in `X-Request-Id`. Each
+call of a PIP, the entitlements service, or the permission scope carries it in `X-Request-Id` too.
 
 `GET /health` is 200 once the trusted providers meet the bootstrap rules, and 503 with the reason and its details until
 then. On the internal port, its `snapshots` member lists each tenant of the last policy load: whether it is `ready`, the
@@ -296,17 +298,17 @@ refuses a value that `requestAttributes` read). Every outcome but `ok` fails the
 warning for a permission scope names what is at fault.
 
 `authz_agent_pip_answers_refused_total` counts by `tenant`, `pip`, and `reason` the values of a source that the agent
-read and then refused, though the call that brought it counts `ok`. The reasons are `too_big_record` (a record that would take what the decision request keeps past its limit, see
-[Limits](#limits)), `index` (a list too big to look up, see [The limit on looking up spellings of one
-number](#the-limit-on-looking-up-spellings-of-one-number)), and `too_big_value` (too many elements or too many bytes in
-strings, member keys and numbers, individually or in total, see
-[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal fails the source for
-the decision request, except that `index` fails a source other than the permission scope only for the decisions whose
-policies compare it with `IS SUBSET` or `IS NOT SUBSET`; the other items of a bulk request read the value. A refusal
-counts once for each call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be `subject.permissions`,
-the mapping tables, which make no call. A source whose calls count `ok` while this counter grows answers, and the agent
-cannot use what it answers. A refusal writes a warning at most once per interval for each source and reason, and leaves
-the state of the source as it was, so the next `ok` call writes no informational record:
+read and then refused, though the call that brought it counts `ok`. The reasons are `too_big_record` (a record that
+would take what the decision request keeps past its limit, see [Limits](#limits)), `index` (a list too big to look up,
+see [The limit on looking up spellings of one number](#the-limit-on-looking-up-spellings-of-one-number)), and
+`too_big_value` (too many elements or too many bytes in strings, member keys and numbers, individually or in total, see
+[The limits on the size of a value](#the-limits-on-the-size-of-a-value)). A refusal fails the source for the decision
+request, except that `index` fails a source other than the permission scope only for the decisions whose policies
+compare it with `IS SUBSET` or `IS NOT SUBSET`; the other items of a bulk request read the value. A refusal counts once
+for each call whose answer the agent refused, and a call that failed counts none. Its `pip` can also be
+`subject.permissions`, the mapping tables, which make no call. A source whose calls count `ok` while this counter grows
+answers, and the agent cannot use what it answers. A refusal writes a warning at most once per interval for each source
+and reason, and leaves the state of the source as it was, so the next `ok` call writes no informational record:
 
 ```text
 PIP "subject.g" of tenant "default": a value of the source holds a list whose elements are equal and written differently, such as the numbers "1" and "1.0" written as strings, so looking a value up among them would take more than 16 steps, so the source fails for each decision whose policies compare it with IS SUBSET or IS NOT SUBSET; make the source write equal elements the same way
@@ -523,7 +525,7 @@ stays until the operations on that resource are decided, and the answer for the 
 | --- | --- | --- | --- |
 | Body of a request to either port on the wire, and the body of a public check route after each decompression step | 4 MiB | 413 before JSON parsing | `components/authz-agent.maxRequestBody` |
 | Codings `Content-Encoding` lists for a public check route that reads the body. The agent decodes `gzip`, `deflate` and `br`, listed in the order they were applied | 2 | 400, also for a coding the agent does not decode, and for a body a coding cannot be undone from. Other routes ignore the header | `components/authz-agent/internal/server.maxContentCodings` |
-| UTF-8 bytes of each dialect of the answer to a filter, and of the compact JSON of `customFilterCondition` without HTML escaping. A predicate that the answer leaves out does not count | 1 MiB | `check/filter` answers `DENY` for the whole filter | `internal/regogen.maxFilterBytes` |
+| UTF-8 bytes of each dialect of the answer to a filter, and of the compact JSON of `customFilterCondition` without HTML escaping. A predicate that the answer leaves out does not count | 1 MiB | `check/filter` answers `DENY` for the whole filter, counted under `authz_agent_filters_refused_total`: [The size of a filter](#the-size-of-a-filter) | `internal/regogen.maxFilterBytes` |
 | Decisions one check request asks for | 1000 | 400: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxItems` |
 | Bytes of the ids of a `bulk/operations` request, each id in UTF-8 counted once for each operation of its item or entry | 1 MiB | 400 before any item is decided: [The limit on the items of a request](#the-limit-on-the-items-of-a-request) | `components/authz-agent/internal/legacy.maxOperationIDBytes` |
 | Items of one request the agent decides at a time | 4 | Further items wait: [How long a request waits for a PIP](#how-long-a-request-waits-for-a-pip) | `components/authz-agent/internal/snapshot.defaultBulkWorkers` |
@@ -587,6 +589,7 @@ how often the agent warns. Nothing fails over them.
 | PIPs whose failures the agent warns of, and warnings of followed redirects and refused urls it writes once | 1024 each | A new PIP or a new warning writes no line; the counters still count | `internal/regobuiltins.maxWarned` |
 | Distinct reasons of denials that the `debug` line of one request quotes | 4 | The others are counted, as in `and 2 more` | `components/authz-agent/internal/server.maxLoggedReasons` |
 | Time between two warnings of one PIP that fails the same way | 60 s | The warning waits for the first call after the interval | `internal/regobuiltins.recordInterval` |
+| Time between two warnings of one tenant about a filter over its size limit | 60 s | The warning waits for the first such filter after the interval; the counter still counts | `components/authz-agent/internal/snapshot.filterWarnInterval` |
 | Ways of failing of one PIP that get an interval of their own | 8 | The further ways share one interval | `internal/regobuiltins.maxWays` |
 | Ways a failing lookup of `AUTHZ_DEFAULT_TENANT` is warned of | 16 | A new way of failing logs at `debug` instead of a warning | `components/authz-agent.maxWarnedStates` |
 
@@ -714,8 +717,15 @@ fallback, shorten the default in the declaration, or, over the lookup limit, wri
 `check/filter` allows up to 1 MiB of UTF-8 text for each dialect of the combined filter, with the values of its
 placeholders in place. Two dialects can each use the full 1 MiB. The same limit applies separately to the compact JSON
 of `customFilterCondition`, before HTML escaping. If any one limit is exceeded, the result is `DENY` for the whole
-filter. The agent never returns a truncated condition. A predicate that the answer leaves out, such as one beside a
-rule that allows every row, does not count.
+filter. The agent never returns a truncated condition. The response is the one a policy's `DENY` gives. For the
+operator, `authz_agent_filters_refused_total` counts such answers by `tenant`, the `debug` line of the request carries
+the reason, and a warning names the tenant and the limit, at most once per interval ([Limits](#limits)):
+
+```text
+policies: tenant default: check/filter answers DENY in place of the rows the policies allow: the filter text exceeds 1 MiB (1048576 bytes); the limit bounds the memory of the answer, so shorten the predicates of the tenant's policies, or make the claims and PIPs they read hold fewer or shorter values; authz_agent_filters_refused_total counts such answers
+```
+
+A predicate that the answer leaves out, such as one beside a rule that allows every row, does not count.
 
 ### The memory of the answers of a request
 
