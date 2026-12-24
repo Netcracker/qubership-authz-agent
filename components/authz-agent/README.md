@@ -138,8 +138,12 @@ The lines about a request write an unprintable character of its tenant or its pa
 A request whose handler panics is answered 500 and counted in `authz_agent_handler_panics_total` on `/prometheus`,
 labeled with the port it came to (`surface`: `internal` or `public`) and the matched route pattern. The first panic
 raised at a place in the code is logged at error with its stack; later panics there are logged at `debug`, without a
-stack. Every line carries the request id under `request_id`, the same id the response carries in `X-Request-Id`. Each
-call of a PIP, the entitlements service, or the permission scope carries it in `X-Request-Id` too.
+stack.
+
+A line written about one request carries its ID under `request_id`, the same ID the response carries in `X-Request-Id`.
+The warnings about a PIP and about a filter over its size limit are the exception: each reports on a PIP or a tenant
+rather than on one request, and prints `request_id=-`. Each call of a PIP, the entitlements service, or the permission
+scope carries the request ID in `X-Request-Id` too.
 
 `GET /health` is 200 once the trusted providers meet the bootstrap rules, and 503 with the reason and its details until
 then. On the internal port, its `snapshots` member lists each tenant of the last policy load: whether it is `ready`, the
