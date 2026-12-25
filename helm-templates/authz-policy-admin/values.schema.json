@@ -128,7 +128,7 @@
       "$id": "#/properties/MESH_ROUTES_ENABLED",
       "type": "boolean",
       "title": "The MESH_ROUTES_ENABLED schema",
-      "description": "Registers the stub's policy-upload API, /access/v1/simplifiedPolicies, on the internal gateway through a Mesh CR handled by core-operator. Set to false on a cluster without core-operator.",
+      "description": "Registers /access/v1/simplifiedPolicies on the internal gateway through a Mesh CR handled by core-operator. Set to false on a cluster without core-operator or where another service already owns that prefix.",
       "default": true,
       "examples": [
         true,
@@ -174,7 +174,7 @@
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_PORT",
       "type": "integer",
       "title": "The AUTHZ_POLICY_ADMIN_PORT schema",
-      "description": "HTTP port of the stub, used for the container port and the Service port; any port but 8181, which the internal port of the probes and metrics takes",
+      "description": "HTTP port of authz-policy-admin, used for the container port and the Service port; any port from 1 to 65535 except 8181, which the internal probes and metrics port takes",
       "default": 18090,
       "examples": [
         18090
@@ -187,15 +187,221 @@
     },
     "AUTHZ_DEFAULT_TENANT": {
       "$id": "#/properties/AUTHZ_DEFAULT_TENANT",
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "title": "The AUTHZ_DEFAULT_TENANT schema",
-      "description": "Name of the default tenant, the tenant of a request that names none, used as given as the key of its policy data: up to 128 bytes of UTF-8 text without control characters; empty means default",
+      "description": "Name of the default tenant used when an M2M caller omits both tenant_id and Tenant; empty or null defaults to \"default\". When AUTHZ_TENANT_MANAGER_URL is non-empty, must match ^[A-Za-z0-9._-]{1,128}$ and is translated via tenant-manager (an unknown name keeps /ready at 503); when empty, used verbatim up to 128 bytes of UTF-8 without control characters.",
       "default": "",
       "examples": [
         "default"
       ],
       "maxLength": 128,
       "pattern": "^\\P{Cc}*$"
+    },
+    "AUTHZ_TENANT_MANAGER_URL": {
+      "$id": "#/properties/AUTHZ_TENANT_MANAGER_URL",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The AUTHZ_TENANT_MANAGER_URL schema",
+      "description": "Base HTTP or HTTPS URL of tenant-manager for default-tenant translation (no userinfo, query, or fragment). Set to empty string only where tenant-manager is absent and AUTHZ_DEFAULT_TENANT is used verbatim; an unreachable tenant-manager keeps /ready at 503.",
+      "default": "http://tenant-manager:8080",
+      "examples": [
+        "http://tenant-manager:8080",
+        ""
+      ]
+    },
+    "AUTHZ_TENANT_ADMIN_ROLE": {
+      "$id": "#/properties/AUTHZ_TENANT_ADMIN_ROLE",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The AUTHZ_TENANT_ADMIN_ROLE schema",
+      "description": "Realm role that grants a user token with a valid tenant-id claim tenant-administrator access on its own tenant (matched byte for byte). Change when the IdP uses a different tenant-admin role name; a mismatch refuses tenant-admin users with 403 CALLER_NOT_ALLOWED.",
+      "default": "ROLE_TENANT-ADMIN",
+      "examples": [
+        "ROLE_TENANT-ADMIN"
+      ]
+    },
+    "AUTHZ_POLICY_MANAGER_ROLES": {
+      "$id": "#/properties/AUTHZ_POLICY_MANAGER_ROLES",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The AUTHZ_POLICY_MANAGER_ROLES schema",
+      "description": "Comma-separated roles granting M2M callers policy-manager access (realm roles for identity-provider tokens; ROLE_<serviceAccount> for Kubernetes tokens). Empty grants no caller policy-manager access; omitting a writer's role refuses its writes with 403 CALLER_NOT_ALLOWED.",
+      "default": "",
+      "examples": [
+        "ROLE_POLICY_MANAGER"
+      ]
+    },
+    "M2M_AUTH_MODE": {
+      "$id": "#/properties/M2M_AUTH_MODE",
+      "type": "string",
+      "title": "The M2M_AUTH_MODE schema",
+      "description": "Outbound M2M token mode for tenant-manager calls when AUTHZ_TENANT_MANAGER_URL is non-empty (ignored when empty). In legacy mode, the Secret <SERVICE_NAME>-client-credentials must exist or the Pod stays in ContainerCreating.",
+      "default": "legacy",
+      "enum": [
+        "legacy",
+        "hybrid",
+        "k8s"
+      ],
+      "examples": [
+        "legacy",
+        "hybrid",
+        "k8s"
+      ]
+    },
+    "AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL": {
+      "$id": "#/properties/AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL schema",
+      "description": "Explicit OAuth2 client-credentials token endpoint used when AUTHZ_TENANT_MANAGER_URL is non-empty and M2M_AUTH_MODE is legacy; empty derives it from IDENTITY_PROVIDER_URL. Ignored in hybrid, k8s, or when AUTHZ_TENANT_MANAGER_URL is empty; an unreachable endpoint keeps /ready at 503.",
+      "default": "",
+      "examples": [
+        "http://identity-provider:8080/auth/realms/cloud-common/protocol/openid-connect/token"
+      ]
+    },
+    "AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS": {
+      "$id": "#/properties/AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "title": "The AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS schema",
+      "description": "Lead time in seconds before expiry to refresh client-credentials tokens when AUTHZ_TENANT_MANAGER_URL is non-empty and M2M_AUTH_MODE is legacy. Renewal never runs earlier than half the token lifetime and never sooner than 1 second, so values above half the token lifetime clamp to half the lifetime.",
+      "default": 60,
+      "minimum": 0,
+      "maximum": 9223372036,
+      "examples": [
+        60
+      ]
+    },
+    "IDENTITY_PROVIDER_URL": {
+      "$id": "#/properties/IDENTITY_PROVIDER_URL",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The IDENTITY_PROVIDER_URL schema",
+      "description": "Base HTTP or HTTPS URL of the platform identity provider without a realm path (no userinfo, query, or fragment). Used to derive identity-provider issuerTemplate and jwksUri when their overrides are empty, and the legacy token endpoint when AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty; a wrong URL keeps /ready at 503 or causes 401 TOKEN_ISSUER_UNKNOWN.",
+      "default": "http://identity-provider:8080",
+      "examples": [
+        "http://identity-provider:8080"
+      ]
+    },
+    "AUTHZ_PROVIDERS_IDENTITY_PROVIDER_ISSUER_TEMPLATE": {
+      "$id": "#/properties/AUTHZ_PROVIDERS_IDENTITY_PROVIDER_ISSUER_TEMPLATE",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The AUTHZ_PROVIDERS_IDENTITY_PROVIDER_ISSUER_TEMPLATE schema",
+      "description": "Override for identity-provider issuerTemplate holding {realm} once as a whole path segment. Set when IdP tokens carry a public issuer distinct from IDENTITY_PROVIDER_URL; a mismatch causes 401 TOKEN_ISSUER_UNKNOWN.",
+      "default": "",
+      "examples": [
+        "https://idp.example.com/auth/realms/{realm}"
+      ]
+    },
+    "AUTHZ_PROVIDERS_IDENTITY_PROVIDER_JWKS_URI": {
+      "$id": "#/properties/AUTHZ_PROVIDERS_IDENTITY_PROVIDER_JWKS_URI",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The AUTHZ_PROVIDERS_IDENTITY_PROVIDER_JWKS_URI schema",
+      "description": "Override for identity-provider jwksUri (http or https URL holding {realm} once as a whole path segment). Set when JWKS are served at another address than IDENTITY_PROVIDER_URL; an unreachable URI keeps /ready at 503 or causes 503 TOKEN_KEYS_UNAVAILABLE.",
+      "default": "",
+      "examples": [
+        "http://identity-provider:8080/auth/realms/{realm}/protocol/openid-connect/certs"
+      ]
+    },
+    "AUTHZ_PROVIDERS_IDENTITY_PROVIDER_READINESS_REALMS": {
+      "$id": "#/properties/AUTHZ_PROVIDERS_IDENTITY_PROVIDER_READINESS_REALMS",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "title": "The AUTHZ_PROVIDERS_IDENTITY_PROVIDER_READINESS_REALMS schema",
+      "description": "Realms whose JWKS must load before /ready reports 200. Replace if M2M tokens come from another realm, or set to [] to skip realm readiness gating; naming a non-existent realm keeps /ready at 503.",
+      "default": [
+        "cloud-common"
+      ],
+      "examples": [
+        [
+          "cloud-common"
+        ]
+      ]
+    },
+    "AUTHZ_PROVIDERS_KUBERNETES_ISSUER": {
+      "$id": "#/properties/AUTHZ_PROVIDERS_KUBERNETES_ISSUER",
+      "type": "string",
+      "title": "The AUTHZ_PROVIDERS_KUBERNETES_ISSUER schema",
+      "description": "Expected iss claim of Kubernetes ServiceAccount tokens. Override on managed clusters or non-default cluster domains; a mismatch rejects Kubernetes tokens with 401 TOKEN_ISSUER_UNKNOWN.",
+      "default": "https://kubernetes.default.svc.cluster.local",
+      "examples": [
+        "https://kubernetes.default.svc.cluster.local"
+      ]
+    },
+    "AUTHZ_PROVIDERS_KUBERNETES_JWKS_URI": {
+      "$id": "#/properties/AUTHZ_PROVIDERS_KUBERNETES_JWKS_URI",
+      "type": "string",
+      "title": "The AUTHZ_PROVIDERS_KUBERNETES_JWKS_URI schema",
+      "description": "HTTPS JWKS endpoint for Kubernetes ServiceAccount tokens. Override when the API server keys live at another HTTPS URL; an external host with AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED=true stops container startup (ADR-0104 R28).",
+      "default": "https://kubernetes.default.svc/openid/v1/jwks",
+      "examples": [
+        "https://kubernetes.default.svc/openid/v1/jwks"
+      ]
+    },
+    "AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED": {
+      "$id": "#/properties/AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED",
+      "type": "boolean",
+      "title": "The AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED schema",
+      "description": "Mount a projected API-server ServiceAccount token for fetching Kubernetes JWKS. Set to false only when the cluster serves JWKS anonymously or from an external HTTPS URL; setting false where the API server requires auth keeps /ready at 503.",
+      "default": true,
+      "examples": [
+        true,
+        false
+      ]
+    },
+    "SSL_SECRET": {
+      "$id": "#/properties/SSL_SECRET",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The SSL_SECRET schema",
+      "description": "Optional Secret holding private CA PEM certificates projected into /tmp/cert alongside kube-root-ca.crt. Set when HTTPS targets use a private CA; naming a missing Secret keeps the Pod in ContainerCreating.",
+      "default": "",
+      "examples": [
+        "defaultsslcertificate"
+      ],
+      "internal": true
+    },
+    "CERTIFICATE_BUNDLE_MD5SUM": {
+      "$id": "#/properties/CERTIFICATE_BUNDLE_MD5SUM",
+      "type": [
+        "string",
+        "null"
+      ],
+      "title": "The CERTIFICATE_BUNDLE_MD5SUM schema",
+      "description": "MD5 digest of the SSL_SECRET CA bundle injected by Cloud-Deployer so Pod templates roll when the CA bundle rotates.",
+      "default": "",
+      "examples": [
+        "d41d8cd98f00b204e9800998ecf8427e"
+      ],
+      "internal": true
     },
     "AUTHZ_POLICY_ADMIN_DATABASE_SECRET": {
       "$id": "#/properties/AUTHZ_POLICY_ADMIN_DATABASE_SECRET",

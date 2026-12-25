@@ -49,8 +49,11 @@ const (
 	DefaultRenewBefore   = 60 * time.Second
 	DefaultWatchInterval = 15 * time.Second
 
-	initialBackoff = 2 * time.Second
-	maxBackoff     = 5 * time.Minute
+	tokenHTTPTimeout      = 30 * time.Second
+	maxTokenResponseBytes = 1 << 20
+	minRenewalInterval    = time.Second
+	initialBackoff        = 2 * time.Second
+	maxBackoff            = 5 * time.Minute
 )
 
 // Origin is where a [Source] takes its token from.
@@ -137,7 +140,7 @@ func New(cfg Config, store Putter, log Logger) *Source {
 		cfg:    cfg,
 		store:  store,
 		log:    log,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: &http.Client{Timeout: tokenHTTPTimeout},
 		ready:  make(chan struct{}),
 	}
 }
@@ -198,8 +201,8 @@ func renewal(lifetime, renewBefore time.Duration) time.Duration {
 	if half := lifetime / 2; sleep < half {
 		sleep = half
 	}
-	if sleep < time.Second {
-		sleep = time.Second
+	if sleep < minRenewalInterval {
+		sleep = minRenewalInterval
 	}
 	return sleep
 }
@@ -328,7 +331,7 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 		return "", 0, fmt.Errorf("POST %s: %w", tokenURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes))
 	if err != nil {
 		return "", 0, fmt.Errorf("read response: %w", err)
 	}

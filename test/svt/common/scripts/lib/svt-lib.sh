@@ -144,6 +144,20 @@ svt_merged_seed_pips() {
   fi
 }
 
+svt_fetch_m2m_token() {
+  local token
+  token=$(curl -sf -X POST \
+    "http://localhost:${SVT_KC_PORT}/realms/${KC_REALM}/protocol/openid-connect/token" \
+    -d "grant_type=client_credentials" \
+    -d "client_id=svt-m2m" \
+    -d "client_secret=svt-m2m-secret" | jq -r '.access_token // empty')
+  if [ -z "${token}" ]; then
+    svt_log "ERROR: could not acquire svt-m2m client_credentials token"
+    exit 1
+  fi
+  printf '%s' "${token}"
+}
+
 svt_upload_seeds() {
   # PUT the merged simplified policies + PIPs to the per-domain simplified-policy
   # paths of the authz-policy-admin.  pap-client's PolicyPuller fetches the v3 export on
@@ -152,9 +166,11 @@ svt_upload_seeds() {
   # after every OPA restart.  The re-seed after a restart is belt-and-braces:
   # the puller's applied hashes live in memory, so a restarted agent re-applies
   # the current data on its first tick regardless.
-  local base code
+  local base code token
+  token=$(svt_fetch_m2m_token)
   base="http://localhost:${SVT_AUTHZ_POLICY_ADMIN_PORT}/access/v1/simplifiedPolicies"
   code=$(svt_merged_seed_pips | curl -s -o /dev/null -w "%{http_code}" -X PUT \
+    -H "Authorization: Bearer ${token}" \
     -H "Content-Type: application/json" \
     --data-binary @- \
     "${base}/domainPIPs/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")
@@ -163,6 +179,7 @@ svt_upload_seeds() {
     exit 1
   fi
   code=$(svt_merged_seed_policies | curl -s -o /dev/null -w "%{http_code}" -X PUT \
+    -H "Authorization: Bearer ${token}" \
     -H "Content-Type: application/json" \
     --data-binary @- \
     "${base}/domainPolicies/${SVT_AUTHZ_POLICY_ADMIN_DOMAIN}")

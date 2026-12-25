@@ -254,6 +254,7 @@ func TestPolicySets_ImportExportClearDeleteLifecycle(t *testing.T) {
 		t.Fatalf("PUT PIPs = %d %s", r.Code, r.Body)
 	}
 	clearReq := httptest.NewRequest(http.MethodPost, clearPath, nil)
+	clearReq.Header.Set("Authorization", testAuthHeader())
 	clearRec := httptest.NewRecorder()
 	mux.ServeHTTP(clearRec, clearReq)
 	if clearRec.Code != http.StatusOK {
@@ -504,7 +505,7 @@ func TestPolicySets_PromotionCarryUnknownAndParentValidation(t *testing.T) {
 
 func TestPolicySets_R17DeactivationAndR4Clause1EdgeCases(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	lim := validate.DefaultLimits
 	lim.MaxTenantBytes = 200 // deliberately tiny so stored set is over limit
 	lim.MaxTotalBytes = 200
@@ -1585,7 +1586,7 @@ func TestPolicySets_SparseMigratedSimplifiedPrecedenceAndR17(t *testing.T) {
 
 func TestPolicySets_CountersLimitsPrecedenceAndMultiPIPs(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// Seed 2 PIPs so every route that builds declaredPIPs must iterate beyond the first row.

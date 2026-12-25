@@ -108,7 +108,7 @@ func buildTestObligationsSnapshot(t *testing.T, tenant string, docs [][]byte, ca
 
 func TestApiVersion_ServesStaticDocumentWithoutAuthOrDB(t *testing.T) {
 	const wantBody = `{"specs":[{"specRootUrl":"/access","major":4,"minor":0,"supportedMajors":[1,2,3,4]}]}`
-	srv := New(func(context.Context) (*bun.DB, error) {
+	srv := newServer(t, func(context.Context) (*bun.DB, error) {
 		return nil, errors.New("database is down")
 	}, discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
@@ -146,7 +146,7 @@ func TestApiVersion_ServesStaticDocumentWithoutAuthOrDB(t *testing.T) {
 
 func TestV4AndV1PolicySets_M2MPreservationSharedCacheFilteringAndHashInvariance(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	var rebuilds atomic.Int64
 	srv.policySetsCache.onRebuild = func() { rebuilds.Add(1) }
 	mux := handlerFor(t, srv.PublicPort())
@@ -356,7 +356,7 @@ func TestV4AndV1PolicySets_M2MPreservationSharedCacheFilteringAndHashInvariance(
 func TestV4PolicySetsLimit_RefusesWhenV4ExceedsWhileV3FitsAndAll8WritersStayExact(t *testing.T) {
 	t.Run("v4-only limit refusal with subject.isM2M IN true , false", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Verify the candidate passes ordinary validation under default limits first.
@@ -395,7 +395,7 @@ func TestV4PolicySetsLimit_RefusesWhenV4ExceedsWhileV3FitsAndAll8WritersStayExac
 
 	t.Run("v4-only limit refusal through PUT allDomains leaves DB unchanged", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Seed a standalone ACTIVE M2M set whose v4 encoding is strictly larger than v3.
@@ -433,7 +433,7 @@ func TestV4PolicySetsLimit_RefusesWhenV4ExceedsWhileV3FitsAndAll8WritersStayExac
 
 	t.Run("all 8 policy-set writers keep v3_policySets and v4_policySets exact and respect R17", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		assertExactBoth := func(step string) {
@@ -530,7 +530,7 @@ func TestV4PolicySetsLimit_RefusesWhenV4ExceedsWhileV3FitsAndAll8WritersStayExac
 	t.Run("fail-closed barrier blocks unaware v4-overflow write with exact error while Stage-5 enforces v4 limit", func(t *testing.T) {
 		const wantBarrierErr = "cannot update ACTIVE policy sets from a pre-v4-distribution replica after migration 20261222000001_v4_policysets_size"
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Measure exact v3 and v4 sizes for the M2M set where v4 > v3.
@@ -597,7 +597,7 @@ func TestV4PolicySetsLimit_RefusesWhenV4ExceedsWhileV3FitsAndAll8WritersStayExac
 
 func TestV1ExportAllPIPs_BareArrayTenantIDAndMergedMappingVariants(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	var rebuilds atomic.Int64
 	srv.pipsCache.onRebuild = func() { rebuilds.Add(1) }
 	mux := handlerFor(t, srv.PublicPort())
@@ -1081,7 +1081,7 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 		}
 
 		// Verify HEAD over real Fiber handler returns exact Content-Length with zero sorts.
-		srv := New(nil, discardLog{}, "acme")
+		srv := newServer(t, nil, discardLog{}, "acme")
 		app, err := App(context.Background(), Port{Routes: []Route{
 			{http.MethodGet, v3ObligationsPath, func(c fiber.Ctx) error {
 				reqRTs, err := parseResourceTypesOrdered(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
@@ -1211,7 +1211,7 @@ func TestV3Obligations_SparseNonWildcardWildcardHeadAndDenseDisjointZeroVisits(t
 
 func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledReaderGC(t *testing.T) {
 	t.Run("Server.New initializes production pool cap and stream write timeout", func(t *testing.T) {
-		srv := New(nil, discardLog{}, "acme")
+		srv := newServer(t, nil, discardLog{}, "acme")
 		if srv.obligationsPolicyPoolCap != maxObligationsPolicyPoolBytes {
 			t.Errorf("obligationsPolicyPoolCap = %d, want %d", srv.obligationsPolicyPoolCap, maxObligationsPolicyPoolBytes)
 		}
@@ -1222,7 +1222,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 
 	t.Run("R17 >24 MiB state and uncached multi-name expansion stream incrementally over TCP", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// Seed R17-expanded > 24 MiB state (100 concrete RTs x 100 wildcard roles x 300 fields ~ 31.5 MiB).
@@ -1290,7 +1290,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 			if err != nil {
 				t.Fatalf("NewRequest: %v", err)
 			}
-			req.Header.Set("Authorization", "Bearer test")
+			req.Header.Set("Authorization", testAuthHeader())
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatalf("GET %s: %v", path, err)
@@ -1373,7 +1373,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		var beforeHeap, afterHeap runtime.MemStats
 		runtime.ReadMemStats(&beforeHeap)
 		reqStream, _ := http.NewRequest(http.MethodGet, "http://"+addr+v3ObligationsPath, nil)
-		reqStream.Header.Set("Authorization", "Bearer test")
+		reqStream.Header.Set("Authorization", testAuthHeader())
 		respStream, err := client.Do(reqStream)
 		if err != nil {
 			t.Fatalf("second GET >24 MiB: %v", err)
@@ -1390,7 +1390,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		}
 
 		// Also verify uncached-policy multi-name ?resource_types=... expansion over real TCP.
-		srvUncached := New(poolOn(t, config), discardLog{}, "acme")
+		srvUncached := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srvUncached.obligationsPolicyPoolCap = 0
 		addrUncached, _ := startPublicTCPServer(t, srvUncached.PublicPort())
 		addr = addrUncached
@@ -1399,7 +1399,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 
 	t.Run("disconnect calls server-side Close before EOF with zero reads after Close", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		srv.obligationsPolicyPoolCap = 0
 		mux := handlerFor(t, srv.PublicPort())
 
@@ -1456,7 +1456,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		if err != nil {
 			t.Fatalf("Dial: %v", err)
 		}
-		_, err = fmt.Fprintf(conn, "GET %s?resource_types=%s HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n\r\n",
+		_, err = fmt.Fprintf(conn, "GET %s?resource_types=%s HTTP/1.1\r\nHost: localhost\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n",
 			v3ObligationsPath, strings.Join(reqRTs, ","))
 		if err != nil {
 			_ = conn.Close()
@@ -1499,7 +1499,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 
 	t.Run("stalled reader honors port-only WriteTimeout, closes stream, and allows obsolete snapshot GC", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		// Leave srv.obligationsStreamWriteTimeout at its 30s Server.New default so
 		// this test proves Port.WriteTimeout alone bounds stalled obligations streams.
 		mux := handlerFor(t, srv.PublicPort())
@@ -1587,7 +1587,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 		if tc, ok := conn.(*net.TCPConn); ok {
 			_ = tc.SetReadBuffer(4096)
 		}
-		_, err = fmt.Fprintf(conn, "GET %s?resource_types=%s HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test\r\n\r\n",
+		_, err = fmt.Fprintf(conn, "GET %s?resource_types=%s HTTP/1.1\r\nHost: localhost\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n",
 			v3ObligationsPath, strings.Join(reqRTs, ","))
 		if err != nil {
 			t.Fatalf("write stalled request: %v", err)
@@ -1869,7 +1869,7 @@ func TestV3Obligations_ServerNewDefaultsAndRealTCPStreamingDisconnectAndStalledR
 
 	t.Run("rollback restore with revision bump invalidates warmed empty obligations cache", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		mux := handlerFor(t, srv.PublicPort())
 
 		// 1. Seed obligations and record their state before rollback export.
@@ -2148,7 +2148,7 @@ func TestV3Obligations_ColdRebuildDBFailureCoalescingInvalidationAndReadOnlyInva
 		// Open once to verify schema is ready, then configure a wrapper that fails
 		// on the second Open call (collectionRevision succeeds on 1st, exportedObligations fails on 2nd).
 		var calls atomic.Int32
-		srv := New(func(ctx context.Context) (*bun.DB, error) {
+		srv := newServer(t, func(ctx context.Context) (*bun.DB, error) {
 			if calls.Add(1) >= 2 {
 				return nil, errors.New("connection refused during cold rebuild")
 			}
@@ -2164,7 +2164,7 @@ func TestV3Obligations_ColdRebuildDBFailureCoalescingInvalidationAndReadOnlyInva
 
 	t.Run("singleflight coalescing and revision invalidation on PUT domainObligations", func(t *testing.T) {
 		config := migratedDatabase(t)
-		srv := New(poolOn(t, config), discardLog{}, "acme")
+		srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 		var rebuilds atomic.Int64
 		srv.obligationsCache.onRebuild = func() { rebuilds.Add(1) }
 		mux := handlerFor(t, srv.PublicPort())
@@ -2277,7 +2277,7 @@ func TestV3Obligations_ColdRebuildDBFailureCoalescingInvalidationAndReadOnlyInva
 
 func TestDistributionStage5_SnapshotHeadersAndFilteredLimits(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	if rec := request(t, mux, http.MethodPut, policiesPath+"billing", billingPolicies); rec.Code != http.StatusOK {

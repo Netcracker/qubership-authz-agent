@@ -217,7 +217,7 @@ func TestEncodeAllDomainsBoundedBoundaries(t *testing.T) {
 
 func TestModelStorePureHelpers(t *testing.T) {
 	// Default server budgets match 24 MiB constants.
-	srv := New(nil, discardLog{}, "acme")
+	srv := newServer(t, nil, discardLog{}, "acme")
 	if srv.allDomainsRestoreWorkBudget != 24<<20 || srv.allDomainsExportBudget != 24<<20 {
 		t.Errorf("default budgets = (%d, %d), want (%d, %d)",
 			srv.allDomainsRestoreWorkBudget, srv.allDomainsExportBudget, 24<<20, 24<<20)

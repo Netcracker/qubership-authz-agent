@@ -1228,3 +1228,71 @@ func TestNew_WarnsOnJWKSBearerTokenIssuer(t *testing.T) {
 		}
 	})
 }
+
+func acceptsMediaType(header, want string) bool {
+	for part := range strings.SplitSeq(header, ",") {
+		media, _, _ := strings.Cut(part, ";")
+		if strings.EqualFold(strings.TrimSpace(media), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRefresh_SendsAcceptForJWKSetAndJSON(t *testing.T) {
+	tests := []struct {
+		name      string
+		mediaType string
+	}{
+		{"server requires application/jwk-set+json", "application/jwk-set+json"},
+		{"server requires application/json", "application/json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := ecJWK(t, "k1", nil)
+			var gotAccept string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAccept = r.Header.Get("Accept")
+				if !acceptsMediaType(gotAccept, tt.mediaType) {
+					w.WriteHeader(http.StatusNotAcceptable)
+					return
+				}
+				w.Header().Set("Content-Type", tt.mediaType)
+				_, _ = w.Write([]byte(`{"keys":[` + string(key) + `]}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			provider := Provider{
+				ID:       IdentityProviderID,
+				Type:     Single,
+				Issuer:   srv.URL,
+				JWKSURI:  srv.URL + "/jwks",
+				Audience: Audience{Mode: Ignore},
+			}
+			set := mustNew(t, Config{Providers: []Provider{provider}}, testOptions())
+			if err := set.Refresh(t.Context()); err != nil {
+				t.Fatalf("Refresh() with Accept %q error = %v, want nil", gotAccept, err)
+			}
+			if !loaded(set, provider, "k1") {
+				t.Errorf("Lookup(%q) found nothing after Refresh() with Accept %q", "k1", gotAccept)
+			}
+		})
+	}
+}
+
+func TestNew_EnforcesCustomMaxRealmsOnReadinessRealms(t *testing.T) {
+	opts := testOptions()
+	opts.maxRealms = 2
+
+	okProvider := keycloakProvider()
+	okProvider.ReadinessRealms = []string{"r1", "r2", "r1"}
+	if _, err := New(Config{Providers: []Provider{okProvider}}, opts); err != nil {
+		t.Errorf("New(2 distinct realms, maxRealms=2) = %v, want nil", err)
+	}
+
+	tooMany := keycloakProvider()
+	tooMany.ReadinessRealms = []string{"r1", "r2", "r3"}
+	if _, err := New(Config{Providers: []Provider{tooMany}}, opts); err == nil || !strings.Contains(err.Error(), "3 distinct realms") {
+		t.Errorf("New(3 distinct realms, maxRealms=2) = %v, want error naming 3 distinct realms", err)
+	}
+}

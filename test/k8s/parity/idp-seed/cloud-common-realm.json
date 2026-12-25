@@ -3,6 +3,15 @@
   "enabled": true,
   "sslRequired": "none",
   "accessTokenLifespan": 900,
+  "roles": {
+    "realm": [
+      {
+        "name": "ROLE_M2M",
+        "composite": false,
+        "clientRole": false
+      }
+    ]
+  },
   "clients": [
     {
       "clientId": "parity-m2m",
@@ -28,6 +37,14 @@
           }
         }
       ]
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-parity-m2m",
+      "enabled": true,
+      "serviceAccountClientId": "parity-m2m",
+      "realmRoles": ["ROLE_M2M"]
     }
   ]
 }

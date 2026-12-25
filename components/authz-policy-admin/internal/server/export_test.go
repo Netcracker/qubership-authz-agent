@@ -137,7 +137,7 @@ func TestV3_AnswersOneCommittedState(t *testing.T) {
 	// runs the REPEATABLE READ rebuild with afterRevision attached.
 	before := request(t, writer, http.MethodGet, v3PolicySetsPath, "").Body.String()
 
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	reader := handlerFor(t, srv.PublicPort())
 
 	var once sync.Once

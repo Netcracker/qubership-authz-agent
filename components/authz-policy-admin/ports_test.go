@@ -33,7 +33,13 @@ import (
 
 // testSettings are settings whose default tenant differs from
 // tenant.DefaultName, so a test sees whether build passes it on.
-var testSettings = settings{publicPort: "18090", defaultTenant: "acme"}
+var testSettings = settings{publicPort: "18090", defaultTenantName: "acme"}
+
+func testBuild(t testing.TB, open server.Open, cfg settings, ready func() server.ReadyStatus) []port {
+	t.Helper()
+	dt := staticDefaultTenant(cfg.defaultTenantName)
+	return build(open, cfg, mainTestGuard(t, dt), dt, ready)
+}
 
 // apps is the application of each port of build, by the name of the port.
 type apps map[string]*fiber.App
@@ -71,7 +77,7 @@ func freshRegistry(t *testing.T) {
 func request(t *testing.T, app *fiber.App, method, path string, sent ...string) (int, string) {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(strings.Join(append(sent, "[]")[:1], "")))
-	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Authorization", mainTestAuthHeader())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
 	if err != nil {
@@ -85,11 +91,28 @@ func request(t *testing.T, app *fiber.App, method, path string, sent ...string) 
 	return resp.StatusCode, string(body)
 }
 
+// requestWithoutAuth sends a request without an Authorization header to app
+// and returns its status, WWW-Authenticate header, and body.
+func requestWithoutAuth(t *testing.T, app *fiber.App, method, path string) (int, string, string) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("%s %s (no auth): %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s (no auth): reading the body: %v", method, path, err)
+	}
+	return resp.StatusCode, resp.Header.Get("WWW-Authenticate"), string(body)
+}
+
 // The public port binds the port it is given and the internal port binds
 // 8181, the port the probes of the chart name, both on every interface.
 func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 	var got []string
-	for _, p := range build(nil, testSettings, func() bool { return true }) {
+	for _, p := range testBuild(t, nil, testSettings, readyStatus(true)) {
 		got = append(got, p.name+" "+p.addr)
 	}
 	if want := []string{"public 0.0.0.0:18090", "internal 0.0.0.0:8181"}; !slices.Equal(got, want) {
@@ -105,7 +128,7 @@ func TestBuild_BindsThePublicPortAndPort8181OnAllInterfaces(t *testing.T) {
 // that a path does not list to that path and requires 404 or 405 for supported
 // methods and 501 for unsupported methods.
 func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
-	ports := build(nil, testSettings, func() bool { return true })
+	ports := testBuild(t, nil, testSettings, readyStatus(true))
 	want := map[string][]string{
 		"public": {
 			"DELETE /access/v1/pip/delete/:name",
@@ -173,23 +196,26 @@ func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 
 // The public port answers the default tenant of the settings it is built with.
 func TestBuild_ThePublicPortServesTheDefaultTenantOfItsSettings(t *testing.T) {
-	public := appsOf(t, build(nil, testSettings, func() bool { return true }))["public"]
+	public := appsOf(t, testBuild(t, nil, testSettings, readyStatus(true)))["public"]
 	code, body := request(t, public, http.MethodGet, "/access/v1/technical/defaultTenant")
 	if code != http.StatusOK || body != "acme" {
 		t.Errorf("GET /access/v1/technical/defaultTenant on the public port = %d %q, want 200 %q", code, body, "acme")
 	}
 }
 
-// On every port, a request whose method and path no route of the port lists,
-// under /access/ or /template/, answers 404 or 405 for supported methods (or
-// 501 before routing for methods Fiber does not support) and changes no policy
-// or PIP. Besides the requests listed here, the test sends each of
-// [probedMethods] that no route of a path lists to that path. A route that a
-// later change adds to a port is therefore sent requests, not only compared
-// with the list.
+// Unauthenticated requests under /access/ on the public port answer 401 before
+// routing (including unknown paths and wrong methods), while /template/,
+// unlisted public paths, and internal-port requests bypass authentication.
+// Once authenticated on /access/, or unauthenticated elsewhere, a request whose
+// method and path no route of the port lists answers 404 or 405 for supported
+// methods (or 501 before routing for methods Fiber does not support) and
+// changes no policy or PIP. Besides the requests listed here, the test sends
+// each of [probedMethods] that no route of a path lists to that path. A route
+// that a later change adds to a port is therefore sent requests, not only
+// compared with the list.
 func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	records(t)
-	ports := build(containerDatabase(t).store, testSettings, func() bool { return true })
+	ports := testBuild(t, containerDatabase(t).store, testSettings, readyStatus(true))
 	built := appsOf(t, ports)
 	const (
 		policies = "/access/v1/simplifiedPolicies/domainPolicies/billing"
@@ -239,6 +265,35 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	// Every public-only distribution and version-discovery path must answer
 	// exactly 404 on the internal port (ADR-0108 R5).
 	internal := built["internal"]
+
+	// Unauthenticated requests under /access/ on the public port must be refused
+	// with 401 before routing (even for unknown paths or wrong methods), while
+	// /template/, unlisted public paths, and internal-port requests bypass auth.
+	for _, c := range []call{
+		{http.MethodGet, unknown},
+		{http.MethodPost, policies},
+	} {
+		code, wwwAuth, body := requestWithoutAuth(t, public, c.method, c.path)
+		if code != http.StatusUnauthorized || wwwAuth != "Bearer" || body != "" {
+			t.Errorf("unauthenticated %s %s on public port = (%d, WWW-Authenticate=%q, body=%q), want (401, \"Bearer\", \"\")",
+				c.method, c.path, code, wwwAuth, body)
+		}
+	}
+	for _, tc := range []struct {
+		portName string
+		app      *fiber.App
+		path     string
+	}{
+		{"public", public, template},
+		{"public", public, "/unlisted"},
+		{"internal", internal, unknown},
+		{"internal", internal, "/unlisted"},
+	} {
+		code, _, _ := requestWithoutAuth(t, tc.app, http.MethodGet, tc.path)
+		if code != http.StatusNotFound {
+			t.Errorf("unauthenticated GET %s on %s port = %d, want 404", tc.path, tc.portName, code)
+		}
+	}
 	for _, pubPath := range []string{
 		"/access/v3/config/obligations",
 		"/access/v3/config/polling",

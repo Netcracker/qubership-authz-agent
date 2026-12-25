@@ -3,13 +3,10 @@ PAAS_PLATFORM: "KUBERNETES"
 NAMESPACE: ''
 ARTIFACT_DESCRIPTOR_VERSION: ''
 TAG: ''
-# The stub's image without its tag, as the platform's charts name it; the
+# The service's image without its tag, as the platform's charts name it; the
 # image is IMAGE_REPOSITORY:TAG. The default is the component
-# qubership-authz-policy-admin that .github/docker-dev-config.json and
-# .qubership/docker.cfg both list, published by the docker action under the
-# repository's owner on GHCR. The name is qubership- plus the service, as the
-# platform names its images, with no authz-agent- prefix: the stub is a
-# service of its own.
+# qubership-authz-policy-admin listed in .github/docker-dev-config.json and
+# .qubership/docker.cfg.
 IMAGE_REPOSITORY: ghcr.io/netcracker/qubership-authz-policy-admin
 SERVICE_NAME: "authz-policy-admin"
 DEPLOYMENT_VERSION: ''
@@ -17,26 +14,24 @@ DEPLOYMENT_VERSION: ''
 # app.kubernetes.io/part-of label.
 APPLICATION_NAME: 'Platform-Core-Security'
 # Read-only root file system for the container, on Kubernetes; on OpenShift the
-# template leaves it writable, as the platform's charts do. Safe at any value:
-# the stub writes no file, and the base image's entrypoint rebuilds the CA
-# store only when it finds certificate files under /tmp/cert or the
-# service-account mount, neither of which this chart provides (the Pod mounts
-# no service-account token).
+# template leaves it writable, as the platform's charts do. The Deployment
+# mounts emptyDir volumes on the writable paths qubership-core-base's entrypoint
+# uses when rebuilding the system CA bundle (ADR-0106 R8).
 READONLY_CONTAINER_FILE_SYSTEM_ENABLED: true
 # The app.kubernetes.io/managed-by label of every object but the Pod template.
 # Cloud-Deployer overrides it (argocd installs set `argocd`).
 MANAGED_BY: "saasDeployer"
 # Injected by Cloud-Deployer to tie every object of one install session
-# together. Empty (default) → the label is not rendered.
+# together. Empty (default) -> the label is not rendered.
 DEPLOYMENT_SESSION_ID: ''
 
-# Service-mesh route registration (authz-agent-ADR-0073, ADR-0074).
+# Service-mesh route registration (ADR-0074, ADR-0111).
 #
-# Registers the stub's policy-upload API, `/access/v1/simplifiedPolicies`, on
-# the internal gateway. The CR is a `core.netcracker.com/v1` `Mesh` object
-# handled by core-operator. That surface has no authentication, and in a
-# namespace where another service registers the same prefix the two routes
-# conflict.
+# Registers `/access/v1/simplifiedPolicies` on the internal gateway through a
+# `core.netcracker.com/v1` `Mesh` CR handled by core-operator. Every request
+# under `/access/` requires a verified Bearer JWT with an allowed role
+# (ADR-0111). In a namespace where another service registers the same prefix,
+# set MESH_ROUTES_ENABLED to false to avoid a route conflict.
 #
 # Set to false on a cluster without core-operator (a plain kubeadm or kind
 # cluster has no `meshes.core.netcracker.com` CRD, and `helm install` fails on
@@ -49,90 +44,144 @@ MESH_ROUTES_ENABLED: true
 IMAGE_PULL_POLICY: IfNotPresent
 
 # Root log level of the platform logger, passed to the container as LOG_LEVEL.
+# Mandatory refusal, audit, CEF, and auth diagnostics still emit regardless of
+# LOG_LEVEL.
 LOG_LEVEL: info
-
-# The stub serves the v3 config API from policies uploaded over its own
-# control surface, and the agent pulls them from this chart's Service:
-# set the agent's AUTHZ_PAP_CLIENT_SOURCE_URL to http://authz-policy-admin:18090
-# with the defaults of this chart (the Service is named SERVICE_NAME). Policies
-# are loaded at runtime and stored in the stub's database:
-#
-#   kubectl port-forward svc/authz-policy-admin 18090:18090
-#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPolicies/SALES -H 'Content-Type: application/json' -d @policies.json
-#   curl -X PUT localhost:18090/access/v1/simplifiedPolicies/domainPIPs/SALES     -H 'Content-Type: application/json' -d @pips.json
-#
-# The stub keeps the policies and PIPs of each domain apart, and its v3 export
-# is the union of every domain. With MESH_ROUTES_ENABLED the same paths are
-# reachable through the internal gateway, so a CI job needs no port-forward.
-# The agent picks a change up within its AUTHZ_PAP_CLIENT_PULL_INTERVAL (30
-# seconds by default).
-#
-# NOT for production. The control surface has no authentication, so any
-# workload that can reach the Service, or the internal gateway with
-# MESH_ROUTES_ENABLED, can replace the authorization policy set of every agent
-# pulling from it. Install this chart in development and test namespaces only.
 
 # HTTP port, used for the container port and the Service port. 18090 matches
 # the test stacks and every documented curl. 8181 is refused: the internal
 # port of the probes and metrics takes it.
+#
+# Note on multi-tenant consumers: authz-agent currently merges all tenants into
+# one policy document rather than isolating per-tenant snapshots. While running
+# the current agent, restrict writes to a single tenant (via single-tenant IdP
+# claims and AUTHZ_POLICY_MANAGER_ROLES operational controls).
 AUTHZ_POLICY_ADMIN_PORT: 18090
 
-# The name of the default tenant, the tenant of a request that names none;
-# empty means default. The stub uses the name as given as the key of the policy
-# data of the tenant: 1 to 128 bytes of UTF-8 text without control characters.
-# Only the stub reads this value: authz-agent does not take a default tenant
-# from its configuration yet.
+# Name of the default tenant, used when an M2M caller omits both tenant_id and
+# Tenant; empty means "default". When AUTHZ_TENANT_MANAGER_URL is non-empty,
+# must match ^[A-Za-z0-9._-]{1,128}$ and is translated via tenant-manager;
+# otherwise used verbatim (1 to 128 bytes of UTF-8 without control characters).
+# Setting a name that tenant-manager does not know keeps /ready at 503.
 AUTHZ_DEFAULT_TENANT: ""
 
-# The database (authz-agent-ADR-0109). The stub keeps everything it stores in
-# a PostgreSQL database that it reaches through the DBaaS client, which reads
-# the connection properties from a Secret mounted under
-# /etc/secrets/dbaas-secrets. No value of this chart holds a database address,
-# user, or password.
+# Base HTTP or HTTPS URL of tenant-manager for default-tenant translation
+# (ADR-0093, ADR-0111 R5). Set to "" only in environments without
+# tenant-manager where AUTHZ_DEFAULT_TENANT is used verbatim. An unreachable
+# tenant-manager keeps /ready at 503 and returns 503 on requests needing the
+# default tenant.
+AUTHZ_TENANT_MANAGER_URL: "http://tenant-manager:8080"
+
+# Realm role that grants a user token carrying a valid tenant-id claim
+# tenant-administrator access on its own tenant (matched byte for byte;
+# ADR-0111 R6). Change when the IdP uses a different tenant-admin role name; a
+# mismatched role name refuses tenant-admin users with 403 CALLER_NOT_ALLOWED.
+AUTHZ_TENANT_ADMIN_ROLE: "ROLE_TENANT-ADMIN"
+
+# Comma-separated roles that grant M2M callers policy-manager access
+# (realm roles for identity-provider tokens; ROLE_<serviceAccount> for
+# Kubernetes tokens; ADR-0111 R7). Empty by default so no M2M caller has
+# policy-manager write access until explicitly configured; omitting a writer's
+# role refuses its writes with 403 CALLER_NOT_ALLOWED.
+AUTHZ_POLICY_MANAGER_ROLES: ""
+
+# Outbound M2M token mode for tenant-manager calls when
+# AUTHZ_TENANT_MANAGER_URL is non-empty (ADR-0096, ADR-0111 R5): legacy,
+# hybrid, or k8s. Ignored when AUTHZ_TENANT_MANAGER_URL is empty.
+# In legacy mode, the Secret <SERVICE_NAME>-client-credentials must exist in
+# the namespace or the Pod stays in ContainerCreating.
+M2M_AUTH_MODE: "legacy"
+
+# Explicit OAuth2 client-credentials token endpoint when
+# AUTHZ_TENANT_MANAGER_URL is non-empty and M2M_AUTH_MODE is legacy. Empty
+# derives <IDENTITY_PROVIDER_URL>/auth/realms/cloud-common/protocol/openid-connect/token
+# (ADR-0096 R19). Override when the token endpoint lives at a different URL;
+# an unreachable endpoint keeps /ready at 503.
+AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL: ""
+
+# Lead time in seconds before expiry to refresh client-credentials tokens in
+# legacy mode (0 to 9223372036; ADR-0096 R20). Renewal never runs earlier than
+# half the token lifetime and never sooner than 1 second, so values above half
+# the token lifetime clamp to half the lifetime.
+AUTHZ_CLIENT_CREDENTIALS_RENEW_BEFORE_SECONDS: 60
+
+# Trusted JWT provider configuration (ADR-0104, ADR-0105).
+#
+# Base HTTP or HTTPS URL of the platform identity provider without a realm
+# path. Used to derive identity-provider issuerTemplate and jwksUri when their
+# overrides below are empty, and to derive the legacy token endpoint when
+# AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL is empty. A wrong URL keeps /ready at 503
+# on readinessRealms or rejects tokens with TOKEN_ISSUER_UNKNOWN.
+IDENTITY_PROVIDER_URL: "http://identity-provider:8080"
+
+# Override for identity-provider issuerTemplate containing {realm} as one whole
+# path segment (ADR-0105 R3). Set when tokens carry a public gateway issuer
+# distinct from IDENTITY_PROVIDER_URL; a mismatch causes 401
+# TOKEN_ISSUER_UNKNOWN.
+AUTHZ_PROVIDERS_IDENTITY_PROVIDER_ISSUER_TEMPLATE: ""
+
+# Override for identity-provider jwksUri (http or https URL containing {realm}
+# as one whole path segment; ADR-0105 R3). Set when JWKS are fetched from an
+# address other than IDENTITY_PROVIDER_URL; an unreachable address keeps /ready
+# at 503 or causes 503 TOKEN_KEYS_UNAVAILABLE.
+AUTHZ_PROVIDERS_IDENTITY_PROVIDER_JWKS_URI: ""
+
+# Realms whose JWKS must load before /ready reports 200 (ADR-0105 R16). Replace
+# if M2M tokens come from another realm, or set to [] to skip realm readiness
+# gating; naming a non-existent realm keeps /ready at 503 indefinitely.
+AUTHZ_PROVIDERS_IDENTITY_PROVIDER_READINESS_REALMS:
+  - cloud-common
+
+# Expected iss claim of Kubernetes ServiceAccount tokens (ADR-0105 R5). Set to
+# the cluster's OIDC issuer on managed clusters or non-default cluster domains;
+# a mismatch rejects Kubernetes tokens with 401 TOKEN_ISSUER_UNKNOWN.
+AUTHZ_PROVIDERS_KUBERNETES_ISSUER: "https://kubernetes.default.svc.cluster.local"
+
+# HTTPS JWKS endpoint for Kubernetes ServiceAccount tokens (ADR-0105 R5).
+# Override when the API server keys live at another HTTPS URL; an external host
+# combined with AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED=true stops container
+# startup (ADR-0104 R28).
+AUTHZ_PROVIDERS_KUBERNETES_JWKS_URI: "https://kubernetes.default.svc/openid/v1/jwks"
+
+# Mount a projected API-server ServiceAccount token at
+# /var/run/secrets/tokens/apiserver/token for fetching Kubernetes JWKS
+# (ADR-0105 R6). Set to false only when the cluster serves JWKS anonymously or
+# from an external HTTPS URL; setting false on a cluster that requires auth for
+# JWKS keeps /ready at 503 on "kubernetes".
+AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED: true
+
+# Optional Secret holding private CA PEM certificates projected into /tmp/cert
+# alongside kube-root-ca.crt (ADR-0106 R2, R4, R7). Set when HTTPS targets
+# (Keycloak, tenant-manager, or custom JWKS) use a private CA; naming a Secret
+# that does not exist in the namespace keeps the Pod in ContainerCreating.
+SSL_SECRET: ""
+
+# MD5 digest of the SSL_SECRET bundle injected by Cloud-Deployer so Pod
+# templates roll when the CA bundle rotates (ADR-0106 R7).
+CERTIFICATE_BUNDLE_MD5SUM: ""
+
+# The database (ADR-0109). authz-policy-admin keeps everything it stores in a
+# PostgreSQL database reached through the DBaaS client from a Secret mounted
+# under /etc/secrets/dbaas-secrets. No value of this chart holds a database
+# address, user, or password.
 #
 # By default the chart creates an InternalDatabase and a DatabaseSecretClaim,
 # and the DBaaS Operator writes the Secret
-# <SERVICE_NAME>-postgresql-service-default-credentials. helm install then
-# needs the DBaaS Operator on the cluster, and fails on the unknown kinds
-# without it.
+# <SERVICE_NAME>-postgresql-service-default-credentials.
 #
-# The name of an existing Secret to mount instead. Where it is set, the chart
-# creates no DBaaS object. The Secret has the keys of a Secret the DBaaS Operator writes:
-# metadata.json with the classifier (microserviceName SERVICE_NAME, namespace
-# the namespace of the release, scope service) and type postgresql, and
-# connectionProperties.json with url, username, password, and role.
+# Name of an existing Secret to mount instead; where set, the chart creates no
+# DBaaS object.
 AUTHZ_POLICY_ADMIN_DATABASE_SECRET: ''
-# The address of the DBaaS aggregator, a platform parameter that the deployer
-# passes to every chart. The chart reads the namespace of the DBaaS Operator
-# from its host, http://<aggregator>.<namespace>:<port>, and fails without it
-# unless AUTHZ_POLICY_ADMIN_DATABASE_SECRET is set.
+# Address of the DBaaS aggregator, passed by the deployer. The chart reads the
+# namespace of the DBaaS Operator from its host and fails without it unless
+# AUTHZ_POLICY_ADMIN_DATABASE_SECRET is set.
 API_DBAAS_ADDRESS: ''
 
 # CPU_REQUEST, CPU_LIMIT, MEMORY_REQUEST and MEMORY_LIMIT are set per
 # environment by the resource profiles and have no default here. The schema
-# requires all four, so an install without a profile stops at validation. The
-# deployer's PROFILE parameter selects one of `resource-profiles/` (dev, dev-ha,
-# prod, prod-nonha); by hand, pass the file with `-f`. The stub serves a few
-# megabytes of JSON, so its profiles do not follow the agent's sizing.
+# requires all four, so an install without a profile stops at validation.
 
-# Autoscaling is set per environment by the resource profiles: REPLICAS and the
-# HPA_* keys have no default here. REPLICAS is the number of Pods an install
-# starts with, and the Deployment runs one Pod where it is not set. The
-# HorizontalPodAutoscaler is rendered on every install; with HPA_ENABLED unset
-# or false, it carries selectPolicy Disabled in both directions and never
-# scales. It follows the platform's template, as the authz-agent chart renders
-# it, with two differences: an explicit
-# HPA_SCALING_DOWN_STABILIZATION_WINDOW_SECONDS of 0 stays 0, where the
-# platform's template renders 300, and a CPU_REQUEST of 0 leaves the target
-# below unconverted.
-# HPA_AVG_CPU_UTILIZATION_TARGET_PERCENT is a percentage of CPU_LIMIT, which the
-# template converts into the percentage of CPU_REQUEST the autoscaler compares
-# against: 75 with the dev sizing renders as 150. With HPA_ENABLED true,
-# CPU_REQUEST must be above 0, and CPU_REQUEST and CPU_LIMIT are written in
-# cores, such as 0.5, or in millicores, such as 500m.
-
-# The stub writes no file; the container's own ephemeral storage holds only
-# the writable layer and the logs, so a small allowance is enough, and the
-# limit keeps a runaway log from filling the node.
+# Container ephemeral storage bounds; logs and writable emptyDir volumes for CA
+# trust rebuilds stay small.
 AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST: 64Mi
 AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT: 256Mi

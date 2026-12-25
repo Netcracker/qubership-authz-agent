@@ -1,0 +1,12 @@
+{
+  "providers": {
+    "identity-provider": {
+      "type": "single",
+      "issuer": "http://keycloak:8080/realms/svt-test",
+      "jwksUri": "http://keycloak:8080/realms/svt-test/protocol/openid-connect/certs",
+      "audience": {
+        "mode": "ignore"
+      }
+    }
+  }
+}

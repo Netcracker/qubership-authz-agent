@@ -34,7 +34,7 @@ import (
 func request(t *testing.T, mux http.Handler, method, path, body string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Authorization", testAuthHeader())
 	if method == http.MethodPut || ((method == http.MethodPost || method == http.MethodPatch) && body != "") {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -138,8 +138,9 @@ func TestSimplifiedRoutes_KeepEachTenantApart(t *testing.T) {
 }
 
 // The query parameter tenant_id selects the tenant where it is not empty,
-// then the header Tenant, then the default tenant. Only the selected value is
-// checked, and a value refused names where it came from.
+// then the header Tenant, then the default tenant. Both non-empty selectors
+// are validated against OpenAPI tenant syntax (ADR-0111 R3), and a value
+// refused names where it came from.
 func TestSimplifiedRoutes_SelectTheTenantOfTheRequest(t *testing.T) {
 	mux := newTestServer(t)
 	for _, tenant := range []string{"q", "h", "acme"} {
@@ -159,7 +160,7 @@ func TestSimplifiedRoutes_SelectTheTenantOfTheRequest(t *testing.T) {
 		{"the parameter before the header", "?tenant_id=q", "h", "q", ""},
 		{"the header where the parameter is empty", "?tenant_id=", "h", "h", ""},
 		{"the default tenant where neither is set", "", "", "acme", ""},
-		{"a header that is not checked when the parameter selects", "?tenant_id=q", long, "q", ""},
+		{"an invalid header is still refused when the parameter is valid", "?tenant_id=q", long, "", "the header Tenant is longer than 128 bytes"},
 		{"a parameter of 129 bytes", "?tenant_id=" + long, "", "", "the query parameter tenant_id is longer than 128 bytes"},
 		{"a header of 129 bytes", "", long, "", "the header Tenant is longer than 128 bytes"},
 		{"a parameter that is not UTF-8", "?tenant_id=%FF", "", "", "the query parameter tenant_id is not valid UTF-8"},
@@ -613,8 +614,8 @@ func TestSimplifiedRoutes_AcceptUTF8DomainsAndRefuseInvalidOnes(t *testing.T) {
 		}
 	}
 	// A malformed percent escape cannot be built with httptest.NewRequest; send it on the wire.
-	resp, body := exchange(t, serve(t, context.Background(), New(nil, discardLog{}, "acme").PublicPort(), discardLog{}),
-		http.MethodGet, writeString("GET "+policiesPath+"bad%ZZname HTTP/1.1\r\nHost: authz-policy-admin.test\r\n\r\n"))
+	resp, body := exchange(t, serve(t, context.Background(), newServer(t, nil, discardLog{}, "acme").PublicPort(), discardLog{}),
+		http.MethodGet, writeString("GET "+policiesPath+"bad%ZZname HTTP/1.1\r\nHost: authz-policy-admin.test\r\nAuthorization: "+testAuthHeader()+"\r\n\r\n"))
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("GET policies bad%%ZZname = %d %s, want 400", resp.StatusCode, body)
 	}

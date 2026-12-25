@@ -181,7 +181,7 @@ for row in "dev:700Mi:1:1:9999:85:off" "dev-ha:700Mi:2:2:5:85:on" "prod:13Gi:2:2
     fail "the ${profile} profile does not render: ${rendered}"
     continue
   fi
-  if [[ "${rendered}" == *"memory: '${mem_limit}'"* ]]; then
+  if [[ "${rendered}" == *"memory: '${mem_limit}'"* || "${rendered}" == *"memory: \"${mem_limit}\""* ]]; then
     pass "the ${profile} profile sizes the agent container (memory limit ${mem_limit})"
   else
     fail "the ${profile} profile does not set the memory limit ${mem_limit}; the render has: $(grep -E '^ +memory: ' <<<"${rendered}" | tr -d ' ' | paste -sd, - || true)"
@@ -238,7 +238,7 @@ for row in "dev:128Mi:1:1:9999:150:off" "dev-ha:128Mi:2:2:5:150:on" "prod:512Mi:
     fail "the stub's ${profile} profile does not render: $(head -3 <<<"${rendered}")"
     continue
   fi
-  if [[ "${rendered}" == *"memory: '${mem_limit}'"* ]]; then
+  if [[ "${rendered}" == *"memory: '${mem_limit}'"* || "${rendered}" == *"memory: \"${mem_limit}\""* ]]; then
     pass "the stub's ${profile} profile sizes its container (memory limit ${mem_limit})"
   else
     fail "the stub's ${profile} profile does not set the memory limit ${mem_limit}; the render has: $(grep -E '^ +memory: ' <<<"${rendered}" | tr -d ' ' | paste -sd, - || true)"
@@ -488,13 +488,13 @@ for row in "${CHART_DIR}:ghcr.io/netcracker/qubership-authz-agent" "${STUB_CHART
   repository="${row#*:}"
   name="$(basename "${chart}")"
   default_image="$(field "$(helm template t "${chart}" -f "${SIZING}" --show-only templates/deployment.yaml 2>&1 || true)" image:)"
-  if [[ "${default_image}" == "'${repository}:'" ]]; then
+  if [[ "${default_image}" == "'${repository}:'" || "${default_image}" == "\"${repository}:\"" ]]; then
     pass "${name}: the image repository defaults to ${repository}"
   else
     fail "${name}: expected the default image '${repository}:', got ${default_image}"
   fi
   got_image="$(field "$(helm template t "${chart}" -f "${SIZING}" --set IMAGE_REPOSITORY=reg/img --set TAG=1.2.3 --show-only templates/deployment.yaml 2>&1 || true)" image:)"
-  if [[ "${got_image}" == "'reg/img:1.2.3'" ]]; then
+  if [[ "${got_image}" == "'reg/img:1.2.3'" || "${got_image}" == "\"reg/img:1.2.3\"" ]]; then
     pass "${name}: the image is IMAGE_REPOSITORY:TAG"
   else
     fail "${name}: expected image 'reg/img:1.2.3', got ${got_image}"
@@ -756,9 +756,9 @@ fi
 stub_manifests="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" 2>&1 || true)"
 stub_deployment="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --show-only templates/deployment.yaml 2>&1 || true)"
 stub_summary="kinds=$(kinds_of "${stub_manifests}") replicas=$(field "${stub_deployment}" replicas:) strategy=$(field "${stub_deployment}" type:) route=$(grep -c 'prefix: /access/v1/simplifiedPolicies' <<<"${stub_manifests}" || true)"
-stub_expected="kinds=kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Mesh,kind:Service replicas=1 strategy=RollingUpdate route=1"
+stub_expected="kinds=kind:ConfigMap,kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Mesh,kind:Service,kind:ServiceAccount replicas=1 strategy=RollingUpdate route=1"
 if [[ "${stub_summary}" == "${stub_expected}" ]]; then
-  pass "the stub chart renders its database, Deployment, autoscaler, Service and mesh route, one Pod under RollingUpdate (${stub_summary})"
+  pass "the stub chart renders its database, providers ConfigMap, ServiceAccount, Deployment, autoscaler, Service and mesh route, one Pod under RollingUpdate (${stub_summary})"
 else
   fail "the stub chart renders ${stub_summary}, expected ${stub_expected}"
 fi
@@ -774,8 +774,8 @@ for row in "3:3" "0:0"; do
   fi
 done
 
-for named in "name: 'authz-policy-admin'" "name: 'authz-policy-admin-postgresql-service-db'" "name: 'authz-policy-admin-postgresql-service-default-claim'" "secretName: 'authz-policy-admin-postgresql-service-default-credentials'" "endpoint: 'http://authz-policy-admin:18090'"; do
-  if [[ "${stub_manifests}" == *"${named}"* ]]; then
+for named in "name: [\"']authz-policy-admin[\"']" "name: [\"']authz-policy-admin-providers[\"']" "name: [\"']authz-policy-admin-postgresql-service-db[\"']" "name: [\"']authz-policy-admin-postgresql-service-default-claim[\"']" "secretName: [\"']authz-policy-admin-postgresql-service-default-credentials[\"']" "endpoint: [\"']http://authz-policy-admin:18090[\"']"; do
+  if grep -qE "${named}" <<<"${stub_manifests}"; then
     pass "the stub chart names its objects after its own service name (${named})"
   else
     fail "the stub chart does not render ${named}"
@@ -784,16 +784,16 @@ done
 
 
 stub_no_mesh_kinds="$(kinds_of "$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=false 2>&1 || true)")"
-if [[ "${stub_no_mesh_kinds}" == "kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Service" ]]; then
+if [[ "${stub_no_mesh_kinds}" == "kind:ConfigMap,kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Service,kind:ServiceAccount" ]]; then
   pass "the stub chart drops the mesh route, and only it, with MESH_ROUTES_ENABLED false"
 else
-  fail "the stub chart renders ${stub_no_mesh_kinds} with MESH_ROUTES_ENABLED false, expected kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Service"
+  fail "the stub chart renders ${stub_no_mesh_kinds} with MESH_ROUTES_ENABLED false, expected kind:ConfigMap,kind:DatabaseSecretClaim,kind:Deployment,kind:HorizontalPodAutoscaler,kind:InternalDatabase,kind:Service,kind:ServiceAccount"
 fi
 
 # Probed with values no profile carries, as for the agent.
 stub_sized="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set CPU_REQUEST=123m --set CPU_LIMIT=456m --set MEMORY_REQUEST=111Mi --set MEMORY_LIMIT=999Mi \
   --set AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_REQUEST=11Mi --set AUTHZ_POLICY_ADMIN_EPHEMERAL_STORAGE_LIMIT=22Mi 2>&1 || true)"
-for line in "cpu: '123m'" "cpu: '456m'" "memory: '111Mi'" "memory: '999Mi'" "ephemeral-storage: '11Mi'" "ephemeral-storage: '22Mi'"; do
+for line in 'cpu: "123m"' 'cpu: "456m"' 'memory: "111Mi"' 'memory: "999Mi"' 'ephemeral-storage: "11Mi"' 'ephemeral-storage: "22Mi"'; do
   if [[ "${stub_sized}" == *"${line}"* ]]; then
     pass "the stub chart sizes its container from its keys (${line})"
   else
@@ -1006,14 +1006,23 @@ else
   fail "by default the stub chart must render one AUTHZ_DEFAULT_TENANT entry, empty; entries: ${entries}, value: '$(env_value_of "${STUB_CHART_DIR}" AUTHZ_DEFAULT_TENANT)'"
 fi
 # The second name is the Cyrillic word for tenant, written as its UTF-8 bytes.
+# With AUTHZ_TENANT_MANAGER_URL empty, UTF-8 names up to 128 bytes pass; when
+# AUTHZ_TENANT_MANAGER_URL is non-empty, non-ASCII names are refused at render.
 for name in acme "$(printf '\321\202\320\265\320\275\320\260\320\275\321\202')" "$(printf 'a%.0s' {1..128})"; do
-  got="$(env_value_of "${STUB_CHART_DIR}" AUTHZ_DEFAULT_TENANT --set-string "AUTHZ_DEFAULT_TENANT=${name}")"
+  got="$(env_value_of "${STUB_CHART_DIR}" AUTHZ_DEFAULT_TENANT --set AUTHZ_TENANT_MANAGER_URL= --set-string "AUTHZ_DEFAULT_TENANT=${name}")"
   if [[ "${got}" == "${name}" ]]; then
-    pass "the stub chart passes AUTHZ_DEFAULT_TENANT=${name:0:16} as it is set"
+    pass "the stub chart passes AUTHZ_DEFAULT_TENANT=${name:0:16} as it is set with translation disabled"
   else
-    fail "the stub chart renders AUTHZ_DEFAULT_TENANT=${name:0:16} as '${got}'"
+    fail "the stub chart renders AUTHZ_DEFAULT_TENANT=${name:0:16} as '${got}' with translation disabled"
   fi
 done
+if cyrillic_tm="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set-string "AUTHZ_DEFAULT_TENANT=$(printf '\321\202\320\265\320\275\320\260\320\275\321\202')" 2>&1)"; then
+  fail "the stub chart must refuse Cyrillic AUTHZ_DEFAULT_TENANT when AUTHZ_TENANT_MANAGER_URL is non-empty"
+elif [[ "${cyrillic_tm}" == *"AUTHZ_DEFAULT_TENANT"* ]]; then
+  pass "the stub chart refuses Cyrillic AUTHZ_DEFAULT_TENANT when AUTHZ_TENANT_MANAGER_URL is non-empty"
+else
+  fail "the stub chart refused Cyrillic AUTHZ_DEFAULT_TENANT for another reason: $(head -3 <<<"${cyrillic_tm}")"
+fi
 printf 'AUTHZ_DEFAULT_TENANT: null\n' >"${tenant_values}"
 entries="$(stub_tenant_entries -f "${tenant_values}")"
 if [[ "${entries}" == "0" ]]; then
@@ -1035,7 +1044,7 @@ while IFS='|' read -r value label keyword; do
 done <<EOF
 "ac\nme"|with a line break|does not match pattern
 "ac\u0085me"|with the control character U+0085|does not match pattern
-5|that is a number|want string
+5|that is a number|string
 "$(printf 'a%.0s' {1..129})"|of 129 characters|maxLength
 EOF
 rm -f "${tenant_values}"
@@ -1070,7 +1079,7 @@ database_wiring_of() {
     block_of "${deployment}" '^            - name: database$' | grep -E 'mountPath:|readOnly:' || true
     block_of "${deployment}" '^            - name: MICROSERVICE_NAME$' | grep 'value:' || true
     block_of "${deployment}" '^            - name: MICROSERVICE_NAMESPACE$' | grep 'fieldPath:' || true
-  } | tr -d " '" | paste -sd, -
+  } | tr -d " '\"" | paste -sd, -
 }
 
 # The claim asks for the Secret the Pod mounts, with mode 0444 (292), since the
@@ -1115,10 +1124,10 @@ for address in kept cleared; do
   existing="$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set "API_DBAAS_ADDRESS=${address_value}" --set AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x 2>&1 || true)"
   if [[ "${address}" == kept ]]; then existing_kept="${existing}"; else existing_cleared="${existing}"; fi
   existing_wiring="$(database_wiring_of "$(helm template t "${STUB_CHART_DIR}" -n ns1 -f "${SIZING}" --set "API_DBAAS_ADDRESS=${address_value}" --set AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x --show-only templates/deployment.yaml 2>&1 || true)")"
-  if [[ "$(kinds_of "${existing}")" == "kind:Deployment,kind:HorizontalPodAutoscaler,kind:Mesh,kind:Service" && "${existing_wiring}" == "${expected_existing}" ]]; then
+  if [[ "$(kinds_of "${existing}")" == "kind:ConfigMap,kind:Deployment,kind:HorizontalPodAutoscaler,kind:Mesh,kind:Service,kind:ServiceAccount" && "${existing_wiring}" == "${expected_existing}" ]]; then
     pass "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET the stub mounts that Secret readable by all and renders no DBaaS object (DBaaS address ${address})"
   else
-    fail "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x and the DBaaS address ${address} the stub renders kinds '$(kinds_of "${existing}")' and '${existing_wiring}', expected kind:Deployment,kind:HorizontalPodAutoscaler,kind:Mesh,kind:Service and ${expected_existing}; the render begins: $(head -2 <<<"${existing}" | paste -sd ' ' -)"
+    fail "with AUTHZ_POLICY_ADMIN_DATABASE_SECRET=pg-x and the DBaaS address ${address} the stub renders kinds '$(kinds_of "${existing}")' and '${existing_wiring}', expected kind:ConfigMap,kind:Deployment,kind:HorizontalPodAutoscaler,kind:Mesh,kind:Service,kind:ServiceAccount and ${expected_existing}; the render begins: $(head -2 <<<"${existing}" | paste -sd ' ' -)"
   fi
 done
 
@@ -1156,6 +1165,123 @@ for render_name in default kept cleared; do
   fi
 done
 
+# ── Authentication, providers, CA trust, and M2M wiring (ADR-0111) ───────
+if [[ "${stub_deployment}" == *'serviceAccountName: "authz-policy-admin"'* && "${stub_deployment}" == *'checksum/providers:'* ]]; then
+  pass "authz-policy-admin Deployment sets serviceAccountName and checksum/providers annotation"
+else
+  fail "authz-policy-admin Deployment missing serviceAccountName or checksum/providers annotation"
+fi
+checksum_default="$(field "${stub_deployment}" 'checksum/providers:')"
+checksum_override="$(field "$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set AUTHZ_PROVIDERS_KUBERNETES_ISSUER=https://custom.issuer --show-only templates/deployment.yaml 2>&1 || true)" 'checksum/providers:')"
+if [[ -n "${checksum_default}" && "${checksum_default}" != "${checksum_override}" ]]; then
+  pass "checksum/providers changes when a provider value changes"
+else
+  fail "checksum/providers did not change (${checksum_default} vs ${checksum_override})"
+fi
+
+# /tmp/cert with kube-root-ca.crt renders on both KUBERNETES and OPENSHIFT;
+# SSL_SECRET adds a required secret source and CERTIFICATE_BUNDLE_<SSL_SECRET>_MD5SUM.
+for plat in KUBERNETES OPENSHIFT; do
+  ca_dep="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set PAAS_PLATFORM="${plat}" --set SSL_SECRET=defaultsslcertificate --set CERTIFICATE_BUNDLE_MD5SUM=abc123 --show-only templates/deployment.yaml 2>&1 || true)"
+  if [[ "${ca_dep}" == *'CERTIFICATE_BUNDLE_defaultsslcertificate_MD5SUM'* && "${ca_dep}" == *'value: "abc123"'* ]] && awk '
+    function check_mount() {
+      if (in_mount && mp == "/tmp/cert" && mname == "ca-certificates" && mro) mount_ok=1
+      in_mount=0; mname=""; mp=""; mro=0
+    }
+    /^      volumes:/ { check_mount(); in_vm=0; section="vols"; next }
+    /^      containers:/ { check_mount(); in_vm=0; section="cont"; next }
+    section=="vols" && /^        - name: / {
+      vname=$3; gsub(/"/, "", vname)
+      in_ca = (vname == "ca-certificates")
+      src_idx=0; in_secret=0; in_cm=0
+      next
+    }
+    section=="vols" && in_ca && /^            defaultMode: 292$/ {
+      ca_mode_ok=1; next
+    }
+    section=="vols" && in_ca && /^              - secret:/ {
+      src_idx++; sec_idx=src_idx; in_secret=1; in_cm=0; next
+    }
+    section=="vols" && in_ca && /^              - configMap:/ {
+      src_idx++; cm_idx=src_idx; in_cm=1; in_secret=0; next
+    }
+    section=="vols" && in_ca && in_secret && /^                  name: / {
+      val=$2; gsub(/"/, "", val)
+      if (val == "defaultsslcertificate") sec_name_ok=1
+      next
+    }
+    section=="vols" && in_ca && in_secret && /^                  optional: true$/ {
+      sec_opt_true=1; next
+    }
+    section=="vols" && in_ca && in_cm && /^                  name: / {
+      val=$2; gsub(/"/, "", val)
+      if (val == "kube-root-ca.crt") cm_name_ok=1
+      next
+    }
+    section=="vols" && in_ca && in_cm && /^                  optional: true$/ {
+      cm_opt_true=1; next
+    }
+    section=="vols" && in_ca && in_cm && /^                    - key: ca\.crt$/ { cm_key_ok=1; next }
+    section=="vols" && in_ca && in_cm && /^                      path: kube-root-ca\.crt$/ { cm_path_ok=1; next }
+    section=="cont" && /^          volumeMounts:/ { check_mount(); in_vm=1; next }
+    section=="cont" && in_vm && !/^            / { check_mount(); in_vm=0; next }
+    section=="cont" && in_vm && /^            - name: / { check_mount(); in_mount=1; mname=$3; gsub(/"/, "", mname); next }
+    section=="cont" && in_mount && /^              readOnly: true$/ { mro=1; next }
+    section=="cont" && in_mount && /^              mountPath: / { mp=$2; gsub(/"/, "", mp); next }
+    END {
+      check_mount()
+      ok = (mount_ok && ca_mode_ok && sec_name_ok && !sec_opt_true && cm_name_ok && !cm_opt_true && cm_key_ok && cm_path_ok && sec_idx == 1 && cm_idx == 2)
+      exit (ok ? 0 : 1)
+    }
+  ' <<<"${ca_dep}"; then
+    pass "authz-policy-admin mounts /tmp/cert with SSL_SECRET and kube-root-ca.crt on ${plat}"
+  else
+    fail "authz-policy-admin CA trust mount or env missing on ${plat}"
+  fi
+done
+for wpath in /tmp /etc/env /app/nss /app/ncdiag /etc/ssl/certs /usr/local/share/ca-certificates; do
+  if awk -v target="${wpath}" '
+    function check_mount() {
+      if (in_mount && mp == target && !mro && emptydir[mname]) found=1
+      in_mount=0; mname=""; mp=""; mro=0
+    }
+    /^      volumes:/ { check_mount(); in_vm=0; section="vols"; next }
+    /^      containers:/ { check_mount(); in_vm=0; section="cont"; next }
+    section=="vols" && /^        - name: / { vname=$3; gsub(/"/, "", vname); next }
+    section=="vols" && /^          emptyDir:/ { emptydir[vname]=1; next }
+    section=="cont" && /^          volumeMounts:/ { check_mount(); in_vm=1; next }
+    section=="cont" && in_vm && !/^            / { check_mount(); in_vm=0; next }
+    section=="cont" && in_vm && /^            - name: / { check_mount(); in_mount=1; mname=$3; gsub(/"/, "", mname); next }
+    section=="cont" && in_mount && /^              readOnly: true$/ { mro=1; next }
+    section=="cont" && in_mount && /^              mountPath: / { mp=$2; gsub(/"/, "", mp); next }
+    END { check_mount(); exit (found ? 0 : 1) }
+  ' <<<"${stub_deployment}"; then
+    pass "authz-policy-admin mounts writable emptyDir at ${wpath}"
+  else
+    fail "authz-policy-admin missing writable emptyDir mount at ${wpath}"
+  fi
+done
+
+# Conditional M2M mounts and env vars.
+tm_disabled_dep="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set AUTHZ_TENANT_MANAGER_URL= --show-only templates/deployment.yaml 2>&1 || true)"
+if [[ "${tm_disabled_dep}" != *"M2M_AUTH_MODE"* && "${tm_disabled_dep}" != *"client-credentials"* && "${tm_disabled_dep}" != *"netcracker/token"* ]]; then
+  pass "with AUTHZ_TENANT_MANAGER_URL empty, authz-policy-admin omits M2M_AUTH_MODE and outbound M2M mounts"
+else
+  fail "with AUTHZ_TENANT_MANAGER_URL empty, authz-policy-admin still rendered M2M_AUTH_MODE or outbound M2M mounts"
+fi
+tm_k8s_dep="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set M2M_AUTH_MODE=k8s --show-only templates/deployment.yaml 2>&1 || true)"
+if [[ "${tm_k8s_dep}" == *'path: netcracker/token'* && "${tm_k8s_dep}" == *'path: apiserver/token'* && "${tm_k8s_dep}" != *"client-credentials"* ]]; then
+  pass "with M2M_AUTH_MODE=k8s, authz-policy-admin projects both apiserver/token and netcracker/token and omits client-credentials"
+else
+  fail "with M2M_AUTH_MODE=k8s, authz-policy-admin projected token mounts are off"
+fi
+roles_dep="$(helm template t "${STUB_CHART_DIR}" -f "${SIZING}" --set AUTHZ_TENANT_ADMIN_ROLE=ROLE_CUSTOM_ADMIN --set-json 'AUTHZ_POLICY_MANAGER_ROLES="ROLE_PM1,ROLE_PM2"' --show-only templates/deployment.yaml 2>&1 || true)"
+if [[ "${roles_dep}" == *'value: "ROLE_CUSTOM_ADMIN"'* && "${roles_dep}" == *'value: "ROLE_PM1,ROLE_PM2"'* ]]; then
+  pass "authz-policy-admin passes AUTHZ_TENANT_ADMIN_ROLE and AUTHZ_POLICY_MANAGER_ROLES"
+else
+  fail "authz-policy-admin did not render configured access role env vars"
+fi
+
 # ── Platform conventions shared by both charts ───────────────────────────
 #
 # What config-server, control-plane and dbaas-operator all do, and these two
@@ -1168,13 +1294,23 @@ done
 for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   name="$(basename "${chart}")"
   with_session="$(helm template t "${chart}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --set DEPLOYMENT_SESSION_ID=s-42 2>&1 || true)"
-  on_objects=$(grep -c "deployment.netcracker.com/sessionId: 's-42'" <<<"${with_session}" || true)
+  on_objects=$(grep -cE "deployment\.netcracker\.com/sessionId: [\"']s-42[\"']" <<<"${with_session}" || true)
   objects=$(object_count "${with_session}")
   in_pod_template=$(sed -n '/^  template:/,/^    spec:/p' <<<"$(helm template t "${chart}" -f "${SIZING}" --set DEPLOYMENT_SESSION_ID=s-42 --show-only templates/deployment.yaml 2>&1 || true)" | grep -c sessionId || true)
   if [[ "${on_objects}" -eq "${objects}" && "${in_pod_template}" -eq 0 ]]; then
     pass "${name}: the session id labels every object (${objects}) and not the Pod template"
   else
     fail "${name}: the session id labels ${on_objects} of ${objects} objects and appears ${in_pod_template} times in the Pod template"
+  fi
+  if [[ "${name}" == "authz-policy-admin" ]]; then
+    chk_a="$(helm template t "${chart}" -f "${SIZING}" --set DEPLOYMENT_SESSION_ID=s-1 --set MANAGED_BY=mb-1 --show-only templates/deployment.yaml 2>&1 | grep 'checksum/providers:' || true)"
+    chk_b="$(helm template t "${chart}" -f "${SIZING}" --set DEPLOYMENT_SESSION_ID=s-2 --set MANAGED_BY=mb-2 --show-only templates/deployment.yaml 2>&1 | grep 'checksum/providers:' || true)"
+    chk_c="$(helm template t "${chart}" -f "${SIZING}" --set DEPLOYMENT_SESSION_ID=s-1 --set MANAGED_BY=mb-1 --set AUTHZ_PROVIDERS_KUBERNETES_ISSUER=https://other.cluster.local --show-only templates/deployment.yaml 2>&1 | grep 'checksum/providers:' || true)"
+    if [[ -n "${chk_a}" && "${chk_a}" == "${chk_b}" && "${chk_a}" != "${chk_c}" ]]; then
+      pass "${name}: checksum/providers ignores deployment metadata and changes on provider updates"
+    else
+      fail "${name}: checksum/providers metadata invariance failed (a=${chk_a}, b=${chk_b}, c=${chk_c})"
+    fi
   fi
   if [[ "$(helm template t "${chart}" -f "${SIZING}" 2>&1 || true)" != *"sessionId"* ]]; then
     pass "${name}: no session label without DEPLOYMENT_SESSION_ID"
@@ -1183,7 +1319,7 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   fi
 
   managed="$(helm template t "${chart}" -f "${SIZING}" --set MESH_ROUTES_ENABLED=true --set MANAGED_BY=mb-x 2>&1 || true)"
-  managed_objects=$(grep -c "app.kubernetes.io/managed-by: 'mb-x'" <<<"${managed}" || true)
+  managed_objects=$(grep -cE "app\.kubernetes\.io/managed-by: [\"']mb-x[\"']" <<<"${managed}" || true)
   objects=$(object_count "${managed}")
   managed_in_pod_template=$(sed -n '/^  template:/,/^    spec:/p' <<<"$(helm template t "${chart}" -f "${SIZING}" --set MANAGED_BY=mb-x --show-only templates/deployment.yaml 2>&1 || true)" | grep -c 'app.kubernetes.io/managed-by:' || true)
   if [[ "${managed_objects}" -eq "${objects}" && "${managed_in_pod_template}" -eq 0 ]]; then
@@ -1194,7 +1330,7 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   fi
 
   deployment="$(helm template t "${chart}" -f "${SIZING}" --set APPLICATION_NAME=billing --set SERVICE_NAME=svc-x --show-only templates/deployment.yaml 2>&1 || true)"
-  if [[ "${deployment}" == *"app.kubernetes.io/part-of: 'billing'"* && "${deployment}" == *"        - name: 'svc-x'"* ]]; then
+  if grep -qE "app\.kubernetes\.io/part-of: [\"']billing[\"']" <<<"${deployment}" && grep -qE "^        - name: [\"']svc-x[\"']" <<<"${deployment}"; then
     pass "${name}: part-of follows APPLICATION_NAME and the container is named after SERVICE_NAME"
   else
     fail "${name}: part-of or the container name does not follow the values: $(grep -E "part-of|^        - name:" <<<"${deployment}" | tr -d ' ' | sort -u | paste -sd, - || true)"
@@ -1228,7 +1364,7 @@ for chart in "${CHART_DIR}" "${STUB_CHART_DIR}"; do
   all_on=(-f "${SIZING}" --set MESH_ROUTES_ENABLED=true --set MONITORING_ENABLED=true)
   by_resource_name="$(helm template t "${chart}" "${all_on[@]}" --set "DEPLOYMENT_RESOURCE_NAME=${name}-renamed" 2>&1 || true)"
   by_service_name="$(helm template t "${chart}" "${all_on[@]}" --set "SERVICE_NAME=${name}-renamed" 2>&1 || true)"
-  if [[ "${by_resource_name}" == *"kind: Deployment"* && "${by_resource_name}" != *"${name}-renamed"* && "${by_service_name}" == *"name: '${name}-renamed'"* ]]; then
+  if [[ "${by_resource_name}" == *"kind: Deployment"* && "${by_resource_name}" != *"${name}-renamed"* ]] && grep -qE "name: [\"']${name}-renamed[\"']" <<<"${by_service_name}"; then
     pass "${name}: DEPLOYMENT_RESOURCE_NAME renames no object, and SERVICE_NAME does"
   else
     fail "${name}: with DEPLOYMENT_RESOURCE_NAME=${name}-renamed the render carries: $(grep -n -- "${name}-renamed" <<<"${by_resource_name}" | head -3 | paste -sd'|' - || true); with SERVICE_NAME renamed the Deployment is $(field "${by_service_name}" name:)"
@@ -1286,22 +1422,22 @@ expect_labels "the agent's Service carries only name, part-of, managed-by and th
     app.kubernetes.io/part-of: 'Platform-Core-Security'
     app.kubernetes.io/managed-by: 'saasDeployer'
     deployment.netcracker.com/sessionId: 's-42'" "$(metadata_labels "${agent_service}")"
-expect_labels "the stub's Deployment carries the full label set and the session id" "    name: 'authz-policy-admin'
-    app.kubernetes.io/name: 'authz-policy-admin'
-    app.kubernetes.io/instance: 'authz-policy-admin-ns1'
-    app.kubernetes.io/version: '0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1'
-    app.kubernetes.io/component: 'test-double'
-    app.kubernetes.io/part-of: 'Platform-Core-Security'
-    app.kubernetes.io/managed-by: 'saasDeployer'
-    app.kubernetes.io/technology: 'go'
-    deployment.netcracker.com/sessionId: 's-42'" "$(metadata_labels "${stub_labelled}")"
-expect_labels "the stub's Pod template carries the full label set without managed-by and the session id" "        name: 'authz-policy-admin'
-        app.kubernetes.io/name: 'authz-policy-admin'
-        app.kubernetes.io/instance: 'authz-policy-admin-ns1'
-        app.kubernetes.io/version: '0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1'
-        app.kubernetes.io/component: 'test-double'
-        app.kubernetes.io/part-of: 'Platform-Core-Security'
-        app.kubernetes.io/technology: 'go'" "$(pod_template_labels "${stub_labelled}")"
+expect_labels "the stub's Deployment carries the full label set and the session id" '    name: "authz-policy-admin"
+    app.kubernetes.io/name: "authz-policy-admin"
+    app.kubernetes.io/instance: "authz-policy-admin-ns1"
+    app.kubernetes.io/version: "0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1"
+    app.kubernetes.io/component: "policy-admin"
+    app.kubernetes.io/part-of: "Platform-Core-Security"
+    app.kubernetes.io/managed-by: "saasDeployer"
+    app.kubernetes.io/technology: "go"
+    deployment.netcracker.com/sessionId: "s-42"' "$(metadata_labels "${stub_labelled}")"
+expect_labels "the stub's Pod template carries the full label set without managed-by and the session id" '        name: "authz-policy-admin"
+        app.kubernetes.io/name: "authz-policy-admin"
+        app.kubernetes.io/instance: "authz-policy-admin-ns1"
+        app.kubernetes.io/version: "0.0.0-feature-a-branch-name-long-enough-to-run-past-the-label-limit-20261013.120000-1"
+        app.kubernetes.io/component: "policy-admin"
+        app.kubernetes.io/part-of: "Platform-Core-Security"
+        app.kubernetes.io/technology: "go"' "$(pod_template_labels "${stub_labelled}")"
 expect_labels "the stub's Service carries only name, part-of, managed-by and the session id" "    app.kubernetes.io/name: 'authz-policy-admin'
     app.kubernetes.io/part-of: 'Platform-Core-Security'
     app.kubernetes.io/managed-by: 'saasDeployer'

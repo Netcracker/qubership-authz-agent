@@ -35,6 +35,10 @@ if ! command -v curl >/dev/null 2>&1; then
   echo "error: the storage check needs curl on the host" >&2
   exit 1
 fi
+if ! command -v jq >/dev/null 2>&1; then
+  echo "error: the storage check needs jq on the host" >&2
+  exit 1
+fi
 
 read -r -a kubectl <<<"${KUBECTL:-kubectl}"
 name=authz-policy-admin
@@ -51,13 +55,18 @@ pips_path=/access/v3/config/pips
 
 forward_pids=()
 forward_port=
+kc_forward_port=
+auth_token=
 replicas_found=
 written=
 scaled=
 cleanup() {
   local pid
-  if [[ -n "${written}" ]]; then
-    curl -fsS --max-time 5 -X PUT -H 'Content-Type: application/json' --data '[]' \
+  if [[ -n "${written}" && -n "${forward_port}" && -n "${auth_token}" ]]; then
+    curl -fsS --max-time 5 -X PUT \
+      -H "Authorization: Bearer ${auth_token}" \
+      -H 'Content-Type: application/json' \
+      --data '[]' \
       "http://127.0.0.1:${forward_port}${domain_path}" >/dev/null 2>&1 || true
   fi
   for pid in ${forward_pids[@]+"${forward_pids[@]}"}; do
@@ -74,35 +83,49 @@ fail() {
   exit 1
 }
 
-# forward starts kubectl port-forward to port of the target $1 on a free local
-# port, and sets forward_port to that port once kubectl prints it.
+# forward starts kubectl port-forward to target port $2 (default $port) of
+# target $1 on a free local port, and stores that local port into the variable
+# named by $3 (default forward_port).
 forward() {
-  local target="$1" log pid
+  local target="$1" target_port="${2:-${port}}" out_var="${3:-forward_port}" log pid local_port
   log="$(mktemp)"
-  "${kubectl[@]}" port-forward "${target}" ":${port}" >"${log}" 2>&1 &
+  "${kubectl[@]}" port-forward "${target}" ":${target_port}" >"${log}" 2>&1 &
   pid=$!
   forward_pids+=("${pid}")
   for _ in $(seq 1 100); do
-    forward_port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${log}" | head -n 1)"
-    if [[ -n "${forward_port}" ]]; then
+    local_port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${log}" | head -n 1)"
+    if [[ -n "${local_port}" ]]; then
+      printf -v "${out_var}" '%s' "${local_port}"
       return 0
     fi
     kill -0 "${pid}" 2>/dev/null || break
     sleep 0.2
   done
   cat "${log}" >&2
-  fail "kubectl port-forward ${target} :${port} printed no local port within 20 seconds"
+  fail "kubectl port-forward ${target} :${target_port} printed no local port within 20 seconds"
+}
+
+fetch_m2m_token() {
+  local resp token
+  resp="$(curl -fsS --max-time 10 -X POST \
+    "http://127.0.0.1:${kc_forward_port}/auth/realms/cloud-common/protocol/openid-connect/token" \
+    -d 'grant_type=client_credentials' \
+    -d 'client_id=test-app-client' \
+    -d 'client_secret=test-app-secret')" || fail "failed to fetch cloud-common M2M token from keycloak"
+  token="$(jq -r '.access_token // empty' <<<"${resp}")"
+  if [[ -z "${token}" ]]; then
+    fail "keycloak token response contained no access_token"
+  fi
+  auth_token="${token}"
 }
 
 # request sends the method $2 to the path $3 on the forwarded port, with the
 # JSON body $4 when given, and prints the body of the answer. It fails, naming
 # the Pod or the moment $1, when the answer is not 2xx or none comes within 10
-# seconds. The service writes the same bytes for the same stored content, so
-# the bodies compare as text. The v3 routes need an Authorization header, and
-# the others ignore it.
+# seconds.
 request() {
   local who="$1" method="$2" path="$3" body="${4-}" args out status
-  args=(-sS --max-time 10 -X "${method}" -H 'Authorization: Bearer storage-check' -w '\n%{http_code}')
+  args=(-sS --max-time 10 -X "${method}" -H "Authorization: Bearer ${auth_token}" -w '\n%{http_code}')
   if [[ $# -ge 4 ]]; then
     args+=(-H 'Content-Type: application/json' --data "${body}")
   fi
@@ -139,6 +162,9 @@ live_pods() {
 }
 
 replicas_found="$("${kubectl[@]}" get "deploy/${name}" -o jsonpath='{.spec.replicas}')"
+
+forward "svc/keycloak" 8080 kc_forward_port
+fetch_m2m_token
 
 forward "deploy/${name}"
 written=1
