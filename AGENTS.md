@@ -54,13 +54,10 @@ policy inside an iterate. With a target over a failed PIP and a rule that reads 
 leave `subject allowed` or `subject denied` unknown for an operation that the policy rules out, and the request that
 asks is denied (#528). A policy whose target compares a value of the pass and a PIP before the operation or the type
 that rules it out can make a check or filter request call that PIP, and any such policy can change the order in which
-the applicable policies are evaluated, and with it which of their own PIPs are called (#529). A request that such a
+the applicable policies are evaluated, and with it which of their own PIPs are called (#529). The last of these happens
+outside an iterate too: a policy for another operation or type that holds the same condition over PIPs as an applicable
+policy can change which PIPs of that policy are called, and with them the reason of a denial. A request that such a
 policy allows, or a bulk item whose decision differs from its single check, stays in scope.
-
-Until the pull requests on tokens merge (#175, #329, #330, #332, #338), a review of another pull request leaves out
-findings about the subject's token, the agent's token, and M2M: those pull requests change how a token is verified and
-what the verification returns, which every such finding depends on. A finding set aside this way that a change leaves
-unmet goes to an issue, and the description of that change names the issue under `Defers:`.
 
 When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
 read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
