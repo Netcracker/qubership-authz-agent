@@ -42,9 +42,6 @@ builds the images.
 The targets use no tool feature newer than these versions; `kubectl` and `kind` may be any version that supports the
 cluster.
 
-You do **not** need a local OPA binary for the runtime tests (the agent carries the engine). It is only needed for the
-Rego contract tests (section 7).
-
 `kind`, `kubectl`, and `helm` install from their release pages or a package manager (Homebrew on macOS). On a
 Debian/Ubuntu-family host Docker installs with:
 
@@ -172,13 +169,6 @@ go test -v -count=1 ./...    # no -tags integration
 ---
 
 ## 7. Related checks
-
-OPA / Rego contract tests, no cluster needed:
-
-```bash
-mise install                   # puts the opa version mise.toml pins on PATH
-test/scripts/test-opa.sh
-```
 
 Chart render check and parity replay:
 

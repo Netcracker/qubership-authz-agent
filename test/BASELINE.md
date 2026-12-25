@@ -10,7 +10,6 @@ quay.io); no external infrastructure is required beyond Docker.
 | --- | --- | --- | --- | --- |
 | Root module unit tests | `go test -count=1 ./...` (repo root) | 0 | 249 tests, 6 packages PASS | — |
 | Integration-tagged compile check | `go vet -tags integration ./...` (root + each test module) | 0 | clean | The tag makes the compiler check the Docker-dependent suites |
-| OPA policy tests | `opa test policies/` | 0 | 352/352 PASS | — |
 | Parity module unit tests | `cd test/parity/suite && go test -count=1 ./...` | 0 | PASS | Unit-level only (no Docker) |
 | Testify module unit tests | `cd test/integration/testify && go test -count=1 ./...` | 0 | PASS | Spec conformance/lint/drift; the in-cluster suite needs the tag |
 | Pipstub module unit tests | `cd test/integration/pipstub && go test -count=1 ./...` | 0 | PASS | — |

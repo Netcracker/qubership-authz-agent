@@ -2,7 +2,6 @@
 # Integration tests for qubership-authz-agent.
 #
 # Everything the Build workflow (go-build.yaml) does not cover:
-#   rego                 Rego policy tests with the OPA CLI
 #   chart                helm lint of the three charts, the chart-render
 #                        assertions, and TestChart_RendersWhatTheAgentReads,
 #                        on Helm 3 and on Helm 4; hadolint over the
@@ -50,28 +49,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rego:
-    name: Rego policy tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # Installs the OPA CLI at the version mise.toml pins, and only that tool.
-      - name: Install OPA
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: 2026.12.11
-          install_args: aqua:open-policy-agent/opa
-
-      - name: Run policy tests
-        run: bash test/scripts/test-opa.sh
-
   chart:
     name: Chart lint and render
     runs-on: ubuntu-latest
@@ -358,7 +335,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    needs: [rego, chart, integration-compile, jsonpath-jayway, complexity, kind-e2e, kind-parity]
+    needs: [chart, integration-compile, jsonpath-jayway, complexity, kind-e2e, kind-parity]
     if: always()
     steps:
       - name: Check job results

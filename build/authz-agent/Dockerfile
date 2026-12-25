@@ -1,6 +1,6 @@
 #
 # authz-agent image: the authorization agent as one service. It embeds the
-# Rego policies and the OPA library, and serves the check API.
+# OPA library and serves the check API.
 #
 # Build context is the repository root:
 #   docker build -t authz-agent -f build/authz-agent/Dockerfile .
@@ -15,7 +15,6 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY components/ components/
 COPY internal/ internal/
-COPY policies/ policies/
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -tags "${GO_BUILD_TAGS}" -o /out/authz-agent ./components/authz-agent
 

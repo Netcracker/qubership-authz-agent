@@ -9,8 +9,8 @@ It is aligned with the repository architecture and compatibility contract:
    generates for the tenant of the request.
 2. The tenant of a request is the one `tenant_id` names, else the one the `Tenant` header names, else the default
    tenant; a caller whose token is not M2M may name only its own tenant.
-3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which the embedded Rego
-   policies verify.
+3. The check routes take bearer tokens in the `Authorization` and `Incoming-Token` headers, which the agent
+   verifies with the keys of the issuer that each token names.
 
 ## Priority Levels
 
@@ -138,14 +138,14 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | --- | --- | --- | --- |
 | Decision of the generated policies | `P0` | `ALLOW`/`DENY` per item, multi-resource order preservation, denial reasons, the filter condition, one tenant's policies never deciding another tenant's request | Go tests of `internal/regogen` and `components/authz-agent/internal/snapshot`; `make parity` |
 | Policy language semantics | `P0` | Operator coverage, precedence, parentheses, JSONPath behavior, `has access`, PIP operands | Go tests of `internal/regogen`; `make parity` |
-| Token verification and subject normalization | `P0` | Valid token, expired token, wrong issuer, unknown `kid`, no roles, `realm_access.roles` only, non-realm claim ignored, service token, object-form `subject` rejection, anonymous compatibility mode | `policies/token_auth_contract_test.rego` |
+| Token verification and subject normalization | `P0` | Valid token, expired token, unknown issuer, unknown `kid`, no roles, `realm_access.roles` only, non-realm claim ignored, M2M token, a body that names a subject, `Authorization-Type: anonymous` | Go tests of `internal/token/verify` and `components/authz-agent/internal/server` |
 | Legacy v1 endpoint mapping | `P0` | `/access/v1/check/resource`, `/access/v1/check/resource/bulk`, `/access/v1/check/filter` request mapping, response remapping, stable error shape, `tenant_id` and `Tenant` selecting the tenant, `403` for a caller outside its tenant | Go tests of `components/authz-agent/internal/server` plus runtime checks |
-| Runtime auth compatibility | `P0` | Keycloak-issued token flow, OIDC discovery bootstrap, `Authorization` admission token and `Incoming-Token` subject token, admission `401` mapping, deterministic DENY reasons, policies pulled from the policy source | the kind harness under `test/k8s/` via `make e2e` |
+| Runtime auth compatibility | `P0` | Keycloak-issued token flow, `Authorization` admission token and `Incoming-Token` subject token, admission `401` mapping, deterministic DENY reasons, policies pulled from the policy source | the kind harness under `test/k8s/` via `make e2e` |
 | Public route wiring | `P1` | Per-route request and response translation, public non-exposure of `/authorize` and `/access/v1/authorize`, malformed body handling, query/header propagation | Runtime stack checks on kind (`test/k8s/`) |
 | Simplified policy compatibility | `P1` | Policies without a condition, explicit-role wildcard targets `ALL/ALL` and `<resourceType>/ALL`, the refusal of `ALL/<operation>`, malformed entries | Go tests of `internal/regogen` |
 | Bulk operations and preview | `P1` | Both versions of `/access` and `/preview` map each resource and operation to a decision | Go tests of `components/authz-agent/internal/server` and runtime checks |
 | Legacy v2 and API version | `P1` | Resource and filter requests, static response of `GET /api-version` | Runtime route checks |
-| Large-input and resilience checks | `P2` | Large bulk payloads, large simplified policy import, duplicate IDs, empty optional resource objects, startup failure when authn data is missing | Dedicated regression suite |
+| Large-input and resilience checks | `P2` | Large bulk payloads, large simplified policy import, duplicate IDs, empty optional resource objects, no readiness while the keys of a provider are missing | Dedicated regression suite |
 
 ## Required Test Cases By Contract Area
 
@@ -154,8 +154,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 - Each item of a request gets `ALLOW` or `DENY` from the module of the request's tenant.
 - Multi-resource response preserves request order.
 - A tenant with no published policies denies every item with the reason `no policies are published for tenant <id>`,
-  unless the agent refuses the subject token's `realm_access.roles`; then every item gets the reason of that refusal
-  instead.
+  unless the subject's token is refused.
 - The policies of one tenant never decide a request of another tenant.
 - Malformed payloads are rejected deterministically.
 
@@ -196,12 +195,13 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 
 ### 4. Authentication and Token Source
 
-- The admission token is the `Authorization` header. The subject token is `Incoming-Token` when it is present, the
-  `Authorization` token otherwise, and none when `Authorization-Type` is `anonymous`.
-- Invalid `Authorization` token returns `401` with `message`.
-- Valid `Authorization` + invalid subject token returns `200` with a denial.
-- Missing token returns `401` unless anonymous mode is explicitly allowed.
-- An object-form `subject` in the decision input is rejected.
+- The token of the caller is in `Authorization`. The token of the subject is `Incoming-Token` when it is present, the
+  `Authorization` token otherwise. With `Authorization-Type: anonymous`, an M2M subject is anonymous and a user stays a
+  user.
+- An `Authorization` token that is missing or invalid returns `401` with an empty body and `WWW-Authenticate`.
+- A valid `Authorization` with an invalid `Incoming-Token` returns `200` with a denial.
+- A token whose keys cannot be loaded returns `503` with `Retry-After`.
+- A body that names a subject or a token changes neither.
 - Authorization roles are derived only from `realm_access.roles`; non-realm claims like `groups`, `authorities`, direct
   `roles`, and `resource_access.*.roles` are ignored.
 
@@ -222,7 +222,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
   pre-generated JWKS files.
 - Runtime tests execute as a Job inside the cluster (Testify suite under `test/integration/testify/`).
 - The agent pulls the policies and PIPs the suite uploads to the `authz-policy-admin` stub.
-- OIDC discovery bootstrap populates runtime authn data before compatibility checks run.
+- The agent reports ready only once it holds the keys of the realms in `readinessRealms`.
 - The public surface answers every supported check route with the decision of the tenant's generated policies.
 - `/access/v1/check/resource/bulk` answers a payload of 1000 allowed IDs without restrictive RLS predicates and refuses
   a payload of 1001 items with `400`.
@@ -231,7 +231,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 
 The minimum CI gate for compatibility-sensitive changes should run:
 
-1. `test/scripts/test-opa.sh`
+1. `go test ./...`
 2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
 3. `test/scripts/test-image-ca.sh` (the agent image trusts a CA under `/tmp/cert`; needs the image `make e2e-images`
    builds)

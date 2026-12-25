@@ -56,10 +56,6 @@ tests/svt/
 │   └── tools/
 │       ├── opa_direct_matrix.py
 │       └── svt_individual_matrix.py   # per-mode scenario matrix + workbook orchestration
-├── profiler/                          # static OPA profiler assets
-│   ├── README.md
-│   ├── identity-verify-token/
-│   └── identity-validate-jwt/
 ├── load-tests/                        # per-test load scenarios
 │   ├── run                            # suite-level runner (all full, then all opa-direct)
 │   ├── full/                          # public-surface tests (canonical + legacy pairs)
@@ -126,17 +122,6 @@ tests/svt/load-tests/<format>/<family>/<rps>/
     └── .gitkeep
 ```
 
-Each profiler directory follows this structure:
-
-```text
-tests/svt/profiler/<scenario>/
-├── data.json
-├── input.json
-├── profile.sh
-├── bench.sh
-└── profile-trace.sh
-```
-
 ## Quick Start
 
 ```bash
@@ -156,22 +141,15 @@ TESTS_CSV=full/mixed/100rps,opa-direct/mixed/100rps tests/svt/load-tests/run
 tests/svt/scripts/run
 tests/svt/scripts/run-opa-direct
 
-# 6. Profiler wrappers
-tests/svt/profiler/identity-verify-token/profile.sh   # opa eval --profile
-tests/svt/profiler/identity-verify-token/bench.sh     # opa bench (5 runs)
-tests/svt/profiler/identity-verify-token/profile-trace.sh  # opa eval --explain=full
-tests/svt/profiler/identity-validate-jwt/profile.sh
-TOKEN_KIND=service tests/svt/profiler/identity-validate-jwt/profile.sh
-
-# 7. Individual per-mode scenario matrix
+# 6. Individual per-mode scenario matrix
 tests/svt/scripts/run-individual-svt-matrix
 tests/svt/scripts/run-individual-svt-matrix --transport-modes public-canonical,public-legacy,opa-direct --scenarios ols-single,rls-filter --target-rps 500,1000 --output-dir tests/svt/load-tests/individual/artifacts/example
 tests/svt/scripts/run-individual-svt-matrix --transport-modes public-legacy --scenarios rls-filter --target-rps 25 --threads 1 --ramp-seconds 1 --duration-seconds 6 --output-dir tests/svt/load-tests/individual/artifacts/smoke
 
-# 8. Stop the environment when you are done
+# 7. Stop the environment when you are done
 tests/svt/scripts/down
 
-# 9. Optional: remove Compose volumes as well
+# 8. Optional: remove Compose volumes as well
 REMOVE_VOLUMES=1 tests/svt/scripts/down
 ```
 

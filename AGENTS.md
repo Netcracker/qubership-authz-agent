@@ -2,7 +2,8 @@
 
 Create an issue with a type (`gh issue create --type Bug|Feature|Task`), not a `bug` or `enhancement` label.
 
-The Rego in `policies/` holds the checks of the caller and of the subject's token that admit every check request.
+Every check request passes `admission.admit` in `components/authz-agent/internal/server/admission.go`, which verifies the
+token of the caller and that of the subject with `internal/token`, before a policy is evaluated.
 
 For a fixed policy set, time and memory per request stay linear, up to a sort's log factor, in untrusted bytes from the
 caller and PIPs. Reading a byte once per nesting level or per item of another array or object breaks that unless a limit
