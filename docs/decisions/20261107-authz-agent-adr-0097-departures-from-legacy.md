@@ -263,10 +263,3 @@ Follow-ups:
   `false` to `true`, and ADR-0083, which compares a number with a string by value and a list with its text in document
   order. Each needs a numbered rule that names the departure, as ADR-0083 R12 does for an order operator over a value
   that a GENERAL PIP returned.
-
-## Open points
-
-- **O2.** The owner decided that the path that decides on behalf of a user reads the caller's token for a TOKEN PIP,
-  where legacy reads nothing, and calls User Management at another address. Reading the caller's token can allow more
-  than legacy, which R2 does not permit without a record. The owner of the policy decision code (`vlsi`) decides whether
-  it gets an ADR rule under R5 or the legacy answer. The point affects R2 and R5.
