@@ -197,6 +197,34 @@ AUTHZ_IDP_REALMS:
 # Pod restart (authz-agent-ADR-0070).
 AUTHZ_TRUSTED_PROVIDERS: []
 
+# The two providers of a provider file (authz-agent-ADR-0104, ADR-0105): the
+# platform's Keycloak and the API server of the cluster. The chart builds one
+# file for each, and only the parts named here can change. The agent does not
+# read these files yet: it takes its providers from AUTHZ_TRUSTED_PROVIDERS
+# above, and setting this block changes nothing in an installation.
+trustedProviders:
+  identity-provider:
+    # The iss of the tokens and the address of the keys, each with {realm} in
+    # place of the realm name. Each one left out is derived from
+    # IDENTITY_PROVIDER_URL, as `<base>/auth/realms/{realm}` and
+    # `<base>/auth/realms/{realm}/protocol/openid-connect/certs`, also where the
+    # other is set. For a Keycloak that names its public address in iss:
+    #   issuerTemplate: https://sso.example.com/auth/realms/{realm}
+    #
+    # Realms whose keys a Pod loads before it reports ready. A list set over
+    # this one replaces it.
+    readinessRealms:
+      - cloud-common
+  kubernetes:
+    # The API server's --service-account-issuer. The default is the one of
+    # kubeadm with the DNS domain cluster.local; a managed cluster has its own.
+    issuer: https://kubernetes.default.svc.cluster.local
+    jwksUri: https://kubernetes.default.svc/openid/v1/jwks
+    # serviceAccountToken sends a token of the Pod's service account with the
+    # request for the keys. Set none on a cluster that serves its keys to an
+    # anonymous request.
+    jwksAuthentication: serviceAccountToken
+
 # Address of tenant-manager, used to resolve a realm named by its tenant DISPLAY
 # name. A tenant realm is created by identity-provider with a generated UUID as
 # its name and keeps the readable name only in Keycloak's `displayName`, so

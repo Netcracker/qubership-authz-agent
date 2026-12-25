@@ -243,22 +243,9 @@ type manifest struct {
 // is Helm's, where it refuses the values.
 func renderEnv(t *testing.T, values map[string]any) (map[string]string, error) {
 	t.Helper()
-	merged := maps.Clone(sizing)
-	maps.Copy(merged, values)
-	data, err := json.Marshal(merged)
+	out, err := helmTemplate(t, chartDir, []map[string]any{values})
 	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "values.json")
-	if err := os.WriteFile(file, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	cmd := exec.Command("helm", "template", "t", chartDir, "-f", file)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, errors.New(strings.TrimSpace(stderr.String()))
+		return nil, err
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(out))
 	for {
@@ -287,4 +274,39 @@ func renderEnv(t *testing.T, values map[string]any) (map[string]string, error) {
 	}
 	t.Fatal("helm template rendered no container authz-agent in a Deployment authz-agent")
 	return nil, nil
+}
+
+// helmTemplate renders the chart in dir with sizing and then each of values as
+// a values file of its own, so that Helm merges them, and with args. The error
+// is Helm's, where it refuses the values.
+func helmTemplate(t *testing.T, dir string, values []map[string]any, args ...string) ([]byte, error) {
+	t.Helper()
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args = append([]string{"template", "t", dir}, args...)
+	files := t.TempDir()
+	for i, v := range append([]map[string]any{sizing}, values...) {
+		data, err := yaml.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := strconv.Itoa(i) + ".yaml"
+		if err := os.WriteFile(filepath.Join(files, file), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "-f", file)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("helm", args...)
+	// Helm splits the value of -f at a comma, which the directory of a test
+	// may hold, so the names of the files are relative.
+	cmd.Dir = files
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, errors.New(strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
 }

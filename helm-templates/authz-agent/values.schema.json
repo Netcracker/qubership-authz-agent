@@ -14,6 +14,27 @@
           "type": "string"
         }
       ]
+    },
+    "httpUrl": {
+      "description": "An address over http or https.",
+      "type": "string",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://"
+    },
+    "url": {
+      "description": "An absolute URL of printable ASCII characters, without a space, a fragment, {, or }.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#{}]+([/?][^#{}]*)?$",
+      "not": {
+        "pattern": "[^\\x21-\\x7e]"
+      }
+    },
+    "realmTemplateUrl": {
+      "description": "Like url, except that it holds {realm} once, as one whole path segment.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#{}]+(/[^/?#{}]*)*/\\{realm\\}(/[^/?#{}]*)*(\\?[^#{}]*)?$",
+      "not": {
+        "pattern": "[^\\x21-\\x7e]"
+      }
     }
   },
   "properties": {
@@ -332,6 +353,124 @@
         "pattern": "^[A-Za-z0-9._-]+$"
       },
       "uniqueItems": true
+    },
+    "trustedProviders": {
+      "$id": "#/properties/trustedProviders",
+      "type": "object",
+      "title": "The trustedProviders schema",
+      "description": "The parts of the two trusted token providers that an installation may change. The chart builds one provider file for each of them; the agent does not read these files yet",
+      "additionalProperties": false,
+      "required": [
+        "identity-provider",
+        "kubernetes"
+      ],
+      "properties": {
+        "identity-provider": {
+          "type": "object",
+          "description": "The platform's Keycloak. The agent trusts every realm of it and does not check aud",
+          "additionalProperties": false,
+          "required": [
+            "readinessRealms"
+          ],
+          "properties": {
+            "issuerTemplate": {
+              "description": "The iss of the tokens, with {realm} in place of the realm name. Left out, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}. Set it where Keycloak names another address in iss, such as its public one; a wrong value leaves the Pod ready and refuses every token of Keycloak with TOKEN_ISSUER_UNKNOWN",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/realmTemplateUrl"
+                }
+              ],
+              "examples": [
+                "https://sso.example.com/auth/realms/{realm}"
+              ]
+            },
+            "jwksUri": {
+              "description": "The http or https address of the keys of a realm, with {realm} in place of its name. Left out, it is <IDENTITY_PROVIDER_URL>/auth/realms/{realm}/protocol/openid-connect/certs, whatever issuerTemplate is",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/httpUrl"
+                },
+                {
+                  "$ref": "#/definitions/realmTemplateUrl"
+                }
+              ],
+              "examples": [
+                "http://keycloak:8080/realms/{realm}/protocol/openid-connect/certs"
+              ]
+            },
+            "readinessRealms": {
+              "description": "Realms whose keys a Pod loads before it reports ready, named as in iss after percent-decoding: at most 255 bytes of UTF-8, not . or .., without /, ?, #, and control characters. A list here replaces the default list; an empty one waits for no realm",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[^/?#\\x00-\\x1f\\x7f-\\x9f]*$",
+                "not": {
+                  "enum": [
+                    ".",
+                    ".."
+                  ]
+                }
+              },
+              "default": [
+                "cloud-common"
+              ],
+              "examples": [
+                [
+                  "cloud-common",
+                  "billing"
+                ],
+                []
+              ]
+            }
+          }
+        },
+        "kubernetes": {
+          "type": "object",
+          "description": "The API server of the cluster, which signs the tokens of service accounts",
+          "additionalProperties": false,
+          "required": [
+            "issuer",
+            "jwksUri",
+            "jwksAuthentication"
+          ],
+          "properties": {
+            "issuer": {
+              "description": "The iss of the tokens that the API server signs, its --service-account-issuer. The default is what kubeadm sets for the DNS domain cluster.local; a managed cluster has its own. `kubectl get --raw /.well-known/openid-configuration` prints it as issuer",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/url"
+                }
+              ],
+              "default": "https://kubernetes.default.svc.cluster.local",
+              "examples": [
+                "https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE"
+              ]
+            },
+            "jwksUri": {
+              "description": "The https address of the keys. Unless jwksAuthentication is none, its host has to be kubernetes.default.svc or kubernetes.default.svc.cluster.local, so that the Pod's token reaches the API server alone",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/url"
+                },
+                {
+                  "pattern": "^[Hh][Tt][Tt][Pp][Ss]://"
+                }
+              ],
+              "default": "https://kubernetes.default.svc/openid/v1/jwks"
+            },
+            "jwksAuthentication": {
+              "description": "How the agent authenticates the request for the keys. serviceAccountToken: with a token of the Pod's service account, as a standard cluster requires. none: with no token, for a cluster that serves its keys to an anonymous request",
+              "type": "string",
+              "enum": [
+                "serviceAccountToken",
+                "none"
+              ],
+              "default": "serviceAccountToken"
+            }
+          }
+        }
+      }
     },
     "AUTHZ_TRUSTED_PROVIDERS": {
       "$id": "#/properties/AUTHZ_TRUSTED_PROVIDERS",
@@ -802,7 +941,8 @@
     "CPU_REQUEST",
     "CPU_LIMIT",
     "MEMORY_REQUEST",
-    "MEMORY_LIMIT"
+    "MEMORY_LIMIT",
+    "trustedProviders"
   ],
   "additionalProperties": true
 }

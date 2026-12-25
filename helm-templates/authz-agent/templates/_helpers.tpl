@@ -50,6 +50,46 @@ external subjects from internal ones is left to policies and roles.
 {{- end -}}
 
 {{/*
+authz-agent.identityProviderFile is the provider file of the provider
+identity-provider (authz-agent-ADR-0105 R3, R15, R16). An issuerTemplate or a
+jwksUri that the values leave out is derived from IDENTITY_PROVIDER_URL, never
+from the other one.
+*/}}
+{{- define "authz-agent.identityProviderFile" -}}
+{{- $values := index (.Values.trustedProviders | default dict) "identity-provider" | default dict -}}
+{{- $realm := printf "%v/auth/realms/{realm}" (.Values.IDENTITY_PROVIDER_URL | default "" | toString | trimSuffix "/") -}}
+{{- if not (kindIs "slice" $values.readinessRealms) -}}
+{{- fail (printf "trustedProviders.identity-provider.readinessRealms must be a list of realm names, or [] to wait for no realm; got %s" ($values.readinessRealms | toJson)) -}}
+{{- end -}}
+{{- $provider := dict
+      "type" "realms"
+      "issuerTemplate" ($values.issuerTemplate | default $realm)
+      "jwksUri" ($values.jwksUri | default (printf "%v/protocol/openid-connect/certs" $realm))
+      "readinessRealms" $values.readinessRealms
+      "audience" (dict "mode" "ignore") -}}
+{{- dict "providers" (dict "identity-provider" $provider) | toPrettyJson -}}
+{{- end -}}
+
+{{/*
+authz-agent.kubernetesProviderFile is the provider file of the provider
+kubernetes (authz-agent-ADR-0105 R5, R6). It names the file of the Pod's token
+for the API server unless jwksAuthentication is none.
+*/}}
+{{- define "authz-agent.kubernetesProviderFile" -}}
+{{- $values := (.Values.trustedProviders | default dict).kubernetes | default dict -}}
+{{- $provider := dict
+      "type" "single"
+      "issuer" (required "trustedProviders.kubernetes.issuer must be the iss of the tokens that the API server signs, such as https://kubernetes.default.svc.cluster.local" $values.issuer)
+      "jwksUri" (required "trustedProviders.kubernetes.jwksUri must be the address of the API server's keys, such as https://kubernetes.default.svc/openid/v1/jwks" $values.jwksUri) -}}
+{{- if eq (toString $values.jwksAuthentication) "serviceAccountToken" -}}
+{{- $_ := set $provider "jwksBearerTokenFile" "/var/run/secrets/tokens/kubernetes/token" -}}
+{{- else if ne (toString $values.jwksAuthentication) "none" -}}
+{{- fail (printf "trustedProviders.kubernetes.jwksAuthentication must be serviceAccountToken or none, got %s" ($values.jwksAuthentication | toJson)) -}}
+{{- end -}}
+{{- dict "providers" (dict "kubernetes" $provider) | toPrettyJson -}}
+{{- end -}}
+
+{{/*
 The bootstrap threshold that goes with the list above.
 
 A generated list names four realms and most namespaces have one, so strict mode
