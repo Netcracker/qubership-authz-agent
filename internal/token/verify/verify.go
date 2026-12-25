@@ -112,6 +112,11 @@ const (
 	// service does not accept, one that names no namespace, and every
 	// Kubernetes token of a [Verifier] without [Options.Admit].
 	CodeNamespaceNotAllowed Code = "TOKEN_NAMESPACE_NOT_ALLOWED"
+	// CodeRolesInvalid marks a token whose realm_access.roles is a string, a
+	// number, a boolean, or an object, or a list with a null, a list, or an
+	// object among its elements. A token without the claim, with a null in its
+	// place, or with any other list has no such fault.
+	CodeRolesInvalid Code = "TOKEN_ROLES_INVALID"
 )
 
 // Error is the reason a token was refused.
@@ -193,14 +198,16 @@ type Token struct {
 // Standard holds the claims a policy input is usually built from. Each field
 // is the JSON text of its claim exactly as the payload carries it, or nil
 // when the payload has no such claim. Verify checks neither the presence
-// nor the type of any of them, except the sub of a Kubernetes token.
+// nor the type of any of them, except the sub of a Kubernetes token and the
+// form of Roles, as [CodeRolesInvalid] states.
 type Standard struct {
 	// Subject is the sub claim.
 	Subject json.RawMessage
 	// PreferredUsername is the preferred_username claim.
 	PreferredUsername json.RawMessage
 	// Roles is the roles member of the realm_access claim. It is nil when
-	// realm_access is not a JSON object or has no roles member.
+	// realm_access is not a JSON object or has no roles member. Otherwise it
+	// is null or a list whose elements are strings, numbers, and booleans.
 	Roles json.RawMessage
 	// Scope is the scope claim.
 	Scope json.RawMessage
@@ -455,6 +462,9 @@ func (v *Verifier) checkClaims(payload []byte, query keys.Query, claims map[stri
 		return nil, err
 	}
 	standard := standardOf(claims)
+	if err := checkRoles(standard.Roles); err != nil {
+		return nil, err
+	}
 	kind := kindOf(key.Source)
 	return &Token{
 		payload:    payload,

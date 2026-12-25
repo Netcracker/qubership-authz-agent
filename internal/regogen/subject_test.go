@@ -88,6 +88,44 @@ func TestSubjectOfReadsTheMembersFromTheClaims(t *testing.T) {
 	}
 }
 
+// Providers other than Keycloak put roles or groups into these claims, and a
+// token may carry them beside realm_access.
+func TestSubjectOfReadsRolesFromRealmAccessOnly(t *testing.T) {
+	const foreign = `"groups": ["g"], "roles": ["r"], "authorities": ["a"], "resource_access": {"app": {"roles": ["c"]}}`
+	for _, tc := range []struct {
+		name, claims string
+		state        spectables.State
+		value        string
+	}{
+		{"groups", `{"groups": ["g"]}`, spectables.StatePIPNull, ""},
+		{"roles at the top level", `{"roles": ["r"]}`, spectables.StatePIPNull, ""},
+		{"authorities", `{"authorities": ["a"]}`, spectables.StatePIPNull, ""},
+		{"roles of a client", `{"resource_access": {"app": {"roles": ["c"]}}}`, spectables.StatePIPNull, ""},
+		{"all four", `{` + foreign + `}`, spectables.StatePIPNull, ""},
+		{"all four beside realm_access", `{` + foreign + `, "realm_access": {"roles": ["admin"]}}`, spectables.StateValue, `["admin"]`},
+		{"all four beside an empty realm_access.roles", `{` + foreign + `, "realm_access": {"roles": []}}`, spectables.StateAbsent, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := SubjectOf(claimsOf(t, tc.claims), false, DefaultSubjectRules)
+			got := s.Values[specKey("subj", "roles")]
+			value := ""
+			if got.State == spectables.StateValue {
+				value = jsonvalue.Encode(got.Value)
+			}
+			if got.State != tc.state || value != tc.value {
+				t.Errorf("SubjectOf(%s): roles = %s %s, want %s %s", tc.claims, got.State, value, tc.state, tc.value)
+			}
+			var texts []string
+			if tc.state == spectables.StateValue {
+				texts = []string{"admin"}
+			}
+			if !slices.Equal(s.Roles, texts) {
+				t.Errorf("SubjectOf(%s): Roles = %q, want %q", tc.claims, s.Roles, texts)
+			}
+		})
+	}
+}
+
 // Each row is a subject attribute read from a claim of one JSON type; the
 // source names the golden of the legacy service that shows the state, the
 // specification where no golden does, or the rule of the agent where the

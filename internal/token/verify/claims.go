@@ -119,6 +119,45 @@ func checkSubject(claims map[string]json.RawMessage, from keys.Source) *Error {
 	return nil
 }
 
+// checkRoles refuses roles, the JSON text of realm_access.roles or nil without
+// the claim, unless it is null or a list without a null, a list, or an object
+// among its elements. The detail names the JSON type at fault and quotes no
+// value.
+func checkRoles(roles json.RawMessage) *Error {
+	switch value := decode(roles).(type) {
+	case nil:
+		return nil
+	case []any:
+		for i, role := range value {
+			switch role.(type) {
+			case nil, []any, map[string]any:
+				return fail(CodeRolesInvalid, "claim realm_access.roles holds %s at index %d, and a list of roles holds no null, list, or object", jsonType(role), i)
+			}
+		}
+		return nil
+	default:
+		return fail(CodeRolesInvalid, "claim realm_access.roles is %s, not a list of roles", jsonType(value))
+	}
+}
+
+// jsonType names the JSON type of value, a result of [decode], with its article.
+func jsonType(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "a string"
+	case bool:
+		return "a boolean"
+	case []any:
+		return "a list"
+	case map[string]any:
+		return "an object"
+	default:
+		return "a number"
+	}
+}
+
 // kindOf returns the kind of a token that a key of the source from verified.
 func kindOf(from keys.Source) Kind {
 	if from.Kubernetes() {
