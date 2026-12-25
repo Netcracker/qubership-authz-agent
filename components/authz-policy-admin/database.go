@@ -61,6 +61,9 @@ type database struct {
 	// request, which lets the DBaaS client replace a pool whose password
 	// changed.
 	store server.Open
+	// poll returns a dedicated pool for GET /access/v3/config/polling so
+	// polling isolates its DBaaS cache lock and connections from store traffic.
+	poll server.Open
 	// migrate reaches the database, repeating while it is unreachable, and
 	// applies the schema migrations.
 	migrate func(context.Context) error
@@ -75,14 +78,19 @@ func newDbaaSPool(providers ...basemodel.LogicalDbProvider) *dbaasbase.DbaaSPool
 }
 
 // dbaasDatabase returns the service database of authz-policy-admin that the
-// DBaaS client finds through pool. The store and the migrator each get a
-// client of their own, so each has its own pool: the migrator narrows its pool
-// to one connection and fences it, and the store's pool keeps the settings
-// of the client.
+// DBaaS client finds through pool. The store, polling, and the migrator each
+// get a client of their own, so each has its own pool: the migrator narrows
+// its pool to one connection and fences it, and the store and polling pools
+// keep the settings of the client without sharing lock or connection
+// contention.
 func dbaasDatabase(pool *dbaasbase.DbaaSPool) (database, error) {
 	storeClient, err := pgdbaas.NewClient(pool).ServiceDatabase().GetPgClient()
 	if err != nil {
 		return database{}, fmt.Errorf("the DBaaS client of the store: %w", err)
+	}
+	pollClient, err := pgdbaas.NewClient(pool).ServiceDatabase().GetPgClient()
+	if err != nil {
+		return database{}, fmt.Errorf("the DBaaS client of polling: %w", err)
 	}
 	fence := &pgstart.Fence{}
 	migratorClient, err := pgdbaas.NewClient(pool).ServiceDatabase().GetPgClient(
@@ -111,7 +119,7 @@ func dbaasDatabase(pool *dbaasbase.DbaaSPool) (database, error) {
 			},
 		})
 	}
-	return database{store: acquire(storeClient), migrate: migrate}, nil
+	return database{store: acquire(storeClient), poll: acquire(pollClient), migrate: migrate}, nil
 }
 
 // acquire returns the function that gets the pool of client. Its error

@@ -359,17 +359,39 @@ type rebuildFlight[T any] struct {
 	rev          int64
 	err          error
 	leaderCtxErr error
+	// waiters counts active callers waiting on a pollInFlight rebuild (both
+	// detached [collectionCache.getInterruptible] callers and synchronous
+	// [collectionCache.get] callers joining pollInFlight); -1 marks a
+	// synchronous storeInFlight rebuild whose context is not managed by waiter
+	// ref-counting.
+	waiters int
+	cancel  context.CancelFunc
 }
+
+// defaultCrossPoolWait bounds cross-pool waiting before a caller falls back to
+// its own coalesced rebuild slot: [collectionCache.get] waits up to this bound
+// on a polling-originated pollInFlight (above maxPollFinalCheck=500ms so an
+// expiring final-check poll does not abort a healthy shared rebuild, and well
+// below defaultWriteTimeout=30s), and [collectionCache.getInterruptible] waits
+// up to min(defaultCrossPoolWait, remaining/2) on a storeInFlight when ctx has
+// a deadline (or defaultCrossPoolWait otherwise).
+const defaultCrossPoolWait = time.Second
 
 // collectionCache caches the latest immutable snapshot of one collection and
 // coalesces concurrent rebuilds through a singleflight coordinator (ADR-0110
-// R8). Safe for concurrent use.
+// R8). Store-pool rebuilds (storeInFlight) and polling-pool rebuilds
+// (pollInFlight) coalesce independently while installing into the shared cached
+// snapshot. Safe for concurrent use.
 type collectionCache[T any] struct {
-	mu       sync.Mutex
-	hasSnap  bool
-	snapRev  int64
-	snap     *T
-	inFlight *rebuildFlight[T]
+	mu            sync.Mutex
+	hasSnap       bool
+	snapRev       int64
+	snap          *T
+	storeInFlight *rebuildFlight[T]
+	pollInFlight  *rebuildFlight[T]
+
+	// pollWaitTimeout overrides defaultCrossPoolWait in tests when > 0.
+	pollWaitTimeout time.Duration
 
 	// onRebuild, when set, runs each time a leader starts a rebuild; tests use
 	// it to count rebuilds.
@@ -380,11 +402,19 @@ type collectionCache[T any] struct {
 	onWait func()
 }
 
+func (c *collectionCache[T]) crossPoolWait() time.Duration {
+	if c.pollWaitTimeout > 0 {
+		return c.pollWaitTimeout
+	}
+	return defaultCrossPoolWait
+}
+
 // get returns a snapshot whose revision is at least wantRev, serving the cached
 // snapshot when current or coalescing concurrent rebuilds. A panic inside build
 // unblocks waiting callers with an error without installing a nil snapshot, and
 // continues propagating to the leader's caller.
 func (c *collectionCache[T]) get(ctx context.Context, wantRev int64, build func(context.Context) (*T, int64, error)) (*T, error) {
+	bypassPollFlight := false
 	for {
 		c.mu.Lock()
 		if c.hasSnap && c.snapRev >= wantRev {
@@ -392,8 +422,8 @@ func (c *collectionCache[T]) get(ctx context.Context, wantRev int64, build func(
 			c.mu.Unlock()
 			return snap, nil
 		}
-		if c.inFlight != nil {
-			flight := c.inFlight
+		if c.storeInFlight != nil {
+			flight := c.storeInFlight
 			if c.onWait != nil {
 				c.onWait()
 			}
@@ -417,16 +447,246 @@ func (c *collectionCache[T]) get(ctx context.Context, wantRev int64, build func(
 				return nil, wrapDBUnavailable(ctx.Err())
 			}
 		}
-		flight := &rebuildFlight[T]{done: make(chan struct{})}
-		c.inFlight = flight
+		if !bypassPollFlight && c.pollInFlight != nil {
+			flight := c.pollInFlight
+			flight.waiters++
+			if c.onWait != nil {
+				c.onWait()
+			}
+			c.mu.Unlock()
+			waitTimer := time.NewTimer(c.crossPoolWait())
+			select {
+			case <-flight.done:
+				waitTimer.Stop()
+				c.mu.Lock()
+				if flight.waiters > 0 {
+					flight.waiters--
+				}
+				c.mu.Unlock()
+				if flight.err != nil {
+					if ctx.Err() != nil {
+						return nil, wrapDBUnavailable(ctx.Err())
+					}
+					if flight.leaderCtxErr != nil {
+						bypassPollFlight = true
+						continue
+					}
+					var unavail dbUnavailableError
+					if errors.As(flight.err, &unavail) {
+						bypassPollFlight = true
+						continue
+					}
+					return nil, flight.err
+				}
+				if flight.rev >= wantRev {
+					return flight.snap, nil
+				}
+				continue
+			case <-waitTimer.C:
+				c.mu.Lock()
+				if flight.waiters > 0 {
+					flight.waiters--
+					if flight.waiters == 0 && flight.cancel != nil {
+						flight.cancel()
+					}
+				}
+				c.mu.Unlock()
+				if ctx.Err() != nil {
+					return nil, wrapDBUnavailable(ctx.Err())
+				}
+				bypassPollFlight = true
+				continue
+			case <-ctx.Done():
+				waitTimer.Stop()
+				c.mu.Lock()
+				if flight.waiters > 0 {
+					flight.waiters--
+					if flight.waiters == 0 && flight.cancel != nil {
+						flight.cancel()
+					}
+				}
+				c.mu.Unlock()
+				return nil, wrapDBUnavailable(ctx.Err())
+			}
+		}
+		flight := &rebuildFlight[T]{done: make(chan struct{}), waiters: -1}
+		c.storeInFlight = flight
 		onRebuild := c.onRebuild
 		c.mu.Unlock()
 
-		return c.runLeader(ctx, flight, onRebuild, build)
+		return c.runLeader(ctx, flight, false, onRebuild, build)
 	}
 }
 
-func (c *collectionCache[T]) runLeader(ctx context.Context, flight *rebuildFlight[T], onRebuild func(), build func(context.Context) (*T, int64, error)) (*T, error) {
+// seed installs snap at rev when no snapshot is cached or rev is newer than
+// the cached revision.
+func (c *collectionCache[T]) seed(rev int64, snap *T) {
+	if snap == nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.hasSnap || rev > c.snapRev {
+		c.snap = snap
+		c.snapRev = rev
+		c.hasSnap = true
+	}
+	c.mu.Unlock()
+}
+
+// getInterruptible returns a snapshot and its committed revision at least
+// wantRev while allowing ctx cancellation to unblock immediately even if build
+// blocks. Detached builds derive their context from buildParent bounded by
+// buildTimeout and cancel as soon as their last waiting caller leaves.
+func (c *collectionCache[T]) getInterruptible(
+	ctx, buildParent context.Context,
+	buildTimeout time.Duration,
+	wantRev int64,
+	build func(context.Context) (*T, int64, error),
+) (*T, int64, error) {
+	if buildParent == nil {
+		buildParent = context.Background()
+	}
+	bypassStoreFlight := false
+	for {
+		if ctx.Err() != nil {
+			return nil, 0, wrapDBUnavailable(ctx.Err())
+		}
+		if buildParent.Err() != nil {
+			return nil, 0, wrapDBUnavailable(buildParent.Err())
+		}
+		c.mu.Lock()
+		if c.hasSnap && c.snapRev >= wantRev {
+			snap, rev := c.snap, c.snapRev
+			c.mu.Unlock()
+			if ctx.Err() != nil {
+				return nil, 0, wrapDBUnavailable(ctx.Err())
+			}
+			return snap, rev, nil
+		}
+		var flight *rebuildFlight[T]
+		joiningStore := false
+		switch {
+		case c.pollInFlight != nil:
+			flight = c.pollInFlight
+			flight.waiters++
+			if c.onWait != nil {
+				c.onWait()
+			}
+			c.mu.Unlock()
+		case !bypassStoreFlight && c.storeInFlight != nil:
+			flight = c.storeInFlight
+			joiningStore = true
+			if c.onWait != nil {
+				c.onWait()
+			}
+			c.mu.Unlock()
+		default:
+			buildCtx, buildCancel := context.WithTimeout(buildParent, buildTimeout)
+			flight = &rebuildFlight[T]{
+				done:    make(chan struct{}),
+				waiters: 1,
+				cancel:  buildCancel,
+			}
+			c.pollInFlight = flight
+			onRebuild := c.onRebuild
+			c.mu.Unlock()
+			go func() {
+				defer buildCancel()
+				defer func() {
+					_ = recover()
+				}()
+				_, _ = c.runLeader(buildCtx, flight, true, onRebuild, build)
+			}()
+		}
+
+		if joiningStore {
+			waitDur := c.crossPoolWait()
+			if d, ok := ctx.Deadline(); ok {
+				rem := time.Until(d)
+				if rem <= 0 {
+					return nil, 0, wrapDBUnavailable(context.DeadlineExceeded)
+				}
+				waitDur = min(waitDur, max(time.Nanosecond, rem/2))
+			}
+			waitTimer := time.NewTimer(waitDur)
+			select {
+			case <-flight.done:
+				waitTimer.Stop()
+				if ctx.Err() != nil {
+					return nil, 0, wrapDBUnavailable(ctx.Err())
+				}
+				if flight.err != nil {
+					if flight.leaderCtxErr != nil {
+						if buildParent.Err() != nil {
+							return nil, 0, wrapDBUnavailable(buildParent.Err())
+						}
+						bypassStoreFlight = true
+						continue
+					}
+					var unavail dbUnavailableError
+					if errors.As(flight.err, &unavail) {
+						bypassStoreFlight = true
+						continue
+					}
+					return nil, 0, flight.err
+				}
+				if flight.rev >= wantRev {
+					return flight.snap, flight.rev, nil
+				}
+				continue
+			case <-waitTimer.C:
+				if ctx.Err() != nil {
+					return nil, 0, wrapDBUnavailable(ctx.Err())
+				}
+				if buildParent.Err() != nil {
+					return nil, 0, wrapDBUnavailable(buildParent.Err())
+				}
+				bypassStoreFlight = true
+				continue
+			case <-ctx.Done():
+				waitTimer.Stop()
+				return nil, 0, wrapDBUnavailable(ctx.Err())
+			}
+		}
+
+		select {
+		case <-flight.done:
+			c.mu.Lock()
+			if flight.waiters > 0 {
+				flight.waiters--
+			}
+			c.mu.Unlock()
+			if ctx.Err() != nil {
+				return nil, 0, wrapDBUnavailable(ctx.Err())
+			}
+			if flight.err != nil {
+				if flight.leaderCtxErr != nil {
+					if buildParent.Err() != nil {
+						return nil, 0, wrapDBUnavailable(buildParent.Err())
+					}
+					continue
+				}
+				return nil, 0, flight.err
+			}
+			if flight.rev >= wantRev {
+				return flight.snap, flight.rev, nil
+			}
+			continue
+		case <-ctx.Done():
+			c.mu.Lock()
+			if flight.waiters > 0 {
+				flight.waiters--
+				if flight.waiters == 0 && flight.cancel != nil {
+					flight.cancel()
+				}
+			}
+			c.mu.Unlock()
+			return nil, 0, wrapDBUnavailable(ctx.Err())
+		}
+	}
+}
+
+func (c *collectionCache[T]) runLeader(ctx context.Context, flight *rebuildFlight[T], isPoll bool, onRebuild func(), build func(context.Context) (*T, int64, error)) (*T, error) {
 	var (
 		snap      *T
 		rev       int64
@@ -435,7 +695,13 @@ func (c *collectionCache[T]) runLeader(ctx context.Context, flight *rebuildFligh
 	)
 	defer func() {
 		c.mu.Lock()
-		c.inFlight = nil
+		if isPoll {
+			if c.pollInFlight == flight {
+				c.pollInFlight = nil
+			}
+		} else if c.storeInFlight == flight {
+			c.storeInFlight = nil
+		}
 		flight.leaderCtxErr = ctx.Err()
 		if !completed {
 			flight.err = errors.New("snapshot rebuild panicked")
@@ -466,6 +732,14 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 	if err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
+	snap, err := compilePolicySetsSnapshot(vec, last, docs)
+	if err != nil {
+		return nil, 0, err
+	}
+	return snap, vec.policySets, nil
+}
+
+func compilePolicySetsSnapshot(vec snapshotVector, last time.Time, docs []tenantDocument) (*policySetsSnapshot, error) {
 	entries := make([]policySetEntry, len(docs))
 	v3Items := make([][]byte, len(docs))
 	v4Items := make([][]byte, len(docs))
@@ -477,16 +751,16 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 	for i, d := range docs {
 		var check model.PolicySet
 		if err := json.Unmarshal(d.doc, &check); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		canonDoc, err := model.CanonicalPolicySetWithMetadata(d.doc, d.name, d.status, d.typ, d.domain.String, d.domain.Valid)
 		if err != nil {
-			return nil, 0, fmt.Errorf("canonicalizing policy set: %w", err)
+			return nil, fmt.Errorf("canonicalizing policy set: %w", err)
 		}
 
 		var stored model.PolicySet
 		if err := json.Unmarshal(canonDoc, &stored); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		model.ApplyStoredPolicySetMetadata(&stored, d.name, d.status, d.typ, d.domain.String, d.domain.Valid)
 		matcher := buildResourceTypeMatcher(stored.Target)
@@ -495,18 +769,18 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 		if !ok {
 			tid, err = tenantID(d.tenant)
 			if err != nil {
-				return nil, 0, err
+				return nil, err
 			}
 			tenantCache[d.tenant] = tid
 		}
 		model.StampTenantV4(&stored, tid)
 		v4Encoded, err := encode(stored)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		v4Canon, err := model.Canonical(v4Encoded)
 		if err != nil {
-			return nil, 0, fmt.Errorf("canonicalizing distributed policy set: %w", err)
+			return nil, fmt.Errorf("canonicalizing distributed policy set: %w", err)
 		}
 		hashEntries[i] = canonicalHashEntry{tenant: d.tenant, canonical: v4Canon}
 
@@ -517,12 +791,12 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 					v3Err = &roleFormUnavailableError{tenant: d.tenant, err: err}
 					anyDiff = true
 				} else {
-					return nil, 0, err
+					return nil, err
 				}
 			} else {
 				v3Encoded, err = encode(stored)
 				if err != nil {
-					return nil, 0, err
+					return nil, err
 				}
 				if bytes.Equal(v3Encoded, v4Encoded) {
 					v4Encoded = v3Encoded
@@ -538,14 +812,14 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 
 	hash, err := hashCanonicalEntries(hashEntries)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var v3AllBody, v1AllBody []byte
 	if v3Err == nil {
 		v3Array := joinJSONArray(v3Items)
 		v3AllBody, err = v3Envelope("policySets", hash, last, v3Array)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		v1Start := len(v3AllBody) - 1 - len(v3Array)
 		v1AllBody = v3AllBody[v1Start : len(v3AllBody)-1]
@@ -555,7 +829,7 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 	if anyDiff || v3Err != nil {
 		v4AllBody, err = v3Envelope("policySets", hash, last, joinJSONArray(v4Items))
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
 	return &policySetsSnapshot{
@@ -567,7 +841,7 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 		v4AllBody:    v4AllBody,
 		v1AllBody:    v1AllBody,
 		entries:      entries,
-	}, vec.policySets, nil
+	}, nil
 }
 
 // buildPIPsSnapshot reads all PIP declarations in one REPEATABLE READ READ ONLY
@@ -577,6 +851,14 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 	if err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
+	snap, err := compilePIPsSnapshot(vec, last, docs)
+	if err != nil {
+		return nil, 0, err
+	}
+	return snap, vec.pips, nil
+}
+
+func compilePIPsSnapshot(vec snapshotVector, last time.Time, docs []tenantDocument) (*pipsSnapshot, error) {
 	var allItems [][]byte
 	var allHashEntries []canonicalHashEntry
 
@@ -584,7 +866,7 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 		tenant := docs[i].tenant
 		tid, err := tenantID(tenant)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		j := i
 		for j < len(docs) && docs[j].tenant == tenant {
@@ -596,7 +878,7 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 		}
 		items, hashEntries, err := buildTenantPIPs(tenant, group, tid, false)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		allItems = append(allItems, items...)
 		allHashEntries = append(allHashEntries, hashEntries...)
@@ -605,12 +887,12 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 
 	hash, err := hashCanonicalEntries(allHashEntries)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	itemsArray := joinJSONArray(allItems)
 	allBody, err := v3Envelope("pips", hash, last, itemsArray)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	v1Start := len(allBody) - 1 - len(itemsArray)
 	return &pipsSnapshot{
@@ -618,5 +900,5 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 		hash:    hash,
 		allBody: allBody,
 		v1Body:  allBody[v1Start : len(allBody)-1],
-	}, vec.pips, nil
+	}, nil
 }

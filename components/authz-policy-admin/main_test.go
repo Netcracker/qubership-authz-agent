@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 	basemodel "github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3/model"
 	"github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3/model/rest"
@@ -44,13 +45,47 @@ import (
 )
 
 // TestMain runs main instead of the tests when POLICY_ADMIN_TEST_RUN_MAIN is
-// 1, which is how [runMain] starts the command as a child process. Otherwise
-// it runs the tests beside a PostgreSQL container.
+// 1, which is how [runMain] starts the command as a child process, or runs the
+// signal-shutdown harness when POLICY_ADMIN_TEST_RUN_MAIN is "signal".
+// Otherwise it runs the tests beside a PostgreSQL container.
 func TestMain(m *testing.M) {
-	if os.Getenv("POLICY_ADMIN_TEST_RUN_MAIN") == "1" {
+	switch os.Getenv("POLICY_ADMIN_TEST_RUN_MAIN") {
+	case "1":
 		main()
+		os.Exit(0)
+	case "signal":
+		os.Exit(runSignalHarness())
 	}
 	pgtest.Main(m)
+}
+
+func runSignalHarness() int {
+	dbURL := os.Getenv("POLICY_ADMIN_TEST_DB_URL")
+	internalAddr := os.Getenv("POLICY_ADMIN_TEST_INTERNAL_ADDR")
+	heldFile := os.Getenv("POLICY_ADMIN_TEST_POLL_HELD_FILE")
+	cfg, err := pgx.ParseConfig(dbURL)
+	if err != nil {
+		logStop("parse POLICY_ADMIN_TEST_DB_URL: %v", err)
+		return 1
+	}
+	openDB := func() (database, error) {
+		return dbaasDatabase(newDbaaSPool(containerSecret{config: cfg}))
+	}
+	var onServer func(*server.Server)
+	if heldFile != "" {
+		onServer = func(srv *server.Server) {
+			go func() {
+				for srv.HeldPolls() == 0 {
+					time.Sleep(5 * time.Millisecond)
+				}
+				tmp := heldFile + ".tmp"
+				if err := os.WriteFile(tmp, []byte("held\n"), 0o600); err == nil {
+					_ = os.Rename(tmp, heldFile)
+				}
+			}()
+		}
+	}
+	return runWithSignals(openDB, internalAddr, onServer)
 }
 
 // reported keeps the level and the text of every line a run wrote.
@@ -824,9 +859,11 @@ func freeAddress(t *testing.T) string {
 // want is empty, or until timeout passes, and returns the last status or
 // error.
 func getWithin(url string, timeout time.Duration, want ...int) (int, error) {
+	client := &http.Client{Timeout: 2 * time.Second}
+	defer client.CloseIdleConnections()
 	deadline := time.Now().Add(timeout)
 	for {
-		resp, err := http.Get(url)
+		resp, err := client.Get(url)
 		if err == nil {
 			_ = resp.Body.Close()
 			if len(want) == 0 || slices.Contains(want, resp.StatusCode) || time.Now().After(deadline) {
@@ -836,5 +873,533 @@ func getWithin(url string, timeout time.Duration, want ...int) (int, error) {
 			return 0, err
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func fetchCollectionHashes(t *testing.T, publicURL string) (psHash, pipHash, oblHash string) {
+	t.Helper()
+	client := &http.Client{Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	hashOf := func(path string) string {
+		req, err := http.NewRequest(http.MethodGet, publicURL+path, nil)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		req.Header.Set("Authorization", "Bearer test")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", path, resp.StatusCode, body)
+		}
+		m := regexp.MustCompile(`"hash":"([0-9a-f]{64})"`).FindSubmatch(body)
+		if m == nil {
+			t.Fatalf("GET %s body %s missing 64-char hash", path, body)
+		}
+		return string(m[1])
+	}
+	return hashOf("/access/v3/config/policySets"),
+		hashOf("/access/v3/config/pips"),
+		hashOf("/access/v3/config/obligations")
+}
+
+// Held polls drain immediately with 204 and Connection: close during start()
+// shutdown even when a recheck enters an Open call that blocks indefinitely
+// ignoring context cancellation, and the internal port (OnShutdown == nil)
+// shuts down cleanly without warning or panic.
+func TestStart_DrainsHeldPollWith204EvenWhenReopenBlocks(t *testing.T) {
+	rec := records(t)
+	db := containerDatabase(t)
+	ready := &atomic.Bool{}
+
+	reopenEntered := make(chan struct{})
+	releaseReopen := make(chan struct{})
+	t.Cleanup(func() { close(releaseReopen) })
+	var pollOpenCalls atomic.Int64
+	var firstDB atomic.Pointer[bun.DB]
+
+	pollOpen := func(ctx context.Context) (*bun.DB, error) {
+		n := pollOpenCalls.Add(1)
+		if n == 1 {
+			d, err := db.poll(ctx)
+			if err == nil {
+				firstDB.Store(d)
+			}
+			return d, err
+		}
+		if n == 2 {
+			close(reopenEntered)
+		}
+		// Deliberately ignore ctx cancellation to simulate a non-context-aware
+		// DBaaS cache lock.
+		<-releaseReopen
+		return nil, errors.New("reopen released after test")
+	}
+
+	var pubSrv *server.Server
+	freshRegistry(t)
+	ports := buildWithServer(db.store, pollOpen, settings{publicPort: "18090", defaultTenant: "default"},
+		ready.Load, freeAddress(t), func(s *server.Server) { pubSrv = s })
+	ports[0].addr = freeAddress(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var startErr error
+	startExited := make(chan struct{})
+	go func() {
+		startErr = start(ctx, ports, func(context.Context) error { return nil }, ready)
+		close(startExited)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-startExited:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	internalURL := "http://" + ports[1].addr
+	publicURL := "http://" + ports[0].addr
+	if got, err := getWithin(internalURL+"/ready", 5*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		t.Fatalf("GET /ready = %d, %v, want 200", got, err)
+	}
+
+	psHash, pipHash, oblHash := fetchCollectionHashes(t, publicURL)
+	pollURL := fmt.Sprintf("%s/access/v3/config/polling?policy_sets_hash=%s&pips_hash=%s&obligations_hash=%s&timeout=25",
+		publicURL, psHash, pipHash, oblHash)
+
+	type pollResult struct {
+		status int
+		close  bool
+		body   string
+		err    error
+	}
+	pollRes := make(chan pollResult, 1)
+	go func() {
+		client := &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: &http.Transport{DisableKeepAlives: false},
+		}
+		defer client.CloseIdleConnections()
+		req, err := http.NewRequest(http.MethodGet, pollURL, nil)
+		if err != nil {
+			pollRes <- pollResult{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer test")
+		resp, err := client.Do(req)
+		if err != nil {
+			pollRes <- pollResult{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		pollRes <- pollResult{status: resp.StatusCode, close: resp.Close, body: string(b), err: err}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for pubSrv.HeldPolls() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("poll did not acquire a held slot within 5s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Close the cached polling DB handle so the local write wakeup clears
+	// pollDB and enters the blocked second Open call.
+	if d := firstDB.Load(); d != nil {
+		_ = d.Close()
+	}
+	putReq, err := http.NewRequest(http.MethodPut, publicURL+"/access/v1/simplifiedPolicies/domainPolicies/billing",
+		strings.NewReader(`[{"component":"billing","resourceType":"Invoice","operation":"READ","roles":["ROLE_ADMIN"]}]`))
+	if err != nil {
+		t.Fatalf("build PUT: %v", err)
+	}
+	putReq.Header.Set("Authorization", "Bearer test")
+	putReq.Header.Set("Content-Type", "application/json")
+	putClient := &http.Client{Timeout: 10 * time.Second}
+	defer putClient.CloseIdleConnections()
+	putResp, err := putClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT domainPolicies: %v", err)
+	}
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT domainPolicies = %d, want 200", putResp.StatusCode)
+	}
+
+	select {
+	case <-reopenEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("held poll recheck did not enter blocked reopen within 5s")
+	}
+
+	cancel()
+
+	select {
+	case r := <-pollRes:
+		if r.err != nil {
+			t.Fatalf("held poll failed during shutdown: %v", r.err)
+		}
+		if r.status != http.StatusNoContent || r.body != "" {
+			t.Errorf("held poll on shutdown = %d %q, want 204 empty", r.status, r.body)
+		}
+		if !r.close {
+			t.Errorf("held poll Close = false, want true (Connection: close)")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("held poll did not complete within 5s of shutdown")
+	}
+
+	select {
+	case <-startExited:
+		if !errors.Is(startErr, context.Canceled) {
+			t.Errorf("start() = %v, want context.Canceled", startErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("start() did not exit within 5s")
+	}
+
+	if ready.Load() {
+		t.Error("ready remained true after start() returned")
+	}
+	if rec.contains("warn", "shutting a port down") {
+		t.Errorf("start() logged shutdown timeout warning: %v", rec.lines)
+	}
+}
+
+// PublicPort's OnPreShutdown hook drains held polls with 204 and Connection:
+// close even when the parent context passed to server.App stays live.
+func TestOnPreShutdown_DrainsHeldPollWhileParentContextLive(t *testing.T) {
+	db := containerDatabase(t)
+	srv := server.New(db.store, logger, "default")
+	srv.SetPollOpen(db.poll)
+	app, err := server.App(context.Background(), srv.PublicPort(), logger)
+	if err != nil {
+		t.Fatalf("server.App: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	var serveErr error
+	serveExited := make(chan struct{})
+	go func() {
+		serveErr = app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true})
+		close(serveExited)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-serveExited:
+			return
+		default:
+		}
+		_ = app.ShutdownWithTimeout(time.Second)
+		_ = ln.Close()
+		select {
+		case <-serveExited:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	publicURL := "http://" + ln.Addr().String()
+	psHash, pipHash, oblHash := fetchCollectionHashes(t, publicURL)
+	pollURL := fmt.Sprintf("%s/access/v3/config/polling?policy_sets_hash=%s&pips_hash=%s&obligations_hash=%s&timeout=25",
+		publicURL, psHash, pipHash, oblHash)
+
+	type pollResult struct {
+		status int
+		close  bool
+		err    error
+	}
+	resCh := make(chan pollResult, 1)
+	go func() {
+		pollClient := &http.Client{Timeout: 30 * time.Second}
+		defer pollClient.CloseIdleConnections()
+		req, err := http.NewRequest(http.MethodGet, pollURL, nil)
+		if err != nil {
+			resCh <- pollResult{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer test")
+		resp, err := pollClient.Do(req)
+		if err != nil {
+			resCh <- pollResult{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resCh <- pollResult{status: resp.StatusCode, close: resp.Close}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.HeldPolls() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("poll did not enter held state within 5s")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := app.ShutdownWithTimeout(time.Second); err != nil {
+		t.Errorf("app.ShutdownWithTimeout = %v, want nil", err)
+	}
+	_ = ln.Close()
+	select {
+	case <-serveExited:
+		if serveErr != nil {
+			t.Errorf("app.Listener returned %v, want nil", serveErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("app.Listener did not exit within 5s")
+	}
+
+	select {
+	case r := <-resCh:
+		if r.err != nil {
+			t.Fatalf("poll request error: %v", r.err)
+		}
+		if r.status != http.StatusNoContent {
+			t.Errorf("poll status on OnPreShutdown = %d, want 204", r.status)
+		}
+		if !r.close {
+			t.Errorf("poll Close = false, want true (Connection: close)")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not return after app.ShutdownWithTimeout")
+	}
+}
+
+type signalChildProcess struct {
+	cmd         *exec.Cmd
+	stdout      *strings.Builder
+	stderr      *strings.Builder
+	waitDone    chan struct{}
+	waitErr     *error
+	stopAndJoin func()
+}
+
+// startSignalChild launches this test binary in POLICY_ADMIN_TEST_RUN_MAIN=signal
+// mode against dbURL with a single goroutine owning cmd.Wait() and registers
+// bounded stop-and-join cleanup on t.
+func startSignalChild(t *testing.T, dbURL, publicPort, internalAddr, heldFile string) signalChildProcess {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe)
+	env := append(childEnvironment(),
+		"POLICY_ADMIN_TEST_RUN_MAIN=signal",
+		"POLICY_ADMIN_TEST_DB_URL="+dbURL,
+		"POLICY_ADMIN_TEST_INTERNAL_ADDR="+internalAddr,
+		"AUTHZ_POLICY_ADMIN_PORT="+publicPort,
+		"LOG_LEVEL=info",
+	)
+	if heldFile != "" {
+		env = append(env, "POLICY_ADMIN_TEST_POLL_HELD_FILE="+heldFile)
+	}
+	cmd.Env = append(env, identity...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	var waitErr error
+	waitDone := make(chan struct{})
+	go func() {
+		waitErr = cmd.Wait()
+		close(waitDone)
+	}()
+	stopAndJoin := func() {
+		select {
+		case <-waitDone:
+			return
+		default:
+		}
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-waitDone
+	}
+	t.Cleanup(stopAndJoin)
+	return signalChildProcess{
+		cmd:         cmd,
+		stdout:      &stdout,
+		stderr:      &stderr,
+		waitDone:    waitDone,
+		waitErr:     &waitErr,
+		stopAndJoin: stopAndJoin,
+	}
+}
+
+// Sending SIGTERM or SIGINT to a running process drains held polls with 204
+// and Connection: close before exiting with status 0 (ADR-0110 R12).
+func TestMain_SignalShutdownDrainsHeldPollsAndExitsZero(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			pgCfg := pgtest.Database(t)
+			dbURL := fmt.Sprintf("postgresql://%s:%s@%s:%d/%s?sslmode=disable",
+				pgCfg.User, pgCfg.Password, pgCfg.Host, pgCfg.Port, pgCfg.Database)
+			publicAddr := freeAddress(t)
+			_, publicPort, _ := net.SplitHostPort(publicAddr)
+			internalAddr := freeAddress(t)
+			heldFile := t.TempDir() + "/poll.held"
+
+			child := startSignalChild(t, dbURL, publicPort, internalAddr, heldFile)
+
+			internalURL := "http://" + internalAddr
+			publicURL := "http://127.0.0.1:" + publicPort
+			if got, err := getWithin(internalURL+"/ready", 15*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+				child.stopAndJoin()
+				t.Fatalf("child /ready = %d, %v (stdout:\n%s\nstderr:\n%s)", got, err, child.stdout.String(), child.stderr.String())
+			}
+
+			psHash, pipHash, oblHash := fetchCollectionHashes(t, publicURL)
+			pollURL := fmt.Sprintf("%s/access/v3/config/polling?policy_sets_hash=%s&pips_hash=%s&obligations_hash=%s&timeout=25",
+				publicURL, psHash, pipHash, oblHash)
+
+			type pollResult struct {
+				status int
+				close  bool
+				body   string
+				err    error
+			}
+			pollCh := make(chan pollResult, 1)
+			go func() {
+				pollClient := &http.Client{Timeout: 30 * time.Second}
+				defer pollClient.CloseIdleConnections()
+				req, err := http.NewRequest(http.MethodGet, pollURL, nil)
+				if err != nil {
+					pollCh <- pollResult{err: err}
+					return
+				}
+				req.Header.Set("Authorization", "Bearer test")
+				resp, err := pollClient.Do(req)
+				if err != nil {
+					pollCh <- pollResult{err: err}
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				b, err := io.ReadAll(resp.Body)
+				pollCh <- pollResult{status: resp.StatusCode, close: resp.Close, body: string(b), err: err}
+			}()
+
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(heldFile); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					child.stopAndJoin()
+					t.Fatalf("held poll marker %s not created within 10s (stdout:\n%s\nstderr:\n%s)",
+						heldFile, child.stdout.String(), child.stderr.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			if err := child.cmd.Process.Signal(sig); err != nil {
+				t.Fatalf("signal %s: %v", sig, err)
+			}
+
+			select {
+			case r := <-pollCh:
+				if r.err != nil {
+					t.Fatalf("held poll error on %s: %v", sig, r.err)
+				}
+				if r.status != http.StatusNoContent || r.body != "" {
+					t.Errorf("held poll on %s = %d %q, want 204 empty", sig, r.status, r.body)
+				}
+				if !r.close {
+					t.Errorf("held poll Close on %s = false, want true (Connection: close)", sig)
+				}
+			case <-time.After(10 * time.Second):
+				child.stopAndJoin()
+				t.Fatalf("held poll did not answer within 10s after %s (stdout:\n%s\nstderr:\n%s)",
+					sig, child.stdout.String(), child.stderr.String())
+			}
+
+			select {
+			case <-child.waitDone:
+				if *child.waitErr != nil {
+					t.Errorf("child exit on %s = %v, want status 0 (stdout:\n%s\nstderr:\n%s)",
+						sig, *child.waitErr, child.stdout.String(), child.stderr.String())
+				}
+			case <-time.After(10 * time.Second):
+				child.stopAndJoin()
+				t.Fatalf("child did not exit within 10s after %s (stdout:\n%s\nstderr:\n%s)",
+					sig, child.stdout.String(), child.stderr.String())
+			}
+			if child.stderr.Len() != 0 {
+				t.Errorf("child stderr on clean %s = %q, want empty", sig, child.stderr.String())
+			}
+		})
+	}
+}
+
+// Sending SIGTERM while start is blocked waiting for the PostgreSQL migration
+// advisory lock exits with status 0 (errors.Is matching wrapped context.Canceled)
+// without opening the public port.
+func TestMain_SignalShutdownDuringMigrationExitsZero(t *testing.T) {
+	pgCfg := pgtest.Database(t)
+	holder := pgtest.Connect(t, pgCfg)
+	if _, err := holder.Exec(context.Background(), "SELECT pg_advisory_lock(27432215570444385)"); err != nil {
+		t.Fatalf("hold migration advisory lock: %v", err)
+	}
+
+	dbURL := fmt.Sprintf("postgresql://%s:%s@%s:%d/%s?sslmode=disable",
+		pgCfg.User, pgCfg.Password, pgCfg.Host, pgCfg.Port, pgCfg.Database)
+	publicAddr := freeAddress(t)
+	_, publicPort, _ := net.SplitHostPort(publicAddr)
+	internalAddr := freeAddress(t)
+
+	child := startSignalChild(t, dbURL, publicPort, internalAddr, "")
+
+	internalURL := "http://" + internalAddr
+	if got, err := getWithin(internalURL+"/health", 15*time.Second, http.StatusOK); err != nil || got != http.StatusOK {
+		child.stopAndJoin()
+		t.Fatalf("child /health = %d, %v (stdout:\n%s\nstderr:\n%s)", got, err, child.stdout.String(), child.stderr.String())
+	}
+
+	readyClient := &http.Client{Timeout: 5 * time.Second}
+	defer readyClient.CloseIdleConnections()
+	readyResp, err := readyClient.Get(internalURL + "/ready")
+	if err != nil {
+		child.stopAndJoin()
+		t.Fatalf("GET /ready during migration: %v", err)
+	}
+	_ = readyResp.Body.Close()
+	if readyResp.StatusCode != http.StatusServiceUnavailable {
+		child.stopAndJoin()
+		t.Fatalf("child /ready while migration lock is held = %d, want 503", readyResp.StatusCode)
+	}
+
+	if conn, dialErr := net.DialTimeout("tcp", "127.0.0.1:"+publicPort, 200*time.Millisecond); dialErr == nil {
+		_ = conn.Close()
+		child.stopAndJoin()
+		t.Fatal("public port accepted connection while migration lock is still held")
+	}
+
+	if err := child.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal SIGTERM: %v", err)
+	}
+
+	select {
+	case <-child.waitDone:
+		if *child.waitErr != nil {
+			t.Errorf("child exit on SIGTERM during migration = %v, want status 0 (stdout:\n%s\nstderr:\n%s)",
+				*child.waitErr, child.stdout.String(), child.stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		child.stopAndJoin()
+		t.Fatalf("child did not exit within 10s after SIGTERM during migration (stdout:\n%s\nstderr:\n%s)",
+			child.stdout.String(), child.stderr.String())
+	}
+	if child.stderr.Len() != 0 {
+		t.Errorf("child stderr on clean SIGTERM during migration = %q, want empty", child.stderr.String())
 	}
 }

@@ -10,8 +10,8 @@ info:
     (import, export, clear, CRUD, and status lifecycle transitions), the PIP
     API (import, export, replaceAll, and delete), the domain obligations API,
     the permissions administration API, the southbound distribution APIs
-    (v1/v3/v4 policy sets, v1/v3 PIPs, and v3 obligations), `/api-version`, and
-    the default tenant.
+    (v1/v3/v4 policy sets, v1/v3 PIPs, v3 obligations, and v3 long-polling),
+    `/api-version`, and the default tenant.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -69,7 +69,7 @@ tags:
   - name: v1
     description: Legacy v1 bare-array export routes for active policy sets and PIPs.
   - name: v3
-    description: The policy sets, PIPs, and obligations of every tenant, in the v3 shape authz-agent pulls.
+    description: The policy sets, PIPs, obligations, and change-polling routes of every tenant, in the v3 shape authz-agent pulls.
   - name: v4
     description: The policy sets of every tenant, preserving stored expressions without v3 role-form rewriting.
   - name: version
@@ -1244,6 +1244,94 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /access/v3/config/polling:
+    get:
+      operationId: pollV3Config
+      tags: [v3]
+      summary: Long-poll for collection hash changes across all tenants.
+      description: |
+        Compares the client's `policy_sets_hash`, `pips_hash`, and
+        `obligations_hash` query parameters against one coherent committed
+        snapshot of all three distribution collections. Answers `200` at once
+        whenever any hash is missing, empty, or differs from the current
+        64-character lowercase SHA-256 hex digest. Otherwise holds the request
+        for up to the shorter of `timeout` (in seconds) and the server maximum
+        hold duration (`25s`), measured from receipt, wakes early on local
+        revision-bumping commits, and runs a final committed-state comparison
+        when the hold ends (bounded by `500ms`), answering `200` if any hash
+        differs or `204` with no body once the hold ends and all hashes match.
+
+        On replica shutdown, every held poll answers `204` with
+        `Connection: close` before the server exits, whether or not PostgreSQL
+        is reachable.
+      parameters:
+        - name: policy_sets_hash
+          in: query
+          required: false
+          description: |
+            Last 64-character lowercase SHA-256 hex hash received from
+            `GET /access/v3/config/policySets` (or `v4`). When repeated, the
+            first occurrence governs.
+          schema:
+            type: string
+        - name: pips_hash
+          in: query
+          required: false
+          description: |
+            Last 64-character lowercase SHA-256 hex hash received from
+            `GET /access/v3/config/pips`. When repeated, the first occurrence
+            governs.
+          schema:
+            type: string
+        - name: obligations_hash
+          in: query
+          required: false
+          description: |
+            Last 64-character lowercase SHA-256 hex hash received from
+            `GET /access/v3/config/obligations`. When repeated, the first
+            occurrence governs.
+          schema:
+            type: string
+        - name: timeout
+          in: query
+          required: false
+          description: |
+            Optional base-10 integer hold duration in seconds, capped by the
+            server maximum hold duration (`25s`). Missing, empty, or
+            non-positive values use the server maximum hold duration. A
+            non-integer or repeated `timeout` parameter is refused with 400
+            `FORMAT_INVALID` before reading the database.
+          schema:
+            type: string
+            pattern: '^$|^[+-]?[0-9]+$'
+      security:
+        - authorizationHeader: []
+      responses:
+        '200':
+          description: At least one collection hash is missing or differs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V3PollingResponse'
+        '204':
+          description: |
+            All three hashes still matched when the hold duration ended, or the
+            replica is shutting down. No body and no `Content-Type`.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: |
+            PostgreSQL could not be read to serve a committed state, or the
+            replica has reached its concurrent held-poll cap (`128`) for a poll
+            whose hashes all match.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api-version:
     get:
       operationId: getApiVersion
@@ -1620,7 +1708,9 @@ components:
       description: |
         The domain name is outside `DomainName`, the `domain` query parameter
         on `GET /access/v1/simplifiedPolicies/allDomains` is blank or outside
-        `DomainName` (`errors: []`), the parent UUID on `POST
+        `DomainName` (`errors: []`), the `timeout` query parameter on `GET
+        /access/v3/config/polling` is non-empty and not a base-10 integer
+        (`FORMAT_INVALID`), the parent UUID on `POST
         /access/v1/policySets/{id}` does not exist in the tenant (`errors: []`),
         the tenant is outside `tenant_id`, or, on a write (`PUT`, `POST`, or
         `PATCH`), the request or transition is refused. `errors` holds every
@@ -2550,6 +2640,17 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/V3RoleObligation'
+    V3PollingResponse:
+      type: object
+      additionalProperties: false
+      required: [policySetsUpdated, pipsUpdated, obligationsUpdated]
+      properties:
+        policySetsUpdated:
+          type: boolean
+        pipsUpdated:
+          type: boolean
+        obligationsUpdated:
+          type: boolean
     V3RoleObligation:
       type: object
       additionalProperties: false

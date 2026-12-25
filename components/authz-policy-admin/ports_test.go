@@ -125,6 +125,7 @@ func TestBuild_EveryPortListsOnlyItsRoutes(t *testing.T) {
 			"GET /access/v3/config/obligations",
 			"GET /access/v3/config/pips",
 			"GET /access/v3/config/policySets",
+			"GET /access/v3/config/polling",
 			"GET /access/v4/config/policySets",
 			"GET /api-version",
 			"PATCH /access/v1/policySets/:id",
@@ -240,6 +241,7 @@ func TestBuild_EveryPortRefusesUnlistedRequests(t *testing.T) {
 	internal := built["internal"]
 	for _, pubPath := range []string{
 		"/access/v3/config/obligations",
+		"/access/v3/config/polling",
 		"/access/v4/config/policySets",
 		"/access/v1/config/export/all/active",
 		"/access/v1/pip/export/all",

@@ -66,6 +66,14 @@ func (s *Server) buildObligationsSnapshot(ctx context.Context) (*obligationsSnap
 	if err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
+	snap, err := compileObligationsSnapshot(vec, last, docs, s.obligationsPolicyPoolCap)
+	if err != nil {
+		return nil, 0, err
+	}
+	return snap, vec.obligations, nil
+}
+
+func compileObligationsSnapshot(vec snapshotVector, last time.Time, docs []tenantDocument, policyPoolCap int64) (*obligationsSnapshot, error) {
 	h := sha256.New()
 	_, _ = h.Write(obligationsHashHeader)
 	_, _ = h.Write([]byte{'['})
@@ -81,9 +89,9 @@ func (s *Server) buildObligationsSnapshot(ctx context.Context) (*obligationsSnap
 			domainDocs[k] = d.doc
 		}
 		tw := &commaHashWriter{w: h, needComma: len(tenants) > 0}
-		ts, err := model.BuildTenantV3ObligationsSnapshotWithHashWriter(tenant, domainDocs, false, s.obligationsPolicyPoolCap, tw)
+		ts, err := model.BuildTenantV3ObligationsSnapshotWithHashWriter(tenant, domainDocs, false, policyPoolCap, tw)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		if len(ts.Roles) > 0 {
 			tenants = append(tenants, ts)
@@ -96,7 +104,7 @@ func (s *Server) buildObligationsSnapshot(ctx context.Context) (*obligationsSnap
 		lastModified: last,
 		hash:         hex.EncodeToString(h.Sum(nil)),
 		tenants:      tenants,
-	}, vec.obligations, nil
+	}, nil
 }
 
 // commaHashWriter emits a single leading comma before the first non-empty
