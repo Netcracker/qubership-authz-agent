@@ -280,8 +280,10 @@ paths:
       description: |
         Deletes every PIP declaration of the domain in the tenant while leaving
         other domains, domainless PIP declarations, and stored policy sets
-        untouched. Deleting PIP declarations is never refused because a stored
-        policy set or another PIP declaration reads them.
+        untouched. Deleting PIP declarations is never refused solely because a
+        stored policy set reads them, but answers 400 when it removes a
+        `HEADER` or `TOKEN` declaration still referenced by another remaining
+        PIP declaration of the tenant.
       responses:
         '200':
           description: The PIP declarations of the domain were deleted. No body.
@@ -971,8 +973,10 @@ paths:
         Deletes the PIP declaration with `name` in the tenant and answers 200
         with no body whether or not such a declaration existed. When absent,
         the database and the v3 `lastModificationTimestamp` remain unchanged.
-        Deleting a PIP declaration is never refused because a stored policy set
-        or another PIP declaration reads it.
+        Deleting a PIP declaration is never refused solely because a stored
+        policy set reads it, but answers 400 when it removes a `HEADER` or
+        `TOKEN` declaration still referenced by another remaining PIP
+        declaration of the tenant.
       responses:
         '200':
           description: The declaration is absent from the tenant. No body.
@@ -1002,15 +1006,17 @@ paths:
           in: query
           required: false
           description: |
-            Comma-separated list of resource type names to filter top-level
-            policy sets by their `target`, compared case-insensitively to match
-            the agent's string equality semantics. Absent, empty, blank, or
-            containing `*` returns every ACTIVE top-level policy set.
+            Comma-separated list of up to 1000 resource type names to filter
+            top-level policy sets by their `target`, compared case-insensitively
+            to match the agent's string equality semantics. Absent, empty,
+            blank, or containing `*` returns every ACTIVE top-level policy set.
             Individual atoms using operators outside case-insensitive string
             membership (`==`, `!=`, `IN`, `NOT IN`), such as `MATCH`, are
             treated as unconstrained while exact constraints in the same
             conjunction still apply; targets that do not parse are
-            conservatively included. Does not change `hash`.
+            conservatively included. More than 1000 non-empty entries, or a
+            filtered response exceeding 24 MiB (25165824 bytes), answers 400
+            with `LIMIT_EXCEEDED`. Does not change `hash`.
           schema:
             type: string
       security:
@@ -1018,10 +1024,15 @@ paths:
       responses:
         '200':
           description: The policy sets.
+          headers:
+            X-Authz-Snapshot:
+              $ref: '#/components/headers/SnapshotHeader'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/V3PolicySets'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -1047,6 +1058,9 @@ paths:
       responses:
         '200':
           description: The PIP declarations.
+          headers:
+            X-Authz-Snapshot:
+              $ref: '#/components/headers/SnapshotHeader'
           content:
             application/json:
               schema:
@@ -1210,6 +1224,17 @@ paths:
                 maxLength: 128
               example: default
 components:
+  headers:
+    SnapshotHeader:
+      description: |
+        Committed multi-collection snapshot revision vector read in the same
+        database snapshot as the response body (`ADR-0110 R15`):
+        `rev=<global>; policySets=<rev>; pips=<rev>; obligations=<rev>`.
+      required: true
+      schema:
+        type: string
+        maxLength: 160
+        pattern: '^rev=[0-9]+; policySets=[0-9]+; pips=[0-9]+; obligations=[0-9]+$'
   securitySchemes:
     authorizationHeader:
       type: apiKey
@@ -1450,8 +1475,10 @@ components:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
       description: |
-        The database could not be read to serve a committed collection state.
-        The body carries no detail of the failure.
+        The database could not be read to serve a committed collection state,
+        or a stored expression referencing `subject.isM2M` or
+        `subject.serviceAccount` cannot be projected into the role form. The
+        body carries no detail of the database failure.
       content:
         application/json:
           schema:

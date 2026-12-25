@@ -71,7 +71,7 @@ func stored(t *testing.T, config *pgx.ConnConfig) string {
 		 ORDER BY tenant COLLATE "C", id`,
 		`SELECT tenant, name, coalesce(domain, '-'), document::text FROM pips ORDER BY tenant COLLATE "C", name COLLATE "C"`,
 		`SELECT tenant, domain, accounted_bytes::text, document::text FROM obligations ORDER BY tenant COLLATE "C", domain COLLATE "C"`,
-		`SELECT source_bytes::text, source_elements::text, obligations_count::text, obligations_bytes::text FROM admin_state ORDER BY id`,
+		`SELECT id::text, snapshot_revision::text, source_bytes::text, source_elements::text, obligations_count::text, obligations_bytes::text FROM admin_state ORDER BY id`,
 		`SELECT collection, revision::text, last_modified::text FROM collection_state ORDER BY collection`,
 		`SELECT form, item_bytes::text, item_count::text FROM collection_sizes ORDER BY form`,
 		`SELECT tenant, form, item_bytes::text, item_count::text FROM tenant_collection_sizes ORDER BY tenant COLLATE "C", form`,

@@ -248,6 +248,98 @@ func TestV3_ServesThePolicySetsOfEveryTenant(t *testing.T) {
 	}
 }
 
+// ADR-0110 R4: a stored expression referencing subject.isM2M or
+// subject.serviceAccount that cannot be projected into the role form makes
+// GET /access/v3/config/policySets answer 503 and log a diagnostic naming
+// the tenant and element, while an unparseable non-M2M expression is served
+// as stored.
+func TestV3_NonProjectableM2MReturns503AndLogsDiagnostic(t *testing.T) {
+	tests := []struct {
+		name        string
+		doc         string
+		wantElement string
+		wantField   string
+	}{
+		{
+			name: "policy set target",
+			doc: `{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",` +
+				`"status":"ACTIVE","target":"subject.serviceAccount MATCH svc*","combiningAlgorithm":"DENY_UNLESS_PERMIT"}`,
+			wantElement: "11111111-1111-1111-1111-111111111111",
+			wantField:   "target",
+		},
+		{
+			name: "policy target",
+			doc: `{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",` +
+				`"status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"p-bad",` +
+				`"name":"p","target":"subject.serviceAccount IN '','svc'","combiningAlgorithm":"DENY_UNLESS_PERMIT"}]}`,
+			wantElement: "p-bad",
+			wantField:   "target",
+		},
+		{
+			name: "rule target",
+			doc: `{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",` +
+				`"status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"p","name":"p",` +
+				`"combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"r-bad","ruleType":"DEFAULT",` +
+				`"effect":"ALLOW","target":"subject.isM2M IS NULL"}]}]}`,
+			wantElement: "r-bad",
+			wantField:   "target",
+		},
+		{
+			name: "rule condition",
+			doc: `{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",` +
+				`"status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"p","name":"p",` +
+				`"combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"r-cond","ruleType":"DEFAULT",` +
+				`"effect":"ALLOW","condition":"subject.serviceAccount =="}]}]}`,
+			wantElement: "r-cond",
+			wantField:   "condition",
+		},
+		{
+			name: "nested policy set target",
+			doc: `{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",` +
+				`"status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","policySets":[{"policySetId":"22222222-2222-2222-2222-222222222222",` +
+				`"name":"nested","type":"SIMPLIFIED","status":"INACTIVE","target":"subject.serviceAccount != ''",` +
+				`"combiningAlgorithm":"DENY_UNLESS_PERMIT"}]}`,
+			wantElement: "22222222-2222-2222-2222-222222222222",
+			wantField:   "target",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := migratedDatabase(t)
+			log := &recordLog{}
+			mux := serverOn(t, config, log)
+			exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+				('t-bad', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '`+
+				strings.ReplaceAll(tt.doc, "'", "''")+`')`)
+			rec := do(t, mux, http.MethodGet, v3PolicySetsPath, "")
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("GET %s = %d %s, want 503", v3PolicySetsPath, rec.Code, rec.Body)
+			}
+			lines := log.lines()
+			if len(lines) != 1 || !strings.Contains(lines[0], "t-bad") ||
+				!strings.Contains(lines[0], tt.wantElement) || !strings.Contains(lines[0], tt.wantField) {
+				t.Errorf("error log = %q, want one line naming tenant %q, element %q, and field %q",
+					lines, "t-bad", tt.wantElement, tt.wantField)
+			}
+		})
+	}
+
+	t.Run("unparseable non-M2M expression is served as stored", func(t *testing.T) {
+		config := migratedDatabase(t)
+		mux := serverOn(t, config, discardLog{})
+		exec(t, config, `INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			('t-legacy', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing',
+			 '{"policySetId":"11111111-1111-1111-1111-111111111111","name":"s","type":"SIMPLIFIED",`+
+			`"status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","policies":[{"policyId":"p","name":"p",`+
+			`"combiningAlgorithm":"DENY_UNLESS_PERMIT","rules":[{"ruleId":"r","ruleType":"DEFAULT",`+
+			`"effect":"ALLOW","condition":"resource.x MATCH O''Brien"}]}]}')`)
+		served := v3(t, mux, v3PolicySetsPath)
+		if !strings.Contains(string(served.PolicySets), `"condition":"resource.x MATCH O'Brien"`) {
+			t.Errorf("policySets = %s, want unparseable non-M2M condition preserved", served.PolicySets)
+		}
+	})
+}
+
 // v3 serves the target of a policy set and of a policy and the condition of
 // a rule in the role form, and keeps the unknown keys of each object beside
 // its tenantId. A PIP declaration takes its domain from the domain it is

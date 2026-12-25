@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 )
 
 // Collection form names stored in collection_sizes and tenant_collection_sizes.
@@ -34,10 +35,44 @@ const (
 	collectionFormV3PIPs        = "v3_pips"
 	collectionFormV3Obligations = "v3_obligations"
 
+	// snapshotHeaderName is the HTTP response header carrying the committed
+	// snapshot revision vector on 200 v3/v4 distribution responses
+	// (ADR-0110 R15).
+	snapshotHeaderName = "X-Authz-Snapshot"
+
 	v3TimestampLayout = "2006-01-02T15:04:05.000000"
 	v3HashHexLen      = 64
 	v3TimestampLen    = len(v3TimestampLayout)
 )
+
+// snapshotVector identifies one committed multi-collection state read in a
+// single REPEATABLE READ transaction (ADR-0109 R7, ADR-0110 R15).
+type snapshotVector struct {
+	global      int64
+	policySets  int64
+	pips        int64
+	obligations int64
+}
+
+func (v snapshotVector) headerValue() string {
+	return fmt.Sprintf("rev=%d; policySets=%d; pips=%d; obligations=%d",
+		v.global, v.policySets, v.pips, v.obligations)
+}
+
+var errFilteredResponseLimit = errors.New("filtered response exceeds limit")
+
+// roleFormUnavailableError records the tenant and element whose stored M2M
+// expression has no role form under ADR-0110 R4 and R13.
+type roleFormUnavailableError struct {
+	tenant string
+	err    error
+}
+
+func (e *roleFormUnavailableError) Error() string {
+	return fmt.Sprintf("tenant %q %v", e.tenant, e.err)
+}
+
+func (e *roleFormUnavailableError) Unwrap() error { return e.err }
 
 // dbUnavailableError marks an error that prevented reading the committed state
 // from PostgreSQL, so v3 distribution routes answer 503 Service Unavailable
@@ -162,9 +197,37 @@ func exportPolicySetBytes(canonDoc []byte, tenantJSON json.RawMessage) ([]byte, 
 // the v3 response shape via [model.ExportPolicySetV3Bytes]. When
 // skipOversizedRewrite is true (used only for already-refused candidate writes),
 // expressions longer than [model.MaxExprCharsForSizing] (65536 runes) skip
-// roleform.ToRoleForm rewriting.
+// roleform.ToRoleForm rewriting. If a pre-existing stored expression has no
+// role form, it falls back to encoding the unprojected document with tenantId
+// set so removals and deactivations can still be sized.
 func exportPolicySetBytesForSizing(canonDoc []byte, tenantJSON json.RawMessage, skipOversizedRewrite bool) ([]byte, error) {
-	return model.ExportPolicySetV3Bytes(canonDoc, tenantJSON, skipOversizedRewrite)
+	encoded, err := model.ExportPolicySetV3Bytes(canonDoc, tenantJSON, skipOversizedRewrite)
+	if !errors.Is(err, roleform.ErrNoRoleForm) {
+		return encoded, err
+	}
+	var ps model.PolicySet
+	if err := json.Unmarshal(canonDoc, &ps); err != nil {
+		return nil, err
+	}
+	setTenantRecursively(&ps, tenantJSON)
+	return encode(ps)
+}
+
+func setTenantRecursively(set *model.PolicySet, id json.RawMessage) {
+	set.Unknown = withTenant(set.Unknown, id)
+	for i := range set.Policies {
+		p := &set.Policies[i]
+		p.Unknown = withTenant(p.Unknown, id)
+		for j := range p.Rules {
+			p.Rules[j].Unknown = withTenant(p.Rules[j].Unknown, id)
+		}
+	}
+	if set.PolicySets == nil {
+		set.PolicySets = []model.PolicySet{}
+	}
+	for i := range set.PolicySets {
+		setTenantRecursively(&set.PolicySets[i], id)
+	}
 }
 
 // tenantPIPInput is one stored PIP row of a single tenant.
@@ -208,21 +271,33 @@ type policySetEntry struct {
 // policySetsSnapshot is an immutable cached snapshot of the v3 policySets
 // collection at one committed revision.
 type policySetsSnapshot struct {
+	vec          snapshotVector
 	lastModified time.Time
 	hash         string
+	v3Err        error
 	allBody      []byte
 	entries      []policySetEntry
 }
 
 // filteredBody returns the v3 JSON response body filtered to requested resource
-// types, preserving the collection hash and lastModificationTimestamp.
-func (s *policySetsSnapshot) filteredBody(requested map[string]struct{}) ([]byte, error) {
+// types, preserving the collection hash and lastModificationTimestamp. If the
+// projected filtered body would exceed maxBytes (when maxBytes > 0), it aborts
+// without allocating the response body and returns an error wrapping
+// [errFilteredResponseLimit] (ADR-0110 R16).
+func (s *policySetsSnapshot) filteredBody(requested map[string]struct{}, maxBytes int64) ([]byte, error) {
 	if len(requested) == 0 {
 		return s.allBody, nil
 	}
 	matched := make([][]byte, 0, len(s.entries))
+	var itemBytes, itemCount int64
 	for _, e := range s.entries {
 		if e.matcher.matchesAny(requested) {
+			itemBytes += int64(len(e.raw))
+			itemCount++
+			if maxBytes > 0 && v3ResponseBytes("policySets", itemBytes, itemCount) > maxBytes {
+				return nil, fmt.Errorf("filtered v3 policySets response would exceed the limit of %d bytes: %w",
+					maxBytes, errFilteredResponseLimit)
+			}
 			matched = append(matched, e.raw)
 		}
 	}
@@ -232,6 +307,7 @@ func (s *policySetsSnapshot) filteredBody(requested map[string]struct{}) ([]byte
 // pipsSnapshot is an immutable cached snapshot of the v3 pips collection at one
 // committed revision.
 type pipsSnapshot struct {
+	vec     snapshotVector
 	allBody []byte
 }
 
@@ -344,14 +420,15 @@ func (c *collectionCache[T]) runLeader(ctx context.Context, flight *rebuildFligh
 // REPEATABLE READ READ ONLY transaction and builds an immutable
 // [policySetsSnapshot] outside the transaction.
 func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapshot, int64, error) {
-	rev, last, docs, err := s.st.exportedPolicySets(ctx)
+	vec, last, docs, err := s.st.exportedPolicySets(ctx)
 	if err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
-	entries := make([]policySetEntry, len(docs))
-	rawItems := make([][]byte, len(docs))
+	entries := make([]policySetEntry, 0, len(docs))
+	rawItems := make([][]byte, 0, len(docs))
 	hashEntries := make([]canonicalHashEntry, len(docs))
 	tenantCache := make(map[string]json.RawMessage)
+	var v3Err error
 
 	for i, d := range docs {
 		var check model.PolicySet
@@ -379,35 +456,48 @@ func (s *Server) buildPolicySetsSnapshot(ctx context.Context) (*policySetsSnapsh
 			}
 			tenantCache[d.tenant] = tid
 		}
-		exportSet(&stored, tid)
-		encoded, err := encode(stored)
-		if err != nil {
-			return nil, 0, err
+		if v3Err == nil {
+			if err := exportSet(&stored, tid); err != nil {
+				if errors.Is(err, roleform.ErrNoRoleForm) {
+					v3Err = &roleFormUnavailableError{tenant: d.tenant, err: err}
+					continue
+				}
+				return nil, 0, err
+			}
+			encoded, err := encode(stored)
+			if err != nil {
+				return nil, 0, err
+			}
+			rawItems = append(rawItems, encoded)
+			entries = append(entries, policySetEntry{raw: encoded, matcher: matcher})
 		}
-		rawItems[i] = encoded
-		entries[i] = policySetEntry{raw: encoded, matcher: matcher}
 	}
 
 	hash, err := hashCanonicalEntries(hashEntries)
 	if err != nil {
 		return nil, 0, err
 	}
-	allBody, err := v3Envelope("policySets", hash, last, joinJSONArray(rawItems))
-	if err != nil {
-		return nil, 0, err
+	var allBody []byte
+	if v3Err == nil {
+		allBody, err = v3Envelope("policySets", hash, last, joinJSONArray(rawItems))
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	return &policySetsSnapshot{
+		vec:          vec,
 		lastModified: last,
 		hash:         hash,
+		v3Err:        v3Err,
 		allBody:      allBody,
 		entries:      entries,
-	}, rev, nil
+	}, vec.policySets, nil
 }
 
 // buildPIPsSnapshot reads all PIP declarations in one REPEATABLE READ READ ONLY
 // transaction and builds an immutable [pipsSnapshot] outside the transaction.
 func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, error) {
-	rev, last, docs, err := s.st.exportedPIPs(ctx)
+	vec, last, docs, err := s.st.exportedPIPs(ctx)
 	if err != nil {
 		return nil, 0, wrapDBUnavailable(err)
 	}
@@ -446,6 +536,7 @@ func (s *Server) buildPIPsSnapshot(ctx context.Context) (*pipsSnapshot, int64, e
 		return nil, 0, err
 	}
 	return &pipsSnapshot{
+		vec:     vec,
 		allBody: allBody,
-	}, rev, nil
+	}, vec.pips, nil
 }

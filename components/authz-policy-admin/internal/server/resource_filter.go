@@ -15,34 +15,55 @@
 package server
 
 import (
+	"errors"
 	"strings"
 
 	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
 )
 
+// maxResourceTypesFilter is the maximum number of non-empty resource type
+// entries accepted in the resource_types query parameter (ADR-0110 R16).
+const maxResourceTypesFilter = 1000
+
+var errResourceTypesLimit = errors.New("resource_types exceeds limit")
+
 // parseResourceTypesQuery parses the resource_types query parameter values into
 // a set of case-folded resource type keys ([legacyvalue.Fold], matching
-// ADR-0083). It returns nil when filtering is disabled because no non-empty
-// value was supplied or any token is "*".
-func parseResourceTypesQuery(values [][]byte) map[string]struct{} {
+// ADR-0083). It returns (nil, nil) when filtering is disabled because no
+// non-empty value was supplied or any token is "*", and returns
+// [errResourceTypesLimit] when more than [maxResourceTypesFilter] non-empty
+// entries are supplied (ADR-0110 R16).
+func parseResourceTypesQuery(values [][]byte) (map[string]struct{}, error) {
 	var requested map[string]struct{}
+	count := 0
+	hasWildcard := false
 	for _, raw := range values {
 		for token := range strings.SplitSeq(string(raw), ",") {
 			token = strings.TrimSpace(token)
 			if token == "" {
 				continue
 			}
+			count++
+			if count > maxResourceTypesFilter {
+				return nil, errResourceTypesLimit
+			}
 			if token == "*" {
-				return nil
+				hasWildcard = true
+				continue
 			}
-			if requested == nil {
-				requested = make(map[string]struct{})
+			if !hasWildcard {
+				if requested == nil {
+					requested = make(map[string]struct{})
+				}
+				requested[legacyvalue.Fold(token)] = struct{}{}
 			}
-			requested[legacyvalue.Fold(token)] = struct{}{}
 		}
 	}
-	return requested
+	if hasWildcard {
+		return nil, nil
+	}
+	return requested, nil
 }
 
 // rtConstraint represents the set of resourceType values admitted by a single

@@ -314,9 +314,12 @@ func (s *Server) handleDeleteDomainPIPs(c fiber.Ctx) error {
 	if !ok {
 		return err
 	}
-	found, err := s.st.deleteDomainPIPs(c.Context(), tenant, domain)
+	found, errs, err := s.st.deleteDomainPIPs(c.Context(), tenant, domain)
 	if err != nil {
 		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
 	}
 	if !found {
 		return answerEmpty(c, http.StatusNotFound)
@@ -831,8 +834,12 @@ func (s *Server) handleDeletePIP(c fiber.Ctx) error {
 	if name == "" || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
 		return answerEmpty(c, http.StatusOK)
 	}
-	if err := s.st.deletePIP(c.Context(), tenant, name); err != nil {
+	errs, err := s.st.deletePIP(c.Context(), tenant, name)
+	if err != nil {
 		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
 	}
 	return answerEmpty(c, http.StatusOK)
 }
@@ -870,29 +877,57 @@ func withTenant(unknown map[string]json.RawMessage, id json.RawMessage) map[stri
 	return out
 }
 
+// roleFormError names the stored element and expression field that failed
+// role-form projection (ADR-0110 R4).
+type roleFormError struct {
+	element string
+	field   string
+	err     error
+}
+
+func (e *roleFormError) Error() string {
+	return fmt.Sprintf("element %q %s: %v", e.element, e.field, e.err)
+}
+
+func (e *roleFormError) Unwrap() error { return e.err }
+
 // roleForm returns expr as [roleform.ToRoleForm] serves it, or nil for nil.
-func roleForm(expr *string) *string {
+func roleForm(expr *string, element, field string) (*string, error) {
 	if expr == nil {
-		return nil
+		return nil, nil
 	}
-	served := roleform.ToRoleForm(*expr)
-	return &served
+	served, err := roleform.ToRoleForm(*expr)
+	if err != nil {
+		return nil, &roleFormError{element: element, field: field, err: err}
+	}
+	return &served, nil
 }
 
 // exportSet changes set, and every set, policy, and rule in it, to the form
 // the v3 export serves: targets and conditions in the role form, tenantId
-// set, and an empty list of policy sets where it has none.
-func exportSet(set *model.PolicySet, id json.RawMessage) {
-	set.Target = roleForm(set.Target)
+// set, and an empty list of policy sets where it has none. It returns an error
+// wrapping [roleform.ErrNoRoleForm] if any stored expression cannot be
+// projected into the role form (ADR-0110 R4).
+func exportSet(set *model.PolicySet, id json.RawMessage) error {
+	var err error
+	if set.Target, err = roleForm(set.Target, set.PolicySetID, "target"); err != nil {
+		return err
+	}
 	set.Unknown = withTenant(set.Unknown, id)
 	for i := range set.Policies {
 		p := &set.Policies[i]
-		p.Target = roleForm(p.Target)
+		if p.Target, err = roleForm(p.Target, p.PolicyID, "target"); err != nil {
+			return err
+		}
 		p.Unknown = withTenant(p.Unknown, id)
 		for j := range p.Rules {
 			r := &p.Rules[j]
-			r.Target = roleForm(r.Target)
-			r.Condition = roleForm(r.Condition)
+			if r.Target, err = roleForm(r.Target, r.RuleID, "target"); err != nil {
+				return err
+			}
+			if r.Condition, err = roleForm(r.Condition, r.RuleID, "condition"); err != nil {
+				return err
+			}
 			r.Unknown = withTenant(r.Unknown, id)
 		}
 	}
@@ -900,48 +935,79 @@ func exportSet(set *model.PolicySet, id json.RawMessage) {
 		set.PolicySets = []model.PolicySet{}
 	}
 	for i := range set.PolicySets {
-		exportSet(&set.PolicySets[i], id)
+		if err := exportSet(&set.PolicySets[i], id); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant,
 // optionally filtered conservatively by the resource_types query parameter
-// (ADR-0110 R2, R7, R8, R12).
+// (ADR-0110 R2, R4, R7, R8, R12, R15, R16).
 func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	rev, err := s.st.collectionRevision(c.Context(), collectionPolicySets)
+	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+	if errors.Is(err, errResourceTypesLimit) {
+		return refused(c, "resource_types filter exceeds limit", []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text:   fmt.Sprintf("resource_types names more than %d entries", maxResourceTypesFilter),
+		}})
+	}
+	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
 		return s.serviceUnavailable(c, err)
 	}
-	snap, err := s.policySetsCache.get(c.Context(), rev, s.buildPolicySetsSnapshot)
+	snap, err := s.policySetsCache.get(c.Context(), vec.policySets, s.buildPolicySetsSnapshot)
 	if err != nil {
 		return s.v3Error(c, err)
 	}
-	requested := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
-	body, err := snap.filteredBody(requested)
+	if snap.v3Err != nil {
+		s.st.log.Errorf("GET /access/v3/config/policySets refused: %v", snap.v3Err)
+		return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
+	}
+	body, err := snap.filteredBody(requested, s.st.limits.MaxCollectionBytes)
 	if err != nil {
+		if errors.Is(err, errFilteredResponseLimit) {
+			return refused(c, "filtered response exceeds limit", []model.Error{{
+				Code:   model.LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("filtered v3 policySets response would exceed the limit of %d bytes", s.st.limits.MaxCollectionBytes),
+			}})
+		}
 		return s.internalError(c, err)
 	}
+	hdrVec := snap.vec
+	if snap.vec.policySets == vec.policySets && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
 	return sendJSON(c, http.StatusOK, body)
 }
 
 // handleV3PIPs answers the PIP declarations of every tenant, merging each
 // tenant's MAPPING declarations into one subject.permissions element
-// (ADR-0110 R1, R7, R8, R12).
+// (ADR-0110 R1, R7, R8, R12, R15).
 func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	rev, err := s.st.collectionRevision(c.Context(), collectionPIPs)
+	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
 		return s.serviceUnavailable(c, err)
 	}
-	snap, err := s.pipsCache.get(c.Context(), rev, s.buildPIPsSnapshot)
+	snap, err := s.pipsCache.get(c.Context(), vec.pips, s.buildPIPsSnapshot)
 	if err != nil {
 		return s.v3Error(c, err)
 	}
+	hdrVec := snap.vec
+	if snap.vec.pips == vec.pips && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
 	return sendJSON(c, http.StatusOK, snap.allBody)
 }
 
