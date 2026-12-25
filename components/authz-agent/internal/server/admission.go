@@ -55,6 +55,26 @@ type admission struct {
 	log           Logger
 }
 
+// checkHandler handles a check request whose token in Authorization is
+// verified: caller is that token, never nil. Only [admission.route] makes a
+// [fiber.Handler] of one, so no part of it runs before the verification.
+type checkHandler func(c *fiber.Ctx, caller *verify.Token) error
+
+// route is the handler of a check route. It verifies the token in
+// Authorization, the first check of ADR-0095 R1, and calls handle with it.
+// It answers a refused token itself, with an empty body: 503 where the keys
+// of the token are not available, else 401. The body of the request is not
+// read before that (ADR-0095 R22).
+func (a *admission) route(handle checkHandler) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		caller, refused := a.verify(c, legacy.Header(c.GetReqHeaders(), fiber.HeaderAuthorization))
+		if refused != nil {
+			return a.refuseToken(c, fiber.HeaderAuthorization, refused)
+		}
+		return handle(c, caller)
+	}
+}
+
 // admitted is a request that passed every check.
 type admitted struct {
 	tenant string
@@ -78,26 +98,24 @@ func (a admitted) subject(c *fiber.Ctx) (snapshot.Subject, error) {
 		Kubernetes: a.kind == verify.KindKubernetes, Anonymous: a.anonymous})
 }
 
-// admit answers the request c in one of three ways. It calls evaluate with a
-// request that passed every check. It calls deny, which has to answer 200
+// admit runs the checks that follow [admission.route] and answers the request
+// c of caller in one of three ways. It calls evaluate with a request that
+// passed every check. It calls deny, which has to answer 200
 // with the denial of every resource, for an Incoming-Token that names no
 // usable subject or tenant (ADR-0095 R18); reason is for the log. Any other
-// refusal it answers itself, with an empty body: 401 or 503 for the token in
-// Authorization, 503 for an Incoming-Token whose keys are not available, 403
-// for a caller outside its tenant, and 503 where the request needs the
-// default tenant before its name is translated. Neither function is called
-// then.
+// refusal it answers itself, with an empty body: 503 for an Incoming-Token
+// whose keys are not available, 403 for a caller outside its tenant, and 503
+// where the request needs the default tenant before its name is translated.
+// Neither function is called then.
 //
-// Each header is verified once, and Incoming-Token only after Authorization
-// passed. An empty Incoming-Token counts as no header. A repeated header has
-// its last value.
-func (a *admission) admit(c *fiber.Ctx, evaluate func(admitted) error, deny func(tenant, reason string) error) error {
+// An empty Incoming-Token counts as no header. A repeated header has its last
+// value.
+func (a *admission) admit(c *fiber.Ctx, caller *verify.Token, evaluate func(admitted) error, deny func(tenant, reason string) error) error {
 	headers := c.GetReqHeaders()
-	caller, refused := a.verify(c, legacy.Header(headers, fiber.HeaderAuthorization))
-	if refused != nil {
-		return a.refuseToken(c, fiber.HeaderAuthorization, refused)
-	}
-	var user *verify.Token
+	var (
+		user    *verify.Token
+		refused *verify.Error
+	)
 	if incoming := legacy.IncomingToken(headers); incoming != "" {
 		if user, refused = a.verify(c, incoming); refused != nil {
 			if refused.Code == verify.CodeKeysUnavailable {

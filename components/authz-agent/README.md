@@ -459,6 +459,11 @@ signature, and it is current, with 30 seconds allowed for a difference between t
 | `Authorization` | 401 with an empty body and `WWW-Authenticate: Bearer error="invalid_token"`; without the `error` where the header is missing or names another scheme | 503 with an empty body and `Retry-After: 60` |
 | `Incoming-Token` | Missing or empty: the request is decided for the caller. Refused: 200 with every resource denied and no PIP called, unless the caller may not use the tenant | The same 503 |
 
+The agent checks the token in `Authorization` before it reads the body: a request whose token is missing or refused gets
+the answer of the first row whatever its body and its `Content-Encoding` hold. A body over 4 MiB on the wire is the
+exception, and gets 413 before any token is checked. A body the agent cannot read gets 400 before the agent checks
+`Incoming-Token` and the tenant of the request.
+
 The `debug` log gives the reason code of a refusal, such as `TOKEN_ISSUER_UNKNOWN` where no provider file names the
 issuer, `TOKEN_SUBJECT_INVALID` where `sub` is a number, a boolean, a list, or an object, or `TOKEN_ROLES_INVALID` where
 `realm_access.roles` is not a flat list; the response does not.

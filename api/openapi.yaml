@@ -833,8 +833,12 @@ components:
     RequestBodyTooLarge:
       description: |
         The request body exceeds 4194304 bytes (4 MiB) on the wire, or, on a
-        route that reads the body, after a decompression step. The agent answers before it reads the token or
-        parses the JSON. Send a smaller resource or fewer items in one bulk request.
+        route that reads the body, after a decompression step. The agent
+        answers before it parses the JSON. A body over the limit on the wire
+        gets this answer before the agent reads the token in `Authorization`,
+        and one over the limit after a decompression step only once that token
+        is verified. Send a smaller resource or fewer items in one bulk
+        request.
       content:
         text/plain:
           schema:
@@ -846,7 +850,9 @@ components:
       description: |
         The token in `Authorization` is missing or refused: its issuer is not
         trusted, its signature does not verify, it is outside its lifetime, or
-        another check of the token fails. The response has no body. A debug
+        another check of the token fails. The agent answers before it reads
+        the request body, so a malformed body gets the same answer. The
+        response has no body. A debug
         line of the agent gives the reason code, such as `TOKEN_EXPIRED`.
 
         A refused `Incoming-Token` is no 401: the answer is 200 and denies

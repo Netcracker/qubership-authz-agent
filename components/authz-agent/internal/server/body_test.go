@@ -2,12 +2,15 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/valyala/fasthttp"
+
+	"authz-agent/internal/token/verify"
 )
 
 // The public port reads Content-Encoding only on a route that reads the body.
@@ -76,6 +79,116 @@ func TestThePublicPortDecodesTheBodyAsContentEncodingSays(t *testing.T) {
 			if resp.StatusCode != tc.status || !strings.Contains(string(answer), tc.want) {
 				t.Errorf("%s %s with Content-Encoding %q = %d %s, want %d and a body holding %q",
 					method, tc.path, tc.lines, resp.StatusCode, answer, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+// keylessVerifier takes "keyless" for a token whose issuer answers with no
+// keys, and leaves any other token to the verifier it embeds.
+type keylessVerifier struct{ tokenVerifier }
+
+func (v keylessVerifier) Verify(ctx context.Context, raw string) (*verify.Token, error) {
+	if raw == "keyless" {
+		return nil, &verify.Error{Code: verify.CodeKeysUnavailable}
+	}
+	return v.tokenVerifier.Verify(ctx, raw)
+}
+
+// The routes come from the registration. A route missing from both sets, such
+// as a new one, is expected to check the token and to read the body.
+func TestARefusedTokenIsAnsweredBeforeTheBodyIsRead(t *testing.T) {
+	withoutToken := map[string]bool{"/": true, "/api-version": true, "/health": true}
+	withoutBody := map[string]bool{"/access/v1/check/filter": true, "/access/v2/check/filter": true}
+	app := publicApp(keylessVerifier{parityTokens.sign(t)}, Options{DefaultTenant: func() string { return "a" }})
+	paths := map[string]bool{}
+	for _, r := range app.GetRoutes(true) {
+		if !withoutToken[r.Path] {
+			paths[r.Path] = true
+		}
+	}
+	if len(paths) == 0 {
+		t.Fatal("no check route is registered")
+	}
+	bodies := []struct {
+		name, encoding string
+		body           []byte
+		read           int // the answer to a request that a route reads the body of
+	}{
+		{"no body", "", nil, 400},
+		{"malformed JSON", "", []byte(`{"type":`), 400},
+		{"a repeated key", "", []byte(`{"type":"ORDER","type":"ORDER"}`), 400},
+		{"text that is not UTF-8", "", []byte("{\"type\":\"\xff\"}"), 400},
+		{"a lone surrogate", "", []byte(`{"type":"\ud800"}`), 400},
+		{"an unknown coding", "zstd", []byte(`{"type":"ORDER"}`), 400},
+		{"three codings", "gzip, gzip, gzip", []byte(`{"type":"ORDER"}`), 400},
+		{"a body that is not gzip", "gzip", []byte(`{"type":"ORDER"}`), 400},
+		{"a body over the limit once decoded", "gzip", fasthttp.AppendGzipBytes(nil, make([]byte, app.Config().BodyLimit+1)), 413},
+	}
+	send := func(t *testing.T, path, token, encoding string, body []byte) int {
+		t.Helper()
+		req := httptest.NewRequest("POST", path, bytes.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", encoding)
+		}
+		resp, err := app.Test(req, 5000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for path := range paths {
+		for _, b := range bodies {
+			t.Run(path+" "+b.name, func(t *testing.T) {
+				verified := b.read
+				if withoutBody[path] {
+					verified = 200
+				}
+				for _, c := range []struct {
+					token string
+					want  int
+				}{{"", 401}, {"expired", 401}, {"keyless", 503}, {"m2m", verified}} {
+					if got := send(t, path, c.token, b.encoding, b.body); got != c.want {
+						t.Errorf("POST with the token %q = %d, want %d", c.token, got, c.want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestABodyThatDoesNotParseIsRefusedBeforeTheChecksAfterAuthorization(t *testing.T) {
+	app := publicApp(keylessVerifier{parityTokens.sign(t)}, Options{DefaultTenant: func() string { return "a" }})
+	for _, tc := range []struct {
+		name, authorization, incoming, tenant string
+		parsed                                int // the answer to the same request with a body that parses
+	}{
+		{"the keys of Incoming-Token are not available", "m2m", "keyless", "a", 503},
+		{"the caller belongs to another tenant", "of-b", "", "a", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for body, want := range map[string]int{
+				`{"type":`: 400,
+				`{"type":"ORDER","operation":"READ","resource":{}}`: tc.parsed,
+			} {
+				req := httptest.NewRequest("POST", "/access/v1/check/resource", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+tc.authorization)
+				req.Header.Set("Tenant", tc.tenant)
+				if tc.incoming != "" {
+					req.Header.Set("Incoming-Token", "Bearer "+tc.incoming)
+				}
+				resp, err := app.Test(req, 5000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != want {
+					t.Errorf("POST %s = %d, want %d", body, resp.StatusCode, want)
+				}
 			}
 		})
 	}

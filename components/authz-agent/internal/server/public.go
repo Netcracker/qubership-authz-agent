@@ -26,6 +26,7 @@ import (
 	"authz-agent/components/authz-agent/internal/legacy"
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/badrequest"
+	"authz-agent/internal/token/verify"
 )
 
 // RegisterPublic adds the public routes to app: the routes of the legacy
@@ -35,20 +36,22 @@ import (
 // the Envoy path matches did; the check routes then read the body, and the
 // filter routes the query, whatever the method. The check routes alone
 // decode the body ([Server.withBody]). verifier verifies the tokens of the
-// check routes.
+// check routes, the one in Authorization before the rest of the request is
+// read ([admission.route]).
 func (s *Server) RegisterPublic(app *fiber.App, verifier tokenVerifier) {
 	s.admission = &admission{verifier: verifier, defaultTenant: s.opts.DefaultTenant, log: s.opts.Log}
 	app.Use(s.recoverPanic("public"))
 	app.Use(s.requestID)
-	app.All("/access/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
-	app.All("/preview/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
-	app.All("/access/v1/check/resource/bulk", s.withBody(s.checkResourceBulk))
-	app.All("/access/v1/check/resource", s.withBody(s.checkResource(false)))
-	app.All("/access/v1/check/filter", s.checkFilter)
-	app.All("/access/v2/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(true)))
-	app.All("/preview/v2/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(true)))
-	app.All("/access/v2/check/resource", s.withBody(s.checkResource(true)))
-	app.All("/access/v2/check/filter", s.checkFilter)
+	check := func(path string, handle checkHandler) { app.All(path, s.admission.route(handle)) }
+	check("/access/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
+	check("/preview/v1/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(false)))
+	check("/access/v1/check/resource/bulk", s.withBody(s.checkResourceBulk))
+	check("/access/v1/check/resource", s.withBody(s.checkResource(false)))
+	check("/access/v1/check/filter", s.checkFilter)
+	check("/access/v2/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(true)))
+	check("/preview/v2/check/resource/bulk/operations", s.withBody(s.checkResourceBulkOperations(true)))
+	check("/access/v2/check/resource", s.withBody(s.checkResource(true)))
+	check("/access/v2/check/filter", s.checkFilter)
 	app.All("/api-version", apiVersion)
 	app.All("/health", s.publicHealth)
 	app.Use(s.notFound)
@@ -137,47 +140,47 @@ func countTenants(h *snapshot.Health) *TenantCounts {
 	return n
 }
 
-func (s *Server) checkResource(v2 bool) func(*fiber.Ctx, []byte) error {
-	return func(c *fiber.Ctx, body []byte) error {
+func (s *Server) checkResource(v2 bool) bodyHandler {
+	return func(c *fiber.Ctx, caller *verify.Token, body []byte) error {
 		entries, err := legacy.CheckResource(body)
 		if err != nil {
 			return s.refuse(c, err)
 		}
-		return s.decide(c, snapshot.Request{Entries: entries}, func(result any) []byte {
+		return s.decide(c, caller, snapshot.Request{Entries: entries}, func(result any) []byte {
 			return legacy.CheckResourceResponse(result, v2)
 		})
 	}
 }
 
-func (s *Server) checkResourceBulk(c *fiber.Ctx, body []byte) error {
+func (s *Server) checkResourceBulk(c *fiber.Ctx, caller *verify.Token, body []byte) error {
 	entries, ids, err := legacy.CheckResourceBulk(body)
 	if err != nil {
 		return s.refuse(c, err)
 	}
-	return s.decide(c, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
+	return s.decide(c, caller, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
 		return legacy.CheckResourceBulkResponse(result, ids)
 	})
 }
 
 // checkResourceBulkOperations serves the v1 or v2 bulk/operations routes.
-func (s *Server) checkResourceBulkOperations(v2 bool) func(*fiber.Ctx, []byte) error {
+func (s *Server) checkResourceBulkOperations(v2 bool) bodyHandler {
 	parse := legacy.CheckResourceBulkOperations
 	if v2 {
 		parse = legacy.CheckResourceBulkOperationsV2
 	}
-	return func(c *fiber.Ctx, body []byte) error {
+	return func(c *fiber.Ctx, caller *verify.Token, body []byte) error {
 		entries, asked, err := parse(body)
 		if err != nil {
 			return s.refuse(c, err)
 		}
-		return s.decide(c, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
+		return s.decide(c, caller, snapshot.Request{Entries: entries, Bulk: true}, func(result any) []byte {
 			return legacy.CheckResourceBulkOperationsResponse(result, asked, v2)
 		})
 	}
 }
 
-func (s *Server) checkFilter(c *fiber.Ctx) error {
-	return s.filter(c, legacy.CheckFilter(lastQuery(c, "resourceType"), lastQuery(c, "operation")))
+func (s *Server) checkFilter(c *fiber.Ctx, caller *verify.Token) error {
+	return s.filter(c, caller, legacy.CheckFilter(lastQuery(c, "resourceType"), lastQuery(c, "operation")))
 }
 
 // lastQuery is the value of the last query parameter named key, "" when

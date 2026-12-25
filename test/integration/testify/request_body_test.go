@@ -32,7 +32,7 @@ func (s *RuntimeSuite) TestRequestBodyLimit() {
 		_, err := w.Write(bytes.Repeat([]byte(" "), (4<<20)+1))
 		s.Require().NoError(err)
 		s.Require().NoError(w.Close())
-		headers := jsonHeader()
+		headers := incomingTokenHeader(s.validAdminToken)
 		headers["Content-Encoding"] = "gzip"
 		for _, path := range []string{
 			"/access/v1/check/resource",

@@ -23,6 +23,7 @@ import (
 	"github.com/valyala/fasthttp"
 
 	"authz-agent/internal/badrequest"
+	"authz-agent/internal/token/verify"
 )
 
 // maxContentCodings is the most codings a Content-Encoding may name,
@@ -37,24 +38,27 @@ const maxContentCodings = 2
 var errTooManyCodings = &badrequest.Error{Message: fmt.Sprintf("Content-Encoding lists more than %d codings. "+
 	"Send the body with one of gzip, deflate, or br, or without compression.", maxContentCodings)}
 
-// withBody is the handler of a route that reads the body: it calls handle
-// with the body as the sender wrote it, every coding of Content-Encoding
-// undone. A route without it never decodes the body, so it answers whatever
-// Content-Encoding says.
+// bodyHandler is a [checkHandler] that reads body, the body of the request.
+type bodyHandler func(c *fiber.Ctx, caller *verify.Token, body []byte) error
+
+// withBody is the handler of a check route that reads the body: it calls
+// handle with the body as the sender wrote it, every coding of
+// Content-Encoding undone. A route without it never decodes the body, so it
+// answers whatever Content-Encoding says.
 //
 // It answers 400 for a coding the agent does not decode, more than
 // [maxContentCodings] codings, or a body a coding cannot be undone from, and
 // 413 where the body exceeds the limit of the port after any step. The
 // request keeps its headers, which the policies read.
-func (s *Server) withBody(handle func(*fiber.Ctx, []byte) error) fiber.Handler {
-	return func(c *fiber.Ctx) error {
+func (s *Server) withBody(handle bodyHandler) checkHandler {
+	return func(c *fiber.Ctx, caller *verify.Token) error {
 		if err := decodeBody(c); err != nil {
 			if fe, ok := errors.AsType[*fiber.Error](err); ok {
 				return fe
 			}
 			return s.refuse(c, err)
 		}
-		return handle(c, c.BodyRaw())
+		return handle(c, caller, c.BodyRaw())
 	}
 }
 

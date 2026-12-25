@@ -122,8 +122,8 @@ func newAdmissionBench(t *testing.T) *admissionBench {
 	b.app = fiber.New(fiber.Config{Immutable: true, DisableStartupMessage: true})
 	b.app.Use(platformContext, (&Server{}).requestID)
 	for _, r := range checkRoutes {
-		b.app.All(r.path, func(c *fiber.Ctx) error {
-			return b.admission.admit(c, func(q admitted) error {
+		b.app.All(r.path, b.admission.route(func(c *fiber.Ctx, caller *verify.Token) error {
+			return b.admission.admit(c, caller, func(q admitted) error {
 				var claims struct{ Sub string }
 				if err := json.Unmarshal(q.claims, &claims); err != nil {
 					t.Errorf("claims %s: %v", q.claims, err)
@@ -135,7 +135,7 @@ func newAdmissionBench(t *testing.T) *admissionBench {
 				b.seen.calls = append(b.seen.calls, fmt.Sprintf("deny in %s: %s", tenant, reason))
 				return nil
 			})
-		})
+		}))
 	}
 	return b
 }

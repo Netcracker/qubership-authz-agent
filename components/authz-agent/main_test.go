@@ -46,6 +46,8 @@ import (
 	"authz-agent/components/authz-agent/internal/server"
 	"authz-agent/components/authz-agent/internal/snapshot"
 	"authz-agent/internal/regobuiltins"
+	"authz-agent/internal/token/tokentest"
+	"authz-agent/internal/token/verify"
 )
 
 type quiet struct{}
@@ -685,12 +687,22 @@ func TestBothPortsAnswerABodyOverMaxRequestBodyWith413(t *testing.T) {
 	}
 }
 
-// The limit of the port bounds the body after each coding the public port
-// undoes. The requests carry no token, and the route reads the body before it
-// refuses them, so a body within the limit gets 401.
+// publicPort is the public port of a service without policies, and the
+// headers of a request it answers: the token of a service account and a tenant.
+func publicPort(t *testing.T) (*fiber.App, map[string]string) {
+	t.Helper()
+	cluster := tokentest.NewIssuer()
+	t.Cleanup(cluster.Close)
+	claims := cluster.Claims()
+	claims["sub"], claims["aud"] = "system:serviceaccount:ns:app", []string{tokentest.Audience}
+	verifier := verify.New(cluster.KubernetesKeys(), verify.Options{Admit: func(*verify.Token) *verify.Error { return nil }})
+	app := fiber.New(publicConfig())
+	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(app, verifier)
+	return app, map[string]string{"Authorization": "Bearer " + cluster.Sign(claims), "Tenant": "a"}
+}
+
 func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
-	public := fiber.New(publicConfig())
-	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(public, nil)
+	public, headers := publicPort(t)
 	for _, tc := range []struct {
 		encoding string
 		encode   func([]byte, []byte) []byte
@@ -710,13 +722,16 @@ func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
 			payload := tc.encode(nil, []byte("[]"+strings.Repeat(" ", size-2)))
 			t.Run(fmt.Sprintf("%s %d bytes", tc.encoding, size), func(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource/bulk/operations", bytes.NewReader(payload))
+				for name, value := range headers {
+					req.Header.Set(name, value)
+				}
 				req.Header.Set("Content-Encoding", tc.encoding)
 				resp, err := public.Test(req, 5000)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer func() { _ = resp.Body.Close() }()
-				want := http.StatusUnauthorized
+				want := http.StatusOK
 				if size > maxRequestBody {
 					want = http.StatusRequestEntityTooLarge
 				}
@@ -729,8 +744,7 @@ func TestThePublicPortLimitsTheBodyAfterEachDecoding(t *testing.T) {
 }
 
 func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T) {
-	app := fiber.New(publicConfig())
-	server.Register(fiber.New(internalConfig()), server.Options{}).RegisterPublic(app, nil)
+	app, headers := publicPort(t)
 	for _, tc := range []struct {
 		name    string
 		payload []byte
@@ -742,6 +756,9 @@ func TestAnOversizedIntermediateBodyIsRefusedBeforeTheNextDecoding(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			body := fasthttp.AppendGzipBytes(nil, tc.payload)
 			req := httptest.NewRequest(http.MethodPost, "/access/v1/check/resource/bulk/operations", bytes.NewReader(body))
+			for name, value := range headers {
+				req.Header.Set(name, value)
+			}
 			req.Header.Set("Content-Encoding", "gzip, gzip")
 			resp, err := app.Test(req, 5000)
 			if err != nil {
