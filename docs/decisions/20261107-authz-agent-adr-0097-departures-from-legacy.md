@@ -140,7 +140,7 @@ meaning and only toward less access, and record every other departure in an ADR 
   surrogate escape, or to a body that is not JSON; the three messages of 400 that follow are the agent's own.
 
   A body is readable when it is one JSON value nested at most 10000 levels deep, with no key repeated within one
-  object, with text that is valid UTF-8 and holds no `\u` escape that is half of a surrogate pair, and with nothing but
+  object, with text that is valid UTF-8 and holds no `\u` escape of an unpaired surrogate, and with nothing but
   space, tab, line feed, or carriage return before or after the value. A body that is empty or holds only those four
   characters gets `bad request`. Any other body that is not readable gets 400 with one of three messages:
 
@@ -148,13 +148,18 @@ meaning and only toward less access, and record every other departure in an ADR 
      Send each key once: parsers differ in which value of a repeated key they read, so a proxy in front of the agent
      and the agent could decide about different resources.`
   2. A body that would be readable if each byte that is not part of valid UTF-8 and each unpaired surrogate escape
-     were replaced with U+FFFD gets `The request body is not valid UTF-8, or it holds a \u escape that is half of a
-     surrogate pair. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of
-     \u escapes.`
+     were replaced with U+FFFD gets `The request body is not valid UTF-8, or it holds a \u escape of an unpaired
+     surrogate. Send the body as UTF-8, and escape a character outside the Basic Multilingual Plane as a pair of \u
+     escapes.`
   3. Every other body that is not readable gets `The request body cannot be read. Send one JSON value, nested at most
-     10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \u escape that is half
-     of a surrogate pair.` Examples are a body that is not JSON, is cut off, holds two values, nests deeper than 10000
-     levels, holds both a repeated key and invalid text, or holds either of those together with a syntax error.
+     10000 levels deep, that repeats no key within one JSON object and is valid UTF-8 with no \u escape of an unpaired
+     surrogate.` Examples are a body that is not JSON, is cut off, holds two values, nests deeper than 10000 levels,
+     holds both a repeated key and invalid text, or holds either of those together with a syntax error.
+
+  A sentence that locates the fault follows each of the three messages: `The JSON reader stopped at byte offset 5 from
+  the start of the decoded request body.` The offset counts from zero. Where the fault is in an item of a bulk request,
+  the sentence names the item too: `The JSON reader stopped in bulk item 0, at byte offset 7 from the start of the
+  decoded request body.` The message quotes no part of the body.
 
   A readable body of a kind the route does not read, such as an array where the route reads an object, gets `bad
   request`. A body that R12 refuses too gets 400 with the message of either rule.
