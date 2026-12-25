@@ -85,11 +85,15 @@ ended, whatever its outcome. The line names the variable, at any log level:
 public listener on AUTHZ_PUBLIC_ADDR="0.0.0.0:8080": listen tcp 0.0.0.0:8080: bind: address already in use
 ```
 
-The agent reads these files at fixed paths, and the deployment puts them there:
+The agent and the base image's entrypoint read these files at fixed paths, and the deployment puts them there:
 
 | Path | What |
 | --- | --- |
 | `/var/run/secrets/tokens/netcracker/token` | The token that the agent sends in `k8s`, and in `hybrid` when a file is present here at the start (ADR-0096 R2): the projected token for the audience `netcracker`, which the chart mounts here. The agent reads it again every 15 seconds (R22) |
+| `/tmp/cert` | Private CA certificates in `.crt`, `.cer`, and `.pem` files, added to the system trust store by the base image's entrypoint when the container starts; see [Trusting a private CA](#trusting-a-private-ca) |
+
+The base image's entrypoint also reads `SIGTERM_EXIT_DELAY` (default `10`, not read by the agent and not set by the
+chart): seconds between `SIGTERM` and its delivery to the agent; see [Stopping the agent](#stopping-the-agent).
 
 The policy source is the only way policies reach the agent.
 
@@ -104,6 +108,56 @@ rules, and 503 with the reason and its details until then. `GET /ready`, on the 
 `{"status":"ready"}` after. A pull that fails later keeps the loaded policies and both verdicts. An empty
 `AUTHZ_PAP_CLIENT_SOURCE_URL` or an `AUTHZ_PAP_CLIENT_PULL_INTERVAL` of `0` disables the pull, and `/ready` then
 answers 200 as soon as the trusted providers meet the bootstrap rules, with no policies loaded.
+
+## Trusting a private CA
+
+The agent trusts the PEM certificates in `.crt`, `.cer`, and `.pem` files under `/tmp/cert` in its container, in
+addition to the public CAs of its image, for every HTTPS server it calls, such as the identity provider, the policy
+source, and the PIPs. The
+[entrypoint](https://github.com/Netcracker/qubership-core-base-images/blob/ba89b2d078bc9ba12b2953a9d7bd14aaa997ecad/images/entrypoint.sh#L62-L75)
+of the base image, `qubership-core-base`, adds those certificates to the system trust store before it starts the agent
+([ADR-0106](../../docs/decisions/20261123-authz-agent-adr-0106-trust-a-private-ca-through-the-system-roots.md)).
+
+A key whose name has none of those three suffixes adds nothing. A file with one of those suffixes that holds no PEM
+certificate, such as a certificate in DER, is skipped and adds nothing; the entrypoint logs
+`Error process certificates file <path>: invalid certificates file data format.` and starts the agent without it.
+Neither the image nor the chart sets `SSL_CERT_FILE` or `SSL_CERT_DIR` (ADR-0106 R5).
+
+On Kubernetes, the chart mounts at `/tmp/cert` the Secret that the value
+[`SSL_SECRET`](../../helm-templates/authz-agent/values.yaml) names (ADR-0106 R4). The platform's deployer adds the CAs
+of the environment to the Secret `defaultsslcertificate` and sets that value to it, unless the environment names another
+Secret. The deployer also passes the MD5 of the certificates in that Secret in `CERTIFICATE_BUNDLE_MD5SUM`, and an
+upgrade of the agent that passes a new MD5 recreates its Pods so they trust the new certificates (ADR-0106 R7). A Helm
+install without the deployer leaves `SSL_SECRET` empty. To give such an install a private CA:
+
+1. Create a Secret in the agent's namespace that holds the CA certificate in PEM under a key ending in `.crt`, `.cer`,
+   or `.pem`:
+
+   ```bash
+   kubectl create secret generic corporate-ca --from-file=corporate-ca.crt
+   ```
+
+2. Set `SSL_SECRET` to the name of that Secret, `corporate-ca` here.
+3. After you add, replace, or remove a certificate in the Secret, recreate the Pod, for example with
+   `kubectl rollout restart deployment/authz-agent`. A restart of the container in a running Pod can leave a removed
+   certificate trusted: the base image's entrypoint never deletes the copies it writes into the `emptyDir` volume, and a
+   restart keeps that volume.
+
+A value of `SSL_SECRET` that names no Secret in the agent's namespace keeps the Pod in `ContainerCreating` with the
+event `MountVolume.SetUp failed for volume "ssl-secret" : secret "<name>" not found`.
+
+## Stopping the agent
+
+A stop takes up to `SIGTERM_EXIT_DELAY` seconds, 10 by default, plus 10 seconds, so its grace period has to be longer
+than that. The 30 seconds Kubernetes gives a Pod by default are enough. When the grace period runs out first, the
+container gets `SIGKILL` and exits with code 137, while the entrypoint is still waiting or the agent is still finishing
+requests.
+
+On `SIGTERM`, the entrypoint of the base image waits `SIGTERM_EXIT_DELAY` seconds before it passes the signal on, which
+gives a Kubernetes Service time to stop sending requests to the Pod. The agent then takes up to 10 seconds to finish the
+requests in flight. Where nothing has to stop routing requests to the agent first, as on the SVT Compose stand, set
+`SIGTERM_EXIT_DELAY` to `0` in the container's environment. The chart does not set `SIGTERM_EXIT_DELAY`, so a Pod waits
+the default 10 seconds.
 
 ## Running it
 

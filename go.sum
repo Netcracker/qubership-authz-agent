@@ -120,6 +120,8 @@ github.com/open-policy-agent/opa v1.23.1 h1:fFtGrwfb4UAc1Mkx4fXDMAz/OLK3be85NHS8
 github.com/open-policy-agent/opa v1.23.1/go.mod h1:lADRORxyzBBUzp1zdt0osf2YT8JUlwzYJY5UZrOUOsQ=
 github.com/open-policy-agent/opa v1.23.2 h1:hvCPmbcpWyAt7+Np+UR6gskHx4oVF3D2ldf9ibTPR/w=
 github.com/open-policy-agent/opa v1.23.2/go.mod h1:lADRORxyzBBUzp1zdt0osf2YT8JUlwzYJY5UZrOUOsQ=
+github.com/open-policy-agent/opa v1.23.3 h1:GElFq/meOkzDyz5QTkSsXhHrABa6WzsbrvcLqRqa77M=
+github.com/open-policy-agent/opa v1.23.3/go.mod h1:1GShyhhuXESCGM/MnSAEI22H7jPxiyEbKtg0uOijFhM=
 github.com/openzipkin/zipkin-go v0.4.3 h1:9EGwpqkgnwdEIJ+Od7QVSEIH+ocmm5nPat0G7sjsSdg=
 github.com/openzipkin/zipkin-go v0.4.3/go.mod h1:M9wCJZFWCo2RiY+o1eBCEMe0Dp2S5LDHcMZmk3RmK7c=
 github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 h1:onHthvaw9LFnH4t2DcNVpwGmV9E1BkGknEliJkfwQj0=

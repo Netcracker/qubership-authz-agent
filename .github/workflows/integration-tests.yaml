@@ -14,12 +14,15 @@
 #                        over the package's cases, the json-path-comparison
 #                        queries, and the calls Jayway's own tests make
 #                        (Makefile jayway-suite-calls, test-jayway)
-#   kind-e2e             the test stand and the two charts installed on a kind
-#                        cluster with Helm 4, and the runtime suite run against
-#                        them (Makefile e2e-* targets, see test/k8s/README.md)
-#   kind-parity          the same on kind with Helm 3, in its own namespace,
-#                        with the parity replay suite (Makefile parity-* targets);
-#                        not part of ci-gate until #205 merges
+#   kind-e2e             the agent image run with a CA under /tmp/cert
+#                        (test/scripts/test-image-ca.sh), then the test stand
+#                        and the two charts installed on a kind cluster with
+#                        Helm 4, and the runtime suite run against them
+#                        (Makefile e2e-* targets, see test/k8s/README.md)
+#   kind-parity          the test stand and the two charts on kind with Helm 3,
+#                        in its own namespace, with the parity replay suite
+#                        (Makefile parity-* targets); not part of ci-gate
+#                        until #205 merges
 #   ci-gate              one status check for branch protection
 #
 # No paths filter on purpose: ci-gate is meant to be a required check, and a
@@ -59,9 +62,9 @@ jobs:
 
       # Installs the OPA CLI at the version mise.toml pins, and only that tool.
       - name: Install OPA
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.8
+          version: 2026.12.11
           install_args: aqua:open-policy-agent/opa
 
       - name: Run policy tests
@@ -124,9 +127,9 @@ jobs:
 
       # Installs hadolint, kubeconform, and trivy at the versions mise.toml pins.
       - name: Install hadolint, kubeconform, and trivy
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.12.8
+          version: 2026.12.11
 
       - name: Lint the Dockerfiles and the rendered charts
         run: bash test/scripts/lint-images-and-charts.sh
@@ -251,6 +254,9 @@ jobs:
 
       - name: Build and load images
         run: make e2e-images
+
+      - name: Check that the agent image trusts a CA under /tmp/cert
+        run: bash test/scripts/test-image-ca.sh local/authz-agent:ci
 
       - name: Deploy the harness
         run: make e2e-harness

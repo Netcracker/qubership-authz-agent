@@ -17,6 +17,9 @@ tenant reading the policies of another, stays in scope. A count that a caller or
 bulk request, the bytes of a PIP response, the tenants that requests name, or the realms in `iss` claims, needs a bound
 at any size.
 
+When adding, changing, documenting, or reviewing a limit, timeout, or interval that a service applies in its own code,
+read [Numeric limits and timeouts](docs/AGENTS.md#numeric-limits-and-timeouts).
+
 authz-agent runs with the chart in `helm-templates/authz-agent` and without it: in an OCI container runtime
 ([ADR-0101](docs/decisions/20261110-authz-agent-adr-0101-run-in-a-container-runtime-without-kubernetes.md)) or from the
 operator's own manifests. Where the chart sets a default for an agent variable, checks its value, or normalizes it,

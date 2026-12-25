@@ -1,7 +1,8 @@
 # Architecture decision records
 
-The records in this directory state what the agent must do and why. Records from ADR-0091 on use numbered rules, so that
-a person or an agent can check a change against each rule. Earlier records are prose and stay as they were accepted.
+The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
+numbered rules, so that a person or an agent can check a change against each rule. ADR-0083 has numbered rules too. The
+other earlier records are prose and stay as they were accepted.
 
 ## Read a record with numbered rules
 
@@ -33,6 +34,7 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `snapshot` | Building, publishing, and rejecting a tenant's snapshot, and its state in `/health` | `components/authz-agent/internal/snapshot` (added by PR #205) |
 | `parity` | The parity suite, its goldens, and the departures it accepts | `test/parity` |
 | `docs` | The documentation of a release | `docs/`, the `README.md` of each component |
+| `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |
 
 A layer says where to look first. Another layer may meet a rule, provided the behavior the rule states holds.
 

@@ -149,8 +149,8 @@ The word Keycloak names the server.
 - **R31** (`keys`). A source takes at most one on-demand load a minute. A request within that minute, when no load runs,
   is checked against the keys already loaded and sends no request.
 - **R32** (`keys`). A token whose key is loaded never waits.
-- **R33** (`keys`). An agent process starts at most 10 on-demand loads a minute over all sources. Past that, a token is
-  checked against the keys already loaded.
+- **R33** (`keys`). An agent process starts at most 10 on-demand loads a minute per provider, over all sources of that
+  provider. Past that, a token of that provider is checked against the keys already loaded.
 - **R34** (`keys`). An agent process keeps at most 1000 realms of the provider `identity-provider`.
 - **R35** (`keys`). A realm that is not a required source, and that never loaded a key, is not asked again for a minute,
   and then gives up its place, so names that exist on no Keycloak do not fill the list. The hourly reload of R25 may ask
@@ -175,6 +175,8 @@ The word Keycloak names the server.
 - **R81** (`keys`). A load of a source that is not required, whose result is not an answer, logs one warning that names
   the source, the result, and the request that decided it: its address, and the HTTP status of its response or the
   error.
+- **R82** (`keys`). When R33 or R37 refuses an on-demand load, the agent logs a warning that names the source and the
+  limit that refused it, at most once a minute across all refused loads.
 
 #### Checks
 
@@ -210,8 +212,13 @@ The word Keycloak names the server.
 - **R74** (`verify`). The verification result of a failed token names its source only when the signature of the token
   verified.
 - **R75** (`keys`, `handler`). Only these lines of the application log name the `iss` of an unverified token, or the
-  realm in it: the line of ADR-0104 R30, within the limits of that rule; the warning of R81, whose count the limits of
-  loads bound (R25, R31, R33, R34); and the warning of ADR-0104 R29, which the agent logs at most once, at start.
+  realm in it:
+  1. The line of ADR-0104 R30, within the limits of that rule.
+  2. The log lines about a load of a source, the warning of R81 among them. One load writes at most a fixed number of
+     them, whatever the number of keys in its answer, and the limits of loads bound the number of loads (R19, R25, R31,
+     R33, R34).
+  3. The warning of R82, within the limit of that rule.
+  4. The warning of ADR-0104 R29, which the agent logs at most once, at start.
 - **R56** (`verify`). The verification result holds no token in its compact form.
 - **R76** (`handler`). The input of policy evaluation holds no token in its compact form.
 - **R57** (`verify`). The verification selects no claims by what a policy declares.
@@ -259,9 +266,12 @@ in two realms stops being a conflict (R21; ADR-0104 R19).
 A realm or a provider signs with a new key as soon as the key is active, so a token that finds no key makes the agent
 look again (R29). That is how OpenID Connect Core 1.0, section 10.1.1, and the common clients find a rotated key. The
 load is per source, so one unknown `kid` costs one realm rather than every realm. The limits bound what invented tokens
-cost Keycloak, because a load happens before any signature is checked (R31, R33 to R35). When a load ends in an answer
-(R39), the hourly reload drops a key that the source withdrew (R25, R28). A source that is down keeps its keys, so an
-outage does not change which tokens the keys already loaded verify (R28).
+cost Keycloak, because a load happens before any signature is checked (R31, R33 to R35). Counting the limit of R33 per
+provider keeps a stream of tokens naming invented realms for the provider `identity-provider` from blocking an on-demand
+load of a rotated key for the provider `kubernetes` (R33). Logging a warning when R33 or R37 refuses an on-demand load,
+at most once a minute across all refused loads, shows that a limit fired without writing a line per invented token
+(R82, R75). When a load ends in an answer (R39), the hourly reload drops a key that the source withdrew (R25, R28). A
+source that is down keeps its keys, so an outage does not change which tokens the keys already loaded verify (R28).
 
 A token that waited for a load counts only a result stored after the load started. In an older answer, an invented `kid`
 and a key that the source added since look the same, so a 401 would refuse a valid token. A token that R31 keeps from
@@ -349,6 +359,9 @@ declares (R57), and a failed token gives its readers a reason code instead of cl
 - **A17. Give a token whose result under R38 is a 404 a reason code of its own that names a missing realm.** Rejected by
   R23: the agent does not read the body of a 404, so the 404 of a proxy with no route and the 404 of a Keycloak that
   does not hold the realm look the same, and such a code would claim more than the agent knows (R39).
+- **A18. Count the 10 on-demand loads a minute over all sources of every provider together.** Rejected by R29 and R33: a
+  stream of tokens naming invented realms for the provider `identity-provider` would consume the whole budget and block
+  on-demand loads when the provider `kubernetes` rotates a key.
 
 ## Consequences
 
@@ -357,7 +370,9 @@ Negative:
 - Every realm of the Keycloak is trusted, so an installation that listed a few realms in `AUTHZ_IDP_REALMS` accepts more
   tokens than before.
 - Tokens reach Keycloak before any signature is checked. The limits bound the requests, but a stream of invented realms
-  can hold all 10 loads, and a realm not loaded yet or a rotated key then waits up to a minute with its tokens refused.
+  can hold all 10 loads of the provider `identity-provider` for as long as it lasts, and the tokens of a realm not
+  loaded yet or of a rotated key of that provider can then be refused (R33). An hourly reload that loads the rotated key
+  ends its refusals even while the stream lasts (R25, R27).
 - A Pod that cannot reach Keycloak stays not ready rather than failing, so the signal is the readiness probe and the
   warnings.
 - Two requests with the same token at about the same time can get different codes, `TOKEN_KID_UNKNOWN` (401) and
@@ -410,9 +425,9 @@ Negative:
 - A token without `iat` passes the current policies, and an `iat` up to 300 seconds in the future passes for every
   token. This record refuses a token without `iat`, so a provider that does not set it cannot be used, and it checks a
   future `iat` only for a Kubernetes token.
-- The limits of 10 loads a minute and 1000 realms have no measurement behind them. They fit the one or two tenants of
-  most production installations. After a restart, a Pod of an installation with more than 10 active realms refuses the
-  tokens of the realms past the limit, for about one minute per 10 realms.
+- The limits of 10 loads a minute per provider and 1000 realms have no measurement behind them. They fit the one or two
+  tenants of most production installations. After a restart, a Pod of an installation with more than 10 active realms
+  refuses the tokens of the realms past the limit, for about one minute per 10 realms.
 
 Follow-ups:
 

@@ -23,7 +23,9 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
 FROM ghcr.io/netcracker/qubership-core-base:alpine-2.6.3@sha256:ec33616e334d1880c270985e5912217ee69619bf7444051c746b8b0e3f450b6c
 COPY --chmod=555 --from=builder /out/authz-agent /usr/local/bin/authz-agent
 USER 10001:10001
-# The binary is the entrypoint rather than a CMD behind the base image's
-# entrypoint script, whose certificate loading is not needed until the service
-# talks TLS itself.
-ENTRYPOINT ["/usr/local/bin/authz-agent"]
+# The binary is the command of the base image's entrypoint (ADR-0106 R8). The
+# entrypoint adds the PEM certificates in .crt, .cer, and .pem files under
+# /tmp/cert to the system trust store, runs the scripts in /app/init.d, and
+# forwards signals to the agent. It holds SIGTERM back for SIGTERM_EXIT_DELAY
+# seconds, 10 by default.
+CMD ["authz-agent"]
