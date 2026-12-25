@@ -30,6 +30,8 @@ vlsi
   node that R10 or R13 isolates.
 - [authz-agent-ADR-0099: Answer check/filter with exactly the rows that a check of each row would allow](20261107-authz-agent-adr-0099-filter-as-a-check-of-each-row.md):
   ADR-0099 R12 item 1, the depth bound of the filter that R14 keeps every loaded tree within.
+- [authz-agent-ADR-0102: Evaluate the condition and the predicates of a simplified policy with operation ALL on every operation](20261112-authz-agent-adr-0102-simplified-policy-with-operation-all.md):
+  ADR-0102 R4, a cause of a rejected candidate.
 - [authz-agent-ADR-0103: Deny every request of a tenant without a published snapshot, and keep readiness on /ready](20261112-authz-agent-adr-0103-tenant-without-a-snapshot.md):
   ADR-0103 R1, the answer to a tenant whose candidate was rejected at the first pull.
 

@@ -22,6 +22,8 @@ vlsi
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
   ADR-0098 R1, the three-valued logic that R3 and R9 here use for the attributes of a resource, and ADR-0098 R11, the
   denial of a resource whose rule depends on a failed source.
+- [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
+  ADR-0100 R14, the load bound on the depth of nested sets.
 
 ## Context
 
@@ -262,14 +264,15 @@ template only because its author knows the store and its consumer; the agent kno
 and narrows the answer under R5 (R14).
 
 Legacy builds the text of a filter only from the templates of rules. It writes the template of a rule that has one
-without evaluating the rule's condition, and leaves out a rule without a template whose condition reads the resource,
-so it never writes a text derived from a condition. Writing a derived text would add a behavior that legacy does not
-have, which ADR-0097 R6 allows only by a rule of an ADR, and the rule would have to accept rows that `check/resource`
-denies, against R1 and R5. With `subject.x == 'v' OR resource.a == 'y'` and a failed `subject.x`, ADR-0098 R11 leaves
-the rows where `a` is `y` to the rest of the tree. The derived text `a=="y"` selects fewer of them in a store that
-compares case-sensitively, and more in a store whose collation ignores accents or trailing spaces, because `==` folds
-only case. The owner decided on 2026-11-26 that such a subtraction gets `null`, and `DENY` where no dialect is left
-(R14).
+without evaluating the rule's condition. A rule without a template whose condition reads the resource is left out
+(`resource-equals-without-predicate-beside-a-predicate`) or lifts the filter
+(`resource-is-null-without-predicate-alone`), so legacy never writes a text derived from a condition. Writing a derived
+text would add a behavior that legacy does not have, which ADR-0097 R6 allows only by a rule of an ADR, and the rule
+would have to accept rows that `check/resource` denies, against R1 and R5. With `subject.x == 'v' OR resource.a == 'y'`
+and a failed `subject.x`, ADR-0098 R11 leaves the rows where `a` is `y` to the rest of the tree. The derived text
+`a=="y"` selects fewer of them in a store that compares case-sensitively, and more in a store whose collation ignores
+accents or trailing spaces, because `==` folds only case. The owner decided on 2026-11-26 that such a subtraction gets
+`null`, and `DENY` where no dialect is left (R14).
 
 Policy authors already write quotes around a placeholder in their templates, such as `t='${subject.id}'`, and some
 templates substitute a list that forms part of the syntax of the predicate. Escaping a value for its dialect would
@@ -358,12 +361,6 @@ Follow-ups:
 
 - A warning at load time for a DENY rule whose template and condition visibly differ, such as a case-sensitive
   template for a `==` condition on a string, is left for a later change.
-
-- `combine` in #205 keeps the denied rows of a node whole, where R2 subtracts its allowed rows. The answer is narrower
-  than R1 states, which is safe, and the code changes to match R2.
-- #205 writes a text derived from the condition for the rows that ADR-0098 R11 item 2 denies, such as `a!="y"` for
-  `subject.x == 'v' OR resource.a == 'y'`, and a text derived from the targets above the rule (`e.path` in
-  `internal/regogen/filteralg.go`), where R14 gives `null`.
 - A page for policy authors that states how a value is substituted into each dialect, and that `customPredicate` is the
   form for a value a caller controls (R13).
 - An option of a policy set that turns on escaping of substituted values, off by default, is a compatible way to fix

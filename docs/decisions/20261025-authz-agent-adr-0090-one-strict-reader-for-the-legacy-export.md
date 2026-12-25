@@ -26,6 +26,8 @@ is reviewed.
   the semantics of a jsonPath, which the reader keeps as written.
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the semantics of a value, which the reader keeps as written.
+- [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
+  ADR-0100 R13, the node that blank text isolates, and a set that legacy never evaluates.
 
 ## Context
 

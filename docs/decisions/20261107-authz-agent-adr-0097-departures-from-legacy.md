@@ -20,6 +20,8 @@ vlsi
   how the agent reproduces a legacy comparison.
 - [authz-agent-ADR-0090: Read the legacy configuration export through one strict reader](20261025-authz-agent-adr-0090-one-strict-reader-for-the-legacy-export.md):
   its rule 5, the differences from legacy at the boundary where the export is read.
+- [authz-agent-ADR-0093: Take the tenant of a decision from the verified user token, then from the request](20261029-authz-agent-adr-0093-tenant-of-a-decision.md):
+  its Negative consequences, a departure without a numbered rule.
 - [authz-agent-ADR-0095: Refuse a check request before policy evaluation](20261029-authz-agent-adr-0095-refuse-before-policy-evaluation.md):
   ADR-0095 R19, a check of the roles claim that legacy does not make, a narrowing departure under R6.
 - [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
@@ -255,14 +257,6 @@ Follow-ups:
   and the entries are removed.
 - The substitution of `${subject.isM2M}` in `requestAttributes`, which legacy does not perform, is a decision of the
   owner without a record. It needs an ADR rule under R6.
-- #42 adds `acceptedExportDivergences`, whose entries `set-type` and `undeclared-pip` name
-  `docs/parity/export-fed-agent-divergences.md` as their `Decision`. `undeclared-pip` allows more, and its rule is
-  ADR-0098 R12. `set-type` is the defect #84, a policy set of a type other than `SIMPLIFIED` that the agent skips, and
-  its entry moves to the list of known defects of R11.
-- The suite checks that the `Decision` of an entry names a file that exists, except the pages it lists in
-  `decisionsNotWritten`, such as the page of the `general-pip-dict` entries, and has no `AllowsMore` and no list of
-  known defects. The checks that R8, R9, and R11 describe, a `Decision` that names a rule of an ADR among them, need a
-  change of the suite of their own.
 - Two records depart from legacy without a numbered rule that names the departure, so their parity entries have no rule
   to cite under R8: ADR-0093, whose first Negative bullet turns `tenant-claim/tc7-claim-in-the-end-user-token` from
   `false` to `true`, and ADR-0083, which compares a number with a string by value and a list with its text in document
