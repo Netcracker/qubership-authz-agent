@@ -49,11 +49,14 @@ var stubTables = migration{
 // queries; pips holds each PIP declaration of a tenant; the one row of
 // admin_state is the lock that orders the writes and holds the global
 // snapshot_revision and installation-wide source_bytes and source_elements
-// counters (ADR-0112 R16); and collection_state holds, for policySets and
-// pips, a revision and the time of the last write that changed the collection.
-// Key text columns use COLLATE "C" so equality and ordering depend only on
-// UTF-8 byte values. The tables of the stub store stay until a later migration
-// removes them (ADR-0109 R16).
+// counters (ADR-0112 R16); collection_state holds, for policySets and pips, a
+// revision and the time of the last write that changed the collection;
+// collection_sizes holds the installation-wide distributed item byte count and
+// item count for each v3 collection (ADR-0112 R13); and tenant_collection_sizes
+// holds each tenant's last-accounted contribution for reconciliation without
+// cross-tenant reads. Key text columns use COLLATE "C" so equality and ordering
+// depend only on UTF-8 byte values. The tables of the stub store stay until a
+// later migration removes them (ADR-0109 R16).
 var modelTables = migration{
 	name: "20261208000001_policy_admin_model",
 	statements: []string{
@@ -90,6 +93,20 @@ var modelTables = migration{
 		)`,
 		`INSERT INTO collection_state (collection, revision, last_modified)
 			VALUES ('policySets', 0, now()), ('pips', 0, now()) ON CONFLICT DO NOTHING`,
+		`CREATE TABLE IF NOT EXISTS collection_sizes (
+			form text COLLATE "C" PRIMARY KEY,
+			item_bytes bigint NOT NULL DEFAULT 0,
+			item_count bigint NOT NULL DEFAULT 0
+		)`,
+		`INSERT INTO collection_sizes (form, item_bytes, item_count)
+			VALUES ('v3_policySets', 0, 0), ('v3_pips', 0, 0) ON CONFLICT DO NOTHING`,
+		`CREATE TABLE IF NOT EXISTS tenant_collection_sizes (
+			tenant text COLLATE "C" NOT NULL,
+			form text COLLATE "C" NOT NULL,
+			item_bytes bigint NOT NULL DEFAULT 0,
+			item_count bigint NOT NULL DEFAULT 0,
+			PRIMARY KEY (tenant, form)
+		)`,
 	},
 }
 

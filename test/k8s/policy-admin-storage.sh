@@ -43,9 +43,9 @@ domain=STORAGE_CHECK
 domain_path="/access/v1/simplifiedPolicies/domainPolicies/${domain}"
 # A component and a resource type that no suite uses.
 body='[{"component":"authz-policy-admin-storage-check","resourceType":"STORAGE_CHECK","operation":"READ","roles":["ROLE_STORAGE_CHECK"]}]'
-# The v3 answers carry the hash of their list and the time of the last write
-# that changed it, so a Pod that reads the same database answers them byte for
-# byte as the Pod that stored the domain.
+# The v3 answers carry the canonical SHA-256 hash of their distributed content
+# and the time of the last write that changed it, so a Pod that reads the same
+# database answers them byte for byte as the Pod that stored the domain.
 sets_path=/access/v3/config/policySets
 pips_path=/access/v3/config/pips
 

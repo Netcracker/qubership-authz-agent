@@ -90,13 +90,15 @@ declarations before policy sets that reference them. A write is refused when:
   `PIP_NOT_DECLARED`, or `FORM_NOT_EXECUTABLE`);
 - a written policy set nests deeper than 8 levels or holds a target or condition longer than 65,536 characters
   (`LIMIT_EXCEEDED`);
-- the write grows the tenant past 50,000 elements or 16 MiB stored JSON, or grows the installation past 150,000
-  elements or 64 MiB stored JSON (`LIMIT_EXCEEDED`).
+- the write grows the tenant past 50,000 elements or 16 MiB stored JSON, grows the installation past 150,000 elements
+  or 64 MiB stored JSON, or grows the v3 `policySets` or `pips` response past 24 MiB (25165824 bytes)
+  (`LIMIT_EXCEEDED`).
 
 A `PUT` that only removes elements is not refused by reader, policy-to-PIP reference, stored-duplicate, expression,
-depth, tenant-size, or installation limits. Duplicate IDs or names within the request body and broken inter-PIP
-dependencies from remaining declarations to a removed or retyped `HEADER` or `TOKEN` declaration are still refused.
-Removing or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
+depth, tenant-size, or installation limits. Duplicate IDs or names within the request body, broken inter-PIP
+dependencies from remaining declarations to a removed or retyped `HEADER` or `TOKEN` declaration, and growth of a
+distribution response past 24 MiB are still refused. Removing or replacing a PIP declaration is never refused because an
+unchanged stored policy set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
@@ -146,7 +148,8 @@ All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) 
 `POST /access/v1/config/import`.
 A write whose every change removes elements or sets the status of a top-level policy set to a value other than `ACTIVE`
 is not refused by reader, PIP-reference, stored-duplicate, expression, depth, tenant-size, or installation limits;
-duplicate IDs within the request body and status changes on nested policy sets are not exempted.
+duplicate IDs within the request body, status changes on nested policy sets, and growth of a distribution response past
+24 MiB are not exempted.
 
 ### PIP API (northbound, for tenant-wide PIP declarations)
 
@@ -171,8 +174,8 @@ DELETE /access/v1/pip/delete/{name}
 - `PUT /access/v1/pip/replaceAll` atomically replaces every PIP declaration of the tenant with the body (keeping stored
   unknown keys for matching names, without inheriting `productMapping`), and answers 200 with the stored declarations in
   request order, without `tenantId`. A write that only removes declarations (including `[]`) is not refused by reader,
-  semantic, stored-duplicate, tenant-size, or installation limits; duplicate names within the request body and broken
-  inter-PIP dependencies on remaining declarations are still refused.
+  semantic, stored-duplicate, tenant-size, or installation limits; duplicate names within the request body, broken
+  inter-PIP dependencies on remaining declarations, and growth of a distribution response past 24 MiB are still refused.
 - `DELETE /access/v1/pip/delete/{name}` removes the named PIP declaration from the tenant (leaving other tenants and
   policy sets untouched) and answers 200 with no body whether or not it existed, or 400 when removing a `HEADER` or
   `TOKEN` declaration breaks a reference from another remaining PIP declaration of the tenant.
@@ -195,9 +198,23 @@ Both require an `Authorization` header (the bearer token that the agent holds;
 the value is not validated, only presence-checked). They return the ACTIVE policy sets and the PIP declarations of
 every tenant, each with its tenant in `tenantId`. For each tenant, `GET /access/v3/config/pips` merges all `MAPPING`
 declarations that carry a non-empty `productMapping` or a `customMapping` into one `subject.permissions` entry with no
-`domain` (and omits `MAPPING` declarations with neither). `hash` is computed from the bytes of the list the answer
-holds, and `lastModificationTimestamp` is the time of the last write that changed the list, so every replica answers
-the same.
+`domain` (and omits `MAPPING` declarations with neither).
+
+Each response carries a 64-character lowercase SHA-256 hex `hash` computed from the collection's distributed content in
+stored canonical form (independent of route version and `resource_types`), `lastModificationTimestamp`, the time of
+the last write that changed the collection, and an `X-Authz-Snapshot` header holding the committed snapshot vector.
+Each replica caches one immutable snapshot per collection and checks the committed collection revision in PostgreSQL on
+every request, so every replica serves the same committed state and returns `503 Service Unavailable` when the database
+cannot be read or when an active policy set carries an M2M expression with no role-form representation for v3.
+
+`GET /access/v3/config/policySets` accepts an optional `resource_types` query parameter containing comma-separated
+resource type names (at most 1000 non-empty entries, else `400 LIMIT_EXCEEDED`). When present and not empty, blank, or
+containing `*`, the response includes only top-level policy sets whose `target` can match at least one requested
+resource type, compared case-insensitively without false negatives (individual atoms using operators outside
+case-insensitive string membership, such as `MATCH`, are treated as unconstrained while exact constraints in the same
+conjunction still apply, and targets that do not parse are included). If the filtered response exceeds 24 MiB
+(25165824 bytes), the route answers `400 LIMIT_EXCEEDED`. `hash` and `lastModificationTimestamp` remain those of the
+full collection.
 
 The agent reads neither the tenant of a policy set nor a nested policy set yet, so install the service with one tenant:
 send no `tenant_id` and no `Tenant`.
@@ -369,6 +386,7 @@ ADR-0112 R18, are defined in their owning ADRs):
 | PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
 | Error element non-UUID ID length | `64 characters` | `maxIDElement` (`internal/model/body.go`) | Maximum Unicode character length of a non-UUID ID that an error echoes in `element`: a simplified-policy `id` as sent, or a `policySetId`, `policyId`, or `ruleId` of `config/import` after trimming. A format error on a `config/import` element whose ID is longer, blank, or not a string names the nearest enclosing policy set or policy whose ID it can echo; a stored-value error (ADR-0112 R18) names only the top-level `policySetId`. An error with no ID to echo omits `element` and prefixes its text with `record <i>:` |
 | Error JSON path text length | `200 characters` | `maxPathText` (`internal/model/storable.go`) | Maximum character length of a JSON path echoed in `CheckStorable` error text; longer paths are truncated with `...` |
+| Resource types filter count | `1000` | `maxResourceTypesFilter` (`internal/server/resource_filter.go`) | Maximum number of non-empty entries accepted in the `resource_types` query parameter on filtered collection routes; larger filters answer 400 `LIMIT_EXCEEDED` (ADR-0110 R16) |
 | Port shutdown wait | `1s` | `shutdownTimeout` (`main.go`) | Maximum drain time a stopping port waits for in-flight handlers after stopping acceptance; logs a warning if the deadline expires |
 | Migration lock wait | `120s` | `lockWait` (`database.go`) | Maximum time a replica waits to acquire the PostgreSQL migration advisory lock before exiting with status 1 (ADR-0109 R10) |
 | Migration lock poll interval | `1s` | `lockPoll` (`database.go`) | Pause between attempts to acquire the PostgreSQL migration advisory lock |

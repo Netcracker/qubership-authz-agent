@@ -126,12 +126,14 @@ paths:
         (`FORM_NOT_EXECUTABLE`), references a PIP not declared in the tenant
         configuration including `subject.permissionScope` (`PIP_NOT_DECLARED`),
         exceeds nesting depth or expression length limits (`LIMIT_EXCEEDED`),
-        or grows the tenant or installation past its element or stored-size
-        limits (`LIMIT_EXCEEDED`). A PUT that only removes elements is not
-        refused by reader, PIP-reference, stored-duplicate, expression, depth,
-        tenant-size, or installation limits; duplicate IDs within the request
-        body are still refused. A PUT that leaves the stored values as they are
-        changes neither the revision nor the `lastModificationTimestamp` of v3.
+        grows the tenant or installation past its element or stored-size limits
+        (`LIMIT_EXCEEDED`), or grows the v3 `policySets` response past 24 MiB
+        (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes elements is
+        not refused by reader, PIP-reference, stored-duplicate, expression,
+        depth, tenant-size, or installation limits; duplicate IDs within the
+        request body and growth of a distribution response past 24 MiB are
+        still refused. A PUT that leaves the stored values as they are changes
+        neither the revision nor the `lastModificationTimestamp` of v3.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -193,16 +195,18 @@ paths:
         when a written declaration fails reader or semantic validation, when
         removing or changing the `pipType` of a `HEADER` or `TOKEN`
         declaration breaks a reference from another remaining PIP declaration
-        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), or when the write grows the
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
         tenant or installation past its element or stored-size limits
-        (`LIMIT_EXCEEDED`). A PUT that only removes declarations is not refused
-        by reader, semantic, stored-duplicate, tenant-size, or installation
-        limits; duplicate names in the request body and broken inter-PIP
-        dependencies on remaining declarations are still refused. Removing or
-        replacing a PIP declaration is never refused because an unchanged
-        stored policy set reads it. A PUT that leaves the stored values as they
-        are changes neither the revision nor the `lastModificationTimestamp` of
-        v3.
+        (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
+        24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A PUT that only removes
+        declarations is not refused by reader, semantic, stored-duplicate,
+        tenant-size, or installation limits; duplicate names in the request
+        body, broken inter-PIP dependencies on remaining declarations, and
+        growth of a distribution response past 24 MiB are still refused.
+        Removing or replacing a PIP declaration is never refused because an
+        unchanged stored policy set reads it. A PUT that leaves the stored
+        values as they are changes neither the revision nor the
+        `lastModificationTimestamp` of v3.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
         `Content-Encoding` other than `identity` or a `Content-Type` other
@@ -329,14 +333,16 @@ paths:
         (`ELEMENT_UNREADABLE`), carries an unsupported form
         (`FORM_NOT_EXECUTABLE`), references an undeclared PIP
         (`PIP_NOT_DECLARED`), exceeds nesting depth or expression length limits
-        (`LIMIT_EXCEEDED`), or grows the tenant or installation past its
-        element or stored-size limits (`LIMIT_EXCEEDED`). A write whose every
-        change removes elements or sets the status of a top-level policy set to
-        a value other than `ACTIVE` is not refused by reader, PIP-reference,
-        stored-duplicate, expression, depth, tenant-size, or installation
-        limits; duplicate IDs within the request body and status changes on
-        nested policy sets are not exempted. A write that leaves the stored
-        values as they are changes neither the database nor the v3
+        (`LIMIT_EXCEEDED`), grows the tenant or installation past its element
+        or stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 `policySets`
+        response past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write whose
+        every change removes elements or sets the status of a top-level policy
+        set to a value other than `ACTIVE` is not refused by reader,
+        PIP-reference, stored-duplicate, expression, depth, tenant-size, or
+        installation limits; duplicate IDs within the request body, status
+        changes on nested policy sets, and growth of a distribution response
+        past 24 MiB are not exempted. A write that leaves the stored values as
+        they are changes neither the database nor the v3
         `lastModificationTimestamp`.
 
         A body over 10 MiB (10485760 bytes) answers 413, and a body with a
@@ -467,8 +473,9 @@ paths:
         rules of `UploadedPIP`, when two elements in the body share a `name`
         (`DUPLICATE_ELEMENT`), when an added or changed declaration fails
         reader or semantic PIP validation against the post-write tenant PIP
-        configuration, or when the write grows the tenant or installation past
-        its element or stored-size limits (`LIMIT_EXCEEDED`). Unchanged stored
+        configuration, grows the tenant or installation past its element or
+        stored-size limits (`LIMIT_EXCEEDED`), or grows the v3 `pips` response
+        past 24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). Unchanged stored
         declarations are not re-validated, and replacing a PIP declaration is
         never refused because an unchanged stored policy set reads it. An empty
         array `[]` or a write that leaves every stored value unchanged changes
@@ -545,12 +552,14 @@ paths:
         reader or semantic PIP validation against the declarations in the body,
         when removing or changing the `pipType` of a `HEADER` or `TOKEN`
         declaration breaks a reference from another remaining PIP declaration
-        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), or when the write grows the
+        (`PIP_NOT_DECLARED` or `FORMAT_INVALID`), when the write grows the
         tenant or installation past its element or stored-size limits
-        (`LIMIT_EXCEEDED`). A write that only removes declarations (including
-        `[]`) is not refused by reader, semantic, stored-duplicate,
-        tenant-size, or installation limits; duplicate names within the request
-        body and broken inter-PIP dependencies on remaining declarations are
+        (`LIMIT_EXCEEDED`), or when the write grows the v3 `pips` response past
+        24 MiB (25165824 bytes, `LIMIT_EXCEEDED`). A write that only removes
+        declarations (including `[]`) is not refused by reader, semantic,
+        stored-duplicate, tenant-size, or installation limits; duplicate names
+        within the request body, broken inter-PIP dependencies on remaining
+        declarations, and growth of a distribution response past 24 MiB are
         still refused. Removing or replacing a PIP declaration is never refused
         because an unchanged stored policy set reads it. A write that leaves
         the stored values as they are changes neither the database nor the v3
@@ -613,15 +622,44 @@ paths:
         A nested policy set is returned in any status. Each policy set,
         policy, and rule carries its tenant as `tenantId`, and targets and
         conditions are written in the role form authz-agent reads.
+
+        When `resource_types` names one or more resource types (and does not
+        include `*`), the response includes only top-level policy sets whose
+        `target` can match at least one named resource type, evaluated
+        conservatively without false negatives. `hash` and
+        `lastModificationTimestamp` remain those of the full collection.
+      parameters:
+        - name: resource_types
+          in: query
+          required: false
+          description: |
+            Comma-separated list of up to 1000 resource type names to filter
+            top-level policy sets by their `target`, compared case-insensitively
+            to match the agent's string equality semantics. Absent, empty,
+            blank, or containing `*` returns every ACTIVE top-level policy set.
+            Individual atoms using operators outside case-insensitive string
+            membership (`==`, `!=`, `IN`, `NOT IN`), such as `MATCH`, are
+            treated as unconstrained while exact constraints in the same
+            conjunction still apply; targets that do not parse are
+            conservatively included. More than 1000 non-empty entries, or a
+            filtered response exceeding 24 MiB (25165824 bytes), answers 400
+            with `LIMIT_EXCEEDED`. Does not change `hash`.
+          schema:
+            type: string
       security:
         - authorizationHeader: []
       responses:
         '200':
           description: The policy sets.
+          headers:
+            X-Authz-Snapshot:
+              $ref: '#/components/headers/SnapshotHeader'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/V3PolicySets'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -647,6 +685,9 @@ paths:
       responses:
         '200':
           description: The PIP declarations.
+          headers:
+            X-Authz-Snapshot:
+              $ref: '#/components/headers/SnapshotHeader'
           content:
             application/json:
               schema:
@@ -655,6 +696,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /access/v1/technical/defaultTenant:
     get:
       operationId: getDefaultTenant
@@ -676,6 +719,17 @@ paths:
                 maxLength: 128
               example: default
 components:
+  headers:
+    SnapshotHeader:
+      description: |
+        Committed multi-collection snapshot revision vector read in the same
+        database snapshot as the response body (`ADR-0110 R15`):
+        `rev=<global>; policySets=<rev>; pips=<rev>; obligations=<rev>`.
+      required: true
+      schema:
+        type: string
+        maxLength: 160
+        pattern: '^rev=[0-9]+; policySets=[0-9]+; pips=[0-9]+; obligations=[0-9]+$'
   securitySchemes:
     authorizationHeader:
       type: apiKey
@@ -807,16 +861,20 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     InternalError:
-      description: The database failed. The body carries no detail of the failure.
+      description: |
+        An internal error occurred, such as a database failure on a northbound
+        route or decoding a corrupt stored document. The body carries no detail
+        of the failure.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
       description: |
-        A stored expression references `subject.isM2M` or
-        `subject.serviceAccount` in a form that cannot be projected into the
-        role form.
+        The database could not be read to serve a committed collection state,
+        or a stored expression referencing `subject.isM2M` or
+        `subject.serviceAccount` cannot be projected into the role form. The
+        body carries no detail of the database failure.
       content:
         application/json:
           schema:
@@ -1251,7 +1309,11 @@ components:
       properties:
         hash:
           type: string
-          description: The first 16 hex digits of the SHA-256 of the bytes of `policySets` in this answer.
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            Lowercase 64-character SHA-256 hex digest of the collection's
+            distributed content in stored canonical form, independent of route
+            version and `resource_types`.
         lastModificationTimestamp: { $ref: '#/components/schemas/Timestamp' }
         policySets:
           type: array
@@ -1326,7 +1388,11 @@ components:
       properties:
         hash:
           type: string
-          description: The first 16 hex digits of the SHA-256 of the bytes of `pips` in this answer.
+          pattern: '^[0-9a-f]{64}$'
+          description: |
+            Lowercase 64-character SHA-256 hex digest of the collection's
+            distributed content in stored canonical form, independent of route
+            version.
         lastModificationTimestamp: { $ref: '#/components/schemas/Timestamp' }
         pips:
           type: array

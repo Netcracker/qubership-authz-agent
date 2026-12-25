@@ -15,15 +15,12 @@
 package server
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -50,6 +47,9 @@ type Server struct {
 	st *store
 	// defaultTenant is the tenant of a request that selects none.
 	defaultTenant string
+
+	policySetsCache collectionCache[policySetsSnapshot]
+	pipsCache       collectionCache[pipsSnapshot]
 }
 
 // New returns the server whose store runs its queries on the pool that open
@@ -491,30 +491,6 @@ func identityEncoded(c fiber.Ctx) bool {
 
 // ── v3 config export ──────────────────────────────────────────────────────────
 
-// v3Answer answers 200 with the envelope of a v3 export: the hash of the bytes
-// of items, the time of last, and items, as {"hash", "lastModificationTimestamp",
-// key}.
-func v3Answer(c fiber.Ctx, key string, last time.Time, items []byte) error {
-	sum := sha256.Sum256(items)
-	hash, err := encode(hex.EncodeToString(sum[:])[:16])
-	if err != nil {
-		return err
-	}
-	stamp, err := encode(last.UTC().Format("2006-01-02T15:04:05.000000"))
-	if err != nil {
-		return err
-	}
-	body := make([]byte, 0, len(items)+len(key)+80)
-	body = append(body, `{"hash":`...)
-	body = append(body, hash...)
-	body = append(body, `,"lastModificationTimestamp":`...)
-	body = append(body, stamp...)
-	body = append(body, `,"`+key+`":`...)
-	body = append(body, items...)
-	body = append(body, '}')
-	return sendJSON(c, http.StatusOK, body)
-}
-
 // tenantID returns the JSON string of tenant, the value of tenantId in a v3
 // export.
 func tenantID(tenant string) (json.RawMessage, error) {
@@ -596,82 +572,73 @@ func exportSet(set *model.PolicySet, id json.RawMessage) error {
 	return nil
 }
 
-// handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant.
+// handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant,
+// optionally filtered conservatively by the resource_types query parameter
+// (ADR-0110 R2, R4, R7, R8, R12, R15, R16).
 func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	last, docs, err := s.st.exportedPolicySets(c.Context())
+	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+	if errors.Is(err, errResourceTypesLimit) {
+		return refused(c, "resource_types filter exceeds limit", []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text:   fmt.Sprintf("resource_types names more than %d entries", maxResourceTypesFilter),
+		}})
+	}
+	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
+		return s.serviceUnavailable(c, err)
+	}
+	snap, err := s.policySetsCache.get(c.Context(), vec.policySets, s.buildPolicySetsSnapshot)
+	if err != nil {
+		return s.v3Error(c, err)
+	}
+	if snap.v3Err != nil {
+		s.st.log.Errorf("GET /access/v3/config/policySets refused: %v", snap.v3Err)
+		return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
+	}
+	body, err := snap.filteredBody(requested, s.st.limits.MaxCollectionBytes)
+	if err != nil {
+		if errors.Is(err, errFilteredResponseLimit) {
+			return refused(c, "filtered response exceeds limit", []model.Error{{
+				Code:   model.LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("filtered v3 policySets response would exceed the limit of %d bytes", s.st.limits.MaxCollectionBytes),
+			}})
+		}
 		return s.internalError(c, err)
 	}
-	sets := make([]model.PolicySet, len(docs))
-	for i, d := range docs {
-		if err := json.Unmarshal(d.doc, &sets[i]); err != nil {
-			return s.internalError(c, err)
-		}
-		id, err := tenantID(d.tenant)
-		if err != nil {
-			return s.internalError(c, err)
-		}
-		if err := exportSet(&sets[i], id); err != nil {
-			if errors.Is(err, roleform.ErrNoRoleForm) {
-				s.st.log.Errorf("GET /access/v3/config/policySets refused: tenant %q %v", d.tenant, err)
-				return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
-			}
-			return s.internalError(c, err)
-		}
+	hdrVec := snap.vec
+	if snap.vec.policySets == vec.policySets && vec.global >= snap.vec.global {
+		hdrVec = vec
 	}
-	items, err := encode(sets)
-	if err != nil {
-		return s.internalError(c, err)
-	}
-	return v3Answer(c, "policySets", last, items)
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
+	return sendJSON(c, http.StatusOK, body)
 }
 
 // handleV3PIPs answers the PIP declarations of every tenant, merging each
-// tenant's MAPPING declarations into one subject.permissions element.
+// tenant's MAPPING declarations into one subject.permissions element
+// (ADR-0110 R1, R7, R8, R12, R15).
 func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	last, docs, err := s.st.exportedPIPs(c.Context())
+	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
-		return s.internalError(c, err)
+		return s.serviceUnavailable(c, err)
 	}
-	pips := make([]model.PIP, 0, len(docs))
-	for i := 0; i < len(docs); {
-		tenant := docs[i].tenant
-		id, err := tenantID(tenant)
-		if err != nil {
-			return s.internalError(c, err)
-		}
-		j := i
-		for j < len(docs) && docs[j].tenant == tenant {
-			j++
-		}
-		group := make([]model.PIP, j-i)
-		for k, d := range docs[i:j] {
-			if err := json.Unmarshal(d.doc, &group[k]); err != nil {
-				return s.internalError(c, err)
-			}
-			if d.domain.Valid {
-				group[k].Domain = &d.domain.String
-			} else {
-				group[k].Domain = nil
-			}
-		}
-		for _, p := range model.MergeMappingPIPs(group) {
-			p.Unknown = withTenant(p.Unknown, id)
-			pips = append(pips, p)
-		}
-		i = j
-	}
-	items, err := encode(pips)
+	snap, err := s.pipsCache.get(c.Context(), vec.pips, s.buildPIPsSnapshot)
 	if err != nil {
-		return s.internalError(c, err)
+		return s.v3Error(c, err)
 	}
-	return v3Answer(c, "pips", last, items)
+	hdrVec := snap.vec
+	if snap.vec.pips == vec.pips && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
+	return sendJSON(c, http.StatusOK, snap.allBody)
 }
 
 // ── Default tenant ────────────────────────────────────────────────────────────
@@ -687,6 +654,23 @@ func (s *Server) handleDefaultTenant(c fiber.Ctx) error {
 func (s *Server) internalError(c fiber.Ctx, err error) error {
 	s.st.log.Errorf("answering 500: %v", err)
 	return refuse(c, http.StatusInternalServerError, "internal error")
+}
+
+// serviceUnavailable logs err and answers 503 with a body that carries none of
+// its text, as ADR-0110 R12 requires when the database cannot be read on v3.
+func (s *Server) serviceUnavailable(c fiber.Ctx, err error) error {
+	s.st.log.Errorf("answering 503: %v", err)
+	return refuse(c, http.StatusServiceUnavailable, "service unavailable")
+}
+
+// v3Error answers 503 when err reports a database read failure and 500
+// otherwise.
+func (s *Server) v3Error(c fiber.Ctx, err error) error {
+	var unavail dbUnavailableError
+	if errors.As(err, &unavail) {
+		return s.serviceUnavailable(c, err)
+	}
+	return s.internalError(c, err)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

@@ -59,6 +59,8 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t', 'p', 'billing', '{"name": "p"}')`,
 		`UPDATE admin_state SET snapshot_revision = 3, source_bytes = 42, source_elements = 3 WHERE id = 1`,
 		`UPDATE collection_state SET revision = 3, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
+		`UPDATE collection_sizes SET item_bytes = 128, item_count = 2 WHERE form = 'v3_pips'`,
+		`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t', 'v3_pips', 128, 2)`,
 	} {
 		if _, err := conn.Exec(context.Background(), s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -100,6 +102,8 @@ func TestMigrations_StartWithAnEmptyModel(t *testing.T) {
 		`SELECT count(*)::text FROM pips`:                                                                 "0",
 		`SELECT string_agg(id || ':' || snapshot_revision || ':' || source_bytes || ':' || source_elements, ',') FROM admin_state`: "1:0:0:0",
 		`SELECT string_agg(collection || ':' || revision, ',' ORDER BY collection) FROM collection_state`: "pips:0,policySets:0",
+		`SELECT string_agg(form || ':' || item_bytes || ':' || item_count, ',' ORDER BY form) FROM collection_sizes`: "v3_pips:0:0,v3_policySets:0:0",
+		`SELECT count(*)::text FROM tenant_collection_sizes`:                                                         "0",
 	} {
 		var got string
 		if err := conn.QueryRow(context.Background(), query).Scan(&got); err != nil {
@@ -168,6 +172,9 @@ func TestMigrations_KeyColumnsUseByteOrderCollation(t *testing.T) {
 		{"pips", "name"},
 		{"pips", "domain"},
 		{"collection_state", "collection"},
+		{"collection_sizes", "form"},
+		{"tenant_collection_sizes", "tenant"},
+		{"tenant_collection_sizes", "form"},
 	} {
 		var got string
 		err := conn.QueryRow(context.Background(), `SELECT coalesce(collation_name, '')
@@ -200,6 +207,8 @@ func state(t *testing.T, conn *pgx.Conn) string {
 		`SELECT tenant, name, domain, document::text FROM pips ORDER BY 1, 2`,
 		`SELECT id, snapshot_revision, source_bytes, source_elements FROM admin_state ORDER BY 1`,
 		`SELECT collection, revision, last_modified::text FROM collection_state ORDER BY 1`,
+		`SELECT form, item_bytes, item_count FROM collection_sizes ORDER BY 1`,
+		`SELECT tenant, form, item_bytes, item_count FROM tenant_collection_sizes ORDER BY 1, 2`,
 	} {
 		rows, err := conn.Query(context.Background(), q)
 		if err != nil {

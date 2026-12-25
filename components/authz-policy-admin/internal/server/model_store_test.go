@@ -71,6 +71,8 @@ func stored(t *testing.T, config *pgx.ConnConfig) string {
 		`SELECT tenant, name, coalesce(domain, '-'), document::text FROM pips ORDER BY tenant COLLATE "C", name COLLATE "C"`,
 		`SELECT id::text, snapshot_revision::text, source_bytes::text, source_elements::text FROM admin_state ORDER BY id`,
 		`SELECT collection, revision::text, last_modified::text FROM collection_state ORDER BY collection`,
+		`SELECT form, item_bytes::text, item_count::text FROM collection_sizes ORDER BY form`,
+		`SELECT tenant, form, item_bytes::text, item_count::text FROM tenant_collection_sizes ORDER BY tenant COLLATE "C", form`,
 	} {
 		rows, err := conn.Query(context.Background(), q)
 		if err != nil {
@@ -247,10 +249,14 @@ func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 // internalErrorBody is the whole body of a 500 the store caused.
 const internalErrorBody = `{"message":"internal error","errors":[]}`
 
+// serviceUnavailableBody is the whole body of a 503 a v3 DB read failure caused.
+const serviceUnavailableBody = `{"message":"service unavailable","errors":[]}`
+
 type route struct{ method, path, body string }
 
-// storeRoutes are the routes that call the store.
-var storeRoutes = []route{
+// northboundStoreRoutes are the northbound routes that call the store (500 on
+// DB error).
+var northboundStoreRoutes = []route{
 	{http.MethodGet, policiesPath + "billing", ""},
 	{http.MethodPut, policiesPath + "billing", billingPolicies},
 	{http.MethodGet, pipsPath + "billing", ""},
@@ -261,15 +267,19 @@ var storeRoutes = []route{
 	{http.MethodGet, pipExportPath, ""},
 	{http.MethodPut, pipReplaceAllPath, `[]`},
 	{http.MethodDelete, pipDeleteBase + "b", ""},
+}
+
+// v3StoreRoutes are the v3 distribution routes (503 on DB error per ADR-0110 R12).
+var v3StoreRoutes = []route{
 	{http.MethodGet, v3PolicySetsPath, ""},
 	{http.MethodGet, v3PIPsPath, ""},
 }
 
-// A route whose store call fails answers 500 with a body that carries no text
-// of the error, and logs the error. The failure is a query PostgreSQL
-// refuses, a pool that cannot be had at all, or a pool lookup that ends only
-// with the context of the service, from which the context of each request
-// derives.
+// A route whose store call fails answers 500 on northbound routes and 503 on v3
+// distribution routes (ADR-0110 R12) with a body that carries no text of the
+// error, and logs the error. The failure is a query PostgreSQL refuses, a pool
+// that cannot be had at all, or a pool lookup that ends only with the context
+// of the service, from which the context of each request derives.
 func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 	failures := map[string]struct {
 		open   func(t *testing.T) Open
@@ -287,7 +297,8 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 		"PostgreSQL refuses the documents but not the state": {
 			open: func(t *testing.T) Open {
 				return poolOn(t, asRole(t, migratedDatabase(t), "stateonly",
-					"GRANT SELECT, UPDATE ON admin_state, collection_state TO {role}"))
+					"GRANT SELECT, UPDATE ON admin_state, collection_state, collection_sizes TO {role}",
+					"GRANT SELECT, INSERT, UPDATE, DELETE ON tenant_collection_sizes TO {role}"))
 			},
 			logHas: "permission denied",
 		},
@@ -321,15 +332,16 @@ func TestRoutes_AStoreErrorAnswers500WithoutItsText(t *testing.T) {
 				t.Cleanup(cancel)
 			}
 			log := &recordLog{}
-			answer500(t, handlerWithContext(t, ctx, New(failure.open(t), log, "acme").PublicPort()), log,
-				storeRoutes, failure.logHas)
+			mux := handlerWithContext(t, ctx, New(failure.open(t), log, "acme").PublicPort())
+			answerStoreFailure(t, mux, log, northboundStoreRoutes, v3StoreRoutes, failure.logHas)
 		})
 	}
 }
 
 // A read of the documents that fails after its first row came, here at the
 // second policy set and the second PIP, which a row-level security policy
-// refuses, answers 500 rather than the rows before the failure.
+// refuses, answers 500 on northbound routes and 503 on v3 routes rather than
+// the rows before the failure.
 func TestRoutes_AReadThatFailsMidwayAnswers500(t *testing.T) {
 	config := migratedDatabase(t)
 	exec(t, config,
@@ -350,9 +362,39 @@ func TestRoutes_AReadThatFailsMidwayAnswers500(t *testing.T) {
 	)
 	reader := asRole(t, config, "midway",
 		"GRANT SELECT, INSERT, DELETE ON policy_sets, pips TO {role}",
-		"GRANT SELECT, UPDATE ON admin_state, collection_state TO {role}")
+		"GRANT SELECT, UPDATE ON admin_state, collection_state, collection_sizes TO {role}",
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON tenant_collection_sizes TO {role}")
 	log := &recordLog{}
-	answer500(t, serverOn(t, reader, log), log, storeRoutes, "refused row")
+	answerStoreFailure(t, serverOn(t, reader, log), log, northboundStoreRoutes, v3StoreRoutes, "refused row")
+}
+
+// answerStoreFailure checks 500 with [internalErrorBody] for nbRoutes, 503 with
+// [serviceUnavailableBody] for v3Routes, and verifies one logged error line per
+// request containing logHas.
+func answerStoreFailure(t *testing.T, mux http.Handler, log *recordLog, nbRoutes, v3Routes []route, logHas string) {
+	t.Helper()
+	for _, r := range nbRoutes {
+		rec := do(t, mux, r.method, r.path, r.body)
+		if rec.Code != http.StatusInternalServerError || rec.Body.String() != internalErrorBody {
+			t.Errorf("%s %s = %d %q, want 500 %q", r.method, r.path, rec.Code, rec.Body, internalErrorBody)
+		}
+	}
+	for _, r := range v3Routes {
+		rec := do(t, mux, r.method, r.path, r.body)
+		if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != serviceUnavailableBody {
+			t.Errorf("%s %s = %d %q, want 503 %q", r.method, r.path, rec.Code, rec.Body, serviceUnavailableBody)
+		}
+	}
+	lines := log.lines()
+	total := len(nbRoutes) + len(v3Routes)
+	if len(lines) != total {
+		t.Errorf("logged %d errors for %d failed requests: %q", len(lines), total, lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, logHas) {
+			t.Errorf("logged %q, want the error, with %q", line, logHas)
+		}
+	}
 }
 
 // answer500 sends each of routes to mux and fails t unless each answers 500

@@ -1,6 +1,7 @@
 HTTP 200
-Content-Length: 600
+Content-Length: 648
 Content-Type: application/json; charset=utf-8
+X-Authz-Snapshot: rev=7; policySets=5; pips=2; obligations=0
 X-Request-Id: <id>
 
-{"hash":"dedccbf81b8cfd1c","lastModificationTimestamp":"<timestamp>","pips":[{"name":"subject.department","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip:8080/api/v1/department","httpMethod":"GET","jsonPath":"$.id","cacheable":true,"tenantId":"acme"},{"name":"subject.nulls","pipType":"GENERAL","type":"UUID","domain":"nulls","url":"http://pip:8080/nulls","requestAttributes":{"tenant":null},"cacheable":true,"tenantId":"acme"},{"name":"subject.tenant","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"tenant_id","cacheable":false,"tenantId":"acme"}]}
+{"hash":"b3ca56da144f406c58d6eeec7313252ee153f5bbeee55cd630e3e471ec8621dd","lastModificationTimestamp":"<timestamp>","pips":[{"name":"subject.department","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip:8080/api/v1/department","httpMethod":"GET","jsonPath":"$.id","cacheable":true,"tenantId":"acme"},{"name":"subject.nulls","pipType":"GENERAL","type":"UUID","domain":"nulls","url":"http://pip:8080/nulls","requestAttributes":{"tenant":null},"cacheable":true,"tenantId":"acme"},{"name":"subject.tenant","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"tenant_id","cacheable":false,"tenantId":"acme"}]}
