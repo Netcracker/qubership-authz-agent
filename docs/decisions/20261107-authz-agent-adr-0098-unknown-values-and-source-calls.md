@@ -188,12 +188,17 @@ it, answer 200, and read each value from its source at most once per request and
   the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does
   not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
 - **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
-  `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. Where `subject.id`
-  is `null` or absent, the agent makes no call, and the source has a source failure. Legacy puts the string `null` into
-  the path: the permission scope service then fails, and the entitlements service answers with no entitlements, which
-  legacy reads as an empty list. The check is new behavior under ADR-0097 R6. For the entitlements service it is a
-  narrowing departure, which allows nothing more under ADR-0097 R5: the agent denies where a condition over an empty
-  list allows. For the permission scope service legacy fails too, and R12 item 2 states the answer.
+  `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The entitlements
+  service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no call,
+  whatever `subject.id` holds and whether or not the service is configured, which is not a source failure, and a rule
+  that reads `subject.entitledResources` does not apply, as in legacy (`SubjectEntitledResourcesDataProvider`); no
+  golden records it. The type of the subject does not affect the permission scope. Where `subject.id` is `null` or
+  absent, the agent makes neither the call that reads the permission scope nor, for a `USER`, the call to the
+  entitlements service, and the source has a source failure. Legacy puts the string `null` into the path: the permission
+  scope service then fails, and the entitlements service answers with no entitlements, which legacy reads as an empty
+  list. The check is new behavior under ADR-0097 R6. For the entitlements of a `USER` it is a narrowing departure, which
+  allows nothing more under ADR-0097 R5: the agent denies where a condition over an empty list allows. For the
+  permission scope service legacy fails too, and R12 item 2 states the answer.
 - **R19** (`client`, `translate`). A response with status 200 of a PIP, the permission scope service, or the
   entitlements service that exceeds a limit of the agent is a source failure. No setting changes the limits. The goldens
   do not record the legacy answer to such a response. The limits are:
@@ -324,8 +329,10 @@ characters would let through `;`, which servers read as the end of a path segmen
 (R16). The permission scope service and the entitlements service take the subject in their path, so the same allowlist
 protects them. A subject without an identifier has no scope and no entitlements to read, and the owner decided on
 2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
-of the entitlements service as an empty list would grant what a condition allows to a subject with no entitlements
-(R18). A redirect to another host or port would send the call, and the agent token with it, where the configuration did
+of the entitlements service as an empty list would grant what a condition allows to a user with no entitlements (R18).
+The entitlements service stores the entitlements of users, so a call for a service or an anonymous subject would send an
+identifier that names no user, and an outage of the service would deny a subject that legacy decides without it (R18).
+A redirect to another host or port would send the call, and the agent token with it, where the configuration did
 not point, and one from `http` to `https` changes the server that answers; limiting the redirects to 5 ends a loop. The
 owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
 (R17).
@@ -384,7 +391,7 @@ Negative:
 - A permission scope service that answers 404 makes the agent deny where legacy reads an empty scope.
 - An entitlements service that redirects to another host or port makes the agent deny where legacy follows the redirect
   and reads its answer (R17).
-- A subject whose `subject.id` is `null` or absent makes the agent deny where legacy reads its entitlements as an empty
+- A `USER` whose `subject.id` is `null` or absent makes the agent deny where legacy reads its entitlements as an empty
   list (R18).
 - A GENERAL PIP that answers 200 with a body that is not JSON makes the agent deny where legacy reads `null` (R15).
   With the PIP answering the text `v`, `subject.x IS NULL OR resource.a == 'y'` allows a resource with `a` equal to
