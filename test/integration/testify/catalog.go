@@ -189,6 +189,15 @@ var Catalog = []StepEntry{
 	// tenant.
 	{"tenant_realm.resolved_realm_token_accepted", "admin (tenant default)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
 	{"tenant_realm.unregistered_realm_token_accepted", "admin (tenant unregistered)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
+	// The keys of a realm that Keycloak does not have cannot be found, so its
+	// token is refused rather than answered with 503.
+	{"tenant_realm.absent_realm_authorization.401", "n/a", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR (absent realm)"},
+	{"tenant_realm.absent_realm_incoming_token.deny", "admin (Authorization)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR (absent realm)"},
+
+	// ── kubernetes_token ────────────────────────────────────────────────
+	// The caller is the service account of the suite's own Pod.
+	{"kubernetes_token.caller_asks_for_a_user", "admin (Incoming-Token)", epCheckResource, "ORDER", "READ", "ROLE_ADMINISTRATOR"},
+	{"kubernetes_token.caller_asks_for_itself.deny", "n/a", epCheckResource, "ORDER", "READ", "none (service account)"},
 
 	// ── route_security ───────────────────────────────────────────────────
 	{"route_security.authorize_hidden.404", "admin", "POST /authorize", "ORDER", "READ", "ROLE_ADMINISTRATOR"},

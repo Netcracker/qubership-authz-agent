@@ -123,6 +123,10 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `metrics.policy_tenants_exported` | n/a | `GET /prometheus (internal port)` | - | - | none |
 | `tenant_realm.resolved_realm_token_accepted` | admin (tenant default) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `tenant_realm.unregistered_realm_token_accepted` | admin (tenant unregistered) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
+| `tenant_realm.absent_realm_authorization.401` | n/a | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR (absent realm) |
+| `tenant_realm.absent_realm_incoming_token.deny` | admin (Authorization) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR (absent realm) |
+| `kubernetes_token.caller_asks_for_a_user` | admin (Incoming-Token) | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ADMINISTRATOR |
+| `kubernetes_token.caller_asks_for_itself.deny` | n/a | `POST /access/v1/check/resource` | ORDER | READ | none (service account) |
 | `route_security.authorize_hidden.404` | admin | `POST /authorize` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `route_security.access_authorize_absent.404` | admin | `POST /access/v1/authorize` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `route_security.unknown_path.404` | n/a | `GET /unknown/endpoint` | - | - | none |

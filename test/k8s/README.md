@@ -91,4 +91,7 @@ A suite run in which no step or case ran without skipping fails, with a log line
 
 The Job reaches every target by Service name and asks the API server for
 nothing, so the `runtime-suite` ServiceAccount the chart creates for it
-is granted no rules and its token is not mounted.
+is granted no rules and no token for the API server is mounted. The Job gets a
+token of that ServiceAccount for the audience `netcracker`, which the
+`kubernetes_token.*` steps send to the agent as the token of a service in the
+same namespace.
