@@ -26,6 +26,8 @@ is reviewed.
   the semantics of a jsonPath, which the reader keeps as written.
 - [authz-agent-ADR-0083: Compare operands as the Java values legacy reads, and a number by value](20261024-authz-agent-adr-0083-operands-as-java-values.md):
   the semantics of a value, which the reader keeps as written.
+- [authz-agent-ADR-0098: Treat a value the agent could not read as unknown, and read each value once per request](20261107-authz-agent-adr-0098-unknown-values-and-source-calls.md):
+  the unknown value that the decision of a set isolated by rule 2 is.
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   ADR-0100 R13, the node that blank text isolates, and a set that legacy never evaluates.
 
@@ -88,13 +90,14 @@ follows five rules.
    usable `tenantId` belongs to no tree and is reported in `Export.Orphans`. A nested element without `tenantId` takes
    the tenant of its top-level set. Where the export breaks the tenant properties above, the reader isolates the
    damaged element, and the tenant keeps the rest of its tree. A top-level set that holds an element of another tenant,
-   or whose `policySetId` the tenant has more than once, becomes an isolated set: it fails every request under its
-   target and holds nothing else. A PIP name the tenant declares more than once becomes an isolated declaration, which
-   a condition reads as a failed PIP. Each isolation is listed in `Export.Dropped`. An element the reader cannot read,
-   such as a policy or a set with an unknown combining algorithm that is not blank, fails the tenant's candidate
-   snapshot (`Export.Failed`) and keeps the previous snapshot. An `iterate` whose `foreach` or combining algorithm
-   legacy cannot evaluate is read, and makes its set one that legacy never evaluates, as ADR-0100 defines it. The Rego
-   generator and the evaluator rely on these invariants and carry no fallback rule such as "the first declaration wins".
+   or whose `policySetId` the tenant has more than once, becomes an isolated set, which holds nothing but the target
+   that ADR-0100 R15 gives it, and whose decision is an unknown value of ADR-0098. A PIP name the tenant declares more
+   than once becomes an isolated declaration, which a condition reads as a failed PIP. Each isolation is listed in
+   `Export.Dropped`. An element the reader cannot read, such as a policy or a set with an unknown combining algorithm
+   that is not blank, fails the tenant's candidate snapshot (`Export.Failed`) and keeps the previous snapshot. An
+   `iterate` whose `foreach` or combining algorithm legacy cannot evaluate is read, and makes its set one that legacy
+   never evaluates, as ADR-0100 defines it. The Rego generator and the evaluator rely on these invariants and carry no
+   fallback rule such as "the first declaration wins".
 3. **Text is normalized once, in the reader.** A whole condition equal to `true` or `false`, ignoring ASCII case and
    the characters up to U+0020 around it, which Java's `String.trim` removes, becomes a constant node. A condition that
    is blank after that trim isolates its node under ADR-0100 R13; every other condition is parsed into the tree. The

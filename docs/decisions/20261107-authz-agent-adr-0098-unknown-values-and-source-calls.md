@@ -30,6 +30,8 @@ vlsi
 - [authz-agent-ADR-0100: Reject a tenant's candidate snapshot whole when it holds a form the agent cannot evaluate](20261107-authz-agent-adr-0100-forms-the-agent-cannot-evaluate.md):
   ADR-0100 R4, a policy set that legacy never evaluates, ADR-0100 R10, a node that a pattern that does not compile
   isolates, and ADR-0100 R13, a node that blank text isolates.
+- [authz-agent-ADR-0104: Describe the two trusted providers in a fixed directory of provider files](20261123-authz-agent-adr-0104-trusted-provider-files.md):
+  ADR-0104 R23, the redirects of a request for the keys of a token issuer, which R17 leaves to it.
 
 ## Context
 
@@ -78,7 +80,9 @@ it, answer 200, and read each value from its source at most once per request and
      R13 isolates;
   8. the result of a comparison on which legacy fails with an exception, over a value that the source returned
      normally or an attribute of the resource, such as `IS EMPTY` or `IS NOT EMPTY` over a PIP body `null`, or an
-     operator that legacy cannot apply to an attribute of the resource that is `null`;
+     operator that legacy cannot apply to an attribute of the resource that is `null`. The result of a comparison in the
+     condition of a rule is such a value too where the comparison reads a key of the permission scope and R21 gives it
+     no scope;
   9. a value over a limit of R20, or a list that ADR-0083 R13 refuses, which a source other than the permission scope
      service returned or the tenant's MAPPING tables grant as the subject's permissions.
 - **Failed value**: an unknown value of item 1, 2, 6, 8, or 9 of the list above. Items 4, 5, and 7 are unknown values
@@ -95,14 +99,17 @@ it, answer 200, and read each value from its source at most once per request and
 - **R2** (`translate`). A resource is allowed only if it is allowed for every value that each unknown value could take.
   Otherwise it is denied. R11 and R23 deny some resources that this rule alone would allow.
 - **R21** (`translate`). A comparison that reads `subject.permissionScope.<key>` at a node that no set with `iterate`
-  over the permission scope encloses has no scope to read. A set with `iterate` does not enclose its own target. In a
-  target, such a comparison is false, and every other comparison of the target keeps its value: with a failed
-  `subject.g`, `subject.permissionScope.region IS EMPTY OR subject.g == 'x'` is unknown, and in `check/filter`
+  over the permission scope encloses has no scope to read. A set with `iterate` does not enclose its own target. In the
+  condition of a rule, the result of such a comparison is a failed value (item 8 of the unknown values), so R11 denies
+  where the condition stays unknown, whatever the effect of the rule. Legacy denies too
+  (`r13-scope-outside-iterate-in-a-deny-rule`, `r13-scope-condition-outside-iterate-beside-a-predicate`). In a target,
+  such a comparison is false, and every other comparison of the target keeps its value: with a failed `subject.g`,
+  `subject.permissionScope.region IS EMPTY OR subject.g == 'x'` is unknown, and in `check/filter`
   `subject.permissionScope.region IS EMPTY OR resource.a == 'y'` is unknown through `resource.a`.
-- **R3** (`handler`). A source failure, and a policy or a policy set of item 5 or 7 of the unknown values that a
-  request reaches, never make a check route answer 500. The answer is 200, and each resource gets its decision under
-  R2. The exception is a subject whose token has no roles at all in a request with
-  `obligations=true`, which gets 500 as in legacy.
+- **R3** (`handler`). A source failure, an `iterate` over the permission scope for which the policy data declares no
+  PIP, and a policy or a policy set of item 5 or 7 of the unknown values that a request reaches, never make a check
+  route answer 500. The answer is 200, and each resource gets its decision under R2. The exception is a subject whose
+  token has no roles at all in a request with `obligations=true`, which gets 500 as in legacy.
 - **R11** (`translate`). A rule whose condition is unknown under R1 because of a failed value denies, whatever
   the effect of the rule and whatever the other rules and the combining algorithms give. It denies where the rule is
   applicable, and also where its target, or the target of a policy or a set above it, is an unknown target
@@ -126,9 +133,10 @@ it, answer 200, and read each value from its source at most once per request and
   1. a condition whose value R1 settles without the failed value, such as `subject.x == 'v' OR resource.a == 'y'` with a
      failed `subject.x` and `a` equal to `y`, allows where legacy stops at the failed operand and denies (R11);
   2. a request that legacy answers with 400, 404, or 500 because the User Management lookup failed or its URL does not
-     parse (R24), or with 500 because the permission scope service failed or the request reaches a policy set that
-     legacy never evaluates, gets 200, and each resource that does not depend on the failed source or the set gets its
-     decision (R3);
+     parse (R24), or with 500 because the permission scope service failed, because the request reaches an `iterate` over
+     the permission scope and the policy data declares no PIP for it (`r28reach-scope-no-pip-permit-unless-deny`), or
+     because the request reaches a policy set that legacy never evaluates, gets 200, and each resource that does not
+     depend on the failed source, the scope, or the set gets its decision (R3);
   3. a PIP value read afresh for each request can allow where legacy denies from a value it kept from an earlier
      request (R10);
   4. a request that legacy refuses with 400 because a loaded policy set reads a PIP that the domain does not declare,
@@ -137,9 +145,9 @@ it, answer 200, and read each value from its source at most once per request and
      resource with `a` equal to `y`, so an ALLOW rule under it can allow, where legacy stops at the first operand and
      does not apply the node (R21);
   6. for a subject of the type `SERVICE` or `ANONYMOUS`, a condition over `subject.entitledResources` can hold through
-     another operand of an `OR` or through a `NOT`, such as `subject.entitledResources.of('doc').as('owner') CONTAINS
-     resource.id OR subject.type == 'SERVICE'`, so an ALLOW rule with it can allow, where legacy stops at the
-     entitlements and does not apply the rule (R18).
+     another operand of an `OR`, such as `subject.entitledResources.of('doc').as('owner') CONTAINS resource.id OR
+     subject.type == 'SERVICE'`, so an ALLOW rule with it can allow, where legacy stops at the entitlements and does not
+     apply the rule (R18).
 
 #### Telemetry
 
@@ -179,15 +187,16 @@ it, answer 200, and read each value from its source at most once per request and
   `java.net.URI` does not parse, such as one that holds a space or `{`, is a source failure on every call. Where the URL
   itself is refused, the tenant still loads, and the internal `/health` names the PIP and the reason among the failures
   of the load.
-- **R17** (`client`). Every outgoing request of the agent, a call to a source, the pull from the policy source, and the
-  lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and follows
-  a limited number of redirects. A redirect to another scheme, host, or port, including from `http` to `https` on port
-  443, and a redirect past the limit are not followed: the agent sends nothing to its `Location`, and the request fails,
-  which for a source is a source failure. A request whose method is not GET follows only a 303, which the agent sends
-  again as a GET that carries the body and the `Content-Type` of the first request, and does not follow a 301, 302, 307,
-  or 308, as in legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows
-  a redirect of the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and
-  the agent does not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
+- **R17** (`client`). Every outgoing request of the agent, such as a call to a source, the pull from the policy source,
+  or the lookup in tenant-manager, follows a redirect only to the scheme, host, and port of the URL it was sent to, and
+  follows a limited number of redirects. The exception is a request for the keys of a token issuer, which ADR-0104 R23
+  decides. A redirect to another scheme, host, or port, including from `http` to `https` on port 443, and a redirect
+  past the limit are not followed: the agent sends nothing to its `Location`, and the request fails, which for a source
+  is a source failure. A request whose method is not GET follows only a 303, which the agent sends again as a GET that
+  carries the body and the `Content-Type` of the first request, and does not follow a 301, 302, 307, or 308, as in
+  legacy (`p75s-301-loc`, `p75s-302-loc`, `p75s-303-loc`, `p75s-307-loc`, `p75s-308-loc`). Legacy follows a redirect of
+  the entitlements service to another host or port (`p75e-302-loc`, `p75e-303-loc`, `p75e-307-loc`), and the agent does
+  not: this is a narrowing departure, which allows nothing more under ADR-0097 R5.
 - **R18** (`client`). The call that reads the permission scope and the call to the entitlements service put the value of
   `subject.id` into their path, and that value has to meet R16 as the value of `${subject.id}` does. The entitlements
   service is called for a subject of the type `USER` only. For `SERVICE` and `ANONYMOUS` the agent makes no call,
@@ -237,8 +246,9 @@ it, answer 200, and read each value from its source at most once per request and
   as a claim that the token lacks, goes in as `null`.
 - **R7** (`client`). Every outgoing call to a source has a timeout.
 - **R8** (`snapshot`). A policy set that reads a PIP the tenant's policy data does not declare is named in the `/health`
-  of the internal listener. Only the conditions that read that PIP get an unknown value. ADR-0100 R6 states what the
-  `/health` of the public listener returns.
+  of the internal listener. Only the conditions that read that PIP get an unknown value. The exception is the
+  permission scope that a set with `iterate` reads, which R23 decides. ADR-0100 R6 states what the `/health` of the
+  public listener returns.
 
 #### What a request reads
 
@@ -249,8 +259,9 @@ it, answer 200, and read each value from its source at most once per request and
   the condition reads, for that request.
 - **R23** (`translate`). A request reads the permission scope where the target of a set with `iterate` over it and the
   targets of the sets above it are not false. The targets of the nodes below that set do not count. Where the read
-  fails, `check/resource` denies the resource and `check/filter` answers `DENY`, whatever the nodes below that set and
-  the sets beside it give, also where every node below excludes the request.
+  fails, or the policy data declares no PIP for the permission scope, `check/resource` denies the resource and
+  `check/filter` answers `DENY`, whatever the nodes below that set and the sets beside it give, also where every node
+  below excludes the request.
 
 #### Calls per request
 
