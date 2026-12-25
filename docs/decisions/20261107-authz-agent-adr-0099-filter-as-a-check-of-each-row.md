@@ -59,12 +59,14 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   gives ALLOW and DENY. A node that gives neither on a row is not applicable to it.
 - **All rows** and **no rows**: the two sets that need no predicate.
 - **Node that can deny**: a rule, a policy, or a set whose outcome, evaluated on this request with its own target taken
-  as true, can be DENY under ADR-0098 R1 or R11. The values of the request are known, and in `check/filter` the
-  attributes of the resource are unknown. A DENY rule whose condition is not false for the subject, and a policy or a
-  set with the algorithm `DENY_UNLESS_PERMIT` whose children do not allow every row, are such nodes. A DENY rule whose
-  condition is false for the subject, and a `DENY_UNLESS_PERMIT` node with a child that allows every row, are not. An
-  ALLOW rule whose condition can stay unknown through a failed value is such a node under ADR-0098 R11, and so is a
-  policy or a set with such a node among its children. Any other node can only allow or not apply.
+  as true, can be DENY under ADR-0098 R1 or R11. A decision of item 5 or 7 of the unknown values of ADR-0098 can be
+  DENY, so a node with such a decision of its own is a node that can deny, and so is a policy or a set that such a child
+  can make deny. The values of the request are known, and in `check/filter` the attributes of the resource are unknown.
+  A DENY rule whose condition is not false for the subject, and a policy or a set with the algorithm
+  `DENY_UNLESS_PERMIT` whose children do not allow every row, are such nodes. A DENY rule whose condition is false for
+  the subject, and a `DENY_UNLESS_PERMIT` node with a child that allows every row, are not. An ALLOW rule whose
+  condition can stay unknown through a failed value is such a node under ADR-0098 R11, and so is a policy or a set with
+  such a node among its children. Any other node can only allow or not apply.
 - **Unknown target**: a target that is neither true nor false, under ADR-0098 R1, on the request or on a row: it reads
   an attribute of the resource during `check/filter`, or another unknown value of ADR-0098.
 
@@ -86,6 +88,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   | `DENY_UNLESS_PERMIT` | ∪A | all rows except ∪A |
   | `PERMIT_UNLESS_DENY` | all rows except ∪D | ∪D |
 
+  ADR-0098 R11 and ADR-0098 R23 are the exceptions: no algorithm allows a row that one of them denies.
+
 - **R3** (`translate`). The target and the condition of a rule are evaluated with every attribute of the resource
   unknown. Where the target of the rule is not an unknown target, and ADR-0098 R11 does not decide the rule, the
   three-valued result gives the rule its rows:
@@ -94,8 +98,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   | --- | --- | --- |
   | true | the rows of the predicate | all rows |
   | false | no rows | no rows |
-  | unknown through an attribute of the resource | the rows of the predicate | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown |
-  | unknown through another unknown value of ADR-0098 | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown |
+  | unknown only through attributes of the resource | the rows of the predicate | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown |
+  | unknown through another unknown value of ADR-0098, with or without attributes of the resource | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown | an ALLOW rule: no rows; a DENY rule: denied rows that are unknown |
 
   A rule with a predicate whose condition is false for the subject gives no rows, even where legacy returns its
   predicate. R9 gives its rows to a rule whose target is an unknown target, and ADR-0098 R11 to a rule whose condition
@@ -103,8 +107,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   without it, such as an `OR` with a true operand, gets its row here.
 - **R9** (`translate`). In `check/filter`, a rule, a policy, or a set whose target is an unknown target gets its rows
   as follows, whatever made the target unknown:
-  1. a DENY rule with a predicate, whose condition is not false for the subject and does not depend on a failed value,
-     keeps its predicate: it gets the rows of its predicate as denied rows and no allowed rows;
+  1. a DENY rule with a predicate keeps it where the condition of the rule is true, or is unknown only through
+     attributes of the resource, and the predicate holds no placeholder whose value the agent could not read (R6): the
+     rule gets the rows of its predicate as denied rows and no allowed rows;
   2. a node that item 1 does not cover, and that can deny only through rules whose condition depends on a failed value,
      gets no allowed rows; its denied rows are the rows that ADR-0098 R11 item 2 denies through those rules, and, for
      each of those rules that is a DENY rule, also the rows on which its condition is true;
@@ -115,7 +120,9 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   such a rule below it, are therefore nodes that can deny, in `check/filter` under this rule and in `check/resource`
   under R10.
 - **R10** (`translate`). In `check/resource`, a rule, a policy, or a set whose target is an unknown target on the
-  resource gives DENY if it is a node that can deny, and is not applicable otherwise.
+  resource gives DENY if it is a node that can deny, and is not applicable otherwise. ADR-0098 R11 and ADR-0098 R23 are
+  the exceptions: a resource that one of them denies stays denied, whatever this rule gives the node and whatever its
+  siblings allow.
 - **R4** (`translate`). At the root, a row on which the tree is not applicable is denied. The answer is `DENY` when the
   allowed rows of the root are no rows, `ALLOW` when they are all rows, and `USE_FILTER_CONDITION` with the predicate
   text otherwise.
@@ -126,10 +133,11 @@ predicate of each rule as its condition on the row, and narrow that set where a 
   dialect, never more. A set of denied rows that is unknown makes the allowed rows of its parent no rows under
   `DENY_OVERRIDES` and `PERMIT_UNLESS_DENY`. A subtraction that a dialect cannot write gives that dialect `null`, and
   the answer is `DENY` when no dialect is left.
-- **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, except in or below a
-  rule, a policy, or a set whose target is an unknown target, where R9 gives that node its rows. A placeholder of a
-  GENERAL or FILTERED PIP that the agent does not call because the request names an anonymous subject is such a
-  placeholder, although a condition in `check/resource` reads that PIP as absent.
+- **R6** (`translate`). A placeholder whose value the agent could not read makes the answer `DENY`, with two exceptions.
+  In or below a rule, a policy, or a set whose target is false, the placeholder changes nothing, because that node gives
+  no rows. In or below one whose target is an unknown target, R9 gives that node its rows. A placeholder of a GENERAL or
+  FILTERED PIP that the agent does not call because the request names an anonymous subject is also a placeholder whose
+  value the agent could not read, although a condition in `check/resource` reads that PIP as absent.
 - **R12** (`translate`). The answer is `DENY` when the filter passes either of two bounds:
   1. Depth: the filter evaluates the children of a set deeper than level 8, where a set at the root of the tree is at
      level 1. A set counts when the filter evaluates its children: its target is true, or it is an unknown target that
@@ -143,7 +151,8 @@ predicate of each rule as its condition on the row, and narrow that set where a 
      predicate counts only in the texts of the answer that contain it. A predicate counts in none of them where its rule
      gives no rows, where a rule without a predicate allows every row, or where the dialect is `null` in the answer. The
      agent substitutes values (R13) only into a text of the answer, and stops the substitution as soon as the part it
-     has written passes the bound. A failed source of a predicate that counts in no text still gives `DENY` under R6.
+     has written passes the bound. A failed source of a predicate that counts in no text still gives `DENY` under R6,
+     except where R6 exempts the placeholder because of the target of its rule or of a node above it.
 
 #### The text of a predicate
 
