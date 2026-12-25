@@ -65,8 +65,8 @@ it, answer 200, and read each value from its source at most once per request and
 
 - **Source**: a PIP, the permission scope service, User Management, or the entitlements service.
 - **Source failure**: an outgoing call to a source that ends in a transport error, in the expiry of its timeout, at an
-  open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, R19, or R20
-  reads as a failure, or a call that the agent does not make because R16, R18, or R20 makes it a source failure.
+  open circuit breaker, or without a current agent token to present, a response that R5, R6, R15, R17, R19, or R20 reads
+  as a failure, or a call that the agent does not make because R16, R18, R20, or R24 makes it a source failure.
 - **Unknown value**: a value that is one of these:
   1. the value of a source whose call ended in a source failure;
   2. a value of a PIP that the tenant's policy data does not declare;
@@ -125,9 +125,10 @@ it, answer 200, and read each value from its source at most once per request and
   more under ADR-0097 R5:
   1. a condition whose value R1 settles without the failed value, such as `subject.x == 'v' OR resource.a == 'y'` with a
      failed `subject.x` and `a` equal to `y`, allows where legacy stops at the failed operand and denies (R11);
-  2. a request that legacy fails with 500 because the User Management lookup or the permission scope service failed,
-     or because it reaches a policy set that legacy never evaluates, gets 200, and each resource that does not depend
-     on the failed source or the set gets its decision (R3);
+  2. a request that legacy answers with 400, 404, or 500 because the User Management lookup failed or its URL does not
+     parse (R24), or with 500 because the permission scope service failed or the request reaches a policy set that
+     legacy never evaluates, gets 200, and each resource that does not depend on the failed source or the set gets its
+     decision (R3);
   3. a PIP value read afresh for each request can allow where legacy denies from a value it kept from an earlier
      request (R10);
   4. a request that legacy refuses with 400 because a loaded policy set reads a PIP that the domain does not declare,
@@ -201,6 +202,9 @@ it, answer 200, and read each value from its source at most once per request and
   of a `USER` it is a narrowing departure, which allows nothing more under ADR-0097 R5: the agent denies where a
   condition over an empty list allows. For the permission scope service legacy fails too, and R12 item 2 states the
   answer.
+- **R24** (`client`). The call to User Management puts the value of the `userId` parameter of the request into its path.
+  For a non-empty value that does not meet R16 as the value of `${subject.id}` has to, the agent makes no call, and User
+  Management has a source failure.
 - **R19** (`client`, `translate`). A response with status 200 of a PIP, the permission scope service, or the
   entitlements service that exceeds a limit of the agent is a source failure. No setting changes the limits. The goldens
   do not record the legacy answer to such a response. The limits are:
@@ -330,15 +334,16 @@ value leaves the segment out, `.` and `..` move the path, and a value right afte
 so each names another resource. A URL that `java.net.URI` does not parse names no resource, and legacy makes no call for
 the braces of `r34gaps-url-with-double-braces`. The refusals are new behavior that ADR-0097 R6 requires a rule for
 (R16). The permission scope service and the entitlements service take the subject in their path, so the same allowlist
-protects them. A subject without an identifier has no scope and no entitlements to read, and the owner decided on
-2026-12-01 that the agent does not ask for the scope or the entitlements of a subject called `null`. Reading the answer
-of the entitlements service as an empty list would grant what a condition allows to a user with no entitlements (R18).
-The entitlements service stores the entitlements of users, so a call for a service or an anonymous subject would send an
-identifier that names no user, and an outage of the service would deny a subject that legacy decides without it (R18). A
-redirect to another host or port would send the call, and the agent token with it, where the configuration did not
-point, and one from `http` to `https` changes the server that answers; limiting the number of redirects ends a loop. The
-owner decided on 2026-12-02 that this holds for the entitlements service too, where legacy follows such a redirect
-(R17).
+protects them. In the path to User Management, legacy looks up the user `parity` for the `userId` `parity?63` or
+`parity#63` (`r63ob-encoding`), and so decides for another user than the one the request names (R24). A subject without
+an identifier has no scope and no entitlements to read, and the owner decided on 2026-12-01 that the agent does not ask
+for the scope or the entitlements of a subject called `null`. Reading the answer of the entitlements service as an empty
+list would grant what a condition allows to a user with no entitlements (R18). The entitlements service stores the
+entitlements of users, so a call for a service or an anonymous subject would send an identifier that names no user, and
+an outage of the service would deny a subject that legacy decides without it (R18). A redirect to another host or port
+would send the call, and the agent token with it, where the configuration did not point, and one from `http` to `https`
+changes the server that answers; limiting the number of redirects ends a loop. The owner decided on 2026-12-02 that this
+holds for the entitlements service too, where legacy follows such a redirect (R17).
 
 One decision request has to fit the memory and the time of one decision. The agent holds every answer of a request until
 the request ends, decoded, and builds one pass of every iterate for each policy of the permission scope, so a source
@@ -378,15 +383,17 @@ request, and no source offers a way to invalidate it (R10).
   line for each of its items, at the rate of the traffic.
 - **A7. Read the whole target as false wherever it is not true, when one of its comparisons reads the permission scope
   outside an `iterate`.** Rejected by R21: a failed PIP beside it then turns a denial into an allow.
-- **A8. Percent-encode `subject.id` in the path of the permission scope and entitlements calls instead of refusing it.**
-  Rejected by R18: legacy writes the value as it is, so an encoded value does not reproduce its call either.
+- **A8. Percent-encode `subject.id` in the path of the permission scope and entitlements calls, or `userId` in the path
+  of the User Management call, instead of refusing it.** Rejected by R18 and R24: legacy writes the value as it is, so
+  an encoded value does not reproduce its call either.
 
 ## Consequences
 
 Negative:
 
-- A request that legacy answers with 500 because the User Management lookup or the permission scope service failed gets
-  200 and a denial of the resources that depend on the source (R12).
+- A request that legacy answers with 400, 404, or 500 because the User Management lookup failed or its URL does not
+  parse, or with 500 because the permission scope service failed, gets 200 and a denial of the resources that depend on
+  the source (R12).
 - A parity case whose golden holds a value that legacy took from its cache gets a different answer from the agent,
   which can allow more (R12).
 - Without a cache between requests, a source gets one call per key per decision request, which is more calls than
@@ -412,7 +419,8 @@ Negative:
 - A failed permission scope service can deny a request that every node below the `iterate` excludes (R23).
 - A `subject.id` that is empty (`g75-url-sub-empty`), or that holds a character outside the set of R16, such as the `:`
   of an id that an identity provider builds from several parts, makes the permission scope, the entitlements, and each
-  PIP whose URL holds `${subject.id}` fail (R16, R18). The owner expects no such id.
+  PIP whose URL holds `${subject.id}` fail (R16, R18). A `userId` with such a character makes the User Management lookup
+  fail, also where legacy finds the user, as with `parity+63` (R24). The owner expects no such id.
 - A resource that one rule allows is denied when the condition of another applicable rule depends on a failed source
   (R11), as in legacy under `PERMIT_UNLESS_DENY` and `DENY_OVERRIDES`.
 
