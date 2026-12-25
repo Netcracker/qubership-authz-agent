@@ -31,7 +31,7 @@ import (
 
 func serverWithLimits(t *testing.T, config *pgx.ConnConfig, lim validate.Limits) http.Handler {
 	t.Helper()
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.st.limits = lim
 	return handlerFor(t, srv.PublicPort())
 }

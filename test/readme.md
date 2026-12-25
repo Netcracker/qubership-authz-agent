@@ -28,18 +28,18 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `setup.token_acquire_expired` | order-reader, admin | `POST (Keycloak /token)` | - | - | ROLE_ORDER_MANAGEMENT_RO_USER, ROLE_ADMINISTRATOR |
 | `setup.token_expiry_wait` | n/a | `-` | - | - | none |
 | `setup.token_acquire_valid` | order-reader, admin | `POST (Keycloak /token)` | - | - | ROLE_ORDER_MANAGEMENT_RO_USER, ROLE_ADMINISTRATOR |
-| `setup.wait_for_authz_policy_admin` | n/a | `GET /access/v3/config/policySets` | - | - | none |
-| `setup.default_tenant` | n/a | `GET /access/v1/technical/defaultTenant` | - | - | none |
-| `setup.pip_upload` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | - | - | none |
-| `setup.policy_upload` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | none |
+| `setup.wait_for_authz_policy_admin` | service-account-test-app-client | `GET /access/v3/config/policySets` | - | - | ROLE_M2M, ROLE_POLICY_MANAGER |
+| `setup.default_tenant` | service-account-test-app-client | `GET /access/v1/technical/defaultTenant` | - | - | ROLE_M2M, ROLE_POLICY_MANAGER |
+| `setup.pip_upload` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | - | - | ROLE_M2M, ROLE_POLICY_MANAGER |
+| `setup.policy_upload` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `setup.wait_for_agent` | admin | `POST /access/v1/check/resource` | - | - | ROLE_ADMINISTRATOR |
 | `policy_admin_subjects.token_acquire` | m2m-e2e, svc-e2e | `POST (Keycloak /token)` | - | - | ROLE_M2M, ROLE_svc-e2e |
-| `policy_admin_subjects.upload` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | E2E_Q3 | M2M_ONLY, SERVICE_ACCOUNT_ONLY | none |
+| `policy_admin_subjects.upload` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | E2E_Q3 | M2M_ONLY, SERVICE_ACCOUNT_ONLY | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `policy_admin_subjects.m2m_allowed` | m2m-e2e | `POST /access/v1/check/resource` | E2E_Q3 | M2M_ONLY | ROLE_M2M |
 | `policy_admin_subjects.m2m_denied_the_service_account_operation` | m2m-e2e | `POST /access/v1/check/resource` | E2E_Q3 | SERVICE_ACCOUNT_ONLY | ROLE_M2M |
 | `policy_admin_subjects.service_account_allowed` | svc-e2e | `POST /access/v1/check/resource` | E2E_Q3 | SERVICE_ACCOUNT_ONLY | ROLE_svc-e2e |
 | `policy_admin_subjects.service_account_denied_the_m2m_operation` | svc-e2e | `POST /access/v1/check/resource` | E2E_Q3 | M2M_ONLY | ROLE_svc-e2e |
-| `policy_admin_subjects.empty_domain` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | E2E_Q3 | - | none |
+| `policy_admin_subjects.empty_domain` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | E2E_Q3 | - | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `check_resource.order_read.rls_deny` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource.incoming_token_used_for_subject` | order-reader | `POST /access/v1/check/resource` | ORDER | READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `check_resource.expired_authorization.401` | order-reader | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ORDER_MANAGEMENT_RO_USER (expired) |
@@ -80,7 +80,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `check_filter.wrong_address.404` | admin | `POST /access/v1/check/filte` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `check_filter.predicate_subject_attr_substituted` | admin | `POST /access/v1/check/filter` | PUBLIC_DOC | READ | ROLE_ADMINISTRATOR |
 | `pip_general.stub_reset` | n/a | `POST (pip-stub reset)` | - | - | none |
-| `pip_general.upload_pips_for_general` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | CUSTOMER | READ | none |
+| `pip_general.upload_pips_for_general` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | CUSTOMER | READ | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `pip_general.active_pip_called` | admin | `POST /access/v1/check/filter` | CUSTOMER | READ | ROLE_ADMINISTRATOR |
 | `pip_general.stub_verify_active_called` | n/a | `GET (pip-stub /calls)` | CUSTOMER | READ | none |
 | `pip_general.stub_reset_after` | n/a | `POST (pip-stub reset)` | - | - | none |
@@ -92,16 +92,16 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `pip_general.bulk_stub_verify_called` | n/a | `GET (pip-stub /calls)` | CUSTOMER | READ | none |
 | `pip_general.restore_default_stub` | n/a | `PUT (pip-stub configure)` | - | - | none |
 | `pip_jsonpath.stub_reset` | n/a | `POST (pip-stub reset)` | - | - | none |
-| `pip_jsonpath.upload_json_pip` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | CUSTOMER | READ | none |
+| `pip_jsonpath.upload_json_pip` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | CUSTOMER | READ | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `pip_jsonpath.pin_json_response` | n/a | `PUT (pip-stub configure)` | - | - | none |
 | `pip_jsonpath.bulk_extracts_ids_and_filters` | admin | `POST /access/v1/check/resource/bulk` | CUSTOMER | READ | ROLE_ADMINISTRATOR |
-| `pip_jsonpath.restore_legacy_pip` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | CUSTOMER | READ | none |
+| `pip_jsonpath.restore_legacy_pip` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | CUSTOMER | READ | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `pip_jsonpath.restore_default_stub` | n/a | `PUT (pip-stub configure)` | - | - | none |
 | `check_filter.multi_frag.rsql_or_aggregation` | admin | `POST /access/v1/check/filter` | MULTI_FRAG_ITEM | READ | ROLE_ADMINISTRATOR |
-| `token_pip_filter.upload_token_pips` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | TOKEN_PIP_POSITIVE,TOKEN_PIP_DEFAULT | READ | none |
+| `token_pip_filter.upload_token_pips` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | TOKEN_PIP_POSITIVE,TOKEN_PIP_DEFAULT | READ | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `token_pip_filter.positive_alias_in_filter` | admin | `POST /access/v1/check/filter` | TOKEN_PIP_POSITIVE | READ | ROLE_ADMINISTRATOR |
 | `token_pip_filter.default_value_fallback` | admin | `POST /access/v1/check/filter` | TOKEN_PIP_DEFAULT | READ | ROLE_ADMINISTRATOR |
-| `pip_deny.upload_broken_pip` | n/a | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | PIP_FAIL_TEST | READ | none |
+| `pip_deny.upload_broken_pip` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPIPs/{domain}` | PIP_FAIL_TEST | READ | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `pip_deny.pip_failure_denied` | admin | `POST /access/v1/check/resource` | PIP_FAIL_TEST | READ | ROLE_ADMINISTRATOR |
 | `health.healthy_strict` | n/a | `GET /health` | - | - | none |
 | `health.method_not_allowed` | n/a | `POST /health` | - | - | none |
@@ -110,7 +110,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `entitlements.contains.deny_miss` | admin | `POST /access/v1/check/resource` | ENT_CONTRACT | READ | ROLE_ADMINISTRATOR |
 | `entitlements.is_empty.allow_when_empty` | admin | `POST /access/v1/check/resource` | ENT_EMPTY | READ | ROLE_ADMINISTRATOR |
 | `entitlements.multi_as_union.allow` | admin | `POST /access/v1/check/resource` | ENT_MULTI | READ | ROLE_ADMINISTRATOR |
-| `wildcard_access.upload_wildcard_policies` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | none |
+| `wildcard_access.upload_wildcard_policies` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `wildcard_access.all_all.no_predicates` | admin | `POST /access/v1/check/filter` | ORDER | READ | ROLE_ADMINISTRATOR |
 | `wildcard_access.all_all.exact_type_allowed` | admin | `POST /access/v1/check/resource` | WC_EXACT_ONLY | READ | ROLE_ADMINISTRATOR |
 | `wildcard_access.rt_all.reader_any_op` | order-reader | `POST /access/v1/check/filter` | WC_RT_TARGET | DELETE | ROLE_ORDER_MANAGEMENT_RO_USER |
@@ -118,7 +118,7 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 | `wildcard_access.mixed.partial_wildcard` | order-reader | `POST /access/v1/check/resource/bulk` | WC_RT_TARGET,INVOICE | DELETE,READ | ROLE_ORDER_MANAGEMENT_RO_USER |
 | `wildcard_access.legacy.check_resource_all_all` | admin | `POST /access/v1/check/resource` | UNKNOWN_TYPE | DELETE | ROLE_ADMINISTRATOR |
 | `wildcard_access.legacy.check_resource_bulk_all_all` | admin | `POST /access/v1/check/resource/bulk` | UNKNOWN_TYPE | DELETE | ROLE_ADMINISTRATOR |
-| `wildcard_access.restore_original_policies` | n/a | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | none |
+| `wildcard_access.restore_original_policies` | service-account-test-app-client | `PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}` | - | - | ROLE_M2M, ROLE_POLICY_MANAGER |
 | `m2m_keycloak.pull_succeeds_with_keycloak_token` | admin | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ADMINISTRATOR |
 | `m2m_keycloak.agent_functional_after_token_refresh` | admin | `POST /access/v1/check/resource` | ATTACHMENT | READ | ROLE_ADMINISTRATOR |
 | `lockdown.m2m_read_absent.404` | n/a | `GET /v1/data/m2m (internal port)` | - | - | none |
@@ -221,7 +221,8 @@ and every catalog entry must appear in this table. Validation tests enforce bidi
 The minimum CI gate for compatibility-sensitive changes should run:
 
 1. `test/scripts/test-opa.sh`
-2. `test/scripts/test-chart-render.sh` and `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`
+2. `test/scripts/test-chart-render.sh`, `go test -count=1 -tags charttest -run TestChart ./components/authz-agent/`, and
+   `go test -count=1 -tags charttest -run TestChart ./components/authz-policy-admin/`
 3. `make e2e` (the Testify suite on kind)
 4. `make parity` (the parity replay on kind)
 

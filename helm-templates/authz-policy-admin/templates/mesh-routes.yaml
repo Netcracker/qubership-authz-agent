@@ -1,27 +1,17 @@
 {{- if .Values.MESH_ROUTES_ENABLED }}
-# authz-policy-admin northbound API (authz-agent-ADR-0073, ADR-0074).
+# authz-policy-admin northbound API (ADR-0074, ADR-0111).
 #
-# The stub serves its simplified-policy API under
-# `/access/v1/simplifiedPolicies`, and this registers that prefix on this
-# gateway.
+# Registers `/access/v1/simplifiedPolicies` on `internal-gateway-service`
+# (never on a public gateway). Every request under `/access/` is authenticated
+# and authorized by authz-policy-admin itself under ADR-0111.
 #
-# Internal gateway only: a policy-authoring surface with no authentication
-# belongs on neither the private gateway nor the public one.
-#
-# The v3 config API (`/access/v3/config/*`) is deliberately NOT registered: the
-# agent's pull loop reaches the stub directly by Service DNS inside the
-# namespace, so a gateway route would add no reachability while exposing the whole
-# policy set for reading.
+# The v3/v4 distribution routes (`/access/v3/config/*`, `/access/v4/config/*`)
+# and full gateway cutover stay off the gateway here: authz-agent and
+# cluster-internal callers reach authz-policy-admin directly by Kubernetes
+# Service DNS (`http://<SERVICE_NAME>.<NAMESPACE>.svc:<AUTHZ_POLICY_ADMIN_PORT>`).
 #
 # In a namespace where another service already registers this prefix, the two
 # routes conflict; MESH_ROUTES_ENABLED exists to resolve that.
-#
-# These are unauthenticated policy writes, and the gateway does not change that:
-# on the R&D cluster the internal gateway's ext_authz filter was observed passing
-# requests with no Authorization header through to upstreams. Anything that can
-# reach `internal-gateway-service` can therefore replace the policy set — which is
-# acceptable only because the stub itself is a development and test component
-# (ADR-0073).
 #
 # Two labels on the CR are required by the platform: core-operator picks up
 # only a CR labeled app.kubernetes.io/processed-by-operator: core-operator, and
@@ -31,16 +21,16 @@ apiVersion: core.netcracker.com/v1
 kind: Mesh
 subKind: RouteConfiguration
 metadata:
-  name: '{{ .Values.SERVICE_NAME }}-internal-routes'
-  namespace: '{{ .Values.NAMESPACE }}'
+  name: {{ printf "%v-internal-routes" .Values.SERVICE_NAME | quote }}
+  namespace: {{ .Values.NAMESPACE | quote }}
   labels:
-    app.kubernetes.io/name: '{{ .Values.SERVICE_NAME }}'
-    app.kubernetes.io/part-of: '{{ .Values.APPLICATION_NAME }}'
-    app.kubernetes.io/managed-by: '{{ .Values.MANAGED_BY }}'
-    app.kubernetes.io/processed-by-operator: 'core-operator'
-    deployer.cleanup/allow: 'true'
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
+    app.kubernetes.io/processed-by-operator: "core-operator"
+    deployer.cleanup/allow: "true"
     {{- if .Values.DEPLOYMENT_SESSION_ID }}
-    deployment.netcracker.com/sessionId: '{{ .Values.DEPLOYMENT_SESSION_ID }}'
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
     {{- end }}
 spec:
   gateways:
@@ -51,17 +41,16 @@ spec:
       hosts: [ "*" ]
       routeConfiguration:
         {{- if .Values.DEPLOYMENT_VERSION }}
-        version: '{{ .Values.DEPLOYMENT_VERSION }}'
+        version: {{ .Values.DEPLOYMENT_VERSION | quote }}
         {{- end }}
         routes:
           - destination:
-              cluster: '{{ .Values.SERVICE_NAME }}'
-              endpoint: 'http://{{ .Values.SERVICE_NAME }}:{{ .Values.AUTHZ_POLICY_ADMIN_PORT }}'
+              cluster: {{ .Values.SERVICE_NAME | quote }}
+              endpoint: {{ printf "http://%v:%v" .Values.SERVICE_NAME (.Values.AUTHZ_POLICY_ADMIN_PORT | int64) | quote }}
             rules:
-              # GET/PUT /access/v1/simplifiedPolicies/domainPolicies/{domain}
-              # and GET/PUT/POST/DELETE .../domainPIPs/{domain}. The service
-              # answers 405 on POST, PATCH, and DELETE for domainPolicies, and
-              # on PATCH for domainPIPs.
+              # GET/PUT /access/v1/simplifiedPolicies/domainPolicies/{domain},
+              # GET/PUT/POST/DELETE .../domainPIPs/{domain}, and
+              # GET/PUT .../allDomains.
               - match:
                   prefix: /access/v1/simplifiedPolicies
 {{- end }}

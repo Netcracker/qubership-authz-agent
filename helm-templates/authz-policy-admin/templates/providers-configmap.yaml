@@ -1,0 +1,19 @@
+{{- include "authz-policy-admin.validateValues" . -}}
+# Trusted token providers for authz-policy-admin (ADR-0104, ADR-0105).
+# Mounted as a directory at /etc/authz/providers and read at container start;
+# deployment.yaml carries a checksum/providers annotation so upgrades that
+# change any provider value roll the Pods (ADR-0105 R13).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%v-providers" .Values.SERVICE_NAME | quote }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.SERVICE_NAME | quote }}
+    app.kubernetes.io/part-of: {{ .Values.APPLICATION_NAME | quote }}
+    app.kubernetes.io/managed-by: {{ .Values.MANAGED_BY | quote }}
+    {{- if .Values.DEPLOYMENT_SESSION_ID }}
+    deployment.netcracker.com/sessionId: {{ .Values.DEPLOYMENT_SESSION_ID | quote }}
+    {{- end }}
+data:
+  providers.json: |-
+{{ include "authz-policy-admin.providersJSON" . | indent 4 }}

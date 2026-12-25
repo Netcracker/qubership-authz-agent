@@ -176,7 +176,7 @@ func (f *fetcher) get(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", "application/jwk-set+json, application/json")
 	if path := f.source.Provider.JWKSBearerTokenFile; path != "" {
 		token, err := readToken(path)
 		if err != nil {

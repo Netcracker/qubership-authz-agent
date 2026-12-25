@@ -110,6 +110,9 @@ jobs:
       - name: Check the agent's chart against the agent with Helm 3
         run: go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
 
+      - name: Check the policy-admin chart against authz-policy-admin with Helm 3
+        run: go test -count=1 -tags charttest -run TestChart ./components/authz-policy-admin/
+
       - name: Set up Helm 4
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -122,6 +125,9 @@ jobs:
 
       - name: Check the agent's chart against the agent with Helm 4
         run: go test -count=1 -tags charttest -run TestChart ./components/authz-agent/
+
+      - name: Check the policy-admin chart against authz-policy-admin with Helm 4
+        run: go test -count=1 -tags charttest -run TestChart ./components/authz-policy-admin/
 
       # Installs hadolint, kubeconform, and trivy at the versions mise.toml pins.
       - name: Install hadolint, kubeconform, and trivy

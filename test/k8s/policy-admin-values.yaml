@@ -1,11 +1,14 @@
-# Chart values for the authz-policy-admin stub in the kind harness of this
-# directory. The image comes from `make e2e-images`, which side-loads it into
-# the kind node. A kind cluster has no core-operator, no
-# meshes.core.netcracker.com CRD, and no DBaaS Operator.
+# Chart values for authz-policy-admin in the kind E2E harness.
+# The image comes from `make e2e-images`, which side-loads it into the kind
+# node. A kind cluster has no core-operator, no meshes.core.netcracker.com CRD,
+# and no DBaaS Operator.
 IMAGE_REPOSITORY: local/authz-policy-admin
 TAG: ci
 MESH_ROUTES_ENABLED: false
 # The Secret with the connection properties of the PostgreSQL database of
-# the test stand, in the layout of the DBaaS Operator: the database part of
-# test-stand-values.yaml creates both in the namespace this release goes to.
+# the test stand, in the layout of the DBaaS Operator.
 AUTHZ_POLICY_ADMIN_DATABASE_SECRET: authz-policy-admin-database
+IDENTITY_PROVIDER_URL: http://keycloak:8080
+AUTHZ_TENANT_MANAGER_URL: http://tenant-manager:8080
+AUTHZ_POLICY_MANAGER_ROLES: "ROLE_POLICY_MANAGER,ROLE_runtime-suite"
+AUTHZ_PROVIDERS_KUBERNETES_TOKEN_ENABLED: true

@@ -26,12 +26,29 @@ import (
 	"time"
 )
 
+const testStubBearerToken = "parity-m2m-test-token"
+
+func mockM2MTokenServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"`+testStubBearerToken+`","expires_in":300}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // runWithAgent runs step on the authz-agent seeder against a stub that accepts
-// every write and an agent whose pull route answers with agent, and returns how
-// long step took and its error.
+// every authenticated write and an agent whose pull route answers with agent,
+// and returns how long step took and its error.
 func runWithAgent(t *testing.T, agent http.HandlerFunc, step func(*authzAgentInternalSeeder) error) (time.Duration, error) {
 	t.Helper()
-	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	idp := mockM2MTokenServer(t)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+testStubBearerToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(stub.Close)
@@ -43,7 +60,13 @@ func runWithAgent(t *testing.T, agent http.HandlerFunc, step func(*authzAgentInt
 		t.Setenv("PARITY_AGENT_PULL_URL", "")
 	}
 	t.Setenv("PARITY_PULL_SETTLE_SECONDS", "1")
-	seeder := &authzAgentInternalSeeder{cfg: Config{ACStubBaseURL: stub.URL}}
+	cfg := Config{
+		ACStubBaseURL:   stub.URL,
+		IDPBaseURL:      idp.URL,
+		M2MClientID:     "parity-m2m",
+		M2MClientSecret: "secret",
+	}
+	seeder := &authzAgentInternalSeeder{cfg: cfg, tokens: NewTokenFactory(cfg)}
 	start := time.Now()
 	err := step(seeder)
 	return time.Since(start), err
@@ -126,12 +149,14 @@ func TestSeedDomain_ImportsPolicySetsAfterSimplifiedAndAttachesDomain(t *testing
 	type call struct {
 		method string
 		path   string
+		auth   string
 		body   []byte
 	}
 	var calls []call
+	idp := mockM2MTokenServer(t)
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		calls = append(calls, call{method: r.Method, path: r.URL.Path, body: body})
+		calls = append(calls, call{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), body: body})
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(stub.Close)
@@ -151,7 +176,13 @@ func TestSeedDomain_ImportsPolicySetsAfterSimplifiedAndAttachesDomain(t *testing
 		},
 	}
 
-	seeder := &authzAgentInternalSeeder{cfg: Config{ACStubBaseURL: stub.URL}}
+	cfg := Config{
+		ACStubBaseURL:   stub.URL,
+		IDPBaseURL:      idp.URL,
+		M2MClientID:     "parity-m2m",
+		M2MClientSecret: "secret",
+	}
+	seeder := &authzAgentInternalSeeder{cfg: cfg, tokens: NewTokenFactory(cfg)}
 	if err := seeder.SeedDomain(context.Background(), "CUSTOM_DOMAIN", fixtures); err != nil {
 		t.Fatalf("SeedDomain() = %v, want nil", err)
 	}
@@ -168,6 +199,9 @@ func TestSeedDomain_ImportsPolicySetsAfterSimplifiedAndAttachesDomain(t *testing
 		got := calls[i].method + " " + calls[i].path
 		if got != want {
 			t.Errorf("call[%d] = %q, want %q", i, got, want)
+		}
+		if calls[i].auth != "Bearer "+testStubBearerToken {
+			t.Errorf("call[%d] Authorization = %q, want %q", i, calls[i].auth, "Bearer "+testStubBearerToken)
 		}
 	}
 

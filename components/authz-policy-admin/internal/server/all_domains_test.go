@@ -212,7 +212,7 @@ func TestAllDomains_GetAndPutScopingRoundTripAndShape(t *testing.T) {
 
 func TestAllDomains_JointValidationR17ConflictAndCorruptTolerance(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// 1. Policy referencing PIP added in the SAME request succeeds.
@@ -666,7 +666,7 @@ func TestAllDomains_JointValidationR17ConflictAndCorruptTolerance(t *testing.T) 
 
 func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// Seed d1 policy + PIP.
@@ -1072,7 +1072,7 @@ func TestAllDomains_RepeatableReadBudgetsAndMigratedEdgeCases(t *testing.T) {
 
 func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	srv.st.limits = validate.Limits{
 		MaxSetDepth:        8,
 		MaxExprChars:       64 << 10,
@@ -1434,7 +1434,7 @@ func TestAllDomains_BoundedStorePathsAndTightLimitConflictProjection(t *testing.
 
 func TestAllDomains_DomainlessNonActiveAllSkippedAndJointValidation(t *testing.T) {
 	config := migratedDatabase(t)
-	srv := New(poolOn(t, config), discardLog{}, "acme")
+	srv := newServer(t, poolOn(t, config), discardLog{}, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// 1. Domainless SIMPLIFIED set, INACTIVE SIMPLIFIED set, and nested SIMPLIFIED set are exported by GET allDomains.
@@ -1812,7 +1812,7 @@ func TestAllDomains_RetainedSQLIdentityV3AndSizing(t *testing.T) {
 func TestAllDomains_WarningsCountersMultiPIPAndLimits(t *testing.T) {
 	config := migratedDatabase(t)
 	log := &recordLog{}
-	srv := New(poolOn(t, config), log, "acme")
+	srv := newServer(t, poolOn(t, config), log, "acme")
 	mux := handlerFor(t, srv.PublicPort())
 
 	// 1. GET allDomains logs NO warning when nothing is skipped, and logs a warning when a rule is skipped.

@@ -35,6 +35,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// Initialize the shared tokentest JWT issuer before any test or
+	// testing/synctest bubble starts so its HTTP listener and goroutines live
+	// outside every synctest bubble.
+	getTestAuth()
 	pgtest.Main(m)
 }
 
@@ -79,7 +83,7 @@ func newTestServer(t *testing.T) http.Handler {
 // as a replica of the service has.
 func serverOn(t *testing.T, config *pgx.ConnConfig, log Logger) http.Handler {
 	t.Helper()
-	return handlerFor(t, New(poolOn(t, config), log, "acme").PublicPort())
+	return handlerFor(t, newServer(t, poolOn(t, config), log, "acme").PublicPort())
 }
 
 // asRole returns config for a new login role that holds the privileges of
@@ -142,7 +146,7 @@ func (l *recordLog) lines() []string {
 func do(t *testing.T, mux http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Authorization", testAuthHeader())
 	if method == http.MethodPut || (method == http.MethodPost && body != "") {
 		req.Header.Set("Content-Type", "application/json")
 	}
