@@ -61,6 +61,9 @@ func TestSubject_TheRecordedAnonymityMustMatchTheRequest(t *testing.T) {
 					t.Errorf("Subject(recorded anonymous=%v) = anonymous %v, error %v; the service reads anonymous=%v",
 						recorded, sub.Anonymous, err, tc.anonymous)
 				}
+				if want := tc.claims == service; sub.M2M != want {
+					t.Errorf("Subject(claims %s).M2M = %t, want %t", tc.claims, sub.M2M, want)
+				}
 			}
 		})
 	}

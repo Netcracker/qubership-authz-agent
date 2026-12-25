@@ -196,20 +196,26 @@ func TestTokenCheck_AdmitsAKubernetesTokenOfItsOwnNamespaceAlone(t *testing.T) {
 		_, _ = io.Copy(w, resp.Body)
 	}))
 	defer server.Close()
-	check, err := newTokenCheck(providerDir(t, fmt.Sprintf(`"kubernetes": {"type": "single", "issuer": %q, "jwksUri": %q}`,
+	users := tokentest.NewIssuer()
+	defer users.Close()
+	check, err := newTokenCheck(providerDir(t, identityProvider(users), fmt.Sprintf(`"kubernetes": {"type": "single", "issuer": %q, "jwksUri": %q}`,
 		issuer.URL(), server.URL+"/jwks")), "own", quiet{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := check.keys.Unready(); len(got) != 1 || got[0].Provider.ID != keys.KubernetesID {
-		t.Errorf("Unready() before run = %v, want the provider kubernetes alone", got)
+	var waiting []string
+	for _, source := range check.keys.Unready() {
+		waiting = append(waiting, source.Provider.ID)
+	}
+	if want := []string{keys.IdentityProviderID, keys.KubernetesID}; !slices.Equal(waiting, want) {
+		t.Errorf("the providers of Unready() before run = %q, want %q", waiting, want)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	check.run(ctx)
 	for deadline := time.Now().Add(5 * time.Second); len(check.keys.Unready()) != 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("the key of the provider kubernetes was not loaded within 5 seconds of run")
+			t.Fatalf("5 seconds after run, no key is loaded yet from %v", check.keys.Unready())
 		}
 	}
 
@@ -254,26 +260,8 @@ func TestStart_DecidesARequestWithATokenOfItsProvider(t *testing.T) {
 	defer policySource.Close()
 	credentials := clientCredentials(t)
 	credentials["AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL"] = idp.URL
-	public, internal := freeAddress(t), freeAddress(t)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart_DecidesARequestWithATokenOfItsProvider$")
-	agent.Env = append(childOf(t), "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)),
-		"AUTHZ_PUBLIC_ADDR="+public, "AUTHZ_HTTP_ADDR="+internal, "AUTHZ_PAP_CLIENT_SOURCE_URL="+policySource.URL)
-	agent.Env = append(agent.Env, environ(credentials)...)
-	var out bytes.Buffer
-	agent.Stdout, agent.Stderr = &out, &out
-	if err := agent.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		cancel()
-		_ = agent.Wait()
-		if t.Failed() {
-			t.Logf("the output of the agent:\n%s", &out)
-		}
-	}()
+	public, internal := startAgent(t, append(environ(credentials), "TEST_PROVIDERS_DIR="+providerDir(t, identityProvider(issuer)),
+		"AUTHZ_PAP_CLIENT_SOURCE_URL="+policySource.URL))
 	if got, want := waitForBody(t, "http://"+internal+"/ready"), `{"status":"ready"}`; got != want {
 		t.Errorf("GET /ready = %s, want %s", got, want)
 	}
@@ -292,6 +280,57 @@ func TestStart_DecidesARequestWithATokenOfItsProvider(t *testing.T) {
 	if status, body := postCheck(t, public, other.Sign(issuer.Claims())); status != http.StatusUnauthorized || body != "" {
 		t.Errorf("the check with a token that another key signed is answered %d %q, want 401 and no body", status, body)
 	}
+}
+
+func TestStart_IsNotReadyWithoutTheKeysOfItsProvider(t *testing.T) {
+	runAsAgent()
+	_, internal := startAgent(t, environ(clientCredentials(t)))
+	var resp *http.Response
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var err error
+		if resp, err = http.Get("http://" + internal + "/ready"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /ready got no answer within 5 seconds of the start; last: %v", err)
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "no usable key yet of provider identity-provider"
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), want) {
+		t.Errorf("GET /ready = %d %s, want 503 and a body that names %q", resp.StatusCode, body, want)
+	}
+}
+
+// startAgent starts the agent in a child process that runs this test again, up
+// to its call of [runAsAgent], with the settings of [childOf] and then env,
+// until the test ends. It returns the addresses of the two surfaces, which may
+// not listen yet.
+func startAgent(t *testing.T, env []string) (public, internal string) {
+	t.Helper()
+	public, internal = freeAddress(t), freeAddress(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	agent := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
+	agent.Env = append(childOf(t), "AUTHZ_PUBLIC_ADDR="+public, "AUTHZ_HTTP_ADDR="+internal)
+	agent.Env = append(agent.Env, env...)
+	var out bytes.Buffer
+	agent.Stdout, agent.Stderr = &out, &out
+	if err := agent.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = agent.Wait()
+		if t.Failed() {
+			t.Logf("the output of the agent:\n%s", &out)
+		}
+	})
+	return public, internal
 }
 
 // postCheck asks the agent at address whether the caller with token may read an

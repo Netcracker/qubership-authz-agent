@@ -21,6 +21,9 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+
+	"authz-agent/internal/token/tokentest"
+	"authz-agent/internal/token/verify"
 )
 
 // subjectApp is the public surface over sets, which verifies tokens and whose
@@ -195,6 +198,32 @@ func TestDecide_AnAnonymousServiceHasTheRolesOfItsToken(t *testing.T) {
 			code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource", `{"type": "doc", "operation": "read"}`, headers)
 			if code != http.StatusOK || got != want {
 				t.Errorf("a check that a rule allows to %s = %d %s, want 200 %s", role, code, got, want)
+			}
+		})
+	}
+}
+
+func TestDecide_OnlyAKubernetesTokenNamesItsServiceAccount(t *testing.T) {
+	issuer := tokentest.NewIssuer()
+	t.Cleanup(issuer.Close)
+	raw := issuer.Sign(claimsWith(t, issuer, `{"sub": "system:serviceaccount:ns:app", "aud": "`+tokentest.Audience+`", "level": "m2m",
+		"kubernetes.io": {"namespace": "ns", "serviceaccount": {"name": "app"}}}`))
+	cluster := verify.New(issuer.KubernetesKeys(), verify.Options{Admit: func(*verify.Token) *verify.Error { return nil }})
+	for _, tc := range []struct {
+		name     string
+		verifier *verify.Verifier
+		want     string
+	}{
+		{"the provider kubernetes", cluster, "true"},
+		{"the provider identity-provider", verifierOn(t, issuer), "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := subjectSet("DENY_UNLESS_PERMIT", "ALLOW", "subject.serviceAccount == 'app'")
+			app := publicApp(tc.verifier, inTenantA(registry(t, `{"policySets": [`+sets+`]}`)))
+			code, got, _ := call(t, app, http.MethodPost, "/access/v1/check/resource", `{"type": "doc", "operation": "read"}`,
+				map[string]string{"Authorization": "Bearer " + raw, "Tenant": "a"})
+			if code != http.StatusOK || got != tc.want {
+				t.Errorf("a check that a rule allows to the service account app = %d %s, want 200 %s", code, got, tc.want)
 			}
 		})
 	}
