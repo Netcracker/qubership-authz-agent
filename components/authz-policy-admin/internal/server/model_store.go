@@ -357,6 +357,7 @@ func readAllPIPs(ctx context.Context, tx *sql.Tx, tenant string) ([]storedPIP, e
 		if err := json.Unmarshal(doc, &r.pip); err != nil {
 			return nil, fmt.Errorf("reading the PIP declaration %q: %w", r.name, err)
 		}
+		r.pip.Name = r.name
 		if r.canonical, err = model.Canonical(doc); err != nil {
 			return nil, fmt.Errorf("reading the PIP declaration %q: %w", r.name, err)
 		}
@@ -2342,6 +2343,7 @@ func (s *store) deleteDomainPIPs(ctx context.Context, tenant, domain string) (bo
 			var pip model.PIP
 			decodable := json.Unmarshal(r.canonical, &pip) == nil
 			if decodable {
+				pip.Name = r.name
 				beforePIPs = append(beforePIPs, pip)
 			}
 			if r.domain.Valid && r.domain.String == domain {
@@ -2690,6 +2692,7 @@ func (s *store) deletePIP(ctx context.Context, tenant, name string) ([]model.Err
 			var pip model.PIP
 			decodable := json.Unmarshal(r.canonical, &pip) == nil
 			if decodable {
+				pip.Name = r.name
 				beforePIPs = append(beforePIPs, pip)
 			}
 			if r.name == name {
