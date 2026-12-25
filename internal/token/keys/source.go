@@ -28,8 +28,12 @@ import (
 // waits for a load.
 type source struct {
 	fetcher *fetcher
-	// required marks a source [Set.Ready] waits for.
+	// required marks a source that [Set.Unready] returns while it holds no
+	// usable key.
 	required bool
+	// among holds the required sources of the Set. Each load stores its result
+	// through it.
+	among *requiredSources
 	// onDemand runs the on-demand loads of [Set.LookupOrReload].
 	onDemand onDemand
 
@@ -40,8 +44,6 @@ type source struct {
 	// changes no stored one, so two values read at different times are the
 	// same pointer only when no load stored a result in between.
 	current atomic.Pointer[loadResult]
-	// loaded is set by the first load that finds a usable key, and stays set.
-	loaded atomic.Bool
 }
 
 // result is what a load that ended decides about its source.
@@ -69,7 +71,13 @@ type loadResult struct {
 	// no load found a usable signing key, and after an answer without one.
 	keys   map[string][]Key
 	result result
+	// loadedOnce is whether this load or an earlier one of the source found a
+	// usable key, also when keys is empty now.
+	loadedOnce bool
 }
+
+// usable reports whether r holds a usable key.
+func (r loadResult) usable() bool { return len(r.keys) > 0 }
 
 // last returns what the last load that ended left.
 func (src *source) last() loadResult { return *src.current.Load() }
@@ -120,25 +128,25 @@ func (src *source) reload(ctx context.Context) error {
 	defer src.reloading.Unlock()
 
 	fetched, err := src.fetcher.fetch(ctx)
-	previous := src.last().keys
+	last := src.last()
+	previous := last.keys
 	switch {
 	case errors.Is(err, errNoUsableKey):
-		src.current.Store(&loadResult{result: answer})
+		src.among.store(src, &loadResult{result: answer, loadedOnce: last.loadedOnce})
 		return fmt.Errorf("%s has no keys, and its tokens are refused until a reload finds a usable key: %w", src.label(), err)
 	case err != nil:
 		result, ended := failedLoad, "a failed load"
 		if isNotFound(err) {
 			result, ended = notFound, "a load that got HTTP 404"
 		}
-		src.current.Store(&loadResult{keys: previous, result: result})
+		src.among.store(src, &loadResult{keys: previous, result: result, loadedOnce: last.loadedOnce})
 		if len(previous) == 0 {
 			return fmt.Errorf("%s has no keys after %s: %w", src.label(), ended, err)
 		}
 		return fmt.Errorf("%s keeps its previous keys after %s: %w", src.label(), ended, err)
 	}
 	loaded := byKID(fetched)
-	src.current.Store(&loadResult{keys: loaded, result: answer})
-	src.loaded.Store(true)
+	src.among.store(src, &loadResult{keys: loaded, result: answer, loadedOnce: true})
 	if !sameKIDs(previous, loaded) {
 		src.fetcher.log.Infof("trusted providers: %s now publishes %s", src.label(), countOf(len(fetched), "signing key"))
 	}

@@ -70,13 +70,26 @@ func (s *Set) realmSource(ctx context.Context, t *trusted, name string) (*source
 		s.warnOnce(now, "trusted providers: realm %q of provider %q is not loaded, and its tokens are refused: the agent holds %d realms, the most it keeps", name, t.provider.ID, s.opts.maxRealms)
 		return nil, &UnavailableError{Reason: fmt.Sprintf("the agent holds %d realms, the most it keeps", s.opts.maxRealms)}
 	}
-	src := s.newSource(t, Source{Provider: t.provider, Realm: name}, t.jwks.with(name), false)
-	s.realms[key] = src
+	src := s.addRealm(t, name, false)
 	src.onDemand.begin(ctx, now)
 	if due := now.Add(reloadInterval); due.Before(s.nextDrop) {
 		s.nextDrop = due
 	}
 	return src, nil
+}
+
+// addRealm returns the source of the realm name of the realms provider t. It
+// adds the source, required or not, only where the Set holds none, so a realm
+// has one source however often it is named. The caller holds realmsMu for
+// writing, except in [New], where nothing else has the Set yet.
+func (s *Set) addRealm(t *trusted, name string, required bool) *source {
+	key := realmKey{t, name}
+	if src, ok := s.realms[key]; ok {
+		return src
+	}
+	src := s.newSource(t, Source{Provider: t.provider, Realm: name}, t.jwks.with(name), required)
+	s.realms[key] = src
+	return src
 }
 
 func (s *Set) knownRealm(key realmKey) (*source, bool) {
@@ -97,7 +110,7 @@ func (s *Set) dropFailedRealms(now time.Time) {
 	}
 	next := noDrop
 	for key, src := range s.realms {
-		if src.required || src.loaded.Load() {
+		if src.required || src.last().loadedOnce {
 			continue
 		}
 		idle, due := src.onDemand.idle(now)

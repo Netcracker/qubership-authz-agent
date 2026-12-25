@@ -58,26 +58,24 @@ type onDemand struct {
 // at once. The load runs with the values of ctx but not with its deadline or
 // cancellation, so it goes on for the other callers after ctx ends.
 //
-// The error is nil when the load it waited for ended, and when no load was due,
-// so that the last result stands. It is errLoadRefused when loads refused a
-// load that was due, and the error of ctx when ctx ended first, which it may
-// also be when the load ended at the same moment. With an error, wait also
-// returns from: what current held when the load it waited for started, or when
-// loads refused the load. A value in current other than from was stored after
-// that point, as every load that ends stores one. With no error, from is nil.
-func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
+// The error says whether the caller has a result to count. It is nil when the
+// result in current counts: the load that wait waited for ended, another load
+// stored a result after that load started, or no load was due, so that the last
+// result stands. With an error no result counts, whatever current holds:
+// errLoadRefused when loads refused a load that was due, and the error of ctx
+// when ctx ended before a load stored a result.
+func (o *onDemand) wait(ctx context.Context) error {
 	o.mu.Lock()
 	if o.running == nil {
 		now := time.Now()
 		if !o.spaced(now) {
 			o.mu.Unlock()
-			return nil, nil
+			return nil
 		}
 		if !o.loads.take(now) {
-			from = o.current.Load()
 			o.mu.Unlock()
 			o.refused(now)
-			return from, errLoadRefused
+			return errLoadRefused
 		}
 		o.start(ctx, now)
 	}
@@ -87,9 +85,14 @@ func (o *onDemand) wait(ctx context.Context) (from *loadResult, err error) {
 	o.mu.Unlock()
 	select {
 	case <-running:
-		return nil, nil
+		return nil
 	case <-ctx.Done():
-		return from, ctx.Err()
+		// Every load that ends stores a new value, so another pointer means
+		// a result that came after the start.
+		if o.current.Load() != from {
+			return nil
+		}
+		return ctx.Err()
 	}
 }
 

@@ -186,8 +186,8 @@ func TestRefresh_ReportsAProviderWhoseKeysCannotBeRead(t *testing.T) {
 			if err == nil || !containsAll(err.Error(), `provider "identity-provider" `+tt.result, tt.want) {
 				t.Errorf("Refresh() error = %v, want an error that contains %q and %q", err, `provider "identity-provider" `+tt.result, tt.want)
 			}
-			if set.Ready() {
-				t.Errorf("Ready() = true, want false while the provider has no keys")
+			if len(set.Unready()) == 0 {
+				t.Errorf("Unready() is empty while the provider has no keys, want a source")
 			}
 		})
 	}
@@ -607,8 +607,8 @@ func TestRefresh_AJWKSWithoutAUsableKeyRemovesTheProvidersKeys(t *testing.T) {
 			if got := loaded(set, provider, "old"); got != tt.wantKept {
 				t.Errorf("Lookup(%q) found = %t, want %t", "old", got, tt.wantKept)
 			}
-			if !set.Ready() {
-				t.Errorf("Ready() = false after the source once loaded, want true")
+			if got := len(set.Unready()) == 0; got != tt.wantKept {
+				t.Errorf("Unready() is empty = %t, want %t", got, tt.wantKept)
 			}
 		})
 	}
@@ -820,15 +820,15 @@ func TestRefresh_NamesTheReasonsOfAJWKSWithoutAUsableKey(t *testing.T) {
 	}
 }
 
-func TestReady_StaysTrueWhenAReloadFails(t *testing.T) {
+func TestUnready_StaysEmptyWhenAReloadFails(t *testing.T) {
 	idp := newIdP(t, ecJWK(t, "k1", nil))
 	set := mustLoad(t, testOptions(), singleOf(IdentityProviderID, idp))
 	idp.setStatus(http.StatusServiceUnavailable)
 	if err := set.Refresh(t.Context()); err == nil {
 		t.Fatalf("Refresh() error = nil, want the HTTP 503")
 	}
-	if !set.Ready() {
-		t.Errorf("Ready() after a failed reload = false, want true")
+	if got := set.Unready(); len(got) != 0 {
+		t.Errorf("Unready() after a failed reload = %v, want none", got)
 	}
 }
 
