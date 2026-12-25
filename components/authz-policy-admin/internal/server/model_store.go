@@ -430,10 +430,11 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		}
 
 		type modifiedParent struct {
-			old     storedSet
-			next    model.PolicySet
-			nextDoc []byte
-			excised []model.PolicySet
+			old      storedSet
+			next     model.PolicySet
+			nextDoc  []byte
+			nextSize int64
+			excised  []model.PolicySet
 		}
 		var replaced, keptUnchanged []storedSet
 		var modifiedParents []modifiedParent
@@ -448,11 +449,16 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 				if err != nil {
 					return fmt.Errorf("writing the policy set %s: %w", r.id, err)
 				}
+				nextSize, err := model.MeasurementBytes(nextDoc)
+				if err != nil {
+					return fmt.Errorf("measuring the policy set %s: %w", r.id, err)
+				}
 				modifiedParents = append(modifiedParents, modifiedParent{
-					old:     r,
-					next:    updated,
-					nextDoc: nextDoc,
-					excised: excised,
+					old:      r,
+					next:     updated,
+					nextDoc:  nextDoc,
+					nextSize: nextSize,
+					excised:  excised,
 				})
 				continue
 			}
@@ -480,7 +486,11 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 			if docs[i], err = document(incoming[i]); err != nil {
 				return fmt.Errorf("writing the policy set %s: %w", incoming[i].PolicySetID, err)
 			}
-			incomingUsage.Bytes += int64(len(docs[i]))
+			sz, err := model.MeasurementBytes(docs[i])
+			if err != nil {
+				return fmt.Errorf("measuring the policy set %s: %w", incoming[i].PolicySetID, err)
+			}
+			incomingUsage.Bytes += sz
 			incomingUsage.Elements += int64(model.CountPolicySetElements(&incoming[i]))
 			id := incoming[i].PolicySetID
 			oldRow, existed := replacedByID[id]
@@ -502,20 +512,18 @@ func (s *store) importPolicySets(ctx context.Context, tenant string, incoming []
 		unchangedSets = append(unchangedSets, unchangedIncoming...)
 
 		removalOnly := len(modifiedParents) == 0 && model.RemovalOnly(replacedSets, incoming)
-		if !removalOnly {
+		if removalOnly {
+			refused = append(refused, model.CheckBodyDuplicates(incoming)...)
+		} else {
 			refused = append(refused, model.CheckImportDuplicates(incoming, writtenSets, unchangedSets)...)
-			declaredPIPs := make(map[string]struct{}, len(storedPIPs))
-			for _, p := range storedPIPs {
-				declaredPIPs[p.name] = struct{}{}
-			}
-			refused = append(refused, validate.PolicySets(tenant, writtenSets, declaredPIPs, s.limits)...)
+			refused = append(refused, validate.PolicySets(tenant, writtenSets, declaredPolicyPIPs(storedPIPs), s.limits)...)
 		}
 
 		pipsUsage := storedPIPsUsage(storedPIPs)
 		oldSetsUsage := storedSetsUsage(stored)
 		newSetsUsage := storedSetsUsage(keptUnchanged)
 		for i := range modifiedParents {
-			newSetsUsage.Bytes += int64(len(modifiedParents[i].nextDoc))
+			newSetsUsage.Bytes += modifiedParents[i].nextSize
 			newSetsUsage.Elements += int64(model.CountPolicySetElements(&modifiedParents[i].next))
 		}
 		newSetsUsage.Bytes += incomingUsage.Bytes
@@ -649,7 +657,7 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 				return fmt.Errorf("deleting the policy set %s: %w", id, err)
 			}
 			afterTotal := validate.Usage{
-				Bytes:    beforeTotal.Bytes - int64(len(r.canonical)),
+				Bytes:    beforeTotal.Bytes - r.size,
 				Elements: beforeTotal.Elements - int64(model.CountPolicySetElements(&r.set)),
 			}
 			if err := updateAdminState(ctx, tx, afterTotal); err != nil {
@@ -673,11 +681,15 @@ func (s *store) deletePolicySet(ctx context.Context, tenant, id string) (bool, e
 			if err != nil {
 				return fmt.Errorf("updating the policy set %s: %w", r.id, err)
 			}
+			newSize, err := model.MeasurementBytes(newDoc)
+			if err != nil {
+				return fmt.Errorf("measuring the policy set %s: %w", r.id, err)
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE policy_sets SET document = $3::jsonb WHERE tenant = $1 AND id = $2`,
 				tenant, r.id, string(newDoc)); err != nil {
 				return fmt.Errorf("updating the policy set %s: %w", r.id, err)
 			}
-			deltaBytes += int64(len(newDoc)) - int64(len(r.canonical))
+			deltaBytes += newSize - r.size
 			deltaElems += int64(model.CountPolicySetElements(&updated)) - int64(model.CountPolicySetElements(&r.set))
 			found = true
 			if r.status == statusActive {

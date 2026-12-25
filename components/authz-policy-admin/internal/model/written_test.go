@@ -161,7 +161,7 @@ func TestRemovalOnly(t *testing.T) {
 			{"ACTIVE to DRAFT", active, `[{"policySetId":"s","status":"DRAFT","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, true},
 			{"ACTIVE to ARCHIVED", active, `[{"policySetId":"s","status":"ARCHIVED","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, true},
 			{"INACTIVE to ARCHIVED", inactive, `[{"policySetId":"s","status":"ARCHIVED","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, true},
-			{"nested set ACTIVE to INACTIVE", active, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, true},
+			{"nested set ACTIVE to INACTIVE is refused by R17", active, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, false},
 			{"ACTIVE to INACTIVE with child removed", active, `[{"policySetId":"s","status":"INACTIVE","target":"ts"}]`, true},
 			{"INACTIVE to ACTIVE is refused by R17", inactive, `[{"policySetId":"s","status":"ACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"INACTIVE","target":"tn"}]}]`, false},
 			{"nested INACTIVE to ACTIVE is refused by R17", inactive, `[{"policySetId":"s","status":"INACTIVE","target":"ts","policySets":[{"policySetId":"n","status":"ACTIVE","target":"tn"}]}]`, false},
