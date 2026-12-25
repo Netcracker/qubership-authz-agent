@@ -1,6 +1,7 @@
 HTTP 200
 Content-Length: 471
 Content-Type: application/json; charset=utf-8
+X-Authz-Snapshot: rev=4; policySets=3; pips=1; obligations=0
 X-Request-Id: <id>
 
 {"hash":"4f1ca573b6971a5e4823c55fb82261b8c6f6fe0afad1d79249e4c6a3f6bfd375","lastModificationTimestamp":"<timestamp>","pips":[{"name":"subject.department","pipType":"GENERAL","type":"JSON","domain":"billing","url":"http://pip:8080/api/v1/department","httpMethod":"GET","jsonPath":"$.id","cacheable":true,"tenantId":"acme"},{"name":"subject.tenant","pipType":"TOKEN","type":"UUID","domain":"billing","claim":"tenant_id","cacheable":false,"tenantId":"acme"}]}

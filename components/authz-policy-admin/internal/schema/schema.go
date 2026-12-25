@@ -50,63 +50,66 @@ var stubTables = migration{
 	},
 }
 
-// modelTables creates the tables of the stored model (ADR-0109 R4, R5, R7):
-// policy_sets holds each top-level policy set of a tenant as one jsonb
-// document, with its status, type, and domain beside it for the queries;
-// pips holds each PIP declaration of a tenant; the one row of admin_state is
-// the lock that orders the writes and holds the installation-wide source_bytes
-// and source_elements counters (ADR-0112 R16); collection_state holds, for
-// policySets and pips, a revision and the time of the last write that changed
-// the collection; collection_sizes holds the installation-wide distributed item
-// byte count and item count for each v3 collection (ADR-0112 R13); and
-// tenant_collection_sizes holds each tenant's last-accounted contribution for
-// reconciliation without cross-tenant reads. The tables of the stub store stay
-// until a later migration removes them (ADR-0109 R16).
+// modelTables creates the tables of the stored model (ADR-0109 R4, R5, R6,
+// R7; ADR-0110 R15): policy_sets holds each top-level policy set of a tenant
+// as one jsonb document, with its status, type, and domain beside it for the
+// queries; pips holds each PIP declaration of a tenant; the one row of
+// admin_state is the lock that orders the writes and holds the global
+// snapshot_revision and installation-wide source_bytes and source_elements
+// counters (ADR-0112 R16); collection_state holds, for policySets and pips, a
+// revision and the time of the last write that changed the collection;
+// collection_sizes holds the installation-wide distributed item byte count and
+// item count for each v3 collection (ADR-0112 R13); and tenant_collection_sizes
+// holds each tenant's last-accounted contribution for reconciliation without
+// cross-tenant reads. Key text columns use COLLATE "C" so equality and ordering
+// depend only on UTF-8 byte values. The tables of the stub store stay until a
+// later migration removes them (ADR-0109 R16).
 var modelTables = migration{
 	name: "20261208000001_policy_admin_model",
 	statements: []string{
 		`CREATE TABLE IF NOT EXISTS policy_sets (
-			tenant text NOT NULL,
+			tenant text COLLATE "C" NOT NULL,
 			id uuid NOT NULL,
 			status text NOT NULL,
 			type text NOT NULL,
-			domain text NULL,
+			domain text COLLATE "C" NULL,
 			document jsonb NOT NULL,
 			PRIMARY KEY (tenant, id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS policy_sets_by_status ON policy_sets (tenant, status, id)`,
 		`CREATE INDEX IF NOT EXISTS policy_sets_by_domain ON policy_sets (tenant, domain, type, status, id)`,
 		`CREATE TABLE IF NOT EXISTS pips (
-			tenant text NOT NULL,
-			name text NOT NULL,
-			domain text NULL,
+			tenant text COLLATE "C" NOT NULL,
+			name text COLLATE "C" NOT NULL,
+			domain text COLLATE "C" NULL,
 			document jsonb NOT NULL,
 			PRIMARY KEY (tenant, name)
 		)`,
 		`CREATE INDEX IF NOT EXISTS pips_by_domain ON pips (tenant, domain, name)`,
 		`CREATE TABLE IF NOT EXISTS admin_state (
 			id integer PRIMARY KEY CHECK (id = 1),
+			snapshot_revision bigint NOT NULL DEFAULT 0,
 			source_bytes bigint NOT NULL DEFAULT 0,
 			source_elements bigint NOT NULL DEFAULT 0
 		)`,
 		`INSERT INTO admin_state (id) VALUES (1) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS collection_state (
-			collection text PRIMARY KEY,
+			collection text COLLATE "C" PRIMARY KEY,
 			revision bigint NOT NULL,
 			last_modified timestamptz NOT NULL
 		)`,
 		`INSERT INTO collection_state (collection, revision, last_modified)
 			VALUES ('policySets', 0, now()), ('pips', 0, now()) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS collection_sizes (
-			form text PRIMARY KEY,
+			form text COLLATE "C" PRIMARY KEY,
 			item_bytes bigint NOT NULL DEFAULT 0,
 			item_count bigint NOT NULL DEFAULT 0
 		)`,
 		`INSERT INTO collection_sizes (form, item_bytes, item_count)
 			VALUES ('v3_policySets', 0, 0), ('v3_pips', 0, 0) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS tenant_collection_sizes (
-			tenant text NOT NULL,
-			form text NOT NULL,
+			tenant text COLLATE "C" NOT NULL,
+			form text COLLATE "C" NOT NULL,
 			item_bytes bigint NOT NULL DEFAULT 0,
 			item_count bigint NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant, form)
