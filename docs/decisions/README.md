@@ -1,8 +1,8 @@
 # Architecture decision records
 
-The records in this directory state what the agent must do and why. Records from ADR-0091 on use numbered rules, so that
-a person or an agent can check a change against each rule. ADR-0083 has numbered rules too. The other earlier records
-are prose and stay as they were accepted.
+The records in this directory state what the agent and authz-policy-admin must do and why. Records from ADR-0091 on use
+numbered rules, so that a person or an agent can check a change against each rule. ADR-0083 has numbered rules too. The
+other earlier records are prose and stay as they were accepted.
 
 ## Read a record with numbered rules
 
@@ -31,6 +31,7 @@ A rule names the layer where its check runs, or several layers, in parentheses:
 | `chart` | The Helm chart and its values schema | `helm-templates/authz-agent` |
 | `image` | The image of the agent and its entrypoint | `build/authz-agent` |
 | `container` | The Compose example, the page for running the agent without Kubernetes, and the links to that page | `deploy/docker`, and the links to `deploy/docker/README.md` in `README.md` and `components/authz-agent/README.md` |
+| `policy-admin` | The service that stores tenant configurations and serves them: its routes, storage, and background work | `components/authz-policy-admin` |
 
 A layer says where to look first. Another layer may meet a rule, provided the behavior the rule states holds.
 
