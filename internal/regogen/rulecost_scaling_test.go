@@ -102,8 +102,8 @@ func checkRuleCostGrowth(t *testing.T, sets func(n int) string) {
 		if err != nil {
 			t.Fatalf("ReadBody: %v", err)
 		}
-		req := Request{Body: b, Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
-			`["subj","g"]`: resolved(t, "VALUE", `"q"`), `["subj","h"]`: resolved(t, "VALUE", `"q"`)}}
+		req := Request{Body: b, Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
+			`["subj","g"]`: resolved(t, "VALUE", `"q"`), `["subj","h"]`: resolved(t, "VALUE", `"q"`)})}
 		m.Resolve(b, req.Values)
 		return func() {
 			evalRequest(t, m, allow, maybe, req)
@@ -241,8 +241,8 @@ func targetRequest(t *testing.T, sets string, g, value string) (m *Module, allow
 	if g == "ERROR" {
 		gv = resolved(t, "ERROR", "")
 	}
-	req = Request{Body: b, Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
-		`["subj","g"]`: gv}}
+	req = Request{Body: b, Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["rx"]`),
+		`["subj","g"]`: gv})}
 	m.Resolve(b, req.Values)
 	return m, allow, maybe, req
 }
@@ -370,7 +370,7 @@ func TestRequestCostIsLinearInPoliciesComparingTwoAttributes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ReadBody: %v", err)
 				}
-				vals := map[string]Resolved{}
+				vals := ofUser(nil)
 				if tc.subjPIPs {
 					for i := range n {
 						vals[fmt.Sprintf(`["subj","b%d"]`, i)] = resolved(t, "VALUE", `"y"`)

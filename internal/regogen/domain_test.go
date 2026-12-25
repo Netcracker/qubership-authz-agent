@@ -55,6 +55,7 @@ func TestResolvedStatesStayInTheDomainOfTheirKind(t *testing.T) {
 					Body:    Body{Operation: "read", ResourceType: "doc"},
 					Claims:  mustDecode(t, claims).(*jsonvalue.Object),
 					Headers: map[string]string{"x-h": "x"},
+					Values:  ofUser(nil),
 				}
 				m.ResolveSubject(&req)
 				for _, r := range m.Refs {

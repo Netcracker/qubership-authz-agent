@@ -266,7 +266,7 @@ func (m *inappModule) answer(t *testing.T, mode string, r inappRequest) inappSee
 	view := mod.ForEntries(entries)
 	req := Request{Tenant: "t1", Claims: mustDecode(t, r.claims).(*jsonvalue.Object),
 		Headers: map[string]string{"x-h": "hh"}, Entitlements: "http://s"}
-	SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+	SubjectOf(tokenOf(req.Claims)).Apply(&req)
 	view.ResolveSubject(&req)
 	req.LoadScope = func() *Scope {
 		s := view.ReadScope(ctx, &req)

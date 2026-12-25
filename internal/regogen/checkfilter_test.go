@@ -248,7 +248,7 @@ func newDiffSubject(t *testing.T, g, h, roles string) diffSubject {
 	}
 	s := diffSubject{g: g, h: h, roles: roles}
 	s.name = fmt.Sprintf("g=%s h=%s roles=%s", g, h, roles)
-	s.values = map[string]Resolved{`["subj","g"]`: pip(g), `["subj","h"]`: pip(h),
+	s.values = map[string]Resolved{keySubjType: resolved(t, "VALUE", `"USER"`), `["subj","g"]`: pip(g), `["subj","h"]`: pip(h),
 		`["subj","id"]`: resolved(t, "VALUE", `"y"`)}
 	s.values[`["subj","roles"]`] = resolved(t, "VALUE", `["`+roles+`"]`)
 	s.mmSubject.roles = []string{roles}

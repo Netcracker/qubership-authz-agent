@@ -107,9 +107,9 @@ func TestAnInapplicablePolicyPreparesNoResourceOrPIPValues(t *testing.T) {
 		} {
 			t.Run(form.name+"/"+tc.name, func(t *testing.T) {
 				body.ResourceType, body.Operation = tc.typ, tc.op
-				req := Request{Body: body, Values: map[string]Resolved{}}
+				req := Request{Body: body, Values: ofUser(nil)}
 				m.Resolve(body, req.Values)
-				if got := len(req.Values); got != tc.reads {
+				if got := len(req.Values) - len(ofUser(nil)); got != tc.reads {
 					t.Errorf("resolved resource operands = %d, want %d", got, tc.reads)
 				}
 				in, err := Project(m, req)
@@ -300,7 +300,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := Body{Operation: "read", ResourceType: "user", HasResource: true, Resource: mustDecode(t, `{"b":["y"]}`)}
-		req := Request{Body: b}
+		req := Request{Body: b, Values: ofUser(nil)}
 		filter.ForBody(b).ResolveSubject(&req)
 		_, hasPermissions := req.Values[keySubjPermissions]
 		tree := tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", "resource.b[0] == 'y' AND subject.g == 'ok'", pips)
@@ -309,7 +309,7 @@ func TestTargetSelectsFilterPlaceholdersAndGeneralCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req = Request{Body: b}
+		req = Request{Body: b, Values: ofUser(nil)}
 		m.ForBody(b).ResolveSubject(&req)
 		in, err := Project(m, req)
 		if err != nil {

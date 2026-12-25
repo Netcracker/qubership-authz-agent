@@ -62,7 +62,7 @@ func allowModule(t *testing.T, tree *policyir.Tree) (*Module, rego.PreparedEvalQ
 func userBulk(t testing.TB, m *Module, ent string) *Bulk {
 	t.Helper()
 	shared := Request{Entitlements: ent}
-	SubjectOf(claimsOf(t, userClaims), false, DefaultSubjectRules).Apply(&shared)
+	SubjectOf(SubjectToken{Claims: claimsOf(t, userClaims)}).Apply(&shared)
 	m.ResolveSubject(&shared)
 	b, err := NewBulk(m, shared)
 	if err != nil {
@@ -135,7 +135,7 @@ func TestTheItemsOfABulkRequestSearchThePassesByTheAnswerToTheirOwnCall(t *testi
 	pip, h := echoPIP(t, func(a string) string { return `["k` + a[1:] + `"]` })
 	m, pq := allowModule(t, iterateTreeOf(t, "DENY_UNLESS_PERMIT", "ALLOW",
 		"subject.permissionScope.domain CONTAINS ANY subject.g", pip))
-	b, err := NewBulk(m, Request{Scope: &Scope{Passes: []map[string]Resolved{
+	b, err := NewBulk(m, Request{Values: ofUser(nil), Scope: &Scope{Passes: []map[string]Resolved{
 		{`["subj","permissionScope.domain"]`: resolved(t, "VALUE", `["k1"]`)}}}})
 	if err != nil {
 		t.Fatalf("NewBulk: %v", err)

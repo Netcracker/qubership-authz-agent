@@ -115,7 +115,7 @@ func checkListComparisonGrowth(t *testing.T, cond, elem string, L, R struct {
 		small = "[" + fmt.Sprintf(elem, "x0") + ", " + fmt.Sprintf(elem, "x1") + "]"
 	}
 	checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
-		values := map[string]Resolved{}
+		values := ofUser(nil)
 		second := false
 		for _, s := range []struct {
 			name, key string

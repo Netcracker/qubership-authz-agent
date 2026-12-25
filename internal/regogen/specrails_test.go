@@ -172,11 +172,11 @@ var specStringLists = []string{`["abc"]`, `["ABC"]`, `["abc", "x"]`, `["5"]`, `[
 // value gives that value, and one that repeats a list gives the list as an
 // answer of several values.
 var specGeneral = map[string][][2]string{
-	"VALUE string": {{`["abc"]`, `"abc"`}, {`["ABC"]`, `"ABC"`}, {`["5"]`, `"5"`}, {`["5.0"]`, `"5.0"`}, {`["x"]`, `"x"`},
+	"VALUE string": {{`["USER"]`, `"USER"`}, {`["abc"]`, `"abc"`}, {`["ABC"]`, `"ABC"`}, {`["5"]`, `"5"`}, {`["5.0"]`, `"5.0"`}, {`["x"]`, `"x"`},
 		{`["true"]`, `"true"`}, {`["/a/b"]`, `"/a/b"`}, {`["[abc]"]`, `"[abc]"`}, {`["[abc, x]"]`, `"[abc, x]"`},
 		{`["{k=v}"]`, `"{k=v}"`}, {`["[null]"]`, `"[null]"`}, {`["[]"]`, `"[]"`}},
 	"VALUE scalar": {{`[5, 5]`, `5`}, {`[5, 5.0]`, `5`}, {`[10, 10]`, `10`}, {`[true, true]`, `true`}},
-	"VALUE pip_list": {{`["abc", "x"]`, ``}, {`["ABC", "5"]`, ``}, {`[5, 10]`, ``}, {`[true, "x"]`, ``}, {`["true", "x"]`, ``},
+	"VALUE pip_list": {{`["USER", "x"]`, ``}, {`["abc", "x"]`, ``}, {`["ABC", "5"]`, ``}, {`[5, 10]`, ``}, {`[true, "x"]`, ``}, {`["true", "x"]`, ``},
 		{`[null, "abc"]`, ``}, {`["abc", null]`, ``}, {`[5, null]`, ``}, {`["[abc]", "x"]`, ``}, {`["{k=v}", "x"]`, ``},
 		{`["[null]", "x"]`, ``}, {`["[[\"abc\"]]", "x"]`, ``}, {`[["abc"], "x"]`, ``}, {`[{"k": "v"}, "x"]`, ``},
 		{`[["abc"], ["abc"]]`, `["abc"]`}, {`[[5], [5]]`, `[5]`}, {`[[true], [true]]`, `[true]`}, {`[[null], [null]]`, `[null]`},
@@ -230,8 +230,9 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 		case s != spectables.StateValue:
 			return []string{""}
 		case kind == spectables.KindSubjType:
-			// only a user has entitled resources
-			return append(slices.Clone(specValues[c]), `"USER"`)
+			// the agent calls a source for a user alone, and an anonymous
+			// subject has no value of a GENERAL PIP
+			return append(slices.Clone(specValues[c]), `"USER"`, `"ANONYMOUS"`)
 		case kind == spectables.KindEntitled && c == spectables.ClassList:
 			return append(slices.Clone(specValues[c]), `["USER"]`, `["USER", "x"]`)
 		case kind == spectables.KindSubjScopes || kind == spectables.KindSubjPermissions,
@@ -282,12 +283,7 @@ func specOperands(t *testing.T, kind spectables.Kind, side string) []specOperand
 				host := strings.TrimPrefix(name, "subject.")
 				if s == spectables.StateAbsent {
 					// only the request of an anonymous subject makes no call
-					add(s, c, name, "", func(q *specRequest, _ Resolved) {
-						q.req.Anonymous = true
-						if q.typeIs("USER") || q.typeIs("SERVICE") {
-							q.setType("ANONYMOUS")
-						}
-					})
+					add(s, c, name, "", func(q *specRequest, _ Resolved) { q.setType("ANONYMOUS") })
 				}
 				for _, b := range specGeneral[strings.TrimSpace(string(s)+" "+string(c))] {
 					body, value := b[0], b[1]
@@ -935,6 +931,15 @@ func specTogether(l, r specOperand) bool {
 		}
 		if o[0].Kind == spectables.KindSubjType && o[1].Kind == spectables.KindEntitled && called != (o[0].json == `"USER"`) {
 			return false
+		}
+		if o[0].Kind == spectables.KindSubjType && pip(o[1].Kind) {
+			typ := `"USER"`
+			if o[1].State == spectables.StateAbsent {
+				typ = `"ANONYMOUS"`
+			}
+			if o[0].json != typ {
+				return false
+			}
 		}
 		if o[0].Kind == spectables.KindSubjPermissionScope && o[1].Kind == spectables.KindSubjPermissionScope &&
 			(o[0].State == spectables.StateScopeOutside) != (o[1].State == spectables.StateScopeOutside) {

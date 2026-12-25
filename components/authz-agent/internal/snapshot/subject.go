@@ -22,18 +22,22 @@ import (
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regobuiltins"
 	"authz-agent/internal/regogen"
+	"authz-agent/internal/token/verify"
 )
 
 // Subject is what a check request and a check/filter request share: the
-// tenant the request is decided in, the claims and the anonymity the
-// subject is read from, and the parts of the HTTP request that the PIPs
+// tenant the request is decided in, the claims, the M2M flag, and the anonymity
+// the subject is read from, and the parts of the HTTP request that the PIPs
 // receive.
 type Subject struct {
 	Tenant string
 	// Claims are the verified claims the subject is read from: those of
 	// the subject's token, or of the admission token for an anonymous
 	// request; nil for none.
-	Claims    *jsonvalue.Object
+	Claims *jsonvalue.Object
+	// M2M is whether the token that Claims come from is a machine-to-machine
+	// one, also for an anonymous request.
+	M2M       bool
 	Anonymous bool
 	// Headers holds the request's headers by lower-case name, the last
 	// value of a repeated one.
@@ -51,14 +55,18 @@ type Subject struct {
 // verified. The request is anonymous when it carries no subject token
 // ([legacy.SubjectToken]). Headers are those of [legacy.RequestHeaders], so
 // they leave out Authorization and Incoming-Token; the Incoming-Token header
-// is kept apart in IncomingToken. A payload that is not a JSON object gives
-// empty claims.
+// is kept apart in IncomingToken. M2M is what [verify.NamesM2M] reports for the
+// payload. A payload that is not a JSON object gives empty claims and M2M false.
 func NewSubject(tenant string, headers map[string][]string, payload any) (Subject, error) {
-	claims, err := claimsOf(payload)
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return Subject{}, err
 	}
-	return Subject{Tenant: tenant, Claims: claims, Anonymous: legacy.SubjectToken(headers) == "",
+	claims, err := claimsOf(raw)
+	if err != nil {
+		return Subject{}, err
+	}
+	return Subject{Tenant: tenant, Claims: claims, M2M: verify.NamesM2M(raw), Anonymous: legacy.SubjectToken(headers) == "",
 		Headers: legacy.RequestHeaders(headers), IncomingToken: legacy.IncomingToken(headers),
 		RequestID: legacy.Header(headers, "X-Request-Id")}, nil
 }
@@ -73,13 +81,9 @@ func NewFilterRequest(sub Subject, q legacy.FilterQuery) FilterRequest {
 	return req
 }
 
-// claimsOf is payload as claims, an empty object for a payload that is not
-// one.
-func claimsOf(payload any) (*jsonvalue.Object, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
+// claimsOf is the JSON text raw as claims, an empty object for a text that is
+// not one.
+func claimsOf(raw []byte) (*jsonvalue.Object, error) {
 	v, err := jsonvalue.Decode(raw)
 	if err != nil {
 		return nil, err
@@ -93,11 +97,7 @@ func claimsOf(payload any) (*jsonvalue.Object, error) {
 
 // subjectOf is the subject that the claims of sub name.
 func subjectOf(sub Subject) regogen.Subject {
-	claims := sub.Claims
-	if claims == nil {
-		claims = jsonvalue.NewObject()
-	}
-	return regogen.SubjectOf(claims, sub.Anonymous, regogen.DefaultSubjectRules)
+	return regogen.SubjectOf(regogen.SubjectToken{Claims: sub.Claims, M2M: sub.M2M, Anonymous: sub.Anonymous})
 }
 
 // prepare is the request of module m for sub before any item or scope call. subj
@@ -107,7 +107,7 @@ func subjectOf(sub Subject) regogen.Subject {
 // Incoming-Token they forward, and the tenant they are counted and logged
 // under.
 func (r *Registry) prepare(ctx context.Context, m *regogen.Module, sub Subject, subj regogen.Subject) (regogen.Request, []string, context.Context) {
-	req := regogen.Request{Tenant: sub.Tenant, Anonymous: sub.Anonymous, Claims: sub.Claims, Headers: sub.Headers,
+	req := regogen.Request{Tenant: sub.Tenant, Claims: sub.Claims, Headers: sub.Headers,
 		HasIncomingToken: sub.IncomingToken != "", Entitlements: r.cfg.Entitlements}
 	subj.Apply(&req)
 	unread := m.ResolveSubject(&req)

@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -73,9 +74,7 @@ func runPIPCases(t *testing.T, decl string, req Request, cases []pipCase) map[st
 		t.Fatalf("the module has no function of a PIP:\n%s", m.Text)
 	}
 	// the record comes from the mock; the projection still wants a value
-	if req.Values == nil {
-		req.Values = map[string]Resolved{}
-	}
+	req.Values = ofUser(req.Values)
 	req.Values[`["subj","g"]`] = resolved(t, "VALUE", `"acc-7"`)
 	req.Body = Body{Operation: "read", ResourceType: "doc", Resource: req.Body.Resource, HasResource: req.Body.HasResource}
 	in, err := Project(m, req)
@@ -164,6 +163,20 @@ func subjectValues(t *testing.T, id string) map[string]Resolved {
 	return map[string]Resolved{keySubjID: resolved(t, "VALUE", id), keySubjType: resolved(t, "VALUE", `"USER"`)}
 }
 
+// ofUser returns a copy of values that gives subject.type USER, the type for
+// which the agent calls a GENERAL or FILTERED PIP and the entitlements service.
+// A type that values holds stays.
+func ofUser(values map[string]Resolved) map[string]Resolved {
+	out := map[string]Resolved{keySubjType: {State: spectables.StateValue, Value: "USER"}}
+	maps.Copy(out, values)
+	return out
+}
+
+// anonymousType gives subject.type of an anonymous request.
+func anonymousType() map[string]Resolved {
+	return map[string]Resolved{keySubjType: {State: spectables.StateValue, Value: "ANONYMOUS"}}
+}
+
 // TestPIPFunction_ReadsTheResponse: the function of a GENERAL PIP reads the
 // response of its call as the agent profile does. A failed call, a status
 // other than 200, and a body that is not JSON, which the recorded answers
@@ -180,7 +193,7 @@ func TestPIPFunction_ReadsTheResponse(t *testing.T) {
 		return r + "}"
 	}
 	checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`,
-		Request{Values: map[string]Resolved{}}, []pipCase{
+		Request{Values: ofUser(nil)}, []pipCase{
 			{name: "a list of one string", response: ok(`["acc-7"]`), state: "VALUE", allow: "true"},
 			{name: "a list of one string twice", response: ok(`["acc-7", "acc-7"]`), state: "VALUE", allow: "true"},
 			{name: "a list of two strings", response: ok(`["acc-7", "acc-8"]`), state: "VALUE", allow: "false"},
@@ -227,7 +240,7 @@ func TestPIPFunction_ReadsTheJSONPathOfTheResponse(t *testing.T) {
 	for _, jp := range []string{"$.a.b", "a.b"} {
 		t.Run(jp, func(t *testing.T) {
 			checkPIPCases(t, fmt.Sprintf(`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
-				"type": "JSON", "jsonPath": %q}`, jp), Request{Values: map[string]Resolved{}}, []pipCase{
+				"type": "JSON", "jsonPath": %q}`, jp), Request{Values: ofUser(nil)}, []pipCase{
 				{name: "a string selected", response: resp(`{"a": {"b": "acc-7"}}`), state: "VALUE", allow: "true"},
 				{name: "a null selected", response: resp(`{"a": {"b": null}}`), state: "PIP_NULL"},
 				{name: "nothing selected", response: resp(`{"a": {}}`), state: "PIP_NULL"},
@@ -251,7 +264,7 @@ func TestPIPFunction_ReadsALeadingBracketAsAMember(t *testing.T) {
 				body = `{"a": {"b": "acc-7"}}`
 			}
 			checkPIPCases(t, fmt.Sprintf(`{"name": "subject.g", "pipType": "GENERAL", "url": "http://g",
-				"type": "JSON", "jsonPath": %q}`, jp), Request{Values: map[string]Resolved{}}, []pipCase{
+				"type": "JSON", "jsonPath": %q}`, jp), Request{Values: ofUser(nil)}, []pipCase{
 				{name: "the member selected", response: resp(body), state: "VALUE", allow: "true"},
 				{name: "no such member", response: resp(`{"b": "acc-7"}`), state: "PIP_NULL"},
 			})
@@ -336,7 +349,7 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 	}
 	t.Run("subject.isM2M of an M2M subject", func(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "requestAttributes":
-			{"m": "${subject.isM2M}"}}`, Request{Values: map[string]Resolved{}, M2M: true}, []pipCase{{
+			{"m": "${subject.isM2M}"}}`, Request{Values: ofUser(nil), M2M: true}, []pipCase{{
 			name: "M2M", want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
 				"pip": "subject.g", "body": {"requestAttributes": {"m": true}}}`, response: answer, state: "VALUE"}})
 	})
@@ -356,10 +369,10 @@ func TestPIPFunction_SendsTheRequestOfTheDeclaration(t *testing.T) {
 			return `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
 				"body": {"requestAttributes": {"h": ` + h + `, "n": ` + n + `}}}`
 		}
-		checkPIPCases(t, decl, Request{Values: map[string]Resolved{},
+		checkPIPCases(t, decl, Request{Values: ofUser(nil),
 			Headers: map[string]string{"x-h": "a, b", "x-n": "c"}}, []pipCase{{name: "the headers as they stand",
 			want: body(`"a, b"`, `"c"`), response: answer, state: "VALUE"}})
-		checkPIPCases(t, decl, Request{Values: map[string]Resolved{}, Headers: map[string]string{}}, []pipCase{{
+		checkPIPCases(t, decl, Request{Values: ofUser(nil), Headers: map[string]string{}}, []pipCase{{
 			name: "the default, or null without one", want: body(`"hdef"`, `null`), response: answer, state: "VALUE"}})
 	})
 	t.Run("an empty collection and an absent value in requestAttributes", func(t *testing.T) {
@@ -421,7 +434,7 @@ func TestPIPFunction_ReadsATokenPlaceholderFromTheClaims(t *testing.T) {
 		{"name": "subject.lacking", "pipType": "TOKEN", "claim": "absent"},
 		{"name": "subject.falsy", "pipType": "TOKEN", "claim": "absent", "defaultValue": false},
 		{"name": "subject.zero", "pipType": "TOKEN", "claim": "$..x", "defaultValue": 0}`
-	checkPIPCases(t, decl, Request{Values: map[string]Resolved{}, Claims: claims}, []pipCase{{
+	checkPIPCases(t, decl, Request{Values: ofUser(nil), Claims: claims}, []pipCase{{
 		name: "the claims", response: answer, state: "VALUE",
 		want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
 			"body": {"requestAttributes": {"v": "finance", "x": ["d1", "d2"], "d": [], "e": null,
@@ -439,7 +452,7 @@ func TestPIPFunction_ReadsABracketPlaceholderFromTheMemberResource(t *testing.T)
 		"only at the top":        {`{"x": "top"}`, `null`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := Request{Values: map[string]Resolved{},
+			req := Request{Values: ofUser(nil),
 				Body: Body{Resource: mustDecode(t, tc.resource), HasResource: true}}
 			checkPIPCases(t, decl, req, []pipCase{{name: name, response: answer, state: "VALUE",
 				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false, "pip": "subject.g",
@@ -451,7 +464,7 @@ func TestPIPFunction_ReadsABracketPlaceholderFromTheMemberResource(t *testing.T)
 // The call of a PIP whose headers name Incoming-Token asks nc.http.send to
 // forward it, and the request the policies see never holds the token.
 func TestPIPFunction_ForwardsTheIncomingTokenItNames(t *testing.T) {
-	req := Request{Values: map[string]Resolved{}, Headers: map[string]string{}, HasIncomingToken: true}
+	req := Request{Values: ofUser(nil), Headers: map[string]string{}, HasIncomingToken: true}
 	t.Run("named", func(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
 			req, []pipCase{{name: "named", response: answer, state: "VALUE",
@@ -460,7 +473,7 @@ func TestPIPFunction_ForwardsTheIncomingTokenItNames(t *testing.T) {
 	})
 	t.Run("named by a request without the token", func(t *testing.T) {
 		checkPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g", "headers": "Incoming-Token"}`,
-			Request{Values: map[string]Resolved{}, Headers: map[string]string{}},
+			Request{Values: ofUser(nil), Headers: map[string]string{}},
 			[]pipCase{{name: "no token", response: answer, state: "VALUE",
 				want: `{"method": "POST", "url": "http://g", "headers": {}, "raise_error": false,
 					"pip": "subject.g", "body": {"requestAttributes": null}}`}})
@@ -510,7 +523,7 @@ func TestPIPCall_ReadsTheAnswerInTheCodingTheAgentAsksFor(t *testing.T) {
 	in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
 		Headers: map[string]string{"accept-encoding": "gzip, deflate, br"},
 		// the record comes from the call; the projection still wants a value
-		Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"acc-7"`)}})
+		Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"acc-7"`)})})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -581,18 +594,22 @@ func TestPIPFunction_MakesNoCall(t *testing.T) {
 		general = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u/${subject.id}/roles"}`
 		inQuery = `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g/u?id=${subject.id}"}`
 	)
+	requestOf := func(st SubjectToken) Request {
+		req := Request{Claims: st.Claims}
+		SubjectOf(st).Apply(&req)
+		return req
+	}
 	tests := []struct {
 		name, decl string
 		req        Request
 		state      string
 	}{
-		{"an anonymous request", general, Request{Values: subjectValues(t, `"u1"`), Anonymous: true}, "ABSENT"},
-		{"a service account", general, Request{Values: subjectValues(t, `"u1"`),
-			Claims: mustDecode(t, `{"preferred_username": "service-account-x"}`).(*jsonvalue.Object)}, "ERROR"},
-		{"a token of level external", general, Request{Values: subjectValues(t, `"u1"`),
-			Claims: mustDecode(t, `{"level": "External"}`).(*jsonvalue.Object)}, "ERROR"},
-		{"a token of level m2m", general, Request{Values: subjectValues(t, `"u1"`),
-			Claims: mustDecode(t, `{"level": "M2M"}`).(*jsonvalue.Object)}, "ERROR"},
+		{"an anonymous request", general, requestOf(SubjectToken{Claims: claimsOf(t, `{"sub": "u1", "level": "m2m"}`),
+			M2M: true, Anonymous: true}), "ABSENT"},
+		{"an M2M token with client_id", general, requestOf(SubjectToken{Claims: claimsOf(t,
+			`{"sub": "s1", "client_id": "c1", "level": "m2m"}`), M2M: true}), "ERROR"},
+		{"a token of level external with client_id", general, requestOf(SubjectToken{Claims: claimsOf(t,
+			`{"sub": "s1", "client_id": "c1", "level": "External"}`)}), "ERROR"},
 		{"a / in the value", general, Request{Values: subjectValues(t, `"a/b"`)}, "ERROR"},
 		{"a ? in the value", general, Request{Values: subjectValues(t, `"r28?x"`)}, "ERROR"},
 		{"a # in the value", general, Request{Values: subjectValues(t, `"r28#x"`)}, "ERROR"},
@@ -644,7 +661,7 @@ func TestPIPFunction_MakesNoCall(t *testing.T) {
 			Request{Values: subjectValues(t, `"u1"`)}, "ERROR"},
 		{"a percent sign of the url that starts no escape", `{"name": "subject.g", "pipType": "GENERAL",
 			"url": "http://g/50%/${subject.id}"}`, Request{Values: subjectValues(t, `"u1"`)}, "ERROR"},
-		{"no url", `{"name": "subject.g", "pipType": "GENERAL"}`, Request{Values: map[string]Resolved{}}, "PIP_NULL"},
+		{"no url", `{"name": "subject.g", "pipType": "GENERAL"}`, Request{Values: ofUser(nil)}, "PIP_NULL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -737,7 +754,7 @@ func TestCallURL_PutsTheValueBeforeTheFragment(t *testing.T) {
 // not give, each fail.
 func TestPIPFunction_CaseThatCannotPass(t *testing.T) {
 	got := runPIPCases(t, `{"name": "subject.g", "pipType": "GENERAL", "url": "http://g"}`,
-		Request{Values: map[string]Resolved{}}, []pipCase{
+		Request{Values: ofUser(nil)}, []pipCase{
 			{name: "another request", want: `{"url": "http://other"}`, response: answer, state: "VALUE"},
 			{name: "another state", response: answer, state: "PIP_NULL"},
 		})
@@ -774,7 +791,7 @@ func BenchmarkPIPCall(b *testing.B) {
 		b.Fatal(err)
 	}
 	in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Tenant: "t1",
-		Values: map[string]Resolved{`["subj","id"]`: {State: "VALUE", Value: "u1"}, `["subj","g"]`: {State: "VALUE", Value: g}}})
+		Values: ofUser(map[string]Resolved{`["subj","id"]`: {State: "VALUE", Value: "u1"}, `["subj","g"]`: {State: "VALUE", Value: g}})})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -1082,7 +1099,8 @@ func TestPIPCall_SharesTheEncodedBodyAndSendsItsExactBytes(t *testing.T) {
 	t.Cleanup(srv.Close)
 	const element = `{"z":null,"b":1.00e+2,"a":"<>&\n\u2028"}`
 	const encoded = `{"a":"\u003c\u003e\u0026\n\u2028","b":1.00e+2,"z":null}`
-	req := Request{Body: Body{HasResource: true, Resource: mustDecode(t, `{"items":[`+strings.Repeat(element+",", 1024)+`false]}`)}}
+	req := Request{Body: Body{HasResource: true, Resource: mustDecode(t, `{"items":[`+strings.Repeat(element+",", 1024)+`false]}`)},
+		Values: ofUser(nil)}
 	makeCall := func(name string) *ast.Term {
 		decl := &policyir.PIP{Name: name, Type: policyir.PIPGeneral, URL: srv.URL, RequestAttributes: map[string]string{"x": `"${resource.items}"`}}
 		return pipCall(&Ref{pip: decl, plan: planCall(decl, nil)}, &req)

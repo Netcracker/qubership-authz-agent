@@ -31,7 +31,7 @@ import (
 // the subject's own attribute.
 func TestAPIPNamedLikeABuiltInSubjectAttributeDoesNotStandForIt(t *testing.T) {
 	builtin := map[string]string{
-		"id": `"u1"`, "name": `"n1"`, "type": `"t1"`, "serviceAccount": `"sa1"`, "roles": `["r1"]`,
+		"id": `"u1"`, "name": `"n1"`, "type": `"USER"`, "serviceAccount": `"sa1"`, "roles": `["r1"]`,
 		"scopes": `["s1"]`, "permissions": `["p1"]`, "isM2M": `true`,
 	}
 	kinds := map[string]string{

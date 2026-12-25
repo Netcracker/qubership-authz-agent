@@ -347,7 +347,7 @@ func railAnswerOf(t *testing.T, sets []string, src railSource, pips, h string, o
 	if src.failed {
 		scope = &Scope{Failed: true}
 	}
-	req := Request{Body: body, Values: values, Scope: scope}
+	req := Request{Body: body, Values: ofUser(values), Scope: scope}
 	return evalModule(t, m, req), evalRule(t, m, req, "decision"), nil
 }
 
@@ -1825,7 +1825,7 @@ func TestABulkItemOverATargetUnknownInPassesAnswersAsItsRequestAlone(t *testing.
 		t.Run(c.name, func(t *testing.T) {
 			for _, domains := range [][]string{{"a"}, {"a", "c"}, {"a", "a", "c"}, {"c", "c"}} {
 				m := passesModuleOf(t, `{"pips": []}`, c.shape)
-				shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}, Scope: &Scope{}}
+				shared := Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}), Scope: &Scope{}}
 				for _, d := range domains {
 					shared.Scope.Passes = append(shared.Scope.Passes, map[string]Resolved{
 						`["subj","permissionScope.domain"]`: resolved(t, "VALUE", genJSON(d))})
@@ -2146,7 +2146,7 @@ func TestADisjunctOverAFailedPIPDecidesOnlyWhereTheOtherDisjunctsLeaveItTo(t *te
 						values[`["subj","g"]`] = resolved(t, "ERROR", "")
 						values[`["subj","h"]`] = resolved(t, "VALUE", genJSON(c.h))
 						values[`["subj","permissions"]`] = resolved(t, "VALUE", c.perms)
-						req := Request{Body: body, Values: values, Scope: &Scope{Passes: []map[string]Resolved{{}}}}
+						req := Request{Body: body, Values: ofUser(values), Scope: &Scope{Passes: []map[string]Resolved{{}}}}
 						allow, decision := evalModule(t, m, req), evalRule(t, m, req, "decision")
 						if allow != c.allow || decision != c.decision {
 							t.Errorf("allow(read) = %v, decision = %v with subject.h %q and subject.permissions %s; want %v, %s",

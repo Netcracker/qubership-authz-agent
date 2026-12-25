@@ -42,7 +42,7 @@ func filterOfRead(t *testing.T, sets string, values map[string]Resolved) FilterA
 	if err != nil {
 		t.Fatalf("GenerateFilter: %v", err)
 	}
-	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values, Roles: []string{"R"}}
+	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: ofUser(values), Roles: []string{"R"}}
 	return evalFilter(t, m, prepareFilter(t, m), req)
 }
 

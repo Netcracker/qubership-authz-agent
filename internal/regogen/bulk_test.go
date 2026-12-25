@@ -136,7 +136,7 @@ func TestBulkItemIsTheInputOfItsRequestAlone(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	var shared Request
-	SubjectOf(claimsOf(t, serviceClaims), false, DefaultSubjectRules).Apply(&shared)
+	SubjectOf(SubjectToken{Claims: claimsOf(t, serviceClaims), M2M: true}).Apply(&shared)
 	checkBulk(t, m, shared,
 		`{"operation": "read", "type": "doc", "resource": {"a": "x", "null": 1}}`,
 		`{"operation": "write", "resourceType": "doc"}`,
@@ -150,7 +150,7 @@ func TestBulkItemReadsANetworkPIP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"x"`)}}
+	shared := Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"x"`)})}
 	checkBulk(t, m, shared,
 		`{"operation": "read", "type": "doc", "resource": {"a": "y"}}`,
 		`{"operation": "read", "type": "doc", "resource": {"a": "z"}}`)
@@ -597,7 +597,7 @@ func TestBulkItemsEvaluateConcurrently(t *testing.T) {
 		t.Fatalf("PrepareForEval: %v", err)
 	}
 	var shared Request
-	SubjectOf(claimsOf(t, serviceClaims), false, DefaultSubjectRules).Apply(&shared)
+	SubjectOf(SubjectToken{Claims: claimsOf(t, serviceClaims), M2M: true}).Apply(&shared)
 	bulk, err := NewBulk(m, shared)
 	if err != nil {
 		t.Fatalf("NewBulk: %v", err)
@@ -688,7 +688,7 @@ func BenchmarkBulk50(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		var shared Request
-		SubjectOf(claims, false, DefaultSubjectRules).Apply(&shared)
+		SubjectOf(SubjectToken{Claims: claims}).Apply(&shared)
 		bulk, err := NewBulk(m, shared)
 		if err != nil {
 			b.Fatalf("NewBulk: %v", err)
@@ -714,7 +714,7 @@ func TestBulkItemSendsItsOwnPIPRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"acc-7"`)}}
+	shared := Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", `"acc-7"`)})}
 	checkBulk(t, m, shared, `{"operation": "read", "resourceType": "doc", "resource": {"a": "r1"}}`,
 		`{"operation": "read", "resourceType": "doc", "resource": {"a": "r2"}}`)
 
@@ -822,7 +822,7 @@ func TestBulkItemReadsTheRolesAndGroupsOfTheSharedSubject(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			var shared Request
-			SubjectOf(claimsOf(t, userClaims), false, DefaultSubjectRules).Apply(&shared)
+			SubjectOf(SubjectToken{Claims: claimsOf(t, userClaims)}).Apply(&shared)
 			bodies := []struct {
 				body  string
 				allow bool
@@ -859,7 +859,7 @@ func TestTheItemsOfABulkRequestShareTheRequestOfAPIPThatReadsNoPartOfThem(t *tes
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	bulk, err := NewBulk(m, Request{})
+	bulk, err := NewBulk(m, Request{Values: ofUser(nil)})
 	if err != nil {
 		t.Fatalf("NewBulk: %v", err)
 	}

@@ -114,7 +114,7 @@ func costOfATargetUnknownInPasses(t *testing.T, every bool) {
 		if err != nil {
 			t.Fatalf("ReadBody: %v", err)
 		}
-		req := Request{Body: b, Values: map[string]Resolved{}, Scope: &Scope{}}
+		req := Request{Body: b, Values: ofUser(nil), Scope: &Scope{}}
 		m.Resolve(b, req.Values)
 		req.Values[`["subj","g"]`] = resolved(t, "ERROR", "")
 		for i := range n {
@@ -235,7 +235,7 @@ func bulkCostOfATargetUnknownInPasses(t *testing.T, m *Module) {
 // the rest in domain c, which reads no failed value.
 func sharedRequestUnknownInTheFirstPass(t *testing.T, n int) Request {
 	t.Helper()
-	shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}, Scope: &Scope{}}
+	shared := Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}), Scope: &Scope{}}
 	for i := range n {
 		domain := `"c"`
 		if i == 0 {

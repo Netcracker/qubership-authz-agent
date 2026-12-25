@@ -110,7 +110,7 @@ func generalPIP(pipType string) placeholderProducer {
 		pips := `{"name": "subject.g", "pipType": "` + pipType + `", "url": "http://g", "requestAttributes": {}}`
 		if state == spectables.StateAbsent {
 			v := resolved(t, "VALUE", `["x", "q"]`)
-			return placeholderSetup{name: "subject.g", answer: &v, pips: pips, req: Request{Anonymous: true}}, true
+			return placeholderSetup{name: "subject.g", answer: &v, pips: pips, req: Request{Values: anonymousType()}}, true
 		}
 		v := Resolved{State: state}
 		switch state {
@@ -147,7 +147,7 @@ var placeholderProducers = map[string]placeholderProducer{
 			t.Fatalf("subject.permissions for claims %s is %s, want %s", claims, got, state)
 		}
 		req := Request{Claims: mustDecode(t, claims).(*jsonvalue.Object)}
-		SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+		SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 		return placeholderSetup{name: "subject.permissions", req: req, pips: pips}, true
 	},
 	"subj.permissionScope": func(t *testing.T, state spectables.State) (placeholderSetup, bool) {
@@ -284,9 +284,7 @@ func placeholderAnswer(t *testing.T, m *Module, s placeholderSetup) FilterAnswer
 	t.Helper()
 	req := s.req
 	req.Body = Body{Operation: "read", ResourceType: "doc"}
-	if req.Values == nil {
-		req.Values = map[string]Resolved{}
-	}
+	req.Values = ofUser(req.Values)
 	if s.answer == nil {
 		return evalFilter(t, m, prepareFilter(t, m), req)
 	}
@@ -638,7 +636,7 @@ func TestThePermissionsAreWrittenInTheOrderOfTheMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := roles(`["admin"]`)
 			req := Request{Claims: mustDecode(t, claims).(*jsonvalue.Object)}
-			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 			setup := placeholderSetup{name: "subject.permissions", req: req,
 				pips: mapping(`{"subject.roles": {"admin": `+tc.granted+`}}`, `null`)}
 			fa := predicateAnswer(t, "ALLOW", map[string]string{"rsqlPredicate": "c=in=(${subject.permissions})"}, setup)
@@ -729,17 +727,17 @@ func TestAPlaceholderOfAGeneralPIPTheAgentDoesNotCallRendersByTheStateOfTheCall(
 	preds := map[string]string{"sqlPredicate": "c IN (${subject.g})", "rsqlPredicate": "c=in=(${subject.g})"}
 	for _, tc := range []struct {
 		name, url       string
-		anonymous       bool
+		req             Request
 		want, sql, rsql string
 	}{
-		{"an anonymous request", `"url": "http://g", `, true, FilterDeny, ``, ``},
-		{"a PIP without a url", ``, false, FilterCondition, `c IN (${subject.g})`, `c=in=(${subject.g})`},
-		{"a url over the resource", `"url": "http://g/${resource.a}", `, false, FilterDeny, ``, ``},
+		{"an anonymous request", `"url": "http://g", `, Request{Values: anonymousType()}, FilterDeny, ``, ``},
+		{"a PIP without a url", ``, Request{Values: subjectValues(t, `"u1"`)}, FilterCondition, `c IN (${subject.g})`, `c=in=(${subject.g})`},
+		{"a url over the resource", `"url": "http://g/${resource.a}", `, Request{Values: subjectValues(t, `"u1"`)}, FilterDeny, ``, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := predicateAnswer(t, "ALLOW", preds, placeholderSetup{
 				pips: `{"name": "subject.g", "pipType": "GENERAL", ` + tc.url + `"requestAttributes": {}}`,
-				req:  Request{Anonymous: tc.anonymous}})
+				req:  tc.req})
 			if got.Result != tc.want || got.Text[policyir.DialectSQL] != tc.sql ||
 				got.Text[policyir.DialectRSQL] != tc.rsql {
 				t.Errorf("check/filter(read) = %s sql %q rsql %q, want %s sql %q rsql %q", got.Result,
@@ -850,7 +848,7 @@ func TestAnAnonymousRequestDeniesAFilterThatReadsARemotePIP(t *testing.T) {
 				if err != nil {
 					t.Fatalf("GenerateFilter: %v", err)
 				}
-				anon := placeholderAnswer(t, m, placeholderSetup{req: Request{Anonymous: true}, answer: &answer})
+				anon := placeholderAnswer(t, m, placeholderSetup{req: Request{Values: anonymousType()}, answer: &answer})
 				if anon.Result != FilterDeny {
 					t.Errorf("anonymous check/filter(read) = %s %v, want %s", anon.Result, anon.Text, FilterDeny)
 				}
@@ -897,7 +895,7 @@ func TestASubjectMemberWithoutAValueDeniesTheFilter(t *testing.T) {
 					tree := fmt.Sprintf(sets, tc.alg, tc.effect, preds[form])
 					for _, how := range []string{"without the claim", "with the claim null"} {
 						claims := without[member][how]
-						none := SubjectOf(mustDecode(t, claims).(*jsonvalue.Object), false, DefaultSubjectRules)
+						none := SubjectOf(SubjectToken{Claims: mustDecode(t, claims).(*jsonvalue.Object)})
 						if got := filterOfRead(t, tree, none.Values); got.Result != FilterDeny {
 							custom := ""
 							if got.Custom != nil {
@@ -907,7 +905,7 @@ func TestASubjectMemberWithoutAValueDeniesTheFilter(t *testing.T) {
 								got.Text, custom)
 						}
 					}
-					got := filterOfRead(t, tree, SubjectOf(both, false, DefaultSubjectRules).Values)
+					got := filterOfRead(t, tree, SubjectOf(SubjectToken{Claims: both}).Values)
 					text := got.Text[policyir.DialectRSQL]
 					if got.Custom != nil {
 						text += jsonvalue.Encode(got.Custom)

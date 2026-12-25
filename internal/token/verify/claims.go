@@ -185,6 +185,17 @@ func namesM2M(s Standard) bool {
 	return slices.Contains(roles, any(m2mRole))
 }
 
+// NamesM2M reports whether the claims of payload, the JSON text of a token's
+// payload, make the token machine-to-machine by the rule that [Token.IsM2M]
+// states for [KindIdentityProvider]: by the level claim or by a role. It checks
+// neither the signature nor any claim, and it does not recognize a Kubernetes
+// token, which only the key that verified it identifies. It returns false for a
+// payload that is not a JSON object.
+func NamesM2M(payload []byte) bool {
+	claims, err := decodeClaims(payload)
+	return err == nil && namesM2M(standardOf(claims))
+}
+
 // kubernetesAudience is the aud that a token of the provider
 // [keys.KubernetesID] needs, in every installation and whatever its provider
 // file holds.

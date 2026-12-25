@@ -93,7 +93,7 @@ func equivalenceEntry(t *testing.T, resource string, ops ...string) Entry {
 func decideInOrder(t *testing.T, m *Module, e Entry, order []int) []any {
 	t.Helper()
 	entries := []Entry{e}
-	_, items, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+	_, items, err := PrepareBulk(m.ForEntries(entries), Request{Values: ofUser(nil)}, entries)
 	if err != nil {
 		t.Fatalf("PrepareBulk: %v", err)
 	}
@@ -112,7 +112,7 @@ func decideInOrder(t *testing.T, m *Module, e Entry, order []int) []any {
 func decideAlone(t *testing.T, m *Module, body Body) any {
 	t.Helper()
 	view := m.ForBody(body)
-	req := Request{Body: body, Values: map[string]Resolved{}}
+	req := Request{Body: body, Values: ofUser(nil)}
 	view.Resolve(body, req.Values)
 	in, err := Project(view, req)
 	if err != nil {
@@ -222,7 +222,7 @@ func TestTheOperationsThatReadOneOperandDifferentlyDecideAlikeInAnyOrder(t *test
 func prepareInputs(t *testing.T, m *Module, e Entry) []*Input {
 	t.Helper()
 	req := Request{Tenant: "t1", Headers: map[string]string{"x-h": "x"}}
-	SubjectOf(claimsOf(t, serviceClaims), false, DefaultSubjectRules).Apply(&req)
+	SubjectOf(SubjectToken{Claims: claimsOf(t, userClaims)}).Apply(&req)
 	m.ResolveSubject(&req)
 	entries := []Entry{e}
 	_, items, err := PrepareBulk(m.ForEntries(entries), req, entries)
@@ -294,7 +294,7 @@ func TestTheEntriesOfABulkRequestDecideByTheirOwnTypeAndOperation(t *testing.T) 
 	} {
 		t.Run(strings.Join(tc.types, " then "), func(t *testing.T) {
 			entries := []Entry{entry(tc.types[0]), entry(tc.types[1])}
-			_, items, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+			_, items, err := PrepareBulk(m.ForEntries(entries), Request{Values: ofUser(nil)}, entries)
 			if err != nil {
 				t.Fatalf("PrepareBulk: %v", err)
 			}
@@ -316,7 +316,7 @@ func TestAListThatOneOperationLooksUpIsRefusedWhicheverOperationReadsItFirst(t *
 		equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.a IS SUBSET operation"))
 	for _, ops := range [][]string{{"read", "write"}, {"write", "read"}} {
 		entries := []Entry{equivalenceEntry(t, `{"a": `+crowdedOf(16, asItIs)+`}`, ops...)}
-		_, _, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+		_, _, err := PrepareBulk(m.ForEntries(entries), Request{Values: ofUser(nil)}, entries)
 		var bad *badrequest.Error
 		if !errors.As(err, &bad) || !strings.HasPrefix(bad.Message, "bulk item 0: the value of resource.a,") {
 			t.Errorf("PrepareBulk of %v = %v, want a refusal of resource.a of bulk item 0", ops, err)
@@ -328,7 +328,7 @@ func TestTheOperationsThatReadOneOperandDifferentlyShareItsList(t *testing.T) {
 	m := equivalenceModule(t, equivalenceSet("r", "operation == 'read'", "ALLOW", "resource.a CONTAINS 'x'"),
 		equivalenceSet("w", "operation == 'write'", "ALLOW", "resource.a CONTAINS 'x' AND resource.a MATCH x*"))
 	entries := []Entry{equivalenceEntry(t, `{"a": ["x", "y"]}`, "read", "write")}
-	_, items, err := PrepareBulk(m.ForEntries(entries), Request{}, entries)
+	_, items, err := PrepareBulk(m.ForEntries(entries), Request{Values: ofUser(nil)}, entries)
 	if err != nil {
 		t.Fatalf("PrepareBulk: %v", err)
 	}
@@ -426,7 +426,7 @@ func TestAPathReadLazilyBuildsTheSameRecordBesideAPolicyThatCannotApply(t *testi
 	recordsOf := func(sets ...string) []string {
 		m := equivalenceModule(t, sets...)
 		view := m.ForBody(body)
-		req := Request{Body: body, Values: map[string]Resolved{}}
+		req := Request{Body: body, Values: ofUser(nil)}
 		view.Resolve(body, req.Values)
 		in, err := Project(view, req)
 		if err != nil {

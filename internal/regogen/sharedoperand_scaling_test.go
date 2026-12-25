@@ -202,7 +202,7 @@ func checkSharedListGrowth(t *testing.T, m *Module, shared, elem string, other i
 	}
 	rest := list("x", other)
 	checkGrowth(t, 512, 3, requestBudget, true, func(n int) func() {
-		values := map[string]Resolved{}
+		values := ofUser(nil)
 		answers := &hostAnswers{answers: map[string]fixedAnswer{"r": {http.StatusOK, rest}}, hits: map[string]int{}}
 		for _, name := range []string{"subject.roles", "subject.permissions", "subject.t", "subject.u", "subject.g", "subject.h"} {
 			v := rest
@@ -266,7 +266,7 @@ func TestBulkCostOfASharedPIPRequestIsLinearInTheItemsAndTheRoles(t *testing.T) 
 		for i := range roles {
 			roles[i] = fmt.Sprintf(`"role-%06d"`, i)
 		}
-		shared := Request{Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", "["+strings.Join(roles, ",")+"]")}}
+		shared := Request{Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", "["+strings.Join(roles, ",")+"]")})}
 		bodies := make([]Body, n)
 		for i := range bodies {
 			bodies[i], _ = ReadBody([]byte(fmt.Sprintf(`{"operation": "read", "type": "doc", "resource": {"id": "%d"}}`, i)))

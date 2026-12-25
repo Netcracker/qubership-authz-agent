@@ -113,7 +113,7 @@ func decideWith(t *testing.T, tree *policyir.Tree, tab *spectables.Table, opt Op
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	return evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: values})
+	return evalModule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Values: ofUser(values)})
 }
 
 // evalModule compiles the module and evaluates allow for the request.
@@ -1665,7 +1665,7 @@ func TestTrailingDotPathAbsentLeavesThePathWithoutTheDotAlone(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
-				Values: map[string]Resolved{tc.key: resolved(t, tc.state, tc.value)}}
+				Values: ofUser(map[string]Resolved{tc.key: resolved(t, tc.state, tc.value)})}
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow(%s) with %s in state %s = %v, want %v:\n%s", tc.condition, tc.key, tc.state, got,
 					tc.want, m.Text)
@@ -3892,8 +3892,8 @@ func TestAFailedConditionDeniesBesideAPermitInEveryForm(t *testing.T) {
 				}
 				req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{tc.roles},
 					Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
-					Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", ""),
-						`["res",".domain"]`: resolved(t, "VALUE", `"`+tc.resourceDomain+`"`)}}
+					Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", ""),
+						`["res",".domain"]`: resolved(t, "VALUE", `"`+tc.resourceDomain+`"`)})}
 				if got := evalRule(t, m, req, "decision"); got != tc.want {
 					t.Errorf("decision(roles %s, resource.domain %s, subject.g failed) = %v, want %s",
 						tc.roles, tc.resourceDomain, got, tc.want)
@@ -3931,7 +3931,7 @@ func TestSubjectAllowedReadsADecisionDeniedOverAFailedSource(t *testing.T) {
 	}
 	for _, op := range []string{"write", "read"} {
 		req := Request{Body: Body{Operation: op, ResourceType: "doc"},
-			Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}}
+			Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")})}
 		if got := evalRule(t, m, req, "decision"); got != "unknown" {
 			t.Errorf("decision(%s, subject.g failed) = %v, want unknown", op, got)
 		}
@@ -4091,8 +4091,8 @@ func TestAnIterateInEveryFormOfTheModule(t *testing.T) {
 			t.Run(form.name+"/"+tc.name, func(t *testing.T) {
 				req := Request{Body: Body{Operation: "read", ResourceType: tc.resourceType}, Roles: []string{"r"},
 					Scope: &Scope{Passes: []map[string]Resolved{{domain: resolved(t, "VALUE", `["d"]`)}}},
-					Values: map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`),
-						`["subj","roles"]`: resolved(t, "VALUE", tc.roles), `["subj","g"]`: resolved(t, "VALUE", tc.g)}}
+					Values: ofUser(map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`),
+						`["subj","roles"]`: resolved(t, "VALUE", tc.roles), `["subj","g"]`: resolved(t, "VALUE", tc.g)})}
 				if got := evalModule(t, m, req); got != tc.want {
 					t.Errorf("allow(%s, roles %s, subject.g %s) = %v, want %v", tc.resourceType, tc.roles, tc.g, got,
 						tc.want)
@@ -4165,7 +4165,7 @@ func TestTheDecisionTellsAnUnknownDenialApart(t *testing.T) {
 					t.Fatalf("Generate: %v", err)
 				}
 				req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
-					Values: map[string]Resolved{`["subj","g"]`: resolved(t, tc.state, tc.value)}}
+					Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, tc.state, tc.value)})}
 				if strings.Contains(m.Text, "maybe") {
 					t.Errorf("the module of allow holds maybe; the decision module should:\n%s", m.Text)
 				}
@@ -4430,7 +4430,7 @@ func TestEachSourceOfAnUnknownLeavesTheDenialUnknown(t *testing.T) {
 				Values: map[string]Resolved{`["res",".domain"]`: resolved(t, "VALUE", `"d"`)}}},
 		{"a simplified policy over a failed PIP", tree(simplified),
 			Request{Body: Body{Operation: "read", ResourceType: "doc"}, Roles: []string{"reader"},
-				Values: map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")}}},
+				Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "ERROR", "")})}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opt := DefaultOptions()
@@ -4480,7 +4480,7 @@ func TestSubjectDeniedOverACopyOfTheTree(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
-				Values: map[string]Resolved{tc.key: resolved(t, tc.state, tc.value)}}
+				Values: ofUser(map[string]Resolved{tc.key: resolved(t, tc.state, tc.value)})}
 			if got := evalRule(t, m, req, "decision"); got != tc.want {
 				t.Errorf("decision(%s with %s %s) = %v, want %s", tc.condition, tc.state, tc.value, got, tc.want)
 			}
@@ -4958,8 +4958,8 @@ func TestAPIPResponseTooBigToLookUpReadsAsAFailedPIP(t *testing.T) {
 				for name, g := range map[string]Resolved{"too big to look up": tooBig,
 					"failed": resolved(t, "ERROR", "")} {
 					req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
-						Values: map[string]Resolved{`["res",".x"]`: resolved(t, "VALUE", `"1"`),
-							keyA: resolved(t, "VALUE", `[0]`), `["subj","g"]`: g}}
+						Values: ofUser(map[string]Resolved{`["res",".x"]`: resolved(t, "VALUE", `"1"`),
+							keyA: resolved(t, "VALUE", `[0]`), `["subj","g"]`: g})}
 					if got := evalRule(t, m, req, "decision"); got != tc.want {
 						t.Errorf("decision(%s) %s with the %s PIP subject.g %s = %v, want %s", tc.condition, form.name,
 							pipType, name, got, tc.want)
@@ -5166,7 +5166,7 @@ func TestAnObjectIsComparedWithAOneItemListByItsText(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadBody: %v", err)
 			}
-			req := Request{Body: b, Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.resource)}}
+			req := Request{Body: b, Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.resource)})}
 			m.Resolve(b, req.Values)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow(%s, resource.a = %s) = %v, want %v", tc.condition, tc.resource, got, tc.want)
@@ -5204,7 +5204,7 @@ func TestContainsAnyOfAPIPAndTheResourceIndexesThePIP(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadBody: %v", err)
 			}
-			req := Request{Body: b, Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g)}}
+			req := Request{Body: b, Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", tc.g)})}
 			m.Resolve(b, req.Values)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow(subject.g = %s, resource.a = %s) = %v, want %v", tc.g, tc.a, got, tc.want)

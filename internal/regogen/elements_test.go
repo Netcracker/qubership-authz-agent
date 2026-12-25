@@ -188,7 +188,7 @@ func TestAPIPAnswerOfTooManyElementsReadsAsAFailedPIP(t *testing.T) {
 	}
 	decision := func(g Resolved) any {
 		return evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
-			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g}}, "decision")
+			Values: ofUser(map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g})}, "decision")
 	}
 	failed := decision(resolved(t, "ERROR", ""))
 	if got := decision(resolved(t, "VALUE", nestedElements(2499, "z", "y", "x", "w"))); got != "permit" {
@@ -299,7 +299,7 @@ func TestAPIPAnswerOfATooLongTextReadsAsAFailedPIP(t *testing.T) {
 	}
 	decision := func(g Resolved) any {
 		return evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
-			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g}}, "decision")
+			Values: ofUser(map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g})}, "decision")
 	}
 	answer := func(n int) Resolved { return resolved(t, "VALUE", `["z", "`+strings.Repeat("y", n)+`"]`) }
 	failed := decision(resolved(t, "ERROR", ""))
@@ -445,7 +445,7 @@ func TestAPIPAnswerOfTooMuchTextReadsAsAFailedPIP(t *testing.T) {
 	}
 	decision := func(g Resolved) any {
 		return evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
-			Values: map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g}}, "decision")
+			Values: ofUser(map[string]Resolved{keyA: resolved(t, "VALUE", `["z"]`), `["subj","g"]`: g})}, "decision")
 	}
 	failed := decision(resolved(t, "ERROR", ""))
 	if got := decision(resolved(t, "VALUE", textList("z", 1<<20))); got != "permit" {

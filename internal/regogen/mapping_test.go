@@ -38,7 +38,7 @@ func permissionsOf(t *testing.T, pips, claims string, headers map[string]string)
 		t.Fatalf("Generate: %v", err)
 	}
 	req := Request{Headers: headers, Claims: mustDecode(t, claims).(*jsonvalue.Object)}
-	SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+	SubjectOf(tokenOf(req.Claims)).Apply(&req)
 	if unread := m.ResolveSubject(&req); len(unread) != 0 {
 		t.Errorf("ResolveSubject left %v unread, want none", unread)
 	}
@@ -267,7 +267,7 @@ func TestAPIPRequestCarriesThePermissionsWhetherOrNotAConditionReadsThem(t *test
 					t.Fatalf("Generate: %v", err)
 				}
 				req := Request{Claims: mustDecode(t, `{"sub": "u1", "realm_access": {"roles": ["admin"]}}`).(*jsonvalue.Object)}
-				SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+				SubjectOf(tokenOf(req.Claims)).Apply(&req)
 				m.ResolveSubject(&req)
 				req.Body = Body{Operation: "read", ResourceType: "doc", HasResource: true, Resource: jsonvalue.NewObject()}
 				in, err := Project(m, req)

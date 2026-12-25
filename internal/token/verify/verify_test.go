@@ -297,7 +297,20 @@ func TestToken_IsM2MFollowsTheLevelTheRolesAndTheProvider(t *testing.T) {
 			if got := tok.IsM2M(); got != tt.want {
 				t.Errorf("IsM2M() = %t, want %t", got, tt.want)
 			}
+			// The payload does not tell a Kubernetes token from another one.
+			want := tt.want && tt.source.Provider.ID != keys.KubernetesID
+			if got := NamesM2M(tok.Payload()); got != want {
+				t.Errorf("NamesM2M(%s) = %t, want %t", tok.Payload(), got, want)
+			}
 		})
+	}
+}
+
+func TestNamesM2M_IsFalseForAPayloadThatIsNotOneObject(t *testing.T) {
+	for _, payload := range []string{``, `null`, `"m2m"`, `["ROLE_M2M"]`, `{"level": "m2m"`, `{"level": "m2m"} {}`} {
+		if NamesM2M([]byte(payload)) {
+			t.Errorf("NamesM2M(%q) = true, want false", payload)
+		}
 	}
 }
 

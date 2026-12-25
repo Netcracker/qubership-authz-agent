@@ -177,6 +177,7 @@ func placementValues(t *testing.T) map[string]map[string]Resolved {
 	t.Helper()
 	others := func(g Resolved) map[string]Resolved {
 		return map[string]Resolved{
+			keySubjType:    resolved(t, "VALUE", `"USER"`),
 			`["subj","g"]`: g, `["subj","id"]`: resolved(t, "VALUE", `"write"`),
 			`["subj","roles"]`: resolved(t, "VALUE", `["write","x"]`),
 			`["res",".a"]`:     resolved(t, "VALUE", `"write"`), `["res",".b"]`: resolved(t, "VALUE", `"x"`),

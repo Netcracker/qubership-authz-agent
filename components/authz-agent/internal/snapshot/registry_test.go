@@ -1306,28 +1306,32 @@ func TestADenialOnAPIPThatFailedWithoutACallNamesIt(t *testing.T) {
 	failed := Result{Reason: "PIP resolution failed: subject.g"}
 	for _, tc := range []struct {
 		name, pips, claims string
+		m2m                bool
 		want               Result
 	}{
-		{"a service account", generalPIP(srv.URL, ""), `{"sub": "u1", "preferred_username": "service-account-x"}`,
-			failed},
+		{"a service account", generalPIP(srv.URL, ""), `{"sub": "s1", "client_id": "c1",
+			"preferred_username": "service-account-x", "realm_access": {"roles": ["ROLE_M2M"]}}`, true, failed},
+		{"a user named as a service account", generalPIP(srv.URL, ""),
+			`{"sub": "u1", "preferred_username": "service-account-x"}`, false, Result{Allowed: true}},
 		{"an empty subject id in the path", `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "` +
 			srv.URL + `/u/${subject.id}/roles", "httpMethod": "GET"}`, `{"sub": "", "preferred_username": "alice"}`,
-			failed},
+			false, failed},
 		{"a url that reads another GENERAL PIP", `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL",
 			"url": "` + srv.URL + `/u/${subject.b}", "httpMethod": "GET"},
 			{"tenantId": "a", "name": "subject.b", "pipType": "GENERAL", "url": "` + srv.URL + `", "httpMethod": "GET"}`,
-			`{"sub": "u1", "preferred_username": "alice"}`, failed},
+			`{"sub": "u1", "preferred_username": "alice"}`, false, failed},
 		{"a user and a url it can build", `{"tenantId": "a", "name": "subject.g", "pipType": "GENERAL", "url": "` +
 			srv.URL + `/u/${subject.id}/roles", "httpMethod": "GET"}`, `{"sub": "u1", "preferred_username": "alice"}`,
-			Result{Allowed: true}},
+			false, Result{Allowed: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := pipRegistry(t)
 			load(t, r, tc.pips, set("a", "subject.g == 'x'"))
 			req := readDoc(t, "a", "y", 1)
 			req.Claims = mustObject(t, tc.claims).(*jsonvalue.Object)
+			req.M2M = tc.m2m
 			if got := decide(t, r, req); got[0] != tc.want {
-				t.Errorf("Decide(claims %s) = %+v, want %+v", tc.claims, got[0], tc.want)
+				t.Errorf("Decide(claims %s, M2M %t) = %+v, want %+v", tc.claims, tc.m2m, got[0], tc.want)
 			}
 		})
 	}
@@ -1843,19 +1847,19 @@ func TestARuleOverEntitlementsAppliesToAUserAlone(t *testing.T) {
 		{"DENY_UNLESS_PERMIT", "ALLOW", "subject.type == 'SERVICE' OR subject.entitledResources.of('doc').as('owner') CONTAINS 'y'"},
 	}
 	for _, tc := range []struct {
-		name, claims     string
-		anonymous, noURL bool
-		allowed          [6]bool // by the rule of rules
-		calls            int
+		name, claims          string
+		m2m, anonymous, noURL bool
+		allowed               [6]bool // by the rule of rules
+		calls                 int
 	}{
 		{name: "a user", claims: user, allowed: [6]bool{true, false, false, true, true, true}, calls: 1},
 		{name: "a user without sub", claims: `{"preferred_username": "alice"}`},
 		{name: "a user without the service's URL", claims: user, noURL: true},
-		{name: "a service", claims: service, allowed: [6]bool{false, false, true, true, true, true}},
-		{name: "a service without the service's URL", claims: service, noURL: true, allowed: [6]bool{false, false, true, true, true, true}},
-		{name: "a service without client_id", claims: noID, allowed: [6]bool{false, false, true, true, true, true}},
-		{name: "an anonymous subject", claims: service, anonymous: true, allowed: [6]bool{false, false, true, true, false, false}},
-		{name: "an anonymous subject without the service's URL", claims: service, anonymous: true, noURL: true,
+		{name: "a service", claims: service, m2m: true, allowed: [6]bool{false, false, true, true, true, true}},
+		{name: "a service without the service's URL", claims: service, m2m: true, noURL: true, allowed: [6]bool{false, false, true, true, true, true}},
+		{name: "a service without client_id", claims: noID, m2m: true, allowed: [6]bool{false, false, true, true, true, true}},
+		{name: "an anonymous subject", claims: service, m2m: true, anonymous: true, allowed: [6]bool{false, false, true, true, false, false}},
+		{name: "an anonymous subject without the service's URL", claims: service, m2m: true, anonymous: true, noURL: true,
 			allowed: [6]bool{false, false, true, true, false, false}},
 	} {
 		for i, rule := range rules {
@@ -1875,7 +1879,7 @@ func TestARuleOverEntitlementsAppliesToAUserAlone(t *testing.T) {
 				for _, items := range []int{1, 3} {
 					req := readDoc(t, "a", "y", items)
 					req.Claims = mustObject(t, tc.claims).(*jsonvalue.Object)
-					req.Anonymous = tc.anonymous
+					req.M2M, req.Anonymous = tc.m2m, tc.anonymous
 					before := int(calls.Load())
 					for n, got := range decide(t, r, req) {
 						if got.Allowed != tc.allowed[i] {
@@ -1891,7 +1895,7 @@ func TestARuleOverEntitlementsAppliesToAUserAlone(t *testing.T) {
 					want = allow
 				}
 				got, err := r.Filter(context.Background(), FilterRequest{Subject: Subject{Tenant: "a",
-					Claims: mustObject(t, tc.claims).(*jsonvalue.Object), Anonymous: tc.anonymous}, ResourceType: "doc", Operation: &op})
+					Claims: mustObject(t, tc.claims).(*jsonvalue.Object), M2M: tc.m2m, Anonymous: tc.anonymous}, ResourceType: "doc", Operation: &op})
 				if err != nil {
 					t.Fatalf("Filter: %v", err)
 				}

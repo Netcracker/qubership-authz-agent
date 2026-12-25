@@ -48,7 +48,7 @@ func TestPermissionsCostIsLinearInTheTableAndTheRoles(t *testing.T) {
 		m.permissions(&Request{})
 		return func() {
 			req := Request{Claims: claims}
-			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 			if v := m.permissions(&req); n > 1 && v.State != "VALUE" {
 				t.Fatalf("permissions at size %d = %+v, want VALUE", n, v)
 			}
@@ -95,7 +95,7 @@ func checkTablesGrowth(t *testing.T, shared bool) {
 		m.permissions(&Request{})
 		return func() {
 			req := Request{Claims: claims}
-			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 			if v := m.permissions(&req); v.State != "VALUE" || len(v.Value.([]jsonvalue.Value)) != n {
 				t.Fatalf("permissions at size %d = %+v, want %d permissions", n, v, n)
 			}

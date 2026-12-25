@@ -215,7 +215,7 @@ func replayOf(t *testing.T, condition, pips string, values map[string]Resolved) 
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Tenant: "t1", Values: values})
+	in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Tenant: "t1", Values: ofUser(values)})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestAURLThatDoesNotParseIsNotCalled(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			in, err := Project(m, Request{Body: Body{Operation: "read", ResourceType: "doc"}, Tenant: "t1",
-				Values: map[string]Resolved{`["subj","g"]`: {State: "VALUE", Value: "a"}}})
+				Values: ofUser(map[string]Resolved{`["subj","g"]`: {State: "VALUE", Value: "a"}})})
 			if err != nil {
 				t.Fatalf("Project: %v", err)
 			}

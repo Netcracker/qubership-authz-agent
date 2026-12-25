@@ -91,3 +91,33 @@ func TestNewSubject_TheClaimsAreThePayloadObject(t *testing.T) {
 		})
 	}
 }
+
+func TestNewSubject_M2MFollowsThePayload(t *testing.T) {
+	user := map[string][]string{"Authorization": {"Bearer a"}}
+	anonymous := map[string][]string{"Authorization": {"Bearer a"}, "Authorization-Type": {"anonymous"}}
+	role := map[string]any{"realm_access": map[string]any{"roles": []any{"ROLE_M2M"}}}
+	for _, tc := range []struct {
+		name    string
+		headers map[string][]string
+		payload any
+		want    bool
+	}{
+		{"a user", user, map[string]any{"sub": "u1"}, false},
+		{"the role ROLE_M2M", user, role, true},
+		{"level key-manager", user, map[string]any{"level": "key-manager"}, true},
+		{"level external", user, map[string]any{"level": "external"}, false},
+		{"an anonymous request with the role ROLE_M2M", anonymous, role, true},
+		{"an anonymous request with the token of a user", anonymous, map[string]any{"sub": "u1"}, false},
+		{"no payload", user, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub, err := NewSubject("a", tc.headers, tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sub.M2M != tc.want {
+				t.Errorf("NewSubject(%v, payload %v).M2M = %t, want %t", tc.headers, tc.payload, sub.M2M, tc.want)
+			}
+		})
+	}
+}

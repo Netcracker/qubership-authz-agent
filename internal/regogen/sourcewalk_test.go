@@ -930,7 +930,7 @@ func requestFails(t *testing.T, sets, rule, pips string, body bool) (request, lo
 	claims := mustDecode(t, `{"sub": "u1", "a": "x", "realm_access": {"roles": ["admin"]}}`).(*jsonvalue.Object)
 	req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Claims: claims,
 		Headers: map[string]string{"x-h": "x"}}
-	SubjectOf(claims, false, DefaultSubjectRules).Apply(&req)
+	SubjectOf(SubjectToken{Claims: claims}).Apply(&req)
 	m.ResolveSubject(&req)
 	status, answer, err := pipAnswer(resolved(t, "VALUE", `"x"`), "")
 	if err != nil {

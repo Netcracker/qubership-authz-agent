@@ -254,7 +254,7 @@ func TestItemsShareASearchOfPassesThatReadsNothingInWhichTheyDiffer(t *testing.T
 				inappSet("s3", "operation == 'ask'", inappPO, inappPolicy("p3", "true", inappPO,
 					inappRule("r3", "true", tc.ofAsk, "ALLOW")))})
 			bulk, err := NewBulk(m.check, Request{Claims: claimsOf(t, inappClaims),
-				Values: map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["r1"]`)},
+				Values: ofUser(map[string]Resolved{`["subj","roles"]`: resolved(t, "VALUE", `["r1"]`)}),
 				Scope:  &Scope{Passes: []map[string]Resolved{{`["subj","permissionScope.k"]`: resolved(t, "VALUE", `["v1"]`)}}}})
 			if err != nil {
 				t.Fatalf("NewBulk: %v", err)

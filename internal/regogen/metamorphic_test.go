@@ -58,6 +58,7 @@ func metamorphicSubjects(t *testing.T) []mmSubject {
 				s := mmSubject{
 					name: fmt.Sprintf("g=%s%s h=%s%s roles=%s%s", g.st, g.v, h.st, h.v, ro.st, ro.v),
 					values: map[string]Resolved{
+						keySubjType:    resolved(t, "VALUE", `"USER"`),
 						`["subj","g"]`: resolved(t, g.st, g.v), `["subj","h"]`: resolved(t, h.st, h.v),
 						`["subj","id"]`: resolved(t, "VALUE", `"y"`), `["subj","roles"]`: resolved(t, ro.st, ro.v),
 					},

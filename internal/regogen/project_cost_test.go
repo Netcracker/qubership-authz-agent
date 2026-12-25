@@ -37,7 +37,7 @@ func TestAListCostsACheckAboutTheSameOnEitherSideOfAComparison(t *testing.T) {
 			for i := range elems {
 				elems[i] = fmt.Sprintf(tc.elem, i)
 			}
-			shared := Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", "["+strings.Join(elems, ",")+"]")}}
+			shared := Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", "["+strings.Join(elems, ",")+"]")})}
 			body, err := ReadBody([]byte(`{"operation": "read", "type": "doc", "resource": {"a": ` + tc.item + `}}`))
 			if err != nil {
 				t.Fatalf("ReadBody: %v", err)

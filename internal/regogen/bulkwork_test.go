@@ -115,7 +115,7 @@ func TestAReaderThatLeavesDuringTheCallOfASourceDecidesNoSharedPass(t *testing.T
 	synctest.Test(t, func(t *testing.T) {
 		src := &cancelledCall{entered: make(chan struct{})}
 		ctx := regobuiltins.WithCalls((&regobuiltins.HTTP{Transport: src, Token: own}).Context(t.Context()))
-		b, err := NewBulk(m.check, Request{Claims: claimsOf(t, inappClaims),
+		b, err := NewBulk(m.check, Request{Claims: claimsOf(t, inappClaims), Values: ofUser(nil),
 			Scope: &Scope{Passes: []map[string]Resolved{{`["subj","permissionScope.k"]`: resolved(t, "VALUE", `["x"]`)}}}})
 		if err != nil {
 			t.Fatalf("NewBulk: %v", err)

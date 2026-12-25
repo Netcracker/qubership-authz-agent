@@ -371,7 +371,7 @@ func anyURLValue(expr string) jsonvalue.Value {
 	req := &Request{}
 	claims := jsonvalue.NewObject()
 	claims.Set("sub", "v")
-	SubjectOf(claims, false, SubjectRules{}).Apply(req)
+	SubjectOf(SubjectToken{Claims: claims}).Apply(req)
 	return urlID(req)
 }
 

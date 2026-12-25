@@ -23,51 +23,6 @@ import (
 	"authz-agent/internal/regogen/spectables"
 )
 
-// ServiceIDClaim names the claim subject.id of a service account reads.
-type ServiceIDClaim string
-
-// The readings of subject.id for a service account.
-const (
-	// ServiceIDSame reads the claim sub, as for a user.
-	ServiceIDSame ServiceIDClaim = "same"
-	// ServiceIDClientID reads the claim client_id.
-	ServiceIDClientID ServiceIDClaim = "client_id"
-	// ServiceIDAzp reads the claim azp.
-	ServiceIDAzp ServiceIDClaim = "azp"
-	// ServiceIDClientIDEmpty reads the claim client_id, and the empty
-	// string where the token has none.
-	ServiceIDClientIDEmpty ServiceIDClaim = "client_id_empty"
-)
-
-// AnonymousID names what subject.id of an anonymous request reads.
-type AnonymousID string
-
-// The readings of subject.id for an anonymous request.
-const (
-	// AnonymousIDToken reads the id of the token's subject, as for a request
-	// that is not anonymous.
-	AnonymousIDToken AnonymousID = "token"
-	// AnonymousIDSub reads the claim sub, whatever the token's subject is.
-	AnonymousIDSub AnonymousID = "sub"
-	// AnonymousIDNull gives subject.id the state NULL.
-	AnonymousIDNull AnonymousID = "NULL"
-)
-
-// SubjectRules holds the readings of the subject that the legacy service's
-// answers have not settled yet; every other reading is fixed.
-type SubjectRules struct {
-	// ServiceID is the knob subject_id_service_claim of the specification.
-	ServiceID ServiceIDClaim
-	// AnonymousID is the knob anonymous_subject_id of the specification.
-	AnonymousID AnonymousID
-}
-
-// DefaultSubjectRules are the readings of the specification's agent profile.
-var DefaultSubjectRules = SubjectRules{ServiceID: ServiceIDSame, AnonymousID: AnonymousIDToken}
-
-// serviceAccountPrefix starts the preferred_username of a service account.
-const serviceAccountPrefix = "service-account-"
-
 // The keys of the subject's members ([Ref.Key]).
 var (
 	keySubjID             = specKey("subj", "id")
@@ -76,6 +31,13 @@ var (
 	keySubjServiceAccount = specKey("subj", "serviceAccount")
 	keySubjScopes         = specKey("subj", "scopes")
 	keySubjRoles          = specKey("subj", "roles")
+)
+
+// The values of subject.type.
+const (
+	typeUser      = "USER"
+	typeService   = "SERVICE"
+	typeAnonymous = "ANONYMOUS"
 )
 
 // Subject is the subject of a request as a module reads it.
@@ -97,37 +59,45 @@ type Subject struct {
 	RolesRefused bool
 }
 
-// SubjectOf reads the subject from the claims of its token. anonymous is set
-// for a request that names an anonymous subject; choosing the token and
-// checking it are the caller's.
+// SubjectToken is the token that [SubjectOf] reads a subject from. Choosing the
+// token and checking it are the caller's.
+type SubjectToken struct {
+	// Claims is the payload of the token, nil for none.
+	Claims *jsonvalue.Object
+	// M2M is whether the token is a machine-to-machine one, as
+	// [authz-agent/internal/token/verify.Token.IsM2M] states. SubjectOf does not
+	// work it out from Claims.
+	M2M bool
+	// Anonymous is set for a request that names an anonymous subject.
+	Anonymous bool
+}
+
+// SubjectOf reads the subject from its token. subject.isM2M is st.M2M.
+// subject.type is ANONYMOUS for an anonymous request, else SERVICE for an M2M
+// token and for one whose claim level is external in any case, else USER.
 //
-// subject.id reads the claim sub, of a service account the claim
-// rules.ServiceID names, of an anonymous request what rules.AnonymousID
-// names; subject.name reads preferred_username, subject.scopes the claim
+// subject.id reads the claim client_id of a SERVICE and the claim sub of any
+// other subject; subject.name reads preferred_username, subject.scopes the claim
 // scope, and subject.roles realm_access.roles. The state each of them gets
 // for every JSON type of its claim, a missing or null claim included, is the
-// table of claim readings: [idClaim], [idOrEmptyClaim], [nameClaim],
-// [scopeClaim], and [rolesClaim]. A service account is a subject whose
-// preferred_username starts with service-account- or whose claim level is
-// m2m in any case; subject.type is SERVICE for it, USER for any other
-// subject, and ANONYMOUS for an anonymous request. subject.serviceAccount is
-// NULL. subject.isM2M holds for a subject of type SERVICE and for one whose
-// claim level is m2m in any case.
-func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Subject {
+// table of claim readings: [idClaim], [nameClaim], [scopeClaim], and
+// [rolesClaim]. subject.serviceAccount is NULL.
+func SubjectOf(st SubjectToken) Subject {
+	claims := st.Claims
 	if claims == nil {
 		claims = jsonvalue.NewObject()
 	}
 	t := token{claims: claims}
-	s := Subject{Values: make(map[string]Resolved, 6)}
-	s.Values[keySubjID] = t.id(anonymous, rules)
+	s := Subject{Values: make(map[string]Resolved, 6), M2M: st.M2M}
 	s.Values[keySubjName] = t.read(nameClaim, "preferred_username")
-	typ := "USER"
+	typ, id := typeUser, "sub"
 	switch {
-	case anonymous:
-		typ = "ANONYMOUS"
-	case t.service():
-		typ = "SERVICE"
+	case st.Anonymous:
+		typ = typeAnonymous
+	case st.M2M || t.external():
+		typ, id = typeService, "client_id"
 	}
+	s.Values[keySubjID] = t.read(idClaim, id)
 	s.Values[keySubjType] = Resolved{State: spectables.StateValue, Value: typ}
 	s.Values[keySubjServiceAccount] = Resolved{State: spectables.StateNull}
 	s.Values[keySubjScopes] = t.read(scopeClaim, "scope")
@@ -139,7 +109,6 @@ func SubjectOf(claims *jsonvalue.Object, anonymous bool, rules SubjectRules) Sub
 			s.Roles = append(s.Roles, roleText(r))
 		}
 	}
-	s.M2M = typ == "SERVICE" || t.levelM2M()
 	return s
 }
 
@@ -197,8 +166,8 @@ func typeOfClaim(v jsonvalue.Value, ok bool) claimType {
 // by the JSON type of the claim. subject.id, name, scopes, and roles take
 // their value from a claim only through a claim reading ([token.read]), so
 // the state of a claim to which legacy gives no value is set in the readings
-// and nowhere else. subject.type and subject.isM2M only test whether a claim
-// is a given string, and read it with [token.claim].
+// and nowhere else. subject.type only tests whether a claim is a given string,
+// and reads it with [token.claim].
 type claimReading [claimTypes]func(v jsonvalue.Value) Resolved
 
 // The claim readings of the subject's attributes.
@@ -209,9 +178,6 @@ var (
 		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
 		claimString: itself, claimNumber: itself, claimBool: itself, claimList: javaText, claimObject: itself,
 	}
-	// idOrEmptyClaim is subject.id under [ServiceIDClientIDEmpty]: idClaim,
-	// except that a missing claim is the empty string.
-	idOrEmptyClaim = withMissing(idClaim, emptyText)
 	// nameClaim is subject.name: idClaim, except that a number is NULL.
 	nameClaim = claimReading{
 		claimMissing: stateOnly(spectables.StateNull), claimNull: stateOnly(spectables.StateNull),
@@ -239,19 +205,11 @@ var (
 	}
 )
 
-// withMissing is r with read for a missing claim.
-func withMissing(r claimReading, read func(jsonvalue.Value) Resolved) claimReading {
-	r[claimMissing] = read
-	return r
-}
-
 func stateOnly(st spectables.State) func(jsonvalue.Value) Resolved {
 	return func(jsonvalue.Value) Resolved { return Resolved{State: st} }
 }
 
 func itself(v jsonvalue.Value) Resolved { return Resolved{State: spectables.StateValue, Value: v} }
-
-func emptyText(jsonvalue.Value) Resolved { return Resolved{State: spectables.StateValue, Value: ""} }
 
 func javaText(v jsonvalue.Value) Resolved {
 	return Resolved{State: spectables.StateValue, Value: legacyvalue.Text(v)}
@@ -305,40 +263,11 @@ func (t token) read(r claimReading, path ...string) Resolved {
 	return r[typeOfClaim(v, ok)](v)
 }
 
-func (t token) id(anonymous bool, rules SubjectRules) Resolved {
-	if anonymous {
-		switch rules.AnonymousID {
-		case AnonymousIDNull:
-			return Resolved{State: spectables.StateNull}
-		case AnonymousIDSub:
-			return t.read(idClaim, "sub")
-		}
-	}
-	if !t.service() {
-		return t.read(idClaim, "sub")
-	}
-	switch rules.ServiceID {
-	case ServiceIDClientID, ServiceIDAzp:
-		return t.read(idClaim, string(rules.ServiceID))
-	case ServiceIDClientIDEmpty:
-		return t.read(idOrEmptyClaim, "client_id")
-	}
-	return t.read(idClaim, "sub")
-}
-
-func (t token) service() bool {
-	user, _ := t.claim("preferred_username")
-	if s, ok := user.(string); ok && strings.HasPrefix(s, serviceAccountPrefix) {
-		return true
-	}
-	return t.levelM2M()
-}
-
-// levelM2M reports whether the claim level is the string m2m in any case.
-func (t token) levelM2M() bool {
+// external reports whether the claim level is the string external in any case.
+func (t token) external() bool {
 	level, _ := t.claim("level")
 	s, ok := level.(string)
-	return ok && strings.ToLower(s) == "m2m"
+	return ok && strings.EqualFold(s, "external")
 }
 
 // isPySpace reports the characters at which the specification splits the

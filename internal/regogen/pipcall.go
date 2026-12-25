@@ -687,24 +687,16 @@ func noteFailedCall(ctx context.Context, q *ast.Term) {
 }
 
 // remoteRefused returns the state of a GENERAL or FILTERED PIP the agent
-// does not call for the subject of req: ABSENT for an anonymous request,
-// ERROR for a service account or a token whose claim level is m2m or
-// external, compared without regard to case.
+// does not call for the subject of req: ABSENT for a subject of type
+// ANONYMOUS, and ERROR for any other type but USER.
 func remoteRefused(req *Request) (spectables.State, bool) {
-	if req.Anonymous {
+	switch {
+	case req.isUser():
+		return "", false
+	case req.Values[keySubjType].Value == typeAnonymous:
 		return spectables.StateAbsent, true
 	}
-	claims := req.Claims
-	if claims == nil {
-		claims = jsonvalue.NewObject()
-	}
-	t := token{claims: claims}
-	level, _ := claims.Get("level")
-	s, _ := level.(string)
-	if t.service() || strings.EqualFold(s, "external") {
-		return spectables.StateError, true
-	}
-	return "", false
+	return spectables.StateError, true
 }
 
 // substituteAttr returns the value v of requestAttributes with a string that

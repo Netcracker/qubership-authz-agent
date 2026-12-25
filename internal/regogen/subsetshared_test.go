@@ -66,7 +66,7 @@ func TestAPIPPerItemIsComparedAsAPIPTheItemsShare(t *testing.T) {
 				for _, l := range answers {
 					for _, r := range answers {
 						out = append(out, evalRule(t, m, Request{Body: Body{Operation: "read", ResourceType: "doc"},
-							Values: map[string]Resolved{left: l, `["subj","h"]`: r}}, "decision"))
+							Values: ofUser(map[string]Resolved{left: l, `["subj","h"]`: r})}, "decision"))
 					}
 				}
 				return out
@@ -101,7 +101,7 @@ func TestTheItemsOfABulkRequestShareAListComparisonByItsPairOfLists(t *testing.T
 	answers := &hostAnswers{answers: map[string]fixedAnswer{
 		"g": {http.StatusOK, `["a"]`}, "h": {http.StatusOK, `["a", "b"]`}, "k": {http.StatusOK, `["c"]`},
 	}, hits: map[string]int{}}
-	b, err := NewBulk(m, Request{Values: map[string]Resolved{}})
+	b, err := NewBulk(m, Request{Values: ofUser(nil)})
 	if err != nil {
 		t.Fatalf("NewBulk: %v", err)
 	}

@@ -28,6 +28,7 @@ import (
 
 	"authz-agent/internal/jsonvalue"
 	"authz-agent/internal/regogen/spectables"
+	"authz-agent/internal/token/verify"
 )
 
 // The expected values in this file are what the specification's agent profile
@@ -36,7 +37,8 @@ import (
 const (
 	userClaims = `{"sub": "u1", "preferred_username": "alice", "scope": "openid profile",
 		"realm_access": {"roles": ["r1", "R2"]}}`
-	// a service account of a client without the scope that adds client_id
+	// a service account of a client without the scope that adds client_id;
+	// its token is M2M
 	serviceClaims = `{"sub": "generated-id", "preferred_username": "service-account-c", "azp": "c",
 		"scope": "profile", "realm_access": {"roles": ["ROLE_M2M"]}}`
 )
@@ -50,39 +52,94 @@ func claimsOf(t testing.TB, text string) *jsonvalue.Object {
 	return v.(*jsonvalue.Object)
 }
 
+// tokenOf is the token with claims, M2M where [verify.NamesM2M] reports them so.
+func tokenOf(claims *jsonvalue.Object) SubjectToken {
+	return SubjectToken{Claims: claims, M2M: verify.NamesM2M([]byte(jsonvalue.Encode(claims)))}
+}
+
 func TestSubjectOfReadsTheMembersFromTheClaims(t *testing.T) {
 	for _, tc := range []struct {
-		name, claims string
-		anonymous    bool
-		member       string
-		state        spectables.State
-		value        string
+		name, claims, member string
+		state                spectables.State
+		value                string
 	}{
-		{"the id of a user", userClaims, false, "id", spectables.StateValue, `"u1"`},
-		{"the name", userClaims, false, "name", spectables.StateValue, `"alice"`},
-		{"the type of a user", userClaims, false, "type", spectables.StateValue, `"USER"`},
-		{"the type of a service account", serviceClaims, false, "type", spectables.StateValue, `"SERVICE"`},
-		{"the type of a user with level m2m", `{"preferred_username": "bob", "level": "M2M"}`, false, "type",
-			spectables.StateValue, `"SERVICE"`},
-		{"the type of a user with another level", `{"preferred_username": "bob", "level": "external"}`, false,
-			"type", spectables.StateValue, `"USER"`},
-		{"the type of an anonymous request", serviceClaims, true, "type", spectables.StateValue, `"ANONYMOUS"`},
-		{"the service account", serviceClaims, false, "serviceAccount", spectables.StateNull, ""},
-		{"the scopes", userClaims, false, "scopes", spectables.StateValue, `["openid","profile"]`},
-		{"the roles", userClaims, false, "roles", spectables.StateValue, `["r1","R2"]`},
-		{"scopes split at any white space", `{"scope": " a\tb\u001cc d "}`, false, "scopes",
-			spectables.StateValue, `["a","b","c","d"]`},
+		{"the name", userClaims, "name", spectables.StateValue, `"alice"`},
+		{"the service account", serviceClaims, "serviceAccount", spectables.StateNull, ""},
+		{"the scopes", userClaims, "scopes", spectables.StateValue, `["openid","profile"]`},
+		{"the roles", userClaims, "roles", spectables.StateValue, `["r1","R2"]`},
+		{"scopes split at any white space", `{"scope": " a\tb\u001cc d "}`, "scopes", spectables.StateValue,
+			`["a","b","c","d"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := SubjectOf(claimsOf(t, tc.claims), tc.anonymous, DefaultSubjectRules)
-			got := s.Values[specKey("subj", tc.member)]
-			value := ""
-			if got.State == spectables.StateValue {
-				value = jsonvalue.Encode(got.Value)
+			got := SubjectOf(tokenOf(claimsOf(t, tc.claims))).Values[specKey("subj", tc.member)]
+			if value := valueText(got); got.State != tc.state || value != tc.value {
+				t.Errorf("SubjectOf(%s): %s = %s %s, want %s %s", tc.claims, tc.member, got.State, value, tc.state,
+					tc.value)
 			}
-			if got.State != tc.state || value != tc.value {
-				t.Errorf("SubjectOf(%s, anonymous %v): %s = %s %s, want %s %s", tc.claims, tc.anonymous,
-					tc.member, got.State, value, tc.state, tc.value)
+		})
+	}
+}
+
+// valueText is the JSON text of the value of r, "" for a state without one.
+func valueText(r Resolved) string {
+	if r.State != spectables.StateValue {
+		return ""
+	}
+	return jsonvalue.Encode(r.Value)
+}
+
+// The type, the id, and isM2M of the subject are those the legacy service
+// reads from the same token (TokenSubjectExtractor).
+func TestSubjectOfReadsTheTypeAndTheIDByTheKindOfTheToken(t *testing.T) {
+	const ids = `"sub": "s1", "client_id": "c1"`
+	for _, tc := range []struct {
+		name  string
+		token SubjectToken
+		typ   string
+		id    string // "" for NULL
+	}{
+		{"a user", SubjectToken{Claims: claimsOf(t, `{`+ids+`}`)}, `"USER"`, `"s1"`},
+		{"a user named as a service account", SubjectToken{Claims: claimsOf(t,
+			`{`+ids+`, "preferred_username": "service-account-c"}`)}, `"USER"`, `"s1"`},
+		{"an M2M token", SubjectToken{Claims: claimsOf(t, `{`+ids+`}`), M2M: true}, `"SERVICE"`, `"c1"`},
+		{"an M2M token without client_id", SubjectToken{Claims: claimsOf(t, serviceClaims), M2M: true}, `"SERVICE"`, ""},
+		{"an M2M token whose client_id is null", SubjectToken{Claims: claimsOf(t, `{"sub": "s1", "client_id": null}`),
+			M2M: true}, `"SERVICE"`, ""},
+		{"level external", SubjectToken{Claims: claimsOf(t, `{`+ids+`, "level": "external"}`)}, `"SERVICE"`, `"c1"`},
+		{"level external in another case", SubjectToken{Claims: claimsOf(t, `{`+ids+`, "level": "External"}`)},
+			`"SERVICE"`, `"c1"`},
+		{"level external without client_id", SubjectToken{Claims: claimsOf(t, `{"sub": "s1", "level": "external"}`)},
+			`"SERVICE"`, ""},
+		{"level user", SubjectToken{Claims: claimsOf(t, `{`+ids+`, "level": "user"}`)}, `"USER"`, `"s1"`},
+		{"a level that is a list", SubjectToken{Claims: claimsOf(t, `{`+ids+`, "level": ["external"]}`)}, `"USER"`,
+			`"s1"`},
+		{"an anonymous M2M token", SubjectToken{Claims: claimsOf(t, `{`+ids+`}`), M2M: true, Anonymous: true},
+			`"ANONYMOUS"`, `"s1"`},
+		{"an anonymous token without sub", SubjectToken{Claims: claimsOf(t, `{"client_id": "c1"}`), M2M: true,
+			Anonymous: true}, `"ANONYMOUS"`, ""},
+		{"no claims", SubjectToken{}, `"USER"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := SubjectOf(tc.token)
+			claims := "none"
+			if tc.token.Claims != nil {
+				claims = jsonvalue.Encode(tc.token.Claims)
+			}
+			if got := valueText(s.Values[keySubjType]); got != tc.typ {
+				t.Errorf("SubjectOf(claims %s, M2M %t, anonymous %t): type = %s, want %s", claims, tc.token.M2M,
+					tc.token.Anonymous, got, tc.typ)
+			}
+			state := spectables.StateValue
+			if tc.id == "" {
+				state = spectables.StateNull
+			}
+			if got := s.Values[keySubjID]; got.State != state || valueText(got) != tc.id {
+				t.Errorf("SubjectOf(claims %s, M2M %t, anonymous %t): id = %s %s, want %s %s", claims, tc.token.M2M,
+					tc.token.Anonymous, got.State, valueText(got), state, tc.id)
+			}
+			if s.M2M != tc.token.M2M {
+				t.Errorf("SubjectOf(claims %s, M2M %t, anonymous %t).M2M = %t, want %t", claims, tc.token.M2M,
+					tc.token.Anonymous, s.M2M, tc.token.M2M)
 			}
 		})
 	}
@@ -106,7 +163,7 @@ func TestSubjectOfReadsRolesFromRealmAccessOnly(t *testing.T) {
 		{"all four beside an empty realm_access.roles", `{` + foreign + `, "realm_access": {"roles": []}}`, spectables.StateAbsent, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := SubjectOf(claimsOf(t, tc.claims), false, DefaultSubjectRules)
+			s := SubjectOf(tokenOf(claimsOf(t, tc.claims)))
 			got := s.Values[specKey("subj", "roles")]
 			value := ""
 			if got.State == spectables.StateValue {
@@ -178,7 +235,7 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 		{"roles", `{"realm_access": {"roles": ["r", {"k": "v"}]}}`, spectables.StateError, "", "ADR-0095 R19"},
 	} {
 		t.Run(tc.member+" of "+tc.claims, func(t *testing.T) {
-			got := SubjectOf(claimsOf(t, tc.claims), false, DefaultSubjectRules).Values[specKey("subj", tc.member)]
+			got := SubjectOf(tokenOf(claimsOf(t, tc.claims))).Values[specKey("subj", tc.member)]
 			value := ""
 			if got.State == spectables.StateValue {
 				value = jsonvalue.Encode(got.Value)
@@ -193,7 +250,7 @@ func TestSubjectOfReadsAClaimByItsJSONType(t *testing.T) {
 
 // Every claim reading answers every JSON type of a claim.
 func TestEveryClaimReadingAnswersEveryClaimType(t *testing.T) {
-	for name, r := range map[string]claimReading{"id": idClaim, "id or empty": idOrEmptyClaim, "name": nameClaim,
+	for name, r := range map[string]claimReading{"id": idClaim, "name": nameClaim,
 		"scopes": scopeClaim, "roles": rolesClaim} {
 		for c := range claimTypes {
 			if r[c] == nil {
@@ -205,8 +262,8 @@ func TestEveryClaimReadingAnswersEveryClaimType(t *testing.T) {
 
 // The state of a claim is the claim readings' alone: only token.claim calls a
 // method of the claims object, and only token.read, which applies a claim
-// reading, and service and levelM2M, which only test a claim for
-// subject.type and subject.isM2M, call token.claim.
+// reading, and token.external, which only tests a claim for subject.type, call
+// token.claim.
 func TestOnlyTheClaimReadingsReadTheClaims(t *testing.T) {
 	fset := gotoken.NewFileSet()
 	f, err := parser.ParseFile(fset, "subject.go", nil, 0)
@@ -279,7 +336,7 @@ func claimReadsPastTheTable(fset *gotoken.FileSet, f *ast.File) []string {
 			}
 			name := sel.Sel.Name
 			bad := objectMethods[name] && fn.Name.Name != "claim" ||
-				name == "claim" && fn.Name.Name != "read" && fn.Name.Name != "service" && fn.Name.Name != "levelM2M"
+				name == "claim" && fn.Name.Name != "read" && fn.Name.Name != "external"
 			if bad {
 				found = append(found, fmt.Sprintf("%s: %s calls %s", fset.Position(call.Pos()), fn.Name.Name, name))
 			}
@@ -289,81 +346,8 @@ func claimReadsPastTheTable(fset *gotoken.FileSet, f *ast.File) []string {
 	return found
 }
 
-// subject.id of a service account and of an anonymous request depends on
-// the knobs that the legacy service's answers have not settled.
-func TestSubjectOfReadsTheIDByTheRules(t *testing.T) {
-	const (
-		// a service account of a client with the scope that adds client_id
-		withClientID = `{"sub": "generated-id", "preferred_username": "service-account-c", "azp": "c",
-			"client_id": "c-id"}`
-		nullClientID = `{"sub": "generated-id", "preferred_username": "service-account-c", "client_id": null}`
-	)
-	for _, tc := range []struct {
-		name, claims string
-		anonymous    bool
-		rules        SubjectRules
-		state        spectables.State
-		value        string
-	}{
-		{"same", serviceClaims, false, SubjectRules{ServiceIDSame, AnonymousIDToken}, spectables.StateValue,
-			`"generated-id"`},
-		{"client_id", withClientID, false, SubjectRules{ServiceIDClientID, AnonymousIDToken},
-			spectables.StateValue, `"c-id"`},
-		{"client_id of a token without it", serviceClaims, false, SubjectRules{ServiceIDClientID, AnonymousIDToken},
-			spectables.StateNull, ""},
-		{"azp", serviceClaims, false, SubjectRules{ServiceIDAzp, AnonymousIDToken}, spectables.StateValue, `"c"`},
-		{"client_id or empty", withClientID, false, SubjectRules{ServiceIDClientIDEmpty, AnonymousIDToken},
-			spectables.StateValue, `"c-id"`},
-		{"client_id or empty of a token without it", serviceClaims, false,
-			SubjectRules{ServiceIDClientIDEmpty, AnonymousIDToken}, spectables.StateValue, `""`},
-		{"client_id or empty of a null client_id", nullClientID, false,
-			SubjectRules{ServiceIDClientIDEmpty, AnonymousIDToken}, spectables.StateNull, ""},
-		{"anonymous as the token", serviceClaims, true, SubjectRules{ServiceIDAzp, AnonymousIDToken},
-			spectables.StateValue, `"c"`},
-		{"anonymous as sub", serviceClaims, true, SubjectRules{ServiceIDAzp, AnonymousIDSub}, spectables.StateValue,
-			`"generated-id"`},
-		{"anonymous as null", serviceClaims, true, SubjectRules{ServiceIDAzp, AnonymousIDNull},
-			spectables.StateNull, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := SubjectOf(claimsOf(t, tc.claims), tc.anonymous, tc.rules).Values[keySubjID]
-			value := ""
-			if got.State == spectables.StateValue {
-				value = jsonvalue.Encode(got.Value)
-			}
-			if got.State != tc.state || value != tc.value {
-				t.Errorf("SubjectOf(%s, anonymous %v, %+v): id = %s %s, want %s %s", tc.claims, tc.anonymous,
-					tc.rules, got.State, value, tc.state, tc.value)
-			}
-		})
-	}
-}
-
-// subject.isM2M also holds for an anonymous request whose claim level is
-// m2m, though its type is ANONYMOUS.
-func TestSubjectOfReadsIsM2M(t *testing.T) {
-	for _, tc := range []struct {
-		name, claims string
-		anonymous    bool
-		want         bool
-	}{
-		{"a user", userClaims, false, false},
-		{"a service account", serviceClaims, false, true},
-		{"level m2m in upper case", `{"level": "M2M"}`, false, true},
-		{"an anonymous service account", serviceClaims, true, false},
-		{"an anonymous level m2m", `{"level": "m2m"}`, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := SubjectOf(claimsOf(t, tc.claims), tc.anonymous, DefaultSubjectRules).M2M; got != tc.want {
-				t.Errorf("SubjectOf(%s, anonymous %v).M2M = %v, want %v", tc.claims, tc.anonymous, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestSubjectOfReadsTheTextOfEachRole(t *testing.T) {
-	s := SubjectOf(claimsOf(t,
-		`{"realm_access": {"roles": ["a", 5, 1.5, true, false]}}`), false, DefaultSubjectRules)
+	s := SubjectOf(SubjectToken{Claims: claimsOf(t, `{"realm_access": {"roles": ["a", 5, 1.5, true, false]}}`)})
 	if want := []string{"a", "5", "1.5", "True", "False"}; !slices.Equal(s.Roles, want) {
 		t.Errorf("SubjectOf().Roles = %q, want %q", s.Roles, want)
 	}
@@ -404,7 +388,7 @@ func TestSubjectApplyFeedsTheModule(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}}
-			SubjectOf(claimsOf(t, tc.claims), false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(tokenOf(claimsOf(t, tc.claims))).Apply(&req)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow = %v, want %v", got, tc.want)
 			}
@@ -446,7 +430,7 @@ func TestSubjectApplyDecidesAClaimWithoutAValue(t *testing.T) {
 			}
 			req := Request{Body: b, Values: map[string]Resolved{}}
 			m.Resolve(b, req.Values)
-			SubjectOf(claimsOf(t, tc.claims), false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(tokenOf(claimsOf(t, tc.claims))).Apply(&req)
 			if got := evalModule(t, m, req); got != tc.want {
 				t.Errorf("allow(%s %s %q, claims %s) = %v, want %v", tc.algorithm, tc.effect, tc.condition,
 					tc.claims, got, tc.want)

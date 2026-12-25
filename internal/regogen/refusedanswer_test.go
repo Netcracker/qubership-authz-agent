@@ -143,7 +143,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 				t.Fatalf("Generate: %v", err)
 			}
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"},
-				Values: map[string]Resolved{keyA: resolved(t, "VALUE", `[["z"]]`), `["subj","g"]`: g}}
+				Values: ofUser(map[string]Resolved{keyA: resolved(t, "VALUE", `[["z"]]`), `["subj","g"]`: g})}
 			evalAllowTwice(t, m, req, requestContext(h))
 		}},
 		{"a value of the mapping tables", "subject.permissions", 0, func(t *testing.T, refused refusedValueOf, h *regobuiltins.HTTP) {
@@ -158,7 +158,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 			}
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc"}, Claims: mustDecode(t, roles(`["admin"]`)).(*jsonvalue.Object),
 				Values: map[string]Resolved{keyA: resolved(t, "VALUE", `[["z"]]`)}}
-			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 			if unread := m.ResolveSubject(&req); len(unread) != 0 {
 				t.Fatalf("ResolveSubject left %v unread, want none", unread)
 			}
@@ -180,7 +180,7 @@ func TestARefusedValueCountsARefusalByItsReasonAndItsCallStaysOK(t *testing.T) {
 					Claims: mustDecode(t, roles(`["admin"]`)).(*jsonvalue.Object),
 					Values: map[string]Resolved{keyA: resolved(t, "VALUE", `[["z"]]`),
 						`["res",".b"]`: resolved(t, "VALUE", `["z"]`)}}
-				SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+				SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 				if unread := m.ResolveSubject(&req); len(unread) != 0 {
 					t.Fatalf("ResolveSubject left %v unread, want none", unread)
 				}
@@ -372,7 +372,7 @@ func TestAnAnswerPerResourceThatManyPassesAreComparedWithIsRefusedWhereItIsCrowd
 			}
 			pipLog := regobuiltins.NewPIPLog(nil)
 			ctx := requestContext(&regobuiltins.HTTP{Token: own, Log: pipLog})
-			b, err := NewBulk(m, Request{Tenant: "t1", Scope: scopeOf(t, `[1]`, `[0]`)})
+			b, err := NewBulk(m, Request{Tenant: "t1", Values: ofUser(nil), Scope: scopeOf(t, `[1]`, `[0]`)})
 			if err != nil {
 				t.Fatalf("NewBulk: %v", err)
 			}

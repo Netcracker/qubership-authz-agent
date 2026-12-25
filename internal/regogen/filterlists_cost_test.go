@@ -116,7 +116,7 @@ func TestAPIPListThatIsNotInTheAnswerIsReadWithoutOrderingIt(t *testing.T) {
 			Token: func() (string, error) { return "own", nil }}
 		sub := &substituter{m: m, ctx: regobuiltins.WithCalls(h.Context(context.Background())), req: &Request{
 			Body:   Body{Operation: "read", ResourceType: "doc"},
-			Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}}}
+			Values: ofUser(map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)})}}
 		for decl := range m.plans {
 			v, err := sub.callGeneral(decl, "")
 			if err != nil || v.list == nil || len(v.list.vals) != n {

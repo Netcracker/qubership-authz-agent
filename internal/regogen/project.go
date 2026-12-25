@@ -110,16 +110,14 @@ type Request struct {
 	// LoadScope supplies a missing scope after projection checks the
 	// client's values. Use [PrepareBulk] to check all items before the call.
 	LoadScope func() *Scope
-	// Tenant, Anonymous, Claims, and Headers are what the call of a
-	// GENERAL or FILTERED PIP reads besides Values and Body: the tenant of
-	// the request, which goes into the header Tenant; whether the request
-	// names an anonymous subject; the claims of the subject's token, nil
-	// for none; and the request's headers by lower-case name, which a
-	// declaration forwards and a HEADER placeholder reads.
-	Tenant    string
-	Anonymous bool
-	Claims    *jsonvalue.Object
-	Headers   map[string]string
+	// Tenant, Claims, and Headers are what the call of a GENERAL or FILTERED
+	// PIP reads besides Values and Body: the tenant of the request, which goes
+	// into the header Tenant; the claims of the subject's token, nil for
+	// none; and the request's headers by lower-case name, which a declaration
+	// forwards and a HEADER placeholder reads.
+	Tenant  string
+	Claims  *jsonvalue.Object
+	Headers map[string]string
 	// HasIncomingToken is set when the request has an Incoming-Token that is
 	// not empty, which a declaration that names the header forwards. The
 	// token itself is in no field, so the input cannot hold it: the caller

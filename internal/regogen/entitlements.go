@@ -67,7 +67,7 @@ func entCall(req *Request) *ast.Term {
 // isUser reports whether subject.type is USER, the type of a subject that is
 // neither a service nor anonymous.
 func (r *Request) isUser() bool {
-	return r.Values[keySubjType].Value == "USER"
+	return r.Values[keySubjType].Value == typeUser
 }
 
 // EntRecordDecl declares nc.ent.record as generated modules call it.

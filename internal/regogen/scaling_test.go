@@ -241,7 +241,7 @@ func TestRequestCostIsLinearInTheSubjectLists(t *testing.T) {
 func TestBulkCostIsLinearInItsItems(t *testing.T) {
 	m, pq, _ := scalingModule(t, scalingCondition)
 	var shared Request
-	SubjectOf(claimsOf(t, serviceClaims), false, DefaultSubjectRules).Apply(&shared)
+	SubjectOf(SubjectToken{Claims: claimsOf(t, serviceClaims), M2M: true}).Apply(&shared)
 	checkGrowth(t, 1024, 3, requestBudget, true, func(n int) func() {
 		bodies := make([][]byte, n)
 		for i := range bodies {
@@ -316,7 +316,7 @@ func TestBulkCostIsLinearInTheItemsAndAPIPList(t *testing.T) {
 				return rs.Allowed()
 			}
 			pipOf := func(elems []string) Request {
-				return Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", "["+strings.Join(elems, ",")+"]")}}
+				return Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", "["+strings.Join(elems, ",")+"]")})}
 			}
 			control, err := NewBulk(m, pipOf([]string{fmt.Sprintf(op.elem, 1), fmt.Sprintf(op.elem, 5)}))
 			if err != nil {
@@ -392,7 +392,7 @@ func TestBulkCostOfAPIPListSubsetOfTheResourceIsLinearInTheItemsAndTheList(t *te
 			return rs.Allowed()
 		}
 		pipOf := func(list string) Request {
-			return Request{Values: map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", list)}}
+			return Request{Values: ofUser(map[string]Resolved{`["subj","g"]`: resolved(t, "VALUE", list)})}
 		}
 		control, err := NewBulk(m, pipOf(list("g0", "r5")))
 		if err != nil {

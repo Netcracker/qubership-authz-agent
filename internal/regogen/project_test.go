@@ -144,8 +144,8 @@ func TestARecordHoldsTheFieldsTheModuleReads(t *testing.T) {
 			if tc.state == "SINGLE_ODD" {
 				id, key, pips = "subject.g", `["subj","g"]`, generalPIPs
 			}
-			values := map[string]Resolved{key: resolved(t, tc.state, tc.value),
-				`["res",".b"]`: resolved(t, "VALUE", `["p2"]`)}
+			values := ofUser(map[string]Resolved{key: resolved(t, tc.state, tc.value),
+				`["res",".b"]`: resolved(t, "VALUE", `["p2"]`)})
 			m, err := Generate(tenantWithSetAndPIPs(t, "DENY_UNLESS_PERMIT", "ALLOW", condition, pips), table(t),
 				DefaultOptions())
 			if err != nil {
@@ -283,10 +283,7 @@ func TestProjectRefusesARequestThatLacksWhatTheModuleReads(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadBody: %v", err)
 		}
-		req := Request{Body: b, Scope: scope, Values: maps.Clone(subject)}
-		if req.Values == nil {
-			req.Values = map[string]Resolved{}
-		}
+		req := Request{Body: b, Scope: scope, Values: ofUser(subject)}
 		m.Resolve(b, req.Values)
 		return req
 	}
@@ -358,7 +355,7 @@ func TestASharedListOfSixteenSpellingsFailsOnlyOnTheLeftOfIsSubset(t *testing.T)
 				if tooBig {
 					want = "unknown"
 				}
-				req.Values = map[string]Resolved{`["subj","g"]`: spellings(n), keyA: resolved(t, "VALUE", `[["z"]]`)}
+				req.Values = ofUser(map[string]Resolved{`["subj","g"]`: spellings(n), keyA: resolved(t, "VALUE", `[["z"]]`)})
 				if got := evalRule(t, pip, req, "decision"); got != want {
 					t.Errorf("decision with subject.g of %d spellings = %v, want %s", n, got, want)
 				}
@@ -774,7 +771,7 @@ func TestAClassOutsideTheDomainOfABodyOperandFailsTheRequest(t *testing.T) {
 				t.Fatalf("the module of %s has no reference %s", tc.condition, tc.key)
 			}
 			req := Request{Body: Body{Operation: "read", ResourceType: "doc", HasResource: true},
-				Values: map[string]Resolved{tc.key: tc.v}}
+				Values: ofUser(map[string]Resolved{tc.key: tc.v})}
 			_, err = Project(m, req)
 			switch {
 			case tc.wantErr == "" && err != nil:

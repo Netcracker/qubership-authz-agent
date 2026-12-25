@@ -96,7 +96,7 @@ func filterCallsIn(t *testing.T, sets, pips, resourceType, operation string,
 		t.Fatalf("GenerateFilter: %v", err)
 	}
 	req := Request{Body: Body{Operation: operation, ResourceType: resourceType}, Roles: []string{"R"},
-		Values: map[string]Resolved{`["subj","id"]`: resolved(t, "VALUE", `"u1"`)}, Scope: scope}
+		Values: subjectValues(t, `"u1"`), Scope: scope}
 	in, err := Project(m, req)
 	if err != nil {
 		t.Fatalf("Project: %v", err)
@@ -456,7 +456,7 @@ func TestAPredicateOnlyPIPSendsTheMappedPermissions(t *testing.T) {
 			}
 			req := Request{Body: Body{Operation: "READ", ResourceType: "doc"},
 				Claims: mustDecode(t, `{"sub": "u1", "realm_access": {"roles": ["R"]}}`).(*jsonvalue.Object)}
-			SubjectOf(req.Claims, false, DefaultSubjectRules).Apply(&req)
+			SubjectOf(SubjectToken{Claims: req.Claims}).Apply(&req)
 			m.ResolveSubject(&req)
 			in, err := Project(m, req)
 			if err != nil {
