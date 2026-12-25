@@ -17,7 +17,9 @@ package validate
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"regexp"
@@ -33,8 +35,9 @@ import (
 )
 
 const (
-	maxPIPJSONPathChars = 256
-	maxPIPURLChars      = 2048
+	maxPIPJSONPathChars             = 256
+	maxPIPURLChars                  = 2048
+	maxPIPDiagnosticsPerDeclaration = 64
 )
 
 var (
@@ -88,6 +91,14 @@ func validatePIP(tenant string, tenantJSON json.RawMessage, p *model.PIP, allPIP
 
 	wrapped := *p
 	wrapped.Unknown = withKey(p.Unknown, "tenantId", tenantJSON)
+	// Clear valid string/null JSON array headers before FromRegular so large
+	// header arrays never allocate []string inside policyir, while non-string
+	// arrays still fail FromRegular and object headers still trigger
+	// FormPIPExtension.
+	if trimmedHeaders := bytes.TrimSpace(p.Headers); len(trimmedHeaders) > 0 && trimmedHeaders[0] == '[' &&
+		isStringOrNullJSONArray(trimmedHeaders) {
+		wrapped.Headers = nil
+	}
 	pipBytes, err := encodeNoEscape(wrapped)
 	if err != nil {
 		return []model.Error{{
@@ -636,37 +647,59 @@ func validateURLComponent(seg string, allowPlaceholders bool, name string, addFm
 	return false
 }
 
+func isStringOrNullJSONArray(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('[') {
+		return false
+	}
+	for dec.More() {
+		itemTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if itemTok == nil {
+			continue
+		}
+		if _, ok := itemTok.(string); !ok {
+			return false
+		}
+	}
+	if endTok, err := dec.Token(); err != nil || endTok != json.Delim(']') {
+		return false
+	}
+	_, err = dec.Token()
+	return errors.Is(err, io.EOF)
+}
+
 func validatePIPHeaders(p *model.PIP, errs *[]model.Error) {
 	raw := bytes.TrimSpace(p.Headers)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return
 	}
-	var names []string
-	switch raw[0] {
-	case '"':
-		var s string
-		if json.Unmarshal(raw, &s) != nil || s == "" {
-			return
-		}
-		names = strings.Split(s, ",")
-	case '[':
-		if json.Unmarshal(raw, &names) != nil {
-			return
-		}
-	default:
-		// Object headers are reported as FormPIPExtension by policyir.
-		return
-	}
-	for _, rawName := range names {
+	seenBlank := false
+	seenProhibited := map[string]bool{}
+	checkName := func(rawName string) {
 		h := strings.TrimSpace(rawName)
 		if h == "" {
+			if seenBlank {
+				return
+			}
+			seenBlank = true
 			*errs = append(*errs, model.Error{
 				Code:    model.FormatInvalid,
 				Element: p.Name,
 				Record:  -1,
 				Text:    "headers must not contain a blank header name",
 			})
-		} else if isProhibitedHeader(h) {
+			return
+		}
+		if isProhibitedHeader(h) {
+			canon := strings.ToLower(h)
+			if seenProhibited[canon] {
+				return
+			}
+			seenProhibited[canon] = true
 			*errs = append(*errs, model.Error{
 				Code:    model.FormatInvalid,
 				Element: p.Name,
@@ -675,64 +708,162 @@ func validatePIPHeaders(p *model.PIP, errs *[]model.Error) {
 			})
 		}
 	}
+
+	switch raw[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(raw, &s) != nil || s == "" {
+			return
+		}
+		rest := s
+		for {
+			idx := strings.IndexByte(rest, ',')
+			if idx < 0 {
+				checkName(rest)
+				break
+			}
+			checkName(rest[:idx])
+			rest = rest[idx+1:]
+		}
+	case '[':
+		if !isStringOrNullJSONArray(raw) {
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+			return
+		}
+		for dec.More() {
+			tok, err := dec.Token()
+			if err != nil {
+				return
+			}
+			if tok == nil {
+				checkName("")
+				continue
+			}
+			if s, ok := tok.(string); ok {
+				checkName(s)
+			}
+		}
+	default:
+		// Object headers are reported as FormPIPExtension by policyir.
+		return
+	}
+}
+
+type pipDiagKey struct {
+	code model.Code
+	text string
+}
+
+type pipDiagLimiter struct {
+	pipName string
+	errs    *[]model.Error
+	seen    map[pipDiagKey]struct{}
+	count   int
+}
+
+func newPIPDiagLimiter(pipName string, errs *[]model.Error) *pipDiagLimiter {
+	return &pipDiagLimiter{
+		pipName: pipName,
+		errs:    errs,
+		seen:    map[pipDiagKey]struct{}{},
+	}
+}
+
+func (l *pipDiagLimiter) full() bool {
+	return l.count >= maxPIPDiagnosticsPerDeclaration
+}
+
+func (l *pipDiagLimiter) add(code model.Code, text string) bool {
+	if l.count >= maxPIPDiagnosticsPerDeclaration {
+		return false
+	}
+	k := pipDiagKey{code: code, text: text}
+	if _, dup := l.seen[k]; dup {
+		return true
+	}
+	l.seen[k] = struct{}{}
+	l.count++
+	*l.errs = append(*l.errs, model.Error{
+		Code:    code,
+		Element: l.pipName,
+		Record:  -1,
+		Text:    text,
+	})
+	return l.count < maxPIPDiagnosticsPerDeclaration
 }
 
 func validateRequestAttributes(pipName string, raw json.RawMessage, allPIPs map[string]string, errs *[]model.Error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	if !json.Valid(raw) {
 		return
 	}
-	var walk func(val any)
-	walk = func(val any) {
-		switch node := val.(type) {
-		case map[string]any:
-			for _, k := range slices.Sorted(maps.Keys(node)) {
-				if placeholderKeyRE.MatchString(k) {
-					*errs = append(*errs, model.Error{
-						Code:    model.FormatInvalid,
-						Element: pipName,
-						Record:  -1,
-						Text:    fmt.Sprintf("placeholder key %q is not allowed in requestAttributes", k),
-					})
+	lim := newPIPDiagLimiter(pipName, errs)
+	var walk func(val []byte)
+	walk = func(val []byte) {
+		if lim.full() {
+			return
+		}
+		start := skipSpace(val, 0)
+		if start >= len(val) {
+			return
+		}
+		end := skipValue(val, start)
+		v := val[start:end]
+		switch v[0] {
+		case '{':
+			members, ok := scanObjectMembers(v)
+			if !ok {
+				return
+			}
+			slices.SortFunc(members, func(a, b jsonMember) int { return strings.Compare(a.key, b.key) })
+			for _, m := range members {
+				if lim.full() {
+					return
 				}
-				walk(node[k])
+				if placeholderKeyRE.MatchString(m.key) {
+					if !lim.add(model.FormatInvalid, fmt.Sprintf("placeholder key %q is not allowed in requestAttributes", m.key)) {
+						return
+					}
+				}
+				walk(v[m.valStart:m.valEnd])
 			}
-		case []any:
-			for _, item := range node {
-				walk(item)
+		case '[':
+			scanArrayElements(v, func(elem []byte) bool {
+				walk(elem)
+				return !lim.full()
+			})
+		case '"':
+			var s string
+			if json.Unmarshal(v, &s) != nil {
+				return
 			}
-		case string:
-			for _, m := range placeholderRE.FindAllStringSubmatch(node, -1) {
-				inner := m[1]
+			for pos := 0; pos < len(s) && !lim.full(); {
+				loc := placeholderRE.FindStringSubmatchIndex(s[pos:])
+				if loc == nil {
+					break
+				}
+				inner := s[pos+loc[2] : pos+loc[3]]
+				pos += loc[1]
 				switch {
 				case inner == "subject":
-					*errs = append(*errs, model.Error{
-						Code:    model.FormatInvalid,
-						Element: pipName,
-						Record:  -1,
-						Text:    "bare ${subject} placeholder is invalid in requestAttributes",
-					})
+					lim.add(model.FormatInvalid, "bare ${subject} placeholder is invalid in requestAttributes")
 				case strings.HasPrefix(inner, "subject."):
-					validatePIPSubjectAttrRef(pipName, inner, "requestAttributes", allPIPs, errs)
+					validatePIPSubjectAttrRef(inner, "requestAttributes", allPIPs, lim)
 				case inner == "resource" || strings.HasPrefix(inner, "resource."):
 					if !resourceAttrRE.MatchString(inner) {
-						*errs = append(*errs, model.Error{
-							Code:    model.FormatInvalid,
-							Element: pipName,
-							Record:  -1,
-							Text:    fmt.Sprintf("resource attribute %q in requestAttributes is invalid", inner),
-						})
+						lim.add(model.FormatInvalid, fmt.Sprintf("resource attribute %q in requestAttributes is invalid", inner))
 					}
 				}
 			}
 		}
 	}
-	walk(v)
+	walk(raw)
 }
 
 func validateMappingPIP(p *model.PIP, allPIPs map[string]string, errs *[]model.Error) {
+	lim := newPIPDiagLimiter(p.Name, errs)
 	for _, field := range []struct {
 		name string
 		raw  json.RawMessage
@@ -740,58 +871,218 @@ func validateMappingPIP(p *model.PIP, allPIPs map[string]string, errs *[]model.E
 		{"productMapping", p.ProductMapping},
 		{"customMapping", p.CustomMapping},
 	} {
-		if len(field.raw) == 0 {
+		if len(field.raw) == 0 || !json.Valid(field.raw) {
 			continue
 		}
-		var outer map[string]json.RawMessage
-		if json.Unmarshal(field.raw, &outer) != nil {
+		members, ok := scanObjectMembers(field.raw)
+		if !ok {
 			continue
 		}
-		for _, attrKey := range slices.Sorted(maps.Keys(outer)) {
+		slices.SortFunc(members, func(a, b jsonMember) int { return strings.Compare(a.key, b.key) })
+		for _, m := range members {
+			if lim.full() {
+				return
+			}
+			attrKey := m.key
 			if !strings.HasPrefix(attrKey, "subject.") || len(attrKey) == len("subject.") {
-				*errs = append(*errs, model.Error{
-					Code:    model.FormatInvalid,
-					Element: p.Name,
-					Record:  -1,
-					Text:    fmt.Sprintf("attribute %q in %s must start with subject.", attrKey, field.name),
-				})
+				lim.add(model.FormatInvalid, fmt.Sprintf("attribute %q in %s must start with subject.", attrKey, field.name))
 				continue
 			}
-			validatePIPSubjectAttrRef(p.Name, attrKey, field.name, allPIPs, errs)
+			validatePIPSubjectAttrRef(attrKey, field.name, allPIPs, lim)
 		}
 	}
 }
 
-func validatePIPSubjectAttrRef(pipName, attr, where string, allPIPs map[string]string, errs *[]model.Error) {
+func validatePIPSubjectAttrRef(attr, where string, allPIPs map[string]string, lim *pipDiagLimiter) {
 	if isBuiltInPIPSubjectAttr(attr) {
 		return
 	}
 	if !pipNameRE.MatchString(attr) {
-		*errs = append(*errs, model.Error{
-			Code:    model.FormatInvalid,
-			Element: pipName,
-			Record:  -1,
-			Text:    fmt.Sprintf("subject attribute %q in %s is invalid", attr, where),
-		})
+		lim.add(model.FormatInvalid, fmt.Sprintf("subject attribute %q in %s is invalid", attr, where))
 		return
 	}
 	refType, ok := allPIPs[attr]
 	if !ok {
-		*errs = append(*errs, model.Error{
-			Code:    model.PIPNotDeclared,
-			Element: pipName,
-			Record:  -1,
-			Text:    fmt.Sprintf("PIP %q referenced in %s is not declared", attr, where),
-		})
+		lim.add(model.PIPNotDeclared, fmt.Sprintf("PIP %q referenced in %s is not declared", attr, where))
 		return
 	}
 	if refType != "HEADER" && refType != "TOKEN" {
-		*errs = append(*errs, model.Error{
-			Code:    model.FormatInvalid,
-			Element: pipName,
-			Record:  -1,
-			Text:    fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got %s", attr, where, refType),
-		})
+		if !isKnownPIPType(refType) {
+			lim.add(model.FormatInvalid, fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got invalid pipType", attr, where))
+			return
+		}
+		lim.add(model.FormatInvalid, fmt.Sprintf("PIP %q referenced in %s must have HEADER or TOKEN type, got %s", attr, where, refType))
+	}
+}
+
+func isKnownPIPType(t string) bool {
+	switch t {
+	case "GENERAL", "FILTERED", "HEADER", "TOKEN", "MAPPING", "PERMISSION_SCOPE":
+		return true
+	}
+	return false
+}
+
+type jsonMember struct {
+	key      string
+	valStart int
+	valEnd   int
+}
+
+func skipSpace(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipString(b []byte, i int) int {
+	i++
+	for i < len(b) {
+		switch b[i] {
+		case '\\':
+			i += 2
+		case '"':
+			return i + 1
+		default:
+			i++
+		}
+	}
+	return i
+}
+
+func skipValue(b []byte, i int) int {
+	i = skipSpace(b, i)
+	if i >= len(b) {
+		return i
+	}
+	switch b[i] {
+	case '"':
+		return skipString(b, i)
+	case '[', '{':
+		depth := 1
+		i++
+		for i < len(b) && depth > 0 {
+			switch b[i] {
+			case '"':
+				i = skipString(b, i)
+			case '[', '{':
+				depth++
+				i++
+			case ']', '}':
+				depth--
+				i++
+			default:
+				i++
+			}
+		}
+		return i
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', ']', '}':
+				return i
+			default:
+				i++
+			}
+		}
+		return i
+	}
+}
+
+func scanObjectMembers(raw []byte) ([]jsonMember, bool) {
+	i := skipSpace(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i = skipSpace(raw, i+1)
+	if i < len(raw) && raw[i] == '}' {
+		return nil, true
+	}
+	var members []jsonMember
+	var dupIdx map[string]int
+	for i < len(raw) {
+		keyStart := i
+		keyEnd := skipString(raw, keyStart)
+		var key string
+		if json.Unmarshal(raw[keyStart:keyEnd], &key) != nil {
+			return nil, false
+		}
+		i = skipSpace(raw, keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		valStart := skipSpace(raw, i+1)
+		valEnd := skipValue(raw, valStart)
+		if dupIdx == nil {
+			if len(members) >= 8 {
+				dupIdx = make(map[string]int, len(members)+1)
+				for idx, m := range members {
+					dupIdx[m.key] = idx
+				}
+			} else {
+				found := false
+				for idx := range members {
+					if members[idx].key == key {
+						members[idx].valStart = valStart
+						members[idx].valEnd = valEnd
+						found = true
+						break
+					}
+				}
+				if !found {
+					members = append(members, jsonMember{key: key, valStart: valStart, valEnd: valEnd})
+				}
+			}
+		}
+		if dupIdx != nil {
+			if idx, ok := dupIdx[key]; ok {
+				members[idx].valStart = valStart
+				members[idx].valEnd = valEnd
+			} else {
+				dupIdx[key] = len(members)
+				members = append(members, jsonMember{key: key, valStart: valStart, valEnd: valEnd})
+			}
+		}
+		i = skipSpace(raw, valEnd)
+		if i < len(raw) && raw[i] == ',' {
+			i = skipSpace(raw, i+1)
+			continue
+		}
+		if i < len(raw) && raw[i] == '}' {
+			return members, true
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+func scanArrayElements(raw []byte, visit func(elem []byte) bool) {
+	i := skipSpace(raw, 0)
+	if i >= len(raw) || raw[i] != '[' {
+		return
+	}
+	i = skipSpace(raw, i+1)
+	if i < len(raw) && raw[i] == ']' {
+		return
+	}
+	for i < len(raw) {
+		start := i
+		end := skipValue(raw, start)
+		if !visit(raw[start:end]) {
+			return
+		}
+		i = skipSpace(raw, end)
+		if i < len(raw) && raw[i] == ',' {
+			i = skipSpace(raw, i+1)
+			continue
+		}
+		return
 	}
 }
 

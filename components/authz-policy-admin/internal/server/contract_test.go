@@ -275,10 +275,20 @@ func answerFromAFailingStore(t *testing.T, c *contractChecker, answered map[stri
 		{goldenRequest{method: http.MethodPut, path: pipsPath + "sales", body: `[]`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPost, path: pipsPath + "sales", body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodDelete, path: pipsPath + "sales"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: allDomainsPath}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPut, path: allDomainsPath, body: `{"domainPIPs":[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]}`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPost, path: importPath, body: `[{"policySetId":"11111111-1111-4111-8111-111111111111","name":"Fail"}]`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodGet, path: exportPath}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPost, path: clearPath, contentType: "-"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: policySetsPath, body: `{"name":"Fail"}`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodGet, path: policySetBase + "11111111-1111-4111-8111-111111111111"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111", body: `{"name":"Fail"}`}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPost, path: policySetBase + "11111111-1111-4111-8111-111111111111", body: `{"name":"Child"}`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodDelete, path: policySetBase + "11111111-1111-4111-8111-111111111111"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/activate", contentType: "-"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/deactivate", contentType: "-"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/draft", contentType: "-"}, http.StatusInternalServerError},
+		{goldenRequest{method: http.MethodPatch, path: policySetBase + "11111111-1111-4111-8111-111111111111/archive", contentType: "-"}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPost, path: pipImportPath, body: `[{"name":"subject.fail","pipType":"TOKEN","claim":"x"}]`}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodGet, path: pipExportPath}, http.StatusInternalServerError},
 		{goldenRequest{method: http.MethodPut, path: pipReplaceAllPath, body: `[]`}, http.StatusInternalServerError},
@@ -414,6 +424,43 @@ func TestContractPermissionMappingIsWhatTheServiceStores(t *testing.T) {
 	}
 }
 
+// NewPolicySet refuses SIMPLIFIED and non-empty policies/policySets while
+// UploadedPolicySet (config/import) accepts them.
+func TestContractNewPolicySetRestrictsTypeAndChildren(t *testing.T) {
+	c := newContractChecker(t)
+	newPS := c.doc.Components.Schemas["NewPolicySet"].Value
+	uploadedPS := c.doc.Components.Schemas["UploadedPolicySet"].Value
+	for _, tc := range []struct {
+		name string
+		val  map[string]any
+	}{
+		{"SIMPLIFIED type", map[string]any{"name": "s", "type": "SIMPLIFIED"}},
+		{"non-empty policies", map[string]any{"name": "s", "policies": []any{map[string]any{"name": "p"}}}},
+		{"non-empty policySets", map[string]any{"name": "s", "policySets": []any{map[string]any{"name": "c"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := newPS.VisitJSON(tc.val); err == nil {
+				t.Errorf("NewPolicySet accepts %s, want refusal", tc.name)
+			}
+			if err := uploadedPS.VisitJSON(tc.val); err != nil {
+				t.Errorf("UploadedPolicySet refuses %s: %v", tc.name, err)
+			}
+		})
+	}
+	for _, okVal := range []map[string]any{
+		{"name": "default", "type": "DEFAULT", "policies": []any{}, "policySets": []any{}},
+		{"name": "nullable", "type": nil, "domain": nil, "policies": nil, "policySets": nil},
+		{"name": "empty domain", "domain": ""},
+	} {
+		if err := newPS.VisitJSON(okVal); err != nil {
+			t.Errorf("NewPolicySet refuses %#v: %v", okVal, err)
+		}
+	}
+	if err := newPS.VisitJSON(map[string]any{"domain": "a/b"}); err == nil {
+		t.Errorf("NewPolicySet accepts invalid domain a/b, want refusal")
+	}
+}
+
 // The public routes are the operations of the document, so a route is added
 // to both or to neither.
 func TestContractListsThePublicRoutes(t *testing.T) {
@@ -445,7 +492,9 @@ func TestHeadAnswersAsGet(t *testing.T) {
 	t.Cleanup(server.Close)
 	for _, r := range []goldenRequest{
 		{path: policiesPath + "sales"},
+		{path: allDomainsPath},
 		{path: exportPath},
+		{path: policySetBase + "11111111-1111-4111-8111-111111111111"},
 		{path: pipExportPath},
 		{path: "/access/v3/config/pips"},
 		{path: defaultTenantPath},

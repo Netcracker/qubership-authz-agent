@@ -15,7 +15,9 @@
 package model
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -375,4 +377,174 @@ func TestCountPolicySetElements(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCarryUnknownForRemoval_PreservesDistinctDuplicateMetadataAndNestedUnknown(t *testing.T) {
+	stored := sets(t, `[{
+		"policySetId":"AAAAAAAA-0000-0000-0000-000000000001",
+		"status":"ACTIVE",
+		"setMeta":"s",
+		"iterate":{"foreach":"f","iterMeta":"it"},
+		"policies":[{
+			"policyId":"PPPPPPPP-0000-0000-0000-000000000001",
+			"polMeta":"p",
+			"rules":[
+				{"ruleId":"RRRRRRRR-0000-0000-0000-000000000001","target":"t1","effect":"ALLOW","rMeta":"first","customPredicate":{"predicate":"cp","cpMeta":"cp1"}},
+				{"ruleId":"RRRRRRRR-0000-0000-0000-000000000002","target":"t-drop","effect":"ALLOW","rMeta":"dropped"},
+				{"ruleId":"RRRRRRRR-0000-0000-0000-000000000001","target":"t2","effect":"ALLOW","rMeta":"second","customPredicate":{"predicate":"cp","cpMeta":"cp2"}}
+			]
+		}]
+	}]`)
+	next := sets(t, `[{
+		"policySetId":"aaaaaaaa-0000-0000-0000-000000000001",
+		"status":"INACTIVE",
+		"iterate":{"foreach":"f"},
+		"policies":[{
+			"policyId":"pppppppp-0000-0000-0000-000000000001",
+			"rules":[
+				{"ruleId":"rrrrrrrr-0000-0000-0000-000000000001","target":"t1","effect":"ALLOW","customPredicate":{"predicate":"cp"}},
+				{"ruleId":"rrrrrrrr-0000-0000-0000-000000000001","target":"t2","effect":"ALLOW","customPredicate":{"predicate":"cp"}}
+			]
+		}]
+	}]`)
+
+	if ok := CarryUnknownForRemoval(stored, next); !ok {
+		t.Fatalf("CarryUnknownForRemoval() = false, want true")
+	}
+	if got := string(next[0].Unknown["setMeta"]); got != `"s"` {
+		t.Errorf("set Unknown[setMeta] = %s, want \"s\"", got)
+	}
+	if got := string(next[0].Iterate.Unknown["iterMeta"]); got != `"it"` {
+		t.Errorf("iterate Unknown[iterMeta] = %s, want \"it\"", got)
+	}
+	if got := string(next[0].Policies[0].Unknown["polMeta"]); got != `"p"` {
+		t.Errorf("policy Unknown[polMeta] = %s, want \"p\"", got)
+	}
+	r0 := next[0].Policies[0].Rules[0]
+	r1 := next[0].Policies[0].Rules[1]
+	if got := string(r0.Unknown["rMeta"]); got != `"first"` {
+		t.Errorf("rule 0 Unknown[rMeta] = %s, want \"first\"", got)
+	}
+	if got := string(r0.CustomPredicate.Unknown["cpMeta"]); got != `"cp1"` {
+		t.Errorf("rule 0 customPredicate Unknown[cpMeta] = %s, want \"cp1\"", got)
+	}
+	if got := string(r1.Unknown["rMeta"]); got != `"second"` {
+		t.Errorf("rule 1 Unknown[rMeta] = %s, want \"second\"", got)
+	}
+	if got := string(r1.CustomPredicate.Unknown["cpMeta"]); got != `"cp2"` {
+		t.Errorf("rule 1 customPredicate Unknown[cpMeta] = %s, want \"cp2\"", got)
+	}
+
+	// Non-removal edit returns false without mutating next.
+	edited := sets(t, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000001","status":"ACTIVE","name":"changed"}]`)
+	if ok := CarryUnknownForRemoval(stored, edited); ok {
+		t.Errorf("CarryUnknownForRemoval(edited) = true, want false")
+	}
+	if edited[0].Unknown != nil {
+		t.Errorf("edited[0].Unknown = %v, want nil (must not mutate on false)", edited[0].Unknown)
+	}
+}
+
+func TestDuplicatesAndRemovalOnly_CaseInsensitiveUUIDsAndMemoizedCost(t *testing.T) {
+	kept := sets(t, `[{"policySetId":"AAAAAAAA-0000-0000-0000-000000000001","policies":[{"policyId":"PPPPPPPP-0000-0000-0000-000000000001","rules":[{"ruleId":"RRRRRRRR-0000-0000-0000-000000000001","effect":"ALLOW"}]}]}]`)
+	written := sets(t, `[{"policySetId":"aaaaaaaa-0000-0000-0000-000000000002","policies":[{"policyId":"pppppppp-0000-0000-0000-000000000002","rules":[{"ruleId":"rrrrrrrr-0000-0000-0000-000000000001","effect":"ALLOW"}]}]}]`)
+	if errs := StoredDuplicates(written, kept); len(errs) != 1 || errs[0].Code != DuplicateElement {
+		t.Errorf("StoredDuplicates(uppercase kept vs lowercase written) = %+v, want 1 DUPLICATE_ELEMENT", errs)
+	}
+	if errs := CheckImportDuplicates(written, written, kept); len(errs) != 1 || errs[0].Code != DuplicateElement {
+		t.Errorf("CheckImportDuplicates(uppercase unchanged vs lowercase written) = %+v, want 1 DUPLICATE_ELEMENT", errs)
+	}
+
+	// Memoized RemovalOnly with many duplicate stored rules and a large non-matching incoming rule.
+	largeReason := strings.Repeat("r", 8192)
+	storedRules := make([]Rule, 1000)
+	for i := range storedRules {
+		tgt := "true"
+		storedRules[i] = Rule{RuleID: "rrrrrrrr-0000-0000-0000-000000000001", Target: &tgt, Effect: "ALLOW"}
+	}
+	storedSet := []PolicySet{{
+		PolicySetID: "aaaaaaaa-0000-0000-0000-000000000001",
+		Status:      "ACTIVE",
+		Policies:    []Policy{{PolicyID: "pppppppp-0000-0000-0000-000000000001", Rules: storedRules}},
+	}}
+	nextSet := []PolicySet{{
+		PolicySetID: "aaaaaaaa-0000-0000-0000-000000000001",
+		Status:      "ACTIVE",
+		Policies: []Policy{{
+			PolicyID: "pppppppp-0000-0000-0000-000000000001",
+			Rules:    []Rule{{RuleID: "rrrrrrrr-0000-0000-0000-000000000001", Name: &largeReason, Effect: "ALLOW"}},
+		}},
+	}}
+	if RemovalOnly(storedSet, nextSet) {
+		t.Errorf("RemovalOnly(non-matching large rule) = true, want false")
+	}
+	_ = json.RawMessage(nil)
+}
+
+func TestRemovalOnly_MultipleRootsPolicyMutationAndDuplicateElementCaching(t *testing.T) {
+	t.Run("matches two distinct top-level sets in next", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s1","target":"t1"},{"policySetId":"s2","target":"t2"}]`)
+		next := sets(t, `[{"policySetId":"s1","target":"t1"},{"policySetId":"s2","target":"t2"}]`)
+		if !RemovalOnly(stored, next) {
+			t.Errorf("RemovalOnly(two distinct roots) = false, want true")
+		}
+	})
+
+	t.Run("refuses a policy whose target changed under the same policyId", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s1","policies":[{"policyId":"p1","target":"t1"}]}]`)
+		next := sets(t, `[{"policySetId":"s1","policies":[{"policyId":"p1","target":"t2"}]}]`)
+		if RemovalOnly(stored, next) {
+			t.Errorf("RemovalOnly(policy target changed) = true, want false")
+		}
+	})
+
+	t.Run("matches second duplicate policy and second duplicate rule after skipping first mismatch", func(t *testing.T) {
+		stored := sets(t, `[{"policySetId":"s1","policies":[
+			{"policyId":"p1","target":"t-old","rules":[{"ruleId":"r1","target":"rt-old"}]},
+			{"policyId":"p1","target":"t-keep","rules":[
+				{"ruleId":"r1","target":"rt-skip"},
+				{"ruleId":"r1","target":"rt-keep"}
+			]}
+		]}]`)
+		next := sets(t, `[{"policySetId":"s1","policies":[
+			{"policyId":"p1","target":"t-keep","rules":[{"ruleId":"r1","target":"rt-keep"}]}
+		]}]`)
+		if !RemovalOnly(stored, next) {
+			t.Errorf("RemovalOnly(second matching policy and rule) = false, want true")
+		}
+	})
+
+	t.Run("CarryUnknownForRemoval discards pairs from rejected set and policy candidates", func(t *testing.T) {
+		stored := sets(t, `[
+			{"policySetId":"s1","target":"ts","staleSet":"bad","policies":[{"policyId":"p-other"}]},
+			{"policySetId":"s1","target":"ts","goodSet":"ok","policies":[
+				{"policyId":"p1","target":"tp","stalePol":"bad","rules":[{"ruleId":"r-other"}]},
+				{"policyId":"p1","target":"tp","goodPol":"ok","rules":[{"ruleId":"r1","target":"tr","goodRule":"ok"}]}
+			]}
+		]`)
+		next := sets(t, `[
+			{"policySetId":"s1","target":"ts","policies":[
+				{"policyId":"p1","target":"tp","rules":[{"ruleId":"r1","target":"tr"}]}
+			]}
+		]`)
+		if !CarryUnknownForRemoval(stored, next) {
+			t.Fatalf("CarryUnknownForRemoval() = false, want true")
+		}
+		if _, leaked := next[0].Unknown["staleSet"]; leaked {
+			t.Errorf("next[0].Unknown = %v, must not carry staleSet from rejected set candidate", next[0].Unknown)
+		}
+		if got := string(next[0].Unknown["goodSet"]); got != `"ok"` {
+			t.Errorf("next[0].Unknown[goodSet] = %s, want \"ok\"", got)
+		}
+		pol := next[0].Policies[0]
+		if _, leaked := pol.Unknown["stalePol"]; leaked {
+			t.Errorf("policy.Unknown = %v, must not carry stalePol from rejected policy candidate", pol.Unknown)
+		}
+		if got := string(pol.Unknown["goodPol"]); got != `"ok"` {
+			t.Errorf("policy.Unknown[goodPol] = %s, want \"ok\"", got)
+		}
+		if got := string(pol.Rules[0].Unknown["goodRule"]); got != `"ok"` {
+			t.Errorf("rule.Unknown[goodRule] = %s, want \"ok\"", got)
+		}
+	})
 }

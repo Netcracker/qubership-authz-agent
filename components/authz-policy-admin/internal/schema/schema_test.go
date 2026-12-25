@@ -22,8 +22,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/migrate"
 
+	"authz-agent/components/authz-policy-admin/internal/model"
 	"authz-agent/components/authz-policy-admin/internal/pgstart"
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
 )
@@ -55,7 +59,7 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 		`UPDATE stub_state SET revision = 7`,
 		`INSERT INTO stub_domain_documents (kind, domain, body) VALUES ('policies', 'billing', '[]'), ('pips', 'orders', '[]')`,
 		`INSERT INTO policy_sets (tenant, id, status, type, domain, document)
-		 VALUES ('t', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '{"x": 1}')`,
+		 VALUES ('t', '11111111-1111-1111-1111-111111111111', 'ACTIVE', 'SIMPLIFIED', 'billing', '{"policySetId":"11111111-1111-1111-1111-111111111111","status":"ACTIVE","type":"SIMPLIFIED","domain":"billing","x": 1}')`,
 		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t', 'p', 'billing', '{"name": "p"}')`,
 		`UPDATE admin_state SET snapshot_revision = 3, source_bytes = 42, source_elements = 3 WHERE id = 1`,
 		`UPDATE collection_state SET revision = 3, last_modified = '2026-01-01T00:00:00Z' WHERE collection = 'pips'`,
@@ -68,16 +72,591 @@ func TestMigrations_RunAgainChangeNothing(t *testing.T) {
 	}
 	before := state(t, conn)
 
+	db := bun.NewDB(stdlib.OpenDB(*config), pgdialect.New())
+	t.Cleanup(func() { _ = db.Close() })
+	migrator := migrate.NewMigrator(db, Migrations())
 	for _, m := range all {
-		for _, s := range m.statements {
-			if _, err := conn.Exec(context.Background(), s); err != nil {
-				t.Fatalf("migration %s, run again: %s: %v", m.name, s, err)
-			}
+		if err := m.up(context.Background(), migrator, nil); err != nil {
+			t.Fatalf("migration %s, run again: %v", m.name, err)
 		}
 	}
 	if after := state(t, conn); after != before {
 		t.Errorf("after the migrations ran again the database holds\n%s\nwant what it held before\n%s", after, before)
 	}
+}
+
+func TestMigrations_ReconcileV3PIPsIdentity(t *testing.T) {
+	config := pgtest.Database(t)
+	preUpgrade := migrate.NewMigrations()
+	for _, m := range all[:2] {
+		preUpgrade.Add(migrate.Migration{Name: m.name, Up: m.up})
+	}
+	fence := &pgstart.Fence{}
+	if err := pgstart.Run(context.Background(), pgstart.Config{
+		Open:         pgstart.OpenWith(config, fence, nil),
+		Fence:        fence,
+		LockKey:      1,
+		LockWait:     10 * time.Second,
+		LockPoll:     50 * time.Millisecond,
+		CheckTimeout: 5 * time.Second,
+		Migrations:   preUpgrade,
+	}); err != nil {
+		t.Fatalf("pre-upgrade migrate: %v", err)
+	}
+
+	// Tenant "grow" has short JSON name vs long SQL name plus corrupt PIP rows (number name + non-object scalar);
+	// tenant "shrink" has long JSON name vs short SQL name;
+	// tenant "maponly" has a MAPPING PIP with mismatched JSON name length (v3 delta = 0, source_bytes delta != 0);
+	// tenant "clean" has matching SQL and JSON names and must not be touched.
+	growRaw := `{"cacheable":false,"claim":"g","domain":"d1","name":"s","pipType":"TOKEN","type":"UUID"}`
+	growSQLName := "subject.very_long_sql_identity_name_for_grow"
+	shrinkRaw := `{"cacheable":false,"claim":"k","domain":"d2","name":"subject.very_long_stale_json_name_for_shrink","pipType":"TOKEN","type":"UUID"}`
+	shrinkSQLName := "subject.k"
+	mapRaw := `{"domain":"dMap","name":"subject.short_map","pipType":"MAPPING","productMapping":{"R":{"view":["p1"]}}}`
+	mapSQLName := "subject.very_long_mapping_sql_name"
+	cleanRaw := `{"cacheable":false,"claim":"c","domain":"d3","name":"subject.clean","pipType":"TOKEN","type":"UUID"}`
+
+	// Policy sets for metadata reconciliation:
+	// - activeGrow: ACTIVE root with mismatched JSON policySetId, status (DRAFT->ACTIVE), and domain (short->long)
+	// - activeShrink: ACTIVE root with SQL domain IS NULL and long stale JSON domain (shrinks v3_policySets and clears to "")
+	// - activeNullDom: ACTIVE root with SQL domain IS NULL and JSON "domain": null (normalizes to "" and converges on rerun)
+	// - activeSparse: ACTIVE sparse root with omitted policySetId/status/type/domain
+	// - draftMismatch: non-ACTIVE root with mismatched JSON status (ACTIVE->DRAFT): updates document & source_bytes only, NOT v3_policySets
+	// - corruptSet: non-decodable policy_sets row (policies:1) left untouched
+	// - badMetaSet: ACTIVE row with malformed numeric metadata ("domain":123) left untouched
+	const (
+		psGrowID    = "10000000-0000-4000-8000-000000000001"
+		psShrinkID  = "10000000-0000-4000-8000-000000000005"
+		psNullDomID = "10000000-0000-4000-8000-000000000006"
+		psSparseID  = "10000000-0000-4000-8000-000000000002"
+		psDraftID   = "10000000-0000-4000-8000-000000000003"
+		psCorruptID = "10000000-0000-4000-8000-000000000004"
+		psBadMetaID = "10000000-0000-4000-8000-000000000007"
+	)
+	psGrowRaw := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":"d","name":"G","policySetId":"99999999-0000-4000-8000-000000000099","status":"DRAFT","target":"true","type":"DEFAULT"}`
+	psShrinkRaw := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":"very_long_stale_json_domain_to_clear_on_null_sql_domain","name":"Sh","policySetId":"` + psShrinkID + `","status":"ACTIVE","target":"true","type":"DEFAULT"}`
+	psNullDomRaw := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":null,"name":"ND","policySetId":"` + psNullDomID + `","status":"ACTIVE","target":"true","type":"DEFAULT"}`
+	psSparseRaw := `{"name":"Sp","target":"true"}`
+	psDraftRaw := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","name":"D","policySetId":"` + psDraftID + `","status":"ACTIVE","target":"true","type":"DEFAULT"}`
+	psCorruptRaw := `{"policySetId":"` + psCorruptID + `","policies":1,"status":"DRAFT","type":"DEFAULT"}`
+	psBadMetaRaw := `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":123,"name":"BM","policySetId":"` + psBadMetaID + `","status":"ACTIVE","target":"true","type":"DEFAULT"}`
+
+	oldSize := func(tenant, jsonName, domain, raw string) (int64, int64) {
+		t.Helper()
+		items, _, err := model.BuildTenantV3PIPs(tenant, []model.TenantPIPInput{
+			{Name: jsonName, Domain: domain, HasDomain: true, Raw: []byte(raw)},
+		}, true)
+		if err != nil {
+			t.Fatalf("old BuildTenantV3PIPs(%s): %v", tenant, err)
+		}
+		var b int64
+		for _, it := range items {
+			b += int64(len(it))
+		}
+		return b, int64(len(items))
+	}
+	growOldB, growOldC := oldSize("grow", "s", "d1", growRaw)
+	shrinkOldB, shrinkOldC := oldSize("shrink", "subject.very_long_stale_json_name_for_shrink", "d2", shrinkRaw)
+	mapOldItems, _, err := model.BuildTenantV3PIPs("maponly", []model.TenantPIPInput{
+		{Name: "subject.short_map", Domain: "dMap", HasDomain: true, Raw: []byte(mapRaw)},
+	}, true)
+	if err != nil || len(mapOldItems) != 1 || !strings.Contains(string(mapOldItems[0]), `"subject.permissions"`) || !strings.Contains(string(mapOldItems[0]), `"p1"`) {
+		t.Fatalf("maponly old projection = (%d items, err=%v), want 1 merged subject.permissions item with p1", len(mapOldItems), err)
+	}
+	mapOldB, mapOldC := int64(len(mapOldItems[0])), int64(len(mapOldItems))
+	cleanOldB, cleanOldC := oldSize("clean", "subject.clean", "d3", cleanRaw)
+
+	tidT1, err := model.TenantJSON("t1")
+	if err != nil {
+		t.Fatalf("TenantJSON: %v", err)
+	}
+	psGrowOldV3, err := model.ExportPolicySetV3Bytes([]byte(psGrowRaw), tidT1, false)
+	if err != nil {
+		t.Fatalf("psGrowOldV3: %v", err)
+	}
+	psShrinkOldV3, err := model.ExportPolicySetV3Bytes([]byte(psShrinkRaw), tidT1, false)
+	if err != nil {
+		t.Fatalf("psShrinkOldV3: %v", err)
+	}
+	psNullDomOldV3, err := model.ExportPolicySetV3Bytes([]byte(psNullDomRaw), tidT1, false)
+	if err != nil {
+		t.Fatalf("psNullDomOldV3: %v", err)
+	}
+	psSparseOldV3, err := model.ExportPolicySetV3Bytes([]byte(psSparseRaw), tidT1, false)
+	if err != nil {
+		t.Fatalf("psSparseOldV3: %v", err)
+	}
+	psOldV3Total := int64(len(psGrowOldV3) + len(psShrinkOldV3) + len(psNullDomOldV3) + len(psSparseOldV3))
+
+	canonLen := func(raw string) int64 {
+		c, err := model.Canonical([]byte(raw))
+		if err != nil {
+			t.Fatalf("Canonical: %v", err)
+		}
+		return int64(len(c))
+	}
+	initialSourceBytes := canonLen(growRaw) + canonLen(`{"name":123}`) + canonLen(`123`) +
+		canonLen(shrinkRaw) + canonLen(mapRaw) + canonLen(cleanRaw) +
+		canonLen(psGrowRaw) + canonLen(psShrinkRaw) + canonLen(psNullDomRaw) + canonLen(psSparseRaw) +
+		canonLen(psDraftRaw) + canonLen(psCorruptRaw) + canonLen(psBadMetaRaw)
+
+	conn := pgtest.Connect(t, config)
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO pips (tenant, name, domain, document) VALUES
+			('grow', $1, 'd1', $2::jsonb),
+			('grow', 'subject.badnum', 'd1', '{"name":123}'::jsonb),
+			('grow', 'subject.badscalar', 'd1', '123'::jsonb),
+			('shrink', $3, 'd2', $4::jsonb),
+			('maponly', $5, 'dMap', $6::jsonb),
+			('clean', 'subject.clean', 'd3', $7::jsonb)`,
+			[]any{growSQLName, growRaw, shrinkSQLName, shrinkRaw, mapSQLName, mapRaw, cleanRaw}},
+		{`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			('t1', $1, 'ACTIVE', 'DEFAULT', 'very_long_sql_domain', $2::jsonb),
+			('t1', $3, 'ACTIVE', 'DEFAULT', NULL, $4::jsonb),
+			('t1', $5, 'ACTIVE', 'DEFAULT', NULL, $6::jsonb),
+			('t1', $7, 'ACTIVE', 'DEFAULT', 'spDom', $8::jsonb),
+			('t1', $9, 'DRAFT', 'DEFAULT', NULL, $10::jsonb),
+			('t1', $11, 'ACTIVE', 'DEFAULT', NULL, $12::jsonb),
+			('t1', $13, 'ACTIVE', 'DEFAULT', NULL, $14::jsonb)`,
+			[]any{psGrowID, psGrowRaw, psShrinkID, psShrinkRaw, psNullDomID, psNullDomRaw, psSparseID, psSparseRaw, psDraftID, psDraftRaw, psCorruptID, psCorruptRaw, psBadMetaID, psBadMetaRaw}},
+		{`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES
+			('grow', 'v3_pips', $1, $2),
+			('shrink', 'v3_pips', $3, $4),
+			('maponly', 'v3_pips', $5, $6),
+			('clean', 'v3_pips', $7, $8)`,
+			[]any{growOldB, growOldC, shrinkOldB, shrinkOldC, mapOldB, mapOldC, cleanOldB, cleanOldC}},
+		{`UPDATE collection_sizes SET item_bytes = $1, item_count = $2 WHERE form = 'v3_pips'`,
+			[]any{growOldB + shrinkOldB + mapOldB + cleanOldB, growOldC + shrinkOldC + mapOldC + cleanOldC}},
+		{`UPDATE collection_sizes SET item_bytes = $1, item_count = 4 WHERE form = 'v3_policySets'`,
+			[]any{psOldV3Total}},
+		{`UPDATE admin_state SET source_bytes = $1, source_elements = 13 WHERE id = 1`,
+			[]any{initialSourceBytes}},
+		{`UPDATE collection_state SET revision = 0, last_modified = '2026-01-01T00:00:00Z'`, nil},
+	} {
+		if _, err := conn.Exec(context.Background(), stmt.q, stmt.args...); err != nil {
+			t.Fatalf("seed %s: %v", stmt.q, err)
+		}
+	}
+
+	// Upgrade by running full Migrations() including reconcile_v3_pips_identity.
+	fence2 := &pgstart.Fence{}
+	if err := pgstart.Run(context.Background(), pgstart.Config{
+		Open:         pgstart.OpenWith(config, fence2, nil),
+		Fence:        fence2,
+		LockKey:      1,
+		LockWait:     10 * time.Second,
+		LockPoll:     50 * time.Millisecond,
+		CheckTimeout: 5 * time.Second,
+		Migrations:   Migrations(),
+	}); err != nil {
+		t.Fatalf("upgrade migrate: %v", err)
+	}
+
+	// Verify persisted pips.document->>'name' updated for valid mismatched rows while corrupt rows stay untouched.
+	for _, tc := range []struct {
+		tenant, name, wantJSONName string
+	}{
+		{"grow", growSQLName, growSQLName},
+		{"shrink", shrinkSQLName, shrinkSQLName},
+		{"maponly", mapSQLName, mapSQLName},
+		{"clean", "subject.clean", "subject.clean"},
+	} {
+		var got string
+		if err := conn.QueryRow(context.Background(),
+			`SELECT document->>'name' FROM pips WHERE tenant = $1 AND name = $2`, tc.tenant, tc.name).Scan(&got); err != nil || got != tc.wantJSONName {
+			t.Errorf("pips(%s, %s) document->>'name' = %q (%v), want %q", tc.tenant, tc.name, got, err, tc.wantJSONName)
+		}
+	}
+	var badNumType, badScalarType string
+	if err := conn.QueryRow(context.Background(),
+		`SELECT jsonb_typeof(document->'name') FROM pips WHERE tenant = 'grow' AND name = 'subject.badnum'`).Scan(&badNumType); err != nil || badNumType != "number" {
+		t.Errorf("corrupt subject.badnum was mutated: typeof(name)=%q (%v), want number", badNumType, err)
+	}
+	if err := conn.QueryRow(context.Background(),
+		`SELECT jsonb_typeof(document) FROM pips WHERE tenant = 'grow' AND name = 'subject.badscalar'`).Scan(&badScalarType); err != nil || badScalarType != "number" {
+		t.Errorf("corrupt subject.badscalar was mutated: typeof=%q (%v), want number", badScalarType, err)
+	}
+
+	// Verify policy_sets.document aligned for valid rows while corrupt policy_sets row stays untouched.
+	var psGrowIDOut, psGrowStatusOut, psGrowDomOut, psDraftStatusOut, psCorruptStatusOut string
+	if err := conn.QueryRow(context.Background(),
+		`SELECT document->>'policySetId', document->>'status', document->>'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psGrowID).Scan(&psGrowIDOut, &psGrowStatusOut, &psGrowDomOut); err != nil ||
+		psGrowIDOut != psGrowID || psGrowStatusOut != "ACTIVE" || psGrowDomOut != "very_long_sql_domain" {
+		t.Errorf("reconciled psGrow = (%q %q %q, err=%v), want (%q ACTIVE very_long_sql_domain)", psGrowIDOut, psGrowStatusOut, psGrowDomOut, err, psGrowID)
+	}
+	if err := conn.QueryRow(context.Background(),
+		`SELECT document->>'status' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psDraftID).Scan(&psDraftStatusOut); err != nil || psDraftStatusOut != "DRAFT" {
+		t.Errorf("reconciled psDraft status = %q (%v), want DRAFT", psDraftStatusOut, err)
+	}
+	if err := conn.QueryRow(context.Background(),
+		`SELECT document->>'status' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psCorruptID).Scan(&psCorruptStatusOut); err != nil || psCorruptStatusOut != "DRAFT" {
+		t.Errorf("corrupt policy_sets row was mutated: status=%q (%v), want DRAFT", psCorruptStatusOut, err)
+	}
+	var psBadMetaDomType string
+	if err := conn.QueryRow(context.Background(),
+		`SELECT jsonb_typeof(document->'domain') FROM policy_sets WHERE tenant = 't1' AND id = $1`, psBadMetaID).Scan(&psBadMetaDomType); err != nil || psBadMetaDomType != "number" {
+		t.Errorf("malformed-metadata policy_sets row was mutated: typeof(domain)=%q (%v), want number", psBadMetaDomType, err)
+	}
+	var psNullDomType, psNullDomVal string
+	if err := conn.QueryRow(context.Background(),
+		`SELECT jsonb_typeof(document->'domain'), document->>'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psNullDomID).Scan(&psNullDomType, &psNullDomVal); err != nil || psNullDomType != "string" || psNullDomVal != "" {
+		t.Errorf("reconciled psNullDom domain = (%q, %q, err=%v), want (string, \"\")", psNullDomType, psNullDomVal, err)
+	}
+
+	// Verify collection_state advanced for both pips and policySets.
+	for _, col := range []string{"pips", "policySets"} {
+		var rev int64
+		var lastMod time.Time
+		if err := conn.QueryRow(context.Background(),
+			`SELECT revision, last_modified FROM collection_state WHERE collection = $1`, col).Scan(&rev, &lastMod); err != nil {
+			t.Fatalf("read collection_state(%s): %v", col, err)
+		}
+		if rev != 1 || !lastMod.After(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("collection_state(%s) = (rev=%d, last_modified=%v), want rev=1 and advanced timestamp", col, rev, lastMod)
+		}
+	}
+
+	newSize := func(tenant, sqlName, domain, raw string) (int64, int64) {
+		t.Helper()
+		items, _, err := model.BuildTenantV3PIPs(tenant, []model.TenantPIPInput{
+			{Name: sqlName, Domain: domain, HasDomain: true, Raw: []byte(raw)},
+		}, true)
+		if err != nil {
+			t.Fatalf("new BuildTenantV3PIPs(%s): %v", tenant, err)
+		}
+		var b int64
+		for _, it := range items {
+			b += int64(len(it))
+		}
+		return b, int64(len(items))
+	}
+	growNewB, growNewC := newSize("grow", growSQLName, "d1", growRaw)
+	shrinkNewB, shrinkNewC := newSize("shrink", shrinkSQLName, "d2", shrinkRaw)
+	mapNewB, mapNewC := newSize("maponly", mapSQLName, "dMap", mapRaw)
+	if growNewB <= growOldB || shrinkNewB >= shrinkOldB || mapOldC != 1 || mapNewC != 1 || mapOldB <= 0 || mapNewB != mapOldB {
+		t.Fatalf("unexpected pip deltas: grow %d->%d, shrink %d->%d, map (%d,%d)->(%d,%d)",
+			growOldB, growNewB, shrinkOldB, shrinkNewB, mapOldB, mapOldC, mapNewB, mapNewC)
+	}
+
+	for _, tc := range []struct {
+		tenant    string
+		wantBytes int64
+		wantCount int64
+	}{
+		{"grow", growNewB, growNewC},
+		{"shrink", shrinkNewB, shrinkNewC},
+		{"maponly", mapNewB, mapNewC},
+		{"clean", cleanOldB, cleanOldC},
+	} {
+		var gotB, gotC int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = $1 AND form = 'v3_pips'`,
+			tc.tenant).Scan(&gotB, &gotC); err != nil {
+			t.Fatalf("read tenant_collection_sizes(%s): %v", tc.tenant, err)
+		}
+		if gotB != tc.wantBytes || gotC != tc.wantCount {
+			t.Errorf("tenant %s counters = (%d, %d), want (%d, %d)", tc.tenant, gotB, gotC, tc.wantBytes, tc.wantCount)
+		}
+	}
+	var totalB, totalC int64
+	if err := conn.QueryRow(context.Background(),
+		`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&totalB, &totalC); err != nil {
+		t.Fatalf("read collection_sizes v3_pips: %v", err)
+	}
+	if totalB != growNewB+shrinkNewB+mapNewB+cleanOldB || totalC != growNewC+shrinkNewC+mapNewC+cleanOldC {
+		t.Errorf("collection_sizes v3_pips = (%d, %d), want (%d, %d)",
+			totalB, totalC, growNewB+shrinkNewB+mapNewB+cleanOldB, growNewC+shrinkNewC+mapNewC+cleanOldC)
+	}
+
+	psGrowNewCanon, _ := model.CanonicalPolicySetWithMetadata([]byte(psGrowRaw), psGrowID, "ACTIVE", "DEFAULT", "very_long_sql_domain", true)
+	psShrinkNewCanon, _ := model.CanonicalPolicySetWithMetadata([]byte(psShrinkRaw), psShrinkID, "ACTIVE", "DEFAULT", "", false)
+	psNullDomNewCanon, _ := model.CanonicalPolicySetWithMetadata([]byte(psNullDomRaw), psNullDomID, "ACTIVE", "DEFAULT", "", false)
+	psSparseNewCanon, _ := model.CanonicalPolicySetWithMetadata([]byte(psSparseRaw), psSparseID, "ACTIVE", "DEFAULT", "spDom", true)
+	psDraftNewCanon, _ := model.CanonicalPolicySetWithMetadata([]byte(psDraftRaw), psDraftID, "DRAFT", "DEFAULT", "", false)
+	psGrowNewV3, _ := model.ExportPolicySetV3Bytes(psGrowNewCanon, tidT1, false)
+	psShrinkNewV3, _ := model.ExportPolicySetV3Bytes(psShrinkNewCanon, tidT1, false)
+	psNullDomNewV3, _ := model.ExportPolicySetV3Bytes(psNullDomNewCanon, tidT1, false)
+	psSparseNewV3, _ := model.ExportPolicySetV3Bytes(psSparseNewCanon, tidT1, false)
+	if len(psGrowNewV3) <= len(psGrowOldV3) || len(psShrinkNewV3) >= len(psShrinkOldV3) {
+		t.Fatalf("expected policy_sets growth and shrink: grow %d->%d, shrink %d->%d",
+			len(psGrowOldV3), len(psGrowNewV3), len(psShrinkOldV3), len(psShrinkNewV3))
+	}
+	var psShrinkDomOut string
+	if err := conn.QueryRow(context.Background(),
+		`SELECT document->>'domain' FROM policy_sets WHERE tenant = 't1' AND id = $1`, psShrinkID).Scan(&psShrinkDomOut); err != nil || psShrinkDomOut != "" {
+		t.Errorf("reconciled psShrink domain = %q (%v), want empty string", psShrinkDomOut, err)
+	}
+	var psColB, psColC int64
+	if err := conn.QueryRow(context.Background(),
+		`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_policySets'`).Scan(&psColB, &psColC); err != nil {
+		t.Fatalf("read collection_sizes v3_policySets: %v", err)
+	}
+	if wantPSB := int64(len(psGrowNewV3) + len(psShrinkNewV3) + len(psNullDomNewV3) + len(psSparseNewV3)); psColB != wantPSB || psColC != 4 {
+		t.Errorf("collection_sizes v3_policySets = (%d, %d), want (%d, 4)", psColB, psColC, wantPSB)
+	}
+
+	growNewCanon, _ := model.CanonicalPIPWithName([]byte(growRaw), growSQLName)
+	shrinkNewCanon, _ := model.CanonicalPIPWithName([]byte(shrinkRaw), shrinkSQLName)
+	mapNewCanon, _ := model.CanonicalPIPWithName([]byte(mapRaw), mapSQLName)
+	wantSourceBytes := int64(len(growNewCanon)) + canonLen(`{"name":123}`) + canonLen(`123`) +
+		int64(len(shrinkNewCanon)) + int64(len(mapNewCanon)) + canonLen(cleanRaw) +
+		int64(len(psGrowNewCanon)) + int64(len(psShrinkNewCanon)) + int64(len(psNullDomNewCanon)) +
+		int64(len(psSparseNewCanon)) + int64(len(psDraftNewCanon)) + canonLen(psCorruptRaw) + canonLen(psBadMetaRaw)
+	var gotSourceBytes int64
+	if err := conn.QueryRow(context.Background(), `SELECT source_bytes FROM admin_state WHERE id = 1`).Scan(&gotSourceBytes); err != nil {
+		t.Fatalf("read admin_state: %v", err)
+	}
+	if gotSourceBytes != wantSourceBytes {
+		t.Errorf("admin_state.source_bytes = %d, want %d", gotSourceBytes, wantSourceBytes)
+	}
+
+	// Re-running the reconciliation migration again changes nothing (including collection_state).
+	beforeRerun := state(t, conn)
+	db := bun.NewDB(stdlib.OpenDB(*config), pgdialect.New())
+	t.Cleanup(func() { _ = db.Close() })
+	migrator := migrate.NewMigrator(db, Migrations())
+	if err := reconcileV3PIPsIdentity.up(context.Background(), migrator, nil); err != nil {
+		t.Fatalf("rerun reconcile_v3_pips_identity: %v", err)
+	}
+	if afterRerun := state(t, conn); afterRerun != beforeRerun {
+		t.Errorf("rerunning reconcile_v3_pips_identity mutated state:\nbefore:\n%s\nafter:\n%s", beforeRerun, afterRerun)
+	}
+
+	// Negative control: reconciling ONLY a non-ACTIVE (DRAFT) policy set must NOT advance
+	// collection_state for policySets (or pips).
+	t.Run("non-ACTIVE policy set reconciliation does not bump collection_state", func(t *testing.T) {
+		cfg2 := pgtest.Database(t)
+		pre2 := migrate.NewMigrations()
+		for _, m := range all[:2] {
+			pre2.Add(migrate.Migration{Name: m.name, Up: m.up})
+		}
+		f := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg2, f, nil), Fence: f, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: pre2,
+		}); err != nil {
+			t.Fatalf("pre2 migrate: %v", err)
+		}
+		c2 := pgtest.Connect(t, cfg2)
+		const draftOnlyID = "20000000-0000-4000-8000-000000000001"
+		if _, err := c2.Exec(context.Background(),
+			`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES
+			 ('t1', $1, 'DRAFT', 'DEFAULT', NULL, '{"policySetId":"`+draftOnlyID+`","name":"D","status":"ACTIVE","type":"DEFAULT","target":"true"}')`,
+			draftOnlyID); err != nil {
+			t.Fatalf("seed draft-only: %v", err)
+		}
+		if _, err := c2.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 5, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		f2 := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg2, f2, nil), Fence: f2, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: Migrations(),
+		}); err != nil {
+			t.Fatalf("upgrade2 migrate: %v", err)
+		}
+		var st string
+		if err := c2.QueryRow(context.Background(),
+			`SELECT document->>'status' FROM policy_sets WHERE tenant = 't1' AND id = $1`, draftOnlyID).Scan(&st); err != nil || st != "DRAFT" {
+			t.Errorf("draft-only document status = %q (%v), want DRAFT", st, err)
+		}
+		for _, col := range []string{"pips", "policySets"} {
+			var rev int64
+			var lastMod time.Time
+			if err := c2.QueryRow(context.Background(),
+				`SELECT revision, last_modified FROM collection_state WHERE collection = $1`, col).Scan(&rev, &lastMod); err != nil {
+				t.Fatalf("read collection_state(%s): %v", col, err)
+			}
+			if rev != 5 || !lastMod.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+				t.Errorf("collection_state(%s) changed on DRAFT-only reconciliation: rev=%d ts=%v", col, rev, lastMod)
+			}
+		}
+	})
+
+	// Negative control: reconciling ONLY a MAPPING PIP whose JSON name differs from its SQL name
+	// updates pips.document and admin_state.source_bytes without advancing collection_state,
+	// because v3_pips merges MAPPING PIPs into subject.permissions without individual names.
+	t.Run("MAPPING-only PIP reconciliation does not bump collection_state", func(t *testing.T) {
+		cfg3 := pgtest.Database(t)
+		pre3 := migrate.NewMigrations()
+		for _, m := range all[:2] {
+			pre3.Add(migrate.Migration{Name: m.name, Up: m.up})
+		}
+		f := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg3, f, nil), Fence: f, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: pre3,
+		}); err != nil {
+			t.Fatalf("pre3 migrate: %v", err)
+		}
+		c3 := pgtest.Connect(t, cfg3)
+		const (
+			mRaw     = `{"domain":"dMap","name":"subject.short_map","pipType":"MAPPING","productMapping":{"R":{"view":["p1"]}}}`
+			mSQLName = "subject.very_long_mapping_sql_name"
+		)
+		mItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{{
+			Name: mSQLName, Domain: "dMap", HasDomain: true, Raw: []byte(mRaw),
+		}}, true)
+		if err != nil || len(mItems) != 1 {
+			t.Fatalf("BuildTenantV3PIPs(map-only) = (%d, %v), want 1 item", len(mItems), err)
+		}
+		mBytes := int64(len(mItems[0]))
+		if _, err := c3.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'dMap', $2::jsonb)`,
+			mSQLName, mRaw); err != nil {
+			t.Fatalf("seed map-only pip: %v", err)
+		}
+		if _, err := c3.Exec(context.Background(),
+			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', $1, 1)`,
+			mBytes); err != nil {
+			t.Fatalf("seed tenant_collection_sizes: %v", err)
+		}
+		if _, err := c3.Exec(context.Background(),
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`,
+			mBytes); err != nil {
+			t.Fatalf("seed collection_sizes: %v", err)
+		}
+		if _, err := c3.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 7, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		f3 := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg3, f3, nil), Fence: f3, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: Migrations(),
+		}); err != nil {
+			t.Fatalf("upgrade3 migrate: %v", err)
+		}
+		var docName string
+		if err := c3.QueryRow(context.Background(),
+			`SELECT document->>'name' FROM pips WHERE tenant = 't1' AND name = $1`, mSQLName).Scan(&docName); err != nil || docName != mSQLName {
+			t.Errorf("map-only document name = %q (%v), want %q", docName, err, mSQLName)
+		}
+		for _, col := range []string{"pips", "policySets"} {
+			var rev int64
+			var lastMod time.Time
+			if err := c3.QueryRow(context.Background(),
+				`SELECT revision, last_modified FROM collection_state WHERE collection = $1`, col).Scan(&rev, &lastMod); err != nil {
+				t.Fatalf("read collection_state(%s): %v", col, err)
+			}
+			if rev != 7 || !lastMod.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+				t.Errorf("collection_state(%s) changed on MAPPING-only reconciliation: rev=%d ts=%v, want rev=7", col, rev, lastMod)
+			}
+		}
+	})
+
+	openPreReconcileDB := func(t *testing.T) (*pgx.ConnConfig, *pgx.Conn) {
+		t.Helper()
+		cfg := pgtest.Database(t)
+		pre := migrate.NewMigrations()
+		for _, m := range all[:2] {
+			pre.Add(migrate.Migration{Name: m.name, Up: m.up})
+		}
+		f := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg, f, nil), Fence: f, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: pre,
+		}); err != nil {
+			t.Fatalf("pre-reconcile migrate: %v", err)
+		}
+		return cfg, pgtest.Connect(t, cfg)
+	}
+	runReconcileMigrations := func(t *testing.T, cfg *pgx.ConnConfig) {
+		t.Helper()
+		f := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open: pgstart.OpenWith(cfg, f, nil), Fence: f, LockKey: 1,
+			LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+			Migrations: Migrations(),
+		}); err != nil {
+			t.Fatalf("reconcile migrate: %v", err)
+		}
+	}
+
+	t.Run("omitted pipType defaults to non-MAPPING and advances collection_state", func(t *testing.T) {
+		cfg, conn := openPreReconcileDB(t)
+		// Same length SQL name vs JSON name so v3 byte delta is 0, isolating check.PipType == nil.
+		const (
+			genRaw     = `{"domain":"dG","name":"subject.old1","url":"http://x"}`
+			genSQLName = "subject.new1"
+		)
+		genItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{{
+			Name: genSQLName, Domain: "dG", HasDomain: true, Raw: []byte(genRaw),
+		}}, true)
+		if err != nil || len(genItems) != 1 {
+			t.Fatalf("BuildTenantV3PIPs(omitted pipType) = (%d, %v), want 1", len(genItems), err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'dG', $2::jsonb)`,
+			genSQLName, genRaw); err != nil {
+			t.Fatalf("seed omitted-pipType pip: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', $1, 1)`,
+			int64(len(genItems[0]))); err != nil {
+			t.Fatalf("seed tenant_collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`,
+			int64(len(genItems[0]))); err != nil {
+			t.Fatalf("seed collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 9, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		runReconcileMigrations(t, cfg)
+		var rev int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev); err != nil || rev != 10 {
+			t.Errorf("collection_state(pips) revision = %d (%v), want 10", rev, err)
+		}
+	})
+
+	t.Run("empty MAPPING with stale tenant_collection_sizes clears row and adjusts collection_sizes", func(t *testing.T) {
+		cfg, conn := openPreReconcileDB(t)
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.empty_sql', 'dE', '{"domain":"dE","name":"subject.empty_old","pipType":"MAPPING"}'::jsonb)`); err != nil {
+			t.Fatalf("seed empty-mapping pip: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', 50, 1)`); err != nil {
+			t.Fatalf("seed stale tenant_collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_sizes SET item_bytes = 50, item_count = 1 WHERE form = 'v3_pips'`); err != nil {
+			t.Fatalf("seed stale collection_sizes: %v", err)
+		}
+		if _, err := conn.Exec(context.Background(),
+			`UPDATE collection_state SET revision = 11, last_modified = '2026-01-01T00:00:00Z'`); err != nil {
+			t.Fatalf("seed collection_state: %v", err)
+		}
+		runReconcileMigrations(t, cfg)
+		var tcsCount int
+		if err := conn.QueryRow(context.Background(),
+			`SELECT count(*) FROM tenant_collection_sizes WHERE tenant = 't1' AND form = 'v3_pips'`).Scan(&tcsCount); err != nil || tcsCount != 0 {
+			t.Errorf("tenant_collection_sizes row count = %d (%v), want 0 (deleted)", tcsCount, err)
+		}
+		var colBytes, colCount int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT item_bytes, item_count FROM collection_sizes WHERE form = 'v3_pips'`).Scan(&colBytes, &colCount); err != nil || colBytes != 0 || colCount != 0 {
+			t.Errorf("collection_sizes(v3_pips) = (%d, %d) (%v), want (0, 0)", colBytes, colCount, err)
+		}
+		var rev int64
+		if err := conn.QueryRow(context.Background(),
+			`SELECT revision FROM collection_state WHERE collection = 'pips'`).Scan(&rev); err != nil || rev != 12 {
+			t.Errorf("collection_state(pips) revision = %d (%v), want 12 (v3 size changed)", rev, err)
+		}
+	})
 }
 
 // The model migration leaves policy_sets and pips empty, and admin_state and

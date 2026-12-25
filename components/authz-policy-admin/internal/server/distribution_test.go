@@ -29,11 +29,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/uptrace/bun"
 
+	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/pgstart"
 	"authz-agent/components/authz-policy-admin/internal/pgtest"
+	"authz-agent/components/authz-policy-admin/internal/schema"
 	"authz-agent/components/authz-policy-admin/internal/validate"
 	"authz-agent/internal/legacyvalue"
 	"authz-agent/internal/policyir"
@@ -1234,34 +1238,34 @@ func TestPIPs_CorruptionTolerantDeletionReconcilesCounters(t *testing.T) {
 	})
 }
 
-func TestCanonicalJSONWithDomain(t *testing.T) {
-	t.Run("preserves 64-bit integer precision in unknown fields and sets domain", func(t *testing.T) {
-		raw := []byte(`{"name":"subject.id","big":9007199254740993}`)
-		got, err := canonicalJSONWithDomain(raw, sql.NullString{String: "billing", Valid: true})
+func TestCanonicalJSONWithIdentity(t *testing.T) {
+	t.Run("preserves 64-bit integer precision in unknown fields and sets domain and name", func(t *testing.T) {
+		raw := []byte(`{"name":"subject.stale","big":9007199254740993}`)
+		got, err := canonicalJSONWithIdentity(raw, "subject.id", sql.NullString{String: "billing", Valid: true})
 		if err != nil {
-			t.Fatalf("canonicalJSONWithDomain = %v", err)
+			t.Fatalf("canonicalJSONWithIdentity = %v", err)
 		}
 		const want = `{"big":9007199254740993,"domain":"billing","name":"subject.id"}`
 		if string(got) != want {
-			t.Errorf("canonicalJSONWithDomain = %s, want %s", got, want)
+			t.Errorf("canonicalJSONWithIdentity = %s, want %s", got, want)
 		}
 	})
 
 	t.Run("deletes stale domain when SQL domain is NULL", func(t *testing.T) {
 		raw := []byte(`{"name":"subject.id","domain":"stale"}`)
-		got, err := canonicalJSONWithDomain(raw, sql.NullString{})
+		got, err := canonicalJSONWithIdentity(raw, "", sql.NullString{})
 		if err != nil {
-			t.Fatalf("canonicalJSONWithDomain = %v", err)
+			t.Fatalf("canonicalJSONWithIdentity = %v", err)
 		}
 		const want = `{"name":"subject.id"}`
 		if string(got) != want {
-			t.Errorf("canonicalJSONWithDomain = %s, want %s", got, want)
+			t.Errorf("canonicalJSONWithIdentity = %s, want %s", got, want)
 		}
 	})
 
 	t.Run("rejects JSON null document without panicking", func(t *testing.T) {
-		if _, err := canonicalJSONWithDomain([]byte(`null`), sql.NullString{String: "billing", Valid: true}); err == nil {
-			t.Fatal("canonicalJSONWithDomain(null) = nil, want error")
+		if _, err := canonicalJSONWithIdentity([]byte(`null`), "subject.id", sql.NullString{String: "billing", Valid: true}); err == nil {
+			t.Fatal("canonicalJSONWithIdentity(null) = nil, want error")
 		}
 	})
 }
@@ -1461,6 +1465,254 @@ func TestResourceFilter_EdgeCases(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestV3PIPsUpgradeReconcilesCountersForOtherTenants(t *testing.T) {
+	runUpgradeCase := func(t *testing.T, sqlName, jsonName string) (*pgx.ConnConfig, int64, int64) {
+		t.Helper()
+		config := migratedDatabase(t)
+		// Roll back the migration marker for reconcile_v3_pips_identity to simulate a pre-upgrade DB.
+		exec(t, config, `DELETE FROM bun_migrations WHERE name = '20261218000001_reconcile_v3_pips_identity'`)
+
+		raw := `{"cacheable":false,"claim":"c","domain":"d1","name":"` + jsonName + `","pipType":"TOKEN","type":"UUID"}`
+		oldItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
+			{Name: jsonName, Domain: "d1", HasDomain: true, Raw: []byte(raw)},
+		}, true)
+		if err != nil {
+			t.Fatalf("old BuildTenantV3PIPs: %v", err)
+		}
+		oldBytes := int64(len(oldItems[0]))
+		execArgs(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', $1, 'd1', $2::jsonb)`, sqlName, raw)
+		execArgs(t, config, `INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count) VALUES ('t1', 'v3_pips', $1, 1)`, oldBytes)
+		execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, oldBytes)
+
+		// Apply upgrade migrations.
+		fence := &pgstart.Fence{}
+		if err := pgstart.Run(context.Background(), pgstart.Config{
+			Open:         pgstart.OpenWith(config, fence, nil),
+			Fence:        fence,
+			LockKey:      1,
+			LockWait:     10 * time.Second,
+			LockPoll:     50 * time.Millisecond,
+			CheckTimeout: 5 * time.Second,
+			Migrations:   schema.Migrations(),
+		}); err != nil {
+			t.Fatalf("upgrade migrate: %v", err)
+		}
+
+		newItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
+			{Name: sqlName, Domain: "d1", HasDomain: true, Raw: []byte(raw)},
+		}, true)
+		if err != nil {
+			t.Fatalf("new BuildTenantV3PIPs: %v", err)
+		}
+
+		// Simulate a rolling-upgrade old replica writing another domain (d1b) of t1 after the
+		// migration ran: the old replica retains d1's persisted document and sizes it with the
+		// old JSON-name projection (leaving Name="" so JSON "name" is not overwritten). Because
+		// the migration reconciled pips.document->>'name' to sqlName, the old replica must compute
+		// the exact same contribution for d1 and not regress collection_sizes.
+		var persistedD1 []byte
+		if err := pgtest.Connect(t, config).QueryRow(context.Background(),
+			`SELECT document::text FROM pips WHERE tenant = 't1' AND name = $1`, sqlName).Scan(&persistedD1); err != nil {
+			t.Fatalf("read persisted d1 PIP after migration: %v", err)
+		}
+		t1OtherRaw := `{"cacheable":false,"claim":"o","domain":"d1b","name":"subject.t1other","pipType":"TOKEN","type":"UUID"}`
+		execArgs(t, config, `INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.t1other', 'd1b', $1::jsonb)`, t1OtherRaw)
+		oldReplicaItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
+			{Name: "", Domain: "d1", HasDomain: true, Raw: persistedD1},
+			{Name: "", Domain: "d1b", HasDomain: true, Raw: []byte(t1OtherRaw)},
+		}, true)
+		if err != nil {
+			t.Fatalf("old-replica BuildTenantV3PIPs: %v", err)
+		}
+		var oldRepBytes int64
+		for _, it := range oldReplicaItems {
+			oldRepBytes += int64(len(it))
+		}
+		t1OtherItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
+			{Name: "subject.t1other", Domain: "d1b", HasDomain: true, Raw: []byte(t1OtherRaw)},
+		}, true)
+		if err != nil {
+			t.Fatalf("t1Other BuildTenantV3PIPs: %v", err)
+		}
+		wantAfterOldRep := int64(len(newItems[0])) + int64(len(t1OtherItems[0]))
+		if oldRepBytes != wantAfterOldRep || len(oldReplicaItems) != 2 {
+			t.Fatalf("old-replica projection after migration = (%d, %d), want (%d, 2)", oldRepBytes, len(oldReplicaItems), wantAfterOldRep)
+		}
+		// Persist the old-replica counter update and then delete d1b back so t1 has just d1,
+		// verifying the old replica cannot drift collection_sizes off the SQL-aligned value.
+		execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = $1, item_count = 2 WHERE tenant = 't1' AND form = 'v3_pips'`, oldRepBytes)
+		execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 2 WHERE form = 'v3_pips'`, oldRepBytes)
+		exec(t, config, `DELETE FROM pips WHERE tenant = 't1' AND domain = 'd1b'`)
+		oldRepBackItems, _, err := model.BuildTenantV3PIPs("t1", []model.TenantPIPInput{
+			{Name: "", Domain: "d1", HasDomain: true, Raw: persistedD1},
+		}, true)
+		if err != nil {
+			t.Fatalf("old-replica restore BuildTenantV3PIPs: %v", err)
+		}
+		oldRepBackBytes := int64(len(oldRepBackItems[0]))
+		execArgs(t, config, `UPDATE tenant_collection_sizes SET item_bytes = $1, item_count = 1 WHERE tenant = 't1' AND form = 'v3_pips'`, oldRepBackBytes)
+		execArgs(t, config, `UPDATE collection_sizes SET item_bytes = $1, item_count = 1 WHERE form = 'v3_pips'`, oldRepBackBytes)
+
+		return config, oldBytes, int64(len(newItems[0]))
+	}
+
+	t2Body := `[{"name":"subject.t2pip","pipType":"TOKEN","claim":"two"}]`
+	t2Canon := `{"cacheable":false,"claim":"two","domain":"d2","name":"subject.t2pip","pipType":"TOKEN","type":"UUID"}`
+	t2Items, _, err := model.BuildTenantV3PIPs("t2", []model.TenantPIPInput{
+		{Name: "subject.t2pip", Domain: "d2", HasDomain: true, Raw: []byte(t2Canon)},
+	}, true)
+	if err != nil {
+		t.Fatalf("t2 BuildTenantV3PIPs: %v", err)
+	}
+	t2ItemBytes := int64(len(t2Items[0]))
+
+	t.Run("growth rejects other tenant write exceeding true v3 size", func(t *testing.T) {
+		config, oldT1, newT1 := runUpgradeCase(t, "subject.very_long_sql_identity_name_after_upgrade", "s")
+		if newT1 <= oldT1 {
+			t.Fatalf("expected growth: old=%d new=%d", oldT1, newT1)
+		}
+		srv := New(poolOn(t, config), discardLog{}, "t2")
+		mux := handlerFor(t, srv.PublicPort())
+
+		// Set MaxCollectionBytes strictly between old-counter projection and true reconciled projection:
+		// without reconciliation this write would wrongly succeed; with reconciliation it must fail LIMIT_EXCEEDED.
+		oldResp := v3ResponseBytes(collectionPIPs, oldT1+t2ItemBytes, 2)
+		trueResp := v3ResponseBytes(collectionPIPs, newT1+t2ItemBytes, 2)
+		srv.st.limits.MaxCollectionBytes = (oldResp + trueResp) / 2
+		refusedWith(t, request(t, mux, http.MethodPut, pipsPath+"d2", t2Body), "LIMIT_EXCEEDED")
+
+		// Raising limit to trueResp allows t2's write and collection_sizes matches GET /access/v3/config/pips exactly.
+		srv.st.limits.MaxCollectionBytes = trueResp
+		if r := request(t, mux, http.MethodPut, pipsPath+"d2", t2Body); r.Code != http.StatusCreated {
+			t.Fatalf("PUT t2 at exact trueResp = %d %s, want 201", r.Code, r.Body)
+		}
+		v3Body := request(t, mux, http.MethodGet, v3PIPsPath, "").Body.Bytes()
+		sz := readDBCollectionSize(t, config, collectionFormV3PIPs)
+		if got := v3ResponseBytes(collectionPIPs, sz.itemBytes, sz.itemCount); got != int64(len(v3Body)) || got != trueResp {
+			t.Errorf("collection_sizes respBytes = %d, v3Body = %d, want %d", got, len(v3Body), trueResp)
+		}
+	})
+
+	t.Run("shrink accepts other tenant write that fits true v3 size", func(t *testing.T) {
+		config, oldT1, newT1 := runUpgradeCase(t, "s", "subject.very_long_stale_json_identity_name_before_upgrade")
+		if newT1 >= oldT1 {
+			t.Fatalf("expected shrink: old=%d new=%d", oldT1, newT1)
+		}
+		srv := New(poolOn(t, config), discardLog{}, "t2")
+		mux := handlerFor(t, srv.PublicPort())
+
+		// Set MaxCollectionBytes strictly between true reconciled projection and stale oversized projection:
+		// without reconciliation this write would be falsely refused; with reconciliation it must succeed.
+		trueResp := v3ResponseBytes(collectionPIPs, newT1+t2ItemBytes, 2)
+		oldResp := v3ResponseBytes(collectionPIPs, oldT1+t2ItemBytes, 2)
+		srv.st.limits.MaxCollectionBytes = (trueResp + oldResp) / 2
+		if r := request(t, mux, http.MethodPut, pipsPath+"d2", t2Body); r.Code != http.StatusCreated {
+			t.Fatalf("PUT t2 after shrink reconciliation = %d %s, want 201", r.Code, r.Body)
+		}
+		v3Body := request(t, mux, http.MethodGet, v3PIPsPath, "").Body.Bytes()
+		sz := readDBCollectionSize(t, config, collectionFormV3PIPs)
+		if got := v3ResponseBytes(collectionPIPs, sz.itemBytes, sz.itemCount); got != int64(len(v3Body)) || got != trueResp {
+			t.Errorf("collection_sizes respBytes = %d, v3Body = %d, want %d", got, len(v3Body), trueResp)
+		}
+	})
+}
+
+func TestMigrationReconcile_InvalidatesPrewarmedV3Caches(t *testing.T) {
+	config := migratedDatabase(t)
+	exec(t, config, `DELETE FROM bun_migrations WHERE name = '20261218000001_reconcile_v3_pips_identity'`)
+
+	// Seed same-length mismatched identities in both pips (subject.real vs subject.old1) and
+	// ACTIVE policy_sets (sqlID vs staleID) so byte counts stay identical while distributed identity changes.
+	const (
+		sqlID   = "70000000-0000-4000-8000-000000000001"
+		staleID = "70000000-0000-4000-8000-000000000002"
+	)
+	execArgs(t, config,
+		`INSERT INTO pips (tenant, name, domain, document) VALUES ('t1', 'subject.real', 'd1', '{"cacheable":false,"claim":"c","domain":"d1","name":"subject.old1","pipType":"TOKEN","type":"UUID"}'::jsonb)`)
+	execArgs(t, config,
+		`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('t1', $1, 'ACTIVE', 'DEFAULT', NULL, $2::jsonb)`,
+		sqlID, `{"combiningAlgorithm":"DENY_UNLESS_PERMIT","domain":"","name":"S","policySetId":"`+staleID+`","status":"ACTIVE","target":"true","type":"DEFAULT"}`)
+	exec(t, config, `UPDATE collection_state SET revision = 0, last_modified = '2026-01-01T00:00:00Z'`)
+
+	srv := New(poolOn(t, config), discardLog{}, "t1")
+	mux := handlerFor(t, srv.PublicPort())
+
+	// Seed simulated pre-upgrade stale snapshots at snapRev=0 into both caches (representing an
+	// already-running older replica during a rolling upgrade) and attach rebuild counters.
+	oldStamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	staleHash := strings.Repeat("0", 64)
+	stalePIPsBody, _ := v3Envelope("pips", staleHash, oldStamp, []byte(`[{"name":"subject.old1"}]`))
+	staleSetsBody, _ := v3Envelope("policySets", staleHash, oldStamp, []byte(`[{"policySetId":"`+staleID+`"}]`))
+	var pipRebuilds, setRebuilds atomic.Int32
+	srv.pipsCache.mu.Lock()
+	srv.pipsCache.hasSnap = true
+	srv.pipsCache.snapRev = 0
+	srv.pipsCache.snap = &pipsSnapshot{allBody: stalePIPsBody}
+	srv.pipsCache.onRebuild = func() { pipRebuilds.Add(1) }
+	srv.pipsCache.mu.Unlock()
+
+	srv.policySetsCache.mu.Lock()
+	srv.policySetsCache.hasSnap = true
+	srv.policySetsCache.snapRev = 0
+	srv.policySetsCache.snap = &policySetsSnapshot{lastModified: oldStamp, hash: staleHash, allBody: staleSetsBody}
+	srv.policySetsCache.onRebuild = func() { setRebuilds.Add(1) }
+	srv.policySetsCache.mu.Unlock()
+
+	// Confirm the prewarmed caches serve the stale rev=0 snapshots before migration runs.
+	if got := request(t, mux, http.MethodGet, v3PIPsPath, "").Body.String(); !strings.Contains(got, `"subject.old1"`) {
+		t.Fatalf("prewarmed pips cache did not return stale snapshot: %s", got)
+	}
+	if got := request(t, mux, http.MethodGet, v3PolicySetsPath, "").Body.String(); !strings.Contains(got, staleID) {
+		t.Fatalf("prewarmed policySets cache did not return stale snapshot: %s", got)
+	}
+	if pipRebuilds.Load() != 0 || setRebuilds.Load() != 0 {
+		t.Fatalf("unexpected rebuild before migration: pips=%d sets=%d", pipRebuilds.Load(), setRebuilds.Load())
+	}
+
+	// Run upgrade migrations: collection_state advances, invalidating both prewarmed caches.
+	fence := &pgstart.Fence{}
+	if err := pgstart.Run(context.Background(), pgstart.Config{
+		Open: pgstart.OpenWith(config, fence, nil), Fence: fence, LockKey: 1,
+		LockWait: 10 * time.Second, LockPoll: 50 * time.Millisecond, CheckTimeout: 5 * time.Second,
+		Migrations: schema.Migrations(),
+	}); err != nil {
+		t.Fatalf("upgrade migrate: %v", err)
+	}
+
+	afterPIPs := v3(t, mux, v3PIPsPath)
+	afterSets := v3(t, mux, v3PolicySetsPath)
+	if pipRebuilds.Load() != 1 || setRebuilds.Load() != 1 {
+		t.Errorf("cache rebuild counts after migration = (pips=%d, sets=%d), want (1, 1)", pipRebuilds.Load(), setRebuilds.Load())
+	}
+	if !strings.Contains(string(afterPIPs.PIPs), `"name":"subject.real"`) || afterPIPs.Hash == staleHash || afterPIPs.LastModificationTimestamp == oldStamp.Format(v3TimestampLayout) {
+		t.Errorf("v3 pips after migration = %+v, want reconciled subject.real, new hash, and advanced timestamp", afterPIPs)
+	}
+	if !strings.Contains(string(afterSets.PolicySets), `"policySetId":"`+sqlID+`"`) || afterSets.Hash == staleHash || afterSets.LastModificationTimestamp == oldStamp.Format(v3TimestampLayout) {
+		t.Errorf("v3 policySets after migration = %+v, want reconciled %s, new hash, and advanced timestamp", afterSets, sqlID)
+	}
+}
+
+func TestV3PolicySets_RejectsMalformedNumericMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		doc  string
+	}{
+		{"numeric domain", `{"policySetId":"71000000-0000-4000-8000-000000000001","name":"Bad","type":"DEFAULT","status":"ACTIVE","domain":123,"combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}`},
+		{"numeric policySetId", `{"policySetId":123,"name":"Bad","type":"DEFAULT","status":"ACTIVE","combiningAlgorithm":"DENY_UNLESS_PERMIT","target":"true"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := migratedDatabase(t)
+			mux := serverOn(t, config, discardLog{})
+			execArgs(t, config,
+				`INSERT INTO policy_sets (tenant, id, status, type, domain, document) VALUES ('acme', '71000000-0000-4000-8000-000000000001', 'ACTIVE', 'DEFAULT', NULL, $1::jsonb)`,
+				tc.doc)
+			if r := request(t, mux, http.MethodGet, v3PolicySetsPath, ""); r.Code != http.StatusInternalServerError {
+				t.Errorf("GET v3 policySets with %s = %d %s, want 500", tc.name, r.Code, r.Body)
+			}
+		})
+	}
 }
 
 func TestV3Distribution_SnapshotHeaderAndFilteredLimits(t *testing.T) {

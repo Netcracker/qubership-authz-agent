@@ -24,15 +24,24 @@ import (
 )
 
 const (
-	typeDefault = "DEFAULT"
+	typeDefault    = "DEFAULT"
+	statusDraft    = "DRAFT"
+	statusInactive = "INACTIVE"
+	statusArchived = "ARCHIVED"
 )
 
 var (
 	validSetTypes = []string{typeDefault, typeSimplified}
-	validStatuses = []string{"ACTIVE", "INACTIVE", "DRAFT", "ARCHIVED"}
+	validStatuses = []string{statusActive, statusInactive, statusDraft, statusArchived}
 	validAlgs     = []string{"DENY_UNLESS_PERMIT", "PERMIT_UNLESS_DENY", "DENY_OVERRIDES", "PERMIT_OVERRIDES"}
 	validRuleType = []string{ruleTypeDefault, ruleTypeFrontend}
 	validEffects  = []string{"ALLOW", "DENY", "NOT_APPLICABLE", "USE_FILTER_CONDITION"}
+	statusRank    = map[string]int{
+		statusDraft:    0,
+		statusInactive: 1,
+		statusActive:   2,
+		statusArchived: 3,
+	}
 )
 
 // ReadPolicySets reads the body of POST /access/v1/config/import: a JSON array
@@ -137,8 +146,12 @@ func emitNodeErrors(e *recordErrors, pathPrefix string, out *[]Error) {
 		if pathPrefix != "" {
 			text = pathPrefix + "." + text
 		}
-		if e.element == "" {
-			text = fmt.Sprintf("record %d: %s", e.record, text)
+		if e.element == "" && e.record >= 0 {
+			if e.prefix != "" {
+				text = fmt.Sprintf("%s[%d]: %s", e.prefix, e.record, text)
+			} else {
+				text = fmt.Sprintf("record %d: %s", e.record, text)
+			}
 		}
 		*out = append(*out, Error{Code: FormatInvalid, Element: e.element, Record: e.record, Text: text})
 	}
@@ -520,70 +533,132 @@ func cloneUnknown(m map[string]json.RawMessage) map[string]json.RawMessage {
 }
 
 // ExcisePolicySets returns a deep copy of root with every nested policy set
-// (depth >= 2) whose PolicySetID is in ids removed, together with the excised
-// subtrees in document order. It never mutates root and never excises root
-// itself. When no nested policy set matches ids, it returns the zero
-// PolicySet{} and a nil slice.
+// (depth >= 2) whose PolicySetID matches an ID in ids (case-insensitively)
+// removed, together with the excised subtrees in document order. It never
+// mutates root and never excises root itself. When no nested policy set
+// matches ids, it returns the zero PolicySet{} and a nil slice.
 func ExcisePolicySets(root *PolicySet, ids map[string]bool) (updated PolicySet, excised []PolicySet) {
-	if !hasNestedID(root.PolicySets, ids) {
+	if len(root.PolicySets) == 0 || len(ids) == 0 {
+		return PolicySet{}, nil
+	}
+	lowerIDs := make(map[string]bool, len(ids))
+	for id, ok := range ids {
+		if ok {
+			lowerIDs[strings.ToLower(id)] = true
+		}
+	}
+	return ExcisePolicySetsLower(root, lowerIDs)
+}
+
+// ExcisedPolicySet is a nested policy set removed from an enclosing root by
+// [ExcisePolicySetsLowerWithAncestors], paired with the policySetIds of its
+// enclosing ancestors, outermost first.
+type ExcisedPolicySet struct {
+	Ancestors []string
+	Set       PolicySet
+}
+
+// ExcisePolicySetsLower behaves like [ExcisePolicySets] when every key in
+// lowerIDs is already lowercased, avoiding per-root map normalization when
+// scanning many stored roots against one set of incoming IDs.
+func ExcisePolicySetsLower(root *PolicySet, lowerIDs map[string]bool) (updated PolicySet, excised []PolicySet) {
+	upd, withAnc := ExcisePolicySetsLowerWithAncestors(root, lowerIDs)
+	if len(withAnc) == 0 {
+		return PolicySet{}, nil
+	}
+	excised = make([]PolicySet, len(withAnc))
+	for i := range withAnc {
+		excised[i] = withAnc[i].Set
+	}
+	return upd, excised
+}
+
+// ExcisePolicySetsLowerWithAncestors behaves like [ExcisePolicySetsLower] and
+// records the original enclosing ancestor policySetIds (outermost first) for
+// each excised subtree.
+func ExcisePolicySetsLowerWithAncestors(root *PolicySet, lowerIDs map[string]bool) (updated PolicySet, excised []ExcisedPolicySet) {
+	if len(root.PolicySets) == 0 || len(lowerIDs) == 0 {
+		return PolicySet{}, nil
+	}
+	if !hasNestedID(root.PolicySets, lowerIDs) {
 		return PolicySet{}, nil
 	}
 	updated = ClonePolicySet(root)
-	updated.PolicySets, excised = exciseList(updated.PolicySets, ids)
+	updated.PolicySets, excised = exciseListWithAncestors(updated.PolicySets, []string{updated.PolicySetID}, lowerIDs)
 	return updated, excised
 }
 
-func hasNestedID(list []PolicySet, ids map[string]bool) bool {
+func hasNestedID(list []PolicySet, lowerIDs map[string]bool) bool {
 	for i := range list {
-		if ids[list[i].PolicySetID] || hasNestedID(list[i].PolicySets, ids) {
+		if lowerIDs[strings.ToLower(list[i].PolicySetID)] || hasNestedID(list[i].PolicySets, lowerIDs) {
 			return true
 		}
 	}
 	return false
 }
 
-func exciseList(list []PolicySet, ids map[string]bool) (kept []PolicySet, excised []PolicySet) {
+func exciseListWithAncestors(list []PolicySet, ancestors []string, lowerIDs map[string]bool) (kept []PolicySet, excised []ExcisedPolicySet) {
 	if list == nil {
 		return nil, nil
 	}
 	kept = make([]PolicySet, 0, len(list))
 	for i := range list {
-		if ids[list[i].PolicySetID] {
-			excised = append(excised, list[i])
+		if lowerIDs[strings.ToLower(list[i].PolicySetID)] {
+			excised = append(excised, ExcisedPolicySet{
+				Ancestors: slices.Clone(ancestors),
+				Set:       list[i],
+			})
 			continue
 		}
-		var subExcised []PolicySet
-		list[i].PolicySets, subExcised = exciseList(list[i].PolicySets, ids)
+		childAnc := append(slices.Clip(ancestors), list[i].PolicySetID)
+		var subExcised []ExcisedPolicySet
+		list[i].PolicySets, subExcised = exciseListWithAncestors(list[i].PolicySets, childAnc, lowerIDs)
 		excised = append(excised, subExcised...)
 		kept = append(kept, list[i])
 	}
 	return kept, excised
 }
 
-// CollectSetStatuses returns a map from policySetId to status for every policy
-// set in sets at any depth. Where an ID appears more than once, the first
-// occurrence in document order wins.
+// CollectSetStatuses returns a map from lowercased policySetId to status for
+// every policy set in sets at any depth. Top-level roots take precedence over
+// nested sets sharing the same ID; within each level, the first occurrence in
+// document order wins.
 func CollectSetStatuses(sets []PolicySet) map[string]string {
-	out := map[string]string{}
+	out := make(map[string]string, len(sets))
+	for i := range sets {
+		k := strings.ToLower(sets[i].PolicySetID)
+		if _, seen := out[k]; !seen {
+			out[k] = sets[i].Status
+		}
+	}
 	walk(sets, func(o occurrence) {
 		if o.kind != kindSet {
 			return
 		}
-		if _, seen := out[o.id]; !seen {
-			out[o.id] = o.set.Status
+		k := strings.ToLower(o.id)
+		if _, seen := out[k]; !seen {
+			out[k] = o.set.Status
 		}
 	})
 	return out
 }
 
 // ResolveImportStatuses fills every empty Status in sets (at any depth) from
-// storedStatuses[policySetId] when present and non-empty, or ACTIVE otherwise.
+// storedStatuses (matched case-insensitively by policySetId) when present and
+// non-empty, or ACTIVE otherwise.
 func ResolveImportStatuses(sets []PolicySet, storedStatuses map[string]string) {
+	lowerStatuses := make(map[string]string, len(storedStatuses))
+	for id, st := range storedStatuses {
+		k := strings.ToLower(id)
+		if _, exists := lowerStatuses[k]; !exists {
+			lowerStatuses[k] = st
+		}
+	}
 	walk(sets, func(o occurrence) {
 		if o.kind != kindSet || o.set.Status != "" {
 			return
 		}
-		if st, ok := storedStatuses[o.id]; ok && st != "" {
+		if st, ok := lowerStatuses[strings.ToLower(o.id)]; ok && st != "" {
 			o.set.Status = st
 		} else {
 			o.set.Status = statusActive
@@ -597,13 +672,13 @@ func ResolveImportStatuses(sets []PolicySet, storedStatuses map[string]string) {
 // incoming, indirectly by replacing or promoting one of its strict ancestors
 // (whose policySetId appears at top level of incoming), or indirectly by
 // promoting one of its strict descendants out of it (whose policySetId appears
-// at top level of incoming). Each colliding stored policySetId is reported
-// once.
+// at top level of incoming). IDs are compared case-insensitively, and each
+// colliding stored policySetId is reported once.
 func FindStoredSimplifiedSetIDs(incoming, stored []PolicySet) []Error {
 	simplifiedIDs := map[string]bool{}
 	walk(stored, func(o occurrence) {
 		if o.kind == kindSet && o.set.Type == typeSimplified {
-			simplifiedIDs[o.id] = true
+			simplifiedIDs[strings.ToLower(o.id)] = true
 		}
 	})
 	if len(simplifiedIDs) == 0 {
@@ -612,10 +687,11 @@ func FindStoredSimplifiedSetIDs(incoming, stored []PolicySet) []Error {
 	var errs []Error
 	reported := map[string]bool{}
 	addErr := func(id string) {
-		if reported[id] {
+		lower := strings.ToLower(id)
+		if reported[lower] {
 			return
 		}
-		reported[id] = true
+		reported[lower] = true
 		errs = append(errs, Error{
 			Code:    DuplicateElement,
 			Element: id,
@@ -624,17 +700,17 @@ func FindStoredSimplifiedSetIDs(incoming, stored []PolicySet) []Error {
 		})
 	}
 	walk(incoming, func(o occurrence) {
-		if o.kind == kindSet && simplifiedIDs[o.id] {
+		if o.kind == kindSet && simplifiedIDs[strings.ToLower(o.id)] {
 			addErr(o.id)
 		}
 	})
 	incomingRootIDs := make(map[string]bool, len(incoming))
 	for i := range incoming {
-		incomingRootIDs[incoming[i].PolicySetID] = true
+		incomingRootIDs[strings.ToLower(incoming[i].PolicySetID)] = true
 	}
 	var walkStored func(n *PolicySet, ancestorReplaced bool) bool
 	walkStored = func(n *PolicySet, ancestorReplaced bool) bool {
-		isRootMatch := incomingRootIDs[n.PolicySetID]
+		isRootMatch := incomingRootIDs[strings.ToLower(n.PolicySetID)]
 		childAncestorReplaced := ancestorReplaced || isRootMatch
 		descendantPromoted := false
 		for i := range n.PolicySets {
@@ -651,4 +727,307 @@ func FindStoredSimplifiedSetIDs(incoming, stored []PolicySet) []Error {
 		walkStored(&stored[i], false)
 	}
 	return errs
+}
+
+// ReadPolicySetObject reads the body of POST /access/v1/policySets or POST
+// /access/v1/policySets/{id}: a single policy-set JSON object without child
+// policies or child policy sets. It returns the policy set or every format
+// error it finds, never both.
+//
+// Member lookup, whitespace normalization, and defaults match [ReadPolicySets],
+// except that:
+//   - status defaults to ACTIVE when absent or null;
+//   - type SIMPLIFIED is refused;
+//   - non-empty domain must satisfy [ValidDomain] verbatim;
+//   - non-empty policies or policySets arrays are refused without decoding
+//     their elements; empty arrays [] are preserved while absent or null leaves
+//     the slice nil.
+func ReadPolicySetObject(body []byte) (PolicySet, []Error) {
+	members, errs := readObject(body)
+	if len(errs) > 0 {
+		return PolicySet{}, errs
+	}
+	elem := importIDElement(members, "policySetId")
+	e := recordErrors{record: -1, element: elem}
+	usedIDs := map[string]bool{}
+
+	var s PolicySet
+	s.PolicySetID = readOptionalUUID(members, "policySetId", &e, usedIDs)
+	if name, ok := member(members, "name", &e, asString); ok {
+		s.Name = normalizeWhitespace(name)
+	}
+	s.Type = readEnumOrDefault(members, "type", typeDefault, validSetTypes, &e)
+	if s.Type == typeSimplified {
+		e.add("a SIMPLIFIED policy set is changed only through domainPolicies")
+	}
+	if domain, ok := member(members, "domain", &e, asString); ok && domain != "" {
+		if !ValidDomain(domain) {
+			e.add("domain must be 1 to %d bytes of UTF-8 with no control characters or slashes, and not \".\" or \"..\"", MaxDomainBytes)
+		} else {
+			s.Domain = domain
+		}
+	}
+	s.Component = normalizeStringPtr(pointer(members, "component", &e, asString))
+	s.Status = readEnumOrDefault(members, "status", statusActive, validStatuses, &e)
+	s.Target = readExprOrDefaultTrue(members, "target", &e)
+	s.CombiningAlgorithm = readEnumOrDefault(members, "combiningAlgorithm", denyUnlessPermit, validAlgs, &e)
+	s.ExternalID = normalizeStringPtr(pointer(members, "externalId", &e, asString))
+	s.Description = normalizeStringPtr(pointer(members, "description", &e, asString))
+	s.Deprecated = pointer(members, "deprecated", &e, asBool)
+
+	if iterRaw, ok := members["iterate"]; ok && !isNull(iterRaw) {
+		s.Iterate = readIterate(iterRaw, &e)
+	}
+
+	childErrAdded := false
+	checkEmptyChildArray := func(key string) bool {
+		raw, ok := members[key]
+		if !ok || isNull(raw) {
+			return false
+		}
+		i := skipJSONSpace(raw, 0)
+		if i >= len(raw) || raw[i] != '[' {
+			e.add("%s must be a JSON array", key)
+			return false
+		}
+		i = skipJSONSpace(raw, i+1)
+		if i < len(raw) && raw[i] == ']' {
+			return true
+		}
+		if !childErrAdded {
+			childErrAdded = true
+			e.add("policy set must not contain child entities")
+		}
+		return false
+	}
+	if checkEmptyChildArray("policies") {
+		s.Policies = []Policy{}
+	}
+	if checkEmptyChildArray("policySets") {
+		s.PolicySets = []PolicySet{}
+	}
+
+	if len(e.texts) > 0 {
+		return PolicySet{}, e.errors()
+	}
+	return s, nil
+}
+
+// PolicySetPatch holds the mutable fields of a policy set updated by PATCH
+// /access/v1/policySets/{id} or its lifecycle endpoints. An empty field leaves
+// the existing value unchanged.
+type PolicySetPatch struct {
+	Name               string
+	Status             string
+	Target             string
+	CombiningAlgorithm string
+}
+
+// ReadPolicySetPatch reads the body of PATCH /access/v1/policySets/{id}.
+// Whole-body errors (invalid UTF-8, invalid JSON, excessive nesting, or a
+// non-object body) are anonymous with Record -1. Field-level errors attribute
+// targetID as their element.
+func ReadPolicySetPatch(body []byte, targetID string) (PolicySetPatch, []Error) {
+	members, errs := readObject(body)
+	if len(errs) > 0 {
+		return PolicySetPatch{}, errs
+	}
+	e := recordErrors{record: -1, element: targetID}
+	var p PolicySetPatch
+	if name, ok := member(members, "name", &e, asString); ok {
+		if norm := normalizeWhitespace(name); norm != "" {
+			p.Name = norm
+		}
+	}
+	if tgt, ok := member(members, "target", &e, asString); ok {
+		norm := normalizeWhitespace(tgt)
+		if strings.TrimSpace(norm) == "" {
+			e.add("target must not be blank")
+		} else {
+			p.Target = norm
+		}
+	}
+	p.Status = readEnumOrDefault(members, "status", "", validStatuses, &e)
+	p.CombiningAlgorithm = readEnumOrDefault(members, "combiningAlgorithm", "", validAlgs, &e)
+	if len(e.texts) > 0 {
+		return PolicySetPatch{}, e.errors()
+	}
+	return p, nil
+}
+
+// ValidateStatusTransition checks whether target may transition from
+// target.Status to newStatus along the lifecycle DRAFT <-> INACTIVE <-> ACTIVE
+// <-> ARCHIVED. A same-status transition is valid. Moving from DRAFT to
+// INACTIVE additionally requires at least one direct policy in target.Policies
+// holding at least one rule.
+func ValidateStatusTransition(target *PolicySet, newStatus string) *Error {
+	oldRank, okOld := statusRank[target.Status]
+	newRank, okNew := statusRank[newStatus]
+	if !okOld || !okNew {
+		return &Error{
+			Code:    FormatInvalid,
+			Element: target.PolicySetID,
+			Record:  -1,
+			Text:    fmt.Sprintf("can't change policy set status from %q to %q", target.Status, newStatus),
+		}
+	}
+	diff := oldRank - newRank
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 1 {
+		return &Error{
+			Code:    FormatInvalid,
+			Element: target.PolicySetID,
+			Record:  -1,
+			Text:    fmt.Sprintf("can't change policy set status from %q to %q", target.Status, newStatus),
+		}
+	}
+	if target.Status == statusDraft && newStatus == statusInactive {
+		if len(target.Policies) == 0 {
+			return &Error{
+				Code:    FormatInvalid,
+				Element: target.PolicySetID,
+				Record:  -1,
+				Text:    "can't change policy set status: there are no policies",
+			}
+		}
+		hasRule := false
+		for i := range target.Policies {
+			if len(target.Policies[i].Rules) > 0 {
+				hasRule = true
+				break
+			}
+		}
+		if !hasRule {
+			return &Error{
+				Code:    FormatInvalid,
+				Element: target.PolicySetID,
+				Record:  -1,
+				Text:    "can't change policy set status: policies contain no rules",
+			}
+		}
+	}
+	return nil
+}
+
+// FindPolicySet returns a deep copy of the policy set with id in sets
+// (compared case-insensitively), searching top-level roots before nested
+// policy sets.
+func FindPolicySet(sets []PolicySet, id string) (PolicySet, bool) {
+	for i := range sets {
+		if strings.EqualFold(sets[i].PolicySetID, id) {
+			return ClonePolicySet(&sets[i]), true
+		}
+	}
+	for i := range sets {
+		if nested := findNestedPolicySet(sets[i].PolicySets, id); nested != nil {
+			return ClonePolicySet(nested), true
+		}
+	}
+	return PolicySet{}, false
+}
+
+func findNestedPolicySet(sets []PolicySet, id string) *PolicySet {
+	for i := range sets {
+		if strings.EqualFold(sets[i].PolicySetID, id) {
+			return &sets[i]
+		}
+		if nested := findNestedPolicySet(sets[i].PolicySets, id); nested != nil {
+			return nested
+		}
+	}
+	return nil
+}
+
+// locatePolicySetPath finds targetID inside root (case-insensitively),
+// returning the matched node, the index path from root.PolicySets, and whether
+// the node or any of its ancestors has type SIMPLIFIED.
+func locatePolicySetPath(root *PolicySet, targetID string) (target *PolicySet, path []int, simplified bool, found bool) {
+	var walkFind func(n *PolicySet, ancSimplified bool, curPath []int) (*PolicySet, []int, bool, bool)
+	walkFind = func(n *PolicySet, ancSimplified bool, curPath []int) (*PolicySet, []int, bool, bool) {
+		isSimp := ancSimplified || n.Type == typeSimplified
+		if strings.EqualFold(n.PolicySetID, targetID) {
+			return n, slices.Clone(curPath), isSimp, true
+		}
+		for i := range n.PolicySets {
+			if t, p, s, ok := walkFind(&n.PolicySets[i], isSimp, append(curPath, i)); ok {
+				return t, p, s, true
+			}
+		}
+		return nil, nil, false, false
+	}
+	return walkFind(root, false, nil)
+}
+
+func policySetAtPath(root *PolicySet, path []int) *PolicySet {
+	cur := root
+	for _, idx := range path {
+		cur = &cur.PolicySets[idx]
+	}
+	return cur
+}
+
+// AppendChildPolicySet appends a deep copy of child to the policy set with
+// parentID inside root (compared case-insensitively) and returns a deep-cloned
+// updated root without mutating root. When parentID or any of its ancestors
+// has type SIMPLIFIED, it returns parentSimplified = true and leaves root
+// untouched.
+func AppendChildPolicySet(root *PolicySet, parentID string, child PolicySet) (updated PolicySet, parentSimplified bool, found bool) {
+	_, path, isSimp, ok := locatePolicySetPath(root, parentID)
+	if !ok {
+		return PolicySet{}, false, false
+	}
+	if isSimp {
+		return PolicySet{}, true, true
+	}
+	updated = ClonePolicySet(root)
+	parent := policySetAtPath(&updated, path)
+	parent.PolicySets = append(parent.PolicySets, ClonePolicySet(&child))
+	return updated, false, true
+}
+
+// ApplyPolicySetPatch applies patch to the policy set with targetID inside
+// root (compared case-insensitively) without mutating root. When targetID or
+// any of its ancestors has type SIMPLIFIED, it returns isSimplified = true.
+// When patch.Status violates [ValidateStatusTransition], it returns
+// transitionErr. When patch changes no field on the target, it returns
+// changed = false and a deep copy of the unchanged target without cloning root.
+func ApplyPolicySetPatch(root *PolicySet, targetID string, patch PolicySetPatch) (
+	updatedRoot PolicySet, updatedTarget PolicySet, changed bool, isSimplified bool, transitionErr *Error, found bool) {
+	target, path, isSimp, ok := locatePolicySetPath(root, targetID)
+	if !ok {
+		return PolicySet{}, PolicySet{}, false, false, nil, false
+	}
+	if isSimp {
+		return PolicySet{}, PolicySet{}, false, true, nil, true
+	}
+	if patch.Status != "" {
+		if err := ValidateStatusTransition(target, patch.Status); err != nil {
+			return PolicySet{}, PolicySet{}, false, false, err, true
+		}
+	}
+	nameChanged := patch.Name != "" && patch.Name != target.Name
+	statusChanged := patch.Status != "" && patch.Status != target.Status
+	targetChanged := patch.Target != "" && (target.Target == nil || patch.Target != *target.Target)
+	algChanged := patch.CombiningAlgorithm != "" && patch.CombiningAlgorithm != target.CombiningAlgorithm
+	if !nameChanged && !statusChanged && !targetChanged && !algChanged {
+		return PolicySet{}, ClonePolicySet(target), false, false, nil, true
+	}
+	updatedRoot = ClonePolicySet(root)
+	dst := policySetAtPath(&updatedRoot, path)
+	if patch.Name != "" {
+		dst.Name = patch.Name
+	}
+	if patch.Status != "" {
+		dst.Status = patch.Status
+	}
+	if patch.Target != "" {
+		t := patch.Target
+		dst.Target = &t
+	}
+	if patch.CombiningAlgorithm != "" {
+		dst.CombiningAlgorithm = patch.CombiningAlgorithm
+	}
+	return updatedRoot, ClonePolicySet(dst), true, false, nil, true
 }

@@ -89,6 +89,105 @@ func Restore(domain string, sets []PolicySet, frontendOnly bool) (records []Reco
 	return records, skipped
 }
 
+// allDomainsRestoreCandidateOverhead is the fixed byte charge per candidate
+// rule inspected by [RestoreAllDomains] against its work budget.
+const allDomainsRestoreCandidateOverhead = 128
+
+// RestoreAllDomains returns the simplified policies held in every SIMPLIFIED
+// policy set of sets at any depth and in any status, matching domainFilter
+// when non-empty (or every SIMPLIFIED set, including domainless ones, when
+// domainFilter is empty).
+//
+// Uppercase migrated rule UUIDs are normalized to lowercase before restoration
+// so they are exported rather than silently skipped. When maxWorkBytes is
+// positive, each candidate rule charges its field byte lengths plus
+// [allDomainsRestoreCandidateOverhead] before restoration; exceeding
+// maxWorkBytes stops immediately and returns exceeded = true.
+func RestoreAllDomains(sets []PolicySet, domainFilter string, maxWorkBytes int64) (records []AllDomainsPolicy, skipped []string, exceeded bool) {
+	var workBytes int64
+	var walk func(list []PolicySet) bool
+	walk = func(list []PolicySet) bool {
+		for i := range list {
+			s := &list[i]
+			if s.Type == typeSimplified && (domainFilter == "" || s.Domain == domainFilter) {
+				for j := range s.Policies {
+					p := &s.Policies[j]
+					for k := range p.Rules {
+						r := &p.Rules[k]
+						if maxWorkBytes > 0 {
+							workBytes += candidateRestoreCost(s, p, r)
+							if workBytes > maxWorkBytes {
+								exceeded = true
+								return false
+							}
+						}
+						ruleCopy := *r
+						if lower := strings.ToLower(ruleCopy.RuleID); uuidForm.MatchString(lower) {
+							ruleCopy.RuleID = lower
+						}
+						if rec, ok := restore(s.Domain, s, p, &ruleCopy); ok {
+							roles := rec.Roles
+							if roles == nil {
+								roles = []string{}
+							}
+							accounts := rec.ServiceAccounts
+							if accounts == nil {
+								accounts = []string{}
+							}
+							records = append(records, AllDomainsPolicy{
+								Domain:                s.Domain,
+								Component:             rec.Component,
+								Reason:                rec.Reason,
+								ResourceType:          rec.ResourceType,
+								Operation:             rec.Operation,
+								Condition:             rec.Condition,
+								RSQLPredicate:         rec.RSQLPredicate,
+								Roles:                 roles,
+								ApplicableForFrontend: rec.ApplicableForFrontend != nil && *rec.ApplicableForFrontend,
+								ID:                    *rec.ID,
+								AllowM2MAccess:        rec.AllowM2MAccess != nil && *rec.AllowM2MAccess,
+								ServiceAccounts:       accounts,
+								Predicates:            rec.Predicates,
+							})
+						} else {
+							skipped = append(skipped, r.RuleID)
+						}
+					}
+				}
+			}
+			if !walk(s.PolicySets) {
+				return false
+			}
+		}
+		return true
+	}
+	if !walk(sets) {
+		return nil, nil, true
+	}
+	return records, skipped, false
+}
+
+func candidateRestoreCost(s *PolicySet, p *Policy, r *Rule) int64 {
+	return int64(len(s.Domain) +
+		strPtrLen(s.Component) +
+		strPtrLen(s.Target) +
+		strPtrLen(p.Target) +
+		strPtrLen(r.Target) +
+		strPtrLen(r.Condition) +
+		strPtrLen(r.Name) +
+		strPtrLen(r.RSQLPredicate) +
+		strPtrLen(r.MongoDBPredicate) +
+		len(r.RuleID) +
+		allDomainsRestoreCandidateOverhead)
+}
+
+func strPtrLen(p *string) int {
+	if p == nil {
+		return 0
+	}
+	return len(*p)
+}
+
 // restore returns the record of rule r of policy p of set s, and reports
 // whether PUT domainPolicies would store that record as r.
 func restore(domain string, s *PolicySet, p *Policy, r *Rule) (Record, bool) {

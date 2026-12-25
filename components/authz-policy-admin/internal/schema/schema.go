@@ -17,10 +17,18 @@
 package schema
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/migrate"
+
+	"authz-agent/components/authz-policy-admin/internal/model"
+	"authz-agent/components/authz-policy-admin/internal/roleform"
 )
 
 // stubTables creates the tables of the stub store: stub_domain_documents
@@ -110,16 +118,357 @@ var modelTables = migration{
 	},
 }
 
+// reconcileV3PIPsIdentity aligns persisted JSON root metadata with SQL
+// identity columns for both pips (JSON "name") and policy_sets (JSON
+// "policySetId", "status", "type", and "domain") on decodable rows,
+// reconciles admin_state.source_bytes, tenant_collection_sizes, and
+// collection_sizes so cross-tenant MaxCollectionBytes enforcement and rolling
+// upgrades with older replicas agree on the exact v3 projection, and advances
+// collection_state.revision and collection_state.last_modified for a
+// distributed collection when its v3 output changes (non-MAPPING PIP document
+// or v3_pips size change for 'pips'; ACTIVE policy_sets document change for
+// 'policySets'). Running it again on already-reconciled rows changes nothing.
+var reconcileV3PIPsIdentity = migration{
+	name: "20261218000001_reconcile_v3_pips_identity",
+	fn:   reconcileV3PIPsIdentityTx,
+}
+
+func reconcileV3PIPsIdentityTx(ctx context.Context, tx bun.Tx) error {
+	var lockID int
+	if err := tx.Tx.QueryRowContext(ctx, `SELECT id FROM admin_state WHERE id = 1 FOR UPDATE`).Scan(&lockID); err != nil {
+		return fmt.Errorf("locking admin_state: %w", err)
+	}
+
+	var sourceBytesDelta int64
+	pipSourceDelta, pipsChanged, err := reconcilePIPIdentities(ctx, tx.Tx)
+	if err != nil {
+		return err
+	}
+	sourceBytesDelta += pipSourceDelta
+
+	psSourceDelta, setsChanged, err := reconcilePolicySetIdentities(ctx, tx.Tx)
+	if err != nil {
+		return err
+	}
+	sourceBytesDelta += psSourceDelta
+
+	if sourceBytesDelta != 0 {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE admin_state SET source_bytes = source_bytes + $1 WHERE id = 1`,
+			sourceBytesDelta,
+		); err != nil {
+			return fmt.Errorf("updating admin_state source_bytes: %w", err)
+		}
+	}
+	if pipsChanged {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE collection_state SET revision = revision + 1, last_modified = clock_timestamp() WHERE collection = 'pips'`,
+		); err != nil {
+			return fmt.Errorf("advancing collection_state for pips: %w", err)
+		}
+	}
+	if setsChanged {
+		if _, err := tx.Tx.ExecContext(ctx,
+			`UPDATE collection_state SET revision = revision + 1, last_modified = clock_timestamp() WHERE collection = 'policySets'`,
+		); err != nil {
+			return fmt.Errorf("advancing collection_state for policySets: %w", err)
+		}
+	}
+	return nil
+}
+
+func reconcilePIPIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error) {
+	tenantRows, err := tx.QueryContext(ctx, `SELECT tenant FROM pips
+		WHERE jsonb_typeof(document) = 'object'
+		  AND name <> ''
+		  AND (NOT (document ? 'name')
+		       OR jsonb_typeof(document->'name') <> 'string'
+		       OR document->>'name' <> name)
+		GROUP BY tenant
+		ORDER BY tenant COLLATE "C"`)
+	if err != nil {
+		return 0, false, fmt.Errorf("finding tenants with mismatched PIP names: %w", err)
+	}
+	var tenants []string
+	for tenantRows.Next() {
+		var tenant string
+		if err := tenantRows.Scan(&tenant); err != nil {
+			_ = tenantRows.Close()
+			return 0, false, fmt.Errorf("scanning affected tenant: %w", err)
+		}
+		tenants = append(tenants, tenant)
+	}
+	if err := tenantRows.Err(); err != nil {
+		_ = tenantRows.Close()
+		return 0, false, fmt.Errorf("reading affected tenants: %w", err)
+	}
+	if err := tenantRows.Close(); err != nil {
+		return 0, false, fmt.Errorf("closing affected tenants: %w", err)
+	}
+	if len(tenants) == 0 {
+		return 0, false, nil
+	}
+
+	var sourceBytesDelta, deltaBytes, deltaCount int64
+	var anyNonMappingUpdated bool
+	for _, tenant := range tenants {
+		var beforeBytes, beforeCount int64
+		err := tx.QueryRowContext(ctx,
+			`SELECT item_bytes, item_count FROM tenant_collection_sizes WHERE tenant = $1 AND form = 'v3_pips'`,
+			tenant,
+		).Scan(&beforeBytes, &beforeCount)
+		if errors.Is(err, sql.ErrNoRows) {
+			beforeBytes, beforeCount = 0, 0
+			err = nil
+		}
+		if err != nil {
+			return 0, false, fmt.Errorf("reading tenant_collection_sizes for %q: %w", tenant, err)
+		}
+
+		pipRows, err := tx.QueryContext(ctx,
+			`SELECT name, domain, document::text FROM pips WHERE tenant = $1 ORDER BY name COLLATE "C"`,
+			tenant,
+		)
+		if err != nil {
+			return 0, false, fmt.Errorf("reading PIP declarations for %q: %w", tenant, err)
+		}
+		var inputs []model.TenantPIPInput
+		for pipRows.Next() {
+			var name string
+			var domain sql.NullString
+			var raw []byte
+			if err := pipRows.Scan(&name, &domain, &raw); err != nil {
+				_ = pipRows.Close()
+				return 0, false, fmt.Errorf("scanning PIP declaration for %q: %w", tenant, err)
+			}
+			inputs = append(inputs, model.TenantPIPInput{
+				Name:      name,
+				Domain:    domain.String,
+				HasDomain: domain.Valid,
+				Raw:       raw,
+			})
+		}
+		if err := pipRows.Err(); err != nil {
+			_ = pipRows.Close()
+			return 0, false, fmt.Errorf("reading PIP declarations for %q: %w", tenant, err)
+		}
+		if err := pipRows.Close(); err != nil {
+			return 0, false, fmt.Errorf("closing PIP declarations for %q: %w", tenant, err)
+		}
+
+		for i := range inputs {
+			inp := &inputs[i]
+			if inp.Name == "" {
+				continue
+			}
+			var check model.PIP
+			if json.Unmarshal(inp.Raw, &check) != nil {
+				continue
+			}
+			if check.Name == inp.Name {
+				continue
+			}
+			oldCanon, err := model.Canonical(inp.Raw)
+			if err != nil {
+				continue
+			}
+			newCanon, err := model.CanonicalPIPWithName(inp.Raw, inp.Name)
+			if err != nil {
+				continue
+			}
+			if bytes.Equal(newCanon, oldCanon) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE pips SET document = $3::jsonb WHERE tenant = $1 AND name = $2`,
+				tenant, inp.Name, string(newCanon),
+			); err != nil {
+				return 0, false, fmt.Errorf("updating PIP document %q for %q: %w", inp.Name, tenant, err)
+			}
+			if check.PipType == nil || *check.PipType != "MAPPING" {
+				anyNonMappingUpdated = true
+			}
+			oldSz, err := model.MeasurementBytes(oldCanon)
+			if err != nil {
+				return 0, false, fmt.Errorf("measuring pre-reconcile PIP %q: %w", inp.Name, err)
+			}
+			newSz, err := model.MeasurementBytes(newCanon)
+			if err != nil {
+				return 0, false, fmt.Errorf("measuring reconciled PIP %q: %w", inp.Name, err)
+			}
+			sourceBytesDelta += newSz - oldSz
+			inp.Raw = newCanon
+		}
+
+		items, _, err := model.BuildTenantV3PIPs(tenant, inputs, true)
+		if err != nil {
+			return 0, false, fmt.Errorf("sizing v3 PIPs for %q: %w", tenant, err)
+		}
+		var afterBytes int64
+		for _, item := range items {
+			afterBytes += int64(len(item))
+		}
+		afterCount := int64(len(items))
+		if afterBytes == beforeBytes && afterCount == beforeCount {
+			continue
+		}
+		if afterBytes == 0 && afterCount == 0 {
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM tenant_collection_sizes WHERE tenant = $1 AND form = 'v3_pips'`,
+				tenant,
+			); err != nil {
+				return 0, false, fmt.Errorf("clearing tenant_collection_sizes for %q: %w", tenant, err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO tenant_collection_sizes (tenant, form, item_bytes, item_count)
+				 VALUES ($1, 'v3_pips', $2, $3)
+				 ON CONFLICT (tenant, form) DO UPDATE
+				 SET item_bytes = EXCLUDED.item_bytes, item_count = EXCLUDED.item_count`,
+				tenant, afterBytes, afterCount,
+			); err != nil {
+				return 0, false, fmt.Errorf("updating tenant_collection_sizes for %q: %w", tenant, err)
+			}
+		}
+		deltaBytes += afterBytes - beforeBytes
+		deltaCount += afterCount - beforeCount
+	}
+	if deltaBytes != 0 || deltaCount != 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE collection_sizes SET item_bytes = item_bytes + $1, item_count = item_count + $2 WHERE form = 'v3_pips'`,
+			deltaBytes, deltaCount,
+		); err != nil {
+			return 0, false, fmt.Errorf("updating collection_sizes for v3_pips: %w", err)
+		}
+	}
+	return sourceBytesDelta, anyNonMappingUpdated || deltaBytes != 0 || deltaCount != 0, nil
+}
+
+func reconcilePolicySetIdentities(ctx context.Context, tx *sql.Tx) (int64, bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets
+		WHERE jsonb_typeof(document) = 'object'
+		  AND (NOT (document ? 'policySetId') OR jsonb_typeof(document->'policySetId') <> 'string' OR lower(document->>'policySetId') <> id::text
+		       OR NOT (document ? 'status') OR jsonb_typeof(document->'status') <> 'string' OR document->>'status' <> status
+		       OR NOT (document ? 'type') OR jsonb_typeof(document->'type') <> 'string' OR document->>'type' <> type
+		       OR (domain IS NOT NULL AND (NOT (document ? 'domain') OR jsonb_typeof(document->'domain') <> 'string' OR document->>'domain' <> domain))
+		       OR (domain IS NULL AND document ? 'domain' AND (jsonb_typeof(document->'domain') <> 'string' OR document->>'domain' <> '')))
+		ORDER BY tenant COLLATE "C", id`)
+	if err != nil {
+		return 0, false, fmt.Errorf("finding policy sets with mismatched root metadata: %w", err)
+	}
+	type psRow struct {
+		tenant string
+		id     string
+		status string
+		typ    string
+		domain sql.NullString
+		raw    []byte
+	}
+	var affected []psRow
+	for rows.Next() {
+		var r psRow
+		if err := rows.Scan(&r.tenant, &r.id, &r.status, &r.typ, &r.domain, &r.raw); err != nil {
+			_ = rows.Close()
+			return 0, false, fmt.Errorf("scanning affected policy set: %w", err)
+		}
+		affected = append(affected, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, false, fmt.Errorf("reading affected policy sets: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, false, fmt.Errorf("closing affected policy sets: %w", err)
+	}
+	if len(affected) == 0 {
+		return 0, false, nil
+	}
+
+	var sourceBytesDelta, v3BytesDelta int64
+	var activeChanged bool
+	tenantJSONCache := make(map[string]json.RawMessage)
+	for _, r := range affected {
+		var check model.PolicySet
+		if json.Unmarshal(r.raw, &check) != nil {
+			continue
+		}
+		oldCanon, err := model.Canonical(r.raw)
+		if err != nil {
+			continue
+		}
+		newCanon, err := model.CanonicalPolicySetWithMetadata(r.raw, r.id, r.status, r.typ, r.domain.String, r.domain.Valid)
+		if err != nil {
+			continue
+		}
+		if bytes.Equal(newCanon, oldCanon) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE policy_sets SET document = $3::jsonb WHERE tenant = $1 AND id = $2`,
+			r.tenant, r.id, string(newCanon),
+		); err != nil {
+			return 0, false, fmt.Errorf("updating policy set document %s for %q: %w", r.id, r.tenant, err)
+		}
+		oldSz, err := model.MeasurementBytes(oldCanon)
+		if err != nil {
+			return 0, false, fmt.Errorf("measuring pre-reconcile policy set %s: %w", r.id, err)
+		}
+		newSz, err := model.MeasurementBytes(newCanon)
+		if err != nil {
+			return 0, false, fmt.Errorf("measuring reconciled policy set %s: %w", r.id, err)
+		}
+		sourceBytesDelta += newSz - oldSz
+		if r.status == "ACTIVE" {
+			activeChanged = true
+			tid, ok := tenantJSONCache[r.tenant]
+			if !ok {
+				tid, err = model.TenantJSON(r.tenant)
+				if err != nil {
+					return 0, false, fmt.Errorf("encoding tenant %q: %w", r.tenant, err)
+				}
+				tenantJSONCache[r.tenant] = tid
+			}
+			oldV3, err := model.ExportPolicySetV3Bytes(oldCanon, tid, false)
+			if errors.Is(err, roleform.ErrNoRoleForm) {
+				v3BytesDelta += int64(len(newCanon)) - int64(len(oldCanon))
+				continue
+			}
+			if err != nil {
+				return 0, false, fmt.Errorf("sizing pre-reconcile policy set %s: %w", r.id, err)
+			}
+			newV3, err := model.ExportPolicySetV3Bytes(newCanon, tid, false)
+			if errors.Is(err, roleform.ErrNoRoleForm) {
+				v3BytesDelta += int64(len(newCanon)) - int64(len(oldCanon))
+				continue
+			}
+			if err != nil {
+				return 0, false, fmt.Errorf("sizing reconciled policy set %s: %w", r.id, err)
+			}
+			v3BytesDelta += int64(len(newV3)) - int64(len(oldV3))
+		}
+	}
+	if v3BytesDelta != 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE collection_sizes SET item_bytes = item_bytes + $1 WHERE form = 'v3_policySets'`,
+			v3BytesDelta,
+		); err != nil {
+			return 0, false, fmt.Errorf("updating collection_sizes for v3_policySets: %w", err)
+		}
+	}
+	return sourceBytesDelta, activeChanged, nil
+}
+
 // all lists the migrations in the order they apply.
-var all = []migration{stubTables, modelTables}
+var all = []migration{stubTables, modelTables, reconcileV3PIPsIdentity}
 
 // migration is one migration: its name, which the migrator records once the
-// migration has committed, and its statements. Each statement can run again
-// on a schema it has already changed and leaves the schema and the data as
-// they were.
+// migration has committed, its statements, and an optional Go step run in the
+// same transaction. Each migration can run again on a schema it has already
+// changed and leaves the schema and the data as they were.
 type migration struct {
 	name       string
 	statements []string
+	fn         func(ctx context.Context, tx bun.Tx) error
 }
 
 // Migrations returns the migrations of the schema. Each runs its statements in
@@ -139,6 +488,9 @@ func (m migration) up(ctx context.Context, migrator *migrate.Migrator, _ *migrat
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
 			}
+		}
+		if m.fn != nil {
+			return m.fn(ctx, tx)
 		}
 		return nil
 	})

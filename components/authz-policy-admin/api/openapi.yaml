@@ -5,11 +5,11 @@ info:
   description: |
     HTTP contract of the public port of authz-policy-admin: port 18090 by
     default, set by `AUTHZ_POLICY_ADMIN_PORT`. It carries the
-    simplified-policy API, which takes the policies and PIPs of a domain of
-    one tenant, the policy-set API, which imports, exports, clears, and
-    deletes policy sets of one tenant, the PIP API, which imports, exports,
-    replaces, and deletes PIP declarations of one tenant, the v3 config API,
-    which authz-agent pulls, and the default tenant.
+    simplified-policy API (per-domain policies and PIPs as well as
+    multi-domain `allDomains` export and replacement), the policy-set API
+    (import, export, clear, CRUD, and status lifecycle transitions), the PIP
+    API (import, export, replaceAll, and delete), the v3 config API that
+    authz-agent pulls, and the default tenant.
 
     A second port, 8181, serves the probes (`/health`, `/ready`) and the
     metrics (`/prometheus`). It is not part of this contract.
@@ -294,6 +294,104 @@ paths:
           description: The domain has no PIP declaration. No body.
         '500':
           $ref: '#/components/responses/InternalError'
+  /access/v1/simplifiedPolicies/allDomains:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: getAllDomains
+      tags: [simplified]
+      summary: Export simplified policies and PIPs across all domains or one domain.
+      description: |
+        Returns simplified policies restored from every `SIMPLIFIED` policy set
+        of the tenant (at any depth and in any status, excluding `DEFAULT` sets)
+        together with domain-scoped PIP declarations (excluding domainless and
+        whitespace-only-domain PIPs) from one consistent snapshot. When the
+        optional `domain` query parameter is omitted, every domain is exported
+        (preserving domainless `SIMPLIFIED` policy sets with `domain` omitted);
+        when `domain` is provided, only policies and PIPs of that domain are
+        returned. A blank or invalid `domain` query parameter answers 400 with
+        an empty `errors` array.
+
+        Empty sections are omitted, so a tenant with no matching policies or
+        PIPs answers `{}`. To protect service memory on pathological stored
+        configurations, the operation enforces a 24 MiB (25165824 bytes)
+        candidate-restoration work budget (charging each inspected candidate
+        rule even when skipped, which can fail with 500 even if all rules would
+        be skipped) and a 24 MiB (25165824 bytes) encoded response-size budget;
+        exceeding either answers 500.
+      parameters:
+        - name: domain
+          in: query
+          required: false
+          description: |
+            Optional domain filter. When present, must not be blank and must
+            satisfy the rules of `DomainName`; otherwise answers 400 with an
+            empty `errors` array.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The simplified policies and PIP declarations (`{}` when none).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AllDomainsConfiguration'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: putAllDomains
+      tags: [simplified]
+      summary: Atomically replace simplified policies and PIPs for listed domains.
+      description: |
+        Replaces `ACTIVE` top-level `SIMPLIFIED` policy sets for every domain
+        listed in `domainPolicies` and replaces PIP declarations for every
+        domain listed in `domainPIPs` in one atomic transaction. Domains listed
+        in only one array leave the other kind untouched; `DEFAULT` policy
+        sets, non-`ACTIVE` `SIMPLIFIED` sets, untouched domains, and domainless
+        PIPs are preserved. Absent, `null`, or blank `domain` values on entries
+        in either array default to `"default"`.
+
+        The request must contain at least one entry in `domainPolicies` or
+        `domainPIPs` and at most 50000 combined entries across both arrays
+        (exceeding 50000 answers 400 `LIMIT_EXCEEDED`, enforced before
+        deduplication or R17 removal).
+
+        When an incoming PIP declaration shares its `name` with a PIP stored in
+        a domain not listed in `domainPIPs` (or without a domain), the
+        transaction rolls back and answers 409 Conflict with an `Error` body
+        carrying both the PIP conflicts and any independent validation,
+        duplicate, or limit errors.
+
+        A write whose every change across both `domainPolicies` and
+        `domainPIPs` only removes elements is not refused by reader,
+        policy-to-PIP reference, semantic, stored-duplicate, expression, depth,
+        tenant-size, or installation limits; request-format rules, duplicate
+        IDs or names within the request body, broken inter-PIP dependencies on
+        remaining declarations, and growth of a distribution response past
+        24 MiB still apply. A write that leaves stored values unchanged bumps
+        neither collection revision.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/AllDomainsConfiguration'
+      responses:
+        '200':
+          description: The simplified configuration is stored. No body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /access/v1/config/import:
     parameters:
       - $ref: '#/components/parameters/TenantID'
@@ -417,11 +515,156 @@ paths:
           $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
+  /access/v1/policySets:
+    parameters:
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    post:
+      operationId: createPolicySet
+      tags: [policy-sets]
+      summary: Create a top-level policy set.
+      description: |
+        Creates a new top-level `DEFAULT` policy set without child `policies`
+        or child `policySets`. Absent or `null` `status` defaults to `ACTIVE`;
+        explicit `DRAFT`, `INACTIVE`, `ACTIVE`, or `ARCHIVED` is stored as
+        sent. Absent, `null`, or blank `policySetId` receives a random
+        lowercase UUID v4. Non-empty `domain` must satisfy `DomainName`
+        verbatim. `type: SIMPLIFIED` and non-empty `policies` or `policySets`
+        arrays are refused with 400 `FORMAT_INVALID`.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/NewPolicySet'
+      responses:
+        '200':
+          description: The created policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /access/v1/policySets/{id}:
     parameters:
       - $ref: '#/components/parameters/PolicySetID'
       - $ref: '#/components/parameters/TenantID'
       - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: getPolicySet
+      tags: [policy-sets]
+      summary: Fetch a policy set by ID.
+      description: |
+        Returns the policy set with `id` (matched case-insensitively as a UUID,
+        searching top-level rows before nested policy sets) in the tenant,
+        without `tenantId` and without role conversion, and without mutating
+        stored state.
+      responses:
+        '200':
+          description: The policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: patchPolicySet
+      tags: [policy-sets]
+      summary: Update mutable fields or status of a policy set.
+      description: |
+        Updates `name`, `status`, `target`, and/or `combiningAlgorithm` on the
+        policy set with `id` (top-level or nested, searching top-level rows
+        before nested policy sets). Absent or `null` fields and `"name": ""`
+        leave the stored value unchanged; `"target": ""` or whitespace-only is
+        refused with 400 `FORMAT_INVALID`. Modifying a `SIMPLIFIED` policy set
+        (or a descendant of one) is refused with 400 `FORMAT_INVALID`.
+
+        Status changes follow the lifecycle `DRAFT <-> INACTIVE <-> ACTIVE <->
+        ARCHIVED`, with `DRAFT -> INACTIVE` requiring at least one direct
+        policy holding at least one rule. A patch that changes no field is a
+        no-op and bumps no revision. A status-only change on a top-level policy
+        set to a non-`ACTIVE` status qualifies for the ADR-0112 R17
+        deactivation exemption; status changes on nested policy sets do not.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/PolicySetPatch'
+      responses:
+        '200':
+          description: The updated policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createChildPolicySet
+      tags: [policy-sets]
+      summary: Create a child policy set under a parent policy set.
+      description: |
+        Appends a new child `DEFAULT` policy set (without child `policies` or
+        child `policySets`) under parent `id` (top-level or nested, searching
+        top-level rows before nested policy sets). A non-UUID `id` answers 404;
+        a valid UUID absent from the tenant answers 400 with an empty `errors`
+        array; a `SIMPLIFIED` parent or ancestor answers 400 `FORMAT_INVALID`.
+
+        A body over 10 MiB (10485760 bytes) answers 413, and a body with a
+        `Content-Encoding` other than `identity` or a `Content-Type` other
+        than `application/json` answers 415.
+      requestBody:
+        $ref: '#/components/requestBodies/NewPolicySet'
+      responses:
+        '200':
+          description: The created child policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: The path `id` is not a UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       operationId: deletePolicySet
       tags: [policy-sets]
@@ -442,6 +685,147 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/policySets/{id}/activate:
+    parameters:
+      - $ref: '#/components/parameters/PolicySetID'
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    patch:
+      operationId: activatePolicySet
+      tags: [policy-sets]
+      summary: Transition a policy set to ACTIVE.
+      description: |
+        Transitions the policy set with `id` (top-level or nested) to `ACTIVE`
+        from `INACTIVE`, `ARCHIVED`, or `ACTIVE` (no-op). Requires no request
+        body and no `Content-Type` header. Validated against reader, PIP,
+        duplicate, and size limits when transitioning to `ACTIVE`.
+      responses:
+        '200':
+          description: The updated policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedContentEncoding'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/policySets/{id}/deactivate:
+    parameters:
+      - $ref: '#/components/parameters/PolicySetID'
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    patch:
+      operationId: deactivatePolicySet
+      tags: [policy-sets]
+      summary: Transition a policy set to INACTIVE.
+      description: |
+        Transitions the policy set with `id` (top-level or nested) to
+        `INACTIVE` from `DRAFT` (requires at least one direct policy holding at
+        least one rule), `ACTIVE`, or `INACTIVE` (no-op). Requires no request
+        body and no `Content-Type` header. Qualifies for the ADR-0112 R17
+        deactivation exemption.
+      responses:
+        '200':
+          description: The updated policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedContentEncoding'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/policySets/{id}/draft:
+    parameters:
+      - $ref: '#/components/parameters/PolicySetID'
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    patch:
+      operationId: draftPolicySet
+      tags: [policy-sets]
+      summary: Transition a policy set to DRAFT.
+      description: |
+        Transitions the policy set with `id` (top-level or nested) to `DRAFT`
+        from `INACTIVE` or `DRAFT` (no-op). Requires no request body and no
+        `Content-Type` header. Qualifies for the ADR-0112 R17 deactivation
+        exemption.
+      responses:
+        '200':
+          description: The updated policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedContentEncoding'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /access/v1/policySets/{id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/PolicySetID'
+      - $ref: '#/components/parameters/TenantID'
+      - $ref: '#/components/parameters/Tenant'
+    patch:
+      operationId: archivePolicySet
+      tags: [policy-sets]
+      summary: Transition a policy set to ARCHIVED.
+      description: |
+        Transitions the policy set with `id` (top-level or nested) to
+        `ARCHIVED` from `ACTIVE` or `ARCHIVED` (no-op). Requires no request
+        body and no `Content-Type` header. Qualifies for the ADR-0112 R17
+        deactivation exemption.
+      responses:
+        '200':
+          description: The updated policy set, as stored without `tenantId`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoredPolicySet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No policy set with this ID exists in the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedContentEncoding'
         '500':
           $ref: '#/components/responses/InternalError'
   /access/v1/pip/import:
@@ -757,8 +1141,12 @@ components:
       in: path
       required: true
       description: |
-        The UUID of the policy set to delete, matched case-insensitively. Any
-        value that is not a stored UUID in the tenant answers 404.
+        The UUID of the target or parent policy set, matched
+        case-insensitively (searching top-level rows before nested policy
+        sets). Any value that is not a UUID answers 404. A valid UUID absent
+        from the tenant answers 400 with an empty `errors` array on `POST
+        /access/v1/policySets/{id}` (parent lookup) and 404 on `GET`, `PATCH`,
+        and `DELETE`.
       schema:
         type: string
     PIPName:
@@ -815,18 +1203,50 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/UploadedPolicySet'
+    NewPolicySet:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NewPolicySet'
+    PolicySetPatch:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PolicySetPatch'
+    AllDomainsConfiguration:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UploadedAllDomainsConfiguration'
   responses:
     BadRequest:
       description: |
-        The domain name is outside `DomainName`, the tenant is outside
-        `tenant_id`, or, on a write with a body (`PUT` or `POST` with a JSON
-        body), the body is refused. `errors` holds every error reported for the
-        write. An error that concerns a policy set, a policy, a rule, or a PIP
-        declaration names its ID or its name in `element`. A record-level error
-        without `element` starts its text with `record <i>: `, the index of the
-        record in the body; whole-body errors and tenant or installation
-        `LIMIT_EXCEEDED` errors carry neither `element` nor a `record <i>: `
-        prefix.
+        The domain name is outside `DomainName`, the `domain` query parameter
+        on `GET /access/v1/simplifiedPolicies/allDomains` is blank or outside
+        `DomainName` (`errors: []`), the parent UUID on `POST
+        /access/v1/policySets/{id}` does not exist in the tenant (`errors: []`),
+        the tenant is outside `tenant_id`, or, on a write (`PUT`, `POST`, or
+        `PATCH`), the request or transition is refused. `errors` holds every
+        error reported for the write. An error that concerns a policy set, a
+        policy, a rule, or a PIP declaration names its ID or its name in
+        `element`. A record-level error without `element` starts its text with
+        `record <i>: ` (or `domainPolicies[<i>]: ` / `domainPIPs[<i>]: ` on
+        `allDomains`); whole-body errors and tenant or installation
+        `LIMIT_EXCEEDED` errors carry neither `element` nor a record prefix.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: |
+        A PIP declaration in `PUT /access/v1/simplifiedPolicies/allDomains`
+        shares its `name` with a PIP stored outside the domains listed in
+        `domainPIPs` (or without a domain). `errors` carries every conflicting
+        PIP name along with any independent validation, duplicate, or limit
+        errors found for the write.
       content:
         application/json:
           schema:
@@ -1009,10 +1429,15 @@ components:
       description: |
         A PIP declaration as a `PUT` or `POST` PIP write sends it, under the
         strict type, whitespace, string, and number rules of `UploadedPolicy`
-        (except `domain` on `/access/v1/pip/{import,replaceAll}`, which is kept
-        verbatim without whitespace normalization). `name` is required: 1 to
-        256 characters with no control character. A member name matches only in
-        its case; a member of another name is dropped.
+        (except `domain` on `/access/v1/pip/{import,replaceAll}` and
+        `/access/v1/simplifiedPolicies/allDomains`, which is validated verbatim
+        without whitespace normalization). `name` is required: 1 to 256
+        characters with no control character. An explicit blank `pipType`
+        (`""` or whitespace-only) is unconditionally refused with 400
+        `FORMAT_INVALID` during request-format reading (even on removal-only
+        writes under ADR-0112 R17), whereas absent or `null` `pipType` defaults
+        to `GENERAL`. A member name matches only in its case; a member of
+        another name is dropped.
 
         Before storage, the service normalizes each declaration: absent or
         `null` `pipType` defaults to `GENERAL`; absent or `null` `type`
@@ -1084,6 +1509,9 @@ components:
             domain of the path. On `/access/v1/pip/import` and
             `/access/v1/pip/replaceAll`, optional: absent, `null`, or `""`
             stores a domainless PIP declaration; a non-empty value must satisfy
+            `DomainName` verbatim without whitespace normalization. On
+            `/access/v1/simplifiedPolicies/allDomains`, absent, `null`, or
+            blank defaults to `"default"`; a non-blank value must satisfy
             `DomainName` verbatim without whitespace normalization.
         description: { type: string, nullable: true }
         deprecated: { type: boolean, nullable: true }
@@ -1120,14 +1548,119 @@ components:
       description: |
         A domain-scoped PIP declaration as stored: the known members after the
         defaults, normalization, and whitespace replacement of `UploadedPIP`
-        (without remaining `null` members), the domain of the path, and any
-        members unknown to this release that the stored declaration of the same
-        name held.
+        (without remaining `null` members), its domain, and any members unknown
+        to this release that the stored declaration of the same name held.
       additionalProperties: true
       required: [name, domain]
       properties:
         name: { type: string }
         domain: { type: string }
+    UploadedDomainPolicy:
+      type: object
+      description: |
+        One entry of `domainPolicies` in `PUT
+        /access/v1/simplifiedPolicies/allDomains`. Follows every rule of
+        `UploadedPolicy` plus an optional nullable `domain` member (absent,
+        `null`, or blank defaults to `"default"`; non-blank values must satisfy
+        `DomainName` verbatim without whitespace normalization).
+      additionalProperties: true
+      required: [resourceType, operation]
+      properties:
+        domain: { type: string, nullable: true }
+        component: { type: string }
+        resourceType: { type: string }
+        operation: { type: string }
+        roles:
+          type: array
+          nullable: true
+          items: { type: string }
+        serviceAccounts:
+          type: array
+          nullable: true
+          items: { type: string }
+        allowM2MAccess: { type: boolean, nullable: true }
+        condition: { type: string, nullable: true }
+        rsqlPredicate: { type: string, nullable: true }
+        predicates:
+          type: object
+          nullable: true
+          properties:
+            mongodbPredicate: { type: string }
+        reason: { type: string, nullable: true }
+        applicableForFrontend: { type: boolean, nullable: true }
+        id: { type: string, nullable: true }
+    UploadedAllDomainsConfiguration:
+      type: object
+      description: |
+        Request body of `PUT /access/v1/simplifiedPolicies/allDomains`. Must
+        hold at least one entry across `domainPolicies` and `domainPIPs` and at
+        most 50000 combined entries (exceeding 50000 answers 400
+        `LIMIT_EXCEEDED`, enforced before deduplication or R17 removal).
+      additionalProperties: true
+      properties:
+        domainPolicies:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/UploadedDomainPolicy'
+        domainPIPs:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/UploadedPIP'
+    DomainPolicy:
+      type: object
+      description: |
+        One simplified policy returned in `domainPolicies` by `GET
+        /access/v1/simplifiedPolicies/allDomains`. Optional absent scalar and
+        object members are omitted; `allowM2MAccess` and
+        `applicableForFrontend` are booleans; `roles` and `serviceAccounts` are
+        non-null string arrays.
+      additionalProperties: false
+      required:
+        - resourceType
+        - operation
+        - roles
+        - applicableForFrontend
+        - id
+        - allowM2MAccess
+        - serviceAccounts
+      properties:
+        domain: { type: string }
+        component: { type: string }
+        reason: { type: string }
+        resourceType: { type: string }
+        operation: { type: string }
+        condition: { type: string }
+        rsqlPredicate: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+        applicableForFrontend: { type: boolean }
+        id: { type: string, format: uuid }
+        allowM2MAccess: { type: boolean }
+        serviceAccounts:
+          type: array
+          items: { type: string }
+        predicates:
+          type: object
+          properties:
+            mongodbPredicate: { type: string }
+    AllDomainsConfiguration:
+      type: object
+      description: |
+        Response body of `GET /access/v1/simplifiedPolicies/allDomains`.
+        Empty sections are omitted, yielding `{}` when nothing matches.
+      additionalProperties: false
+      properties:
+        domainPolicies:
+          type: array
+          items:
+            $ref: '#/components/schemas/DomainPolicy'
+        domainPIPs:
+          type: array
+          items:
+            $ref: '#/components/schemas/PIP'
     StoredPIP:
       type: object
       description: |
@@ -1240,12 +1773,70 @@ components:
       properties:
         predicate: { type: string, nullable: true }
         params: { type: object, nullable: true }
+    NewPolicySet:
+      type: object
+      description: |
+        Request body of `POST /access/v1/policySets` and `POST
+        /access/v1/policySets/{id}`. Mirrors `UploadedPolicySet`, except
+        `type` cannot be `SIMPLIFIED`, non-empty `domain` must satisfy
+        `DomainName` verbatim, `status` defaults to `ACTIVE` when absent or
+        `null`, and `policies` and `policySets` must be absent, `null`, or
+        empty (`[]`).
+      additionalProperties: true
+      properties:
+        policySetId: { type: string, nullable: true }
+        name: { type: string, nullable: true }
+        type: { type: string, nullable: true, enum: [DEFAULT] }
+        domain:
+          type: string
+          nullable: true
+          maxLength: 128
+          pattern: '^$|^([^\x00-\x1f\x7f-\x9f/.]|\.[^.\x00-\x1f\x7f-\x9f/]|\.\.[^\x00-\x1f\x7f-\x9f/])[^\x00-\x1f\x7f-\x9f/]*$'
+        component: { type: string, nullable: true }
+        status: { type: string, nullable: true, enum: [ACTIVE, INACTIVE, DRAFT, ARCHIVED] }
+        target: { type: string, nullable: true }
+        combiningAlgorithm:
+          type: string
+          nullable: true
+          enum: [DENY_UNLESS_PERMIT, PERMIT_UNLESS_DENY, DENY_OVERRIDES, PERMIT_OVERRIDES]
+        iterate: { $ref: '#/components/schemas/UploadedIterate' }
+        policies:
+          type: array
+          nullable: true
+          maxItems: 0
+          items:
+            $ref: '#/components/schemas/UploadedPolicySetPolicy'
+        policySets:
+          type: array
+          nullable: true
+          maxItems: 0
+          items:
+            $ref: '#/components/schemas/UploadedPolicySet'
+        externalId: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        deprecated: { type: boolean, nullable: true }
+    PolicySetPatch:
+      type: object
+      description: |
+        Request body of `PATCH /access/v1/policySets/{id}`. Unknown members are
+        dropped. Absent or `null` members and `"name": ""` leave the stored
+        value unchanged; `"target": ""` or whitespace-only is refused with 400
+        `FORMAT_INVALID`.
+      additionalProperties: true
+      properties:
+        name: { type: string, nullable: true }
+        status: { type: string, nullable: true, enum: [ACTIVE, INACTIVE, DRAFT, ARCHIVED] }
+        target: { type: string, nullable: true }
+        combiningAlgorithm:
+          type: string
+          nullable: true
+          enum: [DENY_UNLESS_PERMIT, PERMIT_UNLESS_DENY, DENY_OVERRIDES, PERMIT_OVERRIDES]
     StoredPolicySet:
       type: object
       description: |
-        A policy set as stored and served by `POST /access/v1/config/import`
-        and `GET /access/v1/config/export`, without `tenantId`, with any stored
-        members unknown to this release preserved.
+        A policy set as stored and served by `POST /access/v1/config/import`,
+        `GET /access/v1/config/export`, and `/access/v1/policySets*`, without
+        `tenantId`, with any stored members unknown to this release preserved.
       additionalProperties: true
       required: [policySetId, name, type, domain, status, combiningAlgorithm]
       properties:

@@ -1,0 +1,6 @@
+HTTP 200
+Content-Length: 200
+Content-Type: application/json; charset=utf-8
+X-Request-Id: <id>
+
+{"policySetId":"44444444-4444-4444-8444-444444444444","name":"Created Root","type":"DEFAULT","domain":"","status":"ACTIVE","target":"resourceType == 'Order'","combiningAlgorithm":"DENY_UNLESS_PERMIT"}

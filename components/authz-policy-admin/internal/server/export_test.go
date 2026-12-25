@@ -197,21 +197,27 @@ func TestV3_ServesThePolicySetsOfEveryTenant(t *testing.T) {
 	if len(served.Hash) != 64 {
 		t.Errorf("len(hash) = %d (%q), want 64 hex characters", len(served.Hash), served.Hash)
 	}
-	// Verify hash equals SHA-256 of canonical stored [tenant, doc] pairs (not the roleform output bytes).
+	// Verify hash equals SHA-256 of canonical SQL-aligned stored [tenant, doc] pairs (not the roleform output bytes).
 	rows, err := pgtest.Connect(t, config).Query(context.Background(),
-		`SELECT tenant, document::text FROM policy_sets WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
+		`SELECT tenant, id::text, status, type, domain, document::text FROM policy_sets WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
 	if err != nil {
 		t.Fatalf("read stored active sets: %v", err)
 	}
 	var preimage []byte
 	preimage = append(preimage, '[')
 	for i := 0; rows.Next(); i++ {
-		var tenant string
+		var tenant, id, status, typ string
+		var domain *string
 		var raw []byte
-		if err := rows.Scan(&tenant, &raw); err != nil {
+		if err := rows.Scan(&tenant, &id, &status, &typ, &domain, &raw); err != nil {
 			t.Fatalf("scan active set: %v", err)
 		}
-		canon, err := model.Canonical(raw)
+		domVal := ""
+		hasDom := domain != nil
+		if hasDom {
+			domVal = *domain
+		}
+		canon, err := model.CanonicalPolicySetWithMetadata(raw, id, status, typ, domVal, hasDom)
 		if err != nil {
 			t.Fatalf("canonicalize active set: %v", err)
 		}

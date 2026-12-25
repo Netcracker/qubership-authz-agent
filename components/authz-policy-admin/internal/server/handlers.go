@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,16 @@ const maxBodyBytes = 10 << 20
 // database stores, that a body may hold (ADR-0112 R18).
 const maxStoredNumber = 64
 
+// maxAllDomainsRestoreWorkBytes is the largest candidate-rule inspection work
+// budget, in bytes, allowed for one GET /access/v1/simplifiedPolicies/allDomains
+// request before failing with 500.
+const maxAllDomainsRestoreWorkBytes = 24 << 20
+
+// maxAllDomainsExportBytes is the largest encoded JSON response size, in
+// bytes, allowed for one GET /access/v1/simplifiedPolicies/allDomains request
+// before failing with 500.
+const maxAllDomainsExportBytes = 24 << 20
+
 // Server serves the routes of the public port over one store.
 //
 // The paths are those of the existing service, prefix included, so that its
@@ -48,6 +59,9 @@ type Server struct {
 	// defaultTenant is the tenant of a request that selects none.
 	defaultTenant string
 
+	allDomainsRestoreWorkBudget int64
+	allDomainsExportBudget      int64
+
 	policySetsCache collectionCache[policySetsSnapshot]
 	pipsCache       collectionCache[pipsSnapshot]
 }
@@ -56,15 +70,26 @@ type Server struct {
 // returns, and which takes defaultTenant as the tenant of a request that
 // selects none.
 func New(open Open, log Logger, defaultTenant string) *Server {
-	return &Server{st: &store{open: open, log: log, limits: validate.DefaultLimits}, defaultTenant: defaultTenant}
+	return &Server{
+		st:                          &store{open: open, log: log, limits: validate.DefaultLimits},
+		defaultTenant:               defaultTenant,
+		allDomainsRestoreWorkBudget: maxAllDomainsRestoreWorkBytes,
+		allDomainsExportBudget:      maxAllDomainsExportBytes,
+	}
 }
 
-// Paths of the public routes that hold a parameter.
+// Paths of the public routes.
 const (
-	domainPoliciesPath = "/access/v1/simplifiedPolicies/domainPolicies/:domainName"
-	domainPIPsPath     = "/access/v1/simplifiedPolicies/domainPIPs/:domainName"
-	policySetPath      = "/access/v1/policySets/:id"
-	pipDeletePath      = "/access/v1/pip/delete/:name"
+	domainPoliciesPath    = "/access/v1/simplifiedPolicies/domainPolicies/:domainName"
+	domainPIPsPath        = "/access/v1/simplifiedPolicies/domainPIPs/:domainName"
+	allDomainsPath        = "/access/v1/simplifiedPolicies/allDomains"
+	policySetsPath        = "/access/v1/policySets"
+	policySetPath         = "/access/v1/policySets/:id"
+	policySetActivatePath = "/access/v1/policySets/:id/activate"
+	policySetDeactPath    = "/access/v1/policySets/:id/deactivate"
+	policySetDraftPath    = "/access/v1/policySets/:id/draft"
+	policySetArchivePath  = "/access/v1/policySets/:id/archive"
+	pipDeletePath         = "/access/v1/pip/delete/:name"
 )
 
 // PublicPort returns the public port: its routes, and a body of at most
@@ -82,10 +107,20 @@ func (s *Server) PublicRoutes() []Route {
 		{http.MethodPut, domainPIPsPath, s.handlePutDomainPIPs},
 		{http.MethodPost, domainPIPsPath, s.handlePostDomainPIPs},
 		{http.MethodDelete, domainPIPsPath, s.handleDeleteDomainPIPs},
+		{http.MethodGet, allDomainsPath, s.handleGetAllDomains},
+		{http.MethodPut, allDomainsPath, s.handlePutAllDomains},
 		{http.MethodPost, "/access/v1/config/import", s.handleImportPolicySets},
 		{http.MethodGet, "/access/v1/config/export", s.handleExportPolicySets},
 		{http.MethodPost, "/access/v1/config/clear", s.handleClearPolicySets},
+		{http.MethodPost, policySetsPath, s.handleCreatePolicySet},
+		{http.MethodGet, policySetPath, s.handleGetPolicySet},
+		{http.MethodPatch, policySetPath, s.handlePatchPolicySet},
+		{http.MethodPost, policySetPath, s.handleCreateChildPolicySet},
 		{http.MethodDelete, policySetPath, s.handleDeletePolicySet},
+		{http.MethodPatch, policySetActivatePath, s.handleLifecyclePolicySet("ACTIVE")},
+		{http.MethodPatch, policySetDeactPath, s.handleLifecyclePolicySet("INACTIVE")},
+		{http.MethodPatch, policySetDraftPath, s.handleLifecyclePolicySet("DRAFT")},
+		{http.MethodPatch, policySetArchivePath, s.handleLifecyclePolicySet("ARCHIVED")},
 		{http.MethodPost, "/access/v1/pip/import", s.handleImportPIPs},
 		{http.MethodGet, "/access/v1/pip/export", s.handleExportPIPs},
 		{http.MethodPut, "/access/v1/pip/replaceAll", s.handleReplaceAllPIPs},
@@ -359,12 +394,8 @@ func (s *Server) handleDeletePolicySet(c fiber.Ctx) error {
 	if !ok {
 		return err
 	}
-	rawID, err := url.PathUnescape(c.Params("id"))
-	if err != nil {
-		rawID = c.Params("id")
-	}
-	lookupID := strings.ToLower(rawID)
-	if !model.IsUUID(lookupID) {
+	rawID, lookupID, ok := parsePolicySetID(c)
+	if !ok {
 		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
 	}
 	found, err := s.st.deletePolicySet(c.Context(), tenant, lookupID)
@@ -373,6 +404,330 @@ func (s *Server) handleDeletePolicySet(c fiber.Ctx) error {
 	}
 	if !found {
 		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	return answerEmpty(c, http.StatusOK)
+}
+
+func parsePolicySetID(c fiber.Ctx) (rawID, lookupID string, ok bool) {
+	rawID, err := url.PathUnescape(c.Params("id"))
+	if err != nil {
+		rawID = c.Params("id")
+	}
+	lookupID = strings.ToLower(rawID)
+	return rawID, lookupID, model.IsUUID(lookupID)
+}
+
+// handleCreatePolicySet creates a top-level policy set in the tenant and
+// answers 200 with the stored policy set once the transaction has committed.
+func (s *Server) handleCreatePolicySet(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.SinglePolicySetBody, maxStoredNumber)
+	ps, formatErrs := model.ReadPolicySetObject(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	created, errs, err := s.st.createPolicySet(c.Context(), tenant, ps)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, created)
+}
+
+// handleGetPolicySet fetches a policy set by ID (top-level or nested) in the
+// tenant without mutating stored state, answering 404 when absent.
+func (s *Server) handleGetPolicySet(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	rawID, lookupID, ok := parsePolicySetID(c)
+	if !ok {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	ps, found, err := s.st.getPolicySet(c.Context(), tenant, lookupID)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if !found {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	return answerJSON(c, http.StatusOK, ps)
+}
+
+// handlePatchPolicySet updates mutable fields and/or status on a policy set by
+// ID (top-level or nested) in the tenant, answering 200 with the updated
+// policy set or 404 when absent.
+func (s *Server) handlePatchPolicySet(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	rawID, lookupID, ok := parsePolicySetID(c)
+	if !ok {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.ObjectBody, maxStoredNumber)
+	if trimmed := bytes.TrimLeft(raw, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
+		for i := range errs {
+			if errs[i].Element == "" {
+				errs[i].Element = lookupID
+			}
+		}
+	}
+	patch, formatErrs := model.ReadPolicySetPatch(raw, lookupID)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	updated, found, errs, err := s.st.patchPolicySet(c.Context(), tenant, lookupID, patch)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if !found {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, updated)
+}
+
+// handleCreateChildPolicySet appends a new child policy set under parent {id}
+// in the tenant and answers 200 with the created child policy set, 404 when
+// {id} is not a UUID, or 400 when parent {id} does not exist.
+func (s *Server) handleCreateChildPolicySet(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	rawID, lookupID, ok := parsePolicySetID(c)
+	if !ok {
+		return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.SinglePolicySetBody, maxStoredNumber)
+	child, formatErrs := model.ReadPolicySetObject(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	created, parentMissing, errs, err := s.st.createChildPolicySet(c.Context(), tenant, lookupID, child)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if parentMissing {
+		return refuse(c, http.StatusBadRequest, fmt.Sprintf("Parent policy set with id=%s doesn't exist", rawID))
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, created)
+}
+
+// handleLifecyclePolicySet returns a handler that transitions policy set {id}
+// to newStatus without requiring a Content-Type header.
+func (s *Server) handleLifecyclePolicySet(newStatus string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		tenant, ok, err := s.tenantOnly(c)
+		if !ok {
+			return err
+		}
+		if !identityEncoded(c) {
+			return refuse(c, http.StatusUnsupportedMediaType,
+				"a Content-Encoding other than identity is not supported")
+		}
+		rawID, lookupID, ok := parsePolicySetID(c)
+		if !ok {
+			return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+		}
+		updated, found, errs, err := s.st.patchPolicySet(c.Context(), tenant, lookupID, model.PolicySetPatch{Status: newStatus})
+		if err != nil {
+			return s.internalError(c, err)
+		}
+		if !found {
+			return refuse(c, http.StatusNotFound, fmt.Sprintf("Policy set with id=%s doesn't exist", rawID))
+		}
+		if len(errs) > 0 {
+			return refused(c, bodyRefused, errs)
+		}
+		return answerJSON(c, http.StatusOK, updated)
+	}
+}
+
+var errExportBudgetExceeded = errors.New("allDomains export size budget exceeded")
+
+// encodeAllDomainsBounded incrementally encodes policies and pips into an
+// AllDomainsConfig JSON object, failing with errExportBudgetExceeded before
+// appending any item that would push the encoded response past budget bytes.
+func encodeAllDomainsBounded(policies []model.AllDomainsPolicy, pips []model.PIP, budget int64) ([]byte, error) {
+	if len(policies) == 0 && len(pips) == 0 {
+		if budget > 0 && 2 > budget {
+			return nil, errExportBudgetExceeded
+		}
+		return []byte("{}"), nil
+	}
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	needComma := false
+
+	if len(policies) > 0 {
+		const header = `"domainPolicies":[`
+		if budget > 0 && int64(buf.Len()+len(header)+2) > budget {
+			return nil, errExportBudgetExceeded
+		}
+		buf.WriteString(header)
+		for i := range policies {
+			item, err := encode(policies[i])
+			if err != nil {
+				return nil, err
+			}
+			extra := len(item) + 2
+			if i > 0 {
+				extra++
+			}
+			if budget > 0 && int64(buf.Len()+extra) > budget {
+				return nil, errExportBudgetExceeded
+			}
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(item)
+		}
+		buf.WriteByte(']')
+		needComma = true
+	}
+
+	if len(pips) > 0 {
+		header := `"domainPIPs":[`
+		if needComma {
+			header = `,"domainPIPs":[`
+		}
+		if budget > 0 && int64(buf.Len()+len(header)+2) > budget {
+			return nil, errExportBudgetExceeded
+		}
+		buf.WriteString(header)
+		for i := range pips {
+			item, err := encode(pips[i])
+			if err != nil {
+				return nil, err
+			}
+			extra := len(item) + 2
+			if i > 0 {
+				extra++
+			}
+			if budget > 0 && int64(buf.Len()+extra) > budget {
+				return nil, errExportBudgetExceeded
+			}
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(item)
+		}
+		buf.WriteByte(']')
+	}
+
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// handleGetAllDomains exports simplified policies and domain-scoped PIPs of
+// the tenant across all domains or for one filtered domain.
+func (s *Server) handleGetAllDomains(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	domainFilter := ""
+	qa := c.Request().URI().QueryArgs()
+	if qa.Has("domain") {
+		domainFilter = string(qa.Peek("domain"))
+		if strings.TrimSpace(domainFilter) == "" {
+			return refuse(c, http.StatusBadRequest, "'domain' query parameter can't be blank")
+		}
+		if !validDomain(domainFilter) {
+			return refuse(c, http.StatusBadRequest, invalidDomainMessage)
+		}
+	}
+	sets, pips, err := s.st.getAllDomains(c.Context(), tenant, domainFilter)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	policies, skipped, exceeded := model.RestoreAllDomains(sets, domainFilter, s.allDomainsRestoreWorkBudget)
+	if exceeded {
+		return s.internalError(c, fmt.Errorf("GET allDomains of tenant %q exceeded restore work budget of %d bytes",
+			tenant, s.allDomainsRestoreWorkBudget))
+	}
+	if len(skipped) > 0 {
+		s.st.log.Warnf("GET allDomains of tenant %q (domain %q): %d rules are not answered, as no record "+
+			"PUT would store as the same rule; the first are %q", tenant, domainFilter, len(skipped), skipped[:min(10, len(skipped))])
+	}
+	body, err := encodeAllDomainsBounded(policies, pips, s.allDomainsExportBudget)
+	if err != nil {
+		if errors.Is(err, errExportBudgetExceeded) {
+			return s.internalError(c, fmt.Errorf("GET allDomains of tenant %q exceeded export size budget of %d bytes",
+				tenant, s.allDomainsExportBudget))
+		}
+		return s.internalError(c, err)
+	}
+	return sendJSON(c, http.StatusOK, body)
+}
+
+// handlePutAllDomains atomically replaces ACTIVE SIMPLIFIED policy sets for
+// domains listed in domainPolicies and PIP declarations for domains listed in
+// domainPIPs, answering 200 with no body once the transaction has committed.
+func (s *Server) handlePutAllDomains(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.AllDomainsBody, maxStoredNumber)
+	for i := range errs {
+		if errs[i].Code == model.LimitExceeded {
+			return refused(c, bodyRefused, errs)
+		}
+	}
+	upload, formatErrs := model.ReadAllDomains(raw)
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	setsByDomain, policyDomains, buildDupErrs := model.BuildAllDomains(upload.DomainPolicies)
+	var pipDomains []string
+	seenPIPDomain := map[string]bool{}
+	for i := range upload.DomainPIPs {
+		d := *upload.DomainPIPs[i].Domain
+		if !seenPIPDomain[d] {
+			seenPIPDomain[d] = true
+			pipDomains = append(pipDomains, d)
+		}
+	}
+	conflictErrs, errs, err := s.st.putAllDomains(c.Context(), tenant, policyDomains, setsByDomain, buildDupErrs, pipDomains, upload.DomainPIPs)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(conflictErrs) > 0 {
+		return refusedStatus(c, http.StatusConflict, "PIP declaration conflicts with another domain", conflictErrs)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
 	}
 	return answerEmpty(c, http.StatusOK)
 }

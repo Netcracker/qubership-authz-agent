@@ -17,34 +17,108 @@ package model
 import (
 	"bytes"
 	"fmt"
+	"strings"
 )
 
 // RemovalOnly reports whether replacing removed with next only removes
 // elements or sets the status of a top-level policy set to a value other than
 // ACTIVE (ADR-0112 R17): each policy set of next matches a distinct top-level
 // policy set of removed, and each policy set, policy, and rule in it at any
-// depth matches an element of removed of its kind with the same ID, the same
-// parent, and the same known members without the objects nested in them
-// (except that a top-level policy set may change its status to any value other
-// than ACTIVE; a nested policy set's status must match), and each list of
-// policy sets, policies, and rules in it keeps the order of the matching list
-// in removed with some of its elements left out. Reordering two elements,
-// changing a nested policy set's status, or transitioning a policy set to
+// depth matches an element of removed of its kind with the same ID (compared
+// case-insensitively), the same parent, and the same known members without the
+// objects nested in them (except that a top-level policy set may change its
+// status to any value other than ACTIVE; a nested policy set's status must
+// match), and each list of policy sets, policies, and rules in it keeps the
+// order of the matching list in removed with some of its elements left out.
+// Reordering two elements, changing a nested policy set's status, or
+// transitioning a policy set to
 // ACTIVE is a change, not a removal or deactivation.
 func RemovalOnly(removed, next []PolicySet) bool {
+	m := newRemovalMatcher(false)
+	return m.matchAll(removed, next)
+}
+
+// CarryUnknownForRemoval checks whether replacing removed with next satisfies
+// [RemovalOnly] and, when it does, copies unknown keys (including
+// Iterate.Unknown and CustomPredicate.Unknown) from each matched stored
+// policy set, policy, and rule occurrence onto its matched counterpart in
+// next. When replacing removed with next is not removal-only, it returns false
+// without mutating next.
+func CarryUnknownForRemoval(removed, next []PolicySet) bool {
+	m := newRemovalMatcher(true)
+	if !m.matchAll(removed, next) {
+		return false
+	}
+	for _, pair := range m.pairs {
+		copyOccurrenceUnknown(pair.dst, pair.src)
+	}
+	return true
+}
+
+type matchedPair struct {
+	dst occurrence
+	src occurrence
+}
+
+type removalMatcher struct {
+	setOwnCache    map[*PolicySet][]byte
+	policyOwnCache map[*Policy][]byte
+	ruleOwnCache   map[*Rule][]byte
+	recordPairs    bool
+	pairs          []matchedPair
+}
+
+func newRemovalMatcher(recordPairs bool) *removalMatcher {
+	return &removalMatcher{
+		setOwnCache:    map[*PolicySet][]byte{},
+		policyOwnCache: map[*Policy][]byte{},
+		ruleOwnCache:   map[*Rule][]byte{},
+		recordPairs:    recordPairs,
+	}
+}
+
+func (m *removalMatcher) setOwn(s *PolicySet) []byte {
+	if b, ok := m.setOwnCache[s]; ok {
+		return b
+	}
+	b := occurrence{kind: kindSet, set: s}.ownWithoutStatus()
+	m.setOwnCache[s] = b
+	return b
+}
+
+func (m *removalMatcher) policyOwn(p *Policy) []byte {
+	if b, ok := m.policyOwnCache[p]; ok {
+		return b
+	}
+	b := occurrence{kind: kindPolicy, policy: p}.own()
+	m.policyOwnCache[p] = b
+	return b
+}
+
+func (m *removalMatcher) ruleOwn(r *Rule) []byte {
+	if b, ok := m.ruleOwnCache[r]; ok {
+		return b
+	}
+	b := occurrence{kind: kindRule, rule: r}.own()
+	m.ruleOwnCache[r] = b
+	return b
+}
+
+func (m *removalMatcher) matchAll(removed, next []PolicySet) bool {
 	type indexedSet struct {
 		idx int
 		set *PolicySet
 	}
 	byID := make(map[string][]indexedSet, len(removed))
 	for i := range removed {
-		byID[removed[i].PolicySetID] = append(byID[removed[i].PolicySetID], indexedSet{idx: i, set: &removed[i]})
+		k := strings.ToLower(removed[i].PolicySetID)
+		byID[k] = append(byID[k], indexedSet{idx: i, set: &removed[i]})
 	}
 	used := make([]bool, len(removed))
 	for i := range next {
 		matched := false
-		for _, candidate := range byID[next[i].PolicySetID] {
-			if !used[candidate.idx] && setMatchesRoot(candidate.set, &next[i]) {
+		for _, candidate := range byID[strings.ToLower(next[i].PolicySetID)] {
+			if !used[candidate.idx] && m.matchSet(candidate.set, &next[i], true) {
 				used[candidate.idx] = true
 				matched = true
 				break
@@ -57,42 +131,64 @@ func RemovalOnly(removed, next []PolicySet) bool {
 	return true
 }
 
-func setMatchesRoot(stored, s *PolicySet) bool {
-	if stored.PolicySetID != s.PolicySetID {
+func (m *removalMatcher) matchSet(stored, s *PolicySet, allowStatusDeactivation bool) bool {
+	if !strings.EqualFold(stored.PolicySetID, s.PolicySetID) {
 		return false
 	}
-	if s.Status != stored.Status && s.Status == statusActive {
+	if s.Status != stored.Status && (!allowStatusDeactivation || s.Status == statusActive) {
 		return false
 	}
-	if !bytes.Equal(occurrence{kind: kindSet, set: stored}.ownWithoutStatus(),
-		occurrence{kind: kindSet, set: s}.ownWithoutStatus()) {
+	if !bytes.Equal(m.setOwn(stored), m.setOwn(s)) {
 		return false
 	}
-	return subsequence(stored.Policies, s.Policies, policyMatches) &&
-		subsequence(stored.PolicySets, s.PolicySets, setMatchesNested)
+	mark := len(m.pairs)
+	if m.recordPairs {
+		m.pairs = append(m.pairs, matchedPair{
+			dst: occurrence{kind: kindSet, set: s},
+			src: occurrence{kind: kindSet, set: stored},
+		})
+	}
+	if !subsequence(stored.Policies, s.Policies, m.matchPolicy) ||
+		!subsequence(stored.PolicySets, s.PolicySets, m.matchNestedSet) {
+		m.pairs = m.pairs[:mark]
+		return false
+	}
+	return true
 }
 
-func setMatchesNested(stored, s *PolicySet) bool {
-	if stored.PolicySetID != s.PolicySetID {
-		return false
-	}
-	if !bytes.Equal(occurrence{kind: kindSet, set: stored}.own(),
-		occurrence{kind: kindSet, set: s}.own()) {
-		return false
-	}
-	return subsequence(stored.Policies, s.Policies, policyMatches) &&
-		subsequence(stored.PolicySets, s.PolicySets, setMatchesNested)
+func (m *removalMatcher) matchNestedSet(stored, s *PolicySet) bool {
+	return m.matchSet(stored, s, false)
 }
 
-func policyMatches(stored, p *Policy) bool {
-	if stored.PolicyID != p.PolicyID ||
-		!bytes.Equal(occurrence{kind: kindPolicy, policy: stored}.own(), occurrence{kind: kindPolicy, policy: p}.own()) {
+func (m *removalMatcher) matchPolicy(stored, p *Policy) bool {
+	if !strings.EqualFold(stored.PolicyID, p.PolicyID) || !bytes.Equal(m.policyOwn(stored), m.policyOwn(p)) {
 		return false
 	}
-	return subsequence(stored.Rules, p.Rules, func(stored, r *Rule) bool {
-		return stored.RuleID == r.RuleID &&
-			bytes.Equal(occurrence{kind: kindRule, rule: stored}.own(), occurrence{kind: kindRule, rule: r}.own())
-	})
+	mark := len(m.pairs)
+	if m.recordPairs {
+		m.pairs = append(m.pairs, matchedPair{
+			dst: occurrence{kind: kindPolicy, policy: p},
+			src: occurrence{kind: kindPolicy, policy: stored},
+		})
+	}
+	if !subsequence(stored.Rules, p.Rules, m.matchRule) {
+		m.pairs = m.pairs[:mark]
+		return false
+	}
+	return true
+}
+
+func (m *removalMatcher) matchRule(stored, r *Rule) bool {
+	if !strings.EqualFold(stored.RuleID, r.RuleID) || !bytes.Equal(m.ruleOwn(stored), m.ruleOwn(r)) {
+		return false
+	}
+	if m.recordPairs {
+		m.pairs = append(m.pairs, matchedPair{
+			dst: occurrence{kind: kindRule, rule: r},
+			src: occurrence{kind: kindRule, rule: stored},
+		})
+	}
+	return true
 }
 
 // subsequence reports whether kept is stored with some elements left out,
@@ -115,13 +211,14 @@ func subsequence[T any](stored, kept []T, matches func(stored, kept *T) bool) bo
 
 // StoredDuplicates returns a [DuplicateElement] error for each ID of a policy
 // set, a policy, or a rule of written, at any depth, that an element of the
-// same kind of kept holds at any depth (ADR-0112 R4). The error names the ID
-// as its element, and its text the kind and the top-level policy set of kept
-// that holds the ID. A policy set, a policy, and a rule may share an ID.
+// same kind of kept holds at any depth (ADR-0112 R4). IDs are compared
+// case-insensitively. The error names the ID as its element, and its text the
+// kind and the top-level policy set of kept that holds the ID. A policy set,
+// a policy, and a rule may share an ID.
 func StoredDuplicates(written, kept []PolicySet) []Error {
 	holders := map[occurrenceKey]string{}
 	walk(kept, func(o occurrence) {
-		k := occurrenceKey{o.kind, o.id}
+		k := occurrenceKey{o.kind, strings.ToLower(o.id)}
 		if _, seen := holders[k]; !seen {
 			holders[k] = o.root
 		}
@@ -129,7 +226,7 @@ func StoredDuplicates(written, kept []PolicySet) []Error {
 	var errs []Error
 	reported := map[occurrenceKey]bool{}
 	walk(written, func(o occurrence) {
-		k := occurrenceKey{o.kind, o.id}
+		k := occurrenceKey{o.kind, strings.ToLower(o.id)}
 		root, held := holders[k]
 		if !held || reported[k] {
 			return
@@ -154,7 +251,7 @@ func CheckBodyDuplicates(incoming []PolicySet) []Error {
 func collectBodyDuplicates(incoming []PolicySet, reported map[occurrenceKey]bool, errs *[]Error) {
 	bodySeen := map[occurrenceKey]string{}
 	walk(incoming, func(o occurrence) {
-		k := occurrenceKey{o.kind, o.id}
+		k := occurrenceKey{o.kind, strings.ToLower(o.id)}
 		firstRoot, seen := bodySeen[k]
 		if !seen {
 			bodySeen[k] = o.root
@@ -181,9 +278,9 @@ func collectBodyDuplicates(incoming []PolicySet, reported map[occurrenceKey]bool
 //   - any policy set, policy, or rule ID of writtenSets that appears in
 //     unchangedSets or appears more than once across writtenSets (Clause 3).
 //
-// Each (kind, id) pair is reported at most once. An unchanged root in incoming
-// is not compared against untouched roots outside incoming. A policy set, a
-// policy, and a rule may share an ID.
+// IDs are compared case-insensitively. Each (kind, id) pair is reported at
+// most once. An unchanged root in incoming is not compared against untouched
+// roots outside incoming. A policy set, a policy, and a rule may share an ID.
 func CheckImportDuplicates(incoming, writtenSets, unchangedSets []PolicySet) []Error {
 	var errs []Error
 	reported := map[occurrenceKey]bool{}
@@ -191,7 +288,7 @@ func CheckImportDuplicates(incoming, writtenSets, unchangedSets []PolicySet) []E
 
 	unchangedHolder := map[occurrenceKey]string{}
 	walk(unchangedSets, func(o occurrence) {
-		k := occurrenceKey{o.kind, o.id}
+		k := occurrenceKey{o.kind, strings.ToLower(o.id)}
 		if _, seen := unchangedHolder[k]; !seen {
 			unchangedHolder[k] = o.root
 		}
@@ -199,7 +296,7 @@ func CheckImportDuplicates(incoming, writtenSets, unchangedSets []PolicySet) []E
 
 	writtenSeen := map[occurrenceKey]string{}
 	walk(writtenSets, func(o occurrence) {
-		k := occurrenceKey{o.kind, o.id}
+		k := occurrenceKey{o.kind, strings.ToLower(o.id)}
 		if reported[k] {
 			return
 		}
