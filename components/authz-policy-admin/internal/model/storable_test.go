@@ -204,3 +204,47 @@ func TestMeasurementForm(t *testing.T) {
 		t.Errorf("MeasurementBytes = %d, want %d", n, len(want))
 	}
 }
+
+func structJSONKeys(t reflect.Type) map[string]struct{} {
+	keys := make(map[string]struct{}, t.NumField())
+	for i := range t.NumField() {
+		tag := t.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" {
+			keys[name] = struct{}{}
+		}
+	}
+	return keys
+}
+
+func specChildKeys(spec *memberSpec) map[string]struct{} {
+	keys := make(map[string]struct{}, len(spec.children))
+	for k := range spec.children {
+		keys[k] = struct{}{}
+	}
+	return keys
+}
+
+func TestMemberSpecsMatchModelStructs(t *testing.T) {
+	cases := []struct {
+		name string
+		spec *memberSpec
+		typ  reflect.Type
+	}{
+		{"Record", policySpec, reflect.TypeFor[Record]()},
+		{"Predicates", policySpec.children["predicates"], reflect.TypeFor[Predicates]()},
+		{"PIP", pipSpec, reflect.TypeFor[PIP]()},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := specChildKeys(c.spec)
+			want := structJSONKeys(c.typ)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s memberSpec keys = %v, want %v", c.name, got, want)
+			}
+		})
+	}
+}
