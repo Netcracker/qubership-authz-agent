@@ -331,8 +331,8 @@ Negative:
   `null` (R8).
 - A node that can deny and whose target reads the resource makes the answer `DENY` under a `DENY_OVERRIDES` or
   `PERMIT_UNLESS_DENY` parent (R9, R5), where legacy leaves the node out and returns the predicates of its siblings.
-- A tree that passes the bound on the depth of its sets or on the size of a text of its answer gets `DENY` (R12), where
-  legacy, which has neither bound, answers with a predicate.
+- A tree whose answer passes the bound on the size of a text gets `DENY` (R12), where legacy, which has no such bound,
+  answers with a predicate.
 - Where the template of a DENY rule selects fewer rows than its condition denies, `check/filter` admits rows that
   `check/resource` denies, as legacy does (R11). With the condition `resource.segment == "VIP"` and the SQL template
   `segment = 'VIP'`, a row with `segment = 'vip'` appears in the list, and `check/resource` denies it because `==`

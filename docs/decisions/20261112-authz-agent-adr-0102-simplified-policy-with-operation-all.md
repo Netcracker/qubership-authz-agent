@@ -118,8 +118,6 @@ Negative:
 
 Follow-ups:
 
-- #205 refuses such a policy at upload in `components/authz-policy-admin/validate.go`, and its translator has no check
-  of R4 for policy data that arrives from the export.
 - `docs/plans/20260330-load-testing-preparation-plan.md` cites ADR-0040, a record that is not in `docs/decisions/`, for
   the fast path that A1 rejects. The plan needs a line that this record replaces it. On #205,
   `test/svt/profiler/README.md` and the fixtures `test/svt/profiler/wildcard-*/data.json` still describe wildcard

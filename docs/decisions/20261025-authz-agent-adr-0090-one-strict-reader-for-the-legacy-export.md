@@ -135,10 +135,6 @@ We considered four alternatives:
   declaration without a usable tenant in `Export.Orphans`; legacy never exports one, so only a hand-made input reaches
   that path. It lists every unknown key it drops in `Export.Dropped`, maps `externalId`, `cacheable`, and
   `cachePeriod` as written, and trims a constant condition as rule 3 says.
-- A configuration that legacy would not store fails to load in the agent. The failure names the tenant and the element,
-  and the tenant keeps its previous snapshot. A damaged export, which legacy does produce, loads with the damaged
-  elements isolated.
-- New questions about legacy input go to rule 1 or rule 2 first. A question gets a local rule only if legacy really
-  stores the input.
+- New questions about legacy input go to rule 1 or rule 2 first.
 - The runtime reader `internal/acconfig` is replaced by `internal/policyir` once the Rego generator reads the tree.
   Until then, the runtime reader follows rule 1 for predicate fields.
