@@ -400,6 +400,11 @@ func checkSubjectValue(name string, idx int, v string) string {
 // error names as its element.
 const maxIDElement = 64
 
+// maxRawEchoedStringBytes is the maximum raw JSON byte length of a string
+// containing at most maxIDElement runes (each surrogate-pair rune can take up
+// to 12 bytes as \uD8XX\uDCXX, plus the two surrounding quotes).
+const maxRawEchoedStringBytes = maxIDElement*12 + 2
+
 // recordElement returns what an error of the record with members names as its
 // element: the id in lower case when it is a UUID, the id as sent when it has
 // at most maxIDElement characters, and "" otherwise.
@@ -432,11 +437,99 @@ func idElement(members map[string]json.RawMessage, key string) string {
 // the trimmed value when it has at most maxIDElement characters, and ""
 // otherwise.
 func importIDElement(members map[string]json.RawMessage, key string) string {
+	raw, ok := members[key]
+	if !ok {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
+		return ""
+	}
+	inner := trimmed[1 : len(trimmed)-1]
+	if len(inner) > maxRawEchoedStringBytes {
+		core := trimRawJSONBlanks(inner)
+		if len(core) > maxRawEchoedStringBytes {
+			return ""
+		}
+	}
 	var id string
-	if json.Unmarshal(members[key], &id) != nil {
+	if json.Unmarshal(trimmed, &id) != nil {
 		return ""
 	}
 	return idText(trimBlanks(id))
+}
+
+// trimRawJSONBlanks trims leading and trailing ASCII blank bytes (<= ' '),
+// UTF-8 NBSP (0xC2 0xA0), and escaped blank sequences from the unquoted
+// interior of a JSON string so whitespace-padded short IDs stay below
+// maxRawEchoedStringBytes while oversized invalid IDs are rejected without
+// unmarshaling.
+func trimRawJSONBlanks(b []byte) []byte {
+	for len(b) > 0 {
+		switch {
+		case b[0] <= ' ':
+			b = b[1:]
+		case len(b) >= 2 && b[0] == 0xc2 && b[1] == 0xa0:
+			b = b[2:]
+		case len(b) >= 2 && b[0] == '\\' && (b[1] == 't' || b[1] == 'n' || b[1] == 'r' || b[1] == 'f' || b[1] == 'b'):
+			b = b[2:]
+		case len(b) >= 6 && b[0] == '\\' && b[1] == 'u' && isRawBlankUnicodeEscape(b[2:6]):
+			b = b[6:]
+		default:
+			goto trimRight
+		}
+	}
+trimRight:
+	for len(b) > 0 {
+		n := len(b)
+		switch {
+		case b[n-1] <= ' ':
+			b = b[:n-1]
+		case n >= 2 && b[n-2] == 0xc2 && b[n-1] == 0xa0:
+			b = b[:n-2]
+		case n >= 2 && b[n-2] == '\\' && (b[n-1] == 't' || b[n-1] == 'n' || b[n-1] == 'r' || b[n-1] == 'f' || b[n-1] == 'b'):
+			if trailingBackslashes(b[:n-1])%2 == 1 {
+				b = b[:n-2]
+				continue
+			}
+			return b
+		case n >= 6 && b[n-6] == '\\' && b[n-5] == 'u' && isRawBlankUnicodeEscape(b[n-4:n]):
+			if trailingBackslashes(b[:n-5])%2 == 1 {
+				b = b[:n-6]
+				continue
+			}
+			return b
+		default:
+			return b
+		}
+	}
+	return b
+}
+
+func trailingBackslashes(b []byte) int {
+	count := 0
+	for i := len(b) - 1; i >= 0 && b[i] == '\\'; i-- {
+		count++
+	}
+	return count
+}
+
+func isRawBlankUnicodeEscape(hex4 []byte) bool {
+	var r rune
+	for _, c := range hex4 {
+		r <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			r |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			r |= rune(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			r |= rune(c-'A') + 10
+		default:
+			return false
+		}
+	}
+	return blankOrSpace(r)
 }
 
 // idText returns id in lower case when it is a UUID, id as it is when it has
@@ -1088,7 +1181,7 @@ func readObject(body []byte) (map[string]json.RawMessage, []Error) {
 	if err := checkDepth(body); err != nil {
 		return nil, whole(err.Error())
 	}
-	members, ok := object(body)
+	members, ok := scanJSONObjectMap(body)
 	if !ok {
 		return nil, whole("the body is not a JSON object")
 	}
@@ -1117,9 +1210,35 @@ func readArray(body []byte) ([]json.RawMessage, []Error) {
 }
 
 // checkDepth reports an error when body is not one JSON value or nests arrays
-// and objects deeper than maxDepth. Numbers are not converted, so a number
-// out of the float64 range, such as 1e400, is valid here.
+// and objects deeper than maxDepth. Valid JSON is checked structurally without
+// decoding scalar values; invalid JSON or nesting deeper than encoding/json's
+// scanner limit falls back to checkDepthFallback to preserve exact error text.
 func checkDepth(body []byte) error {
+	if !json.Valid(body) {
+		return checkDepthFallback(body)
+	}
+	depth := 0
+	for i := 0; i < len(body); {
+		switch body[i] {
+		case '"':
+			i = skipJSONString(body, i)
+		case '[', '{':
+			depth++
+			if depth > maxDepth {
+				return fmt.Errorf("the body nests deeper than %d levels", maxDepth)
+			}
+			i++
+		case ']', '}':
+			depth--
+			i++
+		default:
+			i++
+		}
+	}
+	return nil
+}
+
+func checkDepthFallback(body []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	depth, values := 0, 0

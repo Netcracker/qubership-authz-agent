@@ -49,6 +49,11 @@ const maxAllDomainsRestoreWorkBytes = 24 << 20
 // before failing with 500.
 const maxAllDomainsExportBytes = 24 << 20
 
+// maxPermissionsExportBytes is the largest encoded JSON response size, in
+// bytes, allowed for one GET /access/v1/permissions/list or GET
+// /access/v1/permissions/list/{role} request before failing with 500.
+const maxPermissionsExportBytes = 24 << 20
+
 // Server serves the routes of the public port over one store.
 //
 // The paths are those of the existing service, prefix included, so that its
@@ -61,6 +66,7 @@ type Server struct {
 
 	allDomainsRestoreWorkBudget int64
 	allDomainsExportBudget      int64
+	permissionsExportBudget     int64
 
 	policySetsCache collectionCache[policySetsSnapshot]
 	pipsCache       collectionCache[pipsSnapshot]
@@ -75,6 +81,7 @@ func New(open Open, log Logger, defaultTenant string) *Server {
 		defaultTenant:               defaultTenant,
 		allDomainsRestoreWorkBudget: maxAllDomainsRestoreWorkBytes,
 		allDomainsExportBudget:      maxAllDomainsExportBytes,
+		permissionsExportBudget:     maxPermissionsExportBytes,
 	}
 }
 
@@ -90,6 +97,10 @@ const (
 	policySetDraftPath    = "/access/v1/policySets/:id/draft"
 	policySetArchivePath  = "/access/v1/policySets/:id/archive"
 	pipDeletePath         = "/access/v1/pip/delete/:name"
+	domainObligationsPath = "/access/v2/obligations/domainObligations/:domainName"
+	permissionsListPath   = "/access/v1/permissions/list"
+	permissionsByRolePath = "/access/v1/permissions/list/:role"
+	permissionsAssignPath = "/access/v1/permissions/assign"
 )
 
 // PublicPort returns the public port: its routes, and a body of at most
@@ -125,6 +136,10 @@ func (s *Server) PublicRoutes() []Route {
 		{http.MethodGet, "/access/v1/pip/export", s.handleExportPIPs},
 		{http.MethodPut, "/access/v1/pip/replaceAll", s.handleReplaceAllPIPs},
 		{http.MethodDelete, pipDeletePath, s.handleDeletePIP},
+		{http.MethodPut, domainObligationsPath, s.handlePutDomainObligations},
+		{http.MethodGet, permissionsListPath, s.handleListPermissions},
+		{http.MethodGet, permissionsByRolePath, s.handleListPermissionsByRole},
+		{http.MethodPost, permissionsAssignPath, s.handleAssignPermissions},
 		{http.MethodGet, "/access/v3/config/policySets", s.handleV3PolicySets},
 		{http.MethodGet, "/access/v3/config/pips", s.handleV3PIPs},
 		{http.MethodGet, "/access/v1/technical/defaultTenant", s.handleDefaultTenant},
@@ -1040,4 +1055,177 @@ func pathDomain(c fiber.Ctx) (string, bool) {
 		return "", false
 	}
 	return domain, validDomain(domain)
+}
+
+// Domain obligations and permissions administration API.
+
+// handlePutDomainObligations replaces the obligations of the path domain for
+// the selected tenant and answers 200 with the stored obligations array.
+func (s *Server) handlePutDomainObligations(c fiber.Ctx) error {
+	domain, tenant, ok, err := s.domainAndTenant(c)
+	if !ok {
+		return err
+	}
+	if model.BlankDomain(domain) {
+		return refused(c, "the domain name of the request is refused", []model.Error{{
+			Code:   model.FormatInvalid,
+			Record: -1,
+			Text:   "domain name must not be blank",
+		}})
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.ObligationBody, maxStoredNumber)
+	obligations, formatErrs := model.ReadObligationsWithBudget(raw, domain, model.MaxObligationDiagnostics-len(errs))
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	stored, errs, err := s.st.putDomainObligations(c.Context(), tenant, domain, obligations)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerJSON(c, http.StatusOK, stored)
+}
+
+// handleListPermissions answers the aggregated permissions referenced through
+// subject.permissions across ACTIVE top-level policy sets of the tenant.
+func (s *Server) handleListPermissions(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	body, exceeded, err := s.st.listPermissions(c.Context(), tenant, s.permissionsExportBudget)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if exceeded {
+		return s.internalError(c, fmt.Errorf("permissions list response exceeds the %d-byte export budget", s.permissionsExportBudget))
+	}
+	return sendJSON(c, http.StatusOK, body)
+}
+
+// handleListPermissionsByRole answers the permissions assigned to the path
+// role at the requested or effective mapping level.
+func (s *Server) handleListPermissionsByRole(c fiber.Ctx) error {
+	role, roleErr := pathRole(c)
+	if roleErr != nil {
+		return refused(c, "the role of the request is refused", []model.Error{*roleErr})
+	}
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	level := c.Query("level")
+	if level != "" && !model.ValidPermissionLevel(level) {
+		return refused(c, "the level of the request is refused", []model.Error{{
+			Code:   model.FormatInvalid,
+			Record: -1,
+			Text:   fmt.Sprintf("Provided level '%s' is incorrect", level),
+		}})
+	}
+	body, exceeded, err := s.st.listPermissionsByRole(c.Context(), tenant, role, level, s.permissionsExportBudget)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if exceeded {
+		return s.internalError(c, fmt.Errorf("permissions by role response exceeds the %d-byte export budget", s.permissionsExportBudget))
+	}
+	return sendJSON(c, http.StatusOK, body)
+}
+
+// handleAssignPermissions updates the tenant's MAPPING PIP declarations for
+// the requested role and mapping level and answers 200 with an empty body.
+func (s *Server) handleAssignPermissions(c fiber.Ctx) error {
+	tenant, ok, err := s.tenantOnly(c)
+	if !ok {
+		return err
+	}
+	if ok, err := writableBody(c); !ok {
+		return err
+	}
+	raw := c.BodyRaw()
+	errs := model.CheckStorable(raw, model.ObjectBody, maxStoredNumber)
+	req, formatErrs := model.ReadAssignPermissionsWithBudget(raw, model.MaxAssignDiagnostics-len(errs))
+	if errs = append(errs, formatErrs...); len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	errs, err = s.st.assignPermissions(c.Context(), tenant, req)
+	if err != nil {
+		return s.internalError(c, err)
+	}
+	if len(errs) > 0 {
+		return refused(c, bodyRefused, errs)
+	}
+	return answerEmpty(c, http.StatusOK)
+}
+
+// pathRole extracts the verbatim `:role` parameter from the raw unnormalized
+// request path after RFC 3986 dot-segment resolution, refusing malformed
+// percent-escapes, invalid UTF-8, control characters, and blank strings.
+func pathRole(c fiber.Ctx) (string, *model.Error) {
+	rawPath := string(c.Request().URI().PathOriginal())
+	if rawPath == "" {
+		rawPath = string(c.Request().URI().Path())
+	}
+	var segs []string
+	for seg := range strings.SplitSeq(rawPath, "/") {
+		switch {
+		case seg == "":
+			continue
+		case isSingleDotRaw(seg):
+			continue
+		case isDoubleDotRaw(seg):
+			if len(segs) > 0 {
+				segs = segs[:len(segs)-1]
+			}
+		default:
+			segs = append(segs, seg)
+		}
+	}
+	if len(segs) == 0 {
+		return "", &model.Error{Code: model.FormatInvalid, Record: -1, Text: "role path parameter must not be blank"}
+	}
+	rawSeg := segs[len(segs)-1]
+	for i := 0; i < len(rawSeg); i++ {
+		if rawSeg[i] == '%' {
+			if i+2 >= len(rawSeg) || !isHexByte(rawSeg[i+1]) || !isHexByte(rawSeg[i+2]) {
+				return "", &model.Error{Code: model.FormatInvalid, Record: -1, Text: "role path parameter has an invalid percent-encoding"}
+			}
+			i += 2
+		}
+	}
+	role, err := url.PathUnescape(rawSeg)
+	if err != nil {
+		return "", &model.Error{Code: model.FormatInvalid, Record: -1, Text: "role path parameter has an invalid percent-encoding"}
+	}
+	if !utf8.ValidString(role) {
+		return "", &model.Error{Code: model.FormatInvalid, Record: -1, Text: "role path parameter is not valid UTF-8"}
+	}
+	if strings.ContainsFunc(role, unicode.IsControl) {
+		return "", &model.Error{Code: model.FormatInvalid, Record: -1, Text: "role path parameter must not contain control characters"}
+	}
+	if strings.TrimSpace(role) == "" {
+		return "", &model.Error{Code: model.FormatInvalid, Record: -1, Text: "role path parameter must not be blank"}
+	}
+	return role, nil
+}
+
+func isSingleDotRaw(seg string) bool {
+	return seg == "." || strings.EqualFold(seg, "%2e")
+}
+
+func isDoubleDotRaw(seg string) bool {
+	return seg == ".." ||
+		strings.EqualFold(seg, ".%2e") ||
+		strings.EqualFold(seg, "%2e.") ||
+		strings.EqualFold(seg, "%2e%2e")
+}
+
+func isHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }

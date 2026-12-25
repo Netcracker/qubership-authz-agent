@@ -226,6 +226,39 @@ All PIP format, uniqueness, reader, semantic, and limit rules of [`api/openapi.y
 `POST /access/v1/pip/import` and `PUT /access/v1/pip/replaceAll`. Removing or replacing a PIP declaration is never
 refused because a stored policy set reads it.
 
+### Obligations and permissions API (northbound)
+
+These routes manage domain field-level obligations and role-permission mappings for one tenant, selected by
+`tenant_id`, `Tenant`, or the default tenant under the same rules as the simplified-policy API:
+
+```text
+PUT    /access/v2/obligations/domainObligations/{domainName}
+GET    /access/v1/permissions/list
+GET    /access/v1/permissions/list/{role}
+POST   /access/v1/permissions/assign
+```
+
+- `PUT /access/v2/obligations/domainObligations/{domainName}` atomically replaces all stored field-level obligations of
+  `{domainName}` and returns the stored obligations array (`[]` clears the domain). Blank domain names (including
+  whitespace-only values such as `%20` and `%C2%A0`), blank `roles` or `fields` entries, entries containing `#`,
+  non-UUID `id` values, and duplicate `id` values within the body or across domains of the same tenant answer `400`.
+  Obligations count toward tenant and installation stored bytes (`MaxTenantBytes`, `MaxTotalBytes`) and the `24 MiB`
+  `v3_obligations` collection response limit, and do not count toward element limits. Subset removals receive the
+  ADR-0112 R17 exemption for tenant and installation byte limits; duplicate IDs within the body and growth of the
+  `v3_obligations` response past 24 MiB are not exempted.
+- `GET /access/v1/permissions/list` extracts and aggregates all permissions referenced through `subject.permissions`
+  across `ACTIVE` top-level policy sets of the tenant (`IN`/`NOT IN`, `CONTAINS`/`NOT CONTAINS`,
+  `CONTAINS ANY`/`NOT CONTAINS ANY`), inheriting `deprecated` down the tree and combining multiple references with
+  logical `AND`, joining distinct entity names and descriptions with `\n` (`null` when empty), bounded at 24 MiB.
+- `GET /access/v1/permissions/list/{role}` returns the permissions assigned to `{role}` at the requested `?level=`
+  (`product` or `custom`) or effective mapping level (`custom` if any permission `MAPPING` PIP of the tenant holds a
+  non-null `customMapping`, else `product`), together with the sorted names of the permission `MAPPING` PIPs holding
+  each permission, bounded at 24 MiB. `{role}` is kept verbatim without whitespace normalization; malformed
+  percent-escapes, invalid UTF-8, blank strings, and control characters answer `400`.
+- `POST /access/v1/permissions/assign` atomically assigns or unassigns permissions for `role` at `level` (absent,
+  `null`, or `""` resolves to the effective level), resolving `pipNames` per entry and auto-creating
+  `subject.permissions` only when targeted. It answers `200` with no body once committed.
+
 ### v3 config export (southbound, read by the agent's pull loop)
 
 These paths are the pull endpoint that the agent's pull loop polls at the interval set
@@ -379,6 +412,41 @@ claim in place. The database does not take the policies over:
    kubectl delete pvc authz-policy-admin-data
    ```
 
+### Mixed-version upgrades and rollback with obligations
+
+Migration `20261221000001_obligations_table` creates the `obligations` table, adds `obligations_count` and
+`obligations_bytes` to `admin_state`, seeds `collection_state('obligations')` and `collection_sizes('v3_obligations')`,
+and installs a `BEFORE UPDATE ON admin_state` trigger (`reject_legacy_write_with_obligations`) that rejects writes from
+pre-obligations replicas whenever `admin_state.obligations_count > 0` so older replicas cannot bypass per-tenant
+`MaxTenantBytes` accounting.
+
+- **Rolling upgrade:** While `obligations_count = 0`, old replicas serve reads and writes normally. Once any obligation
+  row is written, writes landing on remaining old replicas fail cleanly and roll back until the rollout completes.
+- **Safe in-place rollback (read-only on old replicas):** Rolling back while `obligations_count > 0` keeps all rows in
+  `obligations` intact and keeps reads and v3 distribution working on old replicas, while blocking writes on old
+  replicas with `500` until an obligations-aware release is restored.
+- **Full rollback re-enabling legacy writes and lossless restore:**
+  1. Quiesce write traffic (for example, scale to `REPLICAS=0`).
+  2. In one PostgreSQL transaction, lock `admin_state` (`SELECT source_bytes, source_elements, obligations_count,
+     obligations_bytes FROM admin_state WHERE id = 1 FOR UPDATE`) and run
+     `SELECT set_config('authz.obligations_aware', '1', true)`. Export raw rows from `obligations` (including
+     `accounted_bytes`), `tenant_collection_sizes WHERE form = 'v3_obligations'`,
+     `collection_sizes WHERE form = 'v3_obligations'`, `collection_state WHERE collection = 'obligations'`, and
+     `saved_obligations_bytes = admin_state.obligations_bytes`. Then run `DELETE FROM obligations`,
+     `DELETE FROM tenant_collection_sizes WHERE form = 'v3_obligations'`,
+     `UPDATE collection_sizes SET item_bytes = 0, item_count = 0 WHERE form = 'v3_obligations'`, and
+     `UPDATE admin_state SET source_bytes = GREATEST(0, source_bytes - obligations_bytes), obligations_bytes = 0,
+     obligations_count = 0 WHERE id = 1`, and commit.
+  3. Roll back to the pre-obligations release: legacy writes now succeed with accurate `admin_state.source_bytes`.
+  4. Upon re-upgrading to an obligations-aware release while quiesced, open one PostgreSQL transaction, lock
+     `admin_state FOR UPDATE`, run `SELECT set_config('authz.obligations_aware', '1', true)`, delete the singleton
+     placeholder rows (`DELETE FROM collection_sizes WHERE form = 'v3_obligations'` and
+     `DELETE FROM collection_state WHERE collection = 'obligations'`), restore the exported rows for `obligations`,
+     `tenant_collection_sizes`, `collection_sizes`, and `collection_state`, and run
+     `UPDATE admin_state SET source_bytes = source_bytes + <saved_obligations_bytes>,
+     obligations_bytes = <saved_obligations_bytes>, obligations_count = (SELECT count(*) FROM obligations)
+     WHERE id = 1`.
+
 ## Replicas and autoscaling
 
 `REPLICAS` sets the number of Pods an install starts with: 1 without a resource
@@ -426,6 +494,11 @@ ADR-0112 R18, are defined in their owning ADRs):
 | All-domains upload entry count | `50000` | `maxAllDomainsUploadEntries` (`internal/model/body.go`) | Maximum combined number of entries across `domainPolicies` and `domainPIPs` in one `PUT /access/v1/simplifiedPolicies/allDomains` request (enforced before deduplication or R17 removal); larger bodies answer 400 `LIMIT_EXCEEDED` |
 | All-domains restore work budget | `24 MiB` | `maxAllDomainsRestoreWorkBytes` (`internal/server/handlers.go`) | Maximum candidate-rule inspection work budget for one `GET /access/v1/simplifiedPolicies/allDomains` request (counting all inspected candidates, including skipped rules); larger reads answer 500 |
 | All-domains export response budget | `24 MiB` | `maxAllDomainsExportBytes` (`internal/server/handlers.go`) | Maximum encoded JSON response size for one `GET /access/v1/simplifiedPolicies/allDomains` request; larger responses answer 500 |
+| Obligation upload entry count | `50000` | `maxObligationUploadEntries` (`internal/model/obligations.go`) | Maximum number of obligation objects in one `PUT /access/v2/obligations/domainObligations/{domainName}` request; larger bodies answer 400 `LIMIT_EXCEEDED` |
+| Obligation write diagnostic count | `64` | `MaxObligationDiagnostics` (`internal/model/obligations.go`) | Maximum number of diagnostic errors reported for one obligation write request across body validation or store duplicate checks |
+| Permission assignment entry count | `50000` | `maxAssignUploadEntries` (`internal/model/permissions.go`) | Maximum number of entries in `mapping` for one `POST /access/v1/permissions/assign` request; larger bodies answer 400 `LIMIT_EXCEEDED` |
+| Permission assignment diagnostic count | `64` | `MaxAssignDiagnostics` (`internal/model/permissions.go`) | Maximum number of diagnostic errors reported for one `POST /access/v1/permissions/assign` request across body validation or target PIP checks |
+| Permissions export response budget | `24 MiB` | `maxPermissionsExportBytes` (`internal/server/handlers.go`) | Maximum encoded JSON response size for one `GET /access/v1/permissions/list` or `GET /access/v1/permissions/list/{role}` request; larger responses answer 500 |
 | PIP declaration name length | `256 characters` | `maxPIPName` (`internal/model/body.go`) | Maximum Unicode character length of a PIP declaration's `name`; longer names answer 400 `FORMAT_INVALID` |
 | PIP JSONPath length | `256 characters` | `maxPIPJSONPathChars` (`internal/validate/pip.go`) | Maximum Unicode character length of `jsonPath` on a `GENERAL` `type: JSON` PIP declaration; longer expressions answer 400 `FORMAT_INVALID` |
 | PIP URL length | `2048 characters` | `maxPIPURLChars` (`internal/validate/pip.go`) | Maximum Unicode character length of a non-blank `url` on a `GENERAL`, `FILTERED`, or `PERMISSION_SCOPE` PIP declaration; longer URLs answer 400 `FORMAT_INVALID` |
@@ -456,6 +529,7 @@ the agent at it directly.  `authz-policy-admin` is then not needed.
 `authz-policy-admin` implements the subset of the API that the agent and its
 test suites use: the simplified-policy upload and `allDomains` paths, the
 policy-set import/export/clear/CRUD/lifecycle paths, the PIP
-import/export/replaceAll/delete paths, and the v3 export paths.  It returns 405
-on `PATCH` for `domainPIPs`, on `POST`/`PATCH`/`DELETE` for `domainPolicies`,
-and does not implement obligations, permissions, or tenant-management routes.
+import/export/replaceAll/delete paths, the domain obligations and permissions
+administration paths, and the v3 export paths.  It returns 405 on `PATCH` for
+`domainPIPs`, on `POST`/`PATCH`/`DELETE` for `domainPolicies`, and does not
+implement tenant-management routes.

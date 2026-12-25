@@ -15,6 +15,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -46,6 +47,11 @@ const (
 	// AllDomainsBody is the body of PUT simplifiedPolicies/allDomains: an
 	// object holding optional domainPolicies and domainPIPs arrays.
 	AllDomainsBody
+	// ObligationBody is the body of PUT
+	// /access/v2/obligations/domainObligations/{domain}: a JSON array of
+	// obligation objects whose errors name the obligation id (up to
+	// [MaxObligationDiagnostics] errors).
+	ObligationBody
 )
 
 // maxPathText is the longest JSON path, in characters, that the text of an
@@ -213,7 +219,12 @@ func (m *memberSpec) child(name string) *memberSpec {
 // with Record -1 and checks elements of domainPolicies and domainPIPs arrays
 // up to [maxAllDomainsUploadEntries] combined entries, attributing element IDs
 // or names and prefixing unnamed element errors with "domainPolicies[<i>]: "
-// or "domainPIPs[<i>]: ". Any other body gets at most one error, for its first
+// or "domainPIPs[<i>]: ". [ObligationBody] scans JSON array elements via
+// zero-copy array scanning up to [MaxObligationDiagnostics] errors,
+// attributing element IDs or prefixing unnamed element errors with
+// "record <i>: ", and returns nil when the array exceeds
+// [maxObligationUploadEntries] so [ReadObligationsWithBudget] emits the single
+// LIMIT_EXCEEDED error. Any other body gets at most one error, for its first
 // such value, with Record -1. A body that is not valid UTF-8 or not valid JSON
 // gets no error: the reader of the body refuses it. The check uses no call per
 // level of nesting, so a deep body costs it no stack.
@@ -239,6 +250,8 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 		return nil
 	case AllDomainsBody:
 		return checkAllDomainsStorable(body, numberLimit)
+	case ObligationBody:
+		return checkObligationsStorable(body, numberLimit)
 	}
 	elemSpec := specForBodyKind(kind)
 	var elements []json.RawMessage
@@ -271,6 +284,45 @@ func CheckStorable(body []byte, kind BodyKind, numberLimit int) []Error {
 		}
 		errs = append(errs, Error{Code: FormatInvalid, Element: element, Record: i, Text: text})
 	}
+	return errs
+}
+
+func checkObligationsStorable(body []byte, numberLimit int) []Error {
+	count := 0
+	isArray, overflow := scanJSONArrayElements(body, func(_ []byte) bool {
+		count++
+		return count <= maxObligationUploadEntries
+	})
+	if !isArray {
+		if text := firstProblem(body, nil, numberLimit); text != "" {
+			return []Error{{Code: FormatInvalid, Record: -1, Text: text}}
+		}
+		return nil
+	}
+	if overflow {
+		// Return nil so ReadObligationsWithBudget receives the full diagnostic
+		// budget and emits the single LIMIT_EXCEEDED error.
+		return nil
+	}
+	var errs []Error
+	idx := 0
+	scanJSONArrayElements(body, func(elem []byte) bool {
+		if text := firstProblem(elem, nil, numberLimit); text != "" {
+			element := ""
+			if members, ok := object(elem); ok {
+				element = importIDElement(members, "id")
+			}
+			if element == "" {
+				text = "record " + strconv.Itoa(idx) + ": " + text
+			}
+			errs = append(errs, Error{Code: FormatInvalid, Element: element, Record: idx, Text: text})
+			if len(errs) >= MaxObligationDiagnostics {
+				return false
+			}
+		}
+		idx++
+		return true
+	})
 	return errs
 }
 
@@ -472,6 +524,129 @@ func scanJSONArrayElements(raw []byte, visit func(elem []byte) bool) (isArray bo
 		return false, false
 	}
 	return false, false
+}
+
+// scanJSONObjectMap parses the top-level members of a validated JSON object in
+// raw into a map whose values are zero-copy sub-slices of raw. Duplicate member
+// names keep the last value, matching encoding/json.
+func scanJSONObjectMap(raw []byte) (map[string]json.RawMessage, bool) {
+	i := skipJSONSpace(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONSpace(raw, i+1)
+	members := make(map[string]json.RawMessage)
+	if i < len(raw) && raw[i] == '}' {
+		return members, skipJSONSpace(raw, i+1) == len(raw)
+	}
+	for i < len(raw) {
+		if raw[i] != '"' {
+			return nil, false
+		}
+		keyStart := i
+		keyEnd := skipJSONString(raw, keyStart)
+		if keyEnd <= keyStart+1 || raw[keyEnd-1] != '"' {
+			return nil, false
+		}
+		keyRaw := raw[keyStart:keyEnd]
+		var key string
+		if bytes.IndexByte(keyRaw, '\\') < 0 {
+			key = string(keyRaw[1 : len(keyRaw)-1])
+		} else if json.Unmarshal(keyRaw, &key) != nil {
+			return nil, false
+		}
+		i = skipJSONSpace(raw, keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		valStart := skipJSONSpace(raw, i+1)
+		if valStart >= len(raw) {
+			return nil, false
+		}
+		valEnd := skipJSONValue(raw, valStart)
+		if valEnd <= valStart {
+			return nil, false
+		}
+		members[key] = raw[valStart:valEnd]
+		i = skipJSONSpace(raw, valEnd)
+		if i < len(raw) && raw[i] == ',' {
+			i = skipJSONSpace(raw, i+1)
+			continue
+		}
+		if i < len(raw) && raw[i] == '}' {
+			return members, skipJSONSpace(raw, i+1) == len(raw)
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+// findJSONObjectMember scans the top-level members of a validated JSON object
+// in raw without allocating a map and returns the last value matching name as
+// a zero-copy sub-slice. Escaped keys longer than 6*len(name)+2 bytes cannot
+// decode to name and are skipped without calling json.Unmarshal.
+func findJSONObjectMember(raw []byte, name string) (json.RawMessage, bool) {
+	i := skipJSONSpace(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONSpace(raw, i+1)
+	if i < len(raw) && raw[i] == '}' {
+		return nil, false
+	}
+	maxEscapedKeyLen := 6*len(name) + 2
+	var foundVal json.RawMessage
+	found := false
+	for i < len(raw) {
+		if raw[i] != '"' {
+			return nil, false
+		}
+		keyStart := i
+		keyEnd := skipJSONString(raw, keyStart)
+		if keyEnd <= keyStart+1 || raw[keyEnd-1] != '"' {
+			return nil, false
+		}
+		keyRaw := raw[keyStart:keyEnd]
+		match := false
+		if bytes.IndexByte(keyRaw, '\\') < 0 {
+			inner := keyRaw[1 : len(keyRaw)-1]
+			match = len(inner) == len(name) && string(inner) == name
+		} else if len(keyRaw) <= maxEscapedKeyLen {
+			var k string
+			if json.Unmarshal(keyRaw, &k) == nil && k == name {
+				match = true
+			}
+		}
+		i = skipJSONSpace(raw, keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		valStart := skipJSONSpace(raw, i+1)
+		if valStart >= len(raw) {
+			return nil, false
+		}
+		valEnd := skipJSONValue(raw, valStart)
+		if valEnd <= valStart {
+			return nil, false
+		}
+		if match {
+			foundVal = raw[valStart:valEnd]
+			found = true
+		}
+		i = skipJSONSpace(raw, valEnd)
+		if i < len(raw) && raw[i] == ',' {
+			i = skipJSONSpace(raw, i+1)
+			continue
+		}
+		if i < len(raw) && raw[i] == '}' {
+			if skipJSONSpace(raw, i+1) != len(raw) {
+				return nil, false
+			}
+			return foundVal, found
+		}
+		return nil, false
+	}
+	return nil, false
 }
 
 // frame is an array or an object that a scan is inside.

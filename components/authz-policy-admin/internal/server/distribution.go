@@ -31,8 +31,9 @@ import (
 
 // Collection form names stored in collection_sizes and tenant_collection_sizes.
 const (
-	collectionFormV3PolicySets = "v3_policySets"
-	collectionFormV3PIPs       = "v3_pips"
+	collectionFormV3PolicySets  = "v3_policySets"
+	collectionFormV3PIPs        = "v3_pips"
+	collectionFormV3Obligations = "v3_obligations"
 
 	// snapshotHeaderName is the HTTP response header carrying the committed
 	// snapshot revision vector on 200 v3/v4 distribution responses

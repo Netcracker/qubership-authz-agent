@@ -16,6 +16,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -858,5 +859,126 @@ func TestReadPolicies_SubjectTypeErrorSuppressesMissingSubjectAndRefusesBracketS
 				t.Errorf("ReadPolicies(%s) = (%v, %+v), want (nil, %+v)", tc.body, recs, errs, tc.want)
 			}
 		})
+	}
+}
+
+func TestStructuralCheckDepthAndZeroCopyObjectScanners(t *testing.T) {
+	// checkDepth: 64 valid, 65 and 10,005 rejected with nesting message, 1e400 valid,
+	// 0 values / 2 values / malformed JSON preserve fallback error text, and valid
+	// 1 MiB JSON string allocates 0 bytes.
+	nest := func(n int) []byte {
+		return []byte(strings.Repeat("[", n) + strings.Repeat("]", n))
+	}
+	if err := checkDepth(nest(maxDepth)); err != nil {
+		t.Errorf("checkDepth(depth=%d) = %v, want nil", maxDepth, err)
+	}
+	for _, n := range []int{maxDepth + 1, 10005} {
+		err := checkDepth(nest(n))
+		want := fmt.Sprintf("the body nests deeper than %d levels", maxDepth)
+		if err == nil || err.Error() != want {
+			t.Errorf("checkDepth(depth=%d) = %v, want %q", n, err, want)
+		}
+	}
+	if err := checkDepth([]byte(`{"n":1e400,"s":"[{{{{{{{{{[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}`)); err != nil {
+		t.Errorf("checkDepth(1e400 + brackets in string) = %v, want nil", err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"empty", "", "it holds 0 values"},
+		{"two values", "{}{}", "it holds 2 values"},
+		{"malformed", `[{"a":}]`, "the body is not valid JSON:"},
+	} {
+		err := checkDepth([]byte(tc.body))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("checkDepth(%s) = %v, want substring %q", tc.name, err, tc.want)
+		}
+	}
+	bigValid := []byte(`{"k":"` + strings.Repeat("a", 1<<20) + `"}`)
+	depthBench := testing.Benchmark(func(b *testing.B) {
+		for range b.N {
+			if err := checkDepth(bigValid); err != nil {
+				b.Fatalf("checkDepth(bigValid): %v", err)
+			}
+		}
+	})
+	if depthBench.AllocedBytesPerOp() >= 4096 {
+		t.Errorf("checkDepth(1 MiB valid JSON) allocated %d B/op, want < 4 KiB/op", depthBench.AllocedBytesPerOp())
+	}
+
+	// scanJSONObjectMap & findJSONObjectMember: escaped keys, duplicate last-key-wins,
+	// nested values, non-object rejection, and oversized escaped key skipped without unmarshal.
+	objBytes := []byte(`{"a":1,"nested":{"x":[1,2]},"i\u0064":"first","id":"second"}`)
+	members, ok := scanJSONObjectMap(objBytes)
+	if !ok || string(members["a"]) != "1" || string(members["nested"]) != `{"x":[1,2]}` || string(members["id"]) != `"second"` {
+		t.Fatalf("scanJSONObjectMap = (%+v, %v), want last-key-wins id=second", members, ok)
+	}
+	if _, ok := scanJSONObjectMap([]byte(`[]`)); ok {
+		t.Error("scanJSONObjectMap([]) = true, want false")
+	}
+	if _, ok := scanJSONObjectMap([]byte(`{} extra`)); ok {
+		t.Error("scanJSONObjectMap trailing = true, want false")
+	}
+	gotID, found := findJSONObjectMember(objBytes, "id")
+	if !found || string(gotID) != `"second"` {
+		t.Errorf("findJSONObjectMember(id) = (%q, %v), want (\"second\", true)", gotID, found)
+	}
+	escOnly := []byte(`{"\u0069\u0064":"escaped","` + strings.Repeat(`\u0061`, 200) + `":"skip"}`)
+	gotEsc, foundEsc := findJSONObjectMember(escOnly, "id")
+	if !foundEsc || string(gotEsc) != `"escaped"` {
+		t.Errorf("findJSONObjectMember(escaped id) = (%q, %v), want (\"escaped\", true)", gotEsc, foundEsc)
+	}
+	// Oversized escaped key (> 6*len("id")+2) must not allocate during findJSONObjectMember.
+	hugeEscKey := []byte(`{"` + strings.Repeat(`\u0061`, 50000) + `":"v","id":"ok"}`)
+	if allocs := testing.AllocsPerRun(5, func() {
+		v, ok := findJSONObjectMember(hugeEscKey, "id")
+		if !ok || string(v) != `"ok"` {
+			t.Fatalf("findJSONObjectMember(hugeEscKey) = (%q, %v)", v, ok)
+		}
+	}); allocs != 0 {
+		t.Errorf("findJSONObjectMember with oversized escaped key allocated %.0f objects, want 0", allocs)
+	}
+
+	// importIDElement: whitespace-padded 1 MiB invalid ID returns "" without unmarshaling,
+	// while whitespace-padded valid UUID still decodes and normalizes to lowercase.
+	paddedUUID := map[string]json.RawMessage{
+		"id": json.RawMessage(`"` + strings.Repeat(" ", 2000) + `11111111-1111-4111-8111-111111111111` + strings.Repeat(`\u0020`, 200) + `"`),
+	}
+	if got := importIDElement(paddedUUID, "id"); got != "11111111-1111-4111-8111-111111111111" {
+		t.Errorf("importIDElement(padded UUID) = %q, want lowercase UUID", got)
+	}
+	paddedHugeBad := map[string]json.RawMessage{
+		"id": json.RawMessage(`"   ` + strings.Repeat("Z", 1<<20) + `   "`),
+	}
+	if allocs := testing.AllocsPerRun(5, func() {
+		if got := importIDElement(paddedHugeBad, "id"); got != "" {
+			t.Fatalf("importIDElement(paddedHugeBad) = %q, want empty", got)
+		}
+	}); allocs != 0 {
+		t.Errorf("importIDElement(padded 1 MiB bad ID) allocated %.0f objects, want 0", allocs)
+	}
+
+	// trimRawJSONBlanks: cover leading/trailing ASCII blanks, UTF-8 NBSP, \t\n\r\f\b,
+	// \uXXXX (lowercase/uppercase/non-blank/invalid hex), and escaped backslashes before trailing escapes.
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"leading and trailing ascii and nbsp", " \u00a0core\u00a0 ", "core"},
+		{"leading and trailing short escapes", `\t\n\r\f\bcore\b\f\r\n\t`, "core"},
+		{"leading and trailing unicode blank escapes", `\u0020\u00a0\u00A0\u2003core\u2003\u00A0\u00a0\u0020`, "core"},
+		{"non-blank unicode escape kept", `\u0041core\u0042`, `\u0041core\u0042`},
+		{"invalid hex unicode escape kept", `\u00zzcore\u00zz`, `\u00zzcore\u00zz`},
+		{"escaped backslash before trailing t kept", `core\\t`, `core\\t`},
+		{"triple backslash before trailing t trims escape", `core\\\t`, `core\\`},
+		{"escaped backslash before trailing unicode blank kept", `core\\u0020`, `core\\u0020`},
+		{"triple backslash before trailing unicode blank trims escape", `core\\\u0020`, `core\\`},
+	} {
+		if got := string(trimRawJSONBlanks([]byte(tc.in))); got != tc.want {
+			t.Errorf("trimRawJSONBlanks(%s) = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

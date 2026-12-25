@@ -60,7 +60,8 @@ func exec(t *testing.T, config *pgx.ConnConfig, statements ...string) {
 	}
 }
 
-// stored renders every row of policy_sets, pips, and collection_state.
+// stored renders every row of policy_sets, pips, obligations, admin_state,
+// collection_state, collection_sizes, and tenant_collection_sizes.
 func stored(t *testing.T, config *pgx.ConnConfig) string {
 	t.Helper()
 	conn := pgtest.Connect(t, config)
@@ -69,7 +70,8 @@ func stored(t *testing.T, config *pgx.ConnConfig) string {
 		`SELECT tenant, id::text, status, type, coalesce(domain, '-'), document::text FROM policy_sets
 		 ORDER BY tenant COLLATE "C", id`,
 		`SELECT tenant, name, coalesce(domain, '-'), document::text FROM pips ORDER BY tenant COLLATE "C", name COLLATE "C"`,
-		`SELECT id::text, snapshot_revision::text, source_bytes::text, source_elements::text FROM admin_state ORDER BY id`,
+		`SELECT tenant, domain, accounted_bytes::text, document::text FROM obligations ORDER BY tenant COLLATE "C", domain COLLATE "C"`,
+		`SELECT id::text, snapshot_revision::text, source_bytes::text, source_elements::text, obligations_count::text, obligations_bytes::text FROM admin_state ORDER BY id`,
 		`SELECT collection, revision::text, last_modified::text FROM collection_state ORDER BY collection`,
 		`SELECT form, item_bytes::text, item_count::text FROM collection_sizes ORDER BY form`,
 		`SELECT tenant, form, item_bytes::text, item_count::text FROM tenant_collection_sizes ORDER BY tenant COLLATE "C", form`,
@@ -211,6 +213,8 @@ func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 				`CREATE CONSTRAINT TRIGGER refuse_policy_sets AFTER INSERT OR DELETE ON policy_sets
 				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`,
 				`CREATE CONSTRAINT TRIGGER refuse_pips AFTER INSERT OR UPDATE OR DELETE ON pips
+				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`,
+				`CREATE CONSTRAINT TRIGGER refuse_obligations AFTER INSERT OR UPDATE OR DELETE ON obligations
 				 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`)
 		},
 	}
@@ -225,12 +229,25 @@ func TestPut_AFailedWriteLeavesTheStoredState(t *testing.T) {
 		{"import pips insert new", http.MethodPost, pipImportPath, `[{"name":"subject.added","pipType":"TOKEN","claim":"added"}]`},
 		{"replaceAll pips", http.MethodPut, pipReplaceAllPath, `[{"name":"subject.replaced","pipType":"TOKEN","claim":"replaced"}]`},
 		{"delete single pip", http.MethodDelete, pipDeleteBase + "subject.tenant", ""},
+		{"put billing obligations replace", http.MethodPut, "/access/v2/obligations/domainObligations/billing", `[{"id":"22222222-2222-4222-8222-222222222222","component":"c","resourceType":"Order","roles":["R"],"fieldPolicyOperation":"READ","fieldPolicyType":"WHITELIST","fields":["a"]}]`},
+		{"put billing obligations clear", http.MethodPut, "/access/v2/obligations/domainObligations/billing", `[]`},
+		{"put fresh obligations insert", http.MethodPut, "/access/v2/obligations/domainObligations/fresh", `[{"id":"33333333-3333-4333-8333-333333333333","component":"c","resourceType":"Order","roles":["R"],"fieldPolicyOperation":"WRITE","fieldPolicyType":"FULL_ACCESS"}]`},
+		{"post permissions assign multi-pip and auto-create", http.MethodPost, permissionsAssignPath, `{"role":"ROLE_ADMIN","mapping":[{"permission":"p2","pipNames":["subject.permissions.billing"]},{"permission":"p3"}]}`},
 	}
 	for name, failure := range failures {
 		for _, w := range writes {
 			t.Run(name+" "+w.name, func(t *testing.T) {
 				config := migratedDatabase(t)
-				seed(t, serverOn(t, config, discardLog{}))
+				mux := serverOn(t, config, discardLog{})
+				seed(t, mux)
+				if rec := do(t, mux, http.MethodPut, "/access/v2/obligations/domainObligations/billing",
+					`[{"id":"11111111-1111-4111-8111-111111111111","component":"c","resourceType":"Order","roles":["R"],"fieldPolicyOperation":"READ","fieldPolicyType":"FULL_ACCESS"}]`); rec.Code != http.StatusOK {
+					t.Fatalf("seed billing obligations = %d %s", rec.Code, rec.Body)
+				}
+				if rec := do(t, mux, http.MethodPut, pipsPath+"perm",
+					`[{"name":"subject.permissions.billing","pipType":"MAPPING","productMapping":{"subject.roles":{"ROLE_ADMIN":["p1"]}}}]`); rec.Code != http.StatusCreated {
+					t.Fatalf("seed perm PIP = %d %s", rec.Code, rec.Body)
+				}
 				before := stored(t, config)
 				failure(t, config)
 				rec := do(t, serverOn(t, config, discardLog{}), w.method, w.path, w.body)
