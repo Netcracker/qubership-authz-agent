@@ -704,11 +704,17 @@ func IncomingToken(headers map[string][]string) string {
 	return Header(headers, "Incoming-Token")
 }
 
+// Anonymous reports whether a request asks for an anonymous subject: its
+// Authorization-Type is anonymous, without regard to case and to the white
+// space around it.
+func Anonymous(headers map[string][]string) bool {
+	return strings.EqualFold(strings.TrimSpace(Header(headers, "Authorization-Type")), "anonymous")
+}
+
 // SubjectToken returns the subject's token of a request: Incoming-Token
-// when present, else Authorization, and "" when Authorization-Type is
-// anonymous.
+// when present, else Authorization, and "" for an [Anonymous] request.
 func SubjectToken(headers map[string][]string) string {
-	if strings.EqualFold(strings.TrimSpace(Header(headers, "Authorization-Type")), "anonymous") {
+	if Anonymous(headers) {
 		return ""
 	}
 	if subject := IncomingToken(headers); subject != "" {

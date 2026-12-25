@@ -46,6 +46,7 @@ const LegacyAPIVersion = `{"specs":[{"specRootUrl":"/access","major":3,"minor":0
 // the caller's token and claims.
 type Logger interface {
 	DebugC(ctx context.Context, format string, args ...any)
+	WarnC(ctx context.Context, format string, args ...any)
 	ErrorC(ctx context.Context, format string, args ...any)
 }
 
@@ -53,6 +54,9 @@ type Logger interface {
 type discardLogger struct{}
 
 func (discardLogger) DebugC(context.Context, string, ...any) {
+	// Deliberately empty: a caller that passes no logger wants no line.
+}
+func (discardLogger) WarnC(context.Context, string, ...any) {
 	// Deliberately empty: a caller that passes no logger wants no line.
 }
 func (discardLogger) ErrorC(context.Context, string, ...any) {

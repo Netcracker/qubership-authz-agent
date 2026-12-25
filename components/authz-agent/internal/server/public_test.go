@@ -166,6 +166,7 @@ func (r *contextIDs) record(ctx context.Context) {
 }
 
 func (r *contextIDs) DebugC(ctx context.Context, _ string, _ ...any) { r.record(ctx) }
+func (r *contextIDs) WarnC(ctx context.Context, _ string, _ ...any)  { r.record(ctx) }
 func (r *contextIDs) ErrorC(ctx context.Context, _ string, _ ...any) { r.record(ctx) }
 
 // platformContext is the middleware the platform's Fiber builder installs

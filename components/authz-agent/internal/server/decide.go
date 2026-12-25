@@ -35,6 +35,12 @@ import (
 // tenant_id.
 const tenantHeader = "Tenant"
 
+// tenantParameter is the query parameter that names the tenant of a request.
+const tenantParameter = "tenant_id"
+
+// incomingTokenHeader carries the token of the user a caller asks for.
+const incomingTokenHeader = "Incoming-Token"
+
 // decide answers a check/resource request, single or bulk, with the
 // generated policies of the request's tenant and writes the response in the
 // shape of the route. The embedded policies check the caller and the
@@ -186,10 +192,15 @@ var (
 // retryAfterSeconds is the Retry-After of every 503 refusal (ADR-0095 R7).
 const retryAfterSeconds = "60"
 
-// reject answers c with r: its status, an empty body, and Retry-After on a
-// 503. The debug line names the status and the reason code.
+// reject answers c with r, as [answerRefusal] does.
 func (s *Server) reject(c *fiber.Ctx, r refusal, tenant string) error {
-	s.opts.Log.DebugC(c.UserContext(), "request refused path=%s tenant=%s status=%d reason=%s", c.Path(), tenant, r.status, r.code)
+	return answerRefusal(c, s.opts.Log, r, tenant)
+}
+
+// answerRefusal answers c with r: its status, an empty body, and Retry-After
+// on a 503. The debug line names the status and the reason code.
+func answerRefusal(c *fiber.Ctx, log Logger, r refusal, tenant string) error {
+	log.DebugC(c.UserContext(), "request refused path=%s tenant=%s status=%d reason=%s", c.Path(), tenant, r.status, r.code)
 	if r.status == http.StatusServiceUnavailable {
 		c.Set(fiber.HeaderRetryAfter, retryAfterSeconds)
 	}
@@ -342,7 +353,7 @@ func (s *Server) admission(ctx context.Context, input map[string]any) (map[strin
 // reports that the request named the tenant rather than leaving it to the
 // default.
 func (s *Server) tenant(c *fiber.Ctx) (tenant string, named bool) {
-	if t := lastQuery(c, "tenant_id"); t != "" {
+	if t := lastQuery(c, tenantParameter); t != "" {
 		return t, true
 	}
 	if t := legacy.Header(c.GetReqHeaders(), tenantHeader); t != "" {

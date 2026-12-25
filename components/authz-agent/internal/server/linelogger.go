@@ -34,6 +34,10 @@ func (l lineLogger) DebugC(ctx context.Context, format string, args ...any) {
 	l.to.DebugC(ctx, format, escaped(args)...)
 }
 
+func (l lineLogger) WarnC(ctx context.Context, format string, args ...any) {
+	l.to.WarnC(ctx, format, escaped(args)...)
+}
+
 func (l lineLogger) ErrorC(ctx context.Context, format string, args ...any) {
 	l.to.ErrorC(ctx, format, escaped(args)...)
 }

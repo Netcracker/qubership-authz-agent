@@ -231,6 +231,9 @@ func (l *levels) record(level, format string, args ...any) {
 func (l *levels) DebugC(_ context.Context, format string, args ...any) {
 	l.record("debug", format, args...)
 }
+func (l *levels) WarnC(_ context.Context, format string, args ...any) {
+	l.record("warn", format, args...)
+}
 func (l *levels) ErrorC(_ context.Context, format string, args ...any) {
 	l.record("error", format, args...)
 }
