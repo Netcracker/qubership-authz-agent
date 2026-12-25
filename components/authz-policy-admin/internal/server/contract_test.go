@@ -233,6 +233,23 @@ func TestRoutesAnswerAsTheContractStates(t *testing.T) {
 		}
 	})
 
+	t.Run("resource-types-filter-limit", func(t *testing.T) {
+		parts := make([]string, maxResourceTypesFilter+1)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("T%d", i)
+		}
+		r := goldenRequest{method: http.MethodGet, path: v3PolicySetsPath + "?resource_types=" + strings.Join(parts, ",")}
+		rec := send(mux, r)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET %s over resource_types limit = %d %s, want 400", v3PolicySetsPath, rec.Code, rec.Body)
+		}
+		if got, operation := c.check(t, r, rec); got != matches {
+			t.Errorf("GET %s %s, want it to be one that %s", v3PolicySetsPath, got, matches)
+		} else {
+			answered[fmt.Sprintf("%s %d", operation, rec.Code)] = true
+		}
+	})
+
 	for _, pair := range listedResponses(c.doc) {
 		if !answered[pair] {
 			t.Errorf("no request is answered with %s, which %s lists", pair, contractDocument)

@@ -574,42 +574,70 @@ func exportSet(set *model.PolicySet, id json.RawMessage) error {
 
 // handleV3PolicySets answers the ACTIVE top-level policy sets of every tenant,
 // optionally filtered conservatively by the resource_types query parameter
-// (ADR-0110 R2, R7, R8, R12).
+// (ADR-0110 R2, R4, R7, R8, R12, R15, R16).
 func (s *Server) handleV3PolicySets(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	rev, err := s.st.collectionRevision(c.Context(), collectionPolicySets)
+	requested, err := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
+	if errors.Is(err, errResourceTypesLimit) {
+		return refused(c, "resource_types filter exceeds limit", []model.Error{{
+			Code:   model.LimitExceeded,
+			Record: -1,
+			Text:   fmt.Sprintf("resource_types names more than %d entries", maxResourceTypesFilter),
+		}})
+	}
+	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
 		return s.serviceUnavailable(c, err)
 	}
-	snap, err := s.policySetsCache.get(c.Context(), rev, s.buildPolicySetsSnapshot)
+	snap, err := s.policySetsCache.get(c.Context(), vec.policySets, s.buildPolicySetsSnapshot)
 	if err != nil {
 		return s.v3Error(c, err)
 	}
-	requested := parseResourceTypesQuery(c.Request().URI().QueryArgs().PeekMulti("resource_types"))
-	body, err := snap.filteredBody(requested)
+	if snap.v3Err != nil {
+		s.st.log.Errorf("GET /access/v3/config/policySets refused: %v", snap.v3Err)
+		return refuse(c, http.StatusServiceUnavailable, "role-form projection failed for a stored expression")
+	}
+	body, err := snap.filteredBody(requested, s.st.limits.MaxCollectionBytes)
 	if err != nil {
+		if errors.Is(err, errFilteredResponseLimit) {
+			return refused(c, "filtered response exceeds limit", []model.Error{{
+				Code:   model.LimitExceeded,
+				Record: -1,
+				Text:   fmt.Sprintf("filtered v3 policySets response would exceed the limit of %d bytes", s.st.limits.MaxCollectionBytes),
+			}})
+		}
 		return s.internalError(c, err)
 	}
+	hdrVec := snap.vec
+	if snap.vec.policySets == vec.policySets && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
 	return sendJSON(c, http.StatusOK, body)
 }
 
 // handleV3PIPs answers the PIP declarations of every tenant, merging each
 // tenant's MAPPING declarations into one subject.permissions element
-// (ADR-0110 R1, R7, R8, R12).
+// (ADR-0110 R1, R7, R8, R12, R15).
 func (s *Server) handleV3PIPs(c fiber.Ctx) error {
 	if c.Get(fiber.HeaderAuthorization) == "" {
 		return refuse(c, http.StatusUnauthorized, "missing Authorization header")
 	}
-	rev, err := s.st.collectionRevision(c.Context(), collectionPIPs)
+	vec, err := s.st.snapshotVector(c.Context())
 	if err != nil {
 		return s.serviceUnavailable(c, err)
 	}
-	snap, err := s.pipsCache.get(c.Context(), rev, s.buildPIPsSnapshot)
+	snap, err := s.pipsCache.get(c.Context(), vec.pips, s.buildPIPsSnapshot)
 	if err != nil {
 		return s.v3Error(c, err)
 	}
+	hdrVec := snap.vec
+	if snap.vec.pips == vec.pips && vec.global >= snap.vec.global {
+		hdrVec = vec
+	}
+	c.Set(snapshotHeaderName, hdrVec.headerValue())
 	return sendJSON(c, http.StatusOK, snap.allBody)
 }
 

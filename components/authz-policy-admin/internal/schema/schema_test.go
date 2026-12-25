@@ -172,6 +172,9 @@ func TestMigrations_KeyColumnsUseByteOrderCollation(t *testing.T) {
 		{"pips", "name"},
 		{"pips", "domain"},
 		{"collection_state", "collection"},
+		{"collection_sizes", "form"},
+		{"tenant_collection_sizes", "tenant"},
+		{"tenant_collection_sizes", "form"},
 	} {
 		var got string
 		err := conn.QueryRow(context.Background(), `SELECT coalesce(collation_name, '')

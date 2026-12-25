@@ -94,15 +94,15 @@ var modelTables = migration{
 		`INSERT INTO collection_state (collection, revision, last_modified)
 			VALUES ('policySets', 0, now()), ('pips', 0, now()) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS collection_sizes (
-			form text PRIMARY KEY,
+			form text COLLATE "C" PRIMARY KEY,
 			item_bytes bigint NOT NULL DEFAULT 0,
 			item_count bigint NOT NULL DEFAULT 0
 		)`,
 		`INSERT INTO collection_sizes (form, item_bytes, item_count)
 			VALUES ('v3_policySets', 0, 0), ('v3_pips', 0, 0) ON CONFLICT DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS tenant_collection_sizes (
-			tenant text NOT NULL,
-			form text NOT NULL,
+			tenant text COLLATE "C" NOT NULL,
+			form text COLLATE "C" NOT NULL,
 			item_bytes bigint NOT NULL DEFAULT 0,
 			item_count bigint NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant, form)

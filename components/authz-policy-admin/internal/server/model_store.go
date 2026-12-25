@@ -194,7 +194,7 @@ func updateTenantCollectionSize(ctx context.Context, tx *sql.Tx, tenant, form st
 func policySetsV3Size(canonDocs [][]byte, tenantJSON json.RawMessage) (collectionSize, error) {
 	var sz collectionSize
 	for _, doc := range canonDocs {
-		encoded, err := exportPolicySetBytes(doc, tenantJSON)
+		encoded, err := exportPolicySetBytesForSizing(doc, tenantJSON)
 		if err != nil {
 			return collectionSize{}, err
 		}
@@ -1670,24 +1670,80 @@ func (s *store) collectionRevision(ctx context.Context, collection string) (int6
 	return rev, nil
 }
 
-// exported reads, in one REPEATABLE READ READ ONLY transaction, the revision
-// and last modification time of collection and the documents query returns, so
-// that the revision, time, and documents describe one committed state
-// (ADR-0109 R7, ADR-0110 R8). The transaction closes before exported returns.
-// query returns the tenant, name, domain, and document of each row.
-func (s *store) exported(ctx context.Context, collection, query string) (int64, time.Time, []tenantDocument, error) {
+// readSnapshotVector reads the global snapshot_revision and every collection
+// revision from tx in a single snapshot (ADR-0109 R7, ADR-0110 R15).
+func readSnapshotVector(ctx context.Context, tx *sql.Tx) (snapshotVector, error) {
+	var vec snapshotVector
+	if err := tx.QueryRowContext(ctx,
+		`SELECT snapshot_revision FROM admin_state WHERE id = 1`,
+	).Scan(&vec.global); err != nil {
+		return snapshotVector{}, fmt.Errorf("reading global snapshot revision: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT collection, revision FROM collection_state`)
+	if err != nil {
+		return snapshotVector{}, fmt.Errorf("reading collection revisions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var col string
+		var rev int64
+		if err := rows.Scan(&col, &rev); err != nil {
+			return snapshotVector{}, fmt.Errorf("reading collection revisions: %w", err)
+		}
+		switch col {
+		case collectionPolicySets:
+			vec.policySets = rev
+		case collectionPIPs:
+			vec.pips = rev
+		case "obligations":
+			vec.obligations = rev
+		}
+	}
+	return vec, rows.Err()
+}
+
+// snapshotVector reads the committed global snapshot revision and every
+// collection revision in one REPEATABLE READ READ ONLY transaction (ADR-0110
+// R8, R15).
+func (s *store) snapshotVector(ctx context.Context) (snapshotVector, error) {
 	db, err := s.open(ctx)
 	if err != nil {
-		return 0, time.Time{}, nil, err
+		return snapshotVector{}, err
 	}
-	var rev int64
+	var vec snapshotVector
+	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
+		func(ctx context.Context, tx bun.Tx) error {
+			var err error
+			vec, err = readSnapshotVector(ctx, tx.Tx)
+			return err
+		})
+	return vec, err
+}
+
+// exported reads, in one REPEATABLE READ READ ONLY transaction, the snapshot
+// vector, the last modification time of collection, and the documents query
+// returns, so that the vector, time, and documents describe one committed
+// state (ADR-0109 R7, ADR-0110 R8, R15). The transaction closes before
+// exported returns. query returns the tenant, name, domain, and document of
+// each row.
+func (s *store) exported(ctx context.Context, collection, query string) (snapshotVector, time.Time, []tenantDocument, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return snapshotVector{}, time.Time{}, nil, err
+	}
+	var vec snapshotVector
 	var last time.Time
 	var docs []tenantDocument
 	err = db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true},
 		func(ctx context.Context, tx bun.Tx) error {
+			var err error
+			vec, err = readSnapshotVector(ctx, tx.Tx)
+			if err != nil {
+				return err
+			}
 			if err := tx.Tx.QueryRowContext(ctx,
-				`SELECT revision, last_modified FROM collection_state WHERE collection = $1`,
-				collection).Scan(&rev, &last); err != nil {
+				`SELECT last_modified FROM collection_state WHERE collection = $1`,
+				collection).Scan(&last); err != nil {
 				return fmt.Errorf("reading the state of %s: %w", collection, err)
 			}
 			if s.afterRevision != nil {
@@ -1707,19 +1763,19 @@ func (s *store) exported(ctx context.Context, collection, query string) (int64, 
 			}
 			return rows.Err()
 		})
-	return rev, last, docs, err
+	return vec, last, docs, err
 }
 
 // exportedPolicySets reads the ACTIVE top-level policy sets of every tenant, in
 // the byte order of the tenants and then the order of the IDs.
-func (s *store) exportedPolicySets(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
+func (s *store) exportedPolicySets(ctx context.Context) (snapshotVector, time.Time, []tenantDocument, error) {
 	return s.exported(ctx, collectionPolicySets, `SELECT tenant, ''::text, domain, document::text FROM policy_sets
 		WHERE status = 'ACTIVE' ORDER BY tenant COLLATE "C", id`)
 }
 
 // exportedPIPs reads the PIP declarations of every tenant, in the byte order
 // of the tenants and then of the names.
-func (s *store) exportedPIPs(ctx context.Context) (int64, time.Time, []tenantDocument, error) {
+func (s *store) exportedPIPs(ctx context.Context) (snapshotVector, time.Time, []tenantDocument, error) {
 	return s.exported(ctx, collectionPIPs, `SELECT tenant, name, domain, document::text FROM pips
 		ORDER BY tenant COLLATE "C", name COLLATE "C"`)
 }
