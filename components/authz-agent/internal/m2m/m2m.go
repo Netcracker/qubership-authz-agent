@@ -321,10 +321,12 @@ func (s *Source) publish(token string, expires time.Time) {
 
 // fetchToken posts a client_credentials grant and returns the access token
 // with its lifetime: expires_in when the response carries it, otherwise
-// the time left until the token's exp claim. Its errors show tokenURL as
-// [urltext.Text] does. Where that is [urltext.Hidden], they quote neither the
-// url of a redirect nor the body of an answer, since a server can repeat the
-// password in them, and name a transport failure by its kind alone.
+// the time left until the token's exp claim. A 3xx answer is an error that
+// quotes neither its Location nor its body, and nothing is sent to the
+// Location, on the same host either (ADR-0098 R17). The errors show tokenURL
+// as [urltext.Text] does. Where that is [urltext.Hidden], they do not quote
+// the body of any answer, since a server can repeat the password in it, and
+// name a transport failure by its kind alone.
 func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, clientSecret string) (string, time.Duration, error) {
 	form := url.Values{
 		"grant_type":    {"client_credentials"},
@@ -338,7 +340,9 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	at := httpclient.At{URL: req.URL}
 	hidden := urltext.AtText(at) == urltext.Hidden
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
+	once := *client
+	once.Transport = withoutLocation{next: client.Transport}
+	resp, err := once.Do(req)
 	switch {
 	case err != nil && hidden:
 		return "", 0, urltext.ErrorAt(err, at)
@@ -346,6 +350,10 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 		return "", 0, urltext.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", 0, fmt.Errorf("HTTP %d, and a token request follows no redirect; "+
+			"set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the URL that answers with the token itself", resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", 0, fmt.Errorf("read response: %w", urltext.CauseAt(err, at))
@@ -379,6 +387,28 @@ func fetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 		return "", 0, fmt.Errorf("JWT exp is in the past: %v", exp)
 	}
 	return tr.AccessToken, lifetime, nil
+}
+
+// withoutLocation is a transport that removes the Location header from every
+// response. [http.Client] then returns a 3xx as it is: it neither sends the
+// form with the client secret again, as it does for a 307 and a 308, nor
+// fails on a Location that does not parse with an error that quotes it, as
+// it does even where CheckRedirect refuses every redirect.
+type withoutLocation struct {
+	// next sends the requests; nil means [http.DefaultTransport].
+	next http.RoundTripper
+}
+
+func (t withoutLocation) RoundTrip(req *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	resp, err := next.RoundTrip(req)
+	if resp != nil {
+		resp.Header.Del("Location")
+	}
+	return resp, err
 }
 
 // jwtExpiry reads the exp claim of a token without verifying it; the token

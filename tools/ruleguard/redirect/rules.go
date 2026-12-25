@@ -36,9 +36,10 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 // promoted through a struct that embeds a client, and a client handed to a
 // library that sends with it.
 //
-// The packages left out send no request of the agent's policy decisions and
-// belong to the work on tokens: the M2M token client, the token keys, and the
-// outbound writer.
+// The packages left out obtain tokens and the keys that verify them: the M2M
+// token client, the token keys, and the outbound writer. Each of them follows
+// no redirect at all, where a client of httpclient.New follows some, so its
+// requests must not move to httpclient.Do.
 func sendThroughNetHTTP(m dsl.Matcher) {
 	m.Import("net/http")
 	const report = `send with httpclient.Do through a client of httpclient.New, which follows the redirects ` +

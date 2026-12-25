@@ -424,6 +424,7 @@ func TestFetchToken_Refuses(t *testing.T) {
 		{"no exp and no expires_in", 200, fmt.Sprintf(`{"access_token":%q}`, jwt(`{}`)), "exp claim absent"},
 		{"an empty token", 200, `{"access_token":""}`, "empty access_token"},
 		{"a body that is not JSON", 200, `nope`, "parse token response"},
+		{"a malformed grant", 400, `{"error":"invalid_request"}`, `HTTP 400: {"error":"invalid_request"}`},
 		{"a refusal", 401, `{"error":"invalid_client"}`, "HTTP 401"},
 	}
 	for _, tc := range cases {
@@ -434,6 +435,44 @@ func TestFetchToken_Refuses(t *testing.T) {
 				t.Fatalf("fetchToken() error = %v, want it to contain %q", err, tc.err)
 			}
 		})
+	}
+}
+
+func TestFetchToken_SendsNothingToTheLocationOfARedirect(t *testing.T) {
+	for _, status := range []int{300, 301, 302, 303, 307, 308} {
+		for _, target := range []string{"the same host", "another host"} {
+			t.Run(fmt.Sprintf("%d to %s", status, target), func(t *testing.T) {
+				var followed atomic.Int32
+				token := func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"access_token":"t","expires_in":60}`)) }
+				other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					followed.Add(1)
+					token(w)
+				}))
+				defer other.Close()
+				location := "/next"
+				if target == "another host" {
+					location = other.URL + "/next"
+				}
+				idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/next" {
+						followed.Add(1)
+						token(w)
+						return
+					}
+					w.Header().Set("Location", location)
+					w.WriteHeader(status)
+				}))
+				defer idp.Close()
+
+				got, _, err := fetchToken(t.Context(), idp.Client(), idp.URL+"/token", "id", "secret")
+				if want := fmt.Sprintf("HTTP %d, and a token request follows no redirect", status); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("fetchToken() = %q, error %v, want an error with %q", got, err, want)
+				}
+				if n := followed.Load(); n != 0 {
+					t.Errorf("%d requests came to the Location, want 0", n)
+				}
+			})
+		}
 	}
 }
 
@@ -456,12 +495,8 @@ func TestRun_LogsNoPasswordOfTheTokenEndpoint(t *testing.T) {
 		return func(*http.Request) (*http.Response, error) { return nil, err }
 	}
 	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 123}, Err: syscall.ECONNREFUSED}
-	redirectThatFails := roundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/next" {
-			return nil, refused
-		}
-		return answer(http.StatusTemporaryRedirect, "/next", http.NoBody)(r)
-	})
+	const redirected = "HTTP 307, and a token request follows no redirect; " +
+		"set AUTHZ_CLIENT_CREDENTIALS_TOKEN_URL to the URL that answers with the token itself"
 	for _, tt := range []struct {
 		name, tokenURL string
 		transport      roundTrip
@@ -479,12 +514,15 @@ func TestRun_LogsNoPasswordOfTheTokenEndpoint(t *testing.T) {
 		{"a password in a URL that does not parse", "http://reader:s3cret@idp:port/token", failing(refused), hidden,
 			"parse " + hidden + ": the url does not parse"},
 		{"a redirect to the port that is part of a password", "http://reader:123/x@idp/token",
-			redirectThatFails, hidden, "Post " + hidden + ": connection refused"},
-		{"a redirect of a URL with no password", "http://idp:123/token", redirectThatFails, "http://idp:123/token",
-			"Post http://idp:123/next: dial tcp 127.0.0.1:123: connection refused"},
+			answer(http.StatusTemporaryRedirect, "/next", http.NoBody), hidden, redirected},
+		{"a redirect that repeats the client secret", "http://idp:123/token",
+			answer(http.StatusTemporaryRedirect, "/next?client_secret=b", strings.NewReader("moved to /next?client_secret=b")),
+			"http://idp:123/token", redirected},
+		{"a redirect of a URL with no password that does not parse", "http://idp:123/token",
+			answer(http.StatusTemporaryRedirect, "http://h:port/?client_secret=b", http.NoBody), "http://idp:123/token", redirected},
 		{"a redirect that repeats a password and does not parse", "http://reader:/s3cret@idp/token",
 			answer(http.StatusTemporaryRedirect, "http://h:port/s3cret@idp/token", http.NoBody), hidden,
-			"Post " + hidden + ": the request failed (*errors.errorString)"},
+			redirected},
 		{"an answer that repeats a password", "http://reader:/s3cret@idp/token",
 			answer(http.StatusNotFound, "", strings.NewReader("no /s3cret@idp/token here")), hidden,
 			"HTTP 404 with a body left out, since it can repeat the URL of the token endpoint, which may hold a password"},
