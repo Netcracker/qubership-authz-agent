@@ -93,8 +93,10 @@ declarations before policy sets that reference them. A write is refused when:
 - the write grows the tenant past 50,000 elements or 16 MiB stored JSON, or grows the installation past 150,000
   elements or 64 MiB stored JSON (`LIMIT_EXCEEDED`).
 
-A `PUT` that only removes elements is not refused by content, duplicate, tenant-size, or installation limits. Removing
-or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
+A `PUT` that only removes elements is not refused by reader, policy-to-PIP reference, stored-duplicate, expression,
+depth, tenant-size, or installation limits. Duplicate IDs or names within the request body and broken inter-PIP
+dependencies from remaining declarations to a removed or retyped `HEADER` or `TOKEN` declaration are still refused.
+Removing or replacing a PIP declaration is never refused because an unchanged stored policy set reads it.
 
 A domain `PUT` or `POST` body is at most 10 MiB, is read as sent, with no `Content-Encoding`, and needs `Content-Type`
 `application/json`; anything else answers 415. Every error answers a JSON object with a `message` and an `errors`
@@ -142,8 +144,9 @@ DELETE /access/v1/policySets/{id}
 
 All write validation rules and limits of [`api/openapi.yaml`](api/openapi.yaml) apply to
 `POST /access/v1/config/import`.
-A write whose every change removes elements or sets a policy set's status to a value other than `ACTIVE` is not refused
-by content, duplicate, tenant-size, or installation limits.
+A write whose every change removes elements or sets the status of a top-level policy set to a value other than `ACTIVE`
+is not refused by reader, PIP-reference, stored-duplicate, expression, depth, tenant-size, or installation limits;
+duplicate IDs within the request body and status changes on nested policy sets are not exempted.
 
 ### PIP API (northbound, for tenant-wide PIP declarations)
 
